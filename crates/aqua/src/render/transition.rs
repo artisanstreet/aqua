@@ -176,6 +176,7 @@ impl Transition {
             name: NAME.into(),
             hlsl: HLSL.into(),
             entry: ENTRY.into(),
+compiled: None,
             bounds: surface,
             params: parameters(&self.settings, surface, progress),
         };

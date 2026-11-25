@@ -32,6 +32,7 @@ fn identity(spec: &CustomPassSpec) -> u64 {
     spec.name.hash(&mut hasher);
     spec.entry.hash(&mut hasher);
     spec.hlsl.hash(&mut hasher);
+    spec.compiled.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -96,6 +97,16 @@ impl Custom {
         if let Some(vertex) = self.vertex {
             return Ok(vertex);
         }
+        if let Some(blob) = aqua_shaders::find_spirv("vs_custom") {
+            let words: Vec<u32> = blob
+                .bytes
+                .chunks_exact(4)
+                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .collect();
+            let module = shader_module(&self.device, &words)?;
+            self.vertex = Some(module);
+            return Ok(module);
+        }
         let Module { module, .. } = self.module(VERTEX_SOURCE, "vs_custom", Stage::Vertex)?;
         self.vertex = Some(module);
         Ok(module)
@@ -108,14 +119,27 @@ impl Custom {
         format: vk::Format,
         layouts: &Layouts,
     ) -> Result<vk::Pipeline, Error> {
-        self.compiler("custom passes")?;
         let key = identity(spec);
         if let Some(pipeline) = self.pipelines.get(&(key, format.as_raw())) {
             return Ok(*pipeline);
         }
         let vertex = self.vertex()?;
         if !self.fragments.contains_key(&key) {
-            let fragment = self.module(&spec.hlsl, &spec.entry, Stage::Pixel)?;
+            let fragment = if let Some(compiled) = &spec.compiled {
+                let entry = entry_name(&compiled.entry)?;
+                let words: Vec<u32> = compiled
+                    .spirv
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect();
+                Module {
+                    module: shader_module(&self.device, &words)?,
+                    entry,
+                }
+            } else {
+                self.compiler("custom passes")?;
+                self.module(&spec.hlsl, &spec.entry, Stage::Pixel)?
+            };
             self.fragments.insert(key, fragment);
         }
         let fragment = &self.fragments[&key];

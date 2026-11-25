@@ -74,6 +74,7 @@ fn invert_spec(amount: f32) -> CustomPassSpec {
         name: INVERT.into(),
         hlsl: INVERT_HLSL.into(),
         entry: "invert".into(),
+compiled: None,
         bounds: STANDARD.bounds(),
         params: vec![amount],
     }

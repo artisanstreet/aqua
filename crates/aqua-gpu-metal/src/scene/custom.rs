@@ -39,6 +39,7 @@ fn identity(spec: &CustomPassSpec) -> u64 {
     spec.name.hash(&mut hasher);
     spec.entry.hash(&mut hasher);
     spec.hlsl.hash(&mut hasher);
+    spec.compiled.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -126,7 +127,15 @@ impl Custom {
         if let Some(vertex) = &self.vertex {
             return Ok(vertex.clone());
         }
-        let vertex = self.function(VERTEX_SOURCE, "vs_custom", Stage::Vertex)?;
+        let vertex = if let Some(blob) = aqua_shaders::find_msl("vs_custom") {
+            let source = String::from_utf8_lossy(blob.bytes).into_owned();
+            self.library(&Msl {
+                entry: "vs_custom".to_owned(),
+                source,
+            })?
+        } else {
+            self.function(VERTEX_SOURCE, "vs_custom", Stage::Vertex)?
+        };
         self.vertex = Some(vertex.clone());
         Ok(vertex)
     }
@@ -136,7 +145,6 @@ impl Custom {
         spec: &CustomPassSpec,
         format: MTLPixelFormat,
     ) -> Result<RenderPipeline, Error> {
-        self.toolchain("custom passes")?;
         let key = identity(spec);
         if let Some(pipeline) = self.pipelines.get(&(key, format.0)) {
             return Ok(pipeline.clone());
@@ -145,7 +153,15 @@ impl Custom {
         let fragment = match self.fragments.get(&key) {
             Some(fragment) => fragment.clone(),
             None => {
-                let fragment = self.function(&spec.hlsl, &spec.entry, Stage::Pixel)?;
+                let fragment = if let Some(compiled) = &spec.compiled {
+                    self.library(&Msl {
+                        entry: compiled.entry.clone(),
+                        source: compiled.msl.clone(),
+                    })?
+                } else {
+                    self.toolchain("custom passes")?;
+                    self.function(&spec.hlsl, &spec.entry, Stage::Pixel)?
+                };
                 self.fragments.insert(key, fragment.clone());
                 fragment
             }

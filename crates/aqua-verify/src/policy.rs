@@ -32,6 +32,7 @@ pub const ADAPTER_CRATES: &[&str] = &[
     "aqua-a11y-ax",
     "aqua-portal",
     "aqua-fonts-system",
+    "aqua-shader-build",
     "aqua-shaders",
     "aqua-transport",
     "aqua-oracle-dwrite",
@@ -80,6 +81,7 @@ pub const FORBIDDEN_ADAPTER_CRATES: &[&str] = &[
     "aqua-a11y-ax",
     "aqua-portal",
     "aqua-fonts-system",
+    "aqua-shader-build",
     "aqua-shaders",
     "aqua-transport",
     "aqua-oracle-dwrite",
@@ -478,6 +480,17 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "system_font_directories",
             "weight_distance_order",
             "testing",
+        ],
+    ),
+    (
+        "aqua-shader-build",
+        &[
+            "Target",
+            "Stage",
+            "BuildError",
+            "CompiledEntry",
+            "compile_wgsl",
+            "compile_file",
         ],
     ),
     (

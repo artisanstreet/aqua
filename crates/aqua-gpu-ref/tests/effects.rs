@@ -98,6 +98,7 @@ fn custom_passes_run_registered_kernels_and_refuse_unknown_ones() {
         name: name.into(),
         hlsl: String::new(),
         entry: "main".into(),
+compiled: None,
         bounds: EXTENT.bounds(),
         params: vec![1.0],
     };

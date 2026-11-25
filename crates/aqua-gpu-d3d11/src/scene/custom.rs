@@ -27,6 +27,7 @@ fn identity(spec: &CustomPassSpec) -> u64 {
     spec.name.hash(&mut hasher);
     spec.entry.hash(&mut hasher);
     spec.hlsl.hash(&mut hasher);
+    spec.compiled.hash(&mut hasher);
     hasher.finish()
 }
 
@@ -49,7 +50,10 @@ impl CustomPipelines {
         if let Some(vertex) = &self.vertex {
             return Ok(vertex.clone());
         }
-        let bytes = compile(VERTEX_SOURCE, "vs_custom", "vs_5_0")?;
+        let bytes = match aqua_shaders::find_dxbc("vs_custom") {
+            Some(blob) => blob.bytes.to_vec(),
+            None => compile(VERTEX_SOURCE, "vs_custom", "vs_5_0")?,
+        };
         let mut shader = None;
         unsafe {
             self.device
@@ -65,7 +69,10 @@ impl CustomPipelines {
         if let Some(found) = self.built.get(&key) {
             return Ok(found.clone());
         }
-        let bytes = compile(&spec.hlsl, &spec.entry, "ps_5_0")?;
+        let bytes = match &spec.compiled {
+            Some(compiled) => compiled.dxbc.clone(),
+            None => compile(&spec.hlsl, &spec.entry, "ps_5_0")?,
+        };
         let mut shader = None;
         unsafe {
             self.device

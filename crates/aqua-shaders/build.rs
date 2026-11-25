@@ -3,15 +3,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "msl/map.rs"]
-#[allow(dead_code)]
-mod map;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-#[path = "msl/translate.rs"]
-mod translate;
+use aqua_shader_build::{compile_file, Stage, Target};
 
 struct Entry {
     file: &'static str,
@@ -19,325 +12,136 @@ struct Entry {
 }
 
 const ENTRIES: &[Entry] = &[
-    Entry {
-        file: "quad.hlsl",
-        entry: "vs_srgba",
-    },
-    Entry {
-        file: "quad.hlsl",
-        entry: "vs_solid",
-    },
-    Entry {
-        file: "quad.hlsl",
-        entry: "ps_solid",
-    },
-    Entry {
-        file: "quad.hlsl",
-        entry: "vs_quad",
-    },
-    Entry {
-        file: "quad.hlsl",
-        entry: "ps_quad",
-    },
-    Entry {
-        file: "layer.hlsl",
-        entry: "ps_layer",
-    },
-    Entry {
-        file: "layer.hlsl",
-        entry: "vs_fullscreen",
-    },
-    Entry {
-        file: "layer.hlsl",
-        entry: "ps_copy",
-    },
-    Entry {
-        file: "shadow.hlsl",
-        entry: "vs_shadow",
-    },
-    Entry {
-        file: "shadow.hlsl",
-        entry: "ps_shadow",
-    },
-    Entry {
-        file: "blur.hlsl",
-        entry: "ps_blur_down",
-    },
-    Entry {
-        file: "blur.hlsl",
-        entry: "ps_blur_up",
-    },
-    Entry {
-        file: "glyph.hlsl",
-        entry: "vs_glyph",
-    },
-    Entry {
-        file: "glyph.hlsl",
-        entry: "ps_glyph",
-    },
-    Entry {
-        file: "slug.hlsl",
-        entry: "vs_slug",
-    },
-    Entry {
-        file: "slug.hlsl",
-        entry: "ps_slug",
-    },
-    Entry {
-        file: "image.hlsl",
-        entry: "vs_image",
-    },
-    Entry {
-        file: "image.hlsl",
-        entry: "ps_image",
-    },
-    Entry {
-        file: "image.hlsl",
-        entry: "ps_image_replace",
-    },
-    Entry {
-        file: "color_matrix.hlsl",
-        entry: "ps_color_matrix",
-    },
-    Entry {
-        file: "compute.hlsl",
-        entry: "cs_row_box_blur",
-    },
+    Entry { file: "quad.wgsl", entry: "vs_srgba" },
+    Entry { file: "quad.wgsl", entry: "vs_solid" },
+    Entry { file: "quad.wgsl", entry: "ps_solid" },
+    Entry { file: "quad.wgsl", entry: "vs_quad" },
+    Entry { file: "quad.wgsl", entry: "ps_quad" },
+    Entry { file: "layer.wgsl", entry: "ps_layer" },
+    Entry { file: "layer.wgsl", entry: "vs_fullscreen" },
+    Entry { file: "layer.wgsl", entry: "ps_copy" },
+    Entry { file: "shadow.wgsl", entry: "vs_shadow" },
+    Entry { file: "shadow.wgsl", entry: "ps_shadow" },
+    Entry { file: "blur.wgsl", entry: "ps_blur_down" },
+    Entry { file: "blur.wgsl", entry: "ps_blur_up" },
+    Entry { file: "glyph.wgsl", entry: "vs_glyph" },
+    Entry { file: "glyph.wgsl", entry: "ps_glyph" },
+    Entry { file: "glyph.wgsl", entry: "ps_glyph_subpixel" },
+    Entry { file: "slug.wgsl", entry: "vs_slug" },
+    Entry { file: "slug.wgsl", entry: "ps_slug" },
+    Entry { file: "image.wgsl", entry: "vs_image" },
+    Entry { file: "image.wgsl", entry: "ps_image" },
+    Entry { file: "image.wgsl", entry: "ps_image_replace" },
+    Entry { file: "color_matrix.wgsl", entry: "ps_color_matrix" },
+    Entry { file: "compute.wgsl", entry: "cs_row_box_blur" },
+    Entry { file: "custom.wgsl", entry: "vs_custom" },
 ];
 
-const LANES: usize = 6;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Bytecode {
-    Dxbc,
-    Spirv,
+fn stage_ident(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Vertex => "Vertex",
+        Stage::Fragment => "Pixel",
+        Stage::Compute => "Compute",
+    }
 }
 
-enum Host {
-    Native,
-    Wsl,
+fn hlsl_profile(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Vertex => "vs_5_0",
+        Stage::Fragment => "ps_5_0",
+        Stage::Compute => "cs_5_0",
+    }
 }
 
-struct Tool {
-    path: PathBuf,
-    host: Host,
-}
-
-struct Job<'a> {
-    entry: &'a Entry,
-    bytecode: Bytecode,
-    name: String,
-    output: PathBuf,
-}
-
-fn windows_kit_tool(root: &Path, name: &str) -> Option<PathBuf> {
-    let mut versions: Vec<PathBuf> = fs::read_dir(root)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .collect();
-    versions.sort();
-    versions
-        .into_iter()
-        .rev()
-        .map(|dir| dir.join("x64").join(name))
-        .find(|candidate| candidate.exists())
-}
-
-fn on_path(name: &str) -> Option<PathBuf> {
-    let paths = env::var_os("PATH")?;
-    env::split_paths(&paths)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.exists())
-}
-
-fn locate(variable: &str, stem: &str) -> Option<Tool> {
+fn locate_fxc() -> Option<(PathBuf, bool)> {
     let native_windows = cfg!(windows);
-    let explicit = env::var_os(variable).map(PathBuf::from);
-    let exe = format!("{stem}.exe");
+    let explicit = env::var_os("AQUA_FXC").map(PathBuf::from);
+    let on_path = |name: &str| {
+        env::var_os("PATH").and_then(|paths| {
+            env::split_paths(&paths)
+                .map(|dir| dir.join(name))
+                .find(|candidate| candidate.exists())
+        })
+    };
     let kits = [
         "/mnt/c/Program Files (x86)/Windows Kits/10/bin",
         "C:\\Program Files (x86)\\Windows Kits\\10\\bin",
     ];
-    let candidates = explicit
-        .into_iter()
-        .chain(on_path(&exe))
-        .chain(on_path(stem))
-        .chain(
-            kits.iter()
-                .filter_map(|root| windows_kit_tool(Path::new(root), &exe)),
-        );
-    candidates
-        .into_iter()
-        .find(|path| path.exists())
-        .map(|path| {
-            let is_exe = path.extension().is_some_and(|ext| ext == "exe");
-            Tool {
-                host: if is_exe && !native_windows {
-                    Host::Wsl
-                } else {
-                    Host::Native
-                },
-                path,
-            }
-        })
-}
-
-fn locate_spirv() -> Option<Tool> {
-    env::var_os("AQUA_DXC_SPIRV")
-        .map(PathBuf::from)
-        .into_iter()
-        .chain(on_path("dxc"))
-        .find(|path| path.exists())
-        .map(|path| Tool {
-            path,
-            host: Host::Native,
-        })
-}
-
-enum Toolchain {
-    Windows { fxc: Tool },
-    Spirv { dxc: Tool },
-}
-
-impl Toolchain {
-    fn tool(&self, bytecode: Bytecode) -> &Tool {
-        match (self, bytecode) {
-            (Toolchain::Windows { fxc }, Bytecode::Dxbc) => fxc,
-            (Toolchain::Spirv { dxc }, Bytecode::Spirv) => dxc,
-            _ => panic!("a shader job was planned for a toolchain that cannot compile it"),
-        }
-    }
-}
-
-const SPIRV_ARGUMENTS: &[&str] = &[
-    "-spirv",
-    "-fspv-target-env=vulkan1.1",
-    "-fvk-use-dx-layout",
-    "-fvk-b-shift",
-    "0",
-    "0",
-    "-fvk-t-shift",
-    "16",
-    "0",
-    "-fvk-s-shift",
-    "32",
-    "0",
-    "-fvk-u-shift",
-    "48",
-    "0",
-];
-
-fn windows_path(tool: &Tool, path: &Path) -> String {
-    match tool.host {
-        Host::Native => path.display().to_string(),
-        Host::Wsl => {
-            let output =
-                Command::new("wslpath").arg("-w").arg(path).output().expect(
-                    "wslpath is required to drive the Windows SDK shader compilers from WSL",
-                );
-            String::from_utf8_lossy(&output.stdout).trim().to_string()
-        }
-    }
-}
-
-fn profile(entry: &str, bytecode: Bytecode) -> &'static str {
-    match (entry.split('_').next(), bytecode) {
-        (Some("vs"), Bytecode::Dxbc) => "vs_5_0",
-        (Some("ps"), Bytecode::Dxbc) => "ps_5_0",
-        (Some("cs"), Bytecode::Dxbc) => "cs_5_0",
-        (Some("vs"), Bytecode::Spirv) => "vs_6_0",
-        (Some("ps"), Bytecode::Spirv) => "ps_6_0",
-        (Some("cs"), Bytecode::Spirv) => "cs_6_0",
-        _ => panic!("entry {entry} must start with vs_, ps_ or cs_"),
-    }
-}
-
-fn stage(entry: &str) -> &'static str {
-    match entry.split('_').next() {
-        Some("vs") => "Vertex",
-        Some("ps") => "Pixel",
-        _ => "Compute",
-    }
-}
-
-fn compile(tool: &Tool, hlsl: &Path, job: &Job) -> Result<(), String> {
-    let source = hlsl.join(job.entry.file);
-    let mut command = Command::new(&tool.path);
-    command.args([
-        "-nologo",
-        "-Zpr",
-        "-O3",
-        "-T",
-        profile(job.entry.entry, job.bytecode),
-        "-E",
-        job.entry.entry,
-    ]);
-    if job.bytecode == Bytecode::Spirv {
-        command.args(SPIRV_ARGUMENTS);
-    }
-    let result = command
-        .arg("-I")
-        .arg(windows_path(tool, hlsl))
-        .arg("-Fo")
-        .arg(windows_path(tool, &job.output))
-        .arg(windows_path(tool, &source))
-        .output()
-        .map_err(|error| format!("failed to launch {}: {error}", tool.path.display()))?;
-    match result.status.success() && job.output.exists() {
-        true => Ok(()),
-        false => Err(format!(
-            "{} failed for {} {}\n{}{}",
-            tool.path.display(),
-            source.display(),
-            job.entry.entry,
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        )),
-    }
-}
-
-fn run_all(jobs: &[Job], hlsl: &Path, toolchain: &Toolchain) {
-    let next = AtomicUsize::new(0);
-    let failures: Vec<String> = std::thread::scope(|scope| {
-        let lanes: Vec<_> = (0..LANES.min(jobs.len()))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut failed = Vec::new();
-                    while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        if let Err(message) = compile(toolchain.tool(job.bytecode), hlsl, job) {
-                            failed.push(message);
-                        }
-                    }
-                    failed
-                })
-            })
+    let from_kit = kits.iter().find_map(|root| {
+        let mut versions: Vec<PathBuf> = fs::read_dir(root)
+            .ok()?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
             .collect();
-        lanes
+        versions.sort();
+        versions
             .into_iter()
-            .flat_map(|lane| {
-                lane.join()
-                    .unwrap_or_else(|_| vec!["compile lane panicked".into()])
-            })
-            .collect()
+            .rev()
+            .map(|dir| dir.join("x64").join("fxc.exe"))
+            .find(|p| p.exists())
     });
-    if !failures.is_empty() {
-        panic!("{}", failures.join("\n"));
+    explicit
+        .into_iter()
+        .chain(on_path("fxc.exe"))
+        .chain(on_path("fxc"))
+        .chain(from_kit)
+        .find(|p| p.exists())
+        .map(|p| {
+            let wsl = !native_windows && p.extension().is_some_and(|ext| ext == "exe");
+            (p, wsl)
+        })
+}
+
+fn tool_path(path: &Path, wsl: bool) -> String {
+    if !wsl {
+        return path.display().to_string();
+    }
+    let output = Command::new("wslpath")
+        .arg("-w")
+        .arg(path)
+        .output()
+        .expect("wslpath required to invoke fxc.exe from WSL");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+fn assemble_dxbc(
+    fxc: &Path,
+    wsl: bool,
+    hlsl_path: &Path,
+    dxbc_path: &Path,
+    entry: &str,
+    stage: Stage,
+) {
+    let output = Command::new(fxc)
+        .args([
+            "/nologo",
+            "/O3",
+            "/T",
+            hlsl_profile(stage),
+            "/E",
+            entry,
+            "/Fo",
+            &tool_path(dxbc_path, wsl),
+            &tool_path(hlsl_path, wsl),
+        ])
+        .output()
+        .unwrap_or_else(|e| panic!("failed to launch fxc {}: {e}", fxc.display()));
+    if !output.status.success() || !dxbc_path.exists() {
+        panic!(
+            "fxc failed for {entry}:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
-fn table<'a>(
-    generated: &mut String,
-    name: &str,
-    blobs: impl Iterator<Item = (&'a Job<'a>, PathBuf)>,
-) {
+fn write_table(generated: &mut String, name: &str, rows: &[(String, Stage, PathBuf)]) {
     writeln!(generated, "pub static {name}: &[Blob] = &[").unwrap();
-    for (job, path) in blobs {
+    for (entry, stage, path) in rows {
         writeln!(
             generated,
-            "    Blob {{ name: \"{}\", stage: Stage::{}, bytes: include_bytes!(\"{}\") }},",
-            job.name,
-            stage(job.entry.entry),
+            "    Blob {{ name: \"{entry}\", stage: Stage::{}, bytes: include_bytes!(\"{}\") }},",
+            stage_ident(*stage),
             path.display().to_string().replace('\\', "/")
         )
         .unwrap();
@@ -345,154 +149,67 @@ fn table<'a>(
     generated.push_str("];\n");
 }
 
-fn compiled<'a>(
-    jobs: &'a [Job<'a>],
-    wanted: impl Fn(Bytecode) -> bool,
-) -> impl Iterator<Item = (&'a Job<'a>, PathBuf)> {
-    jobs.iter()
-        .filter(move |job| wanted(job.bytecode))
-        .map(|job| (job, job.output.clone()))
-}
-
-fn metal_source(job: &Job) -> PathBuf {
-    job.output.with_extension("metal")
-}
-
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn translate_all(jobs: &[Job]) {
-    let failures: Vec<String> = jobs
-        .iter()
-        .filter_map(|job| {
-            let bytes = fs::read(&job.output).expect("the SPIR-V blob was just written");
-            match translate::translate(&translate::words(&bytes)) {
-                Ok(source) => {
-                    fs::write(metal_source(job), source).expect("MSL source written");
-                    None
-                }
-                Err(error) => Some(format!("SPIRV-Cross failed for {}: {error}", job.name)),
-            }
-        })
-        .collect();
-    if !failures.is_empty() {
-        panic!("{}", failures.join("\n"));
-    }
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn translate_all(_jobs: &[Job]) {
-    panic!("MSL is translated with SPIRV-Cross, which aqua-shaders builds only on Linux and macOS hosts");
-}
-
-enum Mode {
-    Windows,
-    Spirv,
-    Metal,
-    Skip,
-}
-
-fn mode() -> Mode {
-    let target = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    let skip_requested = env::var_os("AQUA_SHADERS_SKIP").is_some_and(|value| value == "1");
-    match (target.as_str(), skip_requested) {
-        ("windows" | "linux" | "macos", true) => {
-            println!(
-                "cargo:warning=AQUA_SHADERS_SKIP=1: shader tables are empty, the GPU backends will fail at runtime"
-            );
-            Mode::Skip
-        }
-        ("windows", false) => Mode::Windows,
-        ("linux", false) => Mode::Spirv,
-        ("macos", false) => Mode::Metal,
-        _ => Mode::Skip,
-    }
-}
-
-fn write_tables(out: &Path, jobs: &[Job], metal: bool) {
-    let mut generated = String::new();
-    table(
-        &mut generated,
-        "DXBC",
-        compiled(jobs, |bytecode| bytecode == Bytecode::Dxbc),
-    );
-    table(
-        &mut generated,
-        "SPIRV",
-        compiled(jobs, |bytecode| bytecode == Bytecode::Spirv),
-    );
-    table(
-        &mut generated,
-        "MSL",
-        jobs.iter()
-            .filter(|job| metal && job.bytecode == Bytecode::Spirv)
-            .map(|job| (job, metal_source(job))),
-    );
-    fs::write(out.join("blobs.rs"), generated).unwrap();
-}
-
-fn job(entry: &'static Entry, bytecode: Bytecode, out: &Path) -> Job<'static> {
-    let (name, file) = match bytecode {
-        Bytecode::Dxbc => (entry.entry.to_string(), format!("{}.dxbc", entry.entry)),
-        Bytecode::Spirv => (entry.entry.to_string(), format!("{}.spv", entry.entry)),
-    };
-    Job {
-        entry,
-        bytecode,
-        name,
-        output: out.join(file),
-    }
-}
-
-fn windows_jobs(out: &Path) -> Vec<Job<'static>> {
-    ENTRIES
-        .iter()
-        .map(|entry| job(entry, Bytecode::Dxbc, out))
-        .collect()
-}
-
-fn spirv_jobs(out: &Path) -> Vec<Job<'static>> {
-    ENTRIES
-        .iter()
-        .map(|entry| job(entry, Bytecode::Spirv, out))
-        .collect()
-}
-
 fn main() {
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let hlsl = manifest.join("hlsl");
+    let wgsl_dir = manifest.join("wgsl");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    println!("cargo:rerun-if-changed=hlsl");
+    println!("cargo:rerun-if-changed=wgsl");
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=msl");
-    println!("cargo:rerun-if-env-changed=AQUA_DXC");
     println!("cargo:rerun-if-env-changed=AQUA_FXC");
-    println!("cargo:rerun-if-env-changed=AQUA_DXC_SPIRV");
     println!("cargo:rerun-if-env-changed=AQUA_SHADERS_SKIP");
-    let mode = mode();
-    let metal = matches!(mode, Mode::Metal);
-    let (toolchain, jobs) = match mode {
-        Mode::Skip => {
-            write_tables(&out, &[], false);
-            return;
+
+    let skip = env::var_os("AQUA_SHADERS_SKIP").is_some_and(|v| v == "1");
+    let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+
+    let mut dxbc_rows = Vec::new();
+    let mut spirv_rows = Vec::new();
+    let mut msl_rows = Vec::new();
+
+    if skip {
+        println!(
+            "cargo:warning=AQUA_SHADERS_SKIP=1: shader tables are empty, the GPU backends will fail at runtime"
+        );
+    } else {
+        match target_os.as_str() {
+            "windows" => {
+                let (fxc, wsl) = locate_fxc()
+                    .expect("fxc not found: set AQUA_FXC to fxc.exe from the Windows SDK");
+                for e in ENTRIES {
+                    let compiled =
+                        compile_file(&wgsl_dir.join(e.file), e.entry, Target::HlslSm50)
+                            .unwrap_or_else(|err| panic!("{err}"));
+                    let hlsl_path = out.join(format!("{}.hlsl", e.entry));
+                    let dxbc_path = out.join(format!("{}.dxbc", e.entry));
+                    fs::write(&hlsl_path, &compiled.bytes).unwrap();
+                    assemble_dxbc(&fxc, wsl, &hlsl_path, &dxbc_path, e.entry, compiled.stage);
+                    dxbc_rows.push((e.entry.to_owned(), compiled.stage, dxbc_path));
+                }
+            }
+            "linux" => {
+                for e in ENTRIES {
+                    let compiled = compile_file(&wgsl_dir.join(e.file), e.entry, Target::Spirv)
+                        .unwrap_or_else(|err| panic!("{err}"));
+                    let spv_path = out.join(format!("{}.spv", e.entry));
+                    fs::write(&spv_path, &compiled.bytes).unwrap();
+                    spirv_rows.push((e.entry.to_owned(), compiled.stage, spv_path));
+                }
+            }
+            "macos" => {
+                for e in ENTRIES {
+                    let compiled = compile_file(&wgsl_dir.join(e.file), e.entry, Target::Msl)
+                        .unwrap_or_else(|err| panic!("{err}"));
+                    let msl_path = out.join(format!("{}.metal", e.entry));
+                    fs::write(&msl_path, &compiled.bytes).unwrap();
+                    msl_rows.push((e.entry.to_owned(), compiled.stage, msl_path));
+                }
+            }
+            _ => {}
         }
-        Mode::Windows => {
-            let fxc = locate("AQUA_FXC", "fxc")
-                .expect("fxc not found: set AQUA_FXC to fxc.exe from the Windows SDK");
-            (Toolchain::Windows { fxc }, windows_jobs(&out))
-        }
-        Mode::Spirv | Mode::Metal => {
-            let dxc = locate_spirv().expect(
-                "dxc with SPIR-V codegen not found: set AQUA_DXC_SPIRV (nix-shell nix/linux.nix and the LunarG SDK on macOS provide it) or AQUA_SHADERS_SKIP=1",
-            );
-            (Toolchain::Spirv { dxc }, spirv_jobs(&out))
-        }
-    };
-    jobs.iter().for_each(|job| {
-        let _ = fs::remove_file(&job.output);
-        let _ = fs::remove_file(metal_source(job));
-    });
-    run_all(&jobs, &hlsl, &toolchain);
-    if metal {
-        translate_all(&jobs);
     }
-    write_tables(&out, &jobs, metal);
+
+    let mut generated = String::new();
+    write_table(&mut generated, "DXBC", &dxbc_rows);
+    write_table(&mut generated, "SPIRV", &spirv_rows);
+    write_table(&mut generated, "MSL", &msl_rows);
+    fs::write(out.join("blobs.rs"), generated).unwrap();
 }

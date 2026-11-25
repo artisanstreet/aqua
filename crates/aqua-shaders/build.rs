@@ -109,7 +109,6 @@ const LANES: usize = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Bytecode {
-    Dxil { bindless: bool },
     Dxbc,
     Spirv,
 }
@@ -197,15 +196,14 @@ fn locate_spirv() -> Option<Tool> {
 }
 
 enum Toolchain {
-    Windows { dxc: Tool, fxc: Tool },
+    Windows { fxc: Tool },
     Spirv { dxc: Tool },
 }
 
 impl Toolchain {
     fn tool(&self, bytecode: Bytecode) -> &Tool {
         match (self, bytecode) {
-            (Toolchain::Windows { dxc, .. }, Bytecode::Dxil { .. }) => dxc,
-            (Toolchain::Windows { fxc, .. }, Bytecode::Dxbc) => fxc,
+            (Toolchain::Windows { fxc }, Bytecode::Dxbc) => fxc,
             (Toolchain::Spirv { dxc }, Bytecode::Spirv) => dxc,
             _ => panic!("a shader job was planned for a toolchain that cannot compile it"),
         }
@@ -245,11 +243,6 @@ fn windows_path(tool: &Tool, path: &Path) -> String {
 
 fn profile(entry: &str, bytecode: Bytecode) -> &'static str {
     match (entry.split('_').next(), bytecode) {
-        (Some("ps"), Bytecode::Dxil { bindless: true }) => "ps_6_6",
-        (Some("cs"), Bytecode::Dxil { bindless: true }) => "cs_6_6",
-        (Some("vs"), Bytecode::Dxil { .. }) => "vs_6_0",
-        (Some("ps"), Bytecode::Dxil { bindless: false }) => "ps_6_0",
-        (Some("cs"), Bytecode::Dxil { bindless: false }) => "cs_6_0",
         (Some("vs"), Bytecode::Dxbc) => "vs_5_0",
         (Some("ps"), Bytecode::Dxbc) => "ps_5_0",
         (Some("cs"), Bytecode::Dxbc) => "cs_5_0",
@@ -280,14 +273,8 @@ fn compile(tool: &Tool, hlsl: &Path, job: &Job) -> Result<(), String> {
         "-E",
         job.entry.entry,
     ]);
-    match job.bytecode {
-        Bytecode::Dxil { bindless: true } => {
-            command.args(["-D", "BINDLESS=1"]);
-        }
-        Bytecode::Spirv => {
-            command.args(SPIRV_ARGUMENTS);
-        }
-        Bytecode::Dxil { bindless: false } | Bytecode::Dxbc => {}
+    if job.bytecode == Bytecode::Spirv {
+        command.args(SPIRV_ARGUMENTS);
     }
     let result = command
         .arg("-I")
@@ -424,11 +411,6 @@ fn write_tables(out: &Path, jobs: &[Job], metal: bool) {
     let mut generated = String::new();
     table(
         &mut generated,
-        "BLOBS",
-        compiled(jobs, |bytecode| matches!(bytecode, Bytecode::Dxil { .. })),
-    );
-    table(
-        &mut generated,
         "DXBC",
         compiled(jobs, |bytecode| bytecode == Bytecode::Dxbc),
     );
@@ -449,14 +431,6 @@ fn write_tables(out: &Path, jobs: &[Job], metal: bool) {
 
 fn job(entry: &'static Entry, bytecode: Bytecode, out: &Path) -> Job<'static> {
     let (name, file) = match bytecode {
-        Bytecode::Dxil { bindless: true } => {
-            let name = format!("{}_bl", entry.entry);
-            let file = format!("{name}.dxil");
-            (name, file)
-        }
-        Bytecode::Dxil { bindless: false } => {
-            (entry.entry.to_string(), format!("{}.dxil", entry.entry))
-        }
         Bytecode::Dxbc => (entry.entry.to_string(), format!("{}.dxbc", entry.entry)),
         Bytecode::Spirv => (entry.entry.to_string(), format!("{}.spv", entry.entry)),
     };
@@ -469,18 +443,9 @@ fn job(entry: &'static Entry, bytecode: Bytecode, out: &Path) -> Job<'static> {
 }
 
 fn windows_jobs(out: &Path) -> Vec<Job<'static>> {
-    let dxil = ENTRIES
+    ENTRIES
         .iter()
-        .map(|entry| (entry, Bytecode::Dxil { bindless: false }))
-        .chain(
-            ENTRIES
-                .iter()
-                .filter(|entry| entry.entry.starts_with("ps_"))
-                .map(|entry| (entry, Bytecode::Dxil { bindless: true })),
-        );
-    let dxbc = ENTRIES.iter().map(|entry| (entry, Bytecode::Dxbc));
-    dxil.chain(dxbc)
-        .map(|(entry, bytecode)| job(entry, bytecode, out))
+        .map(|entry| job(entry, Bytecode::Dxbc, out))
         .collect()
 }
 
@@ -510,12 +475,9 @@ fn main() {
             return;
         }
         Mode::Windows => {
-            let dxc = locate("AQUA_DXC", "dxc")
-                .expect("dxc not found: set AQUA_DXC to dxc or dxc.exe from the Windows SDK");
-            let fxc = locate("AQUA_FXC", "fxc").expect(
-                "fxc not found: set AQUA_FXC to fxc.exe from the Windows SDK (same bin folder as dxc.exe)",
-            );
-            (Toolchain::Windows { dxc, fxc }, windows_jobs(&out))
+            let fxc = locate("AQUA_FXC", "fxc")
+                .expect("fxc not found: set AQUA_FXC to fxc.exe from the Windows SDK");
+            (Toolchain::Windows { fxc }, windows_jobs(&out))
         }
         Mode::Spirv | Mode::Metal => {
             let dxc = locate_spirv().expect(

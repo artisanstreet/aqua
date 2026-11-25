@@ -16,7 +16,6 @@ pub const PURE_CRATES: &[&str] = &[
 
 pub const ADAPTER_CRATES: &[&str] = &[
     "aqua-gpu-d3d11",
-    "aqua-gpu-d3d12",
     "aqua-gpu-vulkan",
     "aqua-gpu-metal",
     "aqua-gpu-ref",
@@ -145,7 +144,6 @@ pub const REFERENCE_ONLY_KERNEL_USERS: &[&str] = &["aqua-gpu-ref"];
 
 pub const ADAPTER_PORT_IMPLS: &[(&str, &str)] = &[
     ("aqua-gpu-d3d11", "GpuBackend"),
-    ("aqua-gpu-d3d12", "GpuBackend"),
     ("aqua-gpu-vulkan", "GpuBackend"),
     ("aqua-gpu-metal", "GpuBackend"),
     ("aqua-gpu-ref", "GpuBackend"),
@@ -169,20 +167,6 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "stages",
             "pack",
             "pool",
-            "sprite",
-            "window",
-            "scene",
-        ],
-    ),
-    (
-        "aqua-gpu-d3d12",
-        &[
-            "hal",
-            "half",
-            "ledger",
-            "pack",
-            "placement",
-            "policy",
             "sprite",
             "window",
             "scene",
@@ -501,7 +485,6 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
         &[
             "Stage",
             "Blob",
-            "find",
             "find_dxbc",
             "find_spirv",
             "find_msl",

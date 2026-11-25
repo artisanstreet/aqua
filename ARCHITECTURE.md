@@ -110,8 +110,7 @@ Pure (no I/O, no clock, no threads; unsafe forbidden except aqua-kernels)
   aqua-runtime       sans-IO frame pipeline (Runtime) and render side (RenderSide)
   aqua-kernels       audited unsafe/SIMD kernels, each with a safe reference twin
 Adapters
-  aqua-gpu-d3d11     GpuBackend on Direct3D 11, the Windows default (decided 2026-11-05)
-  aqua-gpu-d3d12     GpuBackend on Direct3D 12, stashed: compiles and is selectable, not the default
+  aqua-gpu-d3d11     GpuBackend on Direct3D 11, the Windows backend
   aqua-gpu-vulkan    GpuBackend on Vulkan for Linux: offscreen and Wayland window surfaces, custom HLSL passes compiled at run time through libdxcompiler, lavapipe as the test device (14.LW)
   aqua-gpu-metal     GpuBackend on Metal for macOS: objc2-metal, MSL built from the shared HLSL, offscreen and CAMetalLayer window surfaces with owed-frame pacing, custom HLSL passes compiled at run time through libdxcompiler and the SPIRV-Cross C library, the runner's paravirtual device as the test device (14.MA)
   aqua-gpu-ref       GpuBackend on the CPU: the oracle, headless tests, CI

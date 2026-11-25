@@ -333,19 +333,11 @@ mod probe {
     }
 
     pub fn run() {
-        let which = std::env::args().nth(1).unwrap_or_else(|| "d3d11".into());
-        match which.as_str() {
-            "d3d12" => drive!(
-                "d3d12",
-                aqua_gpu_d3d12::window::WindowBackend,
-                aqua_gpu_d3d12::window::WindowOptions::from_env()
-            ),
-            _ => drive!(
-                "d3d11",
-                aqua_gpu_d3d11::window::WindowBackend,
-                aqua_gpu_d3d11::window::WindowOptions::from_env()
-            ),
-        }
+        drive!(
+            "d3d11",
+            aqua_gpu_d3d11::window::WindowBackend,
+            aqua_gpu_d3d11::window::WindowOptions::from_env()
+        );
     }
 }
 

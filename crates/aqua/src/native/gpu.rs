@@ -9,10 +9,8 @@ use std::time::Duration;
 use std::time::Instant as WallInstant;
 
 use aqua_core::{Oklch, Rect};
-#[cfg(all(windows, not(feature = "d3d12")))]
+#[cfg(windows)]
 use aqua_gpu_d3d11 as gpu;
-#[cfg(all(windows, feature = "d3d12"))]
-use aqua_gpu_d3d12 as gpu;
 #[cfg(target_os = "macos")]
 use aqua_gpu_metal as gpu;
 #[cfg(target_os = "linux")]
@@ -119,7 +117,7 @@ fn flush_startup_lines() {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()),
     );
-    #[cfg(all(windows, not(feature = "d3d12")))]
+    #[cfg(windows)]
     lines.extend(gpu::stages::drain());
     lines.sort_by(|a, b| a.0.total_cmp(&b.0));
     lines.iter().for_each(|(_, line)| eprintln!("{line}"));
@@ -150,7 +148,7 @@ fn stage_nth(label: &str, counter: &std::sync::atomic::AtomicU32, limit: u32) {
 
 fn window_options() -> WindowOptions {
     let options = WindowOptions::from_env();
-    #[cfg(all(windows, not(feature = "d3d12")))]
+    #[cfg(windows)]
     let options = match std::env::var_os("AQUA_D3D11_PREVENT_THREADING") {
         None => WindowOptions {
             device: options.device.with_prevent_internal_threading(true),
@@ -396,12 +394,8 @@ impl WindowHandle {
             }
             #[cfg(windows)]
             {
-                let api = match cfg!(feature = "d3d12") {
-                    true => "d3d12",
-                    false => "d3d11",
-                };
                 format!(
-                "{api} gpu_ms={:.3} passes_ms=[{}] slot_wait_us={} reserve_us={} resize_us={} transients_recreated={} late_pso={:?} window={:?}",
+                "d3d11 gpu_ms={:.3} passes_ms=[{}] slot_wait_us={} reserve_us={} resize_us={} transients_recreated={} late_pso={:?} window={:?}",
                 backend
                     .gpu_frame_time()
                     .map_or(0.0, |time| time.as_secs_f64() * 1000.0),
@@ -537,20 +531,12 @@ impl WindowHandle {
 
     #[cfg(windows)]
     fn settle_surface(&mut self, surface: SurfaceId) -> bool {
-        #[cfg(not(feature = "d3d12"))]
-        {
-            match self.hub.backend.borrow_mut().settle_surface(surface) {
-                Ok(changed) => changed,
-                Err(error) => {
-                    eprintln!("aqua: swapchain settle failed: {error}");
-                    true
-                }
+        match self.hub.backend.borrow_mut().settle_surface(surface) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("aqua: swapchain settle failed: {error}");
+                true
             }
-        }
-        #[cfg(feature = "d3d12")]
-        {
-            let _ = surface;
-            false
         }
     }
 
@@ -798,8 +784,7 @@ impl FrameTarget for WindowTarget {
             startup_mark("frame_present_begin");
         }
         let feedback = self.frames.present(side, frame);
-        if !cfg!(feature = "d3d12")
-            && !self.composed()
+        if !self.composed()
             && self.viewport != side.viewport()
             && feedback
                 .iter()

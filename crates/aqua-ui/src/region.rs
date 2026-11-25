@@ -181,6 +181,22 @@ impl Drop for MountedConditional {
     }
 }
 
+pub struct When;
+
+impl When {
+    pub fn new<Y, N>(
+        source: ReadSignal<bool>,
+        yes: impl Fn(&Scope) -> Y + 'static,
+        no: impl Fn(&Scope) -> N + 'static,
+    ) -> Element
+    where
+        Y: Into<Element>,
+        N: Into<Element>,
+    {
+        when(source, move |s| yes(s).into(), move |s| no(s).into())
+    }
+}
+
 pub(crate) type Regions = HashMap<NodeId, Box<dyn MountedRegion>>;
 
 pub(crate) fn invalidate<T: Clone + 'static>(

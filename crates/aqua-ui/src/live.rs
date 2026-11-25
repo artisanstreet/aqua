@@ -275,6 +275,16 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> MountedRegion for Mounted
     }
 }
 
+impl<K, T> From<LiveList<K, T>> for Element
+where
+    K: Ord + Clone + Into<Key> + 'static,
+    T: 'static,
+{
+    fn from(list: LiveList<K, T>) -> Self {
+        list.build()
+    }
+}
+
 impl<K, T> Drop for MountedList<K, T> {
     fn drop(&mut self) {
         if let Some(view) = self.view.take() {

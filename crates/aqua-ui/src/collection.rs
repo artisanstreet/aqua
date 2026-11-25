@@ -1481,3 +1481,15 @@ impl<T> CollectionSource for TableSource<T> {
         Ok(())
     }
 }
+
+impl<T: 'static> From<List<T>> for Element {
+    fn from(list: List<T>) -> Self {
+        list.build()
+    }
+}
+
+impl<T: 'static> From<Table<T>> for Element {
+    fn from(table: Table<T>) -> Self {
+        table.build()
+    }
+}

@@ -610,8 +610,19 @@ impl BoxProperties {
     }
 }
 
+pub type Container = Box;
+
 impl Box {
-    /// Start a box builder.
+    #[inline]
+    pub fn column() -> Self {
+        Self::new().layout("column")
+    }
+
+    #[inline]
+    pub fn row() -> Self {
+        Self::new().layout("row")
+    }
+
     #[inline]
     pub fn builder() -> Self {
         Self {
@@ -2089,6 +2100,33 @@ impl From<Fragment> for Element {
         f.build()
     }
 }
+
+macro_rules! impl_into_element {
+    ($($ty:ty),+ $(,)?) => {
+        $(
+            impl From<$ty> for Element {
+                fn from(builder: $ty) -> Self {
+                    builder.build()
+                }
+            }
+        )+
+    };
+}
+
+impl_into_element!(
+    Box,
+    Text,
+    Button,
+    Scroll,
+    Canvas,
+    Viewport3D,
+    Checkbox,
+    Slider,
+    Dropdown,
+    Tabs,
+    Dynamic,
+    Media,
+);
 
 macro_rules! stylable {
     ($t:ty) => {

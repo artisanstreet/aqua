@@ -53,7 +53,7 @@ pub use resource::{
     CompleteOutcome, FetchRequest, FetchTicket, Resource, ResourceState, StaleReason,
 };
 pub use runtime::{FlushReport, GraphError, GraphStats, Retention, Runtime, Scope};
-pub use signals::{DepTuple, EffectHandle, ReadSignal, WriteSignal};
+pub use signals::{DepTuple, Deps, EffectHandle, ReadSignal, Stored, Tracked, WriteSignal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BindingCause {

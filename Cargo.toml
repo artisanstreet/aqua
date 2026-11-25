@@ -12,11 +12,7 @@ rust-version = "1.95"
 [workspace.dependencies]
 aqua-core = { path = "crates/aqua-core" }
 aqua-reactive = { path = "crates/aqua-reactive" }
-aqua-ui = { path = "crates/aqua-ui" }
 aqua-style = { path = "crates/aqua-style" }
 aqua-layout = { path = "crates/aqua-layout" }
 aqua-text = { path = "crates/aqua-text" }
-aqua-scene = { path = "crates/aqua-scene" }
-aqua-protocol = { path = "crates/aqua-protocol" }
-aqua-runtime = { path = "crates/aqua-runtime" }
 taffy = { path = "vendor/taffy", default-features = false, features = ["std", "taffy_tree", "flexbox", "grid", "content_size"] }

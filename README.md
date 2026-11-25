@@ -1,36 +1,63 @@
 <img src="assets/repo-banner/lwq50comgxqmien3t3345tdp.png" alt="Aqua" width="100%">
 
-**Aqua by Artisan Street.** A GPU-accelerated GUI framework in Rust. Aqua is a sans-IO based state machine that aims to make developing applications faster and easier.
+**Aqua by Artisan Street.** A GPU-accelerated GUI framework in Rust. Aqua is a sans-IO state machine that aims to make developing applications faster and easier.
 Native where it counts (text, input, accessibility, windowing), and free to draw whatever you want everywhere else. You're not boxed into WinUI 3's look.
 
-**Verbose, signal based reactivity system.** No implicit subscribes or changes, and every signal needs to declare its dependency array, and the cost of an update is localized.
+**Explicit, `Copy` signal-based reactivity.** No implicit subscriptions: every computation declares its inputs via `deps.track(...)`, handles are `Copy`, and updates stay localized.
 
 **A better alternative to keyframes.** Motion is spring curves evaluated on a dedicated render thread, so animations stay smooth even when your app is busy.
 
-**Native text rendering.** Aqua uses the direct text renderer the operating system uses, and ensures you get the best possible rasterized text.
+**OS-native text rendering.** Aqua rasterizes glyphs through DirectWrite ClearType on Windows and FreeType LCD on Linux (with a deterministic software rasterizer for headless tests).
 
-**Sensible defaults.** One way to represent text, one way to represent motion, and one way to represent structure.
+**WGSL shaders, zero runtime compilers.** Built-in and custom shaders are written in WGSL and precompiled via `naga` at build time to DXBC (D3D11), SPIR-V (Vulkan), and MSL (Metal).
 
 **Deterministic all the way down.** The core has no clock, threads or I/O of its own, so any session can be recorded, replayed and compared pixel for pixel.
 
 ```rust
-use aqua::{Aqua, Context, IntoView, px};
+use aqua::state::Scope;
+use aqua::style::{px, Oklch};
+use aqua::theme::Appearance;
+use aqua::ui::{Button, Container, Element, Text};
+use aqua::window::{Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, Window, WindowsBackdrop};
+use aqua::{App, Config};
 
-fn counter(cx: &Context) -> impl IntoView {
-    let (count, set_count) = cx.scope().signal(0);
-    cx.view((count,), move |(count,)| {
-        let increment = set_count.clone();
-        Aqua::Button()
-            .on_activate(move || increment.update(|n| *n += 1))
-            .child(Aqua::Text(format!("Clicked {count} times")).build())
-            .build()
-    })
+fn counter(scope: &Scope) -> Element {
+    let (count, set_count) = scope.signal(0u64);
+    let label = scope.derive_tracked(|deps| {
+        let count = deps.track(count);
+        move || format!("Clicked {} times", count.get())
+    });
+
+    Container::column()
+        .gap(12)
+        .padding(20)
+        .child(
+            Button::new()
+                .on_activate(move || set_count.update(|n| *n += 1))
+                .child(Text::new(label)),
+        )
+        .into()
 }
 
 fn main() -> Result<(), aqua::Error> {
-    Aqua::App()
-        .config(Aqua::Config().window(Aqua::Window().title("Counter").size(px(480.0), px(320.0))))
-        .run(counter)
+    let bg = Oklch::new(0.18, 0.008, 260.0);
+    App::new()
+        .config(
+            Config::new().window(
+                Window::new()
+                    .title("Counter")
+                    .size(px(480.0), px(320.0))
+                    .appearance(Appearance::Dark)
+                    .backdrop(
+                        Backdrop::solid(bg)
+                            .windows(WindowsBackdrop::Mica)
+                            .macos(MacosBackdrop::Vibrancy(Vibrancy::UnderWindow))
+                            .linux(LinuxBackdrop::Solid(bg))
+                            .fallback(bg),
+                    ),
+            ),
+        )
+        .run_scope(counter)
 }
 ```
 

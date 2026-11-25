@@ -2053,7 +2053,7 @@ impl Lowering {
                     name: program.name.to_string(),
                     hlsl: program.hlsl.to_string(),
                     entry: program.entry.to_string(),
-compiled: None,
+                    compiled: program.compiled.clone(),
                     bounds: destination,
                     params,
                     reference: program.reference,

@@ -283,13 +283,7 @@ pub enum Barrier {
     },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub struct CompiledShader {
-    pub entry: String,
-    pub dxbc: Vec<u8>,
-    pub spirv: Vec<u8>,
-    pub msl: String,
-}
+pub use aqua_core::shader::CompiledShader;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomPassSpec {

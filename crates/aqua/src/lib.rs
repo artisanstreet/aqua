@@ -1,8 +1,6 @@
-pub use aqua_core::{
-    ColorProfile, EditingConventions, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop,
-    GpuiHsla, GpuiTextColor,
-};
+pub use aqua_core::{ColorProfile, EditingConventions};
 pub mod app;
+pub mod backdrop;
 pub mod coalesce;
 pub mod config;
 pub mod debug;
@@ -20,20 +18,23 @@ pub mod paste;
 pub mod profile;
 pub mod render;
 pub mod runtime;
+pub mod theme;
 pub mod ui_app;
 pub mod worker;
 
 pub use app::{App, Context, IntoView, Program, ReactiveView};
 pub use aqua_protocol::chrome::{CaptionControl, CaptionRegion, DragRegions};
 pub use aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query};
+pub use aqua_reactive::{Deps, EffectHandle, ReadSignal, Scope, Stored, Tracked, WriteSignal};
 pub use aqua_shell::{AppId, AppIdError};
-#[cfg(windows)]
-pub use aqua_shell_win32::local_time;
+pub use aqua_ui::element::{Container, Element};
 pub use aqua_ui::live::LiveList;
 pub use aqua_ui::motion::{
     Animate, Easing, Motion, MotionTheme, MotionToken, Presence, SpringParams,
 };
 pub use aqua_ui::program as property;
+pub use aqua_ui::region::When;
+pub use backdrop::{Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, WindowsBackdrop};
 pub use config::{
     AquaConfig, Config, ConfigError, Material, ResolvedConfig, ResolvedMaterial, Theme, Titlebar,
     Window,
@@ -45,15 +46,87 @@ pub use runtime::{
     run_headless_externals, AccessSink, AppCtx, Application, Aqua, ExternalFileDrag, ExternalFrame,
     ImeSink,
 };
+pub use theme::{provide_theme, AppTheme, Appearance, ThemeHandle};
 pub use ui_app::{UiApp, UiAppError};
 
 pub use aqua_protocol::{Instant, RuntimeInput, RuntimeOutput};
 pub use aqua_runtime::Scheduler;
 
-pub use aqua_ui::element::ui;
+pub use aqua_ui::element::ui as ui_builders;
 pub use aqua_ui::style::{auto, pct, px, Axis, Style, Typography};
 pub use aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer};
 pub use aqua_ui::ActivationSource;
+
+pub mod ui {
+    pub use aqua_ui::collection::{fr, Column, ColumnBuilder, ColumnWidth, List, Table};
+    pub use aqua_ui::controls::{Control, ResizeHandle, SelectOption, SliderRange};
+    pub use aqua_ui::element::{
+        Button, Canvas, Checkbox, Container, Dropdown, Dynamic, Element, Fragment, Media, Scroll,
+        Slider, Tabs, Text, Viewport3D,
+    };
+    pub use aqua_ui::live::LiveList;
+    pub use aqua_ui::popup::{PopupFocus, PopupOptions};
+    pub use aqua_ui::program as property;
+    pub use aqua_ui::region::When;
+}
+
+pub mod state {
+    pub use crate::mailbox::{Mailbox, SendError, Sender};
+    pub use aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query};
+    pub use aqua_reactive::{
+        Deps, EffectHandle, FlushReport, ReadSignal, Resource, ResourceState, Scope, Stored,
+        Tracked, WriteSignal,
+    };
+}
+
+pub mod style {
+    pub use aqua_core::{Insets, Oklch, Point, Rect, Size, Srgba8};
+    pub use aqua_ui::style::{
+        auto, pct, px, Axis, Border, Length, Paint, Shadow, ShadowLayer, Style, Typography,
+    };
+    pub use aqua_ui::{
+        AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent,
+    };
+}
+
+pub mod motion {
+    pub use aqua_ui::motion::{
+        Animate, Easing, Motion, MotionTheme, MotionToken, Presence, SpringParams,
+    };
+}
+
+pub mod window {
+    pub use crate::backdrop::{
+        Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, WindowsBackdrop,
+    };
+    pub use crate::config::{Titlebar, Window};
+    pub use aqua_protocol::chrome::{CaptionControl, CaptionRegion, DragRegions};
+}
+
+pub mod platform {
+    pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
+    pub use aqua_protocol::prefs::{
+        PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,
+    };
+    pub use aqua_protocol::{BadgeError, DisplayInfo, TaskbarBadge};
+    pub use aqua_shell::notifications::{
+        AppIdentity, Notification, NotificationAction, NotificationError, NotificationResponse,
+    };
+    pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
+    pub use aqua_shell::services::{Clipboard, ClipboardBackend};
+    pub use aqua_shell::{AppId, AppIdError};
+}
+
+pub mod gpu {
+    pub use aqua_graph::{CompiledShader, CustomPassSpec, CustomShaderId};
+}
+
+pub mod assets {
+    pub use crate::images::{
+        ImageAssetBudget, ImageAssetError, ImageAssetStats, ImageAssets, ImageHandle, ImageStatus,
+        ImageSubscription,
+    };
+}
 
 pub mod prelude {
     pub use crate::images::{
@@ -64,17 +137,16 @@ pub mod prelude {
     pub use crate::native::platform::shell::icon::{file_icon, FileIcon};
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     pub use crate::{
-        auto, fr, pct, px, ui, App, AppCtx, Application, Aqua, AquaConfig, AquaUserEvent, Axis,
-        CaptionControl, CaptionRegion, Collection, Column, ColumnBuilder, ColumnWidth, Config,
-        Context, DragRegions, Error, ExternalFrame, IntoView, List, LiveList, Material, Program,
-        ReactiveView, ResolvedMaterial, Style, Table, Theme, Titlebar, Typography, UiApp,
-        UiAppError, Window,
+        auto, fr, pct, provide_theme, px, ui_builders as ui, App, AppCtx, AppTheme, Appearance,
+        Application, Aqua, AquaConfig, AquaUserEvent, Axis, Backdrop, CaptionControl,
+        CaptionRegion, Collection, Column, ColumnBuilder, ColumnWidth, Config, Container, Context,
+        Deps, DragRegions, Element, Error, ExternalFrame, IntoView, LinuxBackdrop, List, LiveList,
+        MacosBackdrop, Material, Program, ReactiveView, ReadSignal, ResolvedMaterial, Scope,
+        Stored, Style, Table, Theme, ThemeHandle, Titlebar, Tracked, Typography, UiApp, UiAppError,
+        Vibrancy, When, Window, WindowsBackdrop, WriteSignal,
     };
     pub use aqua_core::image::*;
-    pub use aqua_core::scene::{
-        GpuiSnapshotTransition, GpuiSourceSnapshotTransition, GpuiTextColorMap, SnapshotTransition,
-        TextColorMap, TextRasterMode,
-    };
+    pub use aqua_core::scene::{SnapshotTransition, TextColorMap, TextRasterMode};
     pub use aqua_core::vector::*;
     pub use aqua_core::{
         CursorIcon, DisplayItem, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId,

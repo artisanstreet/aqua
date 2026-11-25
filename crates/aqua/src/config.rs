@@ -248,10 +248,24 @@ impl Window {
         self
     }
 
-    /// Authoring material. Last call wins.
     #[must_use]
     pub fn material(mut self, material: Material) -> Self {
         self.material = material;
+        self
+    }
+
+    #[must_use]
+    pub fn backdrop(mut self, backdrop: crate::backdrop::Backdrop) -> Self {
+        self.material = match backdrop.resolve_window_material() {
+            WindowMaterial::Solid => Material::Solid,
+            _ => Material::Glass,
+        };
+        self
+    }
+
+    #[must_use]
+    pub fn appearance(mut self, appearance: crate::theme::Appearance) -> Self {
+        self.theme = appearance.into_chrome();
         self
     }
 

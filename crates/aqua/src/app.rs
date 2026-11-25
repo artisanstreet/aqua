@@ -184,6 +184,13 @@ impl App {
         Self::prepare(self.config.unwrap_or_default(), &prefs, setup)?.run()
     }
 
+    pub fn run_scope<E>(self, setup: impl FnOnce(&Scope) -> E) -> Result<(), Error>
+    where
+        E: Into<Element>,
+    {
+        self.run(|cx| cx.program(|scope| setup(scope).into()))
+    }
+
     /// The exact preparation [`App::run`] executes: resolve → construct →
     /// motion policy → setup → mount. Internal tests drive this same
     /// function headless — there is no parallel fake pipeline.

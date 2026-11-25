@@ -479,6 +479,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "default_fallback_index_path",
             "system_font_directories",
             "weight_distance_order",
+            "raster",
             "testing",
         ],
     ),

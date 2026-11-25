@@ -1,0 +1,556 @@
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeBitmap {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NativeGlyph {
+    Gray(NativeBitmap),
+    SubpixelRgb(NativeBitmap),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonitorTextParams {
+    pub gamma: f32,
+    pub enhanced_contrast: f32,
+    pub grayscale_enhanced_contrast: f32,
+    pub clear_type_level: f32,
+    pub subpixel_rgb: bool,
+}
+
+impl Default for MonitorTextParams {
+    fn default() -> Self {
+        Self {
+            gamma: 1.8,
+            enhanced_contrast: 0.5,
+            grayscale_enhanced_contrast: 1.0,
+            clear_type_level: 1.0,
+            subpixel_rgb: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NativeRasterRequest<'a> {
+    pub font_data: &'a [u8],
+    pub face_index: u32,
+    pub glyph_id: u16,
+    pub size_px: f32,
+    pub subpixel_x: f32,
+    pub prefer_subpixel: bool,
+}
+
+#[cfg(windows)]
+mod platform {
+    use std::collections::HashMap;
+    use std::mem::ManuallyDrop;
+
+    use windows::core::{IUnknown, Interface};
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::DirectWrite::*;
+    use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+
+    use super::{MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest};
+
+    pub struct Impl {
+        factory: IDWriteFactory5,
+        loader: IDWriteInMemoryFontFileLoader,
+        faces: HashMap<(usize, u32), (IDWriteFontFace, IDWriteFontFile)>,
+        params: MonitorTextParams,
+    }
+
+    impl Impl {
+        pub fn new() -> Option<Self> {
+            unsafe {
+                let factory: IDWriteFactory5 =
+                    DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?;
+                let loader = factory.CreateInMemoryFontFileLoader().ok()?;
+                factory.RegisterFontFileLoader(&loader).ok()?;
+                let params = query_monitor_params(&factory).unwrap_or_default();
+                Some(Self {
+                    factory,
+                    loader,
+                    faces: HashMap::new(),
+                    params,
+                })
+            }
+        }
+
+        pub fn monitor_params(&self) -> MonitorTextParams {
+            self.params
+        }
+
+        fn face(&mut self, data: &[u8], face_index: u32) -> Option<IDWriteFontFace> {
+            let key = (data.as_ptr() as usize, face_index);
+            if let Some((face, _)) = self.faces.get(&key) {
+                return Some(face.clone());
+            }
+            unsafe {
+                let file = self
+                    .loader
+                    .CreateInMemoryFontFileReference(
+                        &self.factory,
+                        data.as_ptr().cast(),
+                        u32::try_from(data.len()).ok()?,
+                        None::<&IUnknown>,
+                    )
+                    .ok()?;
+                let mut supported = Default::default();
+                let mut file_type = Default::default();
+                let mut face_type = Default::default();
+                let mut count = 0;
+                file.Analyze(
+                    &mut supported,
+                    &mut file_type,
+                    Some(&mut face_type),
+                    &mut count,
+                )
+                .ok()?;
+                if !supported.as_bool() || face_index >= count {
+                    return None;
+                }
+                let face = self
+                    .factory
+                    .CreateFontFace(
+                        face_type,
+                        &[Some(file.clone())],
+                        face_index,
+                        DWRITE_FONT_SIMULATIONS_NONE,
+                    )
+                    .ok()?;
+                self.faces.insert(key, (face.clone(), file));
+                Some(face)
+            }
+        }
+
+        pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
+            let face = self.face(req.font_data, req.face_index)?;
+            let use_subpixel =
+                req.prefer_subpixel && self.params.subpixel_rgb && self.params.clear_type_level > 0.0;
+            let aa_mode = if use_subpixel {
+                DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE
+            } else {
+                DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE
+            };
+            let texture_type = if use_subpixel {
+                DWRITE_TEXTURE_CLEARTYPE_3x1
+            } else {
+                DWRITE_TEXTURE_ALIASED_1x1
+            };
+            let glyph_id = req.glyph_id;
+            let advance = req.size_px;
+            unsafe {
+                let mut run = DWRITE_GLYPH_RUN {
+                    fontFace: ManuallyDrop::new(Some(face)),
+                    fontEmSize: req.size_px,
+                    glyphCount: 1,
+                    glyphIndices: &glyph_id,
+                    glyphAdvances: &advance,
+                    ..Default::default()
+                };
+                let analysis = self.factory.CreateGlyphRunAnalysis(
+                    &run,
+                    None,
+                    DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                    DWRITE_GRID_FIT_MODE_ENABLED,
+                    aa_mode,
+                    req.subpixel_x,
+                    0.0,
+                );
+                ManuallyDrop::drop(&mut run.fontFace);
+                let analysis = analysis.ok()?;
+                let bounds = analysis.GetAlphaTextureBounds(texture_type).ok()?;
+                let width = u32::try_from((bounds.right - bounds.left).max(0)).ok()?;
+                let height = u32::try_from((bounds.bottom - bounds.top).max(0)).ok()?;
+                if width == 0 || height == 0 {
+                    return None;
+                }
+                let bpp = if use_subpixel { 3usize } else { 1usize };
+                let mut data = vec![0u8; width as usize * height as usize * bpp];
+                analysis
+                    .CreateAlphaTexture(texture_type, &bounds, &mut data)
+                    .ok()?;
+                let bitmap = NativeBitmap {
+                    left: bounds.left,
+                    top: -bounds.top,
+                    width,
+                    height,
+                    data,
+                };
+                Some(if use_subpixel {
+                    NativeGlyph::SubpixelRgb(bitmap)
+                } else {
+                    NativeGlyph::Gray(bitmap)
+                })
+            }
+        }
+    }
+
+    impl Drop for Impl {
+        fn drop(&mut self) {
+            self.faces.clear();
+            unsafe {
+                let _ = self.factory.UnregisterFontFileLoader(&self.loader);
+            }
+        }
+    }
+
+    unsafe fn query_monitor_params(factory: &IDWriteFactory5) -> Option<MonitorTextParams> {
+        let hmonitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let raw = factory.CreateMonitorRenderingParams(hmonitor).ok()?;
+        let params: IDWriteRenderingParams1 = raw.cast().ok()?;
+        let geometry = params.GetPixelGeometry();
+        Some(MonitorTextParams {
+            gamma: params.GetGamma(),
+            enhanced_contrast: params.GetEnhancedContrast(),
+            grayscale_enhanced_contrast: params.GetGrayscaleEnhancedContrast(),
+            clear_type_level: params.GetClearTypeLevel(),
+            subpixel_rgb: geometry != DWRITE_PIXEL_GEOMETRY_FLAT,
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use std::collections::HashMap;
+    use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
+
+    use libloading::{Library, Symbol};
+
+    use super::{MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest};
+
+    type FtError = c_int;
+    type FtLibrary = *mut c_void;
+    type FtFace = *mut c_void;
+
+    const FT_LOAD_DEFAULT: i32 = 0;
+    const FT_LOAD_TARGET_LIGHT: i32 = 1 << 16;
+    const FT_LOAD_TARGET_LCD: i32 = 3 << 16;
+    const FT_RENDER_MODE_NORMAL: u32 = 0;
+    const FT_RENDER_MODE_LCD: u32 = 3;
+
+    #[repr(C)]
+    struct FtBitmap {
+        rows: c_uint,
+        width: c_uint,
+        pitch: c_int,
+        buffer: *const c_uchar,
+        num_grays: u16,
+        pixel_mode: c_uchar,
+        palette_mode: c_uchar,
+        palette: *mut c_void,
+    }
+
+    #[repr(C)]
+    struct FtGlyphMetrics {
+        width: c_long,
+        height: c_long,
+        hori_bearing_x: c_long,
+        hori_bearing_y: c_long,
+        hori_advance: c_long,
+        vert_bearing_x: c_long,
+        vert_bearing_y: c_long,
+        vert_advance: c_long,
+    }
+
+    #[repr(C)]
+    struct FtVector {
+        x: c_long,
+        y: c_long,
+    }
+
+    #[repr(C)]
+    struct FtGlyphSlotRec {
+        library: FtLibrary,
+        face: FtFace,
+        next: *mut FtGlyphSlotRec,
+        glyph_index: c_uint,
+        generic_data: *mut c_void,
+        generic_finalizer: *mut c_void,
+        metrics: FtGlyphMetrics,
+        linear_hori_advance: c_long,
+        linear_vert_advance: c_long,
+        advance: FtVector,
+        format: u32,
+        bitmap: FtBitmap,
+        bitmap_left: c_int,
+        bitmap_top: c_int,
+    }
+
+    #[repr(C)]
+    struct FtFaceRecPrefix {
+        num_faces: c_long,
+        face_index: c_long,
+        face_flags: c_long,
+        style_flags: c_long,
+        num_glyphs: c_long,
+        family_name: *mut c_char,
+        style_name: *mut c_char,
+        num_fixed_sizes: c_int,
+        available_sizes: *mut c_void,
+        num_charmaps: c_int,
+        charmaps: *mut c_void,
+        generic_data: *mut c_void,
+        generic_finalizer: *mut c_void,
+        bbox: [c_long; 4],
+        units_per_em: u16,
+        ascender: i16,
+        descender: i16,
+        height: i16,
+        max_advance_width: i16,
+        max_advance_height: i16,
+        underline_position: i16,
+        underline_thickness: i16,
+        glyph: *mut FtGlyphSlotRec,
+    }
+
+    struct FtApi {
+        _lib: Library,
+        init: unsafe extern "C" fn(*mut FtLibrary) -> FtError,
+        done: unsafe extern "C" fn(FtLibrary) -> FtError,
+        new_memory_face:
+            unsafe extern "C" fn(FtLibrary, *const u8, c_long, c_long, *mut FtFace) -> FtError,
+        done_face: unsafe extern "C" fn(FtFace) -> FtError,
+        set_char_size: unsafe extern "C" fn(FtFace, c_long, c_long, c_uint, c_uint) -> FtError,
+        load_glyph: unsafe extern "C" fn(FtFace, c_uint, i32) -> FtError,
+        render_glyph: unsafe extern "C" fn(*mut FtGlyphSlotRec, u32) -> FtError,
+    }
+
+    impl FtApi {
+        fn load() -> Option<Self> {
+            unsafe {
+                let lib = Library::new("libfreetype.so.6").ok()?;
+                let init: Symbol<unsafe extern "C" fn(*mut FtLibrary) -> FtError> =
+                    lib.get(b"FT_Init_FreeType\0").ok()?;
+                let done: Symbol<unsafe extern "C" fn(FtLibrary) -> FtError> =
+                    lib.get(b"FT_Done_FreeType\0").ok()?;
+                let new_memory_face: Symbol<
+                    unsafe extern "C" fn(
+                        FtLibrary,
+                        *const u8,
+                        c_long,
+                        c_long,
+                        *mut FtFace,
+                    ) -> FtError,
+                > = lib.get(b"FT_New_Memory_Face\0").ok()?;
+                let done_face: Symbol<unsafe extern "C" fn(FtFace) -> FtError> =
+                    lib.get(b"FT_Done_Face\0").ok()?;
+                let set_char_size: Symbol<
+                    unsafe extern "C" fn(FtFace, c_long, c_long, c_uint, c_uint) -> FtError,
+                > = lib.get(b"FT_Set_Char_Size\0").ok()?;
+                let load_glyph: Symbol<unsafe extern "C" fn(FtFace, c_uint, i32) -> FtError> =
+                    lib.get(b"FT_Load_Glyph\0").ok()?;
+                let render_glyph: Symbol<
+                    unsafe extern "C" fn(*mut FtGlyphSlotRec, u32) -> FtError,
+                > = lib.get(b"FT_Render_Glyph\0").ok()?;
+                let (
+                    init,
+                    done,
+                    new_memory_face,
+                    done_face,
+                    set_char_size,
+                    load_glyph,
+                    render_glyph,
+                ) = (
+                    *init,
+                    *done,
+                    *new_memory_face,
+                    *done_face,
+                    *set_char_size,
+                    *load_glyph,
+                    *render_glyph,
+                );
+                Some(Self {
+                    _lib: lib,
+                    init,
+                    done,
+                    new_memory_face,
+                    done_face,
+                    set_char_size,
+                    load_glyph,
+                    render_glyph,
+                })
+            }
+        }
+    }
+
+    pub struct Impl {
+        api: FtApi,
+        library: FtLibrary,
+        faces: HashMap<(usize, u32), FtFace>,
+    }
+
+    impl Impl {
+        pub fn new() -> Option<Self> {
+            let api = FtApi::load()?;
+            let mut library: FtLibrary = std::ptr::null_mut();
+            if unsafe { (api.init)(&mut library) } != 0 || library.is_null() {
+                return None;
+            }
+            Some(Self {
+                api,
+                library,
+                faces: HashMap::new(),
+            })
+        }
+
+        pub fn monitor_params(&self) -> MonitorTextParams {
+            MonitorTextParams {
+                subpixel_rgb: true,
+                ..MonitorTextParams::default()
+            }
+        }
+
+        fn face(&mut self, data: &[u8], face_index: u32) -> Option<FtFace> {
+            let key = (data.as_ptr() as usize, face_index);
+            if let Some(face) = self.faces.get(&key) {
+                return Some(*face);
+            }
+            let mut face: FtFace = std::ptr::null_mut();
+            let err = unsafe {
+                (self.api.new_memory_face)(
+                    self.library,
+                    data.as_ptr(),
+                    data.len() as c_long,
+                    face_index as c_long,
+                    &mut face,
+                )
+            };
+            if err != 0 || face.is_null() {
+                return None;
+            }
+            self.faces.insert(key, face);
+            Some(face)
+        }
+
+        pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
+            let face = self.face(req.font_data, req.face_index)?;
+            let size_26_6 = (req.size_px * 64.0).round() as c_long;
+            if unsafe { (self.api.set_char_size)(face, 0, size_26_6, 72, 72) } != 0 {
+                return None;
+            }
+            let load_flags = if req.prefer_subpixel {
+                FT_LOAD_DEFAULT | FT_LOAD_TARGET_LCD
+            } else {
+                FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT
+            };
+            if unsafe { (self.api.load_glyph)(face, c_uint::from(req.glyph_id), load_flags) } != 0 {
+                return None;
+            }
+            let slot = unsafe { (*(face as *const FtFaceRecPrefix)).glyph };
+            if slot.is_null() {
+                return None;
+            }
+            let render_mode = if req.prefer_subpixel {
+                FT_RENDER_MODE_LCD
+            } else {
+                FT_RENDER_MODE_NORMAL
+            };
+            if unsafe { (self.api.render_glyph)(slot, render_mode) } != 0 {
+                return None;
+            }
+            unsafe {
+                let slot_ref = &*slot;
+                let bmp = &slot_ref.bitmap;
+                if bmp.buffer.is_null() || bmp.rows == 0 || bmp.width == 0 {
+                    return None;
+                }
+                let pitch = bmp.pitch.unsigned_abs() as usize;
+                let rows = bmp.rows as usize;
+                let row_bytes = bmp.width as usize;
+                let mut data = Vec::with_capacity(rows * row_bytes);
+                for y in 0..rows {
+                    let src_row = std::slice::from_raw_parts(bmp.buffer.add(y * pitch), row_bytes);
+                    data.extend_from_slice(src_row);
+                }
+                if req.prefer_subpixel && bmp.width % 3 == 0 {
+                    Some(NativeGlyph::SubpixelRgb(NativeBitmap {
+                        left: slot_ref.bitmap_left,
+                        top: slot_ref.bitmap_top,
+                        width: bmp.width / 3,
+                        height: bmp.rows,
+                        data,
+                    }))
+                } else {
+                    Some(NativeGlyph::Gray(NativeBitmap {
+                        left: slot_ref.bitmap_left,
+                        top: slot_ref.bitmap_top,
+                        width: bmp.width,
+                        height: bmp.rows,
+                        data,
+                    }))
+                }
+            }
+        }
+    }
+
+    impl Drop for Impl {
+        fn drop(&mut self) {
+            for (_, face) in self.faces.drain() {
+                unsafe {
+                    let _ = (self.api.done_face)(face);
+                }
+            }
+            unsafe {
+                let _ = (self.api.done)(self.library);
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    const _UNUSED: c_ulong = 0;
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+mod platform {
+    use super::{MonitorTextParams, NativeGlyph, NativeRasterRequest};
+
+    pub struct Impl;
+
+    impl Impl {
+        pub fn new() -> Option<Self> {
+            None
+        }
+
+        pub fn monitor_params(&self) -> MonitorTextParams {
+            MonitorTextParams::default()
+        }
+
+        pub fn rasterize(&mut self, _req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
+            None
+        }
+    }
+}
+
+pub struct NativeRasterizer {
+    inner: Option<platform::Impl>,
+}
+
+impl Default for NativeRasterizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NativeRasterizer {
+    pub fn new() -> Self {
+        Self {
+            inner: platform::Impl::new(),
+        }
+    }
+
+    pub fn monitor_params(&self) -> MonitorTextParams {
+        self.inner
+            .as_ref()
+            .map_or_else(MonitorTextParams::default, platform::Impl::monitor_params)
+    }
+
+    pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
+        self.inner.as_mut()?.rasterize(req)
+    }
+}

@@ -63,6 +63,20 @@ fn into_raster(image: GlyphImage) -> GlyphRaster {
             top: bitmap.top,
             coverage: bitmap.data,
         }),
+        GlyphImage::SubpixelRgb(bitmap) => {
+            let mut rgba = Vec::with_capacity(bitmap.width as usize * bitmap.height as usize * 4);
+            for rgb in bitmap.data.chunks_exact(3) {
+                let alpha = rgb[0].max(rgb[1]).max(rgb[2]);
+                rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
+            }
+            GlyphRaster::Color(ColorGlyphBitmap {
+                width: bitmap.width,
+                height: bitmap.height,
+                left: bitmap.left,
+                top: bitmap.top,
+                premultiplied_rgba: rgba,
+            })
+        }
         GlyphImage::Color(bitmap) => GlyphRaster::Color(ColorGlyphBitmap {
             width: bitmap.width,
             height: bitmap.height,
@@ -76,6 +90,14 @@ fn into_raster(image: GlyphImage) -> GlyphRaster {
 impl GlyphResolver {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn native() -> Self {
+        Self {
+            interned: FastMap::default(),
+            faces: Vec::new(),
+            rasterizer: Rasterizer::native(),
+        }
     }
 
     pub fn key(&mut self, key: &RasterKey) -> GlyphKey {

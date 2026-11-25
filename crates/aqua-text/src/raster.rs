@@ -50,19 +50,23 @@ impl Bitmap {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GlyphImage {
     Mask(Bitmap),
+    SubpixelRgb(Bitmap),
     Color(Bitmap),
 }
 
 impl GlyphImage {
     pub fn bitmap(&self) -> &Bitmap {
         match self {
-            GlyphImage::Mask(bitmap) | GlyphImage::Color(bitmap) => bitmap,
+            GlyphImage::Mask(bitmap)
+            | GlyphImage::SubpixelRgb(bitmap)
+            | GlyphImage::Color(bitmap) => bitmap,
         }
     }
 
     pub fn bytes_per_pixel(&self) -> usize {
         match self {
             GlyphImage::Mask(_) => 1,
+            GlyphImage::SubpixelRgb(_) => 3,
             GlyphImage::Color(_) => 4,
         }
     }
@@ -221,17 +225,83 @@ fn mask_from_commands(
     })
 }
 
-#[derive(Default)]
-pub struct Rasterizer;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RasterBackend {
+    #[default]
+    Zeno,
+    Native,
+}
+
+pub struct Rasterizer {
+    backend: RasterBackend,
+    native: Option<aqua_fonts_system::raster::NativeRasterizer>,
+}
+
+impl Default for Rasterizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl Rasterizer {
     pub fn new() -> Self {
-        Self
+        Self {
+            backend: RasterBackend::Zeno,
+            native: None,
+        }
+    }
+
+    pub fn native() -> Self {
+        Self {
+            backend: RasterBackend::Native,
+            native: Some(aqua_fonts_system::raster::NativeRasterizer::new()),
+        }
+    }
+
+    pub fn monitor_params(&self) -> Option<aqua_fonts_system::raster::MonitorTextParams> {
+        self.native
+            .as_ref()
+            .map(aqua_fonts_system::raster::NativeRasterizer::monitor_params)
     }
 
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {
         let entry = fonts.entry_with(key.font_id, key.weight, key.stretch, key.synthetic_italic)?;
         let size = key.size_px();
+        if self.backend == RasterBackend::Native
+            && !entry.has_color()
+            && !key.synthetic_italic
+            && !entry.synthetic_bold()
+            && let Some(native) = self.native.as_mut()
+        {
+            let req = aqua_fonts_system::raster::NativeRasterRequest {
+                font_data: entry.data(),
+                face_index: entry.face_index(),
+                glyph_id: key.glyph_id,
+                size_px: size,
+                subpixel_x: f32::from(key.subpixel) / f32::from(SUBPIXEL_STEPS),
+                prefer_subpixel: true,
+            };
+            if let Some(glyph) = native.rasterize(&req) {
+                return Some(match glyph {
+                    aqua_fonts_system::raster::NativeGlyph::Gray(b) => GlyphImage::Mask(Bitmap {
+                        left: b.left,
+                        top: b.top,
+                        width: b.width,
+                        height: b.height,
+                        data: b.data,
+                    }),
+                    aqua_fonts_system::raster::NativeGlyph::SubpixelRgb(b) => {
+                        GlyphImage::SubpixelRgb(Bitmap {
+                            left: b.left,
+                            top: b.top,
+                            width: b.width,
+                            height: b.height,
+                            data: b.data,
+                        })
+                    }
+                });
+            }
+        }
         entry.with_font(|font| {
             let glyph = GlyphId::new(u32::from(key.glyph_id));
             if entry.has_color() {

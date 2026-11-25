@@ -12,6 +12,13 @@ testing = []
 skrifa = "0.46.2"
 memmap2 = "0.9"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Gdi",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libloading = "0.8"
 thiserror = "2"

@@ -91,18 +91,11 @@ impl<T: 'static> ReadSignal<T> {
                 self.node
             );
         }
-        let cell = lookup_cell::<T>(self.runtime, self.node).unwrap_or_else(|| {
-            panic!(
-                "aqua-reactive: with() on dead signal node {:?}",
-                self.node
-            )
-        });
+        let cell = lookup_cell::<T>(self.runtime, self.node)
+            .unwrap_or_else(|| panic!("aqua-reactive: with() on dead signal node {:?}", self.node));
         let guard = cell.borrow();
         if guard.disposed {
-            panic!(
-                "aqua-reactive: with() on dead signal node {:?}",
-                self.node
-            );
+            panic!("aqua-reactive: with() on dead signal node {:?}", self.node);
         }
         f(&guard.value)
     }
@@ -292,7 +285,10 @@ impl<T: 'static> Stored<T> {
         });
         let guard = cell.borrow();
         if guard.disposed {
-            panic!("aqua-reactive: Stored::with() on disposed node {:?}", self.node);
+            panic!(
+                "aqua-reactive: Stored::with() on disposed node {:?}",
+                self.node
+            );
         }
         f(&guard.value)
     }
@@ -336,9 +332,8 @@ impl<T: Clone + 'static> Stored<T> {
     }
 
     pub fn get(&self) -> T {
-        self.try_get().unwrap_or_else(|| {
-            panic!("aqua-reactive: Stored::get() on dead node {:?}", self.node)
-        })
+        self.try_get()
+            .unwrap_or_else(|| panic!("aqua-reactive: Stored::get() on dead node {:?}", self.node))
     }
 }
 

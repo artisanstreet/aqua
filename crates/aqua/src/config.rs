@@ -123,6 +123,37 @@ pub enum Material {
     Glass,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WindowTitlebar {
+    Native,
+    Overlay { height: Length },
+    Hidden,
+}
+
+pub struct TitlebarOptions {
+    mode: Titlebar,
+    height: Option<Length>,
+}
+
+impl From<WindowTitlebar> for TitlebarOptions {
+    fn from(value: WindowTitlebar) -> Self {
+        match value {
+            WindowTitlebar::Native => Titlebar::Native.into(),
+            WindowTitlebar::Hidden => Titlebar::Hidden.into(),
+            WindowTitlebar::Overlay { height } => Self {
+                mode: Titlebar::Overlay,
+                height: Some(height),
+            },
+        }
+    }
+}
+
+impl From<Titlebar> for TitlebarOptions {
+    fn from(mode: Titlebar) -> Self {
+        Self { mode, height: None }
+    }
+}
+
 /// Authoring window builder: all fields private, setters consume and return
 /// `Self` for chaining. Setters never panic and never touch the OS/GPU —
 /// invalid values are stored and reported by [`Config::resolve`].
@@ -283,8 +314,12 @@ impl Window {
     /// [`Config::resolve`]: legacy `decorations(false)` stays fully
     /// frameless and wins over any mode. Last call wins.
     #[must_use]
-    pub fn titlebar(mut self, titlebar: Titlebar) -> Self {
-        self.titlebar = titlebar;
+    pub fn titlebar(mut self, titlebar: impl Into<TitlebarOptions>) -> Self {
+        let titlebar = titlebar.into();
+        self.titlebar = titlebar.mode;
+        if let Some(height) = titlebar.height {
+            self.titlebar_height = height;
+        }
         self
     }
 

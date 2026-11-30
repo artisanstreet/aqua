@@ -76,7 +76,7 @@ impl Custom {
     }
 
     pub fn available(&self) -> bool {
-        self.compiler.ready().is_some()
+        aqua_shaders::find_spirv("vs_custom").is_some() || self.compiler.ready().is_some()
     }
 
     fn compiler(&self, what: &'static str) -> Result<&Compiler, Error> {

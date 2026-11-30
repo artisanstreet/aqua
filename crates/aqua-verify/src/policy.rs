@@ -496,13 +496,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     ),
     (
         "aqua-shaders",
-        &[
-            "Stage",
-            "Blob",
-            "find_dxbc",
-            "find_spirv",
-            "find_msl",
-        ],
+        &["Stage", "Blob", "find_dxbc", "find_spirv", "find_msl"],
     ),
     (
         "aqua-oracle-dwrite",

@@ -2201,6 +2201,7 @@ fn effect_keys(bindings: &[ElementBinding]) -> Vec<aqua_reactive::NodeId> {
             | ElementBinding::ValueText(_)
             | ElementBinding::OnInput { .. }
             | ElementBinding::Cursor(_)
+            | ElementBinding::Accelerator(_)
             | ElementBinding::Shortcut(_)
             | ElementBinding::OnAction { .. }
             | ElementBinding::Focusable
@@ -2447,6 +2448,7 @@ fn apply_bindings(
             ElementBinding::Cursor(cursor) => {
                 tree.set_cursor_bound(id, cursor);
             }
+            ElementBinding::Accelerator(shortcut) => tree.bind_accelerator(id, shortcut),
             ElementBinding::Shortcut(shortcut) => {
                 tree.bind_shortcut_bound(id, shortcut);
             }

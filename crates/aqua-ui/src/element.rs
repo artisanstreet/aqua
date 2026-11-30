@@ -431,6 +431,7 @@ pub enum ElementBinding {
     },
     Cursor(aqua_core::CursorIcon),
     Shortcut(Shortcut),
+    Accelerator(Shortcut),
 
     SubscribeText(ReadSignal<String>),
 
@@ -1557,7 +1558,7 @@ impl Button {
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
         let mut bindings = vec![ElementBinding::Focusable];
-        bindings.extend(self.shortcuts.drain(..).map(ElementBinding::Shortcut));
+        bindings.extend(self.shortcuts.drain(..).map(ElementBinding::Accelerator));
         if let Some(on_activate) = self.on_activate.take() {
             bindings.push(ElementBinding::OnAction {
                 kind: ActionKind::Activate,

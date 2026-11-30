@@ -148,6 +148,11 @@ fn stage_nth(label: &str, counter: &std::sync::atomic::AtomicU32, limit: u32) {
 
 fn window_options() -> WindowOptions {
     let options = WindowOptions::from_env();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let options = WindowOptions {
+        compiler: gpu::scene::ShaderCompiler::Disabled,
+        ..options
+    };
     #[cfg(windows)]
     let options = match std::env::var_os("AQUA_D3D11_PREVENT_THREADING") {
         None => WindowOptions {

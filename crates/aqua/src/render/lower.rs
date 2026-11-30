@@ -2856,7 +2856,13 @@ impl Lowering {
             .as_ref()
             .map(|receiver| receiver.try_iter().collect())
             .unwrap_or_default();
-        updates.into_iter().for_each(|update| match update {
+        for update in updates {
+            self.apply_external(update);
+        }
+    }
+
+    pub fn apply_external(&mut self, update: ExternalUpdate) {
+        match update {
             ExternalUpdate::Image {
                 layer,
                 width,
@@ -2876,7 +2882,7 @@ impl Lowering {
             }
             ExternalUpdate::Clear(color) => self.clear = color,
             ExternalUpdate::TextRaster(mode) => self.set_text_raster(mode),
-        });
+        }
     }
 
     fn retire_reshaped_paths(&mut self) {

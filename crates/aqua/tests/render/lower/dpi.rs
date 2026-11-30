@@ -119,7 +119,7 @@ fn painted_text_fits_encoded_measured_bounds_at_each_device_scale() {
         let laid = layout.laid_out().unwrap();
         assert!(
             (laid.size.0 / scale - measured.w).abs() <= 1.0,
-            "shaped logical width must agree with GPUI measurement"
+            "shaped logical width must agree with the layout measurement"
         );
         for (painted, glyph) in painted
             .iter()

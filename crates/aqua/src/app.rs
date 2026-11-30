@@ -176,7 +176,15 @@ impl App {
     /// never executes the factory. Any setup panic becomes [`Error::Init`]
     /// after disposing the host; any mount failure becomes [`Error::Mount`]
     /// after disposing the host.
-    pub fn run_with_context<V>(self, setup: impl FnOnce(&Context) -> V) -> Result<(), Error>
+    #[cfg(feature = "host")]
+    pub fn run_with_context<V: IntoView>(
+        self,
+        setup: impl FnOnce(&Context) -> V,
+    ) -> Result<(), Error> {
+        self.run_view(setup)
+    }
+
+    fn run_view<V>(self, setup: impl FnOnce(&Context) -> V) -> Result<(), Error>
     where
         V: IntoView,
     {
@@ -184,6 +192,7 @@ impl App {
         Self::prepare(self.config.unwrap_or_default(), &prefs, setup)?.run()
     }
 
+    #[cfg(feature = "host")]
     pub fn into_runtime(self) -> Result<Aqua, Error> {
         let prefs = query_preferences();
         let resolved = self
@@ -202,7 +211,7 @@ impl App {
     where
         E: Into<Element>,
     {
-        self.run_with_context(|cx| cx.program(|scope| setup(&crate::Scope(scope.clone())).into()))
+        self.run_view(|cx| cx.program(|scope| setup(&crate::Scope(scope.clone())).into()))
     }
 
     /// The exact preparation [`App::run`] executes: resolve → construct →

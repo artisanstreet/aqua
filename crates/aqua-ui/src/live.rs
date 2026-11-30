@@ -34,7 +34,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
         collection: Collection<K, T>,
         row: impl Fn(&Scope, K, ReadSignal<Rc<T>>) -> Element + 'static,
     ) -> Self {
-        let source = collection.clone();
+        let source = collection;
         let structure = collection.structure();
         Self {
             collection,
@@ -51,7 +51,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
         query: Query<K, T, S>,
         row: impl Fn(&Scope, K, ReadSignal<Rc<T>>) -> Element + 'static,
     ) -> Self {
-        let collection = query.collection().clone();
+        let collection = *query.collection();
         let structure = query.revision();
         Self {
             collection,
@@ -105,8 +105,8 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> MountBinding for LiveList
         tree.install_region(
             node,
             Box::new(MountedList {
-                collection: self.collection.clone(),
-                structure: self.structure.clone(),
+                collection: self.collection,
+                structure: self.structure,
                 keys: self.keys.clone(),
                 row: self.row.clone(),
                 styles: self.styles.clone(),
@@ -234,7 +234,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> MountedRegion for Mounted
             .collect();
         let descriptor = CollectionDescriptor::new(
             Rc::new(Source {
-                collection: self.collection.clone(),
+                collection: self.collection,
                 keys,
                 incarnations,
                 row: self.row.clone(),

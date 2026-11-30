@@ -87,7 +87,7 @@ impl Custom {
     }
 
     pub fn available(&self) -> bool {
-        self.compiler.ready().is_some()
+        aqua_shaders::find_msl("vs_custom").is_some() || self.compiler.ready().is_some()
     }
 
     fn toolchain(&self, what: &'static str) -> Result<Arc<Toolchain>, Error> {

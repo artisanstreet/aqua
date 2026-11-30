@@ -9,6 +9,13 @@ use aqua_reactive::{ReadSignal, Scope as ReactiveScope, Stored, WriteSignal};
 use aqua_shell::notifications::{AppIdentity, Notification, NotificationError};
 use aqua_shell::services::ClipboardError;
 
+#[cfg(target_os = "linux")]
+use aqua_portal::notifications::NotificationCenter;
+#[cfg(target_os = "macos")]
+use aqua_shell_appkit::notifications::NotificationCenter;
+#[cfg(windows)]
+use aqua_shell_win32::notifications::NotificationCenter;
+
 use crate::native::platform::shell;
 use crate::{Appearance, ResolvedConfig};
 
@@ -166,7 +173,7 @@ pub struct Platform {
 
 pub struct Notifications {
     identity: Result<AppIdentity, NotificationError>,
-    center: Option<crate::prelude::NotificationCenter>,
+    center: Option<NotificationCenter>,
 }
 
 #[derive(Clone, Copy)]
@@ -177,7 +184,7 @@ impl NotificationService {
         self.0.update(|state| {
             if state.center.is_none() {
                 let identity = state.identity.clone()?;
-                state.center = Some(crate::prelude::NotificationCenter::new(
+                state.center = Some(NotificationCenter::new(
                     identity,
                     std::sync::Arc::new(|_| {}),
                 )?);
@@ -284,8 +291,11 @@ impl Platform {
     pub fn dialogs(self) -> DialogService {
         DialogService(self.dialogs)
     }
-    pub fn open(self, target: shell::open::OpenTarget) -> Result<(), shell::open::OpenError> {
-        target.execute()
+    pub fn open(
+        self,
+        target: Result<shell::open::OpenTarget, shell::open::OpenError>,
+    ) -> Result<(), shell::open::OpenError> {
+        target?.execute()
     }
     pub(crate) fn bind(self, sender: crate::mailbox::Sender<()>) {
         self.dialogs.get().borrow_mut().wake = Some(sender);

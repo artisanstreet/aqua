@@ -49,29 +49,29 @@ if [[ -z "$dxc" || ! -x "$dxc" ]]; then
 else
   dxc_version=$("$dxc" --version 2>&1 | head -n1)
   fact dxc_version "$dxc_version"
-  if "$dxc" -spirv -fspv-target-env=vulkan1.1 -fvk-use-dx-layout -T ps_6_0 -E ps_quad \
-    "$root/crates/aqua-shaders/hlsl/quad.hlsl" -Fo "$work/ps_quad.spv" >"$work/dxc.log" 2>&1; then
+  if "$dxc" -spirv -fspv-target-env=vulkan1.1 -fvk-use-dx-layout -T ps_6_0 -E winter_sky \
+    "$root/crates/aqua-gpu-vulkan/tests/fixtures/editor/winter_sky.hlsl" -Fo "$work/winter_sky.spv" >"$work/dxc.log" 2>&1; then
     report ok "dxc -spirv ($dxc_version)"
   else
-    report missing "dxc with SPIR-V codegen" "$dxc could not compile ps_quad: $(head -n3 "$work/dxc.log" | tr '\n' ' ')"
+    report missing "dxc with SPIR-V codegen" "$dxc could not compile winter_sky: $(head -n3 "$work/dxc.log" | tr '\n' ' ')"
   fi
 fi
 
-if [[ -f "$work/ps_quad.spv" ]] && command -v spirv-val >/dev/null 2>&1; then
-  if spirv-val --target-env vulkan1.1 "$work/ps_quad.spv" >"$work/val.log" 2>&1; then
-    report ok "spirv-val accepts ps_quad"
+if [[ -f "$work/winter_sky.spv" ]] && command -v spirv-val >/dev/null 2>&1; then
+  if spirv-val --target-env vulkan1.1 "$work/winter_sky.spv" >"$work/val.log" 2>&1; then
+    report ok "spirv-val accepts winter_sky"
   else
-    report missing spirv-val "ps_quad is invalid SPIR-V: $(head -n3 "$work/val.log" | tr '\n' ' ')"
+    report missing spirv-val "winter_sky is invalid SPIR-V: $(head -n3 "$work/val.log" | tr '\n' ' ')"
   fi
 fi
 
-if [[ -f "$work/ps_quad.spv" ]] && command -v spirv-cross >/dev/null 2>&1; then
-  if spirv-cross --msl --msl-version 20300 "$work/ps_quad.spv" --output "$work/ps_quad.metal" >"$work/cross.log" 2>&1; then
+if [[ -f "$work/winter_sky.spv" ]] && command -v spirv-cross >/dev/null 2>&1; then
+  if spirv-cross --msl --msl-version 20300 "$work/winter_sky.spv" --output "$work/winter_sky.metal" >"$work/cross.log" 2>&1; then
     fact spirv_cross_msl ok
     report ok "spirv-cross --msl ($(command -v spirv-cross))"
-    if xcrun -sdk macosx metal -c "$work/ps_quad.metal" -o "$work/ps_quad.air" >"$work/metal.log" 2>&1; then
+    if xcrun -sdk macosx metal -c "$work/winter_sky.metal" -o "$work/winter_sky.air" >"$work/metal.log" 2>&1; then
       fact offline_metal_compiler ok
-      report ok "xcrun metal compiles the cross-compiled ps_quad"
+      report ok "xcrun metal compiles the cross-compiled winter_sky"
     else
       fact offline_metal_compiler "$(head -n2 "$work/metal.log" | tr '\n' ' ')"
       report missing "xcrun metal" "$(head -n2 "$work/metal.log" | tr '\n' ' ')" fact

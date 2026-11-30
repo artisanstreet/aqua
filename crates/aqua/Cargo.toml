@@ -50,11 +50,13 @@ aqua-a11y-ax = { path = "../aqua-a11y-ax" }
 aqua-gpu-metal = { path = "../aqua-gpu-metal" }
 
 [features]
+host = []
 testing = []
 probe-allocator = []
 profile-alloc = []
 
 [dev-dependencies]
+aqua = { path = ".", features = ["host"] }
 taffy = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 

@@ -1,66 +1,88 @@
-pub use aqua_core::{ColorProfile, EditingConventions};
-pub mod app;
-pub mod backdrop;
-pub mod coalesce;
-pub mod config;
-pub mod debug;
-pub mod error;
-pub mod factory;
-pub mod images;
-pub mod inbox;
-pub mod keys;
-pub mod latency;
-pub mod mailbox;
-pub mod mem_probe;
-pub mod native;
-pub mod native_window;
-pub mod paste;
-pub mod profile;
-pub mod render;
-pub mod runtime;
+macro_rules! host_module {
+    ($name:ident) => {
+        #[cfg(feature = "host")]
+        pub mod $name;
+        #[cfg(not(feature = "host"))]
+        #[allow(dead_code, unused_imports)]
+        mod $name;
+    };
+}
+macro_rules! host_export {
+    ($($item:tt)*) => {
+        #[cfg(feature = "host")]
+        pub use $($item)*;
+        #[cfg(not(feature = "host"))]
+        #[allow(unused_imports)]
+        pub(crate) use $($item)*;
+    };
+}
+
+host_export!(aqua_core::{ColorProfile, EditingConventions});
+host_module!(app);
+host_module!(backdrop);
+host_module!(coalesce);
+host_module!(config);
+host_module!(debug);
+host_module!(error);
+host_module!(factory);
+host_module!(images);
+host_module!(inbox);
+host_module!(keys);
+host_module!(latency);
+host_module!(mailbox);
+host_module!(mem_probe);
+host_module!(native);
+host_module!(native_window);
+host_module!(paste);
+host_module!(profile);
+host_module!(render);
+host_module!(runtime);
 mod services;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod theme;
-pub mod ui_app;
-pub mod worker;
+host_module!(ui_app);
+host_module!(worker);
 
-pub use app::{App, Context, IntoView, Program, ReactiveView};
-pub use aqua_protocol::chrome::{CaptionControl, CaptionRegion, DragRegions};
-pub use aqua_protocol::PhysicalPosition;
-pub use aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query};
-pub use aqua_reactive::{Deps, EffectHandle, ReadSignal, Stored, Tracked, WriteSignal};
-pub use aqua_shell::{AppId, AppIdError};
-pub use aqua_ui::element::{Container, Element};
-pub use aqua_ui::live::LiveList;
-pub use aqua_ui::motion::{
+pub use app::App;
+host_export!(app::{Context, IntoView, Program, ReactiveView});
+host_export!(aqua_protocol::chrome::{CaptionControl, CaptionRegion, DragRegions});
+host_export!(aqua_protocol::PhysicalPosition);
+host_export!(aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query});
+host_export!(aqua_reactive::{Deps, EffectHandle, ReadSignal, Stored, Tracked, WriteSignal});
+host_export!(aqua_shell::{AppId, AppIdError});
+host_export!(aqua_ui::element::{Container, Element});
+host_export!(aqua_ui::live::LiveList);
+host_export!(aqua_ui::motion::{
     Animate, Easing, Motion, MotionTheme, MotionToken, Presence, SpringParams,
-};
+});
 pub use aqua_ui::program as property;
-pub use aqua_ui::region::When;
-pub use backdrop::{Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, WindowsBackdrop};
-pub use config::{
-    AquaConfig, Config, ConfigError, Material, ResolvedConfig, ResolvedMaterial, Theme, Titlebar,
-    Window,
-};
+host_export!(aqua_ui::region::When);
+pub use backdrop::Backdrop;
+host_export!(backdrop::{LinuxBackdrop, MacosBackdrop, Vibrancy, WindowsBackdrop});
+pub use config::{Config, Window, WindowTitlebar as Titlebar};
+host_export!(config::{
+    AquaConfig, ConfigError, Material, ResolvedConfig, ResolvedMaterial,
+});
 pub use error::Error;
-pub use factory::{fr, Column, ColumnBuilder, ColumnWidth, List, MotionKit, Table};
-pub use inbox::AquaUserEvent;
-pub use runtime::{
+host_export!(factory::{fr, Column, ColumnBuilder, ColumnWidth, List, MotionKit, Table});
+host_export!(inbox::AquaUserEvent);
+host_export!(runtime::{
     run_headless_externals, AccessSink, AppCtx, Application, Aqua, ExternalFileDrag, ExternalFrame,
     ImeSink,
-};
+});
 pub use services::Scope;
-pub use theme::{provide_theme, AppTheme, Appearance, ThemeHandle};
-pub use ui_app::{UiApp, UiAppError};
+pub use theme::{Appearance, Theme};
+host_export!(theme::{provide_theme, AppTheme, ThemeHandle});
+host_export!(ui_app::{UiApp, UiAppError});
 
-pub use aqua_protocol::{Instant, RuntimeInput, RuntimeOutput};
-pub use aqua_runtime::Scheduler;
+host_export!(aqua_protocol::{Instant, RuntimeInput, RuntimeOutput});
+host_export!(aqua_runtime::Scheduler);
 
-pub use aqua_ui::element::ui as ui_builders;
-pub use aqua_ui::style::{auto, pct, px, Axis, Style, Typography};
-pub use aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer};
-pub use aqua_ui::ActivationSource;
+host_export!(aqua_ui::element::ui as ui_builders);
+host_export!(aqua_ui::style::{auto, pct, px, Axis, Style, Typography});
+host_export!(aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer});
+host_export!(aqua_ui::ActivationSource);
 
 pub mod ui {
     pub struct TextInput;
@@ -113,6 +135,7 @@ pub mod style {
 }
 
 pub mod motion {
+    pub use aqua_ui::motion::SpringParams as Spring;
     pub use aqua_ui::motion::{
         Animate, Easing, Motion, MotionTheme, MotionToken, Presence, SpringParams,
     };
@@ -120,13 +143,16 @@ pub mod motion {
 
 pub mod window {
     pub use crate::backdrop::{Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, WindowsBackdrop};
-    pub use crate::config::{Titlebar, Window};
+    pub use crate::config::{Window, WindowTitlebar as Titlebar};
     pub use crate::services::{ResolvedBackdrop, WindowState};
     pub use aqua_protocol::chrome::{CaptionControl, CaptionRegion, DragRegions};
+    pub use aqua_protocol::PhysicalPosition;
 }
 
 pub mod input {
-    pub use aqua_core::{Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent};
+    pub use aqua_core::{
+        InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent,
+    };
     pub use aqua_ui::input::{DragPayload, Shortcut};
 }
 
@@ -175,6 +201,7 @@ macro_rules! include_shader {
 pub mod gpu {
     pub use aqua_core::shader::{CustomPass, FragmentShader, ReferenceShader};
     pub use aqua_graph::{CompiledShader, CustomPassSpec, CustomShaderId};
+    pub use aqua_protocol::SurfaceId as SurfaceHandle;
 }
 
 pub mod assets {
@@ -184,7 +211,9 @@ pub mod assets {
     };
 }
 
+#[cfg(feature = "host")]
 pub mod prelude {
+    pub use crate::config::{Theme, Titlebar};
     pub use crate::images::{
         ImageAssetBudget, ImageAssetError, ImageAssets, ImageHandle, ImageStatus,
         ImageSubscription, ManagedUiApp,
@@ -198,8 +227,8 @@ pub mod prelude {
         CaptionRegion, Collection, Column, ColumnBuilder, ColumnWidth, Config, Container, Context,
         Deps, DragRegions, Element, Error, ExternalFrame, IntoView, LinuxBackdrop, List, LiveList,
         MacosBackdrop, Material, Program, ReactiveView, ReadSignal, ResolvedMaterial, Scope,
-        Stored, Style, Table, Theme, ThemeHandle, Titlebar, Tracked, Typography, UiApp, UiAppError,
-        Vibrancy, When, Window, WindowsBackdrop, WriteSignal,
+        Stored, Style, Table, ThemeHandle, Tracked, Typography, UiApp, UiAppError, Vibrancy, When,
+        Window, WindowsBackdrop, WriteSignal,
     };
     pub use aqua_core::image::*;
     pub use aqua_core::scene::{SnapshotTransition, TextColorMap, TextRasterMode};
@@ -255,7 +284,7 @@ pub mod prelude {
     pub use aqua_ui::popup::{PopupFocus, PopupOptions};
 }
 
-pub use images::{
+host_export!(images::{
     ImageAssetBudget, ImageAssetError, ImageAssetStats, ImageAssets, ImageHandle, ImageStatus,
     ImageSubscription, ManagedUiApp,
-};
+});

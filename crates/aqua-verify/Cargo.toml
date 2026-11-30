@@ -20,7 +20,7 @@ windows = { version = "0.62.2", features = [
 ] }
 
 [dev-dependencies]
-aqua = { path = "../aqua" }
+aqua = { path = "../aqua", features = ["host"] }
 aqua-core = { path = "../aqua-core" }
 aqua-kernels = { path = "../aqua-kernels" }
 aqua-motion = { path = "../aqua-motion" }

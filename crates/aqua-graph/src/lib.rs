@@ -20,10 +20,9 @@ pub use paint::{
 };
 pub use plan::{
     Barrier, Blend, ColorMatrix, CompiledShader, Coverage, CustomPassSpec, CustomShaderId, Extent,
-    FilterParams,
-    FramePlan, GlyphInstance, Gradient, GradientStop, ImageInstance, ImageMask, LoadOp, Pass,
-    PassKind, QuadInstance, ResourceState, ShaderId, ShadowCast, ShadowInstance, SolidColor,
-    SolidInstance, SpecConstant, TextureFormat, TextureHandle, TextureRef, TransientId,
+    FilterParams, FramePlan, GlyphInstance, Gradient, GradientStop, ImageInstance, ImageMask,
+    LoadOp, Pass, PassKind, QuadInstance, ResourceState, ShaderId, ShadowCast, ShadowInstance,
+    SolidColor, SolidInstance, SpecConstant, TextureFormat, TextureHandle, TextureRef, TransientId,
     TransientTexture,
 };
 pub use slug::SlugInstance;

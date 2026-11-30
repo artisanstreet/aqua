@@ -79,7 +79,7 @@ impl Backdrop {
             match self.windows {
                 WindowsBackdrop::Solid(_) => WindowMaterial::Solid,
                 WindowsBackdrop::Mica => WindowMaterial::Mica,
-                WindowsBackdrop::MicaAlt => WindowMaterial::MicaAlt,
+                WindowsBackdrop::MicaAlt => WindowMaterial::Tabbed,
                 WindowsBackdrop::Acrylic => WindowMaterial::Acrylic,
             }
         }

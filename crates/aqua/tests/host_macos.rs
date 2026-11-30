@@ -17,7 +17,7 @@ mod macos {
 
     use aqua::mailbox::Mailbox;
     use aqua::runtime::{AppCtx, Application};
-    use aqua::{px, Aqua, AquaConfig, Context, IntoView};
+    use aqua::{px, Aqua, AquaConfig, Scope};
     use aqua_a11y_ax::testing::Element;
     use aqua_core::{DisplayItem, InputEvent, Modifiers, Oklch, Rect};
     use aqua_protocol::{
@@ -300,9 +300,8 @@ mod macos {
         report("exited");
     }
 
-    fn field_view(cx: &Context) -> impl IntoView + use<> {
-        let (read, write) = cx.scope().signal(String::from("draft"));
-        let bump = write.clone();
+    fn field_view(scope: &Scope) -> aqua::ui::Element {
+        let (read, write) = scope.signal(String::from("draft"));
         aqua::ui::Container::new()
             .styles([aqua::style::Style::new()
                 .column()
@@ -311,7 +310,7 @@ mod macos {
             .child(
                 aqua::ui::Button::builder()
                     .styles([aqua::style::Style::new().width(px(160.0)).height(px(40.0))])
-                    .on_activate(move || bump.update(|text| text.push('!')))
+                    .on_activate(move || write.update(|text| text.push('!')))
                     .child(aqua::ui::Text::new("Press").build())
                     .build(),
             )

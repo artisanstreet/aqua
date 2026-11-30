@@ -492,11 +492,20 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "CompiledEntry",
             "compile_wgsl",
             "compile_file",
+            "compile_asset",
+            "compile_dir",
         ],
     ),
     (
         "aqua-shaders",
-        &["Stage", "Blob", "find_dxbc", "find_spirv", "find_msl"],
+        &[
+            "Stage",
+            "Blob",
+            "find_dxbc",
+            "find_spirv",
+            "find_msl",
+            "compiled",
+        ],
     ),
     (
         "aqua-oracle-dwrite",

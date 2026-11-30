@@ -47,7 +47,10 @@ fn rotation(radians: f32) -> Transform2D {
 }
 
 fn ink(frame: &support::Frame) -> f32 {
-    frame.pixels().map(|p| f32::from(p[3]) / 255.0).sum()
+    frame
+        .pixels()
+        .map(|[r, g, b, _]| aqua_graph::tone::luminance([r, g, b].map(|v| f32::from(v) / 255.0)))
+        .sum()
 }
 
 #[test]

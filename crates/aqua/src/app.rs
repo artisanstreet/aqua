@@ -1,7 +1,7 @@
 //! Root application builder: the canonical Aqua entry point.
 //!
 //! ```rust,no_run
-//! # use aqua::{App, Config, Window, Theme, Material, px};
+//! # use aqua::{App, Config, Window, Appearance, Material, px};
 //! # fn todo_app(cx: &aqua::Context) -> impl aqua::IntoView + use<> {
 //! #     aqua::ui::Text::new("tasks").build()
 //! # }
@@ -13,7 +13,7 @@
 //!                 .title("Aqua — Tasks")
 //!                 .size(px(760.0), px(560.0))
 //!                 .min_size(px(480.0), px(360.0))
-//!                 .theme(Theme::Dark)
+//!                 .appearance(Appearance::Dark)
 //!                 .material(Material::Glass),
 //!         ),
 //!     )
@@ -24,7 +24,7 @@
 //!
 //! `App` is pure until [`App::run`]: attaching a [`Config`] stores it, and
 //! all OS/GPU work happens inside `run`. The authoring builders (`Config`,
-//! `Window`, `Theme`, `Material`) and the resolve seam (`ResolvedConfig`,
+//! `Window`, `Appearance`, `Material`) and the resolve seam (`ResolvedConfig`,
 //! `ResolvedMaterial`, `ConfigError`) live in [`crate::config`] and are
 //! consumed here through `Config::resolve(&OsPreferences) ->
 //! Result<ResolvedConfig, ConfigError>` with `ResolvedConfig { runtime:

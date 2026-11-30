@@ -67,6 +67,7 @@ pub struct Custom {
     device: Arc<Device>,
     compiler: RuntimeCompiler,
     vertex: Option<Function>,
+    legacy_vertex: Option<Function>,
     fragments: HashMap<u64, Function>,
     pipelines: HashMap<(u64, usize), RenderPipeline>,
     registered: HashMap<CustomShaderId, Kernel>,
@@ -79,6 +80,7 @@ impl Custom {
             device: Arc::clone(device),
             compiler,
             vertex: None,
+            legacy_vertex: None,
             fragments: HashMap::new(),
             pipelines: HashMap::new(),
             registered: HashMap::new(),
@@ -123,19 +125,25 @@ impl Custom {
         self.library(&msl)
     }
 
-    fn vertex(&mut self) -> Result<Function, Error> {
+    fn vertex(&mut self, spec: &CustomPassSpec) -> Result<Function, Error> {
+        if spec.compiled.is_none() {
+            if let Some(vertex) = &self.legacy_vertex {
+                return Ok(vertex.clone());
+            }
+            self.toolchain("custom passes")?;
+            let vertex = self.function(VERTEX_SOURCE, "vs_custom", Stage::Vertex)?;
+            self.legacy_vertex = Some(vertex.clone());
+            return Ok(vertex);
+        }
         if let Some(vertex) = &self.vertex {
             return Ok(vertex.clone());
         }
-        let vertex = if let Some(blob) = aqua_shaders::find_msl("vs_custom") {
-            let source = String::from_utf8_lossy(blob.bytes).into_owned();
-            self.library(&Msl {
-                entry: blob.symbol.to_owned(),
-                source,
-            })?
-        } else {
-            self.function(VERTEX_SOURCE, "vs_custom", Stage::Vertex)?
-        };
+        let blob = aqua_shaders::find_msl("vs_custom")
+            .ok_or(Error::Unsupported("precompiled custom vertex shader"))?;
+        let vertex = self.library(&Msl {
+            entry: blob.symbol.to_owned(),
+            source: String::from_utf8_lossy(blob.bytes).into_owned(),
+        })?;
         self.vertex = Some(vertex.clone());
         Ok(vertex)
     }
@@ -149,7 +157,7 @@ impl Custom {
         if let Some(pipeline) = self.pipelines.get(&(key, format.0)) {
             return Ok(pipeline.clone());
         }
-        let vertex = self.vertex()?;
+        let vertex = self.vertex(spec)?;
         let fragment = match self.fragments.get(&key) {
             Some(fragment) => fragment.clone(),
             None => {
@@ -159,7 +167,6 @@ impl Custom {
                         source: compiled.msl.to_owned(),
                     })?
                 } else {
-                    self.toolchain("custom passes")?;
                     self.function(&spec.hlsl, &spec.entry, Stage::Pixel)?
                 };
                 self.fragments.insert(key, fragment.clone());

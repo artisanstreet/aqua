@@ -6,5 +6,6 @@ license.workspace = true
 description = "Build-time WGSL shader compiler for Aqua: compiles WGSL via naga to SPIR-V (Vulkan), MSL (Metal) and HLSL SM 5.0 (D3D11)"
 
 [dependencies]
-naga = { version = "29.0.4", features = ["wgsl-in", "spv-out", "msl-out", "hlsl-out"] }
+naga = { version = "29.0.4", features = ["wgsl-in", "spv-out", "msl-out"] }
+spirv-cross2 = { version = "0.7.2", default-features = false, features = ["hlsl"] }
 thiserror = "2"

@@ -30,8 +30,7 @@ const ENTRIES: &[(&str, &str)] = &[
 
 #[test]
 fn all_builtin_wgsl_shaders_compile_to_spirv_msl_and_hlsl() {
-    let wgsl_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../aqua-shaders/wgsl");
+    let wgsl_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../aqua-shaders/wgsl");
     for (file, entry) in ENTRIES {
         let path = wgsl_dir.join(file);
         for target in [Target::Spirv, Target::Msl, Target::HlslSm50] {
@@ -43,4 +42,22 @@ fn all_builtin_wgsl_shaders_compile_to_spirv_msl_and_hlsl() {
             );
         }
     }
+}
+
+#[test]
+fn d3d11_samples_from_the_texture_and_sampler_slots_the_device_binds() {
+    let wgsl = "
+        @group(0) @binding(19) var image: texture_2d<f32>;
+        @group(0) @binding(34) var filter_sampler: sampler;
+        @fragment fn sample_image(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+            return textureSampleLevel(image, filter_sampler, uv, 0.0);
+        }
+    ";
+    let compiled =
+        aqua_shader_build::compile_wgsl("sampler", wgsl, "sample_image", Target::HlslSm50)
+            .expect("compile the sampled image for D3D11");
+    let source = String::from_utf8(compiled.bytes).expect("HLSL is UTF-8");
+    assert!(source.contains("register(t3)"), "{source}");
+    assert!(source.contains("register(s2)"), "{source}");
+    assert!(!source.contains(", space"), "{source}");
 }

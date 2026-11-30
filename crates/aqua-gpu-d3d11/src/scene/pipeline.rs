@@ -113,7 +113,7 @@ fn shaders(kind: Kind) -> Shaders {
 
 fn element(index: u32) -> D3D11_INPUT_ELEMENT_DESC {
     D3D11_INPUT_ELEMENT_DESC {
-        SemanticName: s!("LOC"),
+        SemanticName: s!("TEXCOORD"),
         SemanticIndex: index,
         Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
         InputSlot: 0,

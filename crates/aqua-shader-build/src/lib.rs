@@ -2,12 +2,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use naga::back::hlsl;
 use naga::back::msl;
 use naga::back::spv;
 use naga::front::wgsl;
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use naga::{Module, ResourceBinding, ShaderStage};
+use spirv_cross2::{
+    compile::hlsl, spirv::ExecutionModel, targets::Hlsl, Compiler, SpirvCrossError,
+};
 use thiserror::Error;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +46,12 @@ pub enum BuildError {
         entry: String,
         message: String,
     },
-    #[error("HLSL emission failed for {name}/{entry}: {message}")]
+    #[error("HLSL emission failed for {name}/{entry}: {source}")]
     Hlsl {
         name: String,
         entry: String,
-        message: String,
+        #[source]
+        source: SpirvCrossError,
     },
     #[error("I/O error at {path}: {source}")]
     Io {
@@ -104,7 +107,10 @@ fn msl_resources() -> msl::EntryPointResources {
     let mut resources = BTreeMap::new();
     for b in 0..16u32 {
         resources.insert(
-            ResourceBinding { group: 0, binding: b },
+            ResourceBinding {
+                group: 0,
+                binding: b,
+            },
             msl::BindTarget {
                 buffer: Some(b as u8),
                 ..Default::default()
@@ -153,66 +159,32 @@ fn msl_resources() -> msl::EntryPointResources {
     }
 }
 
-fn hlsl_binding_map() -> hlsl::BindingMap {
-    let mut map = BTreeMap::new();
-    for b in 0..16u32 {
-        map.insert(
-            ResourceBinding { group: 0, binding: b },
-            hlsl::BindTarget {
-                space: 0,
-                register: b,
-                binding_array_size: None,
-                dynamic_storage_buffer_offsets_index: None,
-                restrict_indexing: false,
-            },
-        );
+fn hlsl_sm50(words: &[u32], stage: Stage) -> Result<Vec<u8>, SpirvCrossError> {
+    let mut compiler = Compiler::<Hlsl>::new(spirv_cross2::Module::from_words(words))?;
+    let execution_model = match stage {
+        Stage::Vertex => ExecutionModel::Vertex,
+        Stage::Fragment => ExecutionModel::Fragment,
+        Stage::Compute => ExecutionModel::GLCompute,
+    };
+    for (base, count) in [(0, 16), (16, 8), (32, 16), (48, 8)] {
+        for register in 0..count {
+            let slot = Some(hlsl::RegisterBinding { register, space: 0 });
+            compiler.add_resource_binding(
+                execution_model,
+                hlsl::ResourceBinding::from_qualified(0, base + register),
+                &hlsl::BindTarget {
+                    cbv: slot,
+                    srv: slot,
+                    sampler: slot,
+                    uav: slot,
+                },
+            )?;
+        }
     }
-    for t in 0..8u32 {
-        map.insert(
-            ResourceBinding {
-                group: 0,
-                binding: 16 + t,
-            },
-            hlsl::BindTarget {
-                space: 0,
-                register: t,
-                binding_array_size: None,
-                dynamic_storage_buffer_offsets_index: None,
-                restrict_indexing: false,
-            },
-        );
-    }
-    for s in 0..16u32 {
-        map.insert(
-            ResourceBinding {
-                group: 0,
-                binding: 32 + s,
-            },
-            hlsl::BindTarget {
-                space: 0,
-                register: s,
-                binding_array_size: None,
-                dynamic_storage_buffer_offsets_index: None,
-                restrict_indexing: false,
-            },
-        );
-    }
-    for u in 0..8u32 {
-        map.insert(
-            ResourceBinding {
-                group: 0,
-                binding: 48 + u,
-            },
-            hlsl::BindTarget {
-                space: 0,
-                register: u,
-                binding_array_size: None,
-                dynamic_storage_buffer_offsets_index: None,
-                restrict_indexing: false,
-            },
-        );
-    }
-    map
+    let mut options = hlsl::CompilerOptions::default();
+    options.shader_model = hlsl::HlslShaderModel::ShaderModel5_0;
+    options.use_entry_point_name = true;
+    Ok(compiler.compile(&options)?.as_ref().as_bytes().to_vec())
 }
 
 pub fn compile_wgsl(
@@ -225,7 +197,7 @@ pub fn compile_wgsl(
     let stage = entry_stage(&module, name, entry)?;
 
     let bytes = match target {
-        Target::Spirv => {
+        Target::Spirv | Target::HlslSm50 => {
             let options = spv::Options {
                 lang_version: (1, 3),
                 flags: spv::WriterFlags::LABEL_VARYINGS,
@@ -242,11 +214,15 @@ pub fn compile_wgsl(
                     message: e.to_string(),
                 }
             })?;
-            let mut out = Vec::with_capacity(words.len() * 4);
-            for w in words {
-                out.extend_from_slice(&w.to_le_bytes());
+            if target == Target::HlslSm50 {
+                hlsl_sm50(&words, to_stage(stage)).map_err(|source| BuildError::Hlsl {
+                    name: name.to_owned(),
+                    entry: entry.to_owned(),
+                    source,
+                })?
+            } else {
+                words.into_iter().flat_map(u32::to_le_bytes).collect()
             }
-            out
         }
         Target::Msl => {
             let mut per_entry_point_map = BTreeMap::new();
@@ -267,26 +243,6 @@ pub fn compile_wgsl(
                 })?;
             msl_source.into_bytes()
         }
-        Target::HlslSm50 => {
-            let options = hlsl::Options {
-                shader_model: hlsl::ShaderModel::V5_0,
-                binding_map: hlsl_binding_map(),
-                ..Default::default()
-            };
-            let pipeline = hlsl::PipelineOptions {
-                entry_point: Some((stage, entry.to_owned())),
-            };
-            let mut hlsl_source = String::new();
-            let mut writer = hlsl::Writer::new(&mut hlsl_source, &options, &pipeline);
-            writer
-                .write(&module, &info, None)
-                .map_err(|e| BuildError::Hlsl {
-                    name: name.to_owned(),
-                    entry: entry.to_owned(),
-                    message: e.to_string(),
-                })?;
-            hlsl_source.into_bytes()
-        }
     };
 
     Ok(CompiledEntry {
@@ -296,11 +252,7 @@ pub fn compile_wgsl(
     })
 }
 
-pub fn compile_file(
-    path: &Path,
-    entry: &str,
-    target: Target,
-) -> Result<CompiledEntry, BuildError> {
+pub fn compile_file(path: &Path, entry: &str, target: Target) -> Result<CompiledEntry, BuildError> {
     let source = fs::read_to_string(path).map_err(|source| BuildError::Io {
         path: path.to_path_buf(),
         source,

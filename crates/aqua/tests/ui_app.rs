@@ -55,7 +55,7 @@ fn two_way_edit_binding_roundtrip() {
     let (fonts, runs) = fonts_and_runs();
     let mut app = UiApp::new(fonts, runs);
     let (read, write) = app.scope().signal("hi".to_string());
-    let writer = write.clone();
+    let writer = write;
     app.mount(|_scope| {
         Container::builder()
             .child(UiText::builder().bind((read, write)).build())

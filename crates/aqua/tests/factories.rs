@@ -72,7 +72,7 @@ fn every_widget_factory_mounts() {
                     .child(aqua::ui::Text::new("frag").build())
                     .build(),
             )
-            .child(aqua::ui::Dynamic::new(sig.clone()).build())
+            .child(aqua::ui::Dynamic::new(sig).build())
             .child(aqua::ui::Media::new(image).build())
             .build()
     })
@@ -96,7 +96,7 @@ fn text_factory_takes_literals_and_signals() {
     app.mount(|_| {
         aqua::ui::Container::new()
             .child(aqua::ui::Text::new("literal").build())
-            .child(aqua::ui::Text::new(sig.clone()).build())
+            .child(aqua::ui::Text::new(sig).build())
             .build()
     })
     .unwrap();

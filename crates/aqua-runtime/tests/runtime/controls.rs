@@ -204,10 +204,10 @@ fn modal_bound_fields_survive_background_refresh_and_dispose_bindings_on_close()
                         .height(px(140.0))
                         .axis(Axis::Column),
                 )
-                .child(ui::Text::builder().arg(read.clone()).build())
+                .child(ui::Text::builder().arg(read).build())
                 .child(
                     ui::Text::builder()
-                        .bind((read.clone(), write.clone()))
+                        .bind((read, write))
                         .style(Style::new().width(px(220.0)).height(px(32.0)))
                         .build(),
                 )
@@ -639,7 +639,7 @@ fn popup_structural_results_update_without_losing_caret_and_stop_observing_when_
     use std::cell::Cell;
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     let (query, write) = runtime.scope().signal(String::new());
-    let after_close_write = write.clone();
+    let after_close_write = write;
     let builds = Rc::new(Cell::new(0));
     let observed = builds.clone();
     runtime
@@ -648,7 +648,7 @@ fn popup_structural_results_update_without_losing_caret_and_stop_observing_when_
                 .style(Style::new().width(px(120.0)).height(px(32.0)))
                 .child(ui::Text::builder().arg("palette").build())
                 .build()
-                .popup_reactive(PopupOptions::dialog(), (query.clone(),), move |(filter,)| {
+                .popup_reactive(PopupOptions::dialog(), (query,), move |(filter,)| {
                     observed.set(observed.get() + 1);
                     ui::Container::new()
                         .style(
@@ -659,7 +659,7 @@ fn popup_structural_results_update_without_losing_caret_and_stop_observing_when_
                         )
                         .child(
                             ui::Text::builder()
-                                .bind((query.clone(), write.clone()))
+                                .bind((query, write))
                                 .style(Style::new().width(px(240.0)).height(px(30.0)))
                                 .build()
                                 .with_key("query"),

@@ -13,7 +13,7 @@ fn diamond_is_glitch_free_and_coherent() {
     let c = scope.derive1(&a, |v| v * 100);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let seen_clone = seen.clone();
-    let d = scope.derive_tuple((b.clone(), c.clone()), move |(b, c)| {
+    let d = scope.derive_tuple((b, c), move |(b, c)| {
         seen_clone.borrow_mut().push((b, c));
         b + c
     });
@@ -70,7 +70,7 @@ fn derive_no_eq_always_notifies() {
     let (a, set_a) = scope.signal(0u8);
     let count = Rc::new(RefCell::new(0usize));
     let count_clone = count.clone();
-    let b = scope.derive_no_eq((a.clone(),), move |(v,)| {
+    let b = scope.derive_no_eq((a,), move |(v,)| {
         *count_clone.borrow_mut() += 1;
         NoEq(v)
     });
@@ -85,7 +85,7 @@ fn try_derive_error_recovery() {
     let rt = Runtime::new();
     let scope = rt.create_scope();
     let (divisor, set_divisor) = scope.signal(0i32);
-    let result = scope.try_derive((divisor.clone(),), |(d,)| {
+    let result = scope.try_derive((divisor,), |(d,)| {
         if d == 0 {
             Err("division by zero")
         } else {
@@ -108,18 +108,9 @@ fn select_switches_subscription() {
     let (key, set_key) = scope.signal(0usize);
     let (x, set_x) = scope.signal(10i32);
     let (y, set_y) = scope.signal(20i32);
-    let x_r = x.clone();
-    let y_r = y.clone();
-    let current = scope.select(
-        &key,
-        move |k| {
-            if *k == 0 {
-                x_r.clone()
-            } else {
-                y_r.clone()
-            }
-        },
-    );
+    let x_r = x;
+    let y_r = y;
+    let current = scope.select(&key, move |k| if *k == 0 { x_r } else { y_r });
     rt.flush();
     assert_eq!(current.get(), 10);
 
@@ -151,13 +142,13 @@ fn select_self_cycle_is_rejected_and_counted() {
     // The resolver hands out whatever the holder points at. It starts at a
     // harmless dummy; the test then aims it at a node downstream of sel.
     let downstream_holder: Rc<RefCell<aqua_reactive::ReadSignal<i32>>> =
-        Rc::new(RefCell::new(dummy.clone()));
+        Rc::new(RefCell::new(dummy));
     let holder_clone = downstream_holder.clone();
-    let sel = scope.select_no_eq(&key, move |_| holder_clone.borrow().clone());
+    let sel = scope.select_no_eq(&key, move |_| *holder_clone.borrow());
     // Wire downstream to depend on sel, then point the holder at downstream:
     // resolving now would subscribe sel -> downstream -> sel (a cycle).
-    let downstream = scope.derive_no_eq((sel.clone(),), |(v,)| v + 1);
-    *downstream_holder.borrow_mut() = downstream.clone();
+    let downstream = scope.derive_no_eq((sel,), |(v,)| v + 1);
+    *downstream_holder.borrow_mut() = downstream;
     let rejections_before = rt.stats().cycle_rejections;
     // Trigger re-resolution with a key change.
     set_key.set(1);

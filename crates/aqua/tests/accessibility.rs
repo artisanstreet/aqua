@@ -21,7 +21,7 @@ fn native_value_and_invoke_requests_update_the_real_bound_field_and_button() {
         Container::new()
             .child(
                 Text::builder()
-                    .bind((read.clone(), write))
+                    .bind((read, write))
                     .placeholder("Message")
                     .build(),
             )

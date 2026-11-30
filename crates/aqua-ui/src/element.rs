@@ -2065,7 +2065,7 @@ impl Dynamic {
         let children = std::mem::take(&mut self.children);
         let mut bindings = Vec::new();
         if let Some(source) = &self.source {
-            bindings.push(ElementBinding::SubscribeText(source.clone()));
+            bindings.push(ElementBinding::SubscribeText(*source));
         }
         Element {
             kind: ElementKind::Dynamic(std::boxed::Box::new(self)),
@@ -4147,13 +4147,8 @@ mod tests {
         // Own explicit wins; otherwise the parent chain applies.
         let el = Container::builder()
             .styles([Style::new().text_color(Oklch::BLACK).font_size(18.0)])
-            .child(Dynamic::builder().value(v.clone()).build())
-            .child(
-                Dynamic::builder()
-                    .value(v.clone())
-                    .text_color(Oklch::WHITE)
-                    .build(),
-            )
+            .child(Dynamic::builder().value(v).build())
+            .child(Dynamic::builder().value(v).text_color(Oklch::WHITE).build())
             .build();
         let specs = lower_specs(&el).unwrap();
         match &specs[0].children[0].kind {

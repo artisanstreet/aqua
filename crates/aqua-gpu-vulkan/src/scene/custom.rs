@@ -100,8 +100,11 @@ impl Custom {
         if let Some(blob) = aqua_shaders::find_spirv("vs_custom") {
             let words: Vec<u32> = blob
                 .bytes
-                .chunks_exact(4)
-                .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
                 .collect();
             let module = shader_module(&self.device, &words)?;
             self.vertex = Some(module);
@@ -129,8 +132,11 @@ impl Custom {
                 let entry = entry_name(compiled.entry)?;
                 let words: Vec<u32> = compiled
                     .spirv
-                    .chunks_exact(4)
-                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
                     .collect();
                 Module {
                     module: shader_module(&self.device, &words)?,

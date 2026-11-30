@@ -669,9 +669,7 @@ impl CollectionSource for LiveSource {
         }
     }
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
-        ui::Text::builder()
-            .value(self.sigs[index].0.clone())
-            .build()
+        ui::Text::builder().value(self.sigs[index].0).build()
     }
     fn header(&self, _layout: &CollectionLayout) -> Option<Element> {
         None
@@ -703,7 +701,7 @@ fn unmounted_rows_dispose_scopes() {
     let scope = rt.create_scope();
     let sigs: Rc<Vec<SigPair>> =
         Rc::new((0..N).map(|i| scope.signal(format!("sig-{i}"))).collect());
-    let writers: Vec<WriteSignal<String>> = sigs.iter().map(|(_, w)| w.clone()).collect();
+    let writers: Vec<WriteSignal<String>> = sigs.iter().map(|(_, w)| *w).collect();
     let source: Rc<dyn CollectionSource> = Rc::new(LiveSource { sigs });
     let mut tree = UiTree::new();
     let scope2 = rt.create_scope();
@@ -1328,7 +1326,7 @@ impl CollectionSource for EditSource {
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
         let k = self.items[index];
         let (r, w) = &self.sigs[k as usize];
-        ui::Text::builder().bind((r.clone(), w.clone())).build()
+        ui::Text::builder().bind((*r, *w)).build()
     }
     fn header(&self, _layout: &CollectionLayout) -> Option<Element> {
         None

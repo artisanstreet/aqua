@@ -11,13 +11,8 @@ use aqua_text::{Selection, SharedFonts, SharedRuns};
 fn field() -> (UiApp, ReadSignal<String>) {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     let (read, write) = app.scope().signal("hello world".to_owned());
-    app.mount(|_| {
-        Text::builder()
-            .bind((read.clone(), write))
-            .multiline(true)
-            .build()
-    })
-    .unwrap();
+    app.mount(|_| Text::builder().bind((read, write)).multiline(true).build())
+        .unwrap();
     let node = app.tree().root().unwrap();
     app.tree_mut().set_focused(Some(node));
     app.tree_mut()

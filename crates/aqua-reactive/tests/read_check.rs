@@ -8,7 +8,7 @@ fn declared_reads_pass() {
     let scope = rt.create_scope();
     let (a, _) = scope.signal(1);
     let (b, _) = scope.signal(2);
-    let deps = (a.clone(), b.clone());
+    let deps = (a, b);
     let sum = read_check::render_scope(&deps, || a.get() + b.get());
     assert_eq!(sum, 3);
 }
@@ -20,7 +20,7 @@ fn undeclared_read_names_creation_site() {
     let (declared, _) = scope.signal(1);
     let (forgotten, _) = scope.signal(2);
     let created_line = line!() - 1;
-    let deps = (declared.clone(),);
+    let deps = (declared,);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         read_check::render_scope(&deps, || forgotten.get())
     }));
@@ -40,7 +40,7 @@ fn derived_reads_are_checked_like_sources() {
     let scope = rt.create_scope();
     let (a, _) = scope.signal(1);
     let doubled = scope.derive1(&a, |v| v * 2);
-    let deps = (a.clone(),);
+    let deps = (a,);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         read_check::render_scope(&deps, || doubled.get())
     }));
@@ -54,7 +54,7 @@ fn reads_outside_render_and_in_unchecked_scopes_are_free() {
     let (a, _) = scope.signal(1);
     let (b, _) = scope.signal(2);
     assert_eq!(b.get(), 2);
-    let deps = (a.clone(),);
+    let deps = (a,);
     let value = read_check::render_scope(&deps, || {
         read_check::unchecked(|| {
             assert!(!read_check::in_render());
@@ -70,8 +70,8 @@ fn scopes_nest_and_restore() {
     let scope = rt.create_scope();
     let (a, _) = scope.signal(1);
     let (b, _) = scope.signal(2);
-    let outer = (a.clone(),);
-    let inner = (b.clone(),);
+    let outer = (a,);
+    let inner = (b,);
     read_check::render_scope(&outer, || {
         read_check::render_scope(&inner, || {
             b.get();

@@ -244,8 +244,8 @@ impl<T: Clone + PartialEq + 'static> WriteSignal<T> {
                         self.node
                     )
                 });
-                let is_eq = cell.borrow().value == value;
-                is_eq
+
+                cell.borrow().value == value
             }
             None => panic!("aqua-reactive: set_if_changed() after Runtime was dropped"),
         };

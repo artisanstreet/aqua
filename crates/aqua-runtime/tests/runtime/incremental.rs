@@ -467,7 +467,7 @@ fn virtual_conversation_keeps_offscreen_records_unsubscribed() {
     let unread = messages.count_where(&scope, |message| message.unread);
     let factories = Rc::new(Cell::new(0));
     let observed = factories.clone();
-    let list = LiveList::new(messages.clone(), move |owner, _, message| {
+    let list = LiveList::new(messages, move |owner, _, message| {
         observed.set(observed.get() + 1);
         let text = owner.derive_tuple((message,), |(message,)| message.text.clone());
         Text::new(text).width(700).height(32).build()
@@ -529,7 +529,7 @@ fn replacing_a_record_with_the_same_key_rebinds_the_mounted_row() {
     let mut runtime = runtime();
     let scope = runtime.scope().clone();
     let rows = Collection::new(&scope, [(1u32, "old".to_string())]).unwrap();
-    let list = LiveList::new(rows.clone(), |owner, _, record| {
+    let list = LiveList::new(rows, |owner, _, record| {
         let text = owner.derive_tuple((record,), |(text,)| (*text).clone());
         Text::new(text).build()
     })
@@ -573,7 +573,7 @@ fn query_lists_retain_rows_across_filter_changes_and_evict_removed_scopes() {
     )
     .unwrap();
     let query = messages.query(&scope, |message| message.unread, |_| 0u32);
-    let list = LiveList::query(query.clone(), |owner, _, record| {
+    let list = LiveList::query(query, |owner, _, record| {
         let text = owner.derive_tuple((record,), |(message,)| message.text.clone());
         Text::new(text).editable(true).width(700).height(32).build()
     })
@@ -609,7 +609,7 @@ fn nested_regions_realize_their_initial_branch_in_the_first_frame() {
                 outer,
                 move |_| {
                     aqua_ui::region::when(
-                        inner.clone(),
+                        inner,
                         |_| Text::new("nested").build(),
                         |_| Text::new("other").build(),
                     )
@@ -646,11 +646,11 @@ fn dynamic_regions_preserve_inherited_typography() {
         )],
     )
     .unwrap();
-    let source = messages.clone();
+    let source = messages;
     let region = aqua_ui::region::when(
         open,
         move |_| {
-            LiveList::new(source.clone(), |owner, _, record| {
+            LiveList::new(source, |owner, _, record| {
                 let text = owner.derive_tuple((record,), |(record,)| record.text.clone());
                 Text::new(text).build()
             })

@@ -174,9 +174,9 @@ fn action_button(label: &str, primary: bool, action: impl Fn() + 'static) -> Ele
 }
 
 fn todo_row(t: &Todo, todos_w: &aqua_reactive::WriteSignal<Vec<Todo>>) -> Element {
-    let toggle_write = todos_w.clone();
+    let toggle_write = *todos_w;
     let toggle_id = t.id;
-    let remove_write = todos_w.clone();
+    let remove_write = *todos_w;
     let remove_id = t.id;
     let title_style = if t.done { TITLE_DONE } else { TITLE_TODO };
     let row_style = if t.done { ROW_DONE } else { ROW_TODO };
@@ -217,9 +217,6 @@ fn todo_view(
     let (focused_r, focused_w) = scope.signal(false);
     let next_id = Rc::new(RefCell::new(1u64));
     let add: Rc<dyn Fn()> = {
-        let todos_w = todos_w.clone();
-        let draft_r = draft_r.clone();
-        let draft_w = draft_w.clone();
         Rc::new(move || {
             let title = draft_r.get().trim().to_string();
             if title.is_empty() {
@@ -243,7 +240,7 @@ fn todo_view(
         let count = format!("{done}/{total}");
         let add_submit = Rc::clone(&add);
         let add_click = Rc::clone(&add);
-        let focus_write = focused_w.clone();
+        let focus_write = focused_w;
         let field_style = if focused { FIELD_FOCUS } else { FIELD_IDLE };
 
         let header = aqua::ui::Container::new()
@@ -261,7 +258,7 @@ fn todo_view(
             .styles([FIELD_BOX, field_style])
             .child(
                 aqua::ui::Text::new("")
-                    .bind((draft_r.clone(), draft_w.clone()))
+                    .bind((draft_r, draft_w))
                     .styles([FIELD_TEXT])
                     .placeholder("New task")
                     .on_focus(move |value| {

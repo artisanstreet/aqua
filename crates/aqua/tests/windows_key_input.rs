@@ -11,7 +11,7 @@ fn field(multiline: bool, submitted: Rc<Cell<usize>>) -> (UiApp, ReadSignal<Stri
     let mut source = None;
     app.mount(|scope| {
         let (read, write) = scope.signal("abc".to_owned());
-        source = Some(read.clone());
+        source = Some(read);
         Text::builder()
             .bind((read, write))
             .multiline(multiline)

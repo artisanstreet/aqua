@@ -2526,7 +2526,7 @@ pub fn bind_text_editable(
     write: &WriteSignal<String>,
 ) -> aqua_reactive::EffectHandle {
     let handle = bind_text(scope, sink, node, read);
-    let w = write.clone();
+    let w = *write;
     tree.set_action_callback(
         node,
         ActionKind::TextChanged,
@@ -2608,7 +2608,7 @@ mod tests {
             .set_content(
                 &mut tree,
                 vec![ui::Container::builder()
-                    .child(ui::Text::builder().value(label.clone()).build())
+                    .child(ui::Text::builder().value(label).build())
                     .build()],
             )
             .unwrap();
@@ -2629,7 +2629,7 @@ mod tests {
         let mut view = View::new(scope, tree.command_sink());
         let content = || {
             vec![ui::Container::builder()
-                .child(ui::Text::builder().value(label.clone()).build())
+                .child(ui::Text::builder().value(label).build())
                 .build()]
         };
         view.set_content(&mut tree, content()).unwrap();
@@ -2684,9 +2684,7 @@ mod tests {
         let ids = view
             .set_content(
                 &mut tree,
-                vec![ui::Text::builder()
-                    .bind((text.clone(), _set_text.clone()))
-                    .build()],
+                vec![ui::Text::builder().bind((text, _set_text)).build()],
             )
             .unwrap();
         layout(&mut tree);
@@ -2756,18 +2754,8 @@ mod tests {
         let (b, set_b) = scope.signal(String::from("b"));
         let rows = |a: &ReadSignal<String>, b: &ReadSignal<String>| {
             vec![ui::Container::builder()
-                .child(
-                    ui::Text::builder()
-                        .value(a.clone())
-                        .build()
-                        .with_key("row-a"),
-                )
-                .child(
-                    ui::Text::builder()
-                        .value(b.clone())
-                        .build()
-                        .with_key("row-b"),
-                )
+                .child(ui::Text::builder().value(*a).build().with_key("row-a"))
+                .child(ui::Text::builder().value(*b).build().with_key("row-b"))
                 .build()]
         };
         let mut view = View::new(scope, tree.command_sink());
@@ -2779,18 +2767,8 @@ mod tests {
         view.set_content(
             &mut tree,
             vec![ui::Container::builder()
-                .child(
-                    ui::Text::builder()
-                        .value(b.clone())
-                        .build()
-                        .with_key("row-b"),
-                )
-                .child(
-                    ui::Text::builder()
-                        .value(a.clone())
-                        .build()
-                        .with_key("row-a"),
-                )
+                .child(ui::Text::builder().value(b).build().with_key("row-b"))
+                .child(ui::Text::builder().value(a).build().with_key("row-a"))
                 .build()],
         )
         .unwrap();
@@ -2816,10 +2794,7 @@ mod tests {
         let row_scope = scope.child();
         let mut view = View::new(scope, tree.command_sink());
         let ids = view
-            .set_content(
-                &mut tree,
-                vec![ui::Text::builder().value(label.clone()).build()],
-            )
+            .set_content(&mut tree, vec![ui::Text::builder().value(label).build()])
             .unwrap();
         layout(&mut tree);
         assert_eq!(text_of(&tree, ids[0]), "live");
@@ -2867,7 +2842,7 @@ mod tests {
         let mut view = View::new(scope, tree.command_sink());
         let row = |s: &ReadSignal<String>| {
             vec![ui::Container::builder()
-                .child(ui::Text::builder().value(s.clone()).build().with_key("k"))
+                .child(ui::Text::builder().value(*s).build().with_key("k"))
                 .build()]
         };
         let ids = view.set_content(&mut tree, row(&old_src)).unwrap();
@@ -2915,7 +2890,7 @@ mod tests {
             vec![ui::Container::builder()
                 .child(
                     ui::Text::builder()
-                        .value(outside.clone())
+                        .value(outside)
                         .build()
                         .with_key("outside"),
                 )
@@ -2970,7 +2945,7 @@ mod tests {
                         .with_key("u"),
                 )
                 .child(ui::Text::builder().arg(l).build().with_key("l"))
-                .child(ui::Text::builder().value(c.clone()).build().with_key("c"))
+                .child(ui::Text::builder().value(*c).build().with_key("c"))
                 .build()]
         };
         let ids = view
@@ -2993,7 +2968,7 @@ mod tests {
                 &mut tree,
                 vec![ui::Container::builder()
                     .child(ui::Text::builder().arg("v2").build().with_key("l"))
-                    .child(ui::Text::builder().value(s2.clone()).build().with_key("c"))
+                    .child(ui::Text::builder().value(s2).build().with_key("c"))
                     .child(
                         ui::Text::builder()
                             .arg("")
@@ -3115,8 +3090,8 @@ mod tests {
         let mut view = View::new(scope, tree.command_sink());
         let rows = |a: &ReadSignal<String>, b: &ReadSignal<String>| {
             vec![ui::Container::builder()
-                .child(ui::Text::builder().value(a.clone()).build().with_key("ra"))
-                .child(ui::Text::builder().value(b.clone()).build().with_key("rb"))
+                .child(ui::Text::builder().value(*a).build().with_key("ra"))
+                .child(ui::Text::builder().value(*b).build().with_key("rb"))
                 .build()]
         };
         view.set_content(&mut tree, rows(&a, &b)).unwrap();
@@ -3126,7 +3101,7 @@ mod tests {
         view.set_content(
             &mut tree,
             vec![ui::Container::builder()
-                .child(ui::Text::builder().value(a.clone()).build().with_key("ra"))
+                .child(ui::Text::builder().value(a).build().with_key("ra"))
                 .build()],
         )
         .unwrap();
@@ -3191,10 +3166,7 @@ mod tests {
         let (v, set_v) = scope.signal(String::from("d1"));
         let mut view = View::new(scope, tree.command_sink());
         let ids = view
-            .set_content(
-                &mut tree,
-                vec![ui::Dynamic::builder().value(v.clone()).build()],
-            )
+            .set_content(&mut tree, vec![ui::Dynamic::builder().value(v).build()])
             .unwrap();
         layout(&mut tree);
         assert_eq!(text_of(&tree, ids[0]), "d1");
@@ -3295,7 +3267,7 @@ mod tests {
         let content = || {
             vec![ui::Container::builder()
                 .styles([Style::new().text_color(aqua_core::Oklch::BLACK)])
-                .child(ui::Text::builder().value(label.clone()).build())
+                .child(ui::Text::builder().value(label).build())
                 .build()]
         };
         view.set_content(&mut tree, content()).unwrap();

@@ -8,7 +8,7 @@ fn main() {
     let scope = rt.create_scope();
     let (query, set_query) = scope.signal("ab".to_string());
     let search: aqua_reactive::Resource<Vec<String>, String, String> =
-        scope.resource((query.clone(),), |(q,)| q.clone());
+        scope.resource((query,), |(q,)| q.clone());
 
     let worker = Worker::new(|| {});
     let paint = |label: &str| {

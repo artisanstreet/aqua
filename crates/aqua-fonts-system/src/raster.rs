@@ -190,7 +190,7 @@ mod platform {
                     .ok()?;
                 if use_subpixel {
                     let level = self.params.clear_type_level.clamp(0.0, 1.0);
-                    for rgb in data.chunks_exact_mut(3) {
+                    for rgb in data.as_chunks_mut::<3>().0 {
                         if self.params.subpixel_bgr {
                             rgb.swap(0, 2);
                         }

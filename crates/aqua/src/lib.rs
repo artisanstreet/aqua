@@ -87,6 +87,10 @@ host_export!(aqua_ui::ActivationSource);
 pub mod ui {
     pub struct TextInput;
     impl TextInput {
+        #[expect(
+            clippy::new_ret_no_self,
+            reason = "TextInput constructs a bound Text builder"
+        )]
         pub fn new(
             value: (
                 aqua_reactive::ReadSignal<String>,

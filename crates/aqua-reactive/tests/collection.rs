@@ -166,7 +166,7 @@ fn reentrant_collection_edits_deliver_deltas_in_commit_order() {
     let runtime = Runtime::new();
     let scope = runtime.create_scope();
     let rows = Collection::new(&scope, [(1, 0)]).unwrap();
-    let nested = rows.clone();
+    let nested = rows;
     let observed = Rc::new(std::cell::RefCell::new(Vec::new()));
     let trace = observed.clone();
     rows.listen(&scope, move |delta| {
@@ -190,7 +190,7 @@ fn effect_driven_collection_updates_finish_in_the_same_flush() {
     let scope = runtime.create_scope();
     let rows = Collection::new(&scope, [(1, 0)]).unwrap();
     let record = rows.observe(&scope, &1).unwrap();
-    let nested = rows.clone();
+    let nested = rows;
     scope.subscribe(&record, move |value| {
         if *value == 1 {
             nested.update(&1, 2).unwrap();
@@ -230,7 +230,7 @@ fn derived_writes_are_rejected_before_collection_state_changes() {
     let scope = runtime.create_scope();
     let rows = Collection::new(&scope, [(1, 10)]).unwrap();
     let (trigger, _) = scope.signal(20);
-    let target = rows.clone();
+    let target = rows;
     let outcome = scope.derive_tuple((trigger,), move |(value,)| target.update(&1, value));
     assert!(matches!(
         outcome.get(),
@@ -249,11 +249,10 @@ fn dropping_the_runtime_releases_listeners_that_capture_their_collection() {
     let value = Rc::new(());
     let weak = Rc::downgrade(&value);
     let rows = Collection::new(&scope, [(1, value)]).unwrap();
-    let observed = rows.clone();
+    let observed = rows;
     rows.listen(&scope, move |_| {
         let _ = observed.len();
     });
-    drop(rows);
     drop(scope);
     drop(runtime);
     assert!(weak.upgrade().is_none());

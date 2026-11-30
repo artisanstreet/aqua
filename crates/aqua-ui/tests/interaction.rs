@@ -162,9 +162,9 @@ fn controlled_semantics_follow_signals_after_keyed_refresh() {
         vec![Container::new()
             .build()
             .with_key("control")
-            .aria_checked_signal(checked.clone())
-            .aria_expanded_signal(expanded.clone())
-            .aria_value_signal(value.clone())]
+            .aria_checked_signal(checked)
+            .aria_expanded_signal(expanded)
+            .aria_value_signal(value)]
     };
     let node = view.set_content(&mut tree, content()).unwrap()[0];
     tree.drain_commands();

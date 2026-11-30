@@ -163,7 +163,7 @@ fn table_element(
     let value_header_label = if ascending { "Value ▲" } else { "Value ▼" };
     let value_header = move || match &sort_w {
         Some(w) => {
-            let w = w.clone();
+            let w = *w;
             aqua::ui::Button::builder()
                 .on_activate(move || w.update(|v| *v = !*v))
                 .child(
@@ -313,7 +313,7 @@ fn collections_app(cx: &Context) -> impl IntoView + use<> {
     let (asc_r, asc_w) = cx.scope().signal(true);
     let rows = make_rows(TOTAL_ROWS);
     cx.view((asc_r,), move |(ascending,)| {
-        page_element(&rows, ascending, Some(asc_w.clone()))
+        page_element(&rows, ascending, Some(asc_w))
     })
 }
 

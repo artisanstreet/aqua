@@ -7,7 +7,7 @@ mod native {
     use std::time::{Duration, Instant};
 
     use aqua::config::Titlebar;
-    use aqua::{px, Aqua, Context, IntoView};
+    use aqua::{px, Context, IntoView};
     use serde_json::Value;
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -26,7 +26,7 @@ mod native {
 
     fn app(cx: &Context) -> impl IntoView + use<> {
         let (read, write) = cx.scope().signal(String::from("draft"));
-        let bump = write.clone();
+        let bump = write;
         aqua::ui::Container::new()
             .styles([aqua::style::Style::new()
                 .column()

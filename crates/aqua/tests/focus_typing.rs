@@ -27,13 +27,13 @@ fn characters_typed_one_by_one_into_a_field_whose_focus_rebuilds_the_view_arrive
     let (draft_r, draft_w) = app.scope().signal(String::new());
     let (focused_r, focused_w) = app.scope().signal(false);
     app.mount_reactive((focused_r,), move |(focused,)| {
-        let focus_write = focused_w.clone();
+        let focus_write = focused_w;
         let mark = if focused { "focused" } else { "idle" };
         aqua::ui::Container::new()
             .child(aqua::ui::Text::new(mark).build())
             .child(
                 aqua::ui::Text::new("")
-                    .bind((draft_r.clone(), draft_w.clone()))
+                    .bind((draft_r, draft_w))
                     .placeholder("New task")
                     .on_focus(move |value| {
                         focus_write.set_if_changed(value);

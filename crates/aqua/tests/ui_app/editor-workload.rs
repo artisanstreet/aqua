@@ -181,7 +181,7 @@ fn editor_conversation_workload_combines_virtualization_rich_text_selection_stre
     app.mount(|_| {
         view(
             &messages,
-            (composer_read.clone(), composer_write),
+            (composer_read, composer_write),
             rows_built.clone(),
         )
     })

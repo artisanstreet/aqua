@@ -95,7 +95,7 @@ fn main() -> Result<(), String> {
             .width(aqua::px(360.0))
             .child(
                 aqua::ui::Text::builder()
-                    .bind((read.clone(), write))
+                    .bind((read, write))
                     .width(aqua::px(320.0))
                     .height(aqua::px(48.0))
                     .build(),

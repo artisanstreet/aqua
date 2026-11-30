@@ -82,7 +82,7 @@ mod wayland {
 
     fn app(cx: &Context) -> impl IntoView + use<> {
         let (read, write) = cx.scope().signal(String::from("draft"));
-        let bump = write.clone();
+        let bump = write;
         aqua::ui::Container::new()
             .styles([aqua::style::Style::new()
                 .column()

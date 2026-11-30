@@ -86,7 +86,7 @@ impl MountBinding for Conditional {
         tree.install_region(
             node,
             Box::new(MountedConditional {
-                source: self.source.clone(),
+                source: self.source,
                 yes: self.yes.clone(),
                 no: self.no.clone(),
                 owner: scope.clone(),
@@ -184,6 +184,10 @@ impl Drop for MountedConditional {
 pub struct When;
 
 impl When {
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "When constructs a conditional Element directly"
+    )]
     pub fn new<Y, N>(
         source: ReadSignal<bool>,
         yes: impl Fn(&Scope) -> Y + 'static,

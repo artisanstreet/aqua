@@ -630,7 +630,7 @@ fn keyed_reorder_preserves_identity_and_edit_focus() {
             .key(|it: &Item| it.key)
             .row(move |it: &Item| {
                 let (r, w) = &sigs[it.sig];
-                aqua::ui::Text::new("").bind((r.clone(), w.clone())).build()
+                aqua::ui::Text::new("").bind((*r, *w)).build()
             })
             .build()
     };
@@ -1291,7 +1291,7 @@ fn live_signal_subscriptions_survive_window_updates_and_dispose_on_eviction() {
         aqua::ui::List::new()
             .items(items.iter().cloned())
             .key(|it: &SigItem| it.key)
-            .row(|it: &SigItem| aqua::ui::Text::new(it.read.clone()).build())
+            .row(|it: &SigItem| aqua::ui::Text::new(it.read).build())
             .virtualize()
             .build()
     })
@@ -1473,8 +1473,8 @@ fn nested_rows_inherit_typography_and_header_button_activates_on_press() {
     // Part B: header Button runs application code through a real press.
     let mut app = host();
     let (read, write) = app.scope().signal(0u32);
-    let w = write.clone();
-    let r = read.clone();
+    let w = write;
+    let r = read;
     let items: Vec<NameValue> = (0..4u64)
         .map(|i| NameValue {
             key: i,
@@ -1489,8 +1489,8 @@ fn nested_rows_inherit_typography_and_header_button_activates_on_press() {
             .columns([
                 aqua::ui::ColumnBuilder::new("name")
                     .header(move || {
-                        let wc = w.clone();
-                        let rc = r.clone();
+                        let wc = w;
+                        let rc = r;
                         aqua::ui::Button::builder()
                             .on_activate(move || {
                                 wc.set(rc.try_get().unwrap_or(0) + 1);

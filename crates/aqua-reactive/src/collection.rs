@@ -164,10 +164,10 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
     }
 
     pub fn revision(&self) -> ReadSignal<u64> {
-        self.revision.clone()
+        self.revision
     }
     pub fn structure(&self) -> ReadSignal<u64> {
-        self.shape.clone()
+        self.shape
     }
     pub fn shape_revision(&self) -> u64 {
         let Some(cell) = self.state.try_get() else {
@@ -194,9 +194,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         cell.borrow().order.keys()
     }
     pub fn key_at(&self, index: usize) -> Option<K> {
-        let Some(cell) = self.state.try_get() else {
-            return None;
-        };
+        let cell = self.state.try_get()?;
         cell.borrow().order.get(index).cloned()
     }
     pub fn get(&self, key: &K) -> Option<Rc<T>> {
@@ -207,9 +205,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         cell.borrow().rows.get(key).cloned()
     }
     pub fn incarnation(&self, key: &K) -> Option<u64> {
-        let Some(cell) = self.state.try_get() else {
-            return None;
-        };
+        let cell = self.state.try_get()?;
         cell.borrow().incarnations.get(key).copied()
     }
 
@@ -492,7 +488,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         let target = index.clone();
         let counter = Rc::new(std::cell::Cell::new(0u64));
         let update_counter = counter.clone();
-        let update_write = write.clone();
+        let update_write = write;
         let update_rules = rules.clone();
         self.listen(&owner, move |delta| {
             let rules = update_rules.borrow();
@@ -535,7 +531,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
             }
         });
         Query {
-            collection: self.clone(),
+            collection: *self,
             index: owner.stored(index),
             revision,
             write,
@@ -633,7 +629,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
                             value.clone(),
                             observers
                                 .values()
-                                .map(|observer| observer.write.clone())
+                                .map(|observer| observer.write)
                                 .collect::<Vec<_>>(),
                         )
                     }),
@@ -682,9 +678,11 @@ struct QueryRules<T, S> {
     sort_key: Box<dyn Fn(&T) -> S>,
 }
 
+type SortedIndex<S, K> = Rc<RefCell<BTreeSet<(S, K)>>>;
+
 pub struct Query<K, T, S> {
     collection: Collection<K, T>,
-    index: Stored<Rc<RefCell<BTreeSet<(S, K)>>>>,
+    index: Stored<SortedIndex<S, K>>,
     revision: ReadSignal<u64>,
     write: WriteSignal<u64>,
     counter: Stored<Rc<std::cell::Cell<u64>>>,
@@ -711,7 +709,7 @@ impl<K: Ord + Clone + 'static, T: 'static, S: Ord + Clone + 'static> Query<K, T,
             .collect()
     }
     pub fn revision(&self) -> ReadSignal<u64> {
-        self.revision.clone()
+        self.revision
     }
     pub fn collection(&self) -> &Collection<K, T> {
         &self.collection

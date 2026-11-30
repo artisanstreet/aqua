@@ -93,7 +93,7 @@ fn removal_disposes_row_and_stale_handles_fail() {
     let mut list = KeyedList::new();
     list.insert(1, "a");
     list.insert(2, "b");
-    let stale_text = list.rows[&1].text_read.clone();
+    let stale_text = list.rows[&1].text_read;
     list.remove(1);
     assert_eq!(list.texts_in_order(), vec!["b".to_string()]);
     assert_eq!(stale_text.try_get(), None, "removed row fails closed");
@@ -161,16 +161,12 @@ fn derived_total_over_keyed_rows() {
     }
     // Derived total length over explicitly declared per-row handles.
     let scope = list.rt.create_scope();
-    let handles: Vec<ReadSignal<String>> = list
-        .order
-        .iter()
-        .map(|k| list.rows[k].text_read.clone())
-        .collect();
+    let handles: Vec<ReadSignal<String>> =
+        list.order.iter().map(|k| list.rows[k].text_read).collect();
     // Tuples only go to 8; use three rows with a 3-tuple.
-    let total = scope.derive_tuple(
-        (handles[0].clone(), handles[1].clone(), handles[2].clone()),
-        |(a, b, c)| a.len() + b.len() + c.len(),
-    );
+    let total = scope.derive_tuple((handles[0], handles[1], handles[2]), |(a, b, c)| {
+        a.len() + b.len() + c.len()
+    });
     assert_eq!(total.get(), 6);
     list.rows[&2].text.set("bbbb".to_string());
     assert_eq!(total.get(), 8, "field edit propagates to derived total");

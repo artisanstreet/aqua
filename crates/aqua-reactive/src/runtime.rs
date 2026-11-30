@@ -1241,7 +1241,7 @@ impl Scope {
         T: Clone + PartialEq + 'static,
         F: FnMut(A) -> T + 'static,
     {
-        self.derive_tuple((a.clone(),), move |(a,)| f(a))
+        self.derive_tuple((*a,), move |(a,)| f(a))
     }
 
     /// Fallible derivation: stores `Result<T, E>` so both success and failure
@@ -1340,9 +1340,9 @@ impl Scope {
         S: crate::BindingSink<T>,
     {
         self.graph.ensure_scope(self.id, "Scope::bind");
-        self.ensure_inputs(&(source.clone(),), "Scope::bind");
+        self.ensure_inputs(&(*source,), "Scope::bind");
         let needs_initial = delivered != source.try_version();
-        let source = source.clone();
+        let source = *source;
         let dependency = source.node_id();
         let mut last = delivered;
         let thunk = Thunk::Effect(Box::new(move || {
@@ -1436,7 +1436,7 @@ impl Scope {
         A: Clone + 'static,
         F: FnMut(A) + 'static,
     {
-        self.effect_tuple((a.clone(),), move |(a,)| f(a))
+        self.effect_tuple((*a,), move |(a,)| f(a))
     }
 
     /// Alias for [`effect1`](Self::effect1) with binding intent: connect a

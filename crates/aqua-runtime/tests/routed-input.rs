@@ -339,10 +339,10 @@ fn autocomplete_uses_routed_editor_snapshot_and_undo_preserves_original_caret() 
     let (value, write) = runtime.scope().signal("hello @sa".to_owned());
     runtime
         .mount(|_| {
-            UiText::builder()
-                .bind((value.clone(), write))
-                .build()
-                .on_input(InputKind::KeyDown, EventPhase::Capture, |event| {
+            UiText::builder().bind((value, write)).build().on_input(
+                InputKind::KeyDown,
+                EventPhase::Capture,
+                |event| {
                     if !matches!(
                         &event.input,
                         RoutedInput::Native(InputEvent::KeyDown(KeyEvent {
@@ -365,7 +365,8 @@ fn autocomplete_uses_routed_editor_snapshot_and_undo_preserves_original_caret() 
                         }],
                         ..InputResponse::handled()
                     }
-                })
+                },
+            )
         })
         .unwrap();
     runtime.set_viewport(400.0, 100.0, 1.0);

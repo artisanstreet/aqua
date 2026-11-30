@@ -115,7 +115,6 @@ fn palette(query: TextSignal, model: WriteSignal<Model>, filter: String) -> Elem
                 .key(|label: &&str| *label)
                 .row(move |name| {
                     let name = *name;
-                    let model = model.clone();
                     button(name, move || {
                         model.update(|state| state.status = format!("Command: {name}"))
                     })
@@ -141,14 +140,12 @@ fn shell(
     query: TextSignal,
     image: aqua::images::ImageHandle,
 ) -> Element {
-    let commands_query = query.clone();
-    let commands_model = model.clone();
+    let commands_query = query;
+    let commands_model = model;
     let commands = button("Commands", || {})
-        .popup_reactive(
-            PopupOptions::dialog(),
-            (query.0.clone(),),
-            move |(filter,)| palette(commands_query.clone(), commands_model.clone(), filter),
-        )
+        .popup_reactive(PopupOptions::dialog(), (query.0,), move |(filter,)| {
+            palette(commands_query, commands_model, filter)
+        })
         .shortcut(Shortcut {
             key: Key::Char('k'),
             modifiers: Modifiers::CONTROL,
@@ -175,7 +172,7 @@ fn shell(
                 .child(label("Drag this thread into the composer"))
                 .build()
         });
-    let workspace = model.clone();
+    let workspace = model;
     let sidebar = panel(210.0)
         .child(heading("Workspace"))
         .child(button("New workspace", move || {
@@ -193,14 +190,13 @@ fn shell(
             ["Aqua readiness", "Source adapters", "Typography"]
                 .into_iter()
                 .map(|name| {
-                    let model = model.clone();
                     button(name, move || {
                         model.update(|state| state.status = format!("Opened {name}"))
                     })
                 }),
         )
         .build();
-    let attach = model.clone();
+    let attach = model;
     let compose = ui_builders::Text::builder().bind(composer).multiline(true).placeholder("Write a message…")
         .style(Style::new().width(pct(100.0)).height(px(100.0)).padding(px(12.0)).background(CONTROL).focus_ring(1.5, ACCENT).radius(px(8.0)).text_color(TEXT)).build().aria_label("Composer")
         .on_input(InputKind::DragOver, EventPhase::Bubble, |event| InputResponse { accept_drop: matches!(&event.input, RoutedInput::DragOver { payload, .. } if payload.get::<ThreadReference>().is_some()), ..Default::default() })
@@ -218,7 +214,7 @@ fn shell(
         .child(compose)
         .child(ui_builders::Text::builder().arg(state.status.clone()).style(Style::new().text_color(ACCENT)).build().aria_label("Status"))
         .build();
-    let tabs = model.clone();
+    let tabs = model;
     let mut inspector = panel(290.0).child(heading("Inspector")).child(
         ui_builders::Tabs::new()
             .tabs(vec!["Settings".into(), "Sources".into(), "Market".into()])
@@ -243,8 +239,8 @@ fn shell(
     );
     match state.tab {
         0 => {
-            let volume = model.clone();
-            let engine = model.clone();
+            let volume = model;
+            let engine = model;
             inspector = inspector
                 .child(label(format!("Text scale: {}%", state.scale)))
                 .child(
@@ -290,7 +286,6 @@ fn shell(
                     .key(|id: &u64| *id)
                     .row(move |id| {
                         let id = *id;
-                        let model = model.clone();
                         button(&format!("Remove source {id}"), move || {
                             model.update(|state| {
                                 state.sources.retain(|source| *source != id);
@@ -313,7 +308,6 @@ fn shell(
                     .key(|id: &u64| *id)
                     .row(move |id| {
                         let id = *id;
-                        let model = model.clone();
                         let label = if installed.contains(&id) {
                             format!("Installed extension {id}")
                         } else {
@@ -370,13 +364,7 @@ fn editor_shell(cx: &Context) -> impl IntoView + use<> {
         ))
         .expect("valid bounded image fixture");
     cx.view((read,), move |(state,)| {
-        shell(
-            state,
-            write.clone(),
-            composer.clone(),
-            query.clone(),
-            image.clone(),
-        )
+        shell(state, write, composer, query, image.clone())
     })
 }
 

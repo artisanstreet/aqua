@@ -65,7 +65,7 @@ fn into_raster(image: GlyphImage) -> GlyphRaster {
         }),
         GlyphImage::SubpixelRgb(bitmap) => {
             let mut rgba = Vec::with_capacity(bitmap.width as usize * bitmap.height as usize * 4);
-            for rgb in bitmap.data.chunks_exact(3) {
+            for rgb in bitmap.data.as_chunks::<3>().0 {
                 let alpha = rgb[0].max(rgb[1]).max(rgb[2]);
                 rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
             }

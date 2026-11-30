@@ -58,11 +58,11 @@ fn shell(state: &ShellState) -> Element {
                 ..InputResponse::handled()
             }
         });
-    let query = state.query.clone();
+    let query = state.query;
     let command = state.command.clone();
     let palette = button("Commands", || {}).popup_reactive(
         PopupOptions::dialog(),
-        (query.0.clone(),),
+        (query.0,),
         move |(filter,)| {
             let command = command.clone();
             ui_builders::Container::new()
@@ -74,7 +74,7 @@ fn shell(state: &ShellState) -> Element {
                 )
                 .child(
                     ui_builders::Text::builder()
-                        .bind(query.clone())
+                        .bind(query)
                         .style(Style::new().width(px(300.0)).height(px(32.0)))
                         .build(),
                 )
@@ -177,7 +177,7 @@ fn shell(state: &ShellState) -> Element {
         )
         .build();
     let attached = state.attached.clone();
-    let composer = ui_builders::Text::builder().bind(state.composer.clone()).multiline(true)
+    let composer = ui_builders::Text::builder().bind(state.composer).multiline(true)
         .style(Style::new().width(px(220.0)).height(px(100.0))).build()
         .on_input(InputKind::DragOver, EventPhase::Bubble, |event| InputResponse {
             accept_drop: matches!(&event.input, RoutedInput::DragOver { payload, .. } if payload.get::<ThreadReference>().is_some()),

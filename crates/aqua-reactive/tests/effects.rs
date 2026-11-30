@@ -12,7 +12,7 @@ fn writes_from_effects_terminate_and_converge() {
     let (a, set_a) = scope.signal(1i32);
     let (b, set_b) = scope.signal(0i32);
     // Effect mirrors a doubled into b: a feedback-free forward write.
-    let b_w = set_b.clone();
+    let b_w = set_b;
     let _e = scope.effect1(&a, move |v| {
         b_w.set(v * 2);
     });
@@ -31,7 +31,7 @@ fn feedback_loop_hits_flush_limit_instead_of_hanging() {
     let scope = rt.create_scope();
     let (a, set_a) = scope.signal(0i32);
     // Pure feedback: every run writes its own input.
-    let w = set_a.clone();
+    let w = set_a;
     let _e = scope.effect1(&a, move |v| {
         w.set(v + 1);
     });
@@ -92,7 +92,7 @@ fn derive_rejects_writes_with_diagnostic() {
     let scope = rt.create_scope();
     let (a, set_a) = scope.signal(1i32);
     let (evil_target, evil_w) = scope.signal(0i32);
-    let evil = evil_w.clone();
+    let evil = evil_w;
     // A derived computation that tries to write: rejected, not silently skipped.
     let d = scope.derive1(&a, move |v| {
         let _ = evil.try_set(v * 100);
@@ -134,7 +134,7 @@ fn snapshot_reads_never_subscribe() {
     let (b, _) = scope.signal(10i32);
     // Incidental reads of b inside a's derived computation are snapshots:
     // declared inputs alone determine the edges.
-    let d = scope.derive_tuple((a.clone(),), move |(v,)| v + b.snapshot().unwrap_or(-1));
+    let d = scope.derive_tuple((a,), move |(v,)| v + b.snapshot().unwrap_or(-1));
     assert_eq!(d.get(), 11);
     let edges_before = rt.stats().edges;
     assert_eq!(edges_before, 1); // only a -> d

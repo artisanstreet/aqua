@@ -239,8 +239,8 @@ fn keyed_refresh_retains_node_focus_and_input() {
     let (fonts, runs) = fonts_and_runs();
     let mut app = UiApp::new(fonts, runs);
     let (read, write) = app.scope().signal("draft".to_string());
-    let (r2, w2) = (read.clone(), write.clone());
-    let (r3, w3) = (read.clone(), write.clone());
+    let (r2, w2) = (read, write);
+    let (r3, w3) = (read, write);
     app.mount(|_scope| {
         Container::builder()
             .child(

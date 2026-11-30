@@ -39,7 +39,6 @@ mod native {
     fn mount_page(runtime: &mut Runtime, label: &'static str) -> Result<(), RuntimeError> {
         let (count, set_count) = runtime.scope().signal(0u32);
         runtime.mount_reactive((count,), move |(count,)| {
-            let set_count = set_count.clone();
             page(label, count, move || set_count.update(|count| *count += 1))
         })
     }

@@ -54,7 +54,7 @@ fn mounting_many_bindings_delivers_fresh_values_without_spending_the_effect_budg
     let scope = graph.create_scope();
     let (text, set_text) = scope.signal("before construction".to_string());
     let element = aqua_ui::element::ui::Container::new()
-        .children((0..3000).map(|_| Text::new(text.clone()).build()))
+        .children((0..3000).map(|_| Text::new(text).build()))
         .build();
     set_text.set("before mount".into());
     let mut tree = UiTree::new();

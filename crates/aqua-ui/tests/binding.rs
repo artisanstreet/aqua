@@ -102,12 +102,7 @@ fn switching_between_reactive_and_plain_bindings_disposes_stale_sources() {
     let mut view = View::new(scope, tree.command_sink());
     let baseline = runtime.stats();
     let plain = || vec![ui::Text::new("plain").build().with_key("label")];
-    let reactive = || {
-        vec![ui::Text::builder()
-            .value(source.clone())
-            .build()
-            .with_key("label")]
-    };
+    let reactive = || vec![ui::Text::builder().value(source).build().with_key("label")];
     let node = view.set_content(&mut tree, plain()).unwrap()[0];
     tree.drain_commands();
     for index in 0..3 {

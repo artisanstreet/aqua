@@ -63,12 +63,12 @@ mod wayland {
         "/usr/libexec/at-spi-bus-launcher",
         "/usr/lib/at-spi2-core/at-spi-bus-launcher",
     ];
-    const EXAMPLES: &[(&str, usize)] = &[
-        ("showcase", 1),
-        ("todo", 1),
-        ("editor_shell", 1),
-        ("conversation", 1),
-        ("multi_window", 2),
+    const EXAMPLES: &[(&str, &str, usize)] = &[
+        ("showcase", "showcase", 1),
+        ("todo", "todo", 1),
+        ("editor_shell", "editor_shell", 1),
+        ("conversation", "com.artisanstreet.conversation", 1),
+        ("multi_window", "multi_window", 2),
     ];
 
     pub fn main() {
@@ -1085,10 +1085,10 @@ mod wayland {
         let pointer = VirtualPointer::new(&desktop.compositor).expect("the virtual pointer binds");
         let mut keyboard = VirtualKeyboard::with_layout(&desktop.compositor, "us", "")
             .expect("the virtual keyboard binds");
-        for (name, windows) in EXAMPLES {
+        for (name, app_id, windows) in EXAMPLES {
             let program = example(name);
             let mut app = desktop.spawn(&program, name, &[]);
-            let views = desktop.mapped(name, *windows);
+            let views = desktop.mapped(app_id, *windows);
             views.iter().for_each(|(_, rect)| desktop.rendered(*rect));
             let (_, first) = views[0];
             pointer
@@ -1103,14 +1103,14 @@ mod wayland {
             assert!(app.running(), "{name} survives keyboard and pointer input");
             if let [(_, kept), .., (closed, _)] = views.as_slice() {
                 desktop.kill(&format!("[con_id={closed}]"));
-                desktop.mapped(name, windows - 1);
+                desktop.mapped(app_id, windows - 1);
                 assert!(
                     app.running(),
                     "{name} keeps running after one of its windows closes"
                 );
                 desktop.rendered(*kept);
             }
-            desktop.kill(&format!("[app_id=\"^{name}$\"]"));
+            desktop.kill(&format!("[app_id=\"^{app_id}$\"]"));
             assert!(
                 app.exit().success(),
                 "{name} quits cleanly when its windows close"

@@ -12,6 +12,18 @@ use super::Error;
 pub const MAX_INPUTS: usize = 8;
 pub const ROW_BOX_BLUR: CustomShaderId = CustomShaderId(1);
 
+#[cfg(feature = "legacy-hlsl")]
+const VERTEX_SOURCE: &str =
+    "struct Output { float4 position : SV_Position; float2 uv : TEXCOORD0; };\n\
+Output vs_custom(uint vertex : SV_VertexID)\n\
+{\n\
+    float2 corner = float2(vertex & 1, vertex >> 1);\n\
+    Output output;\n\
+    output.position = float4(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0);\n\
+    output.uv = corner;\n\
+    return output;\n\
+}\n";
+
 fn identity(spec: &CustomPassSpec) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     spec.name.hash(&mut hasher);
@@ -24,6 +36,8 @@ fn identity(spec: &CustomPassSpec) -> u64 {
 pub struct CustomPipelines {
     device: ID3D11Device,
     vertex: Option<ID3D11VertexShader>,
+    #[cfg(feature = "legacy-hlsl")]
+    legacy_vertex: Option<ID3D11VertexShader>,
     built: HashMap<u64, ID3D11PixelShader>,
 }
 
@@ -32,24 +46,43 @@ impl CustomPipelines {
         Self {
             device: device.clone(),
             vertex: None,
+            #[cfg(feature = "legacy-hlsl")]
+            legacy_vertex: None,
             built: HashMap::new(),
         }
     }
 
-    pub fn vertex(&mut self) -> Result<ID3D11VertexShader, Error> {
-        if let Some(vertex) = &self.vertex {
+    pub fn vertex(&mut self, spec: &CustomPassSpec) -> Result<ID3D11VertexShader, Error> {
+        let (slot, bytes) = match &spec.compiled {
+            Some(_) => {
+                let bytes = aqua_shaders::find_dxbc("vs_custom")
+                    .ok_or(Error::MissingShader("vs_custom"))?
+                    .bytes;
+                (&mut self.vertex, std::borrow::Cow::Borrowed(bytes))
+            }
+            #[cfg(feature = "legacy-hlsl")]
+            None => {
+                if let Some(vertex) = &self.legacy_vertex {
+                    return Ok(vertex.clone());
+                }
+                (
+                    &mut self.legacy_vertex,
+                    std::borrow::Cow::Owned(compile(VERTEX_SOURCE, "vs_custom", "vs_5_0")?),
+                )
+            }
+            #[cfg(not(feature = "legacy-hlsl"))]
+            None => return Err(Error::MissingShader("custom fragment")),
+        };
+        if let Some(vertex) = slot {
             return Ok(vertex.clone());
         }
-        let bytes = aqua_shaders::find_dxbc("vs_custom")
-            .ok_or(Error::MissingShader("vs_custom"))?
-            .bytes;
         let mut shader = None;
         unsafe {
             self.device
-                .CreateVertexShader(bytes, None, Some(&mut shader))?
+                .CreateVertexShader(bytes.as_ref(), None, Some(&mut shader))?
         };
         let shader = shader.ok_or(Error::NoAdapter)?;
-        self.vertex = Some(shader.clone());
+        *slot = Some(shader.clone());
         Ok(shader)
     }
 

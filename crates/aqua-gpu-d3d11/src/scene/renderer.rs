@@ -942,7 +942,7 @@ impl SceneRenderer {
                         .clone()
                         .ok_or(Error::Unsupported("write to a persistent texture"))?;
                     let bounds = confine(scissor_of(spec.bounds, extent), scissor_bound);
-                    let vertex = self.custom.vertex()?;
+                    let vertex = self.custom.vertex(spec)?;
                     let pixel = self.custom.pixel(spec)?;
                     unsafe {
                         context.OMSetRenderTargets(

@@ -10,22 +10,19 @@ mod bundle {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use aqua::gpu::CustomPass;
     use aqua::prelude::{AppIdentity, NotificationCenter};
     use aqua::runtime::{AppCtx, Application};
     use aqua::{AppId, Aqua, AquaConfig};
-    use aqua_core::shader::FragmentShader;
-    use aqua_core::{DisplayItem, InputEvent, Rect};
+    use aqua_core::{InputEvent, Rect};
     use aqua_protocol::{AquaWindowId, Instant, LogicalSize, ObservedWindowState, WindowEvent};
     use aqua_scene::Scene;
 
     const APP_ID: &str = "org.aqua.examples.bundle";
     const NAME: &str = "Aqua Bundle";
-    const SHADE: &str = "struct Input { float4 position : SV_Position; float2 uv : TEXCOORD0; };\n\
-        float4 shade(Input input) : SV_Target { return float4(1.0, 0.0, 1.0, 1.0); }\n";
-
     struct Backdrop {
         scene: Scene,
-        program: Arc<FragmentShader>,
+        pass: CustomPass,
     }
 
     impl Application for Backdrop {
@@ -38,17 +35,12 @@ mod bundle {
         fn on_input(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &InputEvent) {}
 
         fn build_scene(&mut self, window: &ObservedWindowState, _now: Instant) -> Option<Instant> {
-            let item = DisplayItem::Shader {
-                bounds: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w: window.inner_size.width as f32,
-                    h: window.inner_size.height as f32,
-                },
-                program: self.program.clone(),
-                parameters: Arc::from([0.0f32; 4]),
-                animated: false,
-            };
+            let item = self.pass.draw(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: window.inner_size.width as f32,
+                h: window.inner_size.height as f32,
+            });
             let first = self.scene.ordered().next().map(|(id, _)| id);
             match first {
                 Some(id) => {
@@ -88,13 +80,8 @@ mod bundle {
         let result = Aqua::new(config).and_then(|aqua| {
             aqua.run(Backdrop {
                 scene: Scene::new(),
-                program: Arc::new(FragmentShader {
-                    name: "macos_bundle.backdrop".into(),
-                    compiled: None,
-                    hlsl: SHADE.into(),
-                    entry: "shade".into(),
-                    reference: None,
-                }),
+                pass: CustomPass::new(aqua_shaders::compiled("bundle_backdrop"))
+                    .parameters([1.0, 0.0, 1.0, 1.0]),
             })
         });
         if let Err(error) = result {

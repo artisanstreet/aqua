@@ -85,6 +85,7 @@ serde = "1"
 rustix = { version = "1", features = ["process", "system"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+aqua-shaders = { path = "../aqua-shaders", features = ["bundle-example"] }
 aqua-shell-appkit = { path = "../aqua-shell-appkit", features = ["testing"] }
 aqua-a11y-ax = { path = "../aqua-a11y-ax", features = ["testing"] }
 

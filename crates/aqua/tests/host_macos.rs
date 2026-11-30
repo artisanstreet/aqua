@@ -134,7 +134,7 @@ mod macos {
             windows_input_smoke,
         ),
         case(
-            "a_bundled_app_draws_runtime_shaders_from_its_frameworks_and_reaches_notifications",
+            "a_bundled_app_draws_its_precompiled_shader_and_reaches_notifications",
             bundled_example,
         ),
     ];

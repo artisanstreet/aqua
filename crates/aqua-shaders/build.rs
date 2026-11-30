@@ -11,6 +11,11 @@ struct Entry {
 }
 
 const ENTRIES: &[Entry] = &[
+    #[cfg(feature = "bundle-example")]
+    Entry {
+        file: "bundle.wgsl",
+        entry: "bundle_backdrop",
+    },
     Entry {
         file: "transition.wgsl",
         entry: "transition",

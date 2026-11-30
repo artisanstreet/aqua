@@ -126,7 +126,7 @@ impl Custom {
         let vertex = self.vertex()?;
         if !self.fragments.contains_key(&key) {
             let fragment = if let Some(compiled) = &spec.compiled {
-                let entry = entry_name(&compiled.entry)?;
+                let entry = entry_name(compiled.entry)?;
                 let words: Vec<u32> = compiled
                     .spirv
                     .chunks_exact(4)

@@ -1,4 +1,4 @@
-use aqua_core::GpuiHsla;
+use aqua_core::Hsla;
 
 #[test]
 fn srgb8_channels_match_the_scalar_transfer_curve_bit_for_bit() {
@@ -48,8 +48,8 @@ fn srgb8_transfer_report() {
 }
 
 #[test]
-fn gpui_hsla_conversion_retains_float_alpha_and_fractional_channels() {
-    let gray = GpuiHsla {
+fn encoded_hsla_conversion_retains_float_alpha_and_fractional_channels() {
+    let gray = Hsla {
         h: 0.2,
         s: 0.0,
         l: 0.314159,
@@ -57,7 +57,7 @@ fn gpui_hsla_conversion_retains_float_alpha_and_fractional_channels() {
     }
     .to_srgba();
     assert_eq!(gray, [0.314159, 0.314159, 0.314159, 0.271828]);
-    let red = GpuiHsla {
+    let red = Hsla {
         h: 0.0,
         s: 1.0,
         l: 0.5,
@@ -65,7 +65,7 @@ fn gpui_hsla_conversion_retains_float_alpha_and_fractional_channels() {
     }
     .to_srgba();
     assert_eq!(red, [1.0, 0.0, 0.0, 0.75]);
-    let cyan = GpuiHsla {
+    let cyan = Hsla {
         h: 0.5,
         s: 1.0,
         l: 0.5,

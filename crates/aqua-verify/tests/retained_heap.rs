@@ -1,7 +1,7 @@
 use aqua_core::Oklch;
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_verify::heap::{live_bytes, CountingAllocator};
 
@@ -18,10 +18,10 @@ fn mounted_runtime() -> Runtime {
     runtime.set_viewport(1200.0, 800.0, 1.0);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column).width(px(760.0)))
                 .children((0..ROWS).map(|index| {
-                    UiBox::new()
+                    Container::new()
                         .fill(Oklch::from_hex("#1e1e2e").unwrap())
                         .radius(6.0)
                         .style(Style::new().width(px(760.0)))

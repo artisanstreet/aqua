@@ -139,8 +139,8 @@ impl Runtime {
             let measurer = aqua_ui::layout::ProfiledMeasurer {
                 fonts: self.fonts.clone(),
                 scale: self.scale,
-                gpui_line_height: self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
-                gpui_wrap: self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
+                rounded_line_height: self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
+                pixel_wrap: self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
             };
             self.host
                 .open_popup_measured(&mut self.tree, request, options.at, &measurer)
@@ -407,7 +407,7 @@ impl Runtime {
                         .enumerate()
                         .map(|(index, option)| {
                             let sink = sink.clone();
-                            ui::Button::new()
+                            ui::Button::builder()
                                 .style(
                                     Style::new()
                                         .width(px(width))

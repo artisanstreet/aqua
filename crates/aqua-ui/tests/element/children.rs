@@ -95,14 +95,14 @@ fn count<T>(build: impl FnOnce() -> T) -> (T, Counts) {
 fn bounded_lazy_children_preserve_order_and_iterator_effects() {
     let visited = Rc::new(RefCell::new(Vec::new()));
     let observed = Rc::clone(&visited);
-    let element = ui::Box::new()
-        .child(ui::Box::new().build().with_key(99u32))
+    let element = ui::Container::new()
+        .child(ui::Container::new().build().with_key(99u32))
         .children((0..65u32).scan(0, move |sum, value| {
             observed.borrow_mut().push(value);
             *sum += value;
-            Some(ui::Box::new().build().with_key(*sum))
+            Some(ui::Container::new().build().with_key(*sum))
         }))
-        .child(ui::Box::new().build().with_key(100u32))
+        .child(ui::Container::new().build().with_key(100u32))
         .build();
     let spec = lower_specs(&element).unwrap().pop().unwrap();
     let expected = std::iter::once(99u32)
@@ -126,12 +126,12 @@ fn bounded_lazy_children_preserve_order_and_iterator_effects() {
 #[test]
 fn children_support_early_end_and_appending_more_values() {
     let visited = Cell::new(0);
-    let element = ui::Box::new()
+    let element = ui::Container::new()
         .children((0..100u32).scan((), |_, value| {
             visited.set(visited.get() + 1);
-            (value < 7).then(|| ui::Box::new().build().with_key(value))
+            (value < 7).then(|| ui::Container::new().build().with_key(value))
         }))
-        .children([ui::Box::new().build().with_key(50u32)])
+        .children([ui::Container::new().build().with_key(50u32)])
         .build();
     let spec = lower_specs(&element).unwrap().pop().unwrap();
     let expected = (0..7u32)
@@ -150,7 +150,7 @@ fn children_support_early_end_and_appending_more_values() {
 
 #[test]
 fn empty_filtered_children_do_not_allocate_a_child_buffer() {
-    let builder = ui::Box::new();
+    let builder = ui::Container::new();
     let (builder, counts) =
         count(|| builder.children((0..100_000).filter_map(|_| None::<Element>)));
     assert_eq!(counts.allocations, 0);
@@ -169,11 +169,11 @@ const ROW: Style = Style::new()
 const CELL: Style = Style::new().width(px(1.0)).height(px(1.0)).flex_shrink(0.0);
 
 fn original_declarations(frame: u32, built: &Cell<usize>, rows: &Cell<usize>) -> Element {
-    ui::Box::new()
+    ui::Container::new()
         .style(PAGE)
         .children((0..800u32).map(|y| {
             rows.set(rows.get() + 1);
-            ui::Box::new()
+            ui::Container::new()
                 .style(ROW)
                 .children((0..1280u32).scan([0u8; 3], move |previous, x| {
                     built.set(built.get() + 1);
@@ -190,7 +190,7 @@ fn original_declarations(frame: u32, built: &Cell<usize>, rows: &Cell<usize>) ->
                         blue ^ (previous[0] >> 3),
                     ];
                     Some(
-                        ui::Box::new()
+                        ui::Container::new()
                             .style(CELL.background(Oklch::from_srgb8(
                                 previous[0],
                                 previous[1],

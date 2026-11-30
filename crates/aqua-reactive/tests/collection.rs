@@ -231,7 +231,7 @@ fn derived_writes_are_rejected_before_collection_state_changes() {
     let rows = Collection::new(&scope, [(1, 10)]).unwrap();
     let (trigger, _) = scope.signal(20);
     let target = rows.clone();
-    let outcome = scope.derive((trigger,), move |(value,)| target.update(&1, value));
+    let outcome = scope.derive_tuple((trigger,), move |(value,)| target.update(&1, value));
     assert!(matches!(
         outcome.get(),
         Err(CollectionError::Graph(

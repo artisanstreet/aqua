@@ -4,7 +4,7 @@ use aqua::UiApp;
 use aqua_core::Oklch;
 use aqua_protocol::geometry::{AquaWindowId, LogicalSize};
 use aqua_protocol::window::ObservedWindowState;
-use aqua_ui::element::ui::{Box as UiBox, Scroll, Text as UiText};
+use aqua_ui::element::ui::{Container, Scroll, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 
 pub const ROW: f32 = 64.0;
@@ -26,10 +26,10 @@ pub fn observed(width: f32, height: f32) -> ObservedWindowState {
 pub fn editor_like(app: &mut UiApp, width: f32, height: f32) {
     {
         app.mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Row))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .fill(Oklch::from_hex("#181825").unwrap())
                         .style(Style::new().width(px(120.0)).height(px(height)))
                         .build(),
@@ -38,7 +38,7 @@ pub fn editor_like(app: &mut UiApp, width: f32, height: f32) {
                     Scroll::new()
                         .style(Style::new().width(px(width - 120.0)).height(px(height)))
                         .child(
-                            UiBox::new()
+                            Container::new()
                                 .style(
                                     Style::new()
                                         .axis(Axis::Column)
@@ -51,7 +51,7 @@ pub fn editor_like(app: &mut UiApp, width: f32, height: f32) {
                                         0 => "#223344",
                                         _ => "#445566",
                                     };
-                                    UiBox::new()
+                                    Container::new()
                                         .fill(Oklch::from_hex(fill).unwrap())
                                         .style(
                                             Style::new()

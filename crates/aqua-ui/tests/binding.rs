@@ -10,8 +10,8 @@ fn paint_refresh_reuses_empty_bindings_and_unbound_metadata() {
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
     let content = |fill| {
-        vec![ui::Box::new()
-            .children((0..100).map(|_| ui::Box::new().fill(fill).build()))
+        vec![ui::Container::new()
+            .children((0..100).map(|_| ui::Container::new().fill(fill).build()))
             .build()]
     };
     let ids = view.set_content(&mut tree, content(Oklch::BLACK)).unwrap();
@@ -34,7 +34,7 @@ fn plain_refresh_removes_out_of_band_bound_input() {
     let runtime = Runtime::new();
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
-    let plain = || vec![ui::Box::new().build()];
+    let plain = || vec![ui::Container::new().build()];
     let node = view.set_content(&mut tree, plain()).unwrap()[0];
     tree.drain_commands();
     tree.set_cursor_bound(node, CursorIcon::Pointer);
@@ -52,7 +52,7 @@ fn multiple_refreshes_before_drain_keep_the_last_typography() {
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
     let content = |color| {
-        vec![ui::Box::new()
+        vec![ui::Container::new()
             .style(Style::new().text_color(color))
             .child(ui::Text::new("label").build())
             .build()]
@@ -79,7 +79,7 @@ fn plain_nodes_do_not_allocate_reactive_scopes_across_refreshes() {
     for count in [100, 200, 50, 0] {
         view.set_content(
             &mut tree,
-            vec![ui::Box::new()
+            vec![ui::Container::new()
                 .children(
                     (0..count).map(|key| ui::Text::new(format!("row {key}")).build().with_key(key)),
                 )
@@ -140,7 +140,7 @@ fn keyed_list(keys: &[u32]) -> Vec<aqua_ui::element::Element> {
         .key(|key: &u32| *key)
         .revision(|key: &u32| Some(u64::from(*key)))
         .row(|key: &u32| {
-            ui::Box::builder()
+            ui::Container::builder()
                 .height(20.0)
                 .fill(Oklch::BLACK)
                 .child(ui::Text::new(format!("row-{key}")).build())

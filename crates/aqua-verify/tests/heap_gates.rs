@@ -7,7 +7,7 @@ use aqua_protocol::{Instant, RenderCommand, RenderInput, SceneDiff};
 use aqua_runtime::{emit_scene_diff, FrameWork, RenderSide, Runtime};
 use aqua_scene::Scene;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_verify::heap::{measure, CountingAllocator, HeapGate};
 use aqua_verify::wake::WakeTally;
@@ -42,10 +42,10 @@ fn mounted_runtime(rows: usize) -> Runtime {
     runtime.set_viewport(1200.0, 800.0, 1.0);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column).width(px(760.0)))
                 .children((0..rows).map(|index| {
-                    UiBox::new()
+                    Container::new()
                         .fill(Oklch::from_hex("#1e1e2e").unwrap())
                         .radius(6.0)
                         .style(Style::new().width(px(760.0)))

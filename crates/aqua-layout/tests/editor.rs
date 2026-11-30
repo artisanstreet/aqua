@@ -21,7 +21,7 @@ fn editor_style_scales_absolute_lengths_and_preserves_percentages() {
 }
 
 #[test]
-fn gpui_rounds_half_pixels_toward_zero_and_keeps_nonzero_strokes() {
+fn encoded_rounds_half_pixels_toward_zero_and_keeps_nonzero_strokes() {
     for (input, expected) in [
         (0.5, 0.0),
         (1.5, 1.0),
@@ -39,7 +39,7 @@ fn gpui_rounds_half_pixels_toward_zero_and_keeps_nonzero_strokes() {
 }
 
 #[test]
-fn gpui_measured_sizes_ceil_nonnegative_dimensions_in_device_space() {
+fn encoded_measured_sizes_ceil_nonnegative_dimensions_in_device_space() {
     assert_eq!(
         snap_measured_size_to_device_pixels(Size::new(10.1, -2.0), 1.5),
         Size::new(16.0, 0.0)
@@ -51,7 +51,7 @@ fn gpui_measured_sizes_ceil_nonnegative_dimensions_in_device_space() {
 }
 
 #[test]
-fn gpui_proportionally_snaps_padding_on_auto_axes() {
+fn encoded_proportionally_snaps_padding_on_auto_axes() {
     let mut style = LayoutStyle {
         padding: Insets {
             top: 6.5,

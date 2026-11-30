@@ -45,7 +45,7 @@ use aqua_ui::{
     },
 };
 
-const SELECTION_FALLBACK: aqua_core::GpuiHsla = aqua_core::GpuiHsla {
+const SELECTION_FALLBACK: aqua_core::Hsla = aqua_core::Hsla {
     h: 0.6056,
     s: 0.83,
     l: 0.55,
@@ -182,7 +182,7 @@ struct TextEntry {
     paint_revision: u64,
     width_bits: u32,
     scale_bits: u32,
-    gpui_wrap: bool,
+    pixel_wrap: bool,
     size_bits: u32,
     wrap: bool,
     line_multi: bool,
@@ -340,8 +340,8 @@ pub struct Runtime {
     interaction: TextInteraction,
     glides: crate::render::scroll::ScrollGlides,
     motion_rt: aqua_ui::motion::runtime::MotionRuntime,
-    selection_background: Option<aqua_core::GpuiBackground>,
-    selection_ink: Option<aqua_core::GpuiHsla>,
+    selection_background: Option<aqua_core::BackgroundPaint>,
+    selection_ink: Option<aqua_core::Hsla>,
     motion_seen: Option<(u64, u64, u32, u32)>,
     motion_keys: render_motion::MotionKeys,
     motion_sent: HashMap<aqua_motion::TrackId, Vec<(NodeId, f32)>>,
@@ -421,8 +421,7 @@ impl Runtime {
         let entry = self.text_runs.get(&node)?;
         if entry.paint_revision != record.paint_rev
             || entry.scale_bits != self.scale.to_bits()
-            || entry.gpui_wrap
-                != (self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded)
+            || entry.pixel_wrap != (self.color_profile == aqua_core::ColorProfile::EncodedSrgb)
             || entry.fonts_revision != fonts_revision
         {
             return None;
@@ -543,7 +542,7 @@ impl Runtime {
         if self.color_profile != profile {
             self.color_profile = profile;
             self.tree
-                .set_gpui_paint(profile == aqua_core::ColorProfile::GpuiWindowsEncoded);
+                .set_encoded_paint(profile == aqua_core::ColorProfile::EncodedSrgb);
             let text_nodes: Vec<_> = self
                 .tree
                 .traverse()
@@ -887,7 +886,7 @@ impl Runtime {
         self.view = Some(View::new(view_scope.clone(), sink));
         let pending = Rc::clone(&self.structural);
         let declared = deps.clone();
-        view_scope.effect(deps, move |values| {
+        view_scope.effect_tuple(deps, move |values| {
             *pending.borrow_mut() =
                 Some(aqua_reactive::read_check::render_scope(&declared, || {
                     render(values)
@@ -1006,8 +1005,8 @@ impl Runtime {
         let measurer = ProfiledMeasurer {
             fonts: self.fonts.clone(),
             scale: self.scale,
-            gpui_line_height: self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
-            gpui_wrap: self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
+            rounded_line_height: self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
+            pixel_wrap: self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
         };
         let viewport = Size::new(self.viewport.w, self.viewport.h);
         if let Some(view) = self.view.as_mut() {
@@ -1682,8 +1681,8 @@ impl Runtime {
                     && entry.overflow == t.overflow
                     && entry.width_bits == width.to_bits()
                     && entry.scale_bits == self.scale.to_bits()
-                    && entry.gpui_wrap
-                        == (self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded)
+                    && entry.pixel_wrap
+                        == (self.color_profile == aqua_core::ColorProfile::EncodedSrgb)
             }) {
                 continue;
             }
@@ -1725,8 +1724,8 @@ impl Runtime {
                         || e.text != text
                         || e.width_bits != width.to_bits()
                         || e.scale_bits != self.scale.to_bits()
-                        || e.gpui_wrap
-                            != (self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded)
+                        || e.pixel_wrap
+                            != (self.color_profile == aqua_core::ColorProfile::EncodedSrgb)
                         || e.size_bits != style.size_px.to_bits()
                         || e.wrap != wrap
                         || e.line_multi != multiline
@@ -1746,12 +1745,10 @@ impl Runtime {
                 .trace_work(id, aqua_ui::program::WorkStage::TextShaped);
             let build = || {
                 let mut layout = TextLayout::new();
-                layout.set_gpui_line_height(
-                    self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
+                layout.set_rounded_line_height(
+                    self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
                 );
-                layout.set_gpui_wrap(
-                    self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
-                );
+                layout.set_pixel_wrap(self.color_profile == aqua_core::ColorProfile::EncodedSrgb);
                 match spans.is_empty() {
                     true => layout.set_text(&text, &style),
                     false => layout.set_spans(spans.clone()),
@@ -1804,8 +1801,7 @@ impl Runtime {
                             paint_revision,
                             width_bits: width.to_bits(),
                             scale_bits: self.scale.to_bits(),
-                            gpui_wrap: self.color_profile
-                                == aqua_core::ColorProfile::GpuiWindowsEncoded,
+                            pixel_wrap: self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
                             size_bits: style.size_px.to_bits(),
                             wrap,
                             line_multi: multiline,
@@ -1827,7 +1823,7 @@ impl Runtime {
                 entry.paint_revision = paint_revision;
                 entry.width_bits = width.to_bits();
                 entry.scale_bits = self.scale.to_bits();
-                entry.gpui_wrap = self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded;
+                entry.pixel_wrap = self.color_profile == aqua_core::ColorProfile::EncodedSrgb;
                 entry.size_bits = style.size_px.to_bits();
                 entry.wrap = wrap;
                 entry.line_multi = multiline;
@@ -1954,8 +1950,8 @@ impl Runtime {
             if let Some(bounds) = clip {
                 out.push((
                     SceneKey::TextClipStart { node },
-                    if self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded {
-                        DisplayItem::PushGpuiContentMask { bounds }
+                    if self.color_profile == aqua_core::ColorProfile::EncodedSrgb {
+                        DisplayItem::PushContentMask { bounds }
                     } else {
                         DisplayItem::PushClip {
                             bounds,
@@ -2107,7 +2103,7 @@ impl Runtime {
                                 let y = line_top + (line_height - side) / 2.0;
                                 items.push((
                                     key(0),
-                                    DisplayItem::GpuiSvg {
+                                    DisplayItem::SvgMask {
                                         bounds: Rect::from_edges(left, y, left + side, y + side),
                                         source: source.clone(),
                                         tint: *tint,
@@ -2137,7 +2133,7 @@ impl Runtime {
                                     line_top + (line_height - *size) / 2.0 + (*size - height) / 2.0;
                                 items.push((
                                     key(0),
-                                    DisplayItem::GpuiSvg {
+                                    DisplayItem::SvgMask {
                                         bounds: Rect::from_edges(x, y, x + width, y + height),
                                         source: source.clone(),
                                         tint: *tint,
@@ -2161,15 +2157,15 @@ impl Runtime {
                                 edge.a *= *opacity;
                                 items.push((
                                     key(0),
-                                    DisplayItem::GpuiBackground {
+                                    DisplayItem::BackgroundPaint {
                                         bounds,
                                         corners,
-                                        background: aqua_core::GpuiBackground::Solid(fill),
+                                        background: aqua_core::BackgroundPaint::Solid(fill),
                                     },
                                 ));
                                 items.push((
                                     key(1),
-                                    DisplayItem::GpuiBorder {
+                                    DisplayItem::HslaBorder {
                                         bounds,
                                         corners,
                                         widths: aqua_core::Insets::uniform(1.0),
@@ -2239,10 +2235,8 @@ impl Runtime {
             None => return (aqua_text::RunId(0), 0),
         };
         let mut layout = TextLayout::new();
-        layout.set_gpui_line_height(
-            self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
-        );
-        layout.set_gpui_wrap(self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded);
+        layout.set_rounded_line_height(self.color_profile == aqua_core::ColorProfile::EncodedSrgb);
+        layout.set_pixel_wrap(self.color_profile == aqua_core::ColorProfile::EncodedSrgb);
         match spans.is_empty() {
             true => layout.set_text(&text, &style),
             false => layout.set_spans(spans.clone()),
@@ -2274,7 +2268,7 @@ impl Runtime {
                 paint_revision,
                 width_bits: width.to_bits(),
                 scale_bits: self.scale.to_bits(),
-                gpui_wrap: self.color_profile == aqua_core::ColorProfile::GpuiWindowsEncoded,
+                pixel_wrap: self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
                 size_bits: style.size_px.to_bits(),
                 wrap,
                 line_multi: multiline,
@@ -2308,13 +2302,12 @@ impl Runtime {
             };
             let backgrounds = handle
                 .layout
-                .gpui_backgrounds()
+                .background_paints()
                 .map_err(|error| RuntimeError::Build(error.into()))?;
-            if !backgrounds.is_empty()
-                && self.color_profile != aqua_core::ColorProfile::GpuiWindowsEncoded
+            if !backgrounds.is_empty() && self.color_profile != aqua_core::ColorProfile::EncodedSrgb
             {
                 return Err(RuntimeError::Build(
-                    "GPUI text backgrounds require the encoded color profile".into(),
+                    "HSL text backgrounds require the encoded color profile".into(),
                 ));
             }
             let selections: Vec<Rect> = selection_items
@@ -2380,11 +2373,11 @@ impl Runtime {
                 }
                 let fill = match background.fill {
                     aqua_text::SpanBackground::Solid([h, s, l, a]) => {
-                        aqua_core::GpuiBackground::Solid(aqua_core::GpuiHsla { h, s, l, a })
+                        aqua_core::BackgroundPaint::Solid(aqua_core::Hsla { h, s, l, a })
                     }
                     aqua_text::SpanBackground::Selection => self
                         .selection_background
-                        .unwrap_or(aqua_core::GpuiBackground::Solid(SELECTION_FALLBACK)),
+                        .unwrap_or(aqua_core::BackgroundPaint::Solid(SELECTION_FALLBACK)),
                 };
                 for (part, bounds) in remaining.into_iter().enumerate() {
                     output.push((
@@ -2393,7 +2386,7 @@ impl Runtime {
                             index: index as u32,
                             part: part as u32,
                         },
-                        DisplayItem::GpuiBackground {
+                        DisplayItem::BackgroundPaint {
                             bounds,
                             corners: aqua_core::CornerRadii::uniform(0.0),
                             background: fill,
@@ -2411,7 +2404,7 @@ impl Runtime {
             .filter_map(|(key, item)| match (key, item) {
                 (
                     SceneKey::Selection { node, .. },
-                    DisplayItem::GpuiBackground { bounds, .. } | DisplayItem::Rect { bounds, .. },
+                    DisplayItem::BackgroundPaint { bounds, .. } | DisplayItem::Rect { bounds, .. },
                 ) => {
                     let laid = self.tree.rect(node)?;
                     let shown = self.tree.visual_rect(node)?;
@@ -2442,7 +2435,7 @@ impl Runtime {
         let whole = items
             .iter()
             .filter_map(|(key, item)| match (key, item) {
-                (SceneKey::Selection { .. }, DisplayItem::GpuiBackground { bounds, .. }) => {
+                (SceneKey::Selection { .. }, DisplayItem::BackgroundPaint { bounds, .. }) => {
                     Some(*bounds)
                 }
                 _ => None,
@@ -2456,14 +2449,14 @@ impl Runtime {
             .map(|(key, item)| match (key, item) {
                 (
                     SceneKey::Selection { .. },
-                    DisplayItem::GpuiBackground {
+                    DisplayItem::BackgroundPaint {
                         bounds,
                         corners,
                         background,
                     },
                 ) => (
                     key,
-                    DisplayItem::GpuiBackground {
+                    DisplayItem::BackgroundPaint {
                         bounds,
                         corners,
                         background: background.slice(whole, bounds),
@@ -2528,12 +2521,12 @@ impl Runtime {
                 None => return Vec::new(),
             };
         let appearance = text.text_appearance;
-        let gpui_appearance = text.gpui_text_appearance;
+        let hsl_appearance = text.hsl_text_appearance;
         let paint = |bounds, fill, source| match source {
-            Some(color) => DisplayItem::GpuiBackground {
+            Some(color) => DisplayItem::BackgroundPaint {
                 bounds,
                 corners: aqua_core::CornerRadii::uniform(0.0),
-                background: aqua_core::GpuiBackground::Solid(color),
+                background: aqua_core::BackgroundPaint::Solid(color),
             },
             None => DisplayItem::Rect {
                 bounds,
@@ -2559,7 +2552,7 @@ impl Runtime {
             inked = self
                 .selection_ink
                 .filter(|_| a < b)
-                .map(|ink| aqua_core::scene::GpuiTextSelection { bytes: a..b, ink });
+                .map(|ink| aqua_core::scene::HslaTextSelection { bytes: a..b, ink });
             let fill = appearance
                 .map(|appearance| appearance.selection)
                 .unwrap_or_else(|| {
@@ -2572,7 +2565,7 @@ impl Runtime {
                             alpha: 0.35,
                         })
                 });
-            let background = gpui_appearance
+            let background = hsl_appearance
                 .map(|appearance| appearance.selection)
                 .or(self.selection_background);
             for (i, r) in layout.selection_rects(a..b).into_iter().enumerate() {
@@ -2588,7 +2581,7 @@ impl Runtime {
                         index: i as u32,
                     },
                     match background {
-                        Some(background) => DisplayItem::GpuiBackground {
+                        Some(background) => DisplayItem::BackgroundPaint {
                             bounds,
                             corners: aqua_core::CornerRadii::uniform(0.0),
                             background,
@@ -2634,7 +2627,7 @@ impl Runtime {
             let underline = appearance.map_or(Oklch::oklch(0.72, 0.14, 95.0, 1.0), |appearance| {
                 appearance.ime_underline
             });
-            let width = gpui_appearance.map_or_else(
+            let width = hsl_appearance.map_or_else(
                 || {
                     appearance.map_or(2.0, |appearance| {
                         appearance.ime_underline_width * self.scale
@@ -2656,7 +2649,7 @@ impl Runtime {
                             origin.y + (r.y + r.h) / self.scale,
                         ),
                         underline,
-                        gpui_appearance.map(|appearance| appearance.ime_underline),
+                        hsl_appearance.map(|appearance| appearance.ime_underline),
                     ),
                 ));
             }
@@ -2673,7 +2666,7 @@ impl Runtime {
                         origin.y + c.y_top / self.scale,
                         origin.x
                             + (c.x
-                                + gpui_appearance.map_or_else(
+                                + hsl_appearance.map_or_else(
                                     || {
                                         appearance.map_or(1.5, |appearance| {
                                             appearance.caret_width * self.scale
@@ -2685,7 +2678,7 @@ impl Runtime {
                         origin.y + (c.y_top + c.height) / self.scale,
                     ),
                     appearance.map_or(Oklch::WHITE, |appearance| appearance.caret),
-                    gpui_appearance.map(|appearance| appearance.caret),
+                    hsl_appearance.map(|appearance| appearance.caret),
                 ),
             ));
         }
@@ -2696,8 +2689,8 @@ impl Runtime {
                 0,
                 (
                     SceneKey::CaretClipStart { node: focused },
-                    if gpui_appearance.is_some() {
-                        DisplayItem::PushGpuiContentMask { bounds }
+                    if hsl_appearance.is_some() {
+                        DisplayItem::PushContentMask { bounds }
                     } else {
                         DisplayItem::PushClip {
                             bounds,
@@ -2729,12 +2722,12 @@ impl Runtime {
                 0,
                 (
                     SceneKey::SelectionInkStart { node: focused },
-                    DisplayItem::PushGpuiTextSelection(selection),
+                    DisplayItem::PushHslaTextSelection(selection),
                 ),
             );
             out.push((
                 SceneKey::SelectionInkEnd { node: focused },
-                DisplayItem::PopGpuiTextSelection,
+                DisplayItem::PopHslaTextSelection,
             ));
         }
         out
@@ -3136,14 +3129,14 @@ impl Runtime {
 #[cfg(test)]
 mod style_decoration_tests {
     use super::*;
-    use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+    use aqua_ui::element::ui::{Container, Text as UiText};
     use aqua_ui::style::{px, Style};
 
     #[test]
     fn caret_respects_own_and_ancestor_style_opacity() {
         let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
         app.mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().opacity(0.5))
                 .child(
                     UiText::builder()
@@ -3174,7 +3167,7 @@ mod style_decoration_tests {
         let text = "alpha beta gamma delta epsilon zeta";
         let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
         app.mount(|_| {
-            UiBox::new()
+            Container::new()
                 .child(
                     UiText::builder()
                         .arg(text)
@@ -3187,21 +3180,21 @@ mod style_decoration_tests {
         })
         .unwrap();
         app.set_viewport(300.0, 200.0, 1.0);
-        let stop = |percentage, l| aqua_core::GpuiGradientStop {
+        let stop = |percentage, l| aqua_core::BackgroundStop {
             percentage,
-            color: aqua_core::GpuiHsla {
+            color: aqua_core::Hsla {
                 h: 0.6,
                 s: 0.5,
                 l,
                 a: 1.0,
             },
         };
-        app.set_selection_background(Some(aqua_core::GpuiBackground::LinearGradient {
+        app.set_selection_background(Some(aqua_core::BackgroundPaint::LinearGradient {
             angle: 180.0,
-            color_space: aqua_core::GpuiGradientColorSpace::Srgb,
+            color_space: aqua_core::GradientColorSpace::Srgb,
             stops: [stop(0.0, 0.2), stop(1.0, 0.6)],
         }));
-        let ink = aqua_core::GpuiHsla {
+        let ink = aqua_core::Hsla {
             h: 0.0,
             s: 0.0,
             l: 1.0,
@@ -3219,9 +3212,9 @@ mod style_decoration_tests {
             .filter_map(|(key, item)| match (key, item) {
                 (
                     SceneKey::Selection { .. },
-                    DisplayItem::GpuiBackground {
+                    DisplayItem::BackgroundPaint {
                         bounds,
-                        background: aqua_core::GpuiBackground::LinearGradient { stops, .. },
+                        background: aqua_core::BackgroundPaint::LinearGradient { stops, .. },
                         ..
                     },
                 ) => Some((bounds, stops)),
@@ -3243,13 +3236,13 @@ mod style_decoration_tests {
             .scene
             .ordered()
             .filter_map(|(_, item)| match item {
-                DisplayItem::PushGpuiTextSelection(selection) => {
+                DisplayItem::PushHslaTextSelection(selection) => {
                     assert_eq!(selection.bytes, 0..text.len());
                     assert_eq!(selection.ink, ink);
                     Some("ink")
                 }
                 DisplayItem::Text { .. } => Some("text"),
-                DisplayItem::PopGpuiTextSelection => Some("end"),
+                DisplayItem::PopHslaTextSelection => Some("end"),
                 _ => None,
             })
             .collect();
@@ -3257,13 +3250,13 @@ mod style_decoration_tests {
         let mut open = Vec::new();
         for (_, item) in app.scene.ordered() {
             match item {
-                DisplayItem::PushClip { .. } | DisplayItem::PushGpuiContentMask { .. } => {
+                DisplayItem::PushClip { .. } | DisplayItem::PushContentMask { .. } => {
                     open.push("clip");
                 }
-                DisplayItem::PushGpuiTextSelection(_) => open.push("ink"),
+                DisplayItem::PushHslaTextSelection(_) => open.push("ink"),
                 DisplayItem::PushOpacity(_) => open.push("opacity"),
                 DisplayItem::PopClip => assert_eq!(open.pop(), Some("clip")),
-                DisplayItem::PopGpuiTextSelection => assert_eq!(open.pop(), Some("ink")),
+                DisplayItem::PopHslaTextSelection => assert_eq!(open.pop(), Some("ink")),
                 DisplayItem::PopOpacity => assert_eq!(open.pop(), Some("opacity")),
                 _ => {}
             }

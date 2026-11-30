@@ -236,7 +236,7 @@ fn damage_far_from_a_backdrop_blur_stays_partial() {
 }
 
 fn pulse() -> DisplayItem {
-    DisplayItem::PushGpuiQuadPulse(aqua_core::scene::GpuiQuadPulse {
+    DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
         start_ms: 0,
         period_ms: 1600,
         min_opacity: 0.4,
@@ -264,7 +264,7 @@ fn a_pulsing_quad_damages_only_its_own_footprint_every_frame() {
     let mut rig = rig();
     rig.scene.insert(pulse());
     rig.scene.insert(quad(300.0, 200.0));
-    rig.scene.insert(DisplayItem::PopGpuiQuadPulse);
+    rig.scene.insert(DisplayItem::PopQuadPulse);
     assert_eq!(settle(&mut rig, 1.0), Plan::Full);
     let plan = settle(&mut rig, 1.0);
     let Plan::Regions(regions) = &plan else {
@@ -293,7 +293,7 @@ fn a_pulse_under_a_transform_damages_the_transformed_footprint() {
         .insert(DisplayItem::PushTransform(Transform2D::translate(5.0, 7.0)));
     rig.scene.insert(pulse());
     rig.scene.insert(quad(300.0, 200.0));
-    rig.scene.insert(DisplayItem::PopGpuiQuadPulse);
+    rig.scene.insert(DisplayItem::PopQuadPulse);
     rig.scene.insert(DisplayItem::PopTransform);
     settle(&mut rig, 1.0);
     let plan = settle(&mut rig, 1.0);
@@ -315,7 +315,7 @@ fn a_pulse_behind_a_blur_repaints_the_whole_blur_zone_and_nothing_far_from_it() 
     rig.scene.insert(blur_at(290.0, 190.0));
     rig.scene.insert(pulse());
     rig.scene.insert(quad(300.0, 200.0));
-    rig.scene.insert(DisplayItem::PopGpuiQuadPulse);
+    rig.scene.insert(DisplayItem::PopQuadPulse);
     settle(&mut rig, 1.0);
     let plan = settle(&mut rig, 1.0);
     let zone = Rect {
@@ -347,7 +347,7 @@ fn a_blur_zone_that_swallows_most_of_the_frame_repaints_fully() {
     });
     rig.scene.insert(pulse());
     rig.scene.insert(quad(300.0, 200.0));
-    rig.scene.insert(DisplayItem::PopGpuiQuadPulse);
+    rig.scene.insert(DisplayItem::PopQuadPulse);
     settle(&mut rig, 1.0);
     assert_eq!(settle(&mut rig, 1.0), Plan::Full);
 }
@@ -549,13 +549,11 @@ mod differential {
 #[test]
 fn an_animated_quad_keeps_damaging_across_unchanged_frames() {
     let mut scene = Scene::new();
-    scene.insert(DisplayItem::PushGpuiQuadPulse(
-        aqua_core::scene::GpuiQuadPulse {
-            start_ms: 0,
-            period_ms: 1000,
-            min_opacity: 0.4,
-        },
-    ));
+    scene.insert(DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
+        start_ms: 0,
+        period_ms: 1000,
+        min_opacity: 0.4,
+    }));
     scene.insert(DisplayItem::Quad {
         bounds: Rect {
             x: 100.0,
@@ -569,7 +567,7 @@ fn an_animated_quad_keeps_damaging_across_unchanged_frames() {
         border_color: Oklch::TRANSPARENT,
         dashed: false,
     });
-    scene.insert(DisplayItem::PopGpuiQuadPulse);
+    scene.insert(DisplayItem::PopQuadPulse);
     let far = scene.insert(block(300.0, 200.0));
     let runs = SharedRuns::new();
     let mut planner = DamagePlanner::new();
@@ -607,7 +605,7 @@ fn an_animated_quad_keeps_damaging_across_unchanged_frames() {
 #[test]
 fn restyling_a_text_scope_damages_what_it_wraps_and_not_the_whole_frame() {
     let tint = |lightness: f32| {
-        DisplayItem::PushGpuiTextColor(aqua_core::GpuiHsla {
+        DisplayItem::PushHslTextColor(aqua_core::Hsla {
             h: 0.55,
             s: 0.5,
             l: lightness,
@@ -617,7 +615,7 @@ fn restyling_a_text_scope_damages_what_it_wraps_and_not_the_whole_frame() {
     let mut scene = Scene::new();
     let push = scene.insert(tint(0.4));
     scene.insert(block(20.0, 20.0));
-    scene.insert(DisplayItem::PopGpuiTextColor);
+    scene.insert(DisplayItem::PopHslTextColor);
     scene.insert(block(300.0, 220.0));
     let runs = SharedRuns::new();
     let mut planner = DamagePlanner::new();
@@ -642,7 +640,7 @@ fn restyling_a_text_scope_damages_what_it_wraps_and_not_the_whole_frame() {
     assert!(regions.iter().all(|r| r.right() < 200.0));
     scene.insert(tint(0.2));
     scene.insert(block(60.0, 120.0));
-    scene.insert(DisplayItem::PopGpuiTextColor);
+    scene.insert(DisplayItem::PopHslTextColor);
     let grown = planner.plan(&scene, &runs, SIZE, 1.0, true);
     assert!(matches!(grown, Plan::Regions(_)), "{grown:?}");
 }

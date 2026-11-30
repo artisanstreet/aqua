@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::{Rc, Weak};
 
-use crate::{ReadSignal, Scope, WriteSignal};
+use crate::{ReadSignal, Scope, Stored, WriteSignal};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CollectionError {
@@ -80,8 +80,8 @@ struct State<K, T> {
 }
 
 pub struct Collection<K, T> {
-    state: Rc<RefCell<State<K, T>>>,
-    scope: Scope,
+    state: Stored<Rc<RefCell<State<K, T>>>>,
+    scope: Stored<Scope>,
     revision: ReadSignal<u64>,
     set_revision: WriteSignal<u64>,
     shape: ReadSignal<u64>,
@@ -90,16 +90,10 @@ pub struct Collection<K, T> {
 
 impl<K, T> Clone for Collection<K, T> {
     fn clone(&self) -> Self {
-        Self {
-            state: self.state.clone(),
-            scope: self.scope.clone(),
-            revision: self.revision.clone(),
-            set_revision: self.set_revision.clone(),
-            shape: self.shape.clone(),
-            set_shape: self.set_shape.clone(),
-        }
+        *self
     }
 }
+impl<K, T> Copy for Collection<K, T> {}
 
 impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
     pub fn new(
@@ -137,32 +131,31 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         let (revision, set_revision) = scope.signal(0);
         let (shape, set_shape) = scope.signal(0);
         let state = Rc::new(RefCell::new(state));
-        let weak = Rc::downgrade(&state);
+        let owner_state = state.clone();
         scope.on_cleanup(move || {
-            if let Some(state) = weak.upgrade() {
-                let mut state = state.borrow_mut();
-                state.listeners.clear();
-                let observers = std::mem::take(&mut state.observers);
-                let borrowers = std::mem::take(&mut state.borrowers);
-                state.incarnations.clear();
-                state.rows.clear();
-                state.order = order::Order::new();
-                state.journal.clear();
-                state.pending.clear();
-                drop(state);
-                for borrower in borrowers.into_values() {
-                    borrower.dispose();
-                }
-                for observers in observers.into_values() {
-                    for observer in observers.into_values() {
-                        observer.scope.dispose();
-                    }
+            let state = owner_state;
+            let mut state = state.borrow_mut();
+            state.listeners.clear();
+            let observers = std::mem::take(&mut state.observers);
+            let borrowers = std::mem::take(&mut state.borrowers);
+            state.incarnations.clear();
+            state.rows.clear();
+            state.order = order::Order::new();
+            state.journal.clear();
+            state.pending.clear();
+            drop(state);
+            for borrower in borrowers.into_values() {
+                borrower.dispose();
+            }
+            for observers in observers.into_values() {
+                for observer in observers.into_values() {
+                    observer.scope.dispose();
                 }
             }
         });
         Ok(Self {
-            state,
-            scope: scope.clone(),
+            state: scope.stored(state),
+            scope: scope.stored(scope.clone()),
             revision,
             set_revision,
             shape,
@@ -177,37 +170,54 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         self.shape.clone()
     }
     pub fn shape_revision(&self) -> u64 {
-        self.state.borrow().shape_revision
+        let Some(cell) = self.state.try_get() else {
+            return 0;
+        };
+        cell.borrow().shape_revision
     }
     pub fn len(&self) -> usize {
-        self.state.borrow().order.len()
+        let Some(cell) = self.state.try_get() else {
+            return 0;
+        };
+        cell.borrow().order.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.state.borrow().order.is_empty()
+        let Some(cell) = self.state.try_get() else {
+            return true;
+        };
+        cell.borrow().order.is_empty()
     }
     pub fn keys(&self) -> Vec<K> {
-        self.state.borrow().order.keys()
+        let Some(cell) = self.state.try_get() else {
+            return Vec::new();
+        };
+        cell.borrow().order.keys()
     }
     pub fn key_at(&self, index: usize) -> Option<K> {
-        self.state.borrow().order.get(index).cloned()
+        let Some(cell) = self.state.try_get() else {
+            return None;
+        };
+        cell.borrow().order.get(index).cloned()
     }
     pub fn get(&self, key: &K) -> Option<Rc<T>> {
         if !self.scope.is_live() {
             return None;
         }
-        self.state.borrow().rows.get(key).cloned()
+        let cell = self.state.get();
+        cell.borrow().rows.get(key).cloned()
     }
     pub fn incarnation(&self, key: &K) -> Option<u64> {
-        self.state.borrow().incarnations.get(key).copied()
+        let Some(cell) = self.state.try_get() else {
+            return None;
+        };
+        cell.borrow().incarnations.get(key).copied()
     }
 
     pub fn observer_count(&self) -> usize {
-        self.state
-            .borrow()
-            .observers
-            .values()
-            .map(BTreeMap::len)
-            .sum()
+        let Some(cell) = self.state.try_get() else {
+            return 0;
+        };
+        cell.borrow().observers.values().map(BTreeMap::len).sum()
     }
 
     pub fn observe(&self, scope: &Scope, key: &K) -> Result<ReadSignal<Rc<T>>, CollectionError> {
@@ -218,9 +228,10 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
             return Err(CollectionError::CrossRuntime);
         }
         let value = self.get(key).ok_or(CollectionError::MissingKey)?;
+        let cell = self.state.get();
         let owner = scope.child();
         let (read, write) = owner.signal(value);
-        let mut state = self.state.borrow_mut();
+        let mut state = cell.borrow_mut();
         let token = state.next_observer;
         state.next_observer += 1;
         state.observers.entry(key.clone()).or_default().insert(
@@ -231,7 +242,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
             },
         );
         drop(state);
-        let weak = Rc::downgrade(&self.state);
+        let weak = Rc::downgrade(&cell);
         let key = key.clone();
         owner.on_cleanup(move || {
             if let Some(state) = weak.upgrade() {
@@ -254,7 +265,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         project: impl Fn(&T) -> V + 'static,
     ) -> Result<ReadSignal<V>, CollectionError> {
         let record = self.observe(scope, key)?;
-        Ok(scope.derive((record,), move |(record,)| project(&record)))
+        Ok(scope.derive_tuple((record,), move |(record,)| project(&record)))
     }
 
     pub fn update_field<V: PartialEq>(
@@ -278,7 +289,13 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
     }
 
     pub fn changes_since(&self, revision: u64) -> Changes<K, T> {
-        let state = self.state.borrow();
+        let Some(cell) = self.state.try_get() else {
+            return Changes::Reset {
+                revision: 0,
+                keys: Vec::new(),
+            };
+        };
+        let state = cell.borrow();
         let floor = state
             .journal
             .front()
@@ -302,9 +319,10 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
 
     pub fn insert(&self, key: K, before: Option<K>, value: T) -> Result<(), CollectionError> {
         self.ensure_live()?;
+        let cell = self.state.get();
         let value = Rc::new(value);
         {
-            let mut state = self.state.borrow_mut();
+            let mut state = cell.borrow_mut();
             if state.rows.contains_key(&key) {
                 return Err(CollectionError::DuplicateKey);
             }
@@ -324,15 +342,13 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         T: PartialEq,
     {
         self.ensure_live()?;
+        let cell = self.state.get();
         let previous = self.get(key).ok_or(CollectionError::MissingKey)?;
         if *previous == value {
             return Ok(());
         }
         let value = Rc::new(value);
-        self.state
-            .borrow_mut()
-            .rows
-            .insert(key.clone(), value.clone());
+        cell.borrow_mut().rows.insert(key.clone(), value.clone());
         self.publish(Delta::Update {
             key: key.clone(),
             previous,
@@ -343,8 +359,9 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
 
     pub fn remove(&self, key: &K) -> Result<(), CollectionError> {
         self.ensure_live()?;
+        let cell = self.state.get();
         let (previous, observers) = {
-            let mut state = self.state.borrow_mut();
+            let mut state = cell.borrow_mut();
             let previous = state.rows.remove(key).ok_or(CollectionError::MissingKey)?;
             state.order.remove(key);
             state.incarnations.remove(key);
@@ -363,8 +380,9 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
 
     pub fn move_before(&self, key: &K, before: Option<K>) -> Result<(), CollectionError> {
         self.ensure_live()?;
+        let cell = self.state.get();
         {
-            let mut state = self.state.borrow_mut();
+            let mut state = cell.borrow_mut();
             if !state.rows.contains_key(key) {
                 return Err(CollectionError::MissingKey);
             }
@@ -389,6 +407,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
     }
 
     pub fn listen(&self, scope: &Scope, listener: impl Fn(&Delta<K, T>) + 'static) {
+        let cell = self.state.get();
         assert!(
             scope.is_live() && self.scope.is_live(),
             "collection listeners require live scopes"
@@ -397,13 +416,13 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
             scope.shares_runtime(&self.revision),
             "collection listeners must share a runtime"
         );
-        let mut state = self.state.borrow_mut();
+        let mut state = cell.borrow_mut();
         let token = state.next_observer;
         state.next_observer += 1;
         let listener: Rc<Listener<K, T>> = Rc::new(listener);
         state.listeners.insert(token, Rc::downgrade(&listener));
         drop(state);
-        let weak = Rc::downgrade(&self.state);
+        let weak = Rc::downgrade(&cell);
         scope.on_cleanup(move || {
             if let Some(state) = weak.upgrade() {
                 state.borrow_mut().listeners.remove(&token);
@@ -420,6 +439,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         let owner = self.borrow_scope(scope);
         let count = self
             .state
+            .get()
             .borrow()
             .rows
             .values()
@@ -451,6 +471,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         predicate: impl Fn(&T) -> bool + 'static,
         sort_key: impl Fn(&T) -> S + 'static,
     ) -> Query<K, T, S> {
+        let cell = self.state.get();
         let owner = self.borrow_scope(scope);
         let rules = Rc::new(RefCell::new(QueryRules {
             predicate: Box::new(predicate) as Box<dyn Fn(&T) -> bool>,
@@ -459,7 +480,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         let mut index = BTreeSet::new();
         {
             let rules = rules.borrow();
-            let state = self.state.borrow();
+            let state = cell.borrow();
             for (key, value) in &state.rows {
                 if (rules.predicate)(value) {
                     index.insert(((rules.sort_key)(value), key.clone()));
@@ -515,15 +536,16 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         });
         Query {
             collection: self.clone(),
-            index,
+            index: owner.stored(index),
             revision,
             write,
-            counter,
-            rules,
+            counter: owner.stored(counter),
+            rules: owner.stored(rules),
         }
     }
 
     fn borrow_scope(&self, scope: &Scope) -> Scope {
+        let cell = self.state.get();
         assert!(
             self.scope.is_live() && scope.is_live(),
             "collection computations require live scopes"
@@ -533,12 +555,12 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
             "collection computations must share a runtime"
         );
         let owner = scope.child();
-        let mut state = self.state.borrow_mut();
+        let mut state = cell.borrow_mut();
         let token = state.next_observer;
         state.next_observer += 1;
         state.borrowers.insert(token, owner.clone());
         drop(state);
-        let weak = Rc::downgrade(&self.state);
+        let weak = Rc::downgrade(&cell);
         owner.on_cleanup(move || {
             if let Some(state) = weak.upgrade() {
                 state.borrow_mut().borrowers.remove(&token);
@@ -567,9 +589,10 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
     }
 
     fn publish(&self, delta: Delta<K, T>) {
+        let cell = self.state.get();
         let delta = Rc::new(delta);
         {
-            let mut state = self.state.borrow_mut();
+            let mut state = cell.borrow_mut();
             state.revision += 1;
             if !matches!(&*delta, Delta::Update { .. }) {
                 state.shape_revision += 1;
@@ -590,20 +613,20 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
             }
             state.publishing = true;
         }
-        let _reset = PublishingGuard(self.state.clone());
-        self.scope.batch(|| loop {
-            let next = self.state.borrow_mut().pending.pop_front();
+        let _reset = PublishingGuard(cell.clone());
+        self.scope.get().batch(|| loop {
+            let next = cell.borrow_mut().pending.pop_front();
             let Some(CommittedDelta {
                 revision,
                 shape,
                 delta,
             }) = next
             else {
-                self.state.borrow_mut().publishing = false;
+                cell.borrow_mut().publishing = false;
                 break;
             };
             let (listeners, observers) = {
-                let state = self.state.borrow();
+                let state = cell.borrow();
                 let observers = match &*delta {
                     Delta::Update { key, value, .. } => state.observers.get(key).map(|observers| {
                         (
@@ -633,7 +656,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
                 }
             }
             for (token, listener) in listeners {
-                let live = self.state.borrow().listeners.contains_key(&token);
+                let live = cell.borrow().listeners.contains_key(&token);
                 if live {
                     listener(&delta);
                 }
@@ -661,25 +684,19 @@ struct QueryRules<T, S> {
 
 pub struct Query<K, T, S> {
     collection: Collection<K, T>,
-    index: Rc<RefCell<BTreeSet<(S, K)>>>,
+    index: Stored<Rc<RefCell<BTreeSet<(S, K)>>>>,
     revision: ReadSignal<u64>,
     write: WriteSignal<u64>,
-    counter: Rc<std::cell::Cell<u64>>,
-    rules: Rc<RefCell<QueryRules<T, S>>>,
+    counter: Stored<Rc<std::cell::Cell<u64>>>,
+    rules: Stored<Rc<RefCell<QueryRules<T, S>>>>,
 }
 
 impl<K, T, S> Clone for Query<K, T, S> {
     fn clone(&self) -> Self {
-        Self {
-            collection: self.collection.clone(),
-            index: self.index.clone(),
-            revision: self.revision.clone(),
-            write: self.write.clone(),
-            counter: self.counter.clone(),
-            rules: self.rules.clone(),
-        }
+        *self
     }
 }
+impl<K, T, S> Copy for Query<K, T, S> {}
 
 impl<K: Ord + Clone + 'static, T: 'static, S: Ord + Clone + 'static> Query<K, T, S> {
     pub fn keys(&self) -> Vec<K> {
@@ -687,6 +704,7 @@ impl<K: Ord + Clone + 'static, T: 'static, S: Ord + Clone + 'static> Query<K, T,
             return Vec::new();
         }
         self.index
+            .get()
             .borrow()
             .iter()
             .map(|(_, key)| key.clone())
@@ -699,10 +717,10 @@ impl<K: Ord + Clone + 'static, T: 'static, S: Ord + Clone + 'static> Query<K, T,
         &self.collection
     }
     pub fn len(&self) -> usize {
-        self.index.borrow().len()
+        self.index.try_get().map_or(0, |index| index.borrow().len())
     }
     pub fn is_empty(&self) -> bool {
-        self.index.borrow().is_empty()
+        self.len() == 0
     }
 
     pub fn configure(
@@ -722,7 +740,8 @@ impl<K: Ord + Clone + 'static, T: 'static, S: Ord + Clone + 'static> Query<K, T,
             sort_key: Box::new(sort_key),
         };
         let mut next = BTreeSet::new();
-        let state = self.collection.state.borrow();
+        let cell = self.collection.state.get();
+        let state = cell.borrow();
         let inspected = state.rows.len();
         for (key, value) in &state.rows {
             if (rules.predicate)(value) {
@@ -730,12 +749,13 @@ impl<K: Ord + Clone + 'static, T: 'static, S: Ord + Clone + 'static> Query<K, T,
             }
         }
         drop(state);
-        *self.rules.borrow_mut() = rules;
-        let changed = *self.index.borrow() != next;
+        *self.rules.get().borrow_mut() = rules;
+        let changed = *self.index.get().borrow() != next;
         if changed {
-            *self.index.borrow_mut() = next;
-            self.counter.set(self.counter.get() + 1);
-            self.write.set(self.counter.get());
+            *self.index.get().borrow_mut() = next;
+            let counter = self.counter.get();
+            counter.set(counter.get() + 1);
+            self.write.set(counter.get());
         }
         Ok(inspected)
     }

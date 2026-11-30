@@ -1,4 +1,4 @@
-use aqua::{ui::Box as UiBox, UiApp};
+use aqua::{ui::Container, UiApp};
 use aqua_core::Rect;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
@@ -10,11 +10,11 @@ use aqua_ui::{
 fn measured_popup_can_reposition_without_clamping_and_switch_sides() {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .width(200.0)
             .height(200.0)
             .child(
-                UiBox::new()
+                Container::new()
                     .width(20.0)
                     .height(10.0)
                     .build()
@@ -41,7 +41,7 @@ fn measured_popup_can_reposition_without_clamping_and_switch_sides() {
     let overlay = app
         .open_popup_measured(
             owner,
-            UiBox::new().width(100.0).height(100.0).build(),
+            Container::new().width(100.0).height(100.0).build(),
             options,
         )
         .unwrap();

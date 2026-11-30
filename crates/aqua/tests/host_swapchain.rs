@@ -18,7 +18,7 @@ mod native {
     use aqua_protocol::{Instant, ObservedWindowState, WindowEvent, WindowRequest};
     use aqua_reactive::WriteSignal;
     use aqua_scene::Scene;
-    use aqua_ui::element::ui::Box as UiBox;
+    use aqua_ui::element::ui::Container;
     use aqua_ui::element::Element;
     use aqua_ui::motion::{Motion, Presence};
     use aqua_ui::style::{px, Axis, Style};
@@ -152,7 +152,7 @@ mod native {
     }
 
     fn shape(left: f32, top: f32, width: f32, height: f32, transform: Transform2D) -> Element {
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .width(px(width))
@@ -167,10 +167,10 @@ mod native {
     fn root(rows: Vec<u32>, ground: bool) -> Element {
         let backdrop = Oklch::from_hex(if ground { "#0000ff" } else { "#ff0000" }).unwrap();
         let half = std::f32::consts::FRAC_1_SQRT_2;
-        UiBox::new()
+        Container::new()
             .style(Style::new().width(px(WIDTH)).height(px(HEIGHT)))
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .width(px(WIDTH))
@@ -223,7 +223,7 @@ mod native {
                 },
             ))
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .axis(Axis::Column)
@@ -232,7 +232,7 @@ mod native {
                             .absolute_at(Some(ROW_X), Some(ROW_Y), None, None),
                     )
                     .children(rows.iter().map(|id| {
-                        UiBox::new()
+                        Container::new()
                             .style(
                                 Style::new()
                                     .width(px(ROW_W))

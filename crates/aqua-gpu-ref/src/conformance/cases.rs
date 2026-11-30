@@ -484,7 +484,7 @@ pub fn cases() -> Vec<Case> {
     cases.extend(effect_cases());
     cases.extend(super::effects::cases());
     cases.extend(super::text::cases());
-    cases.push(super::gpui::translucent_white_case());
+    cases.push(super::encoded::translucent_white_case());
     cases.extend(super::realistic::cases());
     cases.extend(super::transforms::cases());
     cases.extend(super::solids::cases());

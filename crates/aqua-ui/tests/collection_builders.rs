@@ -47,7 +47,7 @@ fn columns() -> [Column<Item>; 3] {
             .build(),
         ColumnBuilder::new("name")
             .header(|| {
-                element::Box::new()
+                element::Container::new()
                     .child(Text::builder().arg("Name").build())
                     .build()
             })
@@ -118,7 +118,7 @@ fn approx_px(a: f32, b: f32) -> bool {
 /// body rows must pile vertically (column axis) so per-column x positions
 /// are comparable across rows.
 fn stack(children: Vec<Element>) -> Element {
-    let mut root = element::Box::new().layout(Axis::Column);
+    let mut root = element::Container::new().layout(Axis::Column);
     for c in children {
         root = root.child(c);
     }
@@ -660,7 +660,7 @@ fn list_row_wraps_inner_control_without_touching_it() {
         .items(items())
         .key(|it: &Item| it.id)
         .row(|it: &Item| {
-            Button::new()
+            Button::builder()
                 .child(Text::builder().arg(it.name).build())
                 .build()
         });

@@ -83,20 +83,23 @@ mod wayland {
     fn app(cx: &Context) -> impl IntoView + use<> {
         let (read, write) = cx.scope().signal(String::from("draft"));
         let bump = write.clone();
-        Aqua::Box()
-            .styles([Aqua::Style().column().width(px(400.0)).height(px(200.0))])
+        aqua::ui::Container::new()
+            .styles([aqua::style::Style::new()
+                .column()
+                .width(px(400.0))
+                .height(px(200.0))])
             .child(
-                Aqua::Button()
-                    .styles([Aqua::Style().width(px(160.0)).height(px(40.0))])
+                aqua::ui::Button::builder()
+                    .styles([aqua::style::Style::new().width(px(160.0)).height(px(40.0))])
                     .on_activate(move || bump.update(|text| text.push('!')))
-                    .child(Aqua::Text("Press").build())
+                    .child(aqua::ui::Text::new("Press").build())
                     .build(),
             )
             .child(
-                Aqua::Text("")
+                aqua::ui::Text::new("")
                     .bind((read, write))
                     .editable(true)
-                    .styles([Aqua::Style().width(px(300.0)).height(px(32.0))])
+                    .styles([aqua::style::Style::new().width(px(300.0)).height(px(32.0))])
                     .build(),
             )
             .build()
@@ -104,16 +107,16 @@ mod wayland {
 
     fn child() {
         let app_id = AppId::new(APP_ID).expect("the test app id is valid");
-        let result = Aqua::App()
+        let result = aqua::App::new()
             .config(
-                Aqua::Config().app_id(app_id).window(
-                    Aqua::Window()
+                aqua::Config::default().app_id(app_id).window(
+                    aqua::Window::new()
                         .title(TITLE)
                         .size(px(480.0), px(320.0))
                         .titlebar(Titlebar::Hidden),
                 ),
             )
-            .run(app);
+            .run_with_context(app);
         if let Err(error) = result {
             eprintln!("host_wayland: the app failed: {error}");
             std::process::exit(1);

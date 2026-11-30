@@ -10,7 +10,7 @@ use aqua_protocol::{
 use aqua_runtime::{RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_transport::{spawn_render_thread, RenderHost};
-use aqua_ui::element::ui::Box as UiBox;
+use aqua_ui::element::ui::Container;
 use aqua_ui::motion::{Animate, Motion};
 use aqua_ui::style::{px, Axis, Style};
 
@@ -67,7 +67,7 @@ fn runtime_motion_commands_cross_the_ring_and_settle_back_into_the_runtime() {
     let (on, set_on) = runtime.scope().signal(false);
     runtime
         .mount_reactive((on,), |(on,)| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -75,7 +75,7 @@ fn runtime_motion_commands_cross_the_ring_and_settle_back_into_the_runtime() {
                         .height(px(80.0)),
                 )
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(60.0)).height(px(30.0)))
                         .fill(if on {
                             color("#0000ff")

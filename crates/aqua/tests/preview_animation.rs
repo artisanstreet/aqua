@@ -79,7 +79,7 @@ fn previews_run(mut renderer: Painter, fonts: SharedFonts, runs: SharedRuns) {
     assert!(matches!(image.status(), ImageStatus::Ready { .. }));
     let mut ui = UiApp::new(fonts, runs);
     ui.mount(|_| {
-        ui::Box::new()
+        ui::Container::new()
             .style(Style::new().row().width(px(64.0)).height(px(32.0)))
             .child(
                 ui::Media::new(image.clone())

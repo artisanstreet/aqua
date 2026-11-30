@@ -2,13 +2,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GpuiMeshVertex {
+pub struct MeshVertex {
     pub position: [f32; 3],
     pub normal: [i16; 4],
     pub color: [u8; 4],
 }
 
-impl GpuiMeshVertex {
+impl MeshVertex {
     pub fn new(position: [f32; 3], normal: [f32; 3], color: Option<[f32; 3]>) -> Self {
         let normal = normal.map(|value| if value.is_finite() { value } else { 0.0 });
         let pack = |value: f32| (value.clamp(-1.0, 1.0) * 32767.0).round() as i16;
@@ -37,21 +37,21 @@ impl GpuiMeshVertex {
 }
 
 #[derive(Debug)]
-pub struct GpuiMesh {
+pub struct TriangleMesh {
     id: u64,
-    vertices: Vec<GpuiMeshVertex>,
+    vertices: Vec<MeshVertex>,
 }
 
-impl PartialEq for GpuiMesh {
+impl PartialEq for TriangleMesh {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
     }
 }
 
-impl Eq for GpuiMesh {}
+impl Eq for TriangleMesh {}
 
-impl GpuiMesh {
-    pub fn new(mut vertices: Vec<GpuiMeshVertex>) -> Self {
+impl TriangleMesh {
+    pub fn new(mut vertices: Vec<MeshVertex>) -> Self {
         static NEXT_ID: AtomicU64 = AtomicU64::new(0);
         vertices.truncate(vertices.len() / 3 * 3);
         Self {
@@ -64,13 +64,13 @@ impl GpuiMesh {
         self.id
     }
 
-    pub fn vertices(&self) -> &[GpuiMeshVertex] {
+    pub fn vertices(&self) -> &[MeshVertex] {
         &self.vertices
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiMeshStyle {
+pub struct MeshStyle {
     pub view: [[f32; 4]; 4],
     pub projection: [[f32; 4]; 4],
     pub base_color: [f32; 3],

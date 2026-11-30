@@ -27,6 +27,7 @@ fn ramp(extent: Extent) -> FramePlan {
         isolate_backdrop: false,
         reference: None,
         name: "window-ramp".into(),
+        compiled: None,
         hlsl: RAMP_HLSL.into(),
         entry: "ramp".into(),
         bounds,

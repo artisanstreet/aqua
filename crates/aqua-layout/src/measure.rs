@@ -172,8 +172,8 @@ mod tests {
 pub struct ProfiledMeasurer {
     pub fonts: SharedFonts,
     pub scale: f32,
-    pub gpui_line_height: bool,
-    pub gpui_wrap: bool,
+    pub rounded_line_height: bool,
+    pub pixel_wrap: bool,
 }
 
 const MEASURE_CACHE_LIMIT: usize = 4096;
@@ -247,7 +247,7 @@ impl ProfiledMeasurer {
         let scale = self.scale.max(0.01);
         let width = width / scale;
         Size::new(
-            if self.gpui_wrap { width.ceil() } else { width },
+            if self.pixel_wrap { width.ceil() } else { width },
             height / scale,
         )
     }
@@ -268,8 +268,8 @@ impl ProfiledMeasurer {
             hasher.write_u8(seed as u8);
             hasher.write_u64(revision);
             hasher.write_u32(self.scale.to_bits());
-            hasher.write_u8(u8::from(self.gpui_line_height));
-            hasher.write_u8(u8::from(self.gpui_wrap));
+            hasher.write_u8(u8::from(self.rounded_line_height));
+            hasher.write_u8(u8::from(self.pixel_wrap));
             hasher.write_u8(u8::from(multiline));
             hasher.write_u32(max_width.map_or(u32::MAX, f32::to_bits));
             hasher.write_usize(text.len());
@@ -302,8 +302,8 @@ impl TextMeasurer for ProfiledMeasurer {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.fonts.lock().font_revision().hash(&mut hasher);
         self.scale.to_bits().hash(&mut hasher);
-        self.gpui_line_height.hash(&mut hasher);
-        self.gpui_wrap.hash(&mut hasher);
+        self.rounded_line_height.hash(&mut hasher);
+        self.pixel_wrap.hash(&mut hasher);
         Some(hasher.finish())
     }
 
@@ -328,8 +328,8 @@ impl TextMeasurer for ProfiledMeasurer {
         );
         self.cached(key, || {
             let mut layout = TextLayout::new();
-            layout.set_gpui_line_height(self.gpui_line_height);
-            layout.set_gpui_wrap(self.gpui_wrap);
+            layout.set_rounded_line_height(self.rounded_line_height);
+            layout.set_pixel_wrap(self.pixel_wrap);
             layout.set_text(text, &style);
             layout.set_line_mode(LineMode::Multi);
             layout.set_max_width(if multiline { max_width } else { None });
@@ -350,8 +350,8 @@ impl TextMeasurer for ProfiledMeasurer {
         let key = self.key(text, style, spans, max_width, multiline);
         self.cached(key, || {
             let mut layout = TextLayout::new();
-            layout.set_gpui_line_height(self.gpui_line_height);
-            layout.set_gpui_wrap(self.gpui_wrap);
+            layout.set_rounded_line_height(self.rounded_line_height);
+            layout.set_pixel_wrap(self.pixel_wrap);
             match spans.is_empty() {
                 true => layout.set_text(text, style),
                 false => layout.set_spans(spans.to_vec()),

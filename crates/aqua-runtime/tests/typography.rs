@@ -4,7 +4,7 @@ use aqua_text::{
     FontFamily, FontSlant, FontWeight, RunId, SharedFonts, SharedRuns, StyledSpan, TextLayout,
     TextStyle,
 };
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::Style;
 use aqua_ui::tree::NodeKind;
 
@@ -42,7 +42,7 @@ fn inherited_font_style_and_child_size_use_identical_measurement_and_shaping() {
     runtime.set_viewport(800.0, 600.0, 1.0);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().text_style(inherited))
                 .child(UiText::builder().arg("aWi文").font_size(30.0).build())
                 .build()

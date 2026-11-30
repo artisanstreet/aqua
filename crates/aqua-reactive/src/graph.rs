@@ -49,6 +49,7 @@ pub(crate) struct NodeRecord {
 }
 
 pub(crate) struct ScopeRecord {
+    pub contexts: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
     pub parent: Option<ScopeId>,
     pub children: Vec<ScopeId>,
     pub members: Vec<NodeId>,

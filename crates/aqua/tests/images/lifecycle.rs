@@ -109,7 +109,7 @@ fn status_notifications_publish_on_owner_thread_and_disposed_scopes_ignore_late_
 fn canonical_context_image_lease_disposes_with_the_headless_application() {
     let retained = std::cell::RefCell::new(None);
     aqua::App::new()
-        .config(aqua::Config::new().headless(true))
+        .config(aqua::Config::default().headless(true))
         .run(|context| {
             let assets = context.images();
             let image = assets.insert(image()).unwrap();

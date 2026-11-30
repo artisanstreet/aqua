@@ -1,7 +1,7 @@
 use aqua_core::{DisplayItem, NodeId};
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::NodeKind;
 
@@ -10,7 +10,7 @@ fn transcript() -> (Runtime, Vec<NodeId>) {
     runtime.set_viewport(800.0, 600.0, 1.0);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column))
                 .children((0..1000).map(|index| {
                     UiText::builder()

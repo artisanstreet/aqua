@@ -40,23 +40,23 @@ fn stored_state_updates_and_disposes_with_scope() {
 }
 
 #[test]
-fn derive_tracked_and_effect_tracked_are_glitch_free() {
+fn derive_and_effect_are_glitch_free() {
     let rt = Runtime::new();
     let scope = rt.create_scope();
     let (a, set_a) = scope.signal(2i32);
     let (b, set_b) = scope.signal(3i32);
-    let doubled = scope.derive_tracked(|deps| {
+    let doubled = scope.derive(|deps| {
         let a = deps.track(a);
         move || a.get() * 2
     });
-    let sum = scope.derive_tracked(|deps| {
+    let sum = scope.derive(|deps| {
         let a = deps.track(a);
         let b = deps.track(b);
         let doubled = deps.track(doubled);
         move || a.get() + b.get() + doubled.get()
     });
     let log = scope.stored(Vec::<i32>::new());
-    let _eff = scope.effect_tracked(|deps| {
+    let _eff = scope.effect(|deps| {
         let sum = deps.track(sum);
         move || log.update(|v| v.push(sum.get()))
     });
@@ -80,7 +80,7 @@ fn deps_track_rejects_foreign_runtime() {
     let s1 = rt1.create_scope();
     let s2 = rt2.create_scope();
     let (foreign, _) = s2.signal(1);
-    let _ = s1.derive_tracked(|deps| {
+    let _ = s1.derive(|deps| {
         let f = deps.track(foreign);
         move || f.get()
     });

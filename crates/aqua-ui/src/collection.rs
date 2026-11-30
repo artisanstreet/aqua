@@ -638,8 +638,8 @@ fn outer_cell(
     min: Option<f32>,
     max: Option<f32>,
     cell_styles: &[Style],
-) -> element::Box {
-    let mut cell = element::Box::new();
+) -> element::Container {
+    let mut cell = element::Container::new();
     for s in cell_styles {
         cell = cell.style(s.clone());
     }
@@ -992,7 +992,10 @@ impl<T> CollectionSource for ListSource<T> {
             // marker, never a silent omission or a panic.
             _ => Text::builder().arg("[aqua] List::row(..) missing").build(),
         };
-        element::Box::new().child(body).build().role(Role::ListItem)
+        element::Container::new()
+            .child(body)
+            .build()
+            .role(Role::ListItem)
     }
 
     fn prepare_row(
@@ -1002,7 +1005,7 @@ impl<T> CollectionSource for ListSource<T> {
     ) -> Result<crate::collection_runtime::PreparedCollectionRow, CollectionError> {
         if let Some(factory) = &self.prepared_row_fn {
             let mut row = factory(&self.items[index])?;
-            row.element = element::Box::new()
+            row.element = element::Container::new()
                 .child(row.element)
                 .build()
                 .role(Role::ListItem);
@@ -1037,7 +1040,7 @@ impl<T> CollectionSource for ListSource<T> {
             let row = factory(&self.items[index], layout)?;
             return Ok((
                 PreparedCollectionRow {
-                    element: element::Box::new()
+                    element: element::Container::new()
                         .child(row.element)
                         .build()
                         .role(Role::ListItem),
@@ -1050,7 +1053,7 @@ impl<T> CollectionSource for ListSource<T> {
             let row = factory(&self.items[index])?;
             Ok((
                 PreparedCollectionRow {
-                    element: element::Box::new()
+                    element: element::Container::new()
                         .child(row.element)
                         .build()
                         .role(Role::ListItem),
@@ -1427,7 +1430,7 @@ impl<T> CollectionSource for TableSource<T> {
         // Row containers apply the author's original styles: header and body
         // share the validated horizontal chrome, so every body row places
         // column `i` at exactly the shared plan offset.
-        let mut row = element::Box::new();
+        let mut row = element::Container::new();
         for s in &self.row_styles {
             row = row.style(s.clone());
         }
@@ -1451,7 +1454,7 @@ impl<T> CollectionSource for TableSource<T> {
         // Same placement contract as `row`: plain row container, same plan,
         // same outer widths — so header column `i` sits at exactly the body
         // column `i` x position regardless of header styling.
-        let mut bar = element::Box::new();
+        let mut bar = element::Container::new();
         for s in &self.header_styles {
             bar = bar.style(s.clone());
         }

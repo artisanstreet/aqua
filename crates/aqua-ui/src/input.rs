@@ -447,6 +447,21 @@ pub struct Shortcut {
     pub repeat: bool,
 }
 
+impl Shortcut {
+    pub const fn primary(key: Key) -> Self {
+        Self {
+            key,
+            modifiers: if cfg!(target_os = "macos") {
+                Modifiers::LOGO
+            } else {
+                Modifiers::CONTROL
+            },
+            action: ActionKind::Activate,
+            repeat: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoutedOutcome {
     pub target: Option<NodeId>,

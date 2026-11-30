@@ -36,6 +36,7 @@ fn shader(time: f32) -> Vec<PaintCommand> {
                 isolate_backdrop: false,
                 reference: None,
                 name: "retained.test".into(),
+                compiled: None,
                 hlsl: "float4 main() : SV_Target { return 1.0; }".into(),
                 entry: "main".into(),
                 bounds,

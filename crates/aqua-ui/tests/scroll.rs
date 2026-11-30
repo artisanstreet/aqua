@@ -1,7 +1,7 @@
 use aqua_core::{Point, Size};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::{Box, Element, Scroll};
+use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::layout::NaiveMeasurer;
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::{NodeKind, UiTree};
@@ -16,7 +16,7 @@ fn content(preserve: bool, height: f32) -> Element {
                 .height(px(100.0)),
         )
         .child(
-            Box::new()
+            Container::new()
                 .style(Style::new().height(px(height)).flex_shrink(0.0))
                 .build(),
         )
@@ -31,7 +31,7 @@ fn retained_offsets_survive_root_and_child_refreshes_and_still_clamp() {
         let mut tree = UiTree::new();
         let mut view = View::new(runtime.create_scope(), tree.command_sink());
         let element = |height| match nested {
-            true => Box::new().child(content(true, height)).build(),
+            true => Container::new().child(content(true, height)).build(),
             false => content(true, height),
         };
         view.set_content(&mut tree, vec![element(1000.0)]).unwrap();

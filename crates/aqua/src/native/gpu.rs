@@ -864,6 +864,8 @@ impl Drop for WindowTarget {
 }
 
 struct Wiring {
+    #[cfg(windows)]
+    hwnd: isize,
     signal: RecoverySignal,
     damage: DamageSlot,
     fonts: SharedFonts,
@@ -880,6 +882,8 @@ fn window_frames(
     stats: Arc<RenderStats>,
 ) -> GpuFrames<WindowHandle> {
     let Wiring {
+        #[cfg(windows)]
+        hwnd,
         signal,
         damage,
         fonts,
@@ -889,6 +893,8 @@ fn window_frames(
     let lowering = Lowering::new(fonts.clone(), runs.clone())
         .with_clear(clear)
         .with_recovery(signal);
+    #[cfg(windows)]
+    let lowering = lowering.with_text_window(hwnd);
     let mut saver = PipelineCacheSaver::default();
     GpuFrames::new(handle, surface, extent, lowering, externals, stats)
         .with_hint(PresentHint::Vsync)
@@ -948,6 +954,7 @@ pub fn factory(
             }
             let shared_stats = stats.clone();
             let wiring = Wiring {
+                hwnd,
                 signal,
                 damage,
                 fonts,

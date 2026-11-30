@@ -7,6 +7,7 @@ description = "Aqua public facade: application runtime, event orchestration, sho
 rust-version.workspace = true
 
 [dependencies]
+aqua-shaders = { path = "../aqua-shaders" }
 aqua-core = { workspace = true }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-runtime = { path = "../aqua-runtime" }
@@ -24,6 +25,7 @@ aqua-shell = { path = "../aqua-shell" }
 aqua-a11y = { path = "../aqua-a11y" }
 
 serde_json = "1"
+thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
 aqua-shell-win32 = { path = "../aqua-shell-win32" }
@@ -36,7 +38,6 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Me
 aqua-shell-wayland = { path = "../aqua-shell-wayland" }
 raw-window-handle = "0.6"
 rustix = { version = "1", features = ["event", "fs"] }
-thiserror = "2"
 aqua-gpu-vulkan = { path = "../aqua-gpu-vulkan" }
 aqua-ime-wayland = { path = "../aqua-ime-wayland" }
 aqua-a11y-atspi = { path = "../aqua-a11y-atspi" }
@@ -49,6 +50,7 @@ aqua-a11y-ax = { path = "../aqua-a11y-ax" }
 aqua-gpu-metal = { path = "../aqua-gpu-metal" }
 
 [features]
+testing = []
 probe-allocator = []
 profile-alloc = []
 

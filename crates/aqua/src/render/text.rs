@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use aqua_core::geometry::Rect;
 use aqua_core::scene::{
-    GpuiTextColorMap, GpuiTextOpacityRange, GpuiTextSelection, GpuiTextShimmer, TextColorMap,
+    HslTextColorMap, HslTextShimmer, HslaTextSelection, TextColorMap, TextOpacityRange,
 };
-use aqua_core::{GpuiHsla, GpuiTextColor, Oklch};
+use aqua_core::{HslTextColor, Hsla, Oklch};
 use aqua_motion::{Cycle, CycleSet};
 use aqua_text::layout::LaidGlyph;
 
@@ -30,12 +30,12 @@ pub enum TextScope {
 #[derive(Clone, Debug)]
 enum OpacityRanges {
     Opaque,
-    Ordered(Arc<[GpuiTextOpacityRange]>),
-    Unordered(Arc<[GpuiTextOpacityRange]>),
+    Ordered(Arc<[TextOpacityRange]>),
+    Unordered(Arc<[TextOpacityRange]>),
 }
 
 impl OpacityRanges {
-    fn new(ranges: Arc<[GpuiTextOpacityRange]>) -> Self {
+    fn new(ranges: Arc<[TextOpacityRange]>) -> Self {
         let ordered = ranges
             .iter()
             .all(|range| range.bytes.start <= range.bytes.end)
@@ -68,29 +68,29 @@ impl OpacityRanges {
 pub struct TextStack {
     bases: Vec<TextBase>,
     opacities: Vec<OpacityRanges>,
-    selections: Vec<GpuiTextSelection>,
-    maps: Vec<(GpuiTextColorMap, Option<GpuiTextShimmer>)>,
+    selections: Vec<HslaTextSelection>,
+    maps: Vec<(HslTextColorMap, Option<HslTextShimmer>)>,
     legacy: Vec<TextColorMap>,
 }
 
 impl TextStack {
-    pub fn push_color(&mut self, color: GpuiHsla) {
+    pub fn push_color(&mut self, color: Hsla) {
         self.bases.push(TextBase::Normalized(color::hsla(color)));
     }
 
-    pub fn push_source(&mut self, color: GpuiTextColor) {
+    pub fn push_source(&mut self, color: HslTextColor) {
         self.bases.push(TextBase::Source(color::text_color(color)));
     }
 
-    pub fn push_opacity(&mut self, ranges: Arc<[GpuiTextOpacityRange]>) {
+    pub fn push_opacity(&mut self, ranges: Arc<[TextOpacityRange]>) {
         self.opacities.push(OpacityRanges::new(ranges));
     }
 
-    pub fn push_selection(&mut self, selection: GpuiTextSelection) {
+    pub fn push_selection(&mut self, selection: HslaTextSelection) {
         self.selections.push(selection);
     }
 
-    pub fn push_map(&mut self, map: GpuiTextColorMap, shimmer: Option<GpuiTextShimmer>) {
+    pub fn push_map(&mut self, map: HslTextColorMap, shimmer: Option<HslTextShimmer>) {
         self.maps.push((map, shimmer));
     }
 
@@ -131,7 +131,7 @@ impl TextStack {
     }
 
     #[must_use]
-    pub fn shimmer(&self) -> Option<GpuiTextShimmer> {
+    pub fn shimmer(&self) -> Option<HslTextShimmer> {
         self.maps.last().and_then(|(_, shimmer)| *shimmer)
     }
 
@@ -239,7 +239,7 @@ impl TextStack {
     }
 
     #[must_use]
-    pub fn top_map(&self) -> Option<&GpuiTextColorMap> {
+    pub fn top_map(&self) -> Option<&HslTextColorMap> {
         self.maps.last().map(|(map, _)| map)
     }
 
@@ -279,7 +279,7 @@ impl ShimmerClocks {
         self.still_for.filter(|_| !self.moving)
     }
 
-    pub fn phase(&mut self, shimmer: &GpuiTextShimmer, now: f64) -> f32 {
+    pub fn phase(&mut self, shimmer: &HslTextShimmer, now: f64) -> f32 {
         if let Some(phase) = self.phases.get(&shimmer.key) {
             return *phase;
         }

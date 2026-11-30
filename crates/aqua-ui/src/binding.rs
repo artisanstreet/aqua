@@ -915,7 +915,7 @@ impl View {
                 UiTree::measure_intrinsic_width(
                     specs.remove(0),
                     measurer,
-                    tree.gpui_layout_scale(),
+                    tree.layout_pixel_scale(),
                 )?
             } else {
                 0.0
@@ -1942,8 +1942,8 @@ fn bind_new(
             crate::tree::interaction::InteractionCommand::TypographyColor {
                 node: id,
                 own: local_typography.explicit_color(),
-                own_gpui: local_typography.explicit_gpui_color(),
-                own_source: local_typography.explicit_gpui_source_color(),
+                own_encoded: local_typography.explicit_hsla_color(),
+                own_source: local_typography.explicit_hsl_color(),
             },
         );
         return bind_collection(collections, tree, id, el, &own);
@@ -2012,8 +2012,8 @@ fn bind_new(
     tree.queue_typography_color(
         id,
         local_typography.explicit_color(),
-        local_typography.explicit_gpui_color(),
-        local_typography.explicit_gpui_source_color(),
+        local_typography.explicit_hsla_color(),
+        local_typography.explicit_hsl_color(),
     );
     if (el.role_opt().is_some() || el.collection_semantics_opt().is_some())
         && let Some(rec) = tree.get(id)
@@ -2269,8 +2269,8 @@ fn apply_bindings(
         crate::tree::interaction::InteractionCommand::TypographyColor {
             node: id,
             own: local_typography.explicit_color(),
-            own_gpui: local_typography.explicit_gpui_color(),
-            own_source: local_typography.explicit_gpui_source_color(),
+            own_encoded: local_typography.explicit_hsla_color(),
+            own_source: local_typography.explicit_hsl_color(),
         },
     );
     for binding in bindings {
@@ -2580,8 +2580,7 @@ mod tests {
         let ids = view
             .set_content(
                 &mut tree,
-                vec![ui::Box::builder()
-                    .layout("column")
+                vec![ui::Container::column()
                     .gap(16)
                     .child(ui::Text::builder().arg("hello").build())
                     .build()],
@@ -2606,7 +2605,7 @@ mod tests {
         let ids = view
             .set_content(
                 &mut tree,
-                vec![ui::Box::builder()
+                vec![ui::Container::builder()
                     .child(ui::Text::builder().value(label.clone()).build())
                     .build()],
             )
@@ -2627,7 +2626,7 @@ mod tests {
         let (label, set_label) = scope.signal(String::from("a"));
         let mut view = View::new(scope, tree.command_sink());
         let content = || {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(ui::Text::builder().value(label.clone()).build())
                 .build()]
         };
@@ -2754,7 +2753,7 @@ mod tests {
         let (a, set_a) = scope.signal(String::from("a"));
         let (b, set_b) = scope.signal(String::from("b"));
         let rows = |a: &ReadSignal<String>, b: &ReadSignal<String>| {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(
                     ui::Text::builder()
                         .value(a.clone())
@@ -2777,7 +2776,7 @@ mod tests {
         // Reorder by key.
         view.set_content(
             &mut tree,
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(
                     ui::Text::builder()
                         .value(b.clone())
@@ -2840,7 +2839,7 @@ mod tests {
         let mut tree = UiTree::new();
         let mut view = View::new(scope, tree.command_sink());
         let content = || {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(ui::Text::builder().arg("hi").build())
                 .build()]
         };
@@ -2865,7 +2864,7 @@ mod tests {
         let mut tree = UiTree::new();
         let mut view = View::new(scope, tree.command_sink());
         let row = |s: &ReadSignal<String>| {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(ui::Text::builder().value(s.clone()).build().with_key("k"))
                 .build()]
         };
@@ -2904,14 +2903,14 @@ mod tests {
         let inner = |labels: &[&str]| {
             labels
                 .iter()
-                .fold(ui::Box::builder(), |builder, label| {
+                .fold(ui::Container::builder(), |builder, label| {
                     builder.child(ui::Text::builder().arg(*label).build())
                 })
                 .build()
                 .with_key("inner")
         };
         let content = |labels: &[&str]| {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(
                     ui::Text::builder()
                         .value(outside.clone())
@@ -2936,7 +2935,7 @@ mod tests {
         set_outside.set("changed".to_string());
         layout(&mut tree);
         assert_eq!(text_of(&tree, outside_node), "changed");
-        let unkeyed = ui::Box::builder().build();
+        let unkeyed = ui::Container::builder().build();
         assert!(!view
             .refresh_subtree(&mut tree, inner_node, unkeyed)
             .unwrap());
@@ -2960,7 +2959,7 @@ mod tests {
         // u: uncontrolled editable (mount-time default ""); l: plain label;
         // c: controlled via signal.
         let rows_u_first = |l: &str, c: &ReadSignal<String>| {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(
                     ui::Text::builder()
                         .arg("")
@@ -2990,7 +2989,7 @@ mod tests {
         let ids2 = view
             .set_content(
                 &mut tree,
-                vec![ui::Box::builder()
+                vec![ui::Container::builder()
                     .child(ui::Text::builder().arg("v2").build().with_key("l"))
                     .child(ui::Text::builder().value(s2.clone()).build().with_key("c"))
                     .child(
@@ -3113,7 +3112,7 @@ mod tests {
         let mut tree = UiTree::new();
         let mut view = View::new(scope, tree.command_sink());
         let rows = |a: &ReadSignal<String>, b: &ReadSignal<String>| {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(ui::Text::builder().value(a.clone()).build().with_key("ra"))
                 .child(ui::Text::builder().value(b.clone()).build().with_key("rb"))
                 .build()]
@@ -3124,7 +3123,7 @@ mod tests {
         // Remove one row: its child scope (and effect) must go away.
         view.set_content(
             &mut tree,
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(ui::Text::builder().value(a.clone()).build().with_key("ra"))
                 .build()],
         )
@@ -3172,7 +3171,7 @@ mod tests {
         let ids2 = view
             .set_content(
                 &mut tree,
-                vec![ui::Box::builder()
+                vec![ui::Container::builder()
                     .child(ui::Text::builder().arg("x").build())
                     .build()],
             )
@@ -3211,7 +3210,7 @@ mod tests {
         let scope = rt2.create_scope();
         let mut view = View::new(scope, tree.command_sink());
         let content = |color: aqua_core::Oklch| {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .styles([Style::new().text_color(color)])
                 .child(ui::Text::builder().arg("plain").build())
                 .child(
@@ -3292,7 +3291,7 @@ mod tests {
         let (label, set_label) = scope.signal(String::from("one"));
         let mut view = View::new(scope, tree.command_sink());
         let content = || {
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .styles([Style::new().text_color(aqua_core::Oklch::BLACK)])
                 .child(ui::Text::builder().value(label.clone()).build())
                 .build()]
@@ -3317,7 +3316,7 @@ mod tests {
         let scope = rt2.create_scope();
         let mut view = View::new(scope, tree.command_sink());
         let row = |key: &str, fill: aqua_core::Oklch| {
-            ui::Box::builder()
+            ui::Container::builder()
                 .styles([Style::new().background(fill)])
                 .child(ui::Text::builder().arg(key).build())
                 .build()
@@ -3325,7 +3324,7 @@ mod tests {
         };
         view.set_content(
             &mut tree,
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(row("a", aqua_core::Oklch::BLACK))
                 .child(row("b", aqua_core::Oklch::WHITE))
                 .build()],
@@ -3336,7 +3335,7 @@ mod tests {
         let before: Vec<NodeId> = tree.get(root).unwrap().children.clone();
         view.set_content(
             &mut tree,
-            vec![ui::Box::builder()
+            vec![ui::Container::builder()
                 .child(row("b", aqua_core::Oklch::WHITE))
                 .child(row("a", aqua_core::Oklch::BLACK))
                 .build()],
@@ -3370,7 +3369,7 @@ mod tests {
         let mut view = View::new(scope, tree.command_sink());
         // Shared paint lands on the box AND on the button itself (no wrapper).
         let content = |fill: Option<aqua_core::Oklch>| {
-            let mut root_b = ui::Box::builder();
+            let mut root_b = ui::Container::builder();
             let mut btn = ui::Button::builder().child(ui::Text::builder().arg("Go").build());
             if let Some(c) = fill {
                 let s = Style::new().background(c).radius(px(6.0));

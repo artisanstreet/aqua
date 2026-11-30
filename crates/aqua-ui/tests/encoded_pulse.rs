@@ -1,4 +1,4 @@
-use aqua_core::scene::{DisplayItem, GpuiQuadPulse};
+use aqua_core::scene::{DisplayItem, QuadPulse};
 use aqua_ui::{
     layout::NaiveMeasurer,
     style::{LayoutStyle, Length, Style},
@@ -7,7 +7,7 @@ use aqua_ui::{
 
 #[test]
 fn pulse_scope_surrounds_descendant_quad_paint() {
-    let pulse = GpuiQuadPulse {
+    let pulse = QuadPulse {
         start_ms: 17,
         period_ms: 1600,
         min_opacity: 0.4,
@@ -20,7 +20,7 @@ fn pulse_scope_surrounds_descendant_quad_paint() {
     };
     let mut parent = NodeSpec::new(
         NodeKind::Box(BoxContent::new(
-            Style::new().gpui_quad_pulse(pulse).resolve_paint(),
+            Style::new().quad_pulse(pulse).resolve_paint(),
         )),
         layout.clone(),
     );
@@ -38,11 +38,11 @@ fn pulse_scope_surrounds_descendant_quad_paint() {
     let items = tree.emit_scene();
     let start = items
         .iter()
-        .position(|(_, item)| *item == DisplayItem::PushGpuiQuadPulse(pulse))
+        .position(|(_, item)| *item == DisplayItem::PushQuadPulse(pulse))
         .unwrap();
     let end = items
         .iter()
-        .position(|(_, item)| *item == DisplayItem::PopGpuiQuadPulse)
+        .position(|(_, item)| *item == DisplayItem::PopQuadPulse)
         .unwrap();
     assert!(items[start + 1..end]
         .iter()

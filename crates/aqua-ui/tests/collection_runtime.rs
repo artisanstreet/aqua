@@ -89,7 +89,7 @@ impl CollectionSource for TSource {
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
         self.row_calls.set(self.row_calls.get() + 1);
         let it = &self.items[index];
-        ui::Box::builder()
+        ui::Container::builder()
             .height(it.height)
             .child(ui::Text::builder().arg(it.label.clone()).build())
             .build()
@@ -1661,7 +1661,7 @@ fn stable_indexed_collection_does_not_allocate_or_scan_all_rows() {
             }
         }
         fn row(&self, _: usize, _: &CollectionLayout) -> Element {
-            ui::Box::builder().build()
+            ui::Container::builder().build()
         }
         fn header(&self, _: &CollectionLayout) -> Option<Element> {
             None
@@ -1791,7 +1791,7 @@ impl RetentionHarness {
                 .try_batched_row_with_layout(move |(key, _), _| {
                     built.borrow_mut().push(*key);
                     Ok(BatchedCollectionRow {
-                        element: ui::Box::builder()
+                        element: ui::Container::builder()
                             .height(32.0)
                             .child(ui::Text::builder().arg(format!("row-{key}")).build())
                             .build(),

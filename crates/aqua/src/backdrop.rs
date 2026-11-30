@@ -9,14 +9,7 @@ pub enum WindowsBackdrop {
     Acrylic,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Vibrancy {
-    UnderWindow,
-    Sidebar,
-    Popover,
-    Menu,
-    Hud,
-}
+pub use aqua_protocol::shell::Vibrancy;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MacosBackdrop {
@@ -72,6 +65,28 @@ impl Backdrop {
         self
     }
 
+    pub fn solid_color(self) -> Oklch {
+        #[cfg(windows)]
+        {
+            match self.windows {
+                WindowsBackdrop::Solid(color) => color,
+                _ => self.fallback,
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            match self.macos {
+                MacosBackdrop::Solid(color) => color,
+                MacosBackdrop::Vibrancy(_) => self.fallback,
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let LinuxBackdrop::Solid(color) = self.linux;
+            color
+        }
+    }
+
     #[must_use]
     pub const fn resolve_window_material(self) -> WindowMaterial {
         #[cfg(windows)]
@@ -83,7 +98,14 @@ impl Backdrop {
                 WindowsBackdrop::Acrylic => WindowMaterial::Acrylic,
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            match self.macos {
+                MacosBackdrop::Solid(_) => WindowMaterial::Solid,
+                MacosBackdrop::Vibrancy(material) => WindowMaterial::Vibrancy(material),
+            }
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             WindowMaterial::Solid
         }

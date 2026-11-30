@@ -7,7 +7,7 @@ use aqua_ui::collection::{
     CollectionDescriptor, CollectionError, CollectionLayout, CollectionRole, CollectionSource,
     FollowMode, FollowState,
 };
-use aqua_ui::element::{Box, Element, Key};
+use aqua_ui::element::{Container, Element, Key};
 use aqua_ui::style::{px, Style};
 
 struct Rows;
@@ -28,7 +28,7 @@ impl CollectionSource for Rows {
         None
     }
     fn row(&self, _: usize, _: &CollectionLayout) -> Element {
-        Box::new()
+        Container::new()
             .style(Style::new().height(px(20.0)).flex_shrink(0.0))
             .build()
     }

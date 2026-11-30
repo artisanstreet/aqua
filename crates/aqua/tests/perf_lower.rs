@@ -9,7 +9,7 @@ use aqua_protocol::Instant as ProtoInstant;
 use aqua_runtime::Runtime;
 use aqua_scene::Scene;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 
 const PARAGRAPH: &str = "Aqua keeps retained text, layout and scene state between frames so that an unchanged transcript costs nothing, while a streaming message only reshapes the run that changed.";
@@ -26,10 +26,10 @@ fn color(r: u8, g: u8, b: u8, a: f32) -> Oklch {
 fn mount_transcript(runtime: &mut Runtime, rows: usize) {
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column).width(px(900.0)))
                 .children((0..rows).map(|index| {
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(900.0)).padding(px(8.0)))
                         .child(
                             UiText::builder()

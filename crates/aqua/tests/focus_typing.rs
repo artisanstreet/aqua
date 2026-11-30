@@ -1,4 +1,4 @@
-use aqua::{Aqua, UiApp};
+use aqua::UiApp;
 use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::tree::NodeKind;
@@ -29,10 +29,10 @@ fn characters_typed_one_by_one_into_a_field_whose_focus_rebuilds_the_view_arrive
     app.mount_reactive((focused_r,), move |(focused,)| {
         let focus_write = focused_w.clone();
         let mark = if focused { "focused" } else { "idle" };
-        Aqua::Box()
-            .child(Aqua::Text(mark).build())
+        aqua::ui::Container::new()
+            .child(aqua::ui::Text::new(mark).build())
             .child(
-                Aqua::Text("")
+                aqua::ui::Text::new("")
                     .bind((draft_r.clone(), draft_w.clone()))
                     .placeholder("New task")
                     .on_focus(move |value| {

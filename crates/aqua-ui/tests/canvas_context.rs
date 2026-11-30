@@ -4,7 +4,7 @@ use std::rc::Rc;
 use aqua_core::{Point, Rect, Size};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::{Box, Canvas, Element, Scroll};
+use aqua_ui::element::{Canvas, Container, Element, Scroll};
 use aqua_ui::layout::NaiveMeasurer;
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::UiTree;
@@ -44,7 +44,7 @@ fn clipped_canvas_visibility_tracks_scroll_and_defers_delivery() {
                 .axis(Axis::Column),
         )
         .child(
-            Box::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(px(60.0))
@@ -107,7 +107,7 @@ fn portal_canvas_uses_window_clip_instead_of_ancestor_clip() {
     let root = view
         .set_content(
             &mut tree,
-            vec![Box::new()
+            vec![Container::new()
                 .clip(true)
                 .style(Style::new().width(px(20.0)).height(px(20.0)))
                 .child(canvas(observed.clone(), delivered))

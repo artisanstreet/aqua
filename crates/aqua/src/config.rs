@@ -21,6 +21,8 @@ pub struct AquaConfig {
     pub fps_target: Option<NonZeroU32>,
     pub vsync: bool,
     pub material: aqua_protocol::WindowMaterial,
+    pub backdrop_color: Option<aqua_core::Oklch>,
+    pub backdrop: Option<crate::Backdrop>,
     pub headless: bool,
     pub reduced_motion: bool,
     pub app_id: Option<AppId>,
@@ -32,6 +34,8 @@ impl Default for AquaConfig {
             window: WindowOptions::default(),
             fps_target: None,
             vsync: false,
+            backdrop_color: None,
+            backdrop: None,
             material: aqua_protocol::WindowMaterial::Solid,
             headless: false,
             reduced_motion: false,
@@ -133,6 +137,7 @@ pub struct Window {
     transparent: bool,
     theme: Theme,
     material: Material,
+    backdrop: Option<crate::Backdrop>,
     /// Authoring titlebar mode (platform-owned `Titlebar`; re-exported,
     /// never duplicated here). Default `Native`.
     titlebar: Titlebar,
@@ -164,6 +169,7 @@ impl Window {
             transparent: false,
             theme: Theme::System,
             material: Material::Solid,
+            backdrop: None,
             titlebar: Titlebar::Native,
             titlebar_height: aqua_ui::style::px(40.0),
             minimizable: true,
@@ -250,12 +256,14 @@ impl Window {
 
     #[must_use]
     pub fn material(mut self, material: Material) -> Self {
+        self.backdrop = None;
         self.material = material;
         self
     }
 
     #[must_use]
     pub fn backdrop(mut self, backdrop: crate::backdrop::Backdrop) -> Self {
+        self.backdrop = Some(backdrop);
         self.material = match backdrop.resolve_window_material() {
             WindowMaterial::Solid => Material::Solid,
             _ => Material::Glass,
@@ -328,22 +336,33 @@ pub struct Config {
     vsync: bool,
     headless: bool,
     reduced_motion: bool,
-    app_id: Option<AppId>,
+    app_id: Result<Option<AppId>, aqua_shell::AppIdError>,
 }
 
 impl Config {
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(app_id: impl Into<String>) -> Self {
+        Self {
+            app_id: AppId::new(app_id).map(Some),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
         Self {
             window: Window::new(),
             fps: None,
             vsync: false,
             headless: false,
             reduced_motion: false,
-            app_id: None,
+            app_id: Ok(None),
         }
     }
+}
 
+impl Config {
     /// Authoring window. Replaces the previous value wholesale.
     #[must_use]
     pub fn window(mut self, window: Window) -> Self {
@@ -388,8 +407,13 @@ impl Config {
     }
 
     #[must_use]
+    pub fn appearance(mut self, appearance: crate::Appearance) -> Self {
+        self.window.theme = appearance.into_chrome();
+        self
+    }
+
     pub fn app_id(mut self, app_id: AppId) -> Self {
-        self.app_id = Some(app_id);
+        self.app_id = Ok(Some(app_id));
         self
     }
 
@@ -434,9 +458,12 @@ impl Config {
             Some(0) => return Err(ConfigError::InvalidFps { fps: 0 }),
             Some(fps) => NonZeroU32::new(fps),
         };
-        let (active, reason) = resolve_material(self.window.material, prefs);
-        let transparent =
-            self.window.transparent || aqua_protocol::material::needs_alpha_surface(active);
+        let (active, reason) = resolve_material(self.window.material, self.window.backdrop, prefs);
+        let transparent = self.window.transparent
+            || aqua_protocol::material::needs_alpha_surface(active)
+            || self.window.backdrop.is_some_and(|backdrop| {
+                backdrop.resolve_window_material() != WindowMaterial::Solid
+            });
         // Titlebar layering (explicit, no silent coercion beyond this):
         // - legacy `decorations(false)` stays fully frameless and wins over
         //   any titlebar mode (coerced to `Hidden` for the lowered options);
@@ -471,9 +498,11 @@ impl Config {
             fps_target,
             vsync: self.vsync,
             material: active,
+            backdrop: self.window.backdrop,
+            backdrop_color: self.window.backdrop.map(crate::Backdrop::solid_color),
             headless: self.headless,
             reduced_motion: self.reduced_motion,
-            app_id: self.app_id.clone(),
+            app_id: self.app_id.clone().map_err(ConfigError::InvalidAppId)?,
         };
         Ok(ResolvedConfig {
             runtime,
@@ -483,12 +512,6 @@ impl Config {
                 reason,
             },
         })
-    }
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -547,6 +570,7 @@ impl ResolvedMaterial {
 /// worker's `Error` wraps this type. Setters never produce these eagerly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
+    InvalidAppId(aqua_shell::AppIdError),
     /// A window size is not a finite positive `px()` value (covers zero,
     /// negative, NaN, infinite, and `Pct`/`Auto` which have no referent at
     /// the windowing boundary).
@@ -577,6 +601,7 @@ pub enum ConfigError {
 impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ConfigError::InvalidAppId(source) => source.fmt(f),
             ConfigError::InvalidSize { field, reason } => {
                 write!(f, "invalid window {field}: {reason}")
             }
@@ -591,7 +616,15 @@ impl std::fmt::Display for ConfigError {
     }
 }
 
-impl std::error::Error for ConfigError {}
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        if let Self::InvalidAppId(source) = self {
+            Some(source)
+        } else {
+            None
+        }
+    }
+}
 
 /// Convert one authoring `(Length, Length)` pair to a platform
 /// [`LogicalSize`](aqua_protocol::geometry::LogicalSize): `px()` only,
@@ -640,7 +673,11 @@ fn px_axis(field: &'static str, len: Length) -> Result<f64, ConfigError> {
 /// compiling platform reports a real capability; otherwise it falls back
 /// to solid with the adapter's honest reason. `Solid` always resolves to
 /// the opaque frame. No macOS/Linux blur backends are invented.
-fn resolve_material(requested: Material, prefs: &OsPreferences) -> (WindowMaterial, &'static str) {
+fn resolve_material(
+    requested: Material,
+    backdrop: Option<crate::Backdrop>,
+    prefs: &OsPreferences,
+) -> (WindowMaterial, &'static str) {
     match requested {
         Material::Solid => (WindowMaterial::Solid, "explicit solid frame"),
         Material::Glass => {
@@ -650,7 +687,10 @@ fn resolve_material(requested: Material, prefs: &OsPreferences) -> (WindowMateri
                     "high-contrast/transparency-off: solid fallback per Mica guidance",
                 );
             }
-            let cap = material_capability(WindowMaterial::Acrylic);
+            let cap = material_capability(backdrop.map_or(
+                WindowMaterial::Acrylic,
+                crate::Backdrop::resolve_window_material,
+            ));
             if cap.supported {
                 (cap.active, cap.reason)
             } else {
@@ -712,12 +752,12 @@ mod tests {
     use aqua_ui::style::{auto, pct, px};
 
     fn glass() -> Config {
-        Config::new().window(Window::new().material(Material::Glass))
+        Config::default().window(Window::new().material(Material::Glass))
     }
 
     #[test]
     fn agreed_sample_resolves() {
-        let cfg = Config::new().window(
+        let cfg = Config::default().window(
             Window::new()
                 .title("Aqua — Tasks")
                 .size(px(760.0), px(560.0))
@@ -758,7 +798,9 @@ mod tests {
 
     #[test]
     fn defaults_match_sensible_runtime_defaults() {
-        let r = Config::new().resolve(&OsPreferences::fallback()).unwrap();
+        let r = Config::default()
+            .resolve(&OsPreferences::fallback())
+            .unwrap();
         assert_eq!(r.runtime.window, WindowOptions::default());
         assert_eq!(r.runtime.fps_target, None);
         assert!(!r.runtime.vsync);
@@ -771,7 +813,7 @@ mod tests {
 
     #[test]
     fn repeated_setters_last_wins() {
-        let r = Config::new()
+        let r = Config::default()
             .window(
                 Window::new()
                     .title("first")
@@ -805,7 +847,7 @@ mod tests {
 
     #[test]
     fn window_replaced_wholesale_and_runtime_options_compose() {
-        let r = Config::new()
+        let r = Config::default()
             .window(Window::new().title("first"))
             .window(Window::new().title("second").size(px(320.0), px(240.0)))
             .fps(120)
@@ -838,7 +880,7 @@ mod tests {
             (auto(), px(600.0)),
             (px(800.0), pct(100.0)),
         ] {
-            let cfg = Config::new().window(Window::new().size(w, h));
+            let cfg = Config::default().window(Window::new().size(w, h));
             assert!(
                 matches!(
                     cfg.resolve(&OsPreferences::fallback()),
@@ -848,7 +890,7 @@ mod tests {
             );
         }
         // Fractional logical px are valid window sizes.
-        let r = Config::new()
+        let r = Config::default()
             .window(Window::new().size(px(760.5), px(560.25)))
             .resolve(&OsPreferences::fallback())
             .unwrap();
@@ -857,7 +899,7 @@ mod tests {
             aqua_protocol::geometry::LogicalSize::new(760.5, 560.25)
         );
         // Limits validate too, with their field names.
-        let bad_min = Config::new().window(Window::new().min_size(px(0.0), px(10.0)));
+        let bad_min = Config::default().window(Window::new().min_size(px(0.0), px(10.0)));
         assert!(matches!(
             bad_min.resolve(&OsPreferences::fallback()),
             Err(ConfigError::InvalidSize {
@@ -865,7 +907,7 @@ mod tests {
                 ..
             })
         ));
-        let bad_max = Config::new().window(Window::new().max_size(px(10.0), auto()));
+        let bad_max = Config::default().window(Window::new().max_size(px(10.0), auto()));
         assert!(matches!(
             bad_max.resolve(&OsPreferences::fallback()),
             Err(ConfigError::InvalidSize {
@@ -878,7 +920,7 @@ mod tests {
     #[test]
     fn bounds_ordering_and_initial_constraints_explicit() {
         // min > max per axis is rejected.
-        let cfg = Config::new().window(
+        let cfg = Config::default().window(
             Window::new()
                 .size(px(800.0), px(600.0))
                 .min_size(px(900.0), px(100.0))
@@ -889,7 +931,7 @@ mod tests {
             Err(ConfigError::BoundsOrder { .. })
         ));
         // Initial size below min is rejected, not clamped.
-        let small = Config::new().window(
+        let small = Config::default().window(
             Window::new()
                 .size(px(400.0), px(300.0))
                 .min_size(px(480.0), px(360.0)),
@@ -899,7 +941,7 @@ mod tests {
             Err(ConfigError::InitialOutOfBounds { .. })
         ));
         // Initial size above max is rejected, not clamped.
-        let big = Config::new().window(
+        let big = Config::default().window(
             Window::new()
                 .size(px(900.0), px(700.0))
                 .max_size(px(800.0), px(600.0)),
@@ -909,7 +951,7 @@ mod tests {
             Err(ConfigError::InitialOutOfBounds { .. })
         ));
         // Size inside [min, max] resolves.
-        let ok = Config::new().window(
+        let ok = Config::default().window(
             Window::new()
                 .size(px(760.0), px(560.0))
                 .min_size(px(480.0), px(360.0))
@@ -921,7 +963,7 @@ mod tests {
             Some(aqua_protocol::geometry::LogicalSize::new(1024.0, 768.0))
         );
         // Clearing limits restores the unbounded default.
-        let cleared = Config::new().window(
+        let cleared = Config::default().window(
             Window::new()
                 .min_size(px(100.0), px(100.0))
                 .clear_min_size()
@@ -935,17 +977,17 @@ mod tests {
 
     #[test]
     fn nonzero_fps_only() {
-        let zero = Config::new().window(Window::new()).fps(0);
+        let zero = Config::default().window(Window::new()).fps(0);
         assert!(matches!(
             zero.resolve(&OsPreferences::fallback()),
             Err(ConfigError::InvalidFps { fps: 0 })
         ));
-        let paced = Config::new()
+        let paced = Config::default()
             .fps(60)
             .resolve(&OsPreferences::fallback())
             .unwrap();
         assert_eq!(paced.runtime.fps_target.unwrap().get(), 60);
-        let unpaced = Config::new()
+        let unpaced = Config::default()
             .fps(60)
             .unpaced()
             .resolve(&OsPreferences::fallback())
@@ -984,7 +1026,7 @@ mod tests {
 
     #[test]
     fn solid_never_selects_glass_and_keeps_explicit_transparency() {
-        let r = Config::new()
+        let r = Config::default()
             .window(Window::new().material(Material::Solid).transparent(true))
             .resolve(&OsPreferences::fallback())
             .unwrap();
@@ -1011,7 +1053,9 @@ mod tests {
 
     #[test]
     fn titlebar_defaults_native_no_change() {
-        let r = Config::new().resolve(&OsPreferences::fallback()).unwrap();
+        let r = Config::default()
+            .resolve(&OsPreferences::fallback())
+            .unwrap();
         assert_eq!(r.runtime.window.titlebar, Titlebar::Native);
         assert_eq!(r.runtime.window.titlebar_height, 40.0);
         assert!(r.runtime.window.decorations);
@@ -1022,7 +1066,7 @@ mod tests {
 
     #[test]
     fn titlebar_overlay_keeps_native_caption_buttons() {
-        let r = Config::new()
+        let r = Config::default()
             .window(Window::new().titlebar(Titlebar::Overlay))
             .resolve(&OsPreferences::fallback())
             .unwrap();
@@ -1033,7 +1077,7 @@ mod tests {
 
     #[test]
     fn titlebar_hidden_lowers_to_undecorated() {
-        let r = Config::new()
+        let r = Config::default()
             .window(Window::new().titlebar(Titlebar::Hidden))
             .resolve(&OsPreferences::fallback())
             .unwrap();
@@ -1045,7 +1089,7 @@ mod tests {
     fn decorations_false_keeps_frameless_legacy_precedence() {
         // Legacy fully-frameless flag wins over any titlebar mode.
         for mode in [Titlebar::Native, Titlebar::Overlay, Titlebar::Hidden] {
-            let r = Config::new()
+            let r = Config::default()
                 .window(Window::new().decorations(false).titlebar(mode))
                 .resolve(&OsPreferences::fallback())
                 .unwrap();
@@ -1068,7 +1112,7 @@ mod tests {
             pct(50.0),
             auto(),
         ] {
-            let cfg = Config::new().window(Window::new().titlebar_height(h));
+            let cfg = Config::default().window(Window::new().titlebar_height(h));
             assert!(
                 matches!(
                     cfg.resolve(&OsPreferences::fallback()),
@@ -1081,7 +1125,7 @@ mod tests {
             );
         }
         // Fractional logical px are valid heights.
-        let r = Config::new()
+        let r = Config::default()
             .window(Window::new().titlebar_height(px(44.5)))
             .resolve(&OsPreferences::fallback())
             .unwrap();
@@ -1090,7 +1134,7 @@ mod tests {
 
     #[test]
     fn caption_button_flags_and_repeated_titlebar_setters() {
-        let r = Config::new()
+        let r = Config::default()
             .window(
                 Window::new()
                     .titlebar(Titlebar::Overlay)

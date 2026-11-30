@@ -143,7 +143,7 @@ impl Showcase {
         let (todos_r, todos_w) = scope.signal(Vec::<Todo>::new());
         let (filter_r, filter_w) = scope.signal(Filter::All);
         let visible =
-            scope.derive(
+            scope.derive_tuple(
                 (todos_r.clone(), filter_r.clone()),
                 |(todos, filter)| match filter {
                     Filter::All => todos.clone(),
@@ -151,7 +151,7 @@ impl Showcase {
                     Filter::Done => todos.iter().filter(|t| t.done).cloned().collect(),
                 },
             );
-        let counts = scope.derive((todos_r.clone(),), |(todos,)| {
+        let counts = scope.derive_tuple((todos_r.clone(),), |(todos,)| {
             let done = todos.iter().filter(|t| t.done).count();
             (todos.len(), done, todos.len() - done)
         });

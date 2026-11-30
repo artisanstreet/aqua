@@ -134,7 +134,7 @@ fn snapshot_reads_never_subscribe() {
     let (b, _) = scope.signal(10i32);
     // Incidental reads of b inside a's derived computation are snapshots:
     // declared inputs alone determine the edges.
-    let d = scope.derive((a.clone(),), move |(v,)| v + b.snapshot().unwrap_or(-1));
+    let d = scope.derive_tuple((a.clone(),), move |(v,)| v + b.snapshot().unwrap_or(-1));
     assert_eq!(d.get(), 11);
     let edges_before = rt.stats().edges;
     assert_eq!(edges_before, 1); // only a -> d

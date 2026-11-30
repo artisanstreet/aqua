@@ -130,7 +130,7 @@ impl Custom {
         let vertex = if let Some(blob) = aqua_shaders::find_msl("vs_custom") {
             let source = String::from_utf8_lossy(blob.bytes).into_owned();
             self.library(&Msl {
-                entry: "vs_custom".to_owned(),
+                entry: blob.symbol.to_owned(),
                 source,
             })?
         } else {
@@ -155,8 +155,8 @@ impl Custom {
             None => {
                 let fragment = if let Some(compiled) = &spec.compiled {
                     self.library(&Msl {
-                        entry: compiled.entry.clone(),
-                        source: compiled.msl.clone(),
+                        entry: compiled.entry.to_owned(),
+                        source: compiled.msl.to_owned(),
                     })?
                 } else {
                     self.toolchain("custom passes")?;

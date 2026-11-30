@@ -59,29 +59,29 @@ fn selection_caret_and_composition_use_text_appearance_in_logical_pixels() {
 
 #[test]
 fn source_text_appearance_preserves_float_colors_and_metrics_in_scene() {
-    use aqua_core::{GpuiBackground, GpuiHsla};
-    use aqua_ui::tree::GpuiTextAppearance;
-    let color = |h, a| GpuiHsla {
+    use aqua_core::{BackgroundPaint, Hsla};
+    use aqua_ui::tree::HslTextAppearance;
+    let color = |h, a| Hsla {
         h,
         s: 0.731,
         l: 0.421,
         a,
     };
-    let gradient = GpuiBackground::LinearGradient {
+    let gradient = BackgroundPaint::LinearGradient {
         angle: 180.0,
-        color_space: aqua_core::GpuiGradientColorSpace::Oklab,
+        color_space: aqua_core::GradientColorSpace::Oklab,
         stops: [
-            aqua_core::GpuiGradientStop {
+            aqua_core::BackgroundStop {
                 percentage: 0.0,
                 color: color(0.123, 0.37),
             },
-            aqua_core::GpuiGradientStop {
+            aqua_core::BackgroundStop {
                 percentage: 1.0,
                 color: color(0.321, 0.73),
             },
         ],
     };
-    let appearance = GpuiTextAppearance {
+    let appearance = HslTextAppearance {
         selection: gradient,
         caret: color(0.456, 1.0),
         caret_width: 2.0,
@@ -94,7 +94,7 @@ fn source_text_appearance_preserves_float_colors_and_metrics_in_scene() {
             Text::builder()
                 .arg("hello")
                 .editable(true)
-                .gpui_text_appearance(appearance)
+                .hsl_text_appearance(appearance)
                 .style(Style::new().width(px(200.0)).height(px(40.0)))
                 .build()
         })
@@ -111,21 +111,21 @@ fn source_text_appearance_preserves_float_colors_and_metrics_in_scene() {
         .tree_mut()
         .set_text_selection(node, Some(Selection::new(0, 3)));
     runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::GpuiBackground { background, .. } if *background == gradient)));
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::GpuiBackground { bounds, background: GpuiBackground::Solid(color), .. } if *color == appearance.caret && (bounds.w - 2.0).abs() < 0.001)));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { background, .. } if *background == gradient)));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { bounds, background: BackgroundPaint::Solid(color), .. } if *color == appearance.caret && (bounds.w - 2.0).abs() < 0.001)));
     runtime.tree_mut().edit_text(node, |text| {
         if let TextBacking::Editable(editor) = &mut text.backing {
             editor.set_composition("ab", 0..2);
         }
     });
     runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::GpuiBackground { bounds, background: GpuiBackground::Solid(color), .. } if *color == appearance.ime_underline && (bounds.h - 1.0).abs() < 0.001)));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { bounds, background: BackgroundPaint::Solid(color), .. } if *color == appearance.ime_underline && (bounds.h - 1.0).abs() < 0.001)));
 }
 
 #[test]
 fn text_without_an_appearance_paints_its_selection_with_the_runtime_background() {
-    use aqua_core::{GpuiBackground, GpuiHsla};
-    let background = GpuiBackground::Solid(GpuiHsla {
+    use aqua_core::{BackgroundPaint, Hsla};
+    let background = BackgroundPaint::Solid(Hsla {
         h: 0.6,
         s: 0.5,
         l: 0.4,
@@ -156,13 +156,13 @@ fn text_without_an_appearance_paints_its_selection_with_the_runtime_background()
     assert!(!runtime
         .scene()
         .ordered()
-        .any(|(_, item)| matches!(item, DisplayItem::GpuiBackground { .. })));
+        .any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { .. })));
     runtime.set_selection_background(Some(background));
     runtime
         .tree_mut()
         .set_text_selection(node, Some(Selection::new(0, 4)));
     runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::GpuiBackground { background: painted, .. } if *painted == background)));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::BackgroundPaint { background: painted, .. } if *painted == background)));
     let rects = runtime.selection_rects();
     assert_eq!(rects.len(), 1);
     assert!(rects[0].w > 0.0 && rects[0].h > 0.0);
@@ -170,14 +170,14 @@ fn text_without_an_appearance_paints_its_selection_with_the_runtime_background()
 
 #[test]
 fn selection_rects_follow_the_text_when_its_container_scrolls() {
-    use aqua_ui::element::{Box as UiBox, Scroll};
+    use aqua_ui::element::{Container, Scroll};
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
             Scroll::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .width(px(200.0))

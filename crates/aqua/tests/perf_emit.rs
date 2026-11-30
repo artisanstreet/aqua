@@ -7,7 +7,7 @@ use aqua_graph::{plan_paint_with, Extent, PaintCommand, PlanLimits};
 use aqua_protocol::Instant;
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Scroll as UiScroll, Text as UiText};
+use aqua_ui::element::ui::{Container, Scroll as UiScroll, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::NodeKind;
 
@@ -23,16 +23,16 @@ fn mount(runtime: &mut Runtime, rows: usize) {
             UiScroll::new()
                 .style(Style::new().width(px(1200.0)).height(px(800.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().axis(Axis::Column).width(px(760.0)))
                         .children((0..rows).map(|index| {
-                            UiBox::new()
+                            Container::new()
                                 .style(Style::new().axis(Axis::Column).width(px(760.0)))
                                 .fill(color("#26263a"))
                                 .radius(8.0)
                                 .border((1.0, color("#3a3a55")))
                                 .children((0..3).map(move |part| {
-                                    UiBox::new()
+                                    Container::new()
                                         .style(Style::new().axis(Axis::Column).width(px(740.0)))
                                         .fill(color(if part == 1 { "#1b1b2b" } else { "#2c2c44" }))
                                         .radius(4.0)

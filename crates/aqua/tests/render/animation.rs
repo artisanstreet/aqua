@@ -1,7 +1,7 @@
 use aqua::render::lower::Lowering;
 use aqua_core::geometry::{CornerRadii, Insets, Rect};
-use aqua_core::scene::{DisplayItem, GpuiQuadPulse, GpuiTextColorMap, GpuiTextShimmer};
-use aqua_core::{GpuiTextColor, Oklch, Size};
+use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, QuadPulse};
+use aqua_core::{HslTextColor, Oklch, Size};
 use aqua_graph::PaintCommand;
 use aqua_protocol::Instant;
 use aqua_scene::Scene;
@@ -12,7 +12,7 @@ const SIZE: Size = Size { w: 200.0, h: 100.0 };
 fn pulsing_scene() -> Scene {
     let mut scene = Scene::new();
     [
-        DisplayItem::PushGpuiQuadPulse(GpuiQuadPulse {
+        DisplayItem::PushQuadPulse(QuadPulse {
             start_ms: 123_456,
             period_ms: 1600,
             min_opacity: 0.4,
@@ -30,7 +30,7 @@ fn pulsing_scene() -> Scene {
             border_color: Oklch::TRANSPARENT,
             dashed: false,
         },
-        DisplayItem::PopGpuiQuadPulse,
+        DisplayItem::PopQuadPulse,
     ]
     .into_iter()
     .for_each(|item| {
@@ -109,8 +109,8 @@ fn a_pulse_that_left_the_scene_restarts_from_full_opacity_when_it_returns() {
 fn shimmering_scene() -> Scene {
     let mut scene = Scene::new();
     [
-        DisplayItem::PushGpuiTextShimmer(GpuiTextShimmer {
-            map: GpuiTextColorMap {
+        DisplayItem::PushHslTextShimmer(HslTextShimmer {
+            map: HslTextColorMap {
                 bounds: Rect {
                     x: 10.0,
                     y: 10.0,
@@ -119,7 +119,7 @@ fn shimmering_scene() -> Scene {
                 },
                 phase: 0.0,
                 spread: 30.0,
-                target: GpuiTextColor {
+                target: HslTextColor {
                     hue_degrees: 0.0,
                     saturation: 0.0,
                     lightness: 1.0,
@@ -130,7 +130,7 @@ fn shimmering_scene() -> Scene {
             duration: std::time::Duration::from_secs(1),
             delay: std::time::Duration::from_secs(2),
         }),
-        DisplayItem::PopGpuiTextColorMap,
+        DisplayItem::PopHslTextColorMap,
     ]
     .into_iter()
     .for_each(|item| {

@@ -18,14 +18,18 @@ pub mod paste;
 pub mod profile;
 pub mod render;
 pub mod runtime;
+mod services;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod theme;
 pub mod ui_app;
 pub mod worker;
 
 pub use app::{App, Context, IntoView, Program, ReactiveView};
 pub use aqua_protocol::chrome::{CaptionControl, CaptionRegion, DragRegions};
+pub use aqua_protocol::PhysicalPosition;
 pub use aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query};
-pub use aqua_reactive::{Deps, EffectHandle, ReadSignal, Scope, Stored, Tracked, WriteSignal};
+pub use aqua_reactive::{Deps, EffectHandle, ReadSignal, Stored, Tracked, WriteSignal};
 pub use aqua_shell::{AppId, AppIdError};
 pub use aqua_ui::element::{Container, Element};
 pub use aqua_ui::live::LiveList;
@@ -46,6 +50,7 @@ pub use runtime::{
     run_headless_externals, AccessSink, AppCtx, Application, Aqua, ExternalFileDrag, ExternalFrame,
     ImeSink,
 };
+pub use services::Scope;
 pub use theme::{provide_theme, AppTheme, Appearance, ThemeHandle};
 pub use ui_app::{UiApp, UiAppError};
 
@@ -58,6 +63,17 @@ pub use aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer};
 pub use aqua_ui::ActivationSource;
 
 pub mod ui {
+    pub struct TextInput;
+    impl TextInput {
+        pub fn new(
+            value: (
+                aqua_reactive::ReadSignal<String>,
+                aqua_reactive::WriteSignal<String>,
+            ),
+        ) -> Text {
+            Text::builder().bind(value)
+        }
+    }
     pub use aqua_ui::collection::{fr, Column, ColumnBuilder, ColumnWidth, List, Table};
     pub use aqua_ui::controls::{Control, ResizeHandle, SelectOption, SliderRange};
     pub use aqua_ui::element::{
@@ -65,24 +81,31 @@ pub mod ui {
         Slider, Tabs, Text, Viewport3D,
     };
     pub use aqua_ui::live::LiveList;
-    pub use aqua_ui::popup::{PopupFocus, PopupOptions};
+    pub use aqua_ui::popup::{PopupFocus, PopupOptions, ReactivePopup as Popup, Tooltip};
     pub use aqua_ui::program as property;
     pub use aqua_ui::region::When;
 }
 
 pub mod state {
     pub use crate::mailbox::{Mailbox, SendError, Sender};
+    pub use crate::Scope;
     pub use aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query};
     pub use aqua_reactive::{
-        Deps, EffectHandle, FlushReport, ReadSignal, Resource, ResourceState, Scope, Stored,
-        Tracked, WriteSignal,
+        Deps, EffectHandle, FlushReport, ReadSignal, Resource, ResourceState, Stored, Tracked,
+        WriteSignal,
     };
 }
 
 pub mod style {
-    pub use aqua_core::{Insets, Oklch, Point, Rect, Size, Srgba8};
+    pub use aqua_core::{
+        BackgroundPaint, BackgroundStop, GradientColorSpace, HslTextColor, Hsla, Insets, Oklch,
+        Point, Rect, Size, Srgba8,
+    };
+    pub use aqua_text::FontWeight;
+    pub use aqua_ui::collection::fr;
     pub use aqua_ui::style::{
-        auto, pct, px, Axis, Border, Length, Paint, Shadow, ShadowLayer, Style, Typography,
+        auto, pct, px, Align, Axis, Border, Justify, Length, Paint, Shadow, ShadowLayer, Style,
+        Typography,
     };
     pub use aqua_ui::{
         AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent,
@@ -96,15 +119,23 @@ pub mod motion {
 }
 
 pub mod window {
-    pub use crate::backdrop::{
-        Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, WindowsBackdrop,
-    };
+    pub use crate::backdrop::{Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, WindowsBackdrop};
     pub use crate::config::{Titlebar, Window};
+    pub use crate::services::{ResolvedBackdrop, WindowState};
     pub use aqua_protocol::chrome::{CaptionControl, CaptionRegion, DragRegions};
+}
+
+pub mod input {
+    pub use aqua_core::{Key, KeyEvent, Modifiers, NamedKey, PointerButton, PointerEvent};
+    pub use aqua_ui::input::{DragPayload, Shortcut};
 }
 
 pub mod platform {
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
+    pub use crate::services::{
+        Capability, CapabilityError, ClipboardService, DialogService, FileDialog, FileDialogError,
+        NotificationService, Platform, Preferences,
+    };
     pub use aqua_protocol::prefs::{
         PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,
     };
@@ -117,7 +148,32 @@ pub mod platform {
     pub use aqua_shell::{AppId, AppIdError};
 }
 
+#[macro_export]
+macro_rules! include_shader {
+    ($entry:literal) => {{
+        #[cfg(windows)]
+        let dxbc = include_bytes!(concat!(env!("OUT_DIR"), "/", $entry, ".dxbc"));
+        #[cfg(not(windows))]
+        let dxbc = &[];
+        #[cfg(target_vendor = "apple")]
+        let msl = include_str!(concat!(env!("OUT_DIR"), "/", $entry, ".metal"));
+        #[cfg(not(target_vendor = "apple"))]
+        let msl = "";
+        #[cfg(not(any(windows, target_vendor = "apple")))]
+        let spirv = include_bytes!(concat!(env!("OUT_DIR"), "/", $entry, ".spv"));
+        #[cfg(any(windows, target_vendor = "apple"))]
+        let spirv = &[];
+        $crate::gpu::CompiledShader {
+            entry: include_str!(concat!(env!("OUT_DIR"), "/", $entry, ".entry")),
+            dxbc,
+            spirv,
+            msl,
+        }
+    }};
+}
+
 pub mod gpu {
+    pub use aqua_core::shader::{CustomPass, FragmentShader, ReferenceShader};
     pub use aqua_graph::{CompiledShader, CustomPassSpec, CustomShaderId};
 }
 

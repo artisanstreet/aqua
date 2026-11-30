@@ -49,7 +49,7 @@ fn view(
     composer: (ReadSignal<String>, WriteSignal<String>),
     rows_built: Rc<Cell<usize>>,
 ) -> Element {
-    ui_builders::Box::new()
+    ui_builders::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Column)

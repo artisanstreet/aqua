@@ -8,7 +8,7 @@ use aqua_ui::layout::{ProfiledMeasurer, TextMeasurer};
 fn profile_applies_to_measurement_and_retained_shaping() {
     for (profile, expected) in [
         (ColorProfile::AquaLinear, 27.5),
-        (ColorProfile::GpuiWindowsEncoded, 27.0),
+        (ColorProfile::EncodedSrgb, 27.0),
     ] {
         let fonts = SharedFonts::new();
         let runs = SharedRuns::new();
@@ -16,8 +16,8 @@ fn profile_applies_to_measurement_and_retained_shaping() {
         let measure = ProfiledMeasurer {
             fonts: fonts.clone(),
             scale: 1.25,
-            gpui_line_height: profile == ColorProfile::GpuiWindowsEncoded,
-            gpui_wrap: profile == ColorProfile::GpuiWindowsEncoded,
+            rounded_line_height: profile == ColorProfile::EncodedSrgb,
+            pixel_wrap: profile == ColorProfile::EncodedSrgb,
         };
         let measured = measure.measure_styled("first\nsecond", &style, &[], None, true);
         let mut runtime = Runtime::new(fonts, runs.clone()).with_color_profile(profile);

@@ -1,4 +1,4 @@
-use aqua_core::{scene::GpuiTextOpacityRange, ColorProfile, DisplayItem};
+use aqua_core::{scene::TextOpacityRange, ColorProfile, DisplayItem};
 use aqua_runtime::Runtime;
 use aqua_text::{Selection, SharedFonts, SharedRuns};
 use aqua_ui::{element::ui::Text, tree::NodeKind};
@@ -7,7 +7,7 @@ use std::sync::Arc;
 #[test]
 fn opacity_updates_preserve_shaping_and_selection() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new())
-        .with_color_profile(ColorProfile::GpuiWindowsEncoded);
+        .with_color_profile(ColorProfile::EncodedSrgb);
     runtime
         .mount(|_| Text::new("é alpha beta").editable(true).build())
         .unwrap();
@@ -32,31 +32,29 @@ fn opacity_updates_preserve_shaping_and_selection() {
             _ => None,
         })
         .unwrap();
-    let ranges: Arc<[GpuiTextOpacityRange]> = vec![
-        GpuiTextOpacityRange {
+    let ranges: Arc<[TextOpacityRange]> = vec![
+        TextOpacityRange {
             bytes: 0..2,
             opacity: 0.25,
         },
-        GpuiTextOpacityRange {
+        TextOpacityRange {
             bytes: 3..8,
             opacity: 0.0,
         },
     ]
     .into();
-    assert!(runtime
-        .tree_mut()
-        .set_gpui_text_opacity(node, ranges.clone()));
+    assert!(runtime.tree_mut().set_text_opacity(node, ranges.clone()));
     runtime.build_frame().unwrap();
     assert_eq!(runtime.frame_work().text_runs_shaped, 0);
     let items: Vec<_> = runtime.scene().ordered().map(|(_, item)| item).collect();
-    let push = items.iter().position(|item| matches!(item, DisplayItem::PushGpuiTextOpacity(found) if found.as_ref() == ranges.as_ref())).unwrap();
+    let push = items.iter().position(|item| matches!(item, DisplayItem::PushTextOpacity(found) if found.as_ref() == ranges.as_ref())).unwrap();
     let text = items
         .iter()
         .position(|item| matches!(item, DisplayItem::Text { .. }))
         .unwrap();
     let pop = items
         .iter()
-        .position(|item| matches!(item, DisplayItem::PopGpuiTextOpacity))
+        .position(|item| matches!(item, DisplayItem::PopTextOpacity))
         .unwrap();
     assert!(push < text && text < pop);
     let after = match items[text] {
@@ -73,23 +71,21 @@ fn opacity_updates_preserve_shaping_and_selection() {
     };
     assert_eq!(editor.selection().range(), 0..2);
     assert_eq!(text.text(), "é alpha beta");
-    let invalid: Arc<[GpuiTextOpacityRange]> = vec![GpuiTextOpacityRange {
+    let invalid: Arc<[TextOpacityRange]> = vec![TextOpacityRange {
         bytes: 1..2,
         opacity: 0.2,
     }]
     .into();
-    assert!(!runtime.tree_mut().set_gpui_text_opacity(node, invalid));
+    assert!(!runtime.tree_mut().set_text_opacity(node, invalid));
     runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushGpuiTextOpacity(found) if found.as_ref() == ranges.as_ref())));
-    let retry: Arc<[GpuiTextOpacityRange]> = vec![GpuiTextOpacityRange {
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushTextOpacity(found) if found.as_ref() == ranges.as_ref())));
+    let retry: Arc<[TextOpacityRange]> = vec![TextOpacityRange {
         bytes: 0..2,
         opacity: 0.75,
     }]
     .into();
-    assert!(runtime
-        .tree_mut()
-        .set_gpui_text_opacity(node, retry.clone()));
+    assert!(runtime.tree_mut().set_text_opacity(node, retry.clone()));
     runtime.build_frame().unwrap();
     assert_eq!(runtime.frame_work().text_runs_shaped, 0);
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushGpuiTextOpacity(found) if found.as_ref() == retry.as_ref())));
+    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushTextOpacity(found) if found.as_ref() == retry.as_ref())));
 }

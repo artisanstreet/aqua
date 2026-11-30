@@ -1,5 +1,5 @@
 use aqua::render::color::{legacy_map, shimmer, source_array, text_color};
-use aqua_core::GpuiTextColor;
+use aqua_core::HslTextColor;
 
 #[test]
 fn shimmer_leaves_pixels_outside_the_band_untouched() {
@@ -36,7 +36,7 @@ fn legacy_map_is_a_bell_over_the_range() {
 fn source_hues_are_degrees_and_text_colors_match() {
     let red = source_array([0.0, 1.0, 0.5, 1.0]);
     assert!(red[0] > 0.99 && red[1] < 0.01);
-    let green = text_color(GpuiTextColor {
+    let green = text_color(HslTextColor {
         hue_degrees: 120.0,
         saturation: 1.0,
         lightness: 0.5,

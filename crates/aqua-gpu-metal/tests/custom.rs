@@ -54,6 +54,7 @@ fn spec(name: &str, hlsl: &str, entry: &str, bounds: Rect, params: Vec<f32>) -> 
         isolate_backdrop: false,
         reference: None,
         name: name.into(),
+        compiled: None,
         hlsl: hlsl.into(),
         entry: entry.into(),
         bounds,

@@ -13,7 +13,7 @@ fn diamond_is_glitch_free_and_coherent() {
     let c = scope.derive1(&a, |v| v * 100);
     let seen = Rc::new(RefCell::new(Vec::new()));
     let seen_clone = seen.clone();
-    let d = scope.derive((b.clone(), c.clone()), move |(b, c)| {
+    let d = scope.derive_tuple((b.clone(), c.clone()), move |(b, c)| {
         seen_clone.borrow_mut().push((b, c));
         b + c
     });

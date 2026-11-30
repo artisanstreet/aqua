@@ -21,7 +21,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use aqua::{fr, px, Aqua, Style, UiApp};
+use aqua::{fr, px, Style, UiApp};
 use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Oklch, Point, Role, ScrollDelta};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::tree::NodeKind;
@@ -204,17 +204,17 @@ fn list_element(
     let c = calls.clone();
     let row = move |it: &Item| {
         c.set(c.get() + 1);
-        Aqua::Text(it.label.clone()).build()
+        aqua::ui::Text::new(it.label.clone()).build()
     };
     if virtualized {
-        Aqua::List()
+        aqua::ui::List::new()
             .items(items)
             .key(|it: &Item| it.key)
             .row(row)
             .virtualize()
             .build()
     } else {
-        Aqua::List()
+        aqua::ui::List::new()
             .items(items)
             .key(|it: &Item| it.key)
             .row(row)
@@ -265,24 +265,24 @@ fn unvirtualized_table_mounts_real_headers_and_all_cells() {
     let hc = header_calls.clone();
     let mut app = host();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("name")
+                aqua::ui::ColumnBuilder::new("name")
                     .header(move || {
                         hc.set(hc.get() + 1);
-                        Aqua::Text("Name").build()
+                        aqua::ui::Text::new("Name").build()
                     })
                     .cell(move |it: &NameValue| {
                         cc.set(cc.get() + 1);
-                        Aqua::Text(it.name.clone()).build()
+                        aqua::ui::Text::new(it.name.clone()).build()
                     })
                     .width(fr(2.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(90.0))
                     .build(),
             ])
@@ -390,21 +390,21 @@ fn virtualized_table_bounds_cell_factories_and_keeps_headers() {
     let cc = cell_calls.clone();
     let mut app = host();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("name")
-                    .header(|| Aqua::Text("Name").build())
+                aqua::ui::ColumnBuilder::new("name")
+                    .header(|| aqua::ui::Text::new("Name").build())
                     .cell(move |it: &NameValue| {
                         cc.set(cc.get() + 1);
-                        Aqua::Text(it.name.clone()).build()
+                        aqua::ui::Text::new(it.name.clone()).build()
                     })
                     .width(fr(1.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(90.0))
                     .build(),
             ])
@@ -509,15 +509,15 @@ fn variable_heights_and_prepend_preserve_reading_anchor() {
     let mut app = host();
     app.mount(|_| {
         let cc = c.clone();
-        Aqua::List()
+        aqua::ui::List::new()
             .items(items.iter().cloned())
             .key(|it: &Item| it.key)
             .row(move |it: &Item| {
                 cc.set(cc.get() + 1);
                 let h = 24.0 + ((it.key % 5) as f32) * 8.0;
-                Aqua::Box()
+                aqua::ui::Container::new()
                     .height(h)
-                    .child(Aqua::Text(it.label.clone()).build())
+                    .child(aqua::ui::Text::new(it.label.clone()).build())
                     .build()
             })
             .virtualize()
@@ -573,15 +573,15 @@ fn variable_heights_and_prepend_preserve_reading_anchor() {
     let c2 = calls.clone();
     app.refresh(vec![{
         let cc = c2.clone();
-        Aqua::List()
+        aqua::ui::List::new()
             .items(prepended)
             .key(|it: &Item| it.key)
             .row(move |it: &Item| {
                 cc.set(cc.get() + 1);
                 let h = 24.0 + ((it.key % 5) as f32) * 8.0;
-                Aqua::Box()
+                aqua::ui::Container::new()
                     .height(h)
-                    .child(Aqua::Text(it.label.clone()).build())
+                    .child(aqua::ui::Text::new(it.label.clone()).build())
                     .build()
             })
             .virtualize()
@@ -625,12 +625,12 @@ fn keyed_reorder_preserves_identity_and_edit_focus() {
         })
         .collect();
     let build = |order: &[Item], sigs: Rc<Vec<SigPair>>| {
-        Aqua::List()
+        aqua::ui::List::new()
             .items(order.iter().cloned())
             .key(|it: &Item| it.key)
             .row(move |it: &Item| {
                 let (r, w) = &sigs[it.sig];
-                Aqua::Text("").bind((r.clone(), w.clone())).build()
+                aqua::ui::Text::new("").bind((r.clone(), w.clone())).build()
             })
             .build()
     };
@@ -800,22 +800,22 @@ fn table_shares_one_width_plan_and_styles_merge() {
         .collect();
     let mut app = host();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("name")
-                    .header(|| Aqua::Text("Name").build())
+                aqua::ui::ColumnBuilder::new("name")
+                    .header(|| aqua::ui::Text::new("Name").build())
                     .cell(|it: &NameValue| {
-                        Aqua::Box()
-                            .child(Aqua::Text(it.name.clone()).build())
+                        aqua::ui::Container::new()
+                            .child(aqua::ui::Text::new(it.name.clone()).build())
                             .build()
                     })
                     .width(px(400.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(400.0))
                     .build(),
             ])
@@ -953,18 +953,18 @@ fn duplicate_column_ids_surface() {
         .collect();
     let mut app = host();
     let res = app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("same")
-                    .header(|| Aqua::Text("A").build())
-                    .cell(|it: &NameValue| Aqua::Text(it.name.clone()).build())
+                aqua::ui::ColumnBuilder::new("same")
+                    .header(|| aqua::ui::Text::new("A").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(it.name.clone()).build())
                     .width(px(100.0))
                     .build(),
-                Aqua::Column("same")
-                    .header(|| Aqua::Text("B").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("same")
+                    .header(|| aqua::ui::Text::new("B").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(100.0))
                     .build(),
             ])
@@ -978,16 +978,16 @@ fn invalid_tracks_and_heights_surface() {
     // Negative fr share.
     let mut app = host();
     let res = app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items([NameValue {
                 key: 0,
                 name: "name-0".to_string(),
                 value: 0,
             }])
             .key(|it: &NameValue| it.key)
-            .columns([Aqua::Column("c")
-                .header(|| Aqua::Text("C").build())
-                .cell(|it: &NameValue| Aqua::Text(it.name.clone()).build())
+            .columns([aqua::ui::ColumnBuilder::new("c")
+                .header(|| aqua::ui::Text::new("C").build())
+                .cell(|it: &NameValue| aqua::ui::Text::new(it.name.clone()).build())
                 .width(fr(-1.0))
                 .build()])
             .build()
@@ -997,10 +997,10 @@ fn invalid_tracks_and_heights_surface() {
     // Non-positive estimated row height.
     let mut app = host();
     let res = app.mount(|_| {
-        Aqua::List()
+        aqua::ui::List::new()
             .items([Item::plain(0)])
             .key(|it: &Item| it.key)
-            .row(|it: &Item| Aqua::Text(it.label.clone()).build())
+            .row(|it: &Item| aqua::ui::Text::new(it.label.clone()).build())
             .estimated_row_height(px(-5.0))
             .build()
     });
@@ -1009,16 +1009,16 @@ fn invalid_tracks_and_heights_surface() {
     // min_width > max_width.
     let mut app = host();
     let res = app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items([NameValue {
                 key: 0,
                 name: "name-0".to_string(),
                 value: 0,
             }])
             .key(|it: &NameValue| it.key)
-            .columns([Aqua::Column("c")
-                .header(|| Aqua::Text("C").build())
-                .cell(|it: &NameValue| Aqua::Text(it.name.clone()).build())
+            .columns([aqua::ui::ColumnBuilder::new("c")
+                .header(|| aqua::ui::Text::new("C").build())
+                .cell(|it: &NameValue| aqua::ui::Text::new(it.name.clone()).build())
                 .width(px(100.0))
                 .min_width(200)
                 .max_width(100)
@@ -1033,7 +1033,7 @@ fn missing_factories_surface() {
     // No .row(..).
     let mut app = host();
     let res = app.mount(|_| {
-        Aqua::List()
+        aqua::ui::List::new()
             .items([Item::plain(0)])
             .key(|it: &Item| it.key)
             .build()
@@ -1043,9 +1043,9 @@ fn missing_factories_surface() {
     // No .key(..).
     let mut app = host();
     let res = app.mount(|_| {
-        Aqua::List()
+        aqua::ui::List::new()
             .items([Item::plain(0)])
-            .row(|it: &Item| Aqua::Text(it.label.clone()).build())
+            .row(|it: &Item| aqua::ui::Text::new(it.label.clone()).build())
             .build()
     });
     expect_surfaced(res, &mut app, "missing key factory");
@@ -1053,7 +1053,7 @@ fn missing_factories_surface() {
     // Table with no columns.
     let mut app = host();
     let res = app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items([NameValue {
                 key: 0,
                 name: "name-0".to_string(),
@@ -1124,18 +1124,18 @@ fn semantics_carry_roles_totals_and_logical_indices() {
         .collect();
     let mut app = host();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("name")
-                    .header(|| Aqua::Text("Name").build())
-                    .cell(|it: &NameValue| Aqua::Text(it.name.clone()).build())
+                aqua::ui::ColumnBuilder::new("name")
+                    .header(|| aqua::ui::Text::new("Name").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(it.name.clone()).build())
                     .width(fr(1.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(90.0))
                     .build(),
             ])
@@ -1198,27 +1198,27 @@ fn collections_pixels(mut r: support::Painter, fonts: SharedFonts, runs: SharedR
             value: i,
         })
         .collect();
-    let el: Element = Aqua::Box()
+    let el: Element = aqua::ui::Container::new()
         .child(
-            Aqua::List()
+            aqua::ui::List::new()
                 .items(items)
                 .key(|it: &Item| it.key)
-                .row(|it: &Item| Aqua::Text(it.label.clone()).build())
+                .row(|it: &Item| aqua::ui::Text::new(it.label.clone()).build())
                 .build(),
         )
         .child(
-            Aqua::Table()
+            aqua::ui::Table::new()
                 .items(rows.iter().cloned())
                 .key(|it: &NameValue| it.key)
                 .columns([
-                    Aqua::Column("name")
-                        .header(|| Aqua::Text("Name").build())
-                        .cell(|it: &NameValue| Aqua::Text(it.name.clone()).build())
+                    aqua::ui::ColumnBuilder::new("name")
+                        .header(|| aqua::ui::Text::new("Name").build())
+                        .cell(|it: &NameValue| aqua::ui::Text::new(it.name.clone()).build())
                         .width(fr(1.0))
                         .build(),
-                    Aqua::Column("value")
-                        .header(|| Aqua::Text("Value").build())
-                        .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                    aqua::ui::ColumnBuilder::new("value")
+                        .header(|| aqua::ui::Text::new("Value").build())
+                        .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                         .width(px(80.0))
                         .build(),
                 ])
@@ -1288,10 +1288,10 @@ fn live_signal_subscriptions_survive_window_updates_and_dispose_on_eviction() {
         items.push(SigItem { key: i, read });
     }
     app.mount(|_| {
-        Aqua::List()
+        aqua::ui::List::new()
             .items(items.iter().cloned())
             .key(|it: &SigItem| it.key)
-            .row(|it: &SigItem| Aqua::Text(it.read.clone()).build())
+            .row(|it: &SigItem| aqua::ui::Text::new(it.read.clone()).build())
             .virtualize()
             .build()
     })
@@ -1430,13 +1430,13 @@ fn nested_rows_inherit_typography_and_header_button_activates_on_press() {
     // Part A: typography inheritance through the collection boundary.
     let mut app = host();
     app.mount(|_| {
-        Aqua::Box()
+        aqua::ui::Container::new()
             .style(Style::new().text_color(INK).font_size(20.0))
             .child(
-                Aqua::List()
+                aqua::ui::List::new()
                     .items((0..8u64).map(Item::plain).collect::<Vec<_>>())
                     .key(|it: &Item| it.key)
-                    .row(|it: &Item| Aqua::Text(it.label.clone()).build())
+                    .row(|it: &Item| aqua::ui::Text::new(it.label.clone()).build())
                     .build(),
             )
             .build()
@@ -1483,27 +1483,27 @@ fn nested_rows_inherit_typography_and_header_button_activates_on_press() {
         })
         .collect();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("name")
+                aqua::ui::ColumnBuilder::new("name")
                     .header(move || {
                         let wc = w.clone();
                         let rc = r.clone();
-                        Aqua::Button()
+                        aqua::ui::Button::builder()
                             .on_activate(move || {
                                 wc.set(rc.try_get().unwrap_or(0) + 1);
                             })
-                            .child(Aqua::Text("Sort").build())
+                            .child(aqua::ui::Text::new("Sort").build())
                             .build()
                     })
-                    .cell(|it: &NameValue| Aqua::Text(it.name.clone()).build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(it.name.clone()).build())
                     .width(fr(1.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(90.0))
                     .build(),
             ])
@@ -1578,24 +1578,24 @@ fn table_plan_correct_on_first_frame_then_stable_without_refactory() {
     let cc = cell_calls.clone();
     let mut app = host();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("name")
+                aqua::ui::ColumnBuilder::new("name")
                     .header(move || {
                         hc.set(hc.get() + 1);
-                        Aqua::Text("Name").build()
+                        aqua::ui::Text::new("Name").build()
                     })
                     .cell(move |it: &NameValue| {
                         cc.set(cc.get() + 1);
-                        Aqua::Text(it.name.clone()).build()
+                        aqua::ui::Text::new(it.name.clone()).build()
                     })
                     .width(fr(1.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(90.0))
                     .build(),
             ])
@@ -1664,18 +1664,18 @@ fn virtualized_table_body_stacks_and_header_stays_fixed_on_vscroll() {
         .collect();
     let mut app = host();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &NameValue| it.key)
             .columns([
-                Aqua::Column("name")
-                    .header(|| Aqua::Text("Name").build())
-                    .cell(|it: &NameValue| Aqua::Text(it.name.clone()).build())
+                aqua::ui::ColumnBuilder::new("name")
+                    .header(|| aqua::ui::Text::new("Name").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(it.name.clone()).build())
                     .width(fr(1.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &NameValue| Aqua::Text(format!("{}", it.value)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &NameValue| aqua::ui::Text::new(format!("{}", it.value)).build())
                     .width(px(90.0))
                     .build(),
             ])

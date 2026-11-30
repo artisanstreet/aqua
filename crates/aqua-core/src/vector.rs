@@ -125,7 +125,7 @@ impl PaintedPath {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum GpuiPathStyle {
+pub enum PathPaint {
     Fill {
         rule: FillRule,
     },
@@ -139,15 +139,15 @@ pub enum GpuiPathStyle {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct GpuiPath {
+pub struct VectorPath {
     pub commands_local: Vec<PathCommand>,
     pub origin_window_logical: Point,
     pub element_transform: Transform2D,
-    pub style: GpuiPathStyle,
-    pub background: crate::GpuiBackground,
+    pub style: PathPaint,
+    pub background: crate::BackgroundPaint,
 }
 
-impl GpuiPath {
+impl VectorPath {
     pub fn window_logical_position(&self, local: Point) -> Point {
         let window = Point::new(
             local.x + self.origin_window_logical.x,

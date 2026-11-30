@@ -3,6 +3,9 @@ use aqua_protocol::{MaterialCapability, WindowMaterial};
 
 pub fn material_capability(requested: WindowMaterial) -> MaterialCapability {
     match (requested, cfg!(windows)) {
+        (WindowMaterial::Vibrancy(_), _) => {
+            MaterialCapability::fallback(requested, "vibrancy requires AppKit")
+        }
         (WindowMaterial::Solid, _) => {
             MaterialCapability::available(requested, "default opaque frame")
         }

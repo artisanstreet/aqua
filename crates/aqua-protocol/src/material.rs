@@ -16,7 +16,7 @@ pub enum DwmSystemBackdrop {
 impl DwmSystemBackdrop {
     pub fn of(material: WindowMaterial) -> Self {
         match material {
-            WindowMaterial::Solid => DwmSystemBackdrop::None,
+            WindowMaterial::Solid | WindowMaterial::Vibrancy(_) => DwmSystemBackdrop::None,
             WindowMaterial::Mica => DwmSystemBackdrop::MainWindow,
             WindowMaterial::Tabbed => DwmSystemBackdrop::TabbedWindow,
             WindowMaterial::Acrylic => DwmSystemBackdrop::TransientWindow,
@@ -40,6 +40,9 @@ pub fn decide(
     prefs: &SystemPrefs,
 ) -> MaterialDecision {
     match (requested, build, prefers_opaque_frame(prefs)) {
+        (WindowMaterial::Vibrancy(_), _, _) => {
+            MaterialDecision::Fallback("vibrancy requires AppKit")
+        }
         (WindowMaterial::Solid, _, _) => MaterialDecision::Apply(WindowMaterial::Solid),
         (_, _, true) => MaterialDecision::Fallback("high contrast or transparency effects off"),
         (_, Some(build), _) if build < DWM_BACKDROP_MIN_BUILD => {

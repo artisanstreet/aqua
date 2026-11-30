@@ -137,7 +137,7 @@ fn transformed_subtree_culling_uses_visual_geometry_and_portals_paint_above_late
     use aqua_core::{DisplayItem, Oklch, Transform2D};
     use aqua_ui::element::{lower_specs, ui};
     use aqua_ui::style::{px, Axis, Style};
-    let element = ui::Box::new()
+    let element = ui::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Row)
@@ -146,7 +146,7 @@ fn transformed_subtree_culling_uses_visual_geometry_and_portals_paint_above_late
                 .clip(true),
         )
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .width(px(110.0))
@@ -156,7 +156,7 @@ fn transformed_subtree_culling_uses_visual_geometry_and_portals_paint_above_late
                 .build(),
         )
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .width(px(20.0))
@@ -187,7 +187,7 @@ fn transformed_subtree_culling_uses_visual_geometry_and_portals_paint_above_late
             tree.get(root).unwrap().children[0],
             0,
             lower_specs(
-                &ui::Box::new()
+                &ui::Container::new()
                     .style(
                         Style::new()
                             .width(px(30.0))
@@ -266,7 +266,7 @@ fn shadow_stack_emits_outer_then_background_then_inset_and_retains_visible_trans
         inset: true,
         color: Oklch::WHITE,
     };
-    let element = ui::Box::new()
+    let element = ui::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Row)
@@ -275,7 +275,7 @@ fn shadow_stack_emits_outer_then_background_then_inset_and_retains_visible_trans
                 .clip(true),
         )
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .width(px(110.0))
@@ -285,7 +285,7 @@ fn shadow_stack_emits_outer_then_background_then_inset_and_retains_visible_trans
                 .build(),
         )
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .width(px(20.0))
@@ -341,7 +341,7 @@ fn mixed_corners_and_edge_border_reach_scene_and_clip() {
         bottom: 0.0,
         left: 0.0,
     };
-    let element = ui::Box::new()
+    let element = ui::Container::new()
         .style(
             Style::new()
                 .width(px(40.0))
@@ -363,11 +363,11 @@ fn mixed_corners_and_edge_border_reach_scene_and_clip() {
 }
 
 #[test]
-fn gpui_paint_profile_emits_uniform_quads_and_invalidates_cached_content() {
+fn encoded_paint_profile_emits_uniform_quads_and_invalidates_cached_content() {
     use aqua_core::{DisplayItem, Oklch};
     use aqua_ui::element::{lower_specs, ui};
     use aqua_ui::style::{px, Style};
-    let element = ui::Box::new()
+    let element = ui::Container::new()
         .style(
             Style::new()
                 .width(px(40.0))
@@ -387,7 +387,7 @@ fn gpui_paint_profile_emits_uniform_quads_and_invalidates_cached_content() {
         .iter()
         .any(|(_, item)| matches!(item, DisplayItem::Rect { .. })));
     let version = tree.content_version();
-    tree.set_gpui_paint(true);
+    tree.set_encoded_paint(true);
     assert!(tree.content_version() > version);
     let items = tree.emit_scene();
     assert!(items
@@ -396,8 +396,8 @@ fn gpui_paint_profile_emits_uniform_quads_and_invalidates_cached_content() {
     assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::Quad { border_widths, .. } if border_widths.top == 0.4)));
     assert!(items
         .iter()
-        .any(|(_, item)| matches!(item, DisplayItem::PushGpuiContentMask { .. })));
-    tree.set_gpui_paint(false);
+        .any(|(_, item)| matches!(item, DisplayItem::PushContentMask { .. })));
+    tree.set_encoded_paint(false);
     assert!(tree
         .emit_scene()
         .iter()
@@ -406,16 +406,16 @@ fn gpui_paint_profile_emits_uniform_quads_and_invalidates_cached_content() {
 
 #[test]
 fn source_shadow_and_border_colors_preserve_layer_order_in_scene() {
-    use aqua_core::{DisplayItem, GpuiBackground, GpuiHsla, Insets};
+    use aqua_core::{BackgroundPaint, DisplayItem, Hsla, Insets};
     use aqua_ui::element::{lower_specs, ui};
-    use aqua_ui::style::{px, GpuiShadowLayer, Style};
-    let color = GpuiHsla {
+    use aqua_ui::style::{px, HslaShadowLayer, Style};
+    let color = Hsla {
         h: 0.19,
         s: 0.43,
         l: 0.27,
         a: 0.31,
     };
-    let outer = GpuiShadowLayer {
+    let outer = HslaShadowLayer {
         dx: 1.0,
         dy: 2.0,
         blur: 4.0,
@@ -423,18 +423,18 @@ fn source_shadow_and_border_colors_preserve_layer_order_in_scene() {
         inset: false,
         color,
     };
-    let inset = GpuiShadowLayer {
+    let inset = HslaShadowLayer {
         inset: true,
         ..outer
     };
-    let node = ui::Box::new()
+    let node = ui::Container::new()
         .style(
             Style::new()
                 .width(px(20.0))
                 .height(px(20.0))
-                .gpui_shadows(vec![inset, outer])
-                .gpui_background(GpuiBackground::Solid(color))
-                .gpui_border(Insets::uniform(1.0), color, false),
+                .hsla_shadows(vec![inset, outer])
+                .background_paint(BackgroundPaint::Solid(color))
+                .hsla_border(Insets::uniform(1.0), color, false),
         )
         .build();
     let mut tree = UiTree::new();
@@ -448,20 +448,20 @@ fn source_shadow_and_border_colors_preserve_layer_order_in_scene() {
         .collect();
     let position = |predicate: fn(&DisplayItem) -> bool| items.iter().position(predicate).unwrap();
     let outer_at =
-        position(|item| matches!(item, DisplayItem::GpuiShadow { layer, .. } if !layer.inset));
-    let fill_at = position(|item| matches!(item, DisplayItem::GpuiBackground { .. }));
+        position(|item| matches!(item, DisplayItem::HslaShadow { layer, .. } if !layer.inset));
+    let fill_at = position(|item| matches!(item, DisplayItem::BackgroundPaint { .. }));
     let inset_at =
-        position(|item| matches!(item, DisplayItem::GpuiShadow { layer, .. } if layer.inset));
-    let border_at = position(|item| matches!(item, DisplayItem::GpuiBorder { .. }));
+        position(|item| matches!(item, DisplayItem::HslaShadow { layer, .. } if layer.inset));
+    let border_at = position(|item| matches!(item, DisplayItem::HslaBorder { .. }));
     assert!(outer_at < fill_at && fill_at < inset_at && inset_at < border_at);
     assert!(
-        matches!(&items[border_at], DisplayItem::GpuiBorder { color: actual, .. } if *actual == color)
+        matches!(&items[border_at], DisplayItem::HslaBorder { color: actual, .. } if *actual == color)
     );
 }
 
 #[test]
-fn gpui_overflow_mask_insets_only_visible_source_borders() {
-    use aqua_core::{DisplayItem, GpuiHsla, Insets, Rect};
+fn encoded_overflow_mask_insets_only_visible_source_borders() {
+    use aqua_core::{DisplayItem, Hsla, Insets, Rect};
     use aqua_ui::element::{lower_specs, ui};
     use aqua_ui::style::{px, Style};
     let widths = Insets {
@@ -470,34 +470,34 @@ fn gpui_overflow_mask_insets_only_visible_source_borders() {
         bottom: 3.0,
         left: 4.0,
     };
-    let color = GpuiHsla {
+    let color = Hsla {
         h: 0.0,
         s: 0.0,
         l: 0.0,
         a: 1.0,
     };
-    let element = ui::Box::new()
+    let element = ui::Container::new()
         .style(
             Style::new()
                 .width(px(40.0))
                 .height(px(40.0))
                 .radius(px(9.0))
-                .gpui_border(widths, color, false)
+                .hsla_border(widths, color, false)
                 .clip(true),
         )
         .build();
     let mut tree = UiTree::new();
     let root = tree.mount_spec(lower_specs(&element).unwrap().remove(0));
-    tree.set_gpui_paint(true);
+    tree.set_encoded_paint(true);
     tree.compute_layout(Size::new(100.0, 100.0), &NaiveMeasurer)
         .unwrap();
     let items = tree.emit_scene();
-    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushGpuiContentMask { bounds } if *bounds == Rect::from_edges(4.0, 1.0, 38.0, 37.0))));
+    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushContentMask { bounds } if *bounds == Rect::from_edges(4.0, 1.0, 38.0, 37.0))));
     let mut paint = tree.paint(root).unwrap();
-    paint.gpui_border.as_mut().unwrap().color.a = 0.0;
+    paint.hsla_border.as_mut().unwrap().color.a = 0.0;
     assert!(tree.set_paint(root, paint));
     let items = tree.emit_scene();
-    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushGpuiContentMask { bounds } if *bounds == Rect::from_edges(0.0, 0.0, 40.0, 40.0))));
+    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushContentMask { bounds } if *bounds == Rect::from_edges(0.0, 0.0, 40.0, 40.0))));
 }
 
 #[test]

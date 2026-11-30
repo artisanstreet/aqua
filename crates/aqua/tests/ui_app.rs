@@ -1,4 +1,4 @@
-use aqua::ui::{Box as UiBox, Text as UiText};
+use aqua::ui::{Container, Text as UiText};
 use aqua::{UiApp, UiAppError};
 use aqua_core::{InputEvent, NodeId};
 use aqua_text::{SharedFonts, SharedRuns};
@@ -35,7 +35,7 @@ fn mount_renders_static_text_to_scene() {
     let (fonts, runs) = fonts_and_runs();
     let mut app = UiApp::new(fonts, runs);
     app.mount(|_scope| {
-        UiBox::builder()
+        Container::builder()
             .child(UiText::builder().arg("hello").build())
             .child(UiText::builder().arg("world").build())
             .build()
@@ -57,7 +57,7 @@ fn two_way_edit_binding_roundtrip() {
     let (read, write) = app.scope().signal("hi".to_string());
     let writer = write.clone();
     app.mount(|_scope| {
-        UiBox::builder()
+        Container::builder()
             .child(UiText::builder().bind((read, write)).build())
             .build()
     })
@@ -89,7 +89,7 @@ fn keyed_structural_refresh_preserves_focus_and_edit() {
     let (fonts, runs) = fonts_and_runs();
     let mut app = UiApp::new(fonts, runs);
     app.mount(|_scope| {
-        UiBox::builder()
+        Container::builder()
             .child(UiText::builder().arg("row-a").build().with_key("a"))
             .build()
     })
@@ -98,7 +98,7 @@ fn keyed_structural_refresh_preserves_focus_and_edit() {
     let node = first_text_node(&app);
     app.tree_mut().set_focusable(node, true);
     app.tree_mut().set_focused(Some(node));
-    app.refresh(vec![UiBox::builder()
+    app.refresh(vec![Container::builder()
         .child(UiText::builder().arg("row-b").build().with_key("b"))
         .child(UiText::builder().arg("row-a!").build().with_key("a"))
         .build()])
@@ -121,7 +121,7 @@ fn dispose_runs_cleanups_and_releases_runs() {
     let cleaned2 = cleaned.clone();
     app.mount(|scope| {
         scope.on_cleanup(move || *cleaned2.borrow_mut() = true);
-        UiBox::builder()
+        Container::builder()
             .child(UiText::builder().arg("bye").build())
             .build()
     })
@@ -151,7 +151,7 @@ fn todo_artifact(mut painter: support::Painter, fonts: SharedFonts, runs: Shared
     let (read, write) = app.scope().signal("buy oat milk".to_string());
     let rows: Vec<(u64, String)> =
         vec![(1, "buy milk".to_string()), (2, "write report".to_string())];
-    let el: Element = UiBox::builder()
+    let el: Element = Container::builder()
         .layout(aqua_ui::style::Axis::Column)
         .gap(8)
         .child(UiText::new("Todos").build())
@@ -166,7 +166,7 @@ fn todo_artifact(mut painter: support::Painter, fonts: SharedFonts, runs: Shared
                 .build(),
         )
         .child(
-            aqua::ui::Button::new()
+            aqua::ui::Button::builder()
                 .on_activate(|| {})
                 .child(UiText::new("Add").build())
                 .build(),
@@ -216,7 +216,7 @@ fn padded_single_line_field_keeps_caret_visible_at_multiple_scales() {
         let focused = focus.clone();
         app.mount(|scope| {
             let (read, write) = scope.signal(String::new());
-            UiBox::builder()
+            Container::builder()
                 .width(240)
                 .height(120)
                 .child(

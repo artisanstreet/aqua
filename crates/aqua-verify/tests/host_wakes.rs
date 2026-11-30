@@ -9,7 +9,7 @@ use aqua::render::link::{CompositionSink, InitFactory, RenderLink};
 use aqua::render::lower::Lowering;
 use aqua::render::service::RenderService;
 use aqua_core::geometry::{CornerRadii, Insets};
-use aqua_core::scene::{DisplayItem, GpuiQuadPulse};
+use aqua_core::scene::{DisplayItem, QuadPulse};
 use aqua_core::{Oklch, Rect, Size};
 use aqua_gpu_ref::RefBackend;
 use aqua_graph::Extent;
@@ -80,13 +80,13 @@ fn a_pulsing_quad_keeps_the_render_thread_producing_frames_until_the_pulse_ends(
     );
     let mut scene = Scene::new();
     let ids: Vec<_> = [
-        DisplayItem::PushGpuiQuadPulse(GpuiQuadPulse {
+        DisplayItem::PushQuadPulse(QuadPulse {
             start_ms: 0,
             period_ms: 400,
             min_opacity: 0.2,
         }),
         quad(),
-        DisplayItem::PopGpuiQuadPulse,
+        DisplayItem::PopQuadPulse,
     ]
     .into_iter()
     .map(|item| scene.insert(item))

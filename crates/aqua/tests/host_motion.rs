@@ -19,7 +19,7 @@ use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuError, GpuReadback, Surfac
 use aqua_reactive::WriteSignal;
 use aqua_runtime::{PopupOptions, RenderSide};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box as UiBox;
+use aqua_ui::element::ui::Container;
 use aqua_ui::motion::{Animate, Motion, Presence};
 use aqua_ui::style::{px, Axis, Style};
 
@@ -205,7 +205,7 @@ fn shape(
     height: f32,
     transform: Transform2D,
 ) -> aqua_ui::element::Element {
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .width(px(width))
@@ -226,7 +226,7 @@ fn mount(app: &mut UiApp) -> Signals {
             true => "#0000ff",
             false => "#ff0000",
         };
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .axis(Axis::Column)
@@ -234,7 +234,7 @@ fn mount(app: &mut UiApp) -> Signals {
                     .height(px(HEIGHT as f32)),
             )
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .axis(Axis::Column)
@@ -243,7 +243,7 @@ fn mount(app: &mut UiApp) -> Signals {
                             .flex_shrink(0.0),
                     )
                     .children(rows.iter().map(|id| {
-                        UiBox::new()
+                        Container::new()
                             .style(
                                 Style::new()
                                     .width(px(200.0))
@@ -258,7 +258,7 @@ fn mount(app: &mut UiApp) -> Signals {
                     .build(),
             )
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .width(px(if wide { 300.0 } else { 100.0 }))
@@ -312,7 +312,7 @@ fn mount(app: &mut UiApp) -> Signals {
                 },
             ))
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .width(px(140.0))
@@ -529,7 +529,7 @@ fn a_popup_slides_in_and_out_through_the_host() {
             .app
             .open_popup(
                 owner,
-                UiBox::new()
+                Container::new()
                     .style(Style::new().width(px(80.0)).height(px(40.0)))
                     .fill(red())
                     .build(),

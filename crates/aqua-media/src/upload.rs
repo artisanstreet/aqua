@@ -124,7 +124,10 @@ pub fn glyph_passes(
             Pass::new(
                 PassKind::Glyphs {
                     atlas,
-                    coverage: aqua_graph::Coverage::Text,
+                    coverage: match page.format {
+                        crate::atlas::PageFormat::Color8 => aqua_graph::Coverage::Subpixel,
+                        crate::atlas::PageFormat::Mask8 => aqua_graph::Coverage::Text,
+                    },
                     instances,
                 },
                 vec![TextureRef::Persistent(atlas)],

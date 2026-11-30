@@ -182,7 +182,7 @@ impl State {
             },
             DisplayItem::PushClip { bounds, .. }
             | DisplayItem::PushRoundedClip { bounds, .. }
-            | DisplayItem::PushGpuiContentMask { bounds } => {
+            | DisplayItem::PushContentMask { bounds } => {
                 let rect = self.device(*bounds);
                 self.push(PaintCommand::PushClip(rect));
             }
@@ -235,17 +235,17 @@ impl State {
             }
             DisplayItem::PushTextColorMap(_)
             | DisplayItem::PopTextColorMap
-            | DisplayItem::PushGpuiTextColorMap(_)
-            | DisplayItem::PushGpuiTextShimmer(_)
-            | DisplayItem::PopGpuiTextColorMap
-            | DisplayItem::PushGpuiTextColor(_)
-            | DisplayItem::PopGpuiTextColor
-            | DisplayItem::PushGpuiTextOpacity(_)
-            | DisplayItem::PopGpuiTextOpacity
-            | DisplayItem::PushGpuiTextSelection(_)
-            | DisplayItem::PopGpuiTextSelection
-            | DisplayItem::PushGpuiSourceTextColor(_)
-            | DisplayItem::PopGpuiSourceTextColor => {}
+            | DisplayItem::PushHslTextColorMap(_)
+            | DisplayItem::PushHslTextShimmer(_)
+            | DisplayItem::PopHslTextColorMap
+            | DisplayItem::PushHslTextColor(_)
+            | DisplayItem::PopHslTextColor
+            | DisplayItem::PushTextOpacity(_)
+            | DisplayItem::PopTextOpacity
+            | DisplayItem::PushHslaTextSelection(_)
+            | DisplayItem::PopHslaTextSelection
+            | DisplayItem::PushSourceHslTextColor(_)
+            | DisplayItem::PopSourceHslTextColor => {}
             _ => self.skip(),
         }
     }

@@ -90,6 +90,7 @@ mod bundle {
                 scene: Scene::new(),
                 program: Arc::new(FragmentShader {
                     name: "macos_bundle.backdrop".into(),
+                    compiled: None,
                     hlsl: SHADE.into(),
                     entry: "shade".into(),
                     reference: None,

@@ -26,14 +26,14 @@ pub const PROBES: [Probe; 2] = [
     },
 ];
 
-pub fn gpui_over(source: u8, alpha: f32, backdrop: u8) -> u8 {
+pub fn encoded_over(source: u8, alpha: f32, backdrop: u8) -> u8 {
     let blended = f32::from(source) / 255.0 * alpha + f32::from(backdrop) / 255.0 * (1.0 - alpha);
     (blended * 255.0).round() as u8
 }
 
 pub fn translucent_white_case() -> Case {
     standard(
-        "gpui_translucent_white_over_near_black",
+        "encoded_translucent_white_over_near_black",
         hex("#111111", 1.0),
         vec![
             quad(
@@ -54,7 +54,7 @@ pub fn translucent_white_case() -> Case {
 pub fn deviation(pixels: &SurfacePixels) -> Option<(usize, usize, u8, u8)> {
     let width = pixels.extent.width as usize;
     PROBES.iter().find_map(|probe| {
-        let expected = gpui_over(255, probe.alpha, NEAR_BLACK);
+        let expected = encoded_over(255, probe.alpha, NEAR_BLACK);
         let at = (probe.y * width + probe.x) * 4;
         pixels.rgba8[at..at + 3]
             .iter()

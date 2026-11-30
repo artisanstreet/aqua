@@ -166,6 +166,7 @@ impl<A: Application + 'static> Host<A> {
         self.file_drop_pending.push(id);
         self.rebind_waker();
         self.attach(id, window, &observed, &options);
+        self.aqua.apply_backdrop(&mut self.app, id);
         self.aqua.dispatch_start(&mut self.app, id);
         self.observe_display(id);
         super::startup_mark("app_started");

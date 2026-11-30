@@ -304,7 +304,7 @@ impl Device {
                 reason: describe(&error),
             })?;
         let function = library
-            .newFunctionWithName(&NSString::from_str(entry))
+            .newFunctionWithName(&NSString::from_str(blob.symbol))
             .ok_or(Error::MissingFunction { entry })?;
         lock(&self.functions).insert(entry, function.clone());
         Ok(function)

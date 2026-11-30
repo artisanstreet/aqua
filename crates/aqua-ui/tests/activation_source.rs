@@ -138,25 +138,25 @@ fn touch_taps_count_only_completed_stationary_gestures() {
 }
 
 #[test]
-fn gpui_keyboard_activation_waits_for_release_and_cancels_after_focus_changes() {
+fn keyboard_activation_waits_for_release_and_cancels_after_focus_changes() {
     use aqua_reactive::Runtime;
     use aqua_ui::binding::View;
-    use aqua_ui::element::ui::{Box as UiBox, Button};
+    use aqua_ui::element::ui::{Button, Container};
 
     let runtime = Runtime::new();
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
     let events = Rc::new(RefCell::new(Vec::new()));
     let observed = events.clone();
-    let first = Button::new()
+    let first = Button::builder()
         .on_activate_event(move |event| observed.borrow_mut().push(event.source))
         .build()
-        .gpui_keyboard_activation();
-    let second = Button::new().build().gpui_keyboard_activation();
+        .keyboard_activation();
+    let second = Button::builder().build().keyboard_activation();
     let root = view
         .set_content(
             &mut tree,
-            vec![UiBox::new().child(first).child(second).build()],
+            vec![Container::new().child(first).child(second).build()],
         )
         .unwrap()[0];
     tree.drain_commands();

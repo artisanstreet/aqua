@@ -9,7 +9,7 @@ fn wrapped_lines_share_one_paragraph_and_keep_selection_boundaries() {
     layout.set_text("alpha beta gamma", &TextStyle::default());
     layout.set_wrap(WrapMode::Word);
     layout.set_max_width(Some(55.0));
-    layout.set_gpui_wrap(true);
+    layout.set_pixel_wrap(true);
     let wrapped = layout.layout(&mut fonts);
     assert!(wrapped.lines.len() > 1);
     assert!(wrapped.lines.iter().all(|line| line.paragraph == 0));
@@ -41,7 +41,7 @@ fn unicode_clusters_and_rtl_keep_valid_byte_mapping() {
         layout.set_text(text, &TextStyle::default());
         layout.set_wrap(WrapMode::Word);
         layout.set_max_width(Some(48.0));
-        layout.set_gpui_wrap(true);
+        layout.set_pixel_wrap(true);
         let wrapped = layout.layout(&mut fonts);
         for glyph in wrapped.lines.iter().flat_map(|line| &line.glyphs) {
             assert!(text.is_char_boundary(glyph.display_byte_start));

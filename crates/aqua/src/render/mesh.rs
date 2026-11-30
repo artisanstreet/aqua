@@ -1,4 +1,4 @@
-use aqua_core::gpui_mesh::{GpuiMesh, GpuiMeshStyle, GpuiMeshVertex};
+use aqua_core::triangle_mesh::{MeshStyle, MeshVertex, TriangleMesh};
 
 pub const TRIANGLE_LIMIT: usize = 400_000;
 const EDGE_HALF_WIDTH: f32 = 0.6;
@@ -49,12 +49,7 @@ struct Corner {
     albedo: Vec3,
 }
 
-fn corner(
-    vertex: &GpuiMeshVertex,
-    style: &GpuiMeshStyle,
-    width: f32,
-    height: f32,
-) -> Option<Corner> {
+fn corner(vertex: &MeshVertex, style: &MeshStyle, width: f32, height: f32) -> Option<Corner> {
     let position = transform(
         &style.view,
         [
@@ -139,7 +134,7 @@ fn edge(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
     (p[0] - a[0]) * (b[1] - a[1]) - (p[1] - a[1]) * (b[0] - a[0])
 }
 
-pub fn rasterize(mesh: &GpuiMesh, style: &GpuiMeshStyle, width: u32, height: u32) -> Vec<u8> {
+pub fn rasterize(mesh: &TriangleMesh, style: &MeshStyle, width: u32, height: u32) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
     let mut pixels = vec![0u8; w * h * 4];
     let mut depth = vec![f32::INFINITY; w * h];
@@ -225,7 +220,7 @@ pub fn rasterize(mesh: &GpuiMesh, style: &GpuiMeshStyle, width: u32, height: u32
 }
 
 #[must_use]
-pub fn style_bits(style: &GpuiMeshStyle) -> u64 {
+pub fn style_bits(style: &MeshStyle) -> u64 {
     let mut state = 0xcbf2_9ce4_8422_2325u64;
     let mut feed = |value: f32| {
         state = (state ^ u64::from(value.to_bits())).wrapping_mul(0x0000_0100_0000_01b3);

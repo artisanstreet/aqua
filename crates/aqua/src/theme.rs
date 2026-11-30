@@ -11,6 +11,14 @@ pub enum Appearance {
 }
 
 impl Appearance {
+    pub const fn preference(self) -> aqua_protocol::window::ThemePreference {
+        use aqua_protocol::window::ThemePreference;
+        match self {
+            Self::System => ThemePreference::Unknown,
+            Self::Light => ThemePreference::Light,
+            Self::Dark => ThemePreference::Dark,
+        }
+    }
     pub(crate) const fn into_chrome(self) -> ChromeTheme {
         match self {
             Appearance::System => ChromeTheme::System,
@@ -23,6 +31,8 @@ impl Appearance {
 pub trait AppTheme: Clone + PartialEq + 'static {
     fn appearance(&self) -> Appearance;
 }
+
+pub use AppTheme as Theme;
 
 pub struct ThemeHandle<T> {
     current: ReadSignal<T>,
@@ -65,5 +75,6 @@ impl<T: AppTheme> ThemeHandle<T> {
 #[must_use]
 pub fn provide_theme<T: AppTheme>(scope: &Scope, initial: T) -> ThemeHandle<T> {
     let (current, set) = scope.signal(initial);
+    scope.provide((current, set));
     ThemeHandle { current, set }
 }

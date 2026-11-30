@@ -51,12 +51,12 @@ mod scoped {
     use aqua_reactive::Runtime;
     use aqua_ui::binding::View;
     use aqua_ui::element::ui::Text;
-    use aqua_ui::element::{Box, Element};
+    use aqua_ui::element::{Container, Element};
     use aqua_ui::events::{focus_next, focus_prev};
     use aqua_ui::tree::UiTree;
 
     fn button(label: &'static str) -> Element {
-        Box::new()
+        Container::new()
             .build()
             .with_key(label)
             .role(Role::Button)
@@ -74,12 +74,12 @@ mod scoped {
     }
 
     fn page(search: bool) -> Element {
-        let mut root = Box::new()
+        let mut root = Container::new()
             .child(button("Workspace"))
             .child(button("Sidebar"));
         if search {
             root = root.child(
-                Box::new()
+                Container::new()
                     .child(button("Query"))
                     .child(button("Result"))
                     .build()
@@ -146,7 +146,7 @@ mod scoped {
         let mut tree = UiTree::new();
         let mut view = View::new(runtime.create_scope(), tree.command_sink());
         let content = || {
-            Box::new()
+            Container::new()
                 .child(
                     Text::builder()
                         .arg("Streaming answer")
@@ -156,13 +156,13 @@ mod scoped {
                         .aria_language("nb"),
                 )
                 .child(
-                    Box::new()
+                    Container::new()
                         .child(Text::builder().arg("reel digits").build())
                         .build()
                         .aria_hidden(),
                 )
                 .child(
-                    Box::new()
+                    Container::new()
                         .build()
                         .role(Role::Slider)
                         .aria_label("Threshold")
@@ -174,7 +174,7 @@ mod scoped {
                         }),
                 )
                 .child(
-                    Box::new()
+                    Container::new()
                         .build()
                         .role(Role::Group)
                         .aria_label("Chart series")
@@ -182,7 +182,7 @@ mod scoped {
                 )
                 .child(button("Model"))
                 .child(
-                    Box::new()
+                    Container::new()
                         .build()
                         .role(Role::Option)
                         .aria_label("Second")

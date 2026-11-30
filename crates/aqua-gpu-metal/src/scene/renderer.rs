@@ -988,7 +988,14 @@ fn draws<'a>(
         (PassKind::Glyphs { .. }, Upload::Sprites { offset, count })
         | (PassKind::Slug { .. }, Upload::Sprites { offset, count }) => {
             let (pipeline_kind, tone) = match kind {
-                PassKind::Glyphs { coverage, .. } => (Kind::Glyph, coverage.tone(tone)),
+                PassKind::Glyphs { coverage, .. } => (
+                    if *coverage == aqua_graph::Coverage::Subpixel {
+                        Kind::GlyphSubpixel
+                    } else {
+                        Kind::Glyph
+                    },
+                    coverage.tone(tone),
+                ),
                 _ => (Kind::Slug, tone),
             };
             vec![single(

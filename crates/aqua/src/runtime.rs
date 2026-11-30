@@ -182,6 +182,13 @@ impl AppCtx<'_> {
         self.prefs
     }
 
+    pub(crate) fn native_window(
+        &self,
+        id: AquaWindowId,
+    ) -> Option<std::rc::Weak<dyn NativeWindow>> {
+        self.windows.get(&id)?.native.as_ref().map(Rc::downgrade)
+    }
+
     pub fn window_state(&self, id: AquaWindowId) -> Option<&ObservedWindowState> {
         self.windows.get(&id).map(|record| &record.observed)
     }
@@ -325,6 +332,7 @@ pub trait Application {
     ) {
     }
 
+    fn on_backdrop(&mut self, _id: AquaWindowId, _backdrop: crate::window::ResolvedBackdrop) {}
     fn on_start(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId) {}
 
     fn on_window_request_error(
@@ -775,8 +783,8 @@ impl Aqua {
         for request in requests {
             match &request {
                 WindowRequest::BeginSnapshotTransition(window, _)
-                | WindowRequest::BeginGpuiSnapshotTransition(window, _)
-                | WindowRequest::BeginGpuiSourceSnapshotTransition(window, _)
+                | WindowRequest::BeginHslaSnapshotTransition(window, _)
+                | WindowRequest::BeginHslSnapshotTransition(window, _)
                     if *window == id =>
                 {
                     if let Err(error) = self.apply_window_request(app, &request) {
@@ -994,8 +1002,9 @@ impl Aqua {
             | WindowRequest::SetOuterPosition(id, _)
             | WindowRequest::Center(id)
             | WindowRequest::BeginSnapshotTransition(id, _)
-            | WindowRequest::BeginGpuiSnapshotTransition(id, _)
-            | WindowRequest::BeginGpuiSourceSnapshotTransition(id, _)
+            | WindowRequest::BeginHslaSnapshotTransition(id, _)
+            | WindowRequest::BeginHslSnapshotTransition(id, _)
+            | WindowRequest::SetAppearance(id, _)
             | WindowRequest::SetTextRasterMode(id, _) => *id,
         };
         let native = self
@@ -1023,6 +1032,18 @@ impl Aqua {
             WindowRequest::Create(_) => {
                 return Err(WindowError::Unsupported("requires the native loop"));
             }
+            WindowRequest::SetAppearance(_, appearance) => {
+                if let Some(native) = native {
+                    let dark = match appearance {
+                        aqua_protocol::window::ThemePreference::Unknown => {
+                            self.preferences().theme == aqua_protocol::window::ThemePreference::Dark
+                        }
+                        aqua_protocol::window::ThemePreference::Dark => true,
+                        aqua_protocol::window::ThemePreference::Light => false,
+                    };
+                    native.set_dark(dark);
+                }
+            }
             WindowRequest::SetTextRasterMode(_, mode) => {
                 self.send_external(id, ExternalUpdate::TextRaster(*mode))?;
             }
@@ -1030,12 +1051,12 @@ impl Aqua {
                 let settings = Settings::plain(*request).map_err(invalid_transition)?;
                 self.send_external(id, ExternalUpdate::Transition(settings))?;
             }
-            WindowRequest::BeginGpuiSnapshotTransition(_, request) => {
-                let settings = Settings::gpui(*request).map_err(invalid_transition)?;
+            WindowRequest::BeginHslaSnapshotTransition(_, request) => {
+                let settings = Settings::encoded(*request).map_err(invalid_transition)?;
                 self.send_external(id, ExternalUpdate::Transition(settings))?;
             }
-            WindowRequest::BeginGpuiSourceSnapshotTransition(_, request) => {
-                let settings = Settings::gpui_source(*request).map_err(invalid_transition)?;
+            WindowRequest::BeginHslSnapshotTransition(_, request) => {
+                let settings = Settings::encoded_source(*request).map_err(invalid_transition)?;
                 self.send_external(id, ExternalUpdate::Transition(settings))?;
             }
             WindowRequest::SetBadge(_, badge) => {
@@ -1251,6 +1272,39 @@ impl Aqua {
             .map(|link| link.stats().clone())
     }
 
+    pub(crate) fn apply_backdrop(&mut self, app: &mut impl Application, id: AquaWindowId) {
+        let Some(backdrop) = self.config.backdrop else {
+            return;
+        };
+        let Some(record) = self.windows.get(&id) else {
+            return;
+        };
+        let requested = if aqua_protocol::prefs::prefers_opaque_frame(&self.prefs) {
+            aqua_protocol::WindowMaterial::Solid
+        } else {
+            backdrop.resolve_window_material()
+        };
+        let active = record
+            .native
+            .as_ref()
+            .map_or(requested, |native| native.set_material(requested));
+        let (resolved, clear) = match active {
+            aqua_protocol::WindowMaterial::Solid => {
+                let color = backdrop.solid_color();
+                (crate::window::ResolvedBackdrop::Solid(color), color)
+            }
+            material => (
+                crate::window::ResolvedBackdrop::Native(material),
+                aqua_core::Oklch::TRANSPARENT,
+            ),
+        };
+        if let Some(link) = &record.link {
+            link.external(ExternalUpdate::Clear(clear));
+        }
+        app.on_backdrop(id, resolved);
+        self.scheduler.request_frame(id, FrameReason::MATERIAL);
+    }
+
     pub fn dispatch_window_event(
         &mut self,
         app: &mut impl Application,
@@ -1261,6 +1315,18 @@ impl Aqua {
             return;
         }
         self.apply_observed(id, event);
+        if matches!(event, WindowEvent::ThemeChanged(..)) {
+            self.apply_backdrop(app, id);
+        }
+        #[cfg(windows)]
+        if matches!(
+            event,
+            WindowEvent::DisplayChanged(..) | WindowEvent::ThemeChanged(..)
+        ) && let Some(link) = self.windows[&id].link.as_ref()
+        {
+            link.external(ExternalUpdate::MonitorChanged);
+            self.scheduler.request_frame(id, FrameReason::EXPLICIT);
+        }
         if let Some(reason) = frame_reason(event) {
             self.scheduler.request_frame(id, reason);
         }
@@ -1700,7 +1766,7 @@ impl Aqua {
             }
             crate::profile::begin_frame();
             crate::profile::note(|| format!("rebuild_reason={reasons:?}"));
-            if reasons.intersects(FrameReason::ANIMATION | FrameReason::GPUI_PULSE) {
+            if reasons.intersects(FrameReason::ANIMATION | FrameReason::QUAD_PULSE) {
                 self.with_ctx(|ctx| app.on_animation_frame(ctx, id, now));
             }
             let started = WallInstant::now();

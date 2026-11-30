@@ -1,6 +1,6 @@
 use aqua::state::{Collection, Scope};
 use aqua::style::{px, Oklch, Size, Style};
-use aqua::theme::{provide_theme, AppTheme, Appearance};
+use aqua::theme::{AppTheme, Appearance};
 use aqua::ui::{Button, Container, Element, LiveList, Text};
 use aqua::window::{Backdrop, LinuxBackdrop, MacosBackdrop, Vibrancy, Window, WindowsBackdrop};
 use aqua::{App, Config};
@@ -25,13 +25,6 @@ impl AppTheme for AppPalette {
 }
 
 fn conversation(scope: &Scope) -> Element {
-    let _theme = provide_theme(
-        scope,
-        AppPalette {
-            appearance: Appearance::Dark,
-            surface: Oklch::new(0.18, 0.008, 260.0),
-        },
-    );
     let messages = Collection::new(
         scope,
         (0..20_000u32).map(|sequence| {
@@ -48,14 +41,14 @@ fn conversation(scope: &Scope) -> Element {
     .expect("initial message keys are unique");
     let unread = messages.count_where(scope, |message| message.unread);
     let unread_only = scope.stored(false);
-    let unread_label = scope.derive_tracked(|deps| {
+    let unread_label = scope.derive(|deps| {
         let count = deps.track(unread);
         move || format!("{} unread messages", count.get())
     });
     let query = messages.query(scope, |_| true, |message| message.sequence);
 
-    let filter_query = query.clone();
-    let filter = Button::new()
+    let filter_query = query;
+    let filter = Button::builder()
         .on_activate(move || {
             let enabled = !unread_only.get();
             unread_only.set(enabled);
@@ -66,8 +59,8 @@ fn conversation(scope: &Scope) -> Element {
         })
         .child(Text::new("Toggle unread filter"));
 
-    let streaming = messages.clone();
-    let append = Button::new()
+    let streaming = messages;
+    let append = Button::builder()
         .on_activate(move || {
             if let Some(message) = streaming.get(&0) {
                 let mut next = (*message).clone();
@@ -77,7 +70,7 @@ fn conversation(scope: &Scope) -> Element {
         })
         .child(Text::new("Append token to first message"));
 
-    let mark_read = Button::new()
+    let mark_read = Button::builder()
         .on_activate(move || {
             let _ = messages.update_field(
                 &0,
@@ -89,7 +82,7 @@ fn conversation(scope: &Scope) -> Element {
         .child(Text::new("Mark first message read"));
 
     let list = LiveList::query(query, |owner, _, record| {
-        let text = owner.derive_tracked(|deps| {
+        let text = owner.derive(|deps| {
             let msg = deps.track(record);
             move || msg.get().text.clone()
         });
@@ -103,7 +96,11 @@ fn conversation(scope: &Scope) -> Element {
         .gap(12)
         .padding(20)
         .child(Text::new(unread_label))
-        .child(Container::row().gap(16).children([filter, append, mark_read]))
+        .child(
+            Container::row()
+                .gap(16)
+                .children([filter, append, mark_read]),
+        )
         .child(list)
         .into()
 }
@@ -113,19 +110,25 @@ fn main() -> Result<(), aqua::Error> {
     let bg = Oklch::new(0.18, 0.008, 260.0);
     App::new()
         .config(
-            Config::new().headless(headless).window(
-                Window::new()
-                    .title("Aqua — Persistent conversation")
-                    .size(px(900.0), px(640.0))
-                    .appearance(Appearance::Dark)
-                    .backdrop(
-                        Backdrop::solid(bg)
-                            .windows(WindowsBackdrop::Mica)
-                            .macos(MacosBackdrop::Vibrancy(Vibrancy::UnderWindow))
-                            .linux(LinuxBackdrop::Solid(bg))
-                            .fallback(bg),
-                    ),
-            ),
+            Config::new("com.artisanstreet.conversation")
+                .headless(headless)
+                .window(
+                    Window::new()
+                        .title("Aqua — Persistent conversation")
+                        .size(px(900.0), px(640.0))
+                        .appearance(Appearance::Dark)
+                        .backdrop(
+                            Backdrop::solid(bg)
+                                .windows(WindowsBackdrop::Mica)
+                                .macos(MacosBackdrop::Vibrancy(Vibrancy::UnderWindow))
+                                .linux(LinuxBackdrop::Solid(bg))
+                                .fallback(bg),
+                        ),
+                ),
         )
-        .run_scope(conversation)
+        .with_theme(AppPalette {
+            appearance: Appearance::Dark,
+            surface: bg,
+        })
+        .run(conversation)
 }

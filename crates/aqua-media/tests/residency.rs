@@ -318,3 +318,31 @@ fn removing_a_vector_key_frees_the_entry_and_its_retained_source() {
     assert_eq!(residency.stats().retained_source_bytes, 0);
     assert!(!residency.remove_vector(key, VectorMode::Color));
 }
+
+#[test]
+fn lcd_text_caches_fractional_positions_without_becoming_an_emoji() {
+    let mut residency = Residency::new(ResidencyConfig::default());
+    let mut calls = Vec::new();
+    let keys = [0, 2, 0].map(|subpixel| GlyphKey {
+        subpixel,
+        ..glyph_key(7)
+    });
+    residency.begin_frame();
+    for key in keys {
+        let glyph = residency
+            .glyph_any(key, &mut |key: &GlyphKey| {
+                calls.push(key.subpixel);
+                Some(GlyphRaster::Subpixel(ColorGlyphBitmap {
+                    left: 0,
+                    top: 1,
+                    width: 1,
+                    height: 1,
+                    premultiplied_rgba: vec![64, 128, 255, 255],
+                }))
+            })
+            .unwrap();
+        assert!(matches!(glyph, GlyphSlot::Subpixel(Slot::Resident(_))));
+    }
+    assert_eq!(calls, [0, 2]);
+    assert_eq!(residency.finish_frame().uploads.len(), 2);
+}

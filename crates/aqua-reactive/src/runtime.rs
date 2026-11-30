@@ -519,6 +519,7 @@ impl Runtime {
         guard.scopes.insert(
             id,
             crate::graph::ScopeRecord {
+                contexts: Default::default(),
                 parent: None,
                 children: Vec::new(),
                 members: Vec::new(),
@@ -807,6 +808,49 @@ impl Scope {
         self.graph.scope_live(self.id)
     }
 
+    pub fn provide<T: Copy + 'static>(&self, value: T) {
+        self.graph.ensure_scope(self.id, "Scope::provide");
+        let inner = self
+            .graph
+            .upgraded()
+            .expect("invariant: scope graph is alive");
+        inner
+            .borrow_mut()
+            .scopes
+            .get_mut(&self.id)
+            .expect("invariant: scope is registered")
+            .contexts
+            .insert(std::any::TypeId::of::<T>(), Box::new(value));
+    }
+
+    pub fn context<T: Copy + 'static>(&self) -> Option<T> {
+        let graph = self.graph.upgraded()?;
+        let inner = graph.borrow();
+        let mut id = self.id;
+        loop {
+            let scope = inner.scopes.get(&id)?;
+            if scope.disposed {
+                return None;
+            }
+            if let Some(value) = scope.contexts.get(&std::any::TypeId::of::<T>()) {
+                return value.downcast_ref::<T>().copied();
+            }
+            id = scope.parent?;
+        }
+    }
+
+    pub fn theme<T: 'static>(&self) -> ReadSignal<T> {
+        self.context::<(ReadSignal<T>, WriteSignal<T>)>()
+            .expect("invariant: App::with_theme registered the requested theme")
+            .0
+    }
+
+    pub fn set_theme<T: 'static>(&self) -> WriteSignal<T> {
+        self.context::<(ReadSignal<T>, WriteSignal<T>)>()
+            .expect("invariant: App::with_theme registered the requested theme")
+            .1
+    }
+
     pub fn shares_runtime<T>(&self, source: &ReadSignal<T>) -> bool {
         source.same_graph(&self.graph)
     }
@@ -839,6 +883,7 @@ impl Scope {
         guard.scopes.insert(
             id,
             crate::graph::ScopeRecord {
+                contexts: Default::default(),
                 parent: Some(self.id),
                 children: Vec::new(),
                 members: Vec::new(),
@@ -979,13 +1024,13 @@ impl Scope {
     }
 
     #[track_caller]
-    pub fn derive_tracked<T, Setup, Compute>(&self, setup: Setup) -> ReadSignal<T>
+    pub fn derive<T, Setup, Compute>(&self, setup: Setup) -> ReadSignal<T>
     where
         T: Clone + PartialEq + 'static,
         Setup: FnOnce(&mut Deps) -> Compute,
         Compute: FnMut() -> T + 'static,
     {
-        self.graph.ensure_scope(self.id, "Scope::derive_tracked");
+        self.graph.ensure_scope(self.id, "Scope::derive");
         let mut deps = Deps::new(self.graph.runtime_id);
         let mut compute = setup(&mut deps);
         let initial = self.graph.guarded_eval(&mut compute);
@@ -1028,7 +1073,7 @@ impl Scope {
             thunks.borrow_mut().insert(node, thunk);
         }
         for dep in dep_ids {
-            self.link(dep, node, "Scope::derive_tracked");
+            self.link(dep, node, "Scope::derive");
         }
         ReadSignal {
             runtime: self.graph.runtime_id,
@@ -1039,12 +1084,12 @@ impl Scope {
         }
     }
 
-    pub fn effect_tracked<Setup, Run>(&self, setup: Setup) -> EffectHandle
+    pub fn effect<Setup, Run>(&self, setup: Setup) -> EffectHandle
     where
         Setup: FnOnce(&mut Deps) -> Run,
         Run: FnMut() + 'static,
     {
-        self.graph.ensure_scope(self.id, "Scope::effect_tracked");
+        self.graph.ensure_scope(self.id, "Scope::effect");
         let mut deps = Deps::new(self.graph.runtime_id);
         let mut run = setup(&mut deps);
         let dep_ids = deps.ids.clone();
@@ -1065,7 +1110,7 @@ impl Scope {
         }));
         let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
         for dep in dep_ids {
-            self.link(dep, node, "Scope::effect_tracked");
+            self.link(dep, node, "Scope::effect");
         }
         let graph = self.graph.clone();
         if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
@@ -1097,7 +1142,7 @@ impl Scope {
     /// The initial computation runs during creation, before the node is
     /// linked — a failure leaves no half-linked node behind.
     #[track_caller]
-    pub fn derive<D, T, F>(&self, deps: D, f: F) -> ReadSignal<T>
+    pub fn derive_tuple<D, T, F>(&self, deps: D, f: F) -> ReadSignal<T>
     where
         D: DepTuple,
         T: Clone + PartialEq + 'static,
@@ -1196,7 +1241,7 @@ impl Scope {
         T: Clone + PartialEq + 'static,
         F: FnMut(A) -> T + 'static,
     {
-        self.derive((a.clone(),), move |(a,)| f(a))
+        self.derive_tuple((a.clone(),), move |(a,)| f(a))
     }
 
     /// Fallible derivation: stores `Result<T, E>` so both success and failure
@@ -1211,7 +1256,7 @@ impl Scope {
         E: Clone + PartialEq + 'static,
         F: FnMut(D::Values) -> Result<T, E> + 'static,
     {
-        self.derive(deps, f)
+        self.derive_tuple(deps, f)
     }
 
     /// Owned synchronization with external systems over declared inputs.
@@ -1219,7 +1264,7 @@ impl Scope {
     /// coalesced so multiple writes before a flush run the effect once with
     /// the latest values. May write signals; those writes queue further
     /// effects processed in the same flush, bounded by the flush limit.
-    pub fn effect<D, F>(&self, deps: D, mut f: F) -> EffectHandle
+    pub fn effect_tuple<D, F>(&self, deps: D, mut f: F) -> EffectHandle
     where
         D: DepTuple,
         F: FnMut(D::Values) + 'static,
@@ -1377,7 +1422,7 @@ impl Scope {
         // Input-tracking effect: pure parameter mapping here; the async work
         // is the host's job. `track_request` only touches the outbox + state.
         let res_effect = res.clone();
-        let _effect = self.effect(deps, move |values| {
+        let _effect = self.effect_tuple(deps, move |values| {
             let params = params_of(values);
             res_effect.track_request(params);
         });
@@ -1391,7 +1436,7 @@ impl Scope {
         A: Clone + 'static,
         F: FnMut(A) + 'static,
     {
-        self.effect((a.clone(),), move |(a,)| f(a))
+        self.effect_tuple((a.clone(),), move |(a,)| f(a))
     }
 
     /// Alias for [`effect1`](Self::effect1) with binding intent: connect a

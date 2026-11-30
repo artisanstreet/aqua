@@ -128,19 +128,19 @@ fn inline_cell_does_not_compress_glyphs_wider_than_the_cell() {
 
 #[cfg(windows)]
 #[test]
-fn gpui_backgrounds_follow_glyph_boundaries_and_preserve_float_colors() {
+fn background_paints_follow_glyph_boundaries_and_preserve_float_colors() {
     let mut fonts = FontManager::new();
     let mut layout = TextLayout::new();
     let color = [0.5123457, 0.31, 0.67, 0.42];
     layout.set_spans(vec![
         StyledSpan::plain("plain "),
-        StyledSpan::plain("colored ").gpui_background(color),
-        StyledSpan::plain("run").gpui_background(color),
+        StyledSpan::plain("colored ").background_paint(color),
+        StyledSpan::plain("run").background_paint(color),
         StyledSpan::plain(" tail"),
     ]);
-    assert!(layout.gpui_backgrounds().is_err());
+    assert!(layout.background_paints().is_err());
     let shaped = layout.layout(&mut fonts);
-    let backgrounds = layout.gpui_backgrounds().unwrap();
+    let backgrounds = layout.background_paints().unwrap();
     assert_eq!(backgrounds.len(), 1);
     let glyphs = &shaped.lines[0].glyphs;
     let first = glyphs
@@ -165,12 +165,12 @@ fn selection_backgrounds_split_from_adjacent_solid_runs() {
     layout.set_spans(vec![
         StyledSpan::plain("plain "),
         StyledSpan::plain("marked").selection_background(),
-        StyledSpan::plain("solid").gpui_background(color),
+        StyledSpan::plain("solid").background_paint(color),
         StyledSpan::plain(" tail"),
     ]);
     layout.layout(&mut fonts);
     let fills: Vec<_> = layout
-        .gpui_backgrounds()
+        .background_paints()
         .unwrap()
         .into_iter()
         .map(|background| background.fill)

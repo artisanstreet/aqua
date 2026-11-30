@@ -11,7 +11,7 @@ use aqua::render::link::{CompositionSink, InitFactory, RenderLink};
 use aqua::render::lower::Lowering;
 use aqua::render::service::RenderService;
 use aqua_core::geometry::{CornerRadii, Insets};
-use aqua_core::scene::{DisplayItem, GpuiQuadPulse};
+use aqua_core::scene::{DisplayItem, QuadPulse};
 use aqua_core::{Oklch, Rect, Size};
 use aqua_gpu_ref::RefBackend;
 use aqua_graph::Extent;
@@ -77,7 +77,7 @@ fn grid_with_one_pulse() -> Scene {
             }));
         })
     });
-    scene.insert(DisplayItem::PushGpuiQuadPulse(GpuiQuadPulse {
+    scene.insert(DisplayItem::PushQuadPulse(QuadPulse {
         start_ms: 0,
         period_ms: 400,
         min_opacity: 0.2,
@@ -88,7 +88,7 @@ fn grid_with_one_pulse() -> Scene {
         w: 60.0,
         h: 40.0,
     }));
-    scene.insert(DisplayItem::PopGpuiQuadPulse);
+    scene.insert(DisplayItem::PopQuadPulse);
     scene
 }
 

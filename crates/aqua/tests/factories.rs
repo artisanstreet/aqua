@@ -5,7 +5,7 @@
 //! All cases mount through the real `UiApp` layout/scene path (headless).
 //! Virtualized behavior is covered by `collections_conformance.rs`.
 
-use aqua::{fr, px, Aqua, Style, UiApp};
+use aqua::{fr, px, Style, UiApp};
 use aqua_core::Oklch;
 use aqua_ui::tree::NodeKind;
 
@@ -44,24 +44,36 @@ fn every_widget_factory_mounts() {
     });
     let (sig, _set) = app.scope().signal(String::from("dyn"));
     app.mount(|_| {
-        Aqua::Box()
-            .child(Aqua::Text("hello").build())
-            .child(Aqua::Button().child(Aqua::Text("go").build()).build())
-            .child(Aqua::Scroll().child(Aqua::Text("scroll").build()).build())
-            .child(Aqua::Canvas().build())
-            .child(Aqua::Viewport3D().build())
-            .child(Aqua::Checkbox("check").checked(true).build())
-            .child(Aqua::Slider(0.5).build())
-            .child(Aqua::Dropdown("open").build())
+        aqua::ui::Container::new()
+            .child(aqua::ui::Text::new("hello").build())
             .child(
-                Aqua::Tabs()
+                aqua::ui::Button::builder()
+                    .child(aqua::ui::Text::new("go").build())
+                    .build(),
+            )
+            .child(
+                aqua::ui::Scroll::new()
+                    .child(aqua::ui::Text::new("scroll").build())
+                    .build(),
+            )
+            .child(aqua::ui::Canvas::new().build())
+            .child(aqua::ui::Viewport3D::new().build())
+            .child(aqua::ui::Checkbox::new("check").checked(true).build())
+            .child(aqua::ui::Slider::new(0.5).build())
+            .child(aqua::ui::Dropdown::new("open").build())
+            .child(
+                aqua::ui::Tabs::new()
                     .tabs(vec!["a".into(), "b".into()])
                     .selected(0)
                     .build(),
             )
-            .child(Aqua::Fragment().child(Aqua::Text("frag").build()).build())
-            .child(Aqua::Dynamic(sig.clone()).build())
-            .child(Aqua::Media(image).build())
+            .child(
+                aqua::ui::Fragment::new()
+                    .child(aqua::ui::Text::new("frag").build())
+                    .build(),
+            )
+            .child(aqua::ui::Dynamic::new(sig.clone()).build())
+            .child(aqua::ui::Media::new(image).build())
             .build()
     })
     .expect("mount factories");
@@ -82,9 +94,9 @@ fn text_factory_takes_literals_and_signals() {
     let mut app = host();
     let (sig, set_sig) = app.scope().signal(String::from("one"));
     app.mount(|_| {
-        Aqua::Box()
-            .child(Aqua::Text("literal").build())
-            .child(Aqua::Text(sig.clone()).build())
+        aqua::ui::Container::new()
+            .child(aqua::ui::Text::new("literal").build())
+            .child(aqua::ui::Text::new(sig.clone()).build())
             .build()
     })
     .unwrap();
@@ -98,17 +110,20 @@ fn text_factory_takes_literals_and_signals() {
 
 #[test]
 fn array_vec_and_lazy_iter_children_keep_order() {
-    let from_array = Aqua::Box()
-        .children([Aqua::Text("a").build(), Aqua::Text("b").build()])
-        .child(Aqua::Text("c").build())
+    let from_array = aqua::ui::Container::new()
+        .children([
+            aqua::ui::Text::new("a").build(),
+            aqua::ui::Text::new("b").build(),
+        ])
+        .child(aqua::ui::Text::new("c").build())
         .build();
     let parts: Vec<_> = ["x", "y"]
         .into_iter()
-        .map(|t| Aqua::Text(t).build())
+        .map(|t| aqua::ui::Text::new(t).build())
         .collect();
-    let from_vec = Aqua::Box().children(parts).build();
-    let lazy = Aqua::Box()
-        .children((0..5u64).map(|i| Aqua::Text(format!("row-{i}")).build().with_key(i)))
+    let from_vec = aqua::ui::Container::new().children(parts).build();
+    let lazy = aqua::ui::Container::new()
+        .children((0..5u64).map(|i| aqua::ui::Text::new(format!("row-{i}")).build().with_key(i)))
         .build();
     for (element, expected) in [
         (from_array, vec!["a".to_string(), "b".into(), "c".into()]),
@@ -132,16 +147,18 @@ fn array_vec_and_lazy_iter_children_keep_order() {
 
 #[test]
 fn app_config_window_style_factories_compose() {
-    let app = Aqua::App().config(
-        Aqua::Config().window(
-            Aqua::Window()
+    let app = aqua::App::new().config(
+        aqua::Config::default().window(
+            aqua::Window::new()
                 .title("factories")
                 .size(px(760.0), px(560.0))
                 .min_size(px(480.0), px(360.0)),
         ),
     );
     let _ = app;
-    let style = Aqua::Style().width(px(120.0)).background(Oklch::WHITE);
+    let style = aqua::style::Style::new()
+        .width(px(120.0))
+        .background(Oklch::WHITE);
     assert!(!style.is_empty());
     let composed = Style::compose(&[style]);
     assert_eq!(
@@ -158,8 +175,8 @@ fn fr_is_a_table_track_not_a_length() {
     fn assert_track(_: aqua::ColumnWidth) {}
     assert_track(fr(2.0));
     assert_track(px(120.0).into());
-    let _: aqua::ColumnBuilder<u64> = Aqua::Column("c").width(px(80.0));
-    let _: aqua::ColumnBuilder<u64> = Aqua::Column("c").width(fr(1.0));
+    let _: aqua::ColumnBuilder<u64> = aqua::ui::ColumnBuilder::new("c").width(px(80.0));
+    let _: aqua::ColumnBuilder<u64> = aqua::ui::ColumnBuilder::new("c").width(fr(1.0));
 }
 
 #[test]
@@ -170,10 +187,10 @@ fn list_factory_builds_keyed_rows_through_ui_app() {
     // Unvirtualized default: mounts every row through the same row factories.
     let mut app = host();
     app.mount(|_| {
-        Aqua::List()
+        aqua::ui::List::new()
             .items(items.iter().cloned())
             .key(|it: &Item| it.0)
-            .row(|it: &Item| Aqua::Text(it.1.clone()).build())
+            .row(|it: &Item| aqua::ui::Text::new(it.1.clone()).build())
             .styles([Style::new().gap(4.0)])
             .build()
     })
@@ -186,10 +203,10 @@ fn list_factory_builds_keyed_rows_through_ui_app() {
     // Virtualization opt-in: same call sites plus `.virtualize()`.
     let mut app = host();
     app.mount(|_| {
-        Aqua::List()
+        aqua::ui::List::new()
             .items(items.iter().cloned())
             .key(|it: &Item| it.0)
-            .row(|it: &Item| Aqua::Text(it.1.clone()).build())
+            .row(|it: &Item| aqua::ui::Text::new(it.1.clone()).build())
             .virtualize()
             .build()
     })
@@ -208,18 +225,18 @@ fn table_factory_shares_one_width_plan_with_real_headers() {
         .collect();
     let mut app = host();
     app.mount(|_| {
-        Aqua::Table()
+        aqua::ui::Table::new()
             .items(items.iter().cloned())
             .key(|it: &Item| it.0)
             .columns([
-                Aqua::Column("name")
-                    .header(|| Aqua::Text("Name").build())
-                    .cell(|it: &Item| Aqua::Text(it.1.clone()).build())
+                aqua::ui::ColumnBuilder::new("name")
+                    .header(|| aqua::ui::Text::new("Name").build())
+                    .cell(|it: &Item| aqua::ui::Text::new(it.1.clone()).build())
                     .width(fr(2.0))
                     .build(),
-                Aqua::Column("value")
-                    .header(|| Aqua::Text("Value").build())
-                    .cell(|it: &Item| Aqua::Text(format!("{}", it.2)).build())
+                aqua::ui::ColumnBuilder::new("value")
+                    .header(|| aqua::ui::Text::new("Value").build())
+                    .cell(|it: &Item| aqua::ui::Text::new(format!("{}", it.2)).build())
                     .width(px(90.0))
                     .build(),
             ])

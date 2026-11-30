@@ -64,6 +64,10 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
             virtualized: true,
         }
     }
+    pub fn style(mut self, style: Style) -> Self {
+        self.styles.push(style);
+        self
+    }
     pub fn styles(mut self, styles: impl IntoIterator<Item = Style>) -> Self {
         self.styles = styles.into_iter().collect();
         self
@@ -81,7 +85,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
         self
     }
     pub fn build(self) -> Element {
-        crate::element::ui::Box::new()
+        crate::element::ui::Container::new()
             .style(crate::style::Style::new().opacity(1.0))
             .build()
             .install(self)

@@ -8,7 +8,7 @@ use crate::kernels::{ComputeCall, Kernels};
 use crate::raster::{composite_layer, draw_quad, premultiplied, Layer};
 use crate::sample::draw_image;
 use crate::shadow::draw_shadow;
-use crate::sprites::{draw_glyphs, draw_images, draw_slug, Textures};
+use crate::sprites::{draw_images, draw_slug, Textures};
 
 pub struct Frame<'a> {
     plan: &'a FramePlan,
@@ -174,7 +174,13 @@ impl<'a> Frame<'a> {
                     .persistent
                     .get(*atlas)
                     .ok_or_else(|| failure(format!("unknown atlas {}", atlas.0)))?;
-                draw_glyphs(target, atlas, instances, coverage.tone(self.plan.text_tone));
+                crate::sprites::draw_mask_glyphs(
+                    target,
+                    atlas,
+                    instances,
+                    coverage.tone(self.plan.text_tone),
+                    *coverage == aqua_graph::Coverage::Subpixel,
+                );
                 Ok(())
             }
             PassKind::Slug { store, instances } => {

@@ -204,6 +204,7 @@ pub struct GlyphInstance {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Coverage {
+    Subpixel,
     #[default]
     Text,
     Exact,
@@ -212,7 +213,7 @@ pub enum Coverage {
 impl Coverage {
     pub fn tone(self, text: ToneCurve) -> ToneCurve {
         match self {
-            Self::Text => text,
+            Self::Text | Self::Subpixel => text,
             Self::Exact => ToneCurve::EXACT,
         }
     }

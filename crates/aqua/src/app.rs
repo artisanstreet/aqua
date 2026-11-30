@@ -8,7 +8,7 @@
 //! # fn main() -> Result<(), aqua::Error> {
 //! App::new()
 //!     .config(
-//!         Config::new().window(
+//!         Config::default().window(
 //!             Window::new()
 //!                 .title("Aqua — Tasks")
 //!                 .size(px(760.0), px(560.0))
@@ -17,7 +17,7 @@
 //!                 .material(Material::Glass),
 //!         ),
 //!     )
-//!     .run(todo_app)?;
+//!     .run_with_context(todo_app)?;
 //! #     Ok(())
 //! # }
 //! ```
@@ -176,7 +176,7 @@ impl App {
     /// never executes the factory. Any setup panic becomes [`Error::Init`]
     /// after disposing the host; any mount failure becomes [`Error::Mount`]
     /// after disposing the host.
-    pub fn run<V>(self, setup: impl FnOnce(&Context) -> V) -> Result<(), Error>
+    pub fn run_with_context<V>(self, setup: impl FnOnce(&Context) -> V) -> Result<(), Error>
     where
         V: IntoView,
     {
@@ -184,11 +184,25 @@ impl App {
         Self::prepare(self.config.unwrap_or_default(), &prefs, setup)?.run()
     }
 
-    pub fn run_scope<E>(self, setup: impl FnOnce(&Scope) -> E) -> Result<(), Error>
+    pub fn into_runtime(self) -> Result<Aqua, Error> {
+        let prefs = query_preferences();
+        let resolved = self
+            .config
+            .unwrap_or_default()
+            .resolve(&prefs)
+            .map_err(Error::Config)?;
+        Aqua::new_with_preferences(resolved.runtime, prefs).map_err(Error::Init)
+    }
+
+    pub fn with_theme<T: crate::AppTheme>(self, theme: T) -> ThemedApp<T> {
+        ThemedApp { app: self, theme }
+    }
+
+    pub fn run<E>(self, setup: impl FnOnce(&crate::Scope) -> E) -> Result<(), Error>
     where
         E: Into<Element>,
     {
-        self.run(|cx| cx.program(|scope| setup(scope).into()))
+        self.run_with_context(|cx| cx.program(|scope| setup(&crate::Scope(scope.clone())).into()))
     }
 
     /// The exact preparation [`App::run`] executes: resolve → construct →
@@ -209,8 +223,10 @@ impl App {
         ui.apply_startup_motion_policy(
             prefs.reduce_motion.is_on() || resolved.runtime.reduced_motion,
         );
+        crate::services::install(ui.scope(), &resolved, prefs);
         let images = crate::images::ImageAssets::default();
         images.set_fonts(aqua.fonts().clone());
+        ui.scope().provide(ui.scope().stored(images.clone()));
         let view = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let ctx = Context {
                 scope: ui.scope(),
@@ -237,6 +253,38 @@ impl App {
         })
     }
 }
+
+pub struct ThemedApp<T> {
+    app: App,
+    theme: T,
+}
+
+impl<T: crate::AppTheme> ThemedApp<T> {
+    pub fn config(mut self, config: Config) -> Self {
+        self.app = self.app.config(config);
+        self
+    }
+
+    pub fn run<E: Into<Element>>(
+        self,
+        setup: impl FnOnce(&crate::Scope) -> E,
+    ) -> Result<(), Error> {
+        let config = self
+            .app
+            .config
+            .unwrap_or_default()
+            .appearance(self.theme.appearance());
+        App::new().config(config).run(|scope| {
+            let handle = crate::provide_theme(scope, self.theme);
+            let chrome = scope.derive1(&handle.signal(), |theme| theme.appearance());
+            scope.provide(ChromeAppearance(chrome));
+            setup(scope)
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ChromeAppearance(pub aqua_reactive::ReadSignal<crate::Appearance>);
 
 /// Resolved + mounted application, ready to enter the GUI loop or the
 /// headless one-frame lifecycle. Built only by [`App::prepare`].
@@ -297,7 +345,7 @@ mod tests {
     use aqua_protocol::prefs::PrefState;
     use aqua_protocol::WindowMaterial;
     use aqua_reactive::{ReadSignal, WriteSignal};
-    use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+    use aqua_ui::element::ui::{Container, Text as UiText};
     use aqua_ui::style::{pct, px, Style};
     use aqua_ui::tree::NodeKind;
 
@@ -313,7 +361,7 @@ mod tests {
     }
 
     fn hello_box(label: &str) -> Element {
-        UiBox::new()
+        Container::new()
             .style(Style::new().width(px(200.0)).height(px(100.0)))
             .child(
                 UiText::builder()
@@ -347,7 +395,7 @@ mod tests {
     fn builders_are_pure_until_run() {
         // Storing invalid values must not panic; nothing runs without run().
         let _app = App::new().config(
-            Config::new()
+            Config::default()
                 .fps(0)
                 .window(Window::new().size(px(0.0), px(-3.0))),
         );
@@ -356,7 +404,7 @@ mod tests {
     #[test]
     fn static_element_mounts_and_builds_one_frame() {
         let prefs = OsPreferences::fallback();
-        let mut prepared = App::prepare(Config::new().window(test_window()), &prefs, |_cx| {
+        let mut prepared = App::prepare(Config::default().window(test_window()), &prefs, |_cx| {
             hello_box("hello")
         })
         .expect("valid config prepares");
@@ -379,14 +427,16 @@ mod tests {
         let prefs = OsPreferences::fallback();
         let slot: Rc<RefCell<Option<WriteSignal<bool>>>> = Rc::new(RefCell::new(None));
         let slot_setup = Rc::clone(&slot);
-        let mut prepared = App::prepare(Config::new().window(test_window()), &prefs, move |cx| {
-            let (flag_r, flag_w): (ReadSignal<bool>, WriteSignal<bool>) = cx.scope().signal(false);
-            *slot_setup.borrow_mut() = Some(flag_w);
-            cx.view((flag_r,), move |(flag,)| {
-                hello_box(if flag { "flag-on" } else { "flag-off" })
+        let mut prepared =
+            App::prepare(Config::default().window(test_window()), &prefs, move |cx| {
+                let (flag_r, flag_w): (ReadSignal<bool>, WriteSignal<bool>) =
+                    cx.scope().signal(false);
+                *slot_setup.borrow_mut() = Some(flag_w);
+                cx.view((flag_r,), move |(flag,)| {
+                    hello_box(if flag { "flag-on" } else { "flag-off" })
+                })
             })
-        })
-        .expect("reactive config prepares");
+            .expect("reactive config prepares");
         build_window_frame(&mut prepared.ui, &prepared.resolved).expect("initial frame builds");
         assert!(texts(&prepared.ui).iter().any(|t| t == "flag-off"));
         slot.borrow()
@@ -412,7 +462,7 @@ mod tests {
     fn resolved_material_reaches_setup_for_ui_branching() {
         let mut prefs = OsPreferences::fallback();
         prefs.high_contrast = PrefState::On;
-        let mut prepared = App::prepare(Config::new().window(test_window()), &prefs, |cx| {
+        let mut prepared = App::prepare(Config::default().window(test_window()), &prefs, |cx| {
             hello_box(if cx.material().is_glass() {
                 "glass-ui"
             } else {
@@ -441,7 +491,7 @@ mod tests {
         // Authoring request on: the host controller is in Reduce mode and a
         // real 1s tween snaps to its target on the first sample.
         let mut reduced = App::prepare(
-            Config::new().reduced_motion(true).window(test_window()),
+            Config::default().reduced_motion(true).window(test_window()),
             &prefs,
             |_cx| hello_box("motion"),
         )
@@ -459,7 +509,7 @@ mod tests {
         assert!(motion.is_settled(h), "tween snaps under Reduce");
         assert_eq!(motion.peek(h), Some(MotionValue::Scalar(100.0)));
         // Control: no request, OS off — full motion, tween still in flight.
-        let mut full = App::prepare(Config::new().window(test_window()), &prefs, |_cx| {
+        let mut full = App::prepare(Config::default().window(test_window()), &prefs, |_cx| {
             hello_box("motion")
         })
         .expect("config prepares");
@@ -485,14 +535,15 @@ mod tests {
         let prefs = OsPreferences::fallback();
         let cleanups = Rc::new(Cell::new(0u32));
         let cleanups_setup = Rc::clone(&cleanups);
-        let mut prepared = App::prepare(Config::new().window(test_window()), &prefs, move |cx| {
-            let cleanups = Rc::clone(&cleanups_setup);
-            cx.scope().on_cleanup(move || {
-                cleanups.set(cleanups.get() + 1);
-            });
-            cx.view((cx.scope().signal(0u32).0,), move |_| hello_box("bye"))
-        })
-        .expect("config prepares");
+        let mut prepared =
+            App::prepare(Config::default().window(test_window()), &prefs, move |cx| {
+                let cleanups = Rc::clone(&cleanups_setup);
+                cx.scope().on_cleanup(move || {
+                    cleanups.set(cleanups.get() + 1);
+                });
+                cx.view((cx.scope().signal(0u32).0,), move |_| hello_box("bye"))
+            })
+            .expect("config prepares");
         build_window_frame(&mut prepared.ui, &prepared.resolved)
             .expect("frame builds and mints runs");
         assert!(
@@ -510,15 +561,15 @@ mod tests {
     fn invalid_config_rejects_before_setup_runs() {
         let prefs = OsPreferences::fallback();
         for config in [
-            Config::new().window(Window::new().size(px(0.0), px(560.0))),
-            Config::new().window(Window::new().size(px(760.0), px(f32::NAN))),
-            Config::new().window(
+            Config::default().window(Window::new().size(px(0.0), px(560.0))),
+            Config::default().window(Window::new().size(px(760.0), px(f32::NAN))),
+            Config::default().window(
                 Window::new()
                     .size(px(100.0), px(100.0))
                     .min_size(px(200.0), px(50.0)),
             ),
-            Config::new().fps(0),
-            Config::new().window(Window::new().size(pct(50.0), px(560.0))),
+            Config::default().fps(0),
+            Config::default().window(Window::new().size(pct(50.0), px(560.0))),
         ] {
             let ran = Rc::new(Cell::new(false));
             let ran_setup = Rc::clone(&ran);
@@ -540,7 +591,7 @@ mod tests {
         let cleanups = Rc::new(Cell::new(0u32));
         let cleanups_setup = Rc::clone(&cleanups);
         let result: Result<Prepared, Error> = App::prepare(
-            Config::new().window(test_window()),
+            Config::default().window(test_window()),
             &prefs,
             move |cx| -> Element {
                 let cleanups = Rc::clone(&cleanups_setup);
@@ -561,7 +612,7 @@ mod tests {
     fn headless_run_builds_one_frame_black_box() {
         // True black-box `.run(...)`: no window, no GPU, Ok on success.
         App::new()
-            .config(Config::new().headless(true).window(test_window()))
+            .config(Config::default().headless(true).window(test_window()))
             .run(|_cx| hello_box("headless"))
             .expect("headless one-frame run succeeds");
     }
@@ -572,7 +623,7 @@ mod tests {
         let ran_setup = Rc::clone(&ran);
         let result = App::new()
             .config(
-                Config::new()
+                Config::default()
                     .headless(true)
                     .window(Window::new().size(px(0.0), px(0.0))),
             )

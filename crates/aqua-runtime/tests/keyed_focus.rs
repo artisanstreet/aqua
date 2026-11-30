@@ -1,9 +1,9 @@
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box;
+use aqua_ui::element::ui::Container;
 
 fn control(key: &str, selector: &str) -> aqua_ui::element::Element {
-    Box::new()
+    Container::new()
         .build()
         .with_key(key)
         .focusable(true)
@@ -43,7 +43,7 @@ fn focus_and_selector_follow_live_keyed_nodes_through_refresh_and_removal() {
 fn duplicate_live_keys_or_selectors_do_not_choose_an_arbitrary_target() {
     let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        Box::new()
+        Container::new()
             .child(control("same", "same"))
             .child(control("same", "same"))
             .build()

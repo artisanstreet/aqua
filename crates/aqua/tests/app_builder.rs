@@ -16,7 +16,7 @@
 //! Assumptions (frozen names per `docs/APP_BUILDER_CONTRACT.md`; compile
 //! once the App/Config owners land):
 //! - `aqua::config::{Config, Window, Theme, Material}` builders;
-//!   `Config::new().window(...).headless(true)` mirrors the old
+//!   `Config::default().window(...).headless(true)` mirrors the old
 //!   `AquaConfig.headless` flag in builder form.
 //! - `aqua::{App, Context, IntoView}` at the crate root;
 //!   `App::new().config(..).run(setup)` with
@@ -47,7 +47,7 @@ fn window() -> Window {
 }
 
 fn headless_config() -> Config {
-    Config::new().window(window()).headless(true)
+    Config::default().window(window()).headless(true)
 }
 
 #[test]
@@ -57,13 +57,15 @@ fn static_headless_run_mounts_and_disposes_scope() {
     let cleaned = Arc::new(AtomicBool::new(false));
     let factory_probe = factory_ran.clone();
     let cleaned_probe = cleaned.clone();
-    let result = App::new().config(headless_config()).run(|cx: &Context| {
-        factory_probe.fetch_add(1, Ordering::SeqCst);
-        let flag = cleaned_probe.clone();
-        cx.scope()
-            .on_cleanup(move || flag.store(true, Ordering::SeqCst));
-        UiText::builder().arg("hello").build()
-    });
+    let result = App::new()
+        .config(headless_config())
+        .run_with_context(|cx: &Context| {
+            factory_probe.fetch_add(1, Ordering::SeqCst);
+            let flag = cleaned_probe.clone();
+            cx.scope()
+                .on_cleanup(move || flag.store(true, Ordering::SeqCst));
+            UiText::builder().arg("hello").build()
+        });
     assert!(result.is_ok(), "headless static run succeeds: {result:?}");
     assert_eq!(factory_ran.load(Ordering::SeqCst), 1, "factory runs once");
     assert!(
@@ -80,16 +82,18 @@ fn reactive_headless_run_executes_explicit_deps() {
     let renders_probe = renders.clone();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let seen_probe = seen.clone();
-    let result = App::new().config(headless_config()).run(|cx: &Context| {
-        let (value_r, value_w) = cx.scope().signal(41i32);
-        value_w.set(42);
-        let deps = (value_r,);
-        cx.view(deps, move |(value,)| {
-            renders_probe.fetch_add(1, Ordering::SeqCst);
-            seen_probe.lock().unwrap().push(value);
-            UiText::builder().arg(format!("{value}")).build()
-        })
-    });
+    let result = App::new()
+        .config(headless_config())
+        .run_with_context(|cx: &Context| {
+            let (value_r, value_w) = cx.scope().signal(41i32);
+            value_w.set(42);
+            let deps = (value_r,);
+            cx.view(deps, move |(value,)| {
+                renders_probe.fetch_add(1, Ordering::SeqCst);
+                seen_probe.lock().unwrap().push(value);
+                UiText::builder().arg(format!("{value}")).build()
+            })
+        });
     assert!(result.is_ok(), "headless reactive run succeeds: {result:?}");
     assert!(
         renders.load(Ordering::SeqCst) >= 1,
@@ -107,7 +111,7 @@ fn invalid_config_errors_without_invoking_factory() {
     use aqua::ui::Text as UiText;
     // Zero width is stored (not panicking in the setter) and rejected at
     // resolve; the factory must never run.
-    let bad = Config::new().window(
+    let bad = Config::default().window(
         Window::new()
             .title("bad")
             .size(aqua::px(0.0), aqua::px(560.0))
@@ -117,7 +121,7 @@ fn invalid_config_errors_without_invoking_factory() {
     );
     let invoked = Arc::new(AtomicBool::new(false));
     let probe = invoked.clone();
-    let result = App::new().config(bad).run(|_: &Context| {
+    let result = App::new().config(bad).run_with_context(|_: &Context| {
         probe.store(true, Ordering::SeqCst);
         UiText::builder().arg("must not mount").build()
     });
@@ -130,7 +134,7 @@ fn invalid_config_errors_without_invoking_factory() {
 
 #[test]
 fn pure_resolution_glass_stands_opaque_prefs_fall_back() {
-    let config = Config::new().window(window());
+    let config = Config::default().window(window());
     // Unknown prefs never force the fallback by themselves: the outcome
     // follows the real platform adapter (glass on capable Windows, solid
     // elsewhere) — never fabricated. The request is always remembered.

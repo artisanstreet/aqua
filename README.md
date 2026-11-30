@@ -7,7 +7,7 @@ Native where it counts (text, input, accessibility, windowing), and free to draw
 
 **A better alternative to keyframes.** Motion is spring curves evaluated on a dedicated render thread, so animations stay smooth even when your app is busy.
 
-**OS-native text rendering.** Aqua rasterizes glyphs through DirectWrite ClearType on Windows and FreeType LCD on Linux (with a deterministic software rasterizer for headless tests).
+**OS-native text rendering.** Aqua rasterizes glyphs through DirectWrite ClearType on Windows, CoreText on macOS and FreeType on Linux (with a deterministic software rasterizer for headless tests).
 
 **WGSL shaders, zero runtime compilers.** Built-in and custom shaders are written in WGSL and precompiled via `naga` at build time to DXBC (D3D11), SPIR-V (Vulkan), and MSL (Metal).
 
@@ -23,7 +23,7 @@ use aqua::{App, Config};
 
 fn counter(scope: &Scope) -> Element {
     let (count, set_count) = scope.signal(0u64);
-    let label = scope.derive_tracked(|deps| {
+    let label = scope.derive(|deps| {
         let count = deps.track(count);
         move || format!("Clicked {} times", count.get())
     });
@@ -32,7 +32,7 @@ fn counter(scope: &Scope) -> Element {
         .gap(12)
         .padding(20)
         .child(
-            Button::new()
+            Button::builder()
                 .on_activate(move || set_count.update(|n| *n += 1))
                 .child(Text::new(label)),
         )
@@ -43,7 +43,7 @@ fn main() -> Result<(), aqua::Error> {
     let bg = Oklch::new(0.18, 0.008, 260.0);
     App::new()
         .config(
-            Config::new().window(
+            Config::new("com.artisanstreet.counter").window(
                 Window::new()
                     .title("Counter")
                     .size(px(480.0), px(320.0))
@@ -57,7 +57,7 @@ fn main() -> Result<(), aqua::Error> {
                     ),
             ),
         )
-        .run_scope(counter)
+        .run(counter)
 }
 ```
 

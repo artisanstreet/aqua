@@ -38,9 +38,15 @@ struct Summary {
 
 const WINDOW: Duration = Duration::from_secs(10);
 
-const PAGE: Style = Aqua::Style().width(pct(100.0)).height(pct(100.0)).column();
-const ROW: Style = Aqua::Style().row().height(px(1.0)).flex_shrink(0.0);
-const CELL: Style = Aqua::Style()
+const PAGE: Style = aqua::style::Style::new()
+    .width(pct(100.0))
+    .height(pct(100.0))
+    .column();
+const ROW: Style = aqua::style::Style::new()
+    .row()
+    .height(px(1.0))
+    .flex_shrink(0.0);
+const CELL: Style = aqua::style::Style::new()
     .width(px(1.0))
     .height(px(1.0))
     .flex_shrink(0.0);
@@ -104,20 +110,20 @@ fn row_colors(y: u32, width: u32, t: u32) -> impl Iterator<Item = [u8; 3]> {
 }
 
 fn cell(color: [u8; 3]) -> Element {
-    Aqua::Box()
+    aqua::ui::Container::new()
         .style(CELL.background(Oklch::from_srgb8(color[0], color[1], color[2], 1.0)))
         .build()
 }
 
 fn row(y: u32, grid: Grid, t: u32) -> Element {
-    Aqua::Box()
+    aqua::ui::Container::new()
         .style(ROW.width(px(grid.width as f32)))
         .children(row_colors(y, grid.width, t).map(cell))
         .build()
 }
 
 fn storm(grid: Grid, t: u32) -> Element {
-    Aqua::Box()
+    aqua::ui::Container::new()
         .styles([PAGE])
         .children((0..grid.height).map(|y| row(y, grid, t)))
         .build()

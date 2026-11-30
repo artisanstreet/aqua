@@ -64,7 +64,7 @@ impl<A: Application + 'static> Host<A> {
         super::startup_mark("window_visible");
         let clear = match options.transparent {
             true => Oklch::TRANSPARENT,
-            false => Oklch::BLACK,
+            false => self.aqua.config().backdrop_color.unwrap_or(Oklch::BLACK),
         };
         let factory = gpu::factory(
             id,

@@ -1,3 +1,5 @@
+mod build;
+pub use build::{compile_asset, compile_dir};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -28,6 +30,14 @@ pub enum Stage {
 
 #[derive(Debug, Error)]
 pub enum BuildError {
+    #[error("missing Cargo build environment variable {0}")]
+    BuildEnvironment(&'static str),
+    #[error("duplicate WGSL entry point {0} in shader directory")]
+    DuplicateEntry(String),
+    #[error("Windows SDK FXC not found; set AQUA_FXC")]
+    MissingFxc,
+    #[error("shader compiler failed for {entry}: {message}")]
+    Compiler { entry: String, message: String },
     #[error("WGSL parse failed for {name}: {message}")]
     Parse { name: String, message: String },
     #[error("WGSL validation failed for {name}: {message}")]
@@ -62,6 +72,7 @@ pub enum BuildError {
 }
 
 pub struct CompiledEntry {
+    pub native_entry: String,
     pub entry: String,
     pub stage: Stage,
     pub bytes: Vec<u8>,
@@ -196,6 +207,7 @@ pub fn compile_wgsl(
     let (module, info) = parse_and_validate(name, source)?;
     let stage = entry_stage(&module, name, entry)?;
 
+    let mut native_entry = entry.to_owned();
     let bytes = match target {
         Target::Spirv | Target::HlslSm50 => {
             let options = spv::Options {
@@ -233,19 +245,30 @@ pub fn compile_wgsl(
                 ..Default::default()
             };
             let pipeline = msl::PipelineOptions::default();
-            let (msl_source, _) =
-                msl::write_string(&module, &info, &options, &pipeline).map_err(|e| {
-                    BuildError::Msl {
-                        name: name.to_owned(),
-                        entry: entry.to_owned(),
-                        message: e.to_string(),
-                    }
+            let (msl_source, translation) = msl::write_string(&module, &info, &options, &pipeline)
+                .map_err(|e| BuildError::Msl {
+                    name: name.to_owned(),
+                    entry: entry.to_owned(),
+                    message: e.to_string(),
+                })?;
+            let index = module
+                .entry_points
+                .iter()
+                .position(|ep| ep.name == entry)
+                .expect("invariant: the WGSL entry was validated");
+            native_entry = translation.entry_point_names[index]
+                .clone()
+                .map_err(|error| BuildError::Msl {
+                    name: name.into(),
+                    entry: entry.into(),
+                    message: error.to_string(),
                 })?;
             msl_source.into_bytes()
         }
     };
 
     Ok(CompiledEntry {
+        native_entry,
         entry: entry.to_owned(),
         stage: to_stage(stage),
         bytes,

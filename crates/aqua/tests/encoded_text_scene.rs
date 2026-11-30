@@ -1,19 +1,19 @@
 use aqua::{
-    ui::{Box as UiBox, Text},
+    ui::{Container, Text},
     Style, UiApp,
 };
-use aqua_core::{DisplayItem, GpuiHsla};
+use aqua_core::{DisplayItem, Hsla};
 use aqua_text::{SharedFonts, SharedRuns};
 
 #[test]
 fn ui_app_emits_inherited_raw_text_and_placeholder_scopes() {
-    let base = GpuiHsla {
+    let base = Hsla {
         h: 0.12,
         s: 0.34,
         l: 0.56,
         a: 0.78,
     };
-    let placeholder = GpuiHsla {
+    let placeholder = Hsla {
         h: 0.8,
         s: 0.7,
         l: 0.6,
@@ -21,15 +21,14 @@ fn ui_app_emits_inherited_raw_text_and_placeholder_scopes() {
     };
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(move |_| {
-        UiBox::new()
-            .layout("column")
-            .style(Style::new().gpui_text_color(base))
+        Container::column()
+            .style(Style::new().hsla_text_color(base))
             .child(Text::new("original text").build())
             .child(
                 Text::new("")
                     .editable(true)
                     .placeholder("hint")
-                    .gpui_placeholder_color(placeholder)
+                    .hsla_placeholder_color(placeholder)
                     .build(),
             )
             .build()
@@ -41,8 +40,8 @@ fn ui_app_emits_inherited_raw_text_and_placeholder_scopes() {
     let mut colors = Vec::new();
     for (_, item) in app.scene().ordered() {
         match item {
-            DisplayItem::PushGpuiTextColor(color) => active = Some(*color),
-            DisplayItem::PopGpuiTextColor => active = None,
+            DisplayItem::PushHslTextColor(color) => active = Some(*color),
+            DisplayItem::PopHslTextColor => active = None,
             DisplayItem::Text { .. } => colors.push(active),
             _ => {}
         }

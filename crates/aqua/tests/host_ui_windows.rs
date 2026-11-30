@@ -23,14 +23,14 @@ mod native {
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, WM_CLOSE};
 
     fn page(label: &'static str, count: u32, press: impl Fn() + 'static) -> Element {
-        Aqua::Box()
+        aqua::ui::Container::new()
             .style(Style::new().column().width(px(360.0)).height(px(200.0)))
-            .child(Aqua::Text(format!("{label} count {count}")).build())
+            .child(aqua::ui::Text::new(format!("{label} count {count}")).build())
             .child(
-                Aqua::Button()
+                aqua::ui::Button::builder()
                     .style(Style::new().width(px(180.0)).height(px(40.0)))
                     .on_activate(press)
-                    .child(Aqua::Text(format!("Press {label}")).build())
+                    .child(aqua::ui::Text::new(format!("Press {label}")).build())
                     .build(),
             )
             .build()

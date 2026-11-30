@@ -59,8 +59,8 @@ pub struct TextStyle {
     pub stretch: FontStretch,
     pub letter_spacing_em: Option<f32>,
     pub font_features: Vec<FontFeature>,
-    pub gpui_color: Option<[f32; 4]>,
-    pub gpui_source_color: Option<[f32; 4]>,
+    pub hsla_color: Option<[f32; 4]>,
+    pub hsl_color: Option<[f32; 4]>,
     pub underline: bool,
     pub strikethrough: bool,
 }
@@ -76,8 +76,8 @@ impl Default for TextStyle {
             stretch: FontStretch::Normal,
             letter_spacing_em: None,
             font_features: Vec::new(),
-            gpui_color: None,
-            gpui_source_color: None,
+            hsla_color: None,
+            hsl_color: None,
             underline: false,
             strikethrough: false,
         }
@@ -100,10 +100,10 @@ impl TextStyle {
     pub(crate) fn identity_hash(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
         self.shaping_hash(hasher);
-        self.gpui_color
+        self.hsla_color
             .map(|color| color.map(f32::to_bits))
             .hash(hasher);
-        self.gpui_source_color
+        self.hsl_color
             .map(|color| color.map(f32::to_bits))
             .hash(hasher);
         self.underline.hash(hasher);
@@ -133,8 +133,8 @@ impl TextStyle {
             self.stretch,
             self.letter_spacing_em,
             self.font_features,
-            self.gpui_color.map(|color| color.map(f32::to_bits)),
-            self.gpui_source_color.map(|color| color.map(f32::to_bits)),
+            self.hsla_color.map(|color| color.map(f32::to_bits)),
+            self.hsl_color.map(|color| color.map(f32::to_bits)),
             self.underline,
             self.strikethrough,
         )
@@ -203,19 +203,19 @@ impl StyledSpan {
         self.color_srgb = Some(rgba_srgb);
         self
     }
-    pub fn gpui_color(mut self, hsla: [f32; 4]) -> Self {
+    pub fn hsla_color(mut self, hsla: [f32; 4]) -> Self {
         self.color_srgb = None;
         self.source_color_hsla = None;
         self.color_hsla = Some(hsla);
         self
     }
-    pub fn gpui_source_color(mut self, hsla: [f32; 4]) -> Self {
+    pub fn hsl_color(mut self, hsla: [f32; 4]) -> Self {
         self.color_srgb = None;
         self.color_hsla = None;
         self.source_color_hsla = Some(hsla);
         self
     }
-    pub fn gpui_background(mut self, hsla: [f32; 4]) -> Self {
+    pub fn background_paint(mut self, hsla: [f32; 4]) -> Self {
         self.background = Some(SpanBackground::Solid(hsla));
         self
     }

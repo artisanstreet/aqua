@@ -242,7 +242,7 @@ fn create_dispose_churn_returns_to_baseline() {
     for i in 0..500 {
         let child = root.child();
         let (local, set_local) = child.signal(i);
-        let d = child.derive((shared.clone(), local.clone()), |(s, l)| s + l);
+        let d = child.derive_tuple((shared.clone(), local.clone()), |(s, l)| s + l);
         let _e = child.subscribe(&d, |_| {});
         set_local.set(i + 1);
         assert_eq!(d.get(), i + 1);

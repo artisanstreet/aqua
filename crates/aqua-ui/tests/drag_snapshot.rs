@@ -4,7 +4,7 @@ use std::rc::Rc;
 use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, Size};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::{Box, Element};
+use aqua_ui::element::{Container, Element};
 use aqua_ui::events::{dispatch_input, hit_test};
 use aqua_ui::input::{DragPayload, DragRequest, EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::layout::NaiveMeasurer;
@@ -21,7 +21,7 @@ fn pointer(x: f32, y: f32, buttons: u8) -> PointerEvent {
 }
 
 fn content(excluded: bool, output: Rc<RefCell<Vec<bool>>>) -> Element {
-    let mut preview = Box::new()
+    let mut preview = Container::new()
         .style(Style::new().width(px(100.0)).height(px(100.0)))
         .build()
         .with_key("preview");
@@ -29,7 +29,7 @@ fn content(excluded: bool, output: Rc<RefCell<Vec<bool>>>) -> Element {
         preview = preview.exclude_from_hit_testing();
     }
     let done = output.clone();
-    Box::new()
+    Container::new()
         .child(preview)
         .style(Style::new().width(px(200.0)).height(px(200.0)))
         .build()

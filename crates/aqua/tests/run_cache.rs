@@ -8,7 +8,7 @@ use aqua_protocol::Instant;
 use aqua_runtime::Runtime;
 use aqua_scene::Scene;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 
 const VIEWPORT: Size = Size { w: 640.0, h: 480.0 };
@@ -16,7 +16,7 @@ const VIEWPORT: Size = Size { w: 640.0, h: 480.0 };
 fn transcript(runtime: &mut Runtime) {
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column).width(px(600.0)))
                 .children((0..30).map(|index| {
                     UiText::builder()

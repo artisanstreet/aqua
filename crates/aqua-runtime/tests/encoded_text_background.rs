@@ -1,29 +1,29 @@
-use aqua_core::{ColorProfile, DisplayItem, GpuiBackground, GpuiHsla};
+use aqua_core::{BackgroundPaint, ColorProfile, DisplayItem, Hsla};
 use aqua_runtime::Runtime;
 use aqua_text::{Selection, SharedFonts, SharedRuns, StyledSpan};
 use aqua_ui::{
     element::ui::Text,
     style::{px, Style},
-    tree::{GpuiTextAppearance, NodeKind},
+    tree::{HslTextAppearance, NodeKind},
 };
 
 #[test]
 fn wrapped_backgrounds_preserve_colors_and_exclude_selection() {
-    let background = GpuiHsla {
+    let background = Hsla {
         h: 0.123456,
         s: 0.74,
         l: 0.42,
         a: 0.65,
     };
-    let selection = GpuiHsla {
+    let selection = Hsla {
         h: 0.73,
         s: 0.54,
         l: 0.61,
         a: 0.4,
     };
-    let appearance = GpuiTextAppearance {
-        selection: aqua_core::GpuiBackground::Solid(selection),
-        caret: GpuiHsla {
+    let appearance = HslTextAppearance {
+        selection: aqua_core::BackgroundPaint::Solid(selection),
+        caret: Hsla {
             h: 0.95,
             ..selection
         },
@@ -32,14 +32,14 @@ fn wrapped_backgrounds_preserve_colors_and_exclude_selection() {
         ime_underline_width: 1.0,
     };
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new())
-        .with_color_profile(ColorProfile::GpuiWindowsEncoded);
+        .with_color_profile(ColorProfile::EncodedSrgb);
     runtime
         .mount(|_| {
             Text::builder()
                 .spans(vec![StyledSpan::plain(
                     "alpha bravo charlie delta echo foxtrot",
                 )
-                .gpui_background([
+                .background_paint([
                     background.h,
                     background.s,
                     background.l,
@@ -48,7 +48,7 @@ fn wrapped_backgrounds_preserve_colors_and_exclude_selection() {
                 .wrap(true)
                 .editable(true)
                 .multiline(true)
-                .gpui_text_appearance(appearance)
+                .hsl_text_appearance(appearance)
                 .style(Style::new().width(px(80.0)).height(px(100.0)))
                 .build()
         })
@@ -65,9 +65,9 @@ fn wrapped_backgrounds_preserve_colors_and_exclude_selection() {
         .scene()
         .ordered()
         .filter_map(|(_, item)| match item {
-            DisplayItem::GpuiBackground {
+            DisplayItem::BackgroundPaint {
                 bounds,
-                background: GpuiBackground::Solid(color),
+                background: BackgroundPaint::Solid(color),
                 ..
             } if *color == background => Some(*bounds),
             _ => None,
@@ -87,9 +87,9 @@ fn wrapped_backgrounds_preserve_colors_and_exclude_selection() {
     let selected: Vec<_> = items
         .iter()
         .filter_map(|item| match item {
-            DisplayItem::GpuiBackground {
+            DisplayItem::BackgroundPaint {
                 bounds,
-                background: GpuiBackground::Solid(color),
+                background: BackgroundPaint::Solid(color),
                 ..
             } if *color == selection => Some(*bounds),
             _ => None,
@@ -97,9 +97,9 @@ fn wrapped_backgrounds_preserve_colors_and_exclude_selection() {
         .collect();
     assert!(!selected.is_empty());
     for item in &items {
-        if let DisplayItem::GpuiBackground {
+        if let DisplayItem::BackgroundPaint {
             bounds,
-            background: GpuiBackground::Solid(color),
+            background: BackgroundPaint::Solid(color),
             ..
         } = item
             && *color == background
@@ -113,7 +113,7 @@ fn wrapped_backgrounds_preserve_colors_and_exclude_selection() {
         .iter()
         .position(|item| matches!(item, DisplayItem::Text { .. }))
         .unwrap();
-    assert!(items[..text].iter().any(|item| matches!(item, DisplayItem::GpuiBackground { background: GpuiBackground::Solid(color), .. } if *color == selection)));
+    assert!(items[..text].iter().any(|item| matches!(item, DisplayItem::BackgroundPaint { background: BackgroundPaint::Solid(color), .. } if *color == selection)));
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn source_background_without_encoded_profile_is_rejected() {
         .mount(|_| {
             Text::builder()
                 .spans(vec![
-                    StyledSpan::plain("color").gpui_background([0.1, 0.2, 0.3, 1.0])
+                    StyledSpan::plain("color").background_paint([0.1, 0.2, 0.3, 1.0])
                 ])
                 .build()
         })

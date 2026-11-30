@@ -6,7 +6,7 @@ mod support;
 use aqua_runtime::Runtime;
 use aqua_text::{LineMode, Selection, SharedFonts, SharedRuns, TextLayout, TextStyle, WrapMode};
 use aqua_ui::{
-    element::ui::{Box as UiBox, Text as UiText},
+    element::ui::{Container, Text as UiText},
     style::{px, Axis, Style},
     tree::{NodeKind, TextBacking},
 };
@@ -162,9 +162,9 @@ fn accessibility_text_edits_go_to_the_external_model() {
 
 #[test]
 fn raw_inline_glyph_tracks_shaped_slot_and_replaces_on_command() {
-    use aqua_core::{DisplayItem, GpuiHsla};
+    use aqua_core::{DisplayItem, Hsla};
     use aqua_ui::tree::{TextInlinePaint, TextInlinePaintContent, UiCommand};
-    let color = GpuiHsla {
+    let color = Hsla {
         h: 0.2,
         s: 0.7,
         l: 0.4,
@@ -196,7 +196,7 @@ fn raw_inline_glyph_tracks_shaped_slot_and_replaces_on_command() {
         .scene()
         .ordered()
         .find_map(|(_, item)| match item {
-            DisplayItem::GpuiSvg { bounds, tint, .. } => Some((*bounds, *tint)),
+            DisplayItem::SvgMask { bounds, tint, .. } => Some((*bounds, *tint)),
             _ => None,
         })
         .unwrap();
@@ -213,7 +213,7 @@ fn raw_inline_glyph_tracks_shaped_slot_and_replaces_on_command() {
         .scene()
         .ordered()
         .find_map(|(_, item)| match item {
-            DisplayItem::GpuiSvg { tint, .. } => Some(*tint),
+            DisplayItem::SvgMask { tint, .. } => Some(*tint),
             _ => None,
         })
         .unwrap();
@@ -225,7 +225,7 @@ fn fixture(editable: bool, texts: &[&str]) -> (Runtime, Vec<NodeId>, SharedFonts
     let mut runtime = Runtime::new(fonts.clone(), SharedRuns::new());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column))
                 .children(texts.iter().map(|text| {
                     UiText::builder()
@@ -519,7 +519,7 @@ fn stationary_drag_scrolls_on_frame_deadlines_and_stops_on_release() {
             Scroll::new()
                 .style(Style::new().width(px(220.0)).height(px(100.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)
@@ -947,7 +947,7 @@ fn declared_source_documents_isolate_ctrl_a_and_rebind_recycled_text_nodes() {
         .unwrap();
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column))
                 .children([leaf("conversation", 0, 0), leaf("inspector", 1, 0)])
                 .build()
@@ -993,7 +993,7 @@ fn declared_source_documents_isolate_ctrl_a_and_rebind_recycled_text_nodes() {
         Some("inspector\noffscreen inspector")
     );
     runtime
-        .refresh(vec![UiBox::new()
+        .refresh(vec![Container::new()
             .style(Style::new().axis(Axis::Column))
             .children([leaf("updated reply", 0, 1), leaf("inspector", 1, 0)])
             .build()])
@@ -1178,7 +1178,7 @@ fn selection_surface_can_disable_drag_auto_scroll() {
             Scroll::new()
                 .style(Style::new().width(px(220.0)).height(px(100.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)

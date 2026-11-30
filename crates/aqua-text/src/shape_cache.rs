@@ -35,7 +35,7 @@ fn feed(
 ) {
     hasher.write_u64(fonts_revision);
     hasher.write_u32(context.scale.to_bits());
-    hasher.write_u8(u8::from(context.gpui_line_height) | u8::from(context.inline_cells) << 1);
+    hasher.write_u8(u8::from(context.rounded_line_height) | u8::from(context.inline_cells) << 1);
     hasher.write_usize(range.start);
     display[range.clone()].hash(hasher);
     for (index, span) in context.spans.iter().enumerate() {

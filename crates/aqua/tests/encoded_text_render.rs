@@ -1,8 +1,8 @@
 use std::time::Duration;
 
 use aqua::{ui::Text, Instant, UiApp};
-use aqua_core::scene::{DisplayItem, GpuiTextColorMap, GpuiTextShimmer};
-use aqua_core::{ColorProfile, GpuiHsla, GpuiTextColor, Rect, Size};
+use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer};
+use aqua_core::{ColorProfile, HslTextColor, Hsla, Rect, Size};
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns, StyledSpan};
 
@@ -12,8 +12,7 @@ const SIZE: Size = Size { w: 160.0, h: 64.0 };
 
 fn encoded_app(fonts: &SharedFonts, runs: &SharedRuns) -> UiApp {
     UiApp::from_runtime(
-        Runtime::new(fonts.clone(), runs.clone())
-            .with_color_profile(ColorProfile::GpuiWindowsEncoded),
+        Runtime::new(fonts.clone(), runs.clone()).with_color_profile(ColorProfile::EncodedSrgb),
     )
 }
 
@@ -22,8 +21,8 @@ fn build(app: &mut UiApp) {
     app.build_frame().unwrap();
 }
 
-fn white() -> GpuiTextColor {
-    GpuiTextColor {
+fn white() -> HslTextColor {
+    HslTextColor {
         hue_degrees: 0.0,
         saturation: 0.0,
         lightness: 1.0,
@@ -31,8 +30,8 @@ fn white() -> GpuiTextColor {
     }
 }
 
-fn black() -> GpuiTextColor {
-    GpuiTextColor {
+fn black() -> HslTextColor {
+    HslTextColor {
         hue_degrees: 0.0,
         saturation: 0.0,
         lightness: 0.0,
@@ -55,13 +54,13 @@ fn source_text_color_and_spans_reach_glyph_pixels() {
         let mut app = encoded_app(&fonts, &runs);
         app.mount(|_| {
             Text::new("Source color")
-                .spans(vec![StyledSpan::plain("Source color").gpui_background([
+                .spans(vec![StyledSpan::plain("Source color").background_paint([
                     1.0 / 3.0,
                     1.0,
                     0.5,
                     1.0,
                 ])])
-                .gpui_color(GpuiHsla {
+                .hsla_color(Hsla {
                     h: 0.0,
                     s: 1.0,
                     l: 0.5,
@@ -93,7 +92,7 @@ fn source_text_color_and_spans_reach_glyph_pixels() {
             Text::new("Raw spans")
                 .color(aqua_core::Oklch::TRANSPARENT)
                 .spans(vec![
-                    StyledSpan::plain("Raw spans").gpui_color([0.0, 1.0, 0.5, 1.0])
+                    StyledSpan::plain("Raw spans").hsla_color([0.0, 1.0, 0.5, 1.0])
                 ])
                 .build()
         })
@@ -110,24 +109,24 @@ fn source_text_color_and_spans_reach_glyph_pixels() {
 
 fn mapped_box(spread: f32) -> impl FnOnce(&aqua_reactive::Scope) -> aqua_ui::element::Element {
     move |_| {
-        let map = GpuiTextColorMap {
+        let map = HslTextColorMap {
             bounds: Rect::from_edges(0.0, 0.0, 60.0, 40.0),
             phase: 0.5,
             spread,
             target: black(),
         };
-        aqua::ui::Box::new()
+        aqua::ui::Container::new()
             .style(
                 aqua::Style::new()
                     .width(aqua::px(60.0))
                     .height(aqua::px(40.0))
                     .clip(true)
                     .transform(aqua_core::Transform2D::translate(20.0, 0.0))
-                    .gpui_text_color_map(map),
+                    .hsl_text_color_map(map),
             )
             .child(
                 Text::new("MMMMMMMMMMMM")
-                    .gpui_source_color(GpuiTextColor {
+                    .hsl_color(HslTextColor {
                         hue_degrees: -37.1234,
                         saturation: 0.4,
                         lightness: 0.9,
@@ -173,29 +172,25 @@ fn text_color_map_darkens_inside_the_clipped_transformed_box_only() {
 fn shimmer_app(fonts: &SharedFonts, runs: &SharedRuns) -> UiApp {
     let mut app = encoded_app(fonts, runs);
     app.mount(|_| {
-        let shimmer = GpuiTextShimmer {
+        let shimmer = HslTextShimmer {
             key: 7,
             duration: Duration::from_secs(3),
             delay: Duration::from_millis(1500),
-            map: GpuiTextColorMap {
+            map: HslTextColorMap {
                 bounds: Rect::from_edges(0.0, 0.0, 120.0, 40.0),
                 phase: 0.0,
                 spread: 50.0,
                 target: black(),
             },
         };
-        aqua::ui::Box::new()
+        aqua::ui::Container::new()
             .style(
                 aqua::Style::new()
                     .width(aqua::px(120.0))
                     .height(aqua::px(40.0))
-                    .gpui_text_shimmer(shimmer),
+                    .hsl_text_shimmer(shimmer),
             )
-            .child(
-                Text::new("MMMMMMMMMMMMMMMM")
-                    .gpui_source_color(white())
-                    .build(),
-            )
+            .child(Text::new("MMMMMMMMMMMMMMMM").hsl_color(white()).build())
             .build()
     })
     .unwrap();
@@ -246,7 +241,7 @@ fn nested_content_masks_equal_the_single_intersection() {
     let mut app = encoded_app(&fonts, &runs);
     app.mount(|_| {
         Text::new("MMMMMMMMMMMM")
-            .gpui_color(GpuiHsla {
+            .hsla_color(Hsla {
                 h: 0.0,
                 s: 0.0,
                 l: 0.0,
@@ -266,10 +261,10 @@ fn nested_content_masks_equal_the_single_intersection() {
             .into_iter()
             .map(|nested| {
                 let mut scene = aqua_scene::Scene::new();
-                scene.insert(DisplayItem::GpuiBackground {
+                scene.insert(DisplayItem::BackgroundPaint {
                     bounds: Rect::from_edges(0.0, 0.0, 160.0, 64.0),
                     corners: aqua_core::CornerRadii::uniform(0.0),
-                    background: aqua_core::GpuiBackground::Solid(GpuiHsla {
+                    background: aqua_core::BackgroundPaint::Solid(Hsla {
                         h: 0.0,
                         s: 0.0,
                         l: 1.0,
@@ -277,11 +272,11 @@ fn nested_content_masks_equal_the_single_intersection() {
                     }),
                 });
                 if nested {
-                    scene.insert(DisplayItem::PushGpuiContentMask {
+                    scene.insert(DisplayItem::PushContentMask {
                         bounds: Rect::from_edges(0.0, 0.0, 100.0, 64.0),
                     });
                 }
-                scene.insert(DisplayItem::PushGpuiContentMask {
+                scene.insert(DisplayItem::PushContentMask {
                     bounds: Rect::from_edges(20.0, 0.0, if nested { 160.0 } else { 100.0 }, 64.0),
                 });
                 text_items.iter().for_each(|item| {
@@ -305,7 +300,7 @@ fn transformed_scroll_child_keeps_layout_pre_transform_and_visual_rects_distinct
     let runs = SharedRuns::new();
     let mut app = encoded_app(&fonts, &runs);
     app.mount(|_| {
-        aqua::ui::Box::new()
+        aqua::ui::Container::new()
             .style(
                 aqua::Style::new()
                     .width(aqua::px(160.0))
@@ -326,7 +321,7 @@ fn transformed_scroll_child_keeps_layout_pre_transform_and_visual_rects_distinct
                     )
                     .offset_xy((20.0, 0.0))
                     .child(
-                        aqua::ui::Box::new()
+                        aqua::ui::Container::new()
                             .style(
                                 aqua::Style::new()
                                     .width(aqua::px(120.0))
@@ -353,11 +348,11 @@ fn transformed_scroll_child_keeps_layout_pre_transform_and_visual_rects_distinct
     assert_eq!(visual.x, bounds.x + 20.0);
     assert_ne!(bounds.x, 0.0);
 
-    let shimmer = GpuiTextShimmer {
+    let shimmer = HslTextShimmer {
         key: 99,
         duration: Duration::from_secs(2),
         delay: Duration::ZERO,
-        map: GpuiTextColorMap {
+        map: HslTextColorMap {
             bounds,
             phase: 0.0,
             spread: 50.0,
@@ -365,13 +360,13 @@ fn transformed_scroll_child_keeps_layout_pre_transform_and_visual_rects_distinct
         },
     };
     let mut paint = app.tree().paint(child).unwrap();
-    paint.gpui_text_shimmer = Some(shimmer);
+    paint.hsl_text_shimmer = Some(shimmer);
     assert!(app.tree_mut().set_paint(child, paint));
     app.build_frame().unwrap();
     assert!(app
         .scene()
         .ordered()
-        .any(|(_, item)| matches!(item, DisplayItem::PushGpuiTextShimmer(found) if found.map.bounds == bounds)));
+        .any(|(_, item)| matches!(item, DisplayItem::PushHslTextShimmer(found) if found.map.bounds == bounds)));
 
     assert!(app
         .tree_mut()

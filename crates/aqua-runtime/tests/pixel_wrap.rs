@@ -6,19 +6,18 @@ use aqua_ui::layout::{ProfiledMeasurer, TextMeasurer};
 use aqua_ui::style::{px, Style};
 
 #[test]
-fn gpui_wrap_measurement_and_retained_carets_share_visual_lines() {
+fn pixel_wrap_measurement_and_retained_carets_share_visual_lines() {
     let fonts = SharedFonts::new();
     let runs = SharedRuns::new();
     let style = TextStyle::default();
     let measurer = ProfiledMeasurer {
         fonts: fonts.clone(),
         scale: 1.0,
-        gpui_line_height: true,
-        gpui_wrap: true,
+        rounded_line_height: true,
+        pixel_wrap: true,
     };
     let measured = measurer.measure_styled("alpha beta gamma", &style, &[], Some(55.0), true);
-    let mut app =
-        Runtime::new(fonts, runs.clone()).with_color_profile(ColorProfile::GpuiWindowsEncoded);
+    let mut app = Runtime::new(fonts, runs.clone()).with_color_profile(ColorProfile::EncodedSrgb);
     app.mount(|_| {
         Text::new("alpha beta gamma")
             .wrap(true)
@@ -82,7 +81,7 @@ fn gpui_wrap_measurement_and_retained_carets_share_visual_lines() {
         .layout;
     assert!(ordinary.laid_out().unwrap().lines.len() > 1);
     drop(registry);
-    app = app.with_color_profile(ColorProfile::GpuiWindowsEncoded);
+    app = app.with_color_profile(ColorProfile::EncodedSrgb);
     app.build_frame().unwrap();
     let restored_run = app
         .scene()

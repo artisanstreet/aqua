@@ -4,7 +4,10 @@ use aqua_protocol::{MaterialCapability, WindowMaterial};
 pub fn material_capability(requested: WindowMaterial) -> MaterialCapability {
     match requested {
         WindowMaterial::Solid => MaterialCapability::available(requested, "default opaque window"),
-        _ => MaterialCapability::fallback(requested, "NSVisualEffectView is not wired"),
+        WindowMaterial::Vibrancy(_) => {
+            MaterialCapability::available(requested, "AppKit visual effect view")
+        }
+        _ => MaterialCapability::fallback(requested, "DWM materials require Windows"),
     }
 }
 

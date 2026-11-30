@@ -63,7 +63,7 @@ pub fn when(
     yes: impl Fn(&Scope) -> Element + 'static,
     no: impl Fn(&Scope) -> Element + 'static,
 ) -> Element {
-    crate::element::ui::Box::new()
+    crate::element::ui::Container::new()
         .style(crate::style::Style::new().opacity(1.0))
         .build()
         .install(Conditional {

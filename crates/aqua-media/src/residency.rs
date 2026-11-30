@@ -32,6 +32,7 @@ pub enum MaskKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColorKey {
+    Subpixel(GlyphKey),
     Image(ImageKey),
     Glyph(GlyphKey),
     Vector(VectorKey),
@@ -39,6 +40,7 @@ pub enum ColorKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GlyphSlot {
+    Subpixel(Slot),
     Mask(Slot),
     Color(Slot),
 }
@@ -46,7 +48,7 @@ pub enum GlyphSlot {
 impl GlyphSlot {
     pub fn slot(&self) -> &Slot {
         match self {
-            GlyphSlot::Mask(slot) | GlyphSlot::Color(slot) => slot,
+            GlyphSlot::Mask(slot) | GlyphSlot::Color(slot) | GlyphSlot::Subpixel(slot) => slot,
         }
     }
 }
@@ -192,6 +194,9 @@ impl Residency {
         if let Some(slot) = self.masks.get(&MaskKey::Glyph(key)) {
             return Ok(GlyphSlot::Mask(slot));
         }
+        if let Some(slot) = self.colors.get(&ColorKey::Subpixel(key)) {
+            return Ok(GlyphSlot::Subpixel(slot));
+        }
         let snapped = GlyphKey { subpixel: 0, ..key };
         if let Some(slot) = self
             .colors
@@ -217,6 +222,15 @@ impl Residency {
                 [bitmap.left, bitmap.top],
                 bitmap.coverage,
             )?)),
+            Some((stored, GlyphRaster::Subpixel(bitmap))) => {
+                Ok(GlyphSlot::Subpixel(self.colors.insert(
+                    ColorKey::Subpixel(stored),
+                    bitmap.width,
+                    bitmap.height,
+                    [bitmap.left, bitmap.top],
+                    bitmap.premultiplied_rgba,
+                )?))
+            }
             Some((stored, GlyphRaster::Color(bitmap))) => {
                 Ok(GlyphSlot::Color(self.colors.insert(
                     ColorKey::Glyph(stored),

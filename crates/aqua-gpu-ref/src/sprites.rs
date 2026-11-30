@@ -188,6 +188,16 @@ pub fn draw_glyphs(
     instances: &[GlyphInstance],
     tone: ToneCurve,
 ) {
+    draw_mask_glyphs(layer, atlas, instances, tone, false);
+}
+
+pub(crate) fn draw_mask_glyphs(
+    layer: &mut Layer,
+    atlas: &RefTexture,
+    instances: &[GlyphInstance],
+    tone: ToneCurve,
+    subpixel: bool,
+) {
     for glyph in instances {
         let clip = glyph.clip.unwrap_or(NO_CLIP);
         let [r, g, b, a] = glyph.color.to_gpu();
@@ -209,11 +219,22 @@ pub fn draw_glyphs(
                 let coverage = atlas.texel(
                     (glyph.texels.x + local_x) as i64,
                     (glyph.texels.y + local_y) as i64,
-                )[0];
-                let weight = tone.alpha(coverage, luminance) * clip_cover(clip, px, py);
-                let source = color.map(|channel| channel * weight);
+                );
+                let clip = clip_cover(clip, px, py);
                 let index = y * layer.width + x;
-                layer.pixels[index] = over(source, layer.pixels[index]);
+                if subpixel {
+                    let mask = [0, 1, 2].map(|c| tone.alpha(coverage[c], luminance) * clip);
+                    let strongest = mask[0].max(mask[1]).max(mask[2]);
+                    let old = layer.pixels[index];
+                    layer.pixels[index] = std::array::from_fn(|c| {
+                        let weight = if c == 3 { strongest } else { mask[c] };
+                        color[c] * weight + old[c] * (1.0 - color[3] * weight)
+                    });
+                } else {
+                    let weight = tone.alpha(coverage[0], luminance) * clip;
+                    layer.pixels[index] =
+                        over(color.map(|channel| channel * weight), layer.pixels[index]);
+                }
             }
         }
     }

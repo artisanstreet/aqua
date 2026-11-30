@@ -244,6 +244,12 @@ impl Default for Rasterizer {
 }
 
 impl Rasterizer {
+    #[cfg(windows)]
+    pub fn refresh_window(&mut self, hwnd: isize) -> bool {
+        self.native
+            .as_mut()
+            .is_some_and(|inner| inner.refresh_window(hwnd))
+    }
     pub fn new() -> Self {
         Self {
             backend: RasterBackend::Zeno,
@@ -271,11 +277,15 @@ impl Rasterizer {
             && !entry.has_color()
             && !key.synthetic_italic
             && !entry.synthetic_bold()
+            && entry
+                .location()
+                .coords()
+                .iter()
+                .all(|coord| coord.to_bits() == 0)
             && let Some(native) = self.native.as_mut()
         {
             let req = aqua_fonts_system::raster::NativeRasterRequest {
-                font_data: entry.data(),
-                face_index: entry.face_index(),
+                face: entry.face_bytes(),
                 glyph_id: key.glyph_id,
                 size_px: size,
                 subpixel_x: f32::from(key.subpixel) / f32::from(SUBPIXEL_STEPS),

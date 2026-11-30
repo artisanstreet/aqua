@@ -24,7 +24,7 @@ struct ShellState {
 }
 
 fn button(label: &str, callback: impl Fn() + 'static) -> Element {
-    ui_builders::Button::new()
+    ui_builders::Button::builder()
         .style(
             Style::new()
                 .width(px(170.0))
@@ -36,8 +36,8 @@ fn button(label: &str, callback: impl Fn() + 'static) -> Element {
         .build()
 }
 
-fn column(width: f32) -> aqua::ui::Box {
-    ui_builders::Box::new().style(
+fn column(width: f32) -> aqua::ui::Container {
+    ui_builders::Container::new().style(
         Style::new()
             .axis(Axis::Column)
             .width(px(width))
@@ -65,7 +65,7 @@ fn shell(state: &ShellState) -> Element {
         (query.0.clone(),),
         move |(filter,)| {
             let command = command.clone();
-            ui_builders::Box::new()
+            ui_builders::Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -197,7 +197,7 @@ fn shell(state: &ShellState) -> Element {
         )
         .child(composer)
         .build();
-    ui_builders::Box::new()
+    ui_builders::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Row)

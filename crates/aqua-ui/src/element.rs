@@ -127,8 +127,8 @@ pub struct TypoChain {
     text_style: Option<TextStyle>,
     font_size: Option<f32>,
     color: Option<Oklch>,
-    gpui_color: Option<Option<aqua_core::GpuiHsla>>,
-    gpui_source_color: Option<Option<aqua_core::GpuiTextColor>>,
+    hsla_color: Option<Option<aqua_core::Hsla>>,
+    hsl_color: Option<Option<aqua_core::HslTextColor>>,
     wrap: Option<bool>,
 }
 
@@ -148,8 +148,8 @@ impl TypoChain {
             },
             font_size: own.font_size.or(self.font_size),
             color: own.color.or(self.color),
-            gpui_color: own.gpui_color.or(self.gpui_color),
-            gpui_source_color: own.gpui_source_color.or(self.gpui_source_color),
+            hsla_color: own.hsla_color.or(self.hsla_color),
+            hsl_color: own.hsl_color.or(self.hsl_color),
             wrap: own.wrap.or(self.wrap),
         }
     }
@@ -160,11 +160,11 @@ impl TypoChain {
         let mut text_style = crate::style::with_root_letter_spacing(
             self.text_style.clone().unwrap_or(base.text_style),
         );
-        if let Some(color) = self.gpui_color {
-            text_style.gpui_color = color.map(|c| [c.h, c.s, c.l, c.a]);
+        if let Some(color) = self.hsla_color {
+            text_style.hsla_color = color.map(|c| [c.h, c.s, c.l, c.a]);
         }
-        if let Some(color) = self.gpui_source_color {
-            text_style.gpui_source_color =
+        if let Some(color) = self.hsl_color {
+            text_style.hsl_color =
                 color.map(|c| [c.hue_degrees, c.saturation, c.lightness, c.alpha]);
         }
         Typography {
@@ -231,19 +231,19 @@ impl StyleArg for Style {
             // are rejected loudly at lowering (see `LowerError`).
             self.apply_to(layout, paint);
             if let Some(style) = self.text_style_opt() {
-                if let Some([h, s, l, a]) = style.gpui_color {
-                    typo.gpui_color = Some(Some(aqua_core::GpuiHsla { h, s, l, a }));
+                if let Some([h, s, l, a]) = style.hsla_color {
+                    typo.hsla_color = Some(Some(aqua_core::Hsla { h, s, l, a }));
                 }
-                if let Some([hue_degrees, saturation, lightness, alpha]) = style.gpui_source_color {
-                    typo.gpui_source_color = Some(Some(aqua_core::GpuiTextColor {
+                if let Some([hue_degrees, saturation, lightness, alpha]) = style.hsl_color {
+                    typo.hsl_color = Some(Some(aqua_core::HslTextColor {
                         hue_degrees,
                         saturation,
                         lightness,
                         alpha,
                     }));
-                    typo.gpui_color = Some(None);
-                } else if style.gpui_color.is_some() {
-                    typo.gpui_source_color = Some(None);
+                    typo.hsla_color = Some(None);
+                } else if style.hsla_color.is_some() {
+                    typo.hsl_color = Some(None);
                 }
                 typo.text_style = Some(style.clone());
             }
@@ -253,11 +253,11 @@ impl StyleArg for Style {
             if let Some(v) = self.text_color_opt() {
                 typo.color = Some(v);
             }
-            if let Some(v) = self.gpui_text_color_opt() {
-                typo.gpui_color = Some(v);
+            if let Some(v) = self.hsla_text_color_opt() {
+                typo.hsla_color = Some(v);
             }
-            if let Some(v) = self.gpui_source_text_color_opt() {
-                typo.gpui_source_color = Some(v);
+            if let Some(v) = self.hsl_text_color_opt() {
+                typo.hsl_color = Some(v);
             }
             if let Some(v) = self.text_wrap_opt() {
                 typo.wrap = Some(v);
@@ -459,6 +459,17 @@ pub enum ElementBinding {
 /// own [`LayoutStyle`]).
 macro_rules! layout_sugar {
     () => {
+        pub fn align(mut self, value: crate::style::Align) -> Self {
+            self.style.align = value.into();
+            self
+        }
+        pub fn justify(mut self, value: crate::style::Justify) -> Self {
+            self.style.justify = value.into();
+            self
+        }
+        pub fn layout_boundary(self, size: aqua_core::Size) -> Element {
+            self.build().layout_boundary(size)
+        }
         /// Main axis (`"row"` / `"column"`, or an [`Axis`]).
         pub fn layout(mut self, axis: impl Into<Axis>) -> Self {
             self.style.axis = axis.into();
@@ -466,8 +477,8 @@ macro_rules! layout_sugar {
         }
 
         /// Gap between children, both axes.
-        pub fn gap(mut self, gap: impl NumberArg) -> Self {
-            self.style.gap = gap.into_f32();
+        pub fn gap(mut self, gap: impl Into<Length>) -> Self {
+            self.style.gap = crate::style::px_only(gap.into());
             self
         }
 
@@ -484,8 +495,8 @@ macro_rules! layout_sugar {
         }
 
         /// Uniform inner spacing in logical px.
-        pub fn padding(mut self, padding: impl NumberArg) -> Self {
-            let p = padding.into_f32();
+        pub fn padding(mut self, padding: impl Into<Length>) -> Self {
+            let p = crate::style::px_only(padding.into());
             self.style.padding = aqua_core::Insets {
                 left: p,
                 right: p,
@@ -566,13 +577,14 @@ macro_rules! layout_sugar {
     };
 }
 
-/// Box (container) builder. `Box::builder()` starts it; `.build()` finishes.
-/// `Box::new()` is the same starting point (canonical builders stay).
-pub struct Box {
+/// Box (container) builder. `Container::builder()` starts it; `.build()` finishes.
+/// `Container::new()` is the same starting point (canonical builders stay).
+pub struct Container {
     control: Option<std::boxed::Box<Control>>,
     style: LayoutStyle,
     paint: Paint,
     typo: TypoChain,
+    bindings: Vec<ElementBinding>,
     children: Vec<Element>,
 }
 
@@ -583,9 +595,9 @@ struct BoxProperties {
     typo: Option<std::boxed::Box<TypoChain>>,
 }
 
-impl From<Box> for BoxProperties {
+impl From<Container> for BoxProperties {
     #[inline]
-    fn from(builder: Box) -> Self {
+    fn from(builder: Container) -> Self {
         Self {
             control: builder.control,
             style: layout::intern(builder.style),
@@ -598,11 +610,12 @@ impl From<Box> for BoxProperties {
 
 impl BoxProperties {
     fn apply(&mut self, style: &dyn StyleArg) {
-        let mut builder = Box {
+        let mut builder = Container {
             control: self.control.take(),
             style: self.style.as_ref().clone(),
             paint: std::mem::take(&mut self.paint).into(),
             typo: self.typo.take().map(|typo| *typo).unwrap_or_default(),
+            bindings: Vec::new(),
             children: Vec::new(),
         };
         style.apply(&mut builder);
@@ -610,17 +623,15 @@ impl BoxProperties {
     }
 }
 
-pub type Container = Box;
-
-impl Box {
+impl Container {
     #[inline]
     pub fn column() -> Self {
-        Self::new().layout("column")
+        Self::new().layout(Axis::Column)
     }
 
     #[inline]
     pub fn row() -> Self {
-        Self::new().layout("row")
+        Self::new().layout(Axis::Row)
     }
 
     #[inline]
@@ -630,6 +641,7 @@ impl Box {
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
+            bindings: Vec::new(),
             children: Vec::new(),
         }
     }
@@ -646,6 +658,17 @@ impl Box {
     }
 
     layout_sugar!();
+
+    pub fn bind<T: Clone + 'static, P: crate::program::Property<T>>(
+        mut self,
+        property: P,
+        source: ReadSignal<T>,
+    ) -> Self {
+        self.bindings.push(ElementBinding::Install(std::rc::Rc::new(
+            crate::program::Binding::new(source, property),
+        )));
+        self
+    }
 
     /// Append a child element.
     pub fn child(mut self, child: impl Into<Element>) -> Self {
@@ -666,6 +689,7 @@ impl Box {
     #[inline]
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
+        let bindings = std::mem::take(&mut self.bindings);
         Element {
             kind: ElementKind::Box(self.into()),
             key: None,
@@ -673,7 +697,7 @@ impl Box {
             collection_semantics: None,
             children,
             synth: Vec::new(),
-            bindings: Vec::new(),
+            bindings,
         }
     }
 }
@@ -687,12 +711,12 @@ pub struct Text {
     spans: Vec<StyledSpan>,
     inline_glyphs: Vec<TextInlineGlyph>,
     inline_paints: Vec<crate::tree::TextInlinePaint>,
-    gpui_text_opacity: std::sync::Arc<[aqua_core::scene::GpuiTextOpacityRange]>,
+    text_opacity: std::sync::Arc<[aqua_core::scene::TextOpacityRange]>,
     selection_source: Option<SelectionBinding>,
     interaction_ranges: Vec<aqua_text::TextInteractionRange>,
     selection_auto_scroll: bool,
     text_appearance: Option<TextAppearance>,
-    gpui_text_appearance: Option<crate::tree::GpuiTextAppearance>,
+    hsl_text_appearance: Option<crate::tree::HslTextAppearance>,
     external_text_input: bool,
     native_text_model: Option<std::rc::Rc<dyn crate::tree::NativeTextModel>>,
     viewport_scroll_max: Option<(f32, f32)>,
@@ -707,8 +731,8 @@ pub struct Text {
     placeholder: String,
     overflow: Option<aqua_text::overflow::OverflowMode>,
     placeholder_color: Option<Oklch>,
-    gpui_placeholder_color: Option<aqua_core::GpuiHsla>,
-    gpui_source_placeholder_color: Option<aqua_core::GpuiTextColor>,
+    hsla_placeholder_color: Option<aqua_core::Hsla>,
+    hsl_placeholder_color: Option<aqua_core::HslTextColor>,
     pending: Vec<ElementBinding>,
     children: Vec<Element>,
 }
@@ -723,12 +747,12 @@ impl Default for Text {
             spans: Vec::new(),
             inline_glyphs: Vec::new(),
             inline_paints: Vec::new(),
-            gpui_text_opacity: Default::default(),
+            text_opacity: Default::default(),
             selection_source: None,
             interaction_ranges: Vec::new(),
             selection_auto_scroll: true,
             text_appearance: None,
-            gpui_text_appearance: None,
+            hsl_text_appearance: None,
             external_text_input: false,
             native_text_model: None,
             viewport_scroll_max: None,
@@ -743,8 +767,8 @@ impl Default for Text {
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
-            gpui_placeholder_color: None,
-            gpui_source_placeholder_color: None,
+            hsla_placeholder_color: None,
+            hsl_placeholder_color: None,
             pending: Vec::new(),
             children: Vec::new(),
         }
@@ -806,19 +830,19 @@ impl Text {
     pub fn text_style(mut self, style: TextStyle) -> Self {
         self.font_size = style.size_px;
         self.typo.font_size = Some(style.size_px);
-        if let Some([h, s, l, a]) = style.gpui_color {
-            self.typo.gpui_color = Some(Some(aqua_core::GpuiHsla { h, s, l, a }));
+        if let Some([h, s, l, a]) = style.hsla_color {
+            self.typo.hsla_color = Some(Some(aqua_core::Hsla { h, s, l, a }));
         }
-        if let Some([hue_degrees, saturation, lightness, alpha]) = style.gpui_source_color {
-            self.typo.gpui_source_color = Some(Some(aqua_core::GpuiTextColor {
+        if let Some([hue_degrees, saturation, lightness, alpha]) = style.hsl_color {
+            self.typo.hsl_color = Some(Some(aqua_core::HslTextColor {
                 hue_degrees,
                 saturation,
                 lightness,
                 alpha,
             }));
-            self.typo.gpui_color = Some(None);
-        } else if style.gpui_color.is_some() {
-            self.typo.gpui_source_color = Some(None);
+            self.typo.hsla_color = Some(None);
+        } else if style.hsla_color.is_some() {
+            self.typo.hsl_color = Some(None);
         }
         self.typo.text_style = Some(style);
         self
@@ -856,8 +880,8 @@ impl Text {
         self
     }
 
-    pub fn gpui_text_appearance(mut self, appearance: crate::tree::GpuiTextAppearance) -> Self {
-        self.gpui_text_appearance = Some(appearance);
+    pub fn hsl_text_appearance(mut self, appearance: crate::tree::HslTextAppearance) -> Self {
+        self.hsl_text_appearance = Some(appearance);
         self
     }
 
@@ -903,11 +927,8 @@ impl Text {
         self
     }
 
-    pub fn gpui_text_opacity(
-        mut self,
-        ranges: Vec<aqua_core::scene::GpuiTextOpacityRange>,
-    ) -> Self {
-        self.gpui_text_opacity = ranges.into();
+    pub fn text_opacity(mut self, ranges: Vec<aqua_core::scene::TextOpacityRange>) -> Self {
+        self.text_opacity = ranges.into();
         self
     }
 
@@ -930,20 +951,20 @@ impl Text {
     pub fn color(mut self, color: Oklch) -> Self {
         self.color = color;
         self.typo.color = Some(color);
-        self.typo.gpui_color = Some(None);
-        self.typo.gpui_source_color = Some(None);
+        self.typo.hsla_color = Some(None);
+        self.typo.hsl_color = Some(None);
         self
     }
 
-    pub fn gpui_color(mut self, color: aqua_core::GpuiHsla) -> Self {
-        self.typo.gpui_color = Some(Some(color));
-        self.typo.gpui_source_color = Some(None);
+    pub fn hsla_color(mut self, color: aqua_core::Hsla) -> Self {
+        self.typo.hsla_color = Some(Some(color));
+        self.typo.hsl_color = Some(None);
         self
     }
 
-    pub fn gpui_source_color(mut self, color: aqua_core::GpuiTextColor) -> Self {
-        self.typo.gpui_color = Some(None);
-        self.typo.gpui_source_color = Some(Some(color));
+    pub fn hsl_color(mut self, color: aqua_core::HslTextColor) -> Self {
+        self.typo.hsla_color = Some(None);
+        self.typo.hsl_color = Some(Some(color));
         self
     }
 
@@ -984,8 +1005,8 @@ impl Text {
     /// [`TextContent`](crate::tree::TextContent) semantics.
     pub fn placeholder_color(mut self, color: Oklch) -> Self {
         self.placeholder_color = Some(color);
-        self.gpui_placeholder_color = None;
-        self.gpui_source_placeholder_color = None;
+        self.hsla_placeholder_color = None;
+        self.hsl_placeholder_color = None;
         self
     }
 
@@ -998,17 +1019,17 @@ impl Text {
         self
     }
 
-    pub fn gpui_placeholder_color(mut self, color: aqua_core::GpuiHsla) -> Self {
+    pub fn hsla_placeholder_color(mut self, color: aqua_core::Hsla) -> Self {
         self.placeholder_color = None;
-        self.gpui_placeholder_color = Some(color);
-        self.gpui_source_placeholder_color = None;
+        self.hsla_placeholder_color = Some(color);
+        self.hsl_placeholder_color = None;
         self
     }
 
-    pub fn gpui_source_placeholder_color(mut self, color: aqua_core::GpuiTextColor) -> Self {
+    pub fn hsl_placeholder_color(mut self, color: aqua_core::HslTextColor) -> Self {
         self.placeholder_color = None;
-        self.gpui_placeholder_color = None;
-        self.gpui_source_placeholder_color = Some(color);
+        self.hsla_placeholder_color = None;
+        self.hsl_placeholder_color = Some(color);
         self
     }
 
@@ -1406,6 +1427,14 @@ impl Viewport3D {
 
     layout_sugar!();
 
+    pub fn pass(mut self, pass: aqua_core::shader::CustomPass) -> Self {
+        let canvas = Canvas::new()
+            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
+            .on_paint(move |bounds| vec![pass.draw(bounds)]);
+        self.children.insert(0, canvas.into());
+        self
+    }
+
     /// Viewport identity.
     pub fn viewport(mut self, viewport: ViewportId) -> Self {
         self.viewport = Some(viewport);
@@ -1460,6 +1489,7 @@ pub struct Button {
     style: LayoutStyle,
     paint: Paint,
     typo: TypoChain,
+    shortcuts: Vec<Shortcut>,
     on_activate: Option<ActionCallback>,
     children: Vec<Element>,
 }
@@ -1471,17 +1501,23 @@ impl Button {
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
+            shortcuts: Vec::new(),
             on_activate: None,
             children: Vec::new(),
         }
     }
 
     /// Alias for [`Button::builder`].
-    pub fn new() -> Self {
-        Self::builder()
+    pub fn new(label: impl TextSource) -> Self {
+        Self::builder().child(Text::new(label))
     }
 
     layout_sugar!();
+
+    pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
+        self.shortcuts.push(shortcut);
+        self
+    }
 
     /// Activation handler. Runs on pointer activation and on keyboard
     /// Enter/Space while focused. Must be fast and non-blocking; route tree
@@ -1521,6 +1557,7 @@ impl Button {
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
         let mut bindings = vec![ElementBinding::Focusable];
+        bindings.extend(self.shortcuts.drain(..).map(ElementBinding::Shortcut));
         if let Some(on_activate) = self.on_activate.take() {
             bindings.push(ElementBinding::OnAction {
                 kind: ActionKind::Activate,
@@ -1633,7 +1670,7 @@ impl Checkbox {
                 callback: on_toggle,
             });
         }
-        let mut indicator = Box::builder()
+        let mut indicator = Container::builder()
             .width(18)
             .height(18)
             .radius(5)
@@ -1730,7 +1767,7 @@ impl Slider {
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
         let value = self.range.fraction(self.value);
-        let fill = Box::builder()
+        let fill = Container::builder()
             .width(Length::Pct(value * 100.0))
             .height(Length::Pct(100.0))
             .radius(4)
@@ -2114,17 +2151,7 @@ macro_rules! impl_into_element {
 }
 
 impl_into_element!(
-    Box,
-    Text,
-    Button,
-    Scroll,
-    Canvas,
-    Viewport3D,
-    Checkbox,
-    Slider,
-    Dropdown,
-    Tabs,
-    Dynamic,
+    Container, Text, Button, Scroll, Canvas, Viewport3D, Checkbox, Slider, Dropdown, Tabs, Dynamic,
     Media,
 );
 
@@ -2139,7 +2166,7 @@ macro_rules! stylable {
     };
 }
 
-stylable!(Box);
+stylable!(Container);
 stylable!(Media);
 stylable!(Scroll);
 stylable!(Canvas);
@@ -2179,7 +2206,7 @@ macro_rules! default_via_builder {
     };
 }
 
-default_via_builder!(Box);
+default_via_builder!(Container);
 default_via_builder!(Scroll);
 default_via_builder!(Canvas);
 default_via_builder!(Viewport3D);
@@ -2655,21 +2682,19 @@ impl Element {
                 let mut typo = TypoChain::default();
                 for style in &d.styles {
                     if let Some(value) = style.text_style_opt() {
-                        if let Some([h, s, l, a]) = value.gpui_color {
-                            typo.gpui_color = Some(Some(aqua_core::GpuiHsla { h, s, l, a }));
+                        if let Some([h, s, l, a]) = value.hsla_color {
+                            typo.hsla_color = Some(Some(aqua_core::Hsla { h, s, l, a }));
                         }
-                        if let Some([hue_degrees, saturation, lightness, alpha]) =
-                            value.gpui_source_color
-                        {
-                            typo.gpui_source_color = Some(Some(aqua_core::GpuiTextColor {
+                        if let Some([hue_degrees, saturation, lightness, alpha]) = value.hsl_color {
+                            typo.hsl_color = Some(Some(aqua_core::HslTextColor {
                                 hue_degrees,
                                 saturation,
                                 lightness,
                                 alpha,
                             }));
-                            typo.gpui_color = Some(None);
-                        } else if value.gpui_color.is_some() {
-                            typo.gpui_source_color = Some(None);
+                            typo.hsla_color = Some(None);
+                        } else if value.hsla_color.is_some() {
+                            typo.hsl_color = Some(None);
                         }
                         typo.text_style = Some(value.clone());
                     }
@@ -2679,11 +2704,11 @@ impl Element {
                     if let Some(v) = style.text_color_opt() {
                         typo.color = Some(v);
                     }
-                    if let Some(v) = style.gpui_text_color_opt() {
-                        typo.gpui_color = Some(v);
+                    if let Some(v) = style.hsla_text_color_opt() {
+                        typo.hsla_color = Some(v);
                     }
-                    if let Some(v) = style.gpui_source_text_color_opt() {
-                        typo.gpui_source_color = Some(v);
+                    if let Some(v) = style.hsl_text_color_opt() {
+                        typo.hsl_color = Some(v);
                     }
                     if let Some(v) = style.text_wrap_opt() {
                         typo.wrap = Some(v);
@@ -2936,7 +2961,7 @@ impl Element {
                 NodeKind::Text(current) if uncontrolled && current.is_editable() => current.text(),
                 _ => &t.initial,
             };
-            if !crate::tree::valid_gpui_text_opacity(text, &t.gpui_text_opacity) {
+            if !crate::tree::valid_text_opacity(text, &t.text_opacity) {
                 return Err(LowerError::InvalidTextOpacity);
             }
         }
@@ -3115,12 +3140,12 @@ impl Element {
             tc.spans = t.spans.clone();
             tc.inline_glyphs = t.inline_glyphs.clone();
             tc.inline_paints = t.inline_paints.clone();
-            tc.gpui_text_opacity = t.gpui_text_opacity.clone();
+            tc.text_opacity = t.text_opacity.clone();
             tc.selection_source = t.selection_source.clone();
             tc.interaction_ranges = t.interaction_ranges.clone();
             tc.selection_auto_scroll = t.selection_auto_scroll;
             tc.text_appearance = t.text_appearance;
-            tc.gpui_text_appearance = t.gpui_text_appearance;
+            tc.hsl_text_appearance = t.hsl_text_appearance;
             tc.external_text_input = t.external_text_input;
             tc.native_text_model = t.native_text_model.clone();
             tc.viewport_scroll_max = t.viewport_scroll_max;
@@ -3132,8 +3157,8 @@ impl Element {
             tc.placeholder = t.placeholder.clone();
             tc.overflow = t.overflow;
             tc.placeholder_color = t.placeholder_color;
-            tc.gpui_placeholder_color = t.gpui_placeholder_color;
-            tc.gpui_source_placeholder_color = t.gpui_source_placeholder_color;
+            tc.hsla_placeholder_color = t.hsla_placeholder_color;
+            tc.hsl_placeholder_color = t.hsl_placeholder_color;
         }
         // `set_text` no-ops on equality and preserves editor state; in-flight
         // edits already committed through `TextChanged` before any re-sync.
@@ -3457,7 +3482,7 @@ fn lower_one(el: &Element, inherited: &TypoChain) -> Result<NodeSpec, LowerError
             spec
         }
         ElementKind::Text(t) => {
-            if !crate::tree::valid_gpui_text_opacity(&t.initial, &t.gpui_text_opacity) {
+            if !crate::tree::valid_text_opacity(&t.initial, &t.text_opacity) {
                 return Err(LowerError::InvalidTextOpacity);
             }
             let eff = inherited.child(&t.typo).resolve();
@@ -3642,12 +3667,12 @@ fn text_content(t: &Text, eff: &Typography) -> TextContent {
     tc.spans = t.spans.clone();
     tc.inline_glyphs = t.inline_glyphs.clone();
     tc.inline_paints = t.inline_paints.clone();
-    tc.gpui_text_opacity = t.gpui_text_opacity.clone();
+    tc.text_opacity = t.text_opacity.clone();
     tc.selection_source = t.selection_source.clone();
     tc.interaction_ranges = t.interaction_ranges.clone();
     tc.selection_auto_scroll = t.selection_auto_scroll;
     tc.text_appearance = t.text_appearance;
-    tc.gpui_text_appearance = t.gpui_text_appearance;
+    tc.hsl_text_appearance = t.hsl_text_appearance;
     tc.external_text_input = t.external_text_input;
     tc.native_text_model = t.native_text_model.clone();
     tc.viewport_scroll_max = t.viewport_scroll_max;
@@ -3659,8 +3684,8 @@ fn text_content(t: &Text, eff: &Typography) -> TextContent {
     tc.placeholder = t.placeholder.clone();
     tc.overflow = t.overflow;
     tc.placeholder_color = t.placeholder_color;
-    tc.gpui_placeholder_color = t.gpui_placeholder_color;
-    tc.gpui_source_placeholder_color = t.gpui_source_placeholder_color;
+    tc.hsla_placeholder_color = t.hsla_placeholder_color;
+    tc.hsl_placeholder_color = t.hsl_placeholder_color;
     if t.external_text_input
         && let (Some((selection, marked)), TextBacking::Editable(editor)) =
             (&t.initial_external_selection, &mut tc.backing)
@@ -3671,10 +3696,10 @@ fn text_content(t: &Text, eff: &Typography) -> TextContent {
 }
 
 pub mod ui {
-    pub use super::Box;
     pub use super::Button;
     pub use super::Canvas;
     pub use super::Checkbox;
+    pub use super::Container;
     pub use super::Dropdown;
     pub use super::Dynamic;
     pub use super::Element;
@@ -3737,8 +3762,7 @@ mod tests {
 
     #[test]
     fn box_builder_maps_design_props() {
-        let el = Box::builder()
-            .layout("column")
+        let el = Container::column()
             .gap(16)
             .width(200)
             .child(Text::builder().arg("hi").build())
@@ -3864,7 +3888,7 @@ mod tests {
 
     #[test]
     fn styles_merge_ordered_without_defaults_clobbering() {
-        let el = Box::builder()
+        let el = Container::builder()
             .styles([
                 Style::new().width(px(100.0)).gap(4.0),
                 Style::new().gap(16.0),
@@ -3880,7 +3904,7 @@ mod tests {
     #[test]
     fn direct_setters_interleave_with_styles_in_call_order() {
         // Direct setter first, style second: style wins per field.
-        let el = Box::builder()
+        let el = Container::builder()
             .width(10)
             .fill(Oklch::BLACK)
             .styles([Style::new().width(px(20.0))])
@@ -3891,7 +3915,7 @@ mod tests {
         assert_eq!(box_paint_of(&specs[0]).fill, Some(Oklch::BLACK));
 
         // Style first, direct setter second: direct wins.
-        let el = Box::builder()
+        let el = Container::builder()
             .styles([Style::new().width(px(20.0)).gap(4.0)])
             .width(30)
             .build();
@@ -3904,7 +3928,7 @@ mod tests {
     fn legacy_layout_style_replaces() {
         // A total LayoutStyle replaces the resolved layout (historical
         // theme-adapter behavior); granular setters apply after it.
-        let el = Box::builder()
+        let el = Container::builder()
             .width(10)
             .style(LayoutStyle {
                 gap: 9.0,
@@ -3938,7 +3962,7 @@ mod tests {
 
     #[test]
     fn typography_inherits_only_typography() {
-        let el = Box::builder()
+        let el = Container::builder()
             .styles([Style::new()
                 .text_color(Oklch::BLACK)
                 .font_size(20.0)
@@ -3946,7 +3970,7 @@ mod tests {
                 .background(Oklch::WHITE)])
             .child(Text::builder().arg("inherits").build())
             .child(Text::builder().arg("override").color(Oklch::WHITE).build())
-            .child(Box::builder().build())
+            .child(Container::builder().build())
             .build();
         let specs = lower_specs(&el).unwrap();
         // First label inherits color + size from the parent style.
@@ -3965,7 +3989,7 @@ mod tests {
 
     #[test]
     fn explicit_none_clears() {
-        let el = Box::builder()
+        let el = Container::builder()
             .styles([Style::new()
                 .background(Oklch::WHITE)
                 .clear_background()
@@ -3981,8 +4005,8 @@ mod tests {
     #[test]
     fn new_aliases_and_ui_reexports_cover_all_builders() {
         // `new()` aliases: content-bearing builders take their content.
-        let _ = Box::new();
-        let _ = Button::new();
+        let _ = Container::new();
+        let _ = Button::builder();
         let _ = Scroll::new();
         let _ = Canvas::new();
         let _ = Viewport3D::new();
@@ -4003,7 +4027,7 @@ mod tests {
             .font_size(12.0);
         let _: ui::Typography = s.resolve_typography();
         let _: ui::Length = ui::auto();
-        let el = ui::Box::new().styles([s]).build();
+        let el = ui::Container::new().styles([s]).build();
         assert_eq!(lower_specs(&el).unwrap()[0].style.width, Length::Px(10.0));
     }
 
@@ -4120,7 +4144,7 @@ mod tests {
         let scope = rt.create_scope();
         let (v, _set) = scope.signal(String::from("d"));
         // Own explicit wins; otherwise the parent chain applies.
-        let el = Box::builder()
+        let el = Container::builder()
             .styles([Style::new().text_color(Oklch::BLACK).font_size(18.0)])
             .child(Dynamic::builder().value(v.clone()).build())
             .child(
@@ -4192,7 +4216,7 @@ mod tests {
     #[test]
     fn children_sugar_appends_all_builders_in_order() {
         // Arrays, Vecs, and lazy iterators all work; repeated calls append.
-        let el = Box::builder()
+        let el = Container::builder()
             .children([Text::builder().arg("a").build()])
             .children((0..2).map(|i| Text::builder().arg(format!("{i}")).build()))
             .child(Text::builder().arg("z").build())

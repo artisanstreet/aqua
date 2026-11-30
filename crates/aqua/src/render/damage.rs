@@ -94,20 +94,20 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Rect>) -> SceneTraits {
             DisplayItem::PushRoundedClip { bounds, .. } => {
                 clips.push(Some(transformed(*bounds, world)));
             }
-            DisplayItem::PushGpuiContentMask { .. } => clips.push(None),
+            DisplayItem::PushContentMask { .. } => clips.push(None),
             DisplayItem::PopClip => {
                 clips.pop();
             }
-            DisplayItem::PushGpuiQuadPulse(_) => pulses += 1,
-            DisplayItem::PopGpuiQuadPulse => pulses = pulses.saturating_sub(1),
-            DisplayItem::PushGpuiTextColorMap(_) => maps.push(None),
-            DisplayItem::PushGpuiTextShimmer(shimmer) => maps.push(Some(shimmer.map.bounds)),
-            DisplayItem::PopGpuiTextColorMap => {
+            DisplayItem::PushQuadPulse(_) => pulses += 1,
+            DisplayItem::PopQuadPulse => pulses = pulses.saturating_sub(1),
+            DisplayItem::PushHslTextColorMap(_) => maps.push(None),
+            DisplayItem::PushHslTextShimmer(shimmer) => maps.push(Some(shimmer.map.bounds)),
+            DisplayItem::PopHslTextColorMap => {
                 maps.pop();
             }
             DisplayItem::Quad { bounds, .. }
-            | DisplayItem::GpuiBackground { bounds, .. }
-            | DisplayItem::GpuiBorder { bounds, .. }
+            | DisplayItem::BackgroundPaint { bounds, .. }
+            | DisplayItem::HslaBorder { bounds, .. }
                 if pulses > 0 =>
             {
                 traits.animated.push(transformed(*bounds, world));

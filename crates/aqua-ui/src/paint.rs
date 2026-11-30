@@ -147,7 +147,7 @@ impl FillGroup {
         let group = self.clone();
         let sink = sink.clone();
         let declared = deps.clone();
-        scope.effect(deps, move |values| {
+        scope.effect_tuple(deps, move |values| {
             let mut colors = std::mem::take(&mut *group.0.recycled_srgba.borrow_mut());
             colors.clear();
             aqua_reactive::read_check::render_scope(&declared, || render(values, &mut colors));
@@ -172,7 +172,7 @@ impl FillGroup {
         let group = self.clone();
         let sink = sink.clone();
         let declared = deps.clone();
-        scope.effect(deps, move |values| {
+        scope.effect_tuple(deps, move |values| {
             let mut colors = std::mem::take(&mut *group.0.recycled.borrow_mut());
             colors.clear();
             aqua_reactive::read_check::render_scope(&declared, || render(values, &mut colors));

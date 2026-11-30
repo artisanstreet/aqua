@@ -12,7 +12,7 @@ fn batch_coalesces_effects_and_keeps_reads_fresh() {
     let doubled = scope.derive1(&a, |v| v * 2);
     let runs = Rc::new(RefCell::new(Vec::new()));
     let runs_clone = runs.clone();
-    let _effect = scope.effect((doubled.clone(),), move |(v,)| {
+    let _effect = scope.effect_tuple((doubled.clone(),), move |(v,)| {
         runs_clone.borrow_mut().push(v);
     });
     assert_eq!(*runs.borrow(), vec![0]); // initial run

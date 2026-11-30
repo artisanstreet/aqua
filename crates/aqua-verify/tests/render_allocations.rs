@@ -4,7 +4,7 @@ use aqua_protocol::{
 };
 use aqua_runtime::{RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Scroll};
+use aqua_ui::element::ui::{Container, Scroll};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_verify::heap::{measure, CountingAllocator};
 
@@ -36,7 +36,7 @@ fn gliding_rig() -> (RenderSide, f64) {
             Scroll::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)

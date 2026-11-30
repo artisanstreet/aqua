@@ -7,7 +7,7 @@ use aqua_core::{
 };
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns, StyledSpan, TextStyle};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::NodeKind;
@@ -28,7 +28,7 @@ fn public_text_links_route_id_range_and_modifiers_without_firing_on_drag() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column))
                 .child(
                     UiText::new("open reference")
@@ -92,7 +92,7 @@ fn platform_file_drop_reaches_public_typed_listener_at_hovered_target() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .build()
                 .on_input(InputKind::FilesDropped, EventPhase::Bubble, move |event| {
@@ -197,7 +197,7 @@ fn overlay_routing_preserves_original_contact_and_button_without_duplicate_callb
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .build()
                 .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {
@@ -237,7 +237,7 @@ fn popup_outside_dismissal_swallows_underlying_custom_pointer_actions() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().width(px(300.0)).height(px(300.0)))
                 .build()
                 .on_input(InputKind::PointerDown, EventPhase::Bubble, move |_| {
@@ -469,11 +469,11 @@ fn platform_drop_position_overrides_stale_hover_position() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column))
                 .children((0..2).map(|index| {
                     let hits = hits.clone();
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(100.0)).height(px(50.0)))
                         .build()
                         .on_input(InputKind::FilesDropped, EventPhase::Bubble, move |_| {

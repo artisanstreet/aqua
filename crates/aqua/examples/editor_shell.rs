@@ -39,7 +39,7 @@ fn label(text: impl Into<String>) -> Element {
 }
 
 fn button(text: &str, action: impl Fn() + 'static) -> Element {
-    ui_builders::Button::new()
+    ui_builders::Button::builder()
         .style(
             Style::new()
                 .width(pct(100.0))
@@ -63,8 +63,8 @@ fn heading(text: &str) -> Element {
         .role(Role::Heading(2))
 }
 
-fn panel(width: f32) -> aqua::ui::Box {
-    ui_builders::Box::new().style(
+fn panel(width: f32) -> aqua::ui::Container {
+    ui_builders::Container::new().style(
         Style::new()
             .column()
             .width(px(width))
@@ -77,7 +77,7 @@ fn panel(width: f32) -> aqua::ui::Box {
 }
 
 fn palette(query: TextSignal, model: WriteSignal<Model>, filter: String) -> Element {
-    ui_builders::Box::new()
+    ui_builders::Container::new()
         .style(
             Style::new()
                 .column()
@@ -163,7 +163,7 @@ fn shell(
             }
         })
         .tooltip(0.4, || {
-            ui_builders::Box::new()
+            ui_builders::Container::new()
                 .style(
                     Style::new()
                         .width(px(240.0))
@@ -205,10 +205,10 @@ fn shell(
         .style(Style::new().width(pct(100.0)).height(px(100.0)).padding(px(12.0)).background(CONTROL).focus_ring(1.5, ACCENT).radius(px(8.0)).text_color(TEXT)).build().aria_label("Composer")
         .on_input(InputKind::DragOver, EventPhase::Bubble, |event| InputResponse { accept_drop: matches!(&event.input, RoutedInput::DragOver { payload, .. } if payload.get::<ThreadReference>().is_some()), ..Default::default() })
         .on_input(InputKind::Drop, EventPhase::Bubble, move |event| { if let RoutedInput::Drop { payload, .. } = &event.input && let Some(reference) = payload.get::<ThreadReference>() { attach.update(|state| { state.attached.push(reference.0); state.status = format!("Attached thread {}", reference.0); }); } InputResponse::handled() });
-    let main = ui_builders::Box::new().style(Style::new().column().width(px(0.0)).min_width(px(260.0)).flex_grow(1.0).height(pct(100.0)).padding(px(24.0)).gap(18.0))
+    let main = ui_builders::Container::new().style(Style::new().column().width(px(0.0)).min_width(px(260.0)).flex_grow(1.0).height(pct(100.0)).padding(px(24.0)).gap(18.0))
         .child(heading("Aqua workspace"))
         .child(ui_builders::Text::builder().arg("Review the conversation, adjust settings, and attach a thread to your next message.").multiline(true).style(Style::new().width(pct(100.0)).text_color(MUTED)).build())
-        .child(ui_builders::Scroll::new().style(Style::new().width(pct(100.0)).height(px(0.0)).flex_grow(1.0)).child(ui_builders::Box::new().style(Style::new().column().width(pct(100.0)).gap(16.0))
+        .child(ui_builders::Scroll::new().style(Style::new().width(pct(100.0)).height(px(0.0)).flex_grow(1.0)).child(ui_builders::Container::new().style(Style::new().column().width(pct(100.0)).gap(16.0))
             .child(ui_builders::Text::builder().spans(vec![StyledSpan::new("The whole app has to work.\n\n", TextStyle { weight: FontWeight::BOLD, ..TextStyle::default() }), StyledSpan::new("Text selection, controls, collections, overlays and the native window share one retained UI tree. Try selecting across these paragraphs, opening the command palette, or moving a thread into the composer.\n\nKeyboard: Ctrl+K opens commands. Escape closes the active popup. Settings controls accept arrows, Home, End and Tab.", TextStyle::default())]).selectable(true).multiline(true).style(Style::new().width(pct(100.0)).text_color(TEXT).font_size(15.0)).build())
             .child(chart())
             .child(ui_builders::Media::new(image).fit(ImageFit::Contain).style(Style::new().width(px(180.0)).height(px(90.0)).radius(px(8.0))).build())
@@ -336,7 +336,7 @@ fn shell(
             );
         }
     }
-    ui_builders::Box::new()
+    ui_builders::Container::new()
         .style(
             Style::new()
                 .row()
@@ -381,10 +381,10 @@ fn editor_shell(cx: &Context) -> impl IntoView + use<> {
 }
 
 fn main() -> Result<(), aqua::Error> {
-    Aqua::App()
+    aqua::App::new()
         .config(
-            Aqua::Config().window(
-                Aqua::Window()
+            aqua::Config::default().window(
+                aqua::Window::new()
                     .title("Aqua — Editor shell")
                     .size(px(1240.0), px(800.0))
                     .min_size(px(900.0), px(600.0))
@@ -392,5 +392,5 @@ fn main() -> Result<(), aqua::Error> {
                     .material(Material::Solid),
             ),
         )
-        .run(editor_shell)
+        .run_with_context(editor_shell)
 }

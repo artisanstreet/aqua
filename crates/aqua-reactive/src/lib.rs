@@ -31,7 +31,7 @@
 //! let rt = Runtime::new();
 //! let scope = rt.create_scope();
 //! let (count, set_count) = scope.signal(0);
-//! let label = scope.derive((count.clone(),), |(n,)| format!("n={n}"));
+//! let label = scope.derive_tuple((count.clone(),), |(n,)| format!("n={n}"));
 //! assert_eq!(label.get(), "n=0");
 //! set_count.set(2);
 //! assert_eq!(label.get(), "n=2");

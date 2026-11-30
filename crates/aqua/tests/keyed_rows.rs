@@ -167,7 +167,7 @@ fn derived_total_over_keyed_rows() {
         .map(|k| list.rows[k].text_read.clone())
         .collect();
     // Tuples only go to 8; use three rows with a 3-tuple.
-    let total = scope.derive(
+    let total = scope.derive_tuple(
         (handles[0].clone(), handles[1].clone(), handles[2].clone()),
         |(a, b, c)| a.len() + b.len() + c.len(),
     );

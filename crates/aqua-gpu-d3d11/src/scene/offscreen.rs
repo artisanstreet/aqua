@@ -277,6 +277,18 @@ impl OffscreenBackend {
         Ok(self.gpu.renderer.trim(trim))
     }
 
+    pub fn register_compiled_compute(
+        &mut self,
+        id: aqua_graph::CustomShaderId,
+        shader: &aqua_graph::CompiledShader,
+    ) -> Result<(), GpuError> {
+        self.gpu
+            .renderer
+            .register_compiled_compute(id, shader)
+            .map_err(GpuError::from)
+    }
+
+    #[cfg(feature = "legacy-hlsl")]
     pub fn register_compute(
         &mut self,
         id: aqua_graph::CustomShaderId,

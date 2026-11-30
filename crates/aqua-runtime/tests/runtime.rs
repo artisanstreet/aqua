@@ -10,7 +10,7 @@ use aqua_protocol::{
 use aqua_protocol::{RenderInput, RenderWake};
 use aqua_runtime::{RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::motion::{Easing, MotionKind, MotionValue};
 use aqua_ui::style::{px, Style};
 
@@ -20,7 +20,7 @@ fn mounted() -> Runtime {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .child(
                     UiText::builder()
                         .arg("draft")

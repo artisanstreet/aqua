@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use windows::core::{s, PCSTR};
+use windows::core::s;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
@@ -13,6 +13,7 @@ pub const CONSTANT_FLOATS: usize = 36;
 pub enum Kind {
     Quad,
     Shadow,
+    GlyphSubpixel,
     Glyph,
     Slug,
     Image,
@@ -27,9 +28,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Quad,
         Kind::Shadow,
+        Kind::GlyphSubpixel,
         Kind::Glyph,
         Kind::Slug,
         Kind::Image,
@@ -96,6 +98,10 @@ fn shaders(kind: Kind) -> Shaders {
         Kind::Solid => instanced("vs_solid", "ps_solid", Layout::Solid),
         Kind::Quad => instanced("vs_quad", "ps_quad", Layout::Quad),
         Kind::Shadow => instanced("vs_shadow", "ps_shadow", Layout::Shadow),
+        Kind::GlyphSubpixel => Shaders {
+            blend: Blending::Dual,
+            ..instanced("vs_glyph", "ps_glyph_subpixel", Layout::Glyph)
+        },
         Kind::Glyph => instanced("vs_glyph", "ps_glyph", Layout::Glyph),
         Kind::Slug => instanced("vs_slug", "ps_slug", Layout::Slug),
         Kind::Image => instanced("vs_image", "ps_image", Layout::Image),

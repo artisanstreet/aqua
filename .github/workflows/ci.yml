@@ -228,6 +228,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           CARGO_BUILD_JOBS: 2
+          RUSTC_WRAPPER: ''
           CXX_aarch64_apple_darwin: zig c++
           CXXFLAGS_aarch64_apple_darwin: --target=aarch64-macos.14.0
           AR_aarch64_apple_darwin: llvm-ar

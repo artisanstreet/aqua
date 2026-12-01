@@ -26,6 +26,7 @@ aqua-a11y = { path = "../aqua-a11y" }
 
 serde_json = "1"
 thiserror = "2"
+tracy-client = { version = "=0.19.1", default-features = false, features = ["enable"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 aqua-shell-win32 = { path = "../aqua-shell-win32" }
@@ -54,6 +55,7 @@ host = []
 testing = []
 probe-allocator = []
 profile-alloc = []
+tracy = ["dep:tracy-client", "aqua-gpu-d3d11/tracy"]
 
 [dev-dependencies]
 aqua = { path = ".", features = ["host"] }

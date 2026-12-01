@@ -21,6 +21,8 @@ struct Slot {
     stamps: Vec<ID3D11Query>,
     labels: Vec<&'static str>,
     pending: bool,
+    #[cfg(feature = "tracy")]
+    zoned: bool,
 }
 
 pub struct Timestamps {
@@ -29,7 +31,14 @@ pub struct Timestamps {
     recording: Option<usize>,
     latest: Option<Duration>,
     latest_passes: Vec<PassTime>,
+    #[cfg(feature = "tracy")]
+    zones: Option<tracy_client::GpuContext>,
     _token: Token,
+}
+
+#[cfg(feature = "tracy")]
+fn query_id(slot: usize, stamp: usize, closing: bool) -> u16 {
+    ((slot * STAMPS_PER_SLOT + stamp) * 2 + usize::from(closing)) as u16
 }
 
 fn query(device: &ID3D11Device, kind: D3D11_QUERY) -> Result<ID3D11Query, Error> {
@@ -80,6 +89,8 @@ impl Timestamps {
                         .collect::<Result<_, Error>>()?,
                     labels: Vec::with_capacity(STAMPS_PER_SLOT),
                     pending: false,
+                    #[cfg(feature = "tracy")]
+                    zoned: false,
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;
@@ -89,6 +100,8 @@ impl Timestamps {
             recording: None,
             latest: None,
             latest_passes: Vec::with_capacity(STAMPS_PER_SLOT),
+            #[cfg(feature = "tracy")]
+            zones: None,
             _token: record(
                 "timestamp_queries",
                 Kind::Query,
@@ -122,6 +135,8 @@ impl Timestamps {
                 continue;
             }
             self.slots[index].pending = false;
+            #[cfg(feature = "tracy")]
+            self.upload_zones(index, &stamps[..count], &disjoint);
             if disjoint.Disjoint.as_bool() {
                 continue;
             }
@@ -152,6 +167,16 @@ impl Timestamps {
             context.Begin(&slot.disjoint);
             context.End(&slot.stamps[0]);
         }
+        #[cfg(feature = "tracy")]
+        {
+            slot.zoned = self.zones.is_some() && tracy_client::Client::is_connected();
+            if let Some(zones) = &self.zones {
+                zones.begin_span(
+                    tracy_client::span_location!("gpu.frame"),
+                    query_id(index, 0, false),
+                );
+            }
+        }
         self.recording = Some(index);
     }
 
@@ -166,6 +191,13 @@ impl Timestamps {
         }
         slot.labels.push(label);
         unsafe { context.End(&slot.stamps[used]) };
+        #[cfg(feature = "tracy")]
+        if let (true, Some(zones)) = (slot.zoned, &self.zones) {
+            if used >= 2 {
+                zones.end_span(query_id(index, used, true));
+            }
+            zones.begin_span_alloc(label, "", "", 0, query_id(index, used, false));
+        }
     }
 
     pub fn end(&mut self, context: &ID3D11DeviceContext1) {
@@ -178,7 +210,46 @@ impl Timestamps {
             context.End(&slot.stamps[last]);
             context.End(&slot.disjoint);
         }
+        #[cfg(feature = "tracy")]
+        if let (true, Some(zones)) = (slot.zoned, &self.zones) {
+            if last >= 2 {
+                zones.end_span(query_id(index, last, true));
+            }
+            zones.end_span(query_id(index, last, false));
+        }
         slot.pending = true;
+    }
+
+    #[cfg(feature = "tracy")]
+    fn upload_zones(
+        &mut self,
+        index: usize,
+        stamps: &[u64],
+        disjoint: &D3D11_QUERY_DATA_TIMESTAMP_DISJOINT,
+    ) {
+        if let (Some(zones), true) = (&self.zones, self.slots[index].zoned) {
+            for (stamp, &time) in stamps.iter().enumerate() {
+                zones.upload_gpu_timestamp(query_id(index, stamp, false), time as i64);
+                if stamp >= 2 {
+                    zones.upload_gpu_timestamp(query_id(index, stamp, true), time as i64);
+                }
+            }
+            return;
+        }
+        if self.zones.is_some() || disjoint.Disjoint.as_bool() || disjoint.Frequency == 0 {
+            return;
+        }
+        let latest = stamps.last().copied().unwrap_or_default();
+        self.zones = tracy_client::Client::running().and_then(|client| {
+            client
+                .new_gpu_context(
+                    Some("d3d11"),
+                    tracy_client::GpuContextType::Direct3D11,
+                    latest as i64,
+                    1_000_000_000.0 / disjoint.Frequency as f32,
+                )
+                .ok()
+        });
     }
 
     pub fn latest(&self) -> Option<Duration> {

@@ -70,6 +70,14 @@ impl Inbox {
     }
 
     pub fn post_labeled(&self, event: AquaUserEvent, label: &'static str, origin: &str) {
+        #[cfg(feature = "tracy")]
+        if let Some(client) = tracy_client::Client::running() {
+            let thread = std::thread::current();
+            client.message(
+                &format!("post {label} {}{origin}", thread.name().unwrap_or("unnamed")),
+                0,
+            );
+        }
         if self.shared.accounting.load(Ordering::Relaxed) {
             let thread = std::thread::current();
             let name = format!("{}{origin}", thread.name().unwrap_or("unnamed"));

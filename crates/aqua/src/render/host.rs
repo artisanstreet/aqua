@@ -312,6 +312,14 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
         };
         let transitioning =
             self.host.lowering().transition_active() || self.host.retains_solid_geometry(side);
+        crate::profile::note(|| {
+            format!(
+                "plan_inputs transition={} solid={} pending={}",
+                self.host.lowering().transition_active(),
+                self.host.retains_solid_geometry(side),
+                self.host.lowering().last_report().pending
+            )
+        });
         let mut plan = match side.viewport() {
             _ if transitioning => Plan::Full,
             Some((size, scale)) => stage.planner.plan(

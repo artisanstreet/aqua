@@ -236,7 +236,10 @@ impl DamagePlanner {
                 &traits.blurs,
                 &traits.animated,
             ),
-            _ => Plan::Full,
+            _ => {
+                crate::profile::note(|| "damage full: no committed footprints".to_owned());
+                Plan::Full
+            }
         };
         self.staged = Some(after);
         self.staged_viewport = Some(viewport);
@@ -389,6 +392,21 @@ fn diff(
             .copied()
             .reduce(Rect::union)
             .is_some_and(|bound| bound.w * bound.h > physical.w * physical.h * FULL_AREA_RATIO);
+    crate::profile::note(|| {
+        format!(
+            "damage full={} widened={widened} mostly_frame={mostly_frame} animated={:?} blurs={:?} regions={}",
+            set.full,
+            animated
+                .iter()
+                .map(|r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32])
+                .collect::<Vec<_>>(),
+            blurs
+                .iter()
+                .map(|r| [r.x as i32, r.y as i32, r.w as i32, r.h as i32])
+                .collect::<Vec<_>>(),
+            set.damage.len()
+        )
+    });
     match (set.full, mostly_frame) {
         (true, _) | (_, true) => Plan::Full,
         _ => {

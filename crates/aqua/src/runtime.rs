@@ -779,6 +779,7 @@ impl Aqua {
     }
 
     pub fn flush_output(&mut self, app: &mut impl Application, id: AquaWindowId) {
+        zone!("aqua.flush_output");
         let requests = std::mem::take(&mut self.window_requests);
         for request in requests {
             match &request {
@@ -911,6 +912,7 @@ impl Aqua {
     }
 
     pub fn dispatch_start(&mut self, app: &mut impl Application, id: AquaWindowId) {
+        zone!("aqua.on_start");
         if self.windows.contains_key(&id) {
             self.with_ctx(|ctx| app.on_start(ctx, id));
             self.bind_app_reactive(&*app, id);
@@ -919,6 +921,7 @@ impl Aqua {
     }
 
     pub fn dispatch_wake(&mut self, app: &mut impl Application, id: AquaWindowId) {
+        zone!("aqua.on_wake");
         if self.windows.contains_key(&id) {
             self.with_ctx(|ctx| app.on_wake(ctx, id));
             self.flush_output(app, id);
@@ -932,6 +935,7 @@ impl Aqua {
         request: RequestId,
         outcome: DialogOutcome,
     ) {
+        zone!("aqua.on_dialog");
         self.with_ctx(|ctx| app.on_dialog(ctx, id, request, outcome));
         self.flush_output(app, id);
     }
@@ -942,12 +946,14 @@ impl Aqua {
         id: AquaWindowId,
         sequence: u64,
     ) {
+        zone!("aqua.on_frame_completed");
         if self.windows.contains_key(&id) {
             self.with_ctx(|ctx| app.on_frame_completed(ctx, id, sequence));
         }
     }
 
     pub fn dispatch_window_requests(&mut self, app: &mut impl Application) -> Vec<WindowOptions> {
+        zone!("aqua.window_requests");
         let requests: Vec<_> = self.window_requests.drain(..).collect();
         let mut creates = Vec::new();
         for request in requests {
@@ -1311,6 +1317,7 @@ impl Aqua {
         id: AquaWindowId,
         event: &WindowEvent,
     ) {
+        zone!("aqua.on_window_event");
         if !self.windows.contains_key(&id) {
             return;
         }
@@ -1356,6 +1363,7 @@ impl Aqua {
         id: AquaWindowId,
         event: &CoreInputEvent,
     ) -> bool {
+        zone!("aqua.on_input");
         if !self.windows.contains_key(&id) {
             return false;
         }
@@ -1451,6 +1459,7 @@ impl Aqua {
         paths: &[std::path::PathBuf],
         at: Option<aqua_core::Point>,
     ) -> bool {
+        zone!("aqua.on_file_drop");
         if !self.windows.contains_key(&id) {
             return false;
         }
@@ -1551,6 +1560,7 @@ impl Aqua {
     }
 
     pub fn pump_inbox(&mut self, app: &mut impl Application) {
+        zone!("aqua.pump_inbox");
         self.check_memory_pressure();
         let mut events = std::mem::take(&mut self.inbox_scratch);
         self.inbox.drain_into(&mut events);
@@ -1588,6 +1598,7 @@ impl Aqua {
     }
 
     pub fn drain_access_actions(&mut self, app: &mut impl Application, id: AquaWindowId) {
+        zone!("aqua.access_actions");
         let actions = self
             .windows
             .get_mut(&id)
@@ -1601,6 +1612,7 @@ impl Aqua {
     }
 
     pub fn drain_ime(&mut self, app: &mut impl Application, id: AquaWindowId) {
+        zone!("aqua.ime");
         let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Input);
         let mut events = Vec::new();
         if let Some(sink) = self
@@ -1672,6 +1684,7 @@ impl Aqua {
     }
 
     pub fn drain_render_events(&mut self, app: &mut impl Application, id: AquaWindowId) {
+        zone!("aqua.render_events");
         let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Input);
         self.attach_compositions(id);
         let events = self
@@ -1739,6 +1752,7 @@ impl Aqua {
     }
 
     pub fn drain_text(&mut self, app: &mut impl Application) {
+        zone!("aqua.drain_text");
         let mut ids = std::mem::take(&mut self.window_scratch);
         ids.clear();
         ids.extend(self.windows.keys().copied());
@@ -1767,6 +1781,7 @@ impl Aqua {
             crate::profile::begin_frame();
             crate::profile::note(|| format!("rebuild_reason={reasons:?}"));
             if reasons.intersects(FrameReason::ANIMATION | FrameReason::QUAD_PULSE) {
+                zone!("aqua.on_animation_frame");
                 self.with_ctx(|ctx| app.on_animation_frame(ctx, id, now));
             }
             let started = WallInstant::now();
@@ -1783,6 +1798,7 @@ impl Aqua {
     }
 
     fn produce_frame(&mut self, app: &mut impl Application, id: AquaWindowId, now: Instant) {
+        zone!("aqua.produce_frame");
         self.check_memory_pressure();
         let frame_started = WallInstant::now();
         if let Some(probe) = self.input_latency.as_mut() {

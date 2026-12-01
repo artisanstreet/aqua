@@ -7,12 +7,14 @@ description = "Aqua native D3D11 GpuBackend: immediate context, per-pass binding
 
 [features]
 legacy-hlsl = ["windows/Win32_Graphics_Direct3D_Fxc"]
+tracy = ["dep:tracy-client"]
 
 [dependencies]
 aqua-core = { path = "../aqua-core" }
 aqua-graph = { path = "../aqua-graph" }
 aqua-protocol = { path = "../aqua-protocol" }
 bytemuck = { version = "1", features = ["derive"] }
+tracy-client = { version = "=0.19.1", default-features = false, features = ["enable"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 aqua-shaders = { path = "../aqua-shaders" }

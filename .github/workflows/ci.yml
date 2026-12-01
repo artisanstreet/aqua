@@ -236,6 +236,7 @@ jobs:
       - name: windows cross-check (whole workspace, all targets)
         if: runner.os != 'macOS'
         env:
+          CXXFLAGS_x86_64_pc_windows_gnu: -Wa,-mbig-obj
           AQUA_SHADERS_SKIP: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
       - name: sccache stats

@@ -310,10 +310,13 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
         let Some(stage) = self.damage.as_mut() else {
             return;
         };
-        let transitioning =
-            self.host.lowering().transition_active() || self.host.retains_solid_geometry(side);
         let mut plan = match side.viewport() {
-            _ if transitioning => Plan::Full,
+            _ if self.host.lowering().transition_active() => {
+                super::damage::full_because(|| "a transition is running".to_owned())
+            }
+            _ if self.host.retains_solid_geometry(side) => {
+                super::damage::full_because(|| "solid geometry is retained".to_owned())
+            }
             Some((size, scale)) => stage.planner.plan(
                 side.scene(),
                 &stage.runs,
@@ -321,7 +324,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
                 scale,
                 self.host.lowering().last_report().pending == 0,
             ),
-            None => Plan::Full,
+            None => super::damage::full_because(|| "the window has no viewport yet".to_owned()),
         };
         let region = match (&plan, &self.probe) {
             (Plan::Regions(rects), Some(probe)) => probe(self.host.backend(), self.surface, rects),

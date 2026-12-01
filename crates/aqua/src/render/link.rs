@@ -60,6 +60,11 @@ pub struct RenderLink {
 }
 
 impl RenderLink {
+    #[must_use]
+    pub fn slot(&self) -> u64 {
+        self.slot
+    }
+
     pub fn spawn(
         service: &RenderService,
         factory: InitFactory,

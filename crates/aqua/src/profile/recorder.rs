@@ -1,13 +1,13 @@
 use std::time::Instant;
 
-use aqua_protocol::probe::{Event, Metric, Phase};
+use aqua_protocol::probe::{Event, Phase};
 
 use super::alloc::{self, HeapCounts};
+use super::totals::METRICS;
 
 const PHASES: usize = Phase::ALL.len();
-const METRICS: usize = Metric::ALL.len();
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Role {
     App,
     Render,

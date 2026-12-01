@@ -122,6 +122,13 @@ mod native {
             [self.bgra[at + 2], self.bgra[at + 1], self.bgra[at]]
         }
 
+        fn backdrop(&self) -> ([u8; 3], [u8; 3]) {
+            (
+                self.at(WIDTH / 8.0, HEIGHT / 8.0),
+                self.at(WIDTH * 7.0 / 8.0, HEIGHT * 7.0 / 8.0),
+            )
+        }
+
         fn green(&self, x: f32, y: f32) -> bool {
             let [r, g, b] = self.at(x, y);
             g > 200 && r < 70 && b < 70
@@ -427,7 +434,7 @@ mod native {
                     mut pairs,
                 } => {
                     if let Ok(shot) = Shot::take(hwnd) {
-                        pairs.push((shot.at(4.0, 4.0), shot.at(WIDTH - 4.0, HEIGHT - 4.0)));
+                        pairs.push(shot.backdrop());
                     }
                     match now.saturating_duration_since(since) >= SWEEP + Duration::from_millis(600)
                     {

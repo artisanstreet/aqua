@@ -376,6 +376,10 @@ impl Host {
     }
 
     fn settle(&mut self, limit: Duration) -> bool {
+        self.settle_until(limit, |_| true)
+    }
+
+    fn settle_until(&mut self, limit: Duration, finished: impl Fn(&Probes) -> bool) -> bool {
         let deadline = WallInstant::now() + limit;
         let mut last = (u64::MAX, WallInstant::now());
         while WallInstant::now() < deadline {
@@ -386,7 +390,7 @@ impl Host {
             }
             let quiet = last.1.elapsed() > Duration::from_millis(300);
             let idle = self.aqua.next_wake(self.aqua.clock()).is_none();
-            if presented > 0 && quiet && idle {
+            if quiet && idle && self.sink.lock().unwrap().last().is_some_and(&finished) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -589,10 +593,14 @@ fn a_snapshot_transition_crossfades_from_the_old_frame_to_the_new_one_through_th
             .unwrap();
         host.signals.ground.set(true);
         host.poke();
-        assert!(host.settle(Duration::from_secs(20)));
-        let pairs = host.series(from, |p| (p.near, p.far));
         let is_red = |c: &[u8; 4]| c[0] > 200 && c[2] < 40;
         let is_blue = |c: &[u8; 4]| c[2] > 200 && c[0] < 40;
+        assert!(
+            host.settle_until(Duration::from_secs(20), |p| is_blue(&p.near)
+                && is_blue(&p.far)),
+            "{label}: transition never presented the new backdrop"
+        );
+        let pairs = host.series(from, |p| (p.near, p.far));
         let first = pairs.first().unwrap();
         assert!(
             is_red(&first.0) && is_red(&first.1),

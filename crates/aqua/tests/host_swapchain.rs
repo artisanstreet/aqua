@@ -22,13 +22,14 @@ mod native {
     use aqua_ui::element::Element;
     use aqua_ui::motion::{Motion, Presence};
     use aqua_ui::style::{px, Axis, Style};
-    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-        HDC,
+        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PW_RENDERFULLCONTENT};
 
     const WIDTH: f32 = 480.0;
     const HEIGHT: f32 = 360.0;
@@ -48,36 +49,25 @@ mod native {
         bgra: Vec<u8>,
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> i32;
-    }
-
     impl Shot {
         fn take(hwnd: HWND) -> Result<Shot, String> {
             unsafe {
-                let mut outer = RECT::default();
-                GetWindowRect(hwnd, &mut outer).map_err(|e| e.to_string())?;
+                DwmFlush().map_err(|e| e.to_string())?;
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
-                let mut origin = POINT { x: 0, y: 0 };
-                if !ClientToScreen(hwnd, &mut origin).as_bool() {
-                    return Err("ClientToScreen failed".into());
-                }
-                let (full_width, full_height) =
-                    (outer.right - outer.left, outer.bottom - outer.top);
-                let (dx, dy) = (origin.x - outer.left, origin.y - outer.top);
                 let (width, height) = (client.right, client.bottom);
                 let screen = GetDC(None);
                 let memory = CreateCompatibleDC(Some(screen));
-                let bitmap = CreateCompatibleBitmap(screen, full_width, full_height);
+                let bitmap = CreateCompatibleBitmap(screen, width, height);
                 let previous = SelectObject(memory, bitmap.into());
-                let printed = PrintWindow(hwnd, memory, 2);
+                let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
+                let printed = PrintWindow(hwnd, memory, flags);
+                SelectObject(memory, previous);
                 let mut info = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
                         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: full_width,
-                        biHeight: -full_height,
+                        biWidth: width,
+                        biHeight: -height,
                         biPlanes: 1,
                         biBitCount: 32,
                         biCompression: BI_RGB.0,
@@ -85,27 +75,24 @@ mod native {
                     },
                     ..Default::default()
                 };
-                let mut full = vec![0u8; (full_width * full_height * 4) as usize];
-                GetDIBits(
+                let mut bgra = vec![0u8; (width * height * 4) as usize];
+                let copied = GetDIBits(
                     memory,
                     bitmap,
                     0,
-                    full_height as u32,
-                    Some(full.as_mut_ptr().cast()),
+                    height as u32,
+                    Some(bgra.as_mut_ptr().cast()),
                     &mut info,
                     DIB_RGB_COLORS,
                 );
-                SelectObject(memory, previous);
                 let _ = DeleteObject(bitmap.into());
                 let _ = DeleteDC(memory);
                 ReleaseDC(None, screen);
-                if printed == 0 {
+                if !printed.as_bool() {
                     return Err("PrintWindow failed".into());
                 }
-                let mut bgra = Vec::with_capacity((width * height * 4) as usize);
-                for row in 0..height {
-                    let start = (((row + dy) * full_width + dx) * 4) as usize;
-                    bgra.extend_from_slice(&full[start..start + (width * 4) as usize]);
+                if copied != height {
+                    return Err(format!("GetDIBits copied {copied} of {height} client rows"));
                 }
                 Ok(Shot {
                     width,
@@ -275,6 +262,7 @@ mod native {
         Sweeping {
             since: Instant,
             started: u64,
+            sampled: u64,
             pairs: Vec<([u8; 3], [u8; 3])>,
         },
         Done,
@@ -423,6 +411,7 @@ mod native {
                             Phase::Sweeping {
                                 since: now,
                                 started: self.completed,
+                                sampled: self.completed,
                                 pairs: Vec::new(),
                             }
                         }
@@ -431,16 +420,21 @@ mod native {
                 Phase::Sweeping {
                     since,
                     started,
+                    sampled,
                     mut pairs,
                 } => {
-                    if let Ok(shot) = Shot::take(hwnd) {
-                        pairs.push(shot.backdrop());
+                    if self.completed > sampled {
+                        match Shot::take(hwnd) {
+                            Ok(shot) => pairs.push(shot.backdrop()),
+                            Err(error) => self.fail(error),
+                        }
                     }
                     match now.saturating_duration_since(since) >= SWEEP + Duration::from_millis(600)
                     {
                         false => Phase::Sweeping {
                             since,
                             started,
+                            sampled: self.completed,
                             pairs,
                         },
                         true => {
@@ -468,7 +462,8 @@ mod native {
                                 .is_some_and(|(near, far)| red(near) || (blue(near) && red(far)))
                             {
                                 self.fail(format!(
-                                    "transition did not start on the old frame: {first:?}"
+                                    "transition did not start on the old frame: {:?}",
+                                    &pairs[..pairs.len().min(10)]
                                 ));
                             }
                             if !last.is_some_and(|(near, far)| blue(near) && blue(far)) {

@@ -118,7 +118,8 @@ jobs:
         name: pinned DejaVu fonts (the faces fonts-dejavu-core gives the Linux leg)
         if: runner.os == 'macOS'
         run: |
-          curl --fail --retry 3 -sSL -o "$RUNNER_TEMP/dejavu.tar.bz2" https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2
+          curl --fail --retry 3 --retry-all-errors -sSL -o "$RUNNER_TEMP/dejavu.tar.bz2" \
+            "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2?run=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           echo "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7  $RUNNER_TEMP/dejavu.tar.bz2" | shasum -a 256 --check
           mkdir -p "$RUNNER_TEMP/fonts"
           tar -xjf "$RUNNER_TEMP/dejavu.tar.bz2" -C "$RUNNER_TEMP/fonts" --strip-components 2 \

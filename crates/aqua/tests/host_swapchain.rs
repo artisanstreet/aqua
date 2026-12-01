@@ -585,7 +585,10 @@ mod native {
     fn child(out: String) {
         unsafe { std::env::set_var("AQUA_RENDER_WHEN_COVERED", "1") };
         unsafe { std::env::set_var("AQUA_SMOKE_MS", "30000") };
-        let mut config = AquaConfig::default();
+        let mut config = AquaConfig {
+            vsync: true,
+            ..AquaConfig::default()
+        };
         config.window.title = "aqua host swapchain".into();
         config.window.inner_size = LogicalSize::new(f64::from(WIDTH), f64::from(HEIGHT));
         let aqua = Aqua::new(config).expect("aqua");

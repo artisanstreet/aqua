@@ -409,7 +409,7 @@ mod semantics {
     use aqua_protocol::{A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yScroll};
     use aqua_runtime::{PopupOptions, Runtime};
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::ui::{Box as UiBox, Scroll, Text};
+    use aqua_ui::element::ui::{Container, Scroll, Text};
     use aqua_ui::style::{px, Axis, Style};
     use aqua_ui::tree::AccessibilityRequest;
     use std::cell::RefCell;
@@ -436,9 +436,9 @@ mod semantics {
         runtime.set_viewport(300.0, 200.0, 1.0);
         runtime
             .mount(|_| {
-                UiBox::new()
+                Container::new()
                     .child(
-                        UiBox::new()
+                        Container::new()
                             .style(Style::new().width(px(60.0)).height(px(20.0)))
                             .build()
                             .role(Role::Button)
@@ -455,7 +455,7 @@ mod semantics {
         let dialog = runtime
             .open_popup(
                 owner,
-                UiBox::new()
+                Container::new()
                     .style(Style::new().width(px(120.0)).height(px(80.0)))
                     .child(Text::builder().arg("Delete this thread?").build())
                     .build()
@@ -481,7 +481,7 @@ mod semantics {
         let sink = Rc::clone(&seen);
         runtime
             .mount(move |_| {
-                UiBox::new()
+                Container::new()
                     .style(Style::new().width(px(100.0)).height(px(20.0)))
                     .build()
                     .role(Role::Slider)
@@ -528,7 +528,7 @@ mod semantics {
                 Scroll::new()
                     .style(Style::new().width(px(200.0)).height(px(100.0)))
                     .child(
-                        UiBox::new()
+                        Container::new()
                             .style(
                                 Style::new()
                                     .axis(Axis::Column)
@@ -537,7 +537,7 @@ mod semantics {
                                     .flex_shrink(0.0),
                             )
                             .children((0..20).map(|row| {
-                                UiBox::new()
+                                Container::new()
                                     .style(
                                         Style::new()
                                             .width(px(200.0))
@@ -646,7 +646,7 @@ mod links {
     use aqua_protocol::{A11yAction, A11yActionData, A11yActionRequest};
     use aqua_runtime::Runtime;
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::ui::{Box as UiBox, Text};
+    use aqua_ui::element::ui::{Container, Text};
     use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
     use aqua_ui::style::{px, Style};
     use std::cell::RefCell;
@@ -675,9 +675,9 @@ mod links {
         runtime.set_viewport(400.0, 200.0, 1.0);
         runtime
             .mount(move |_| {
-                UiBox::new()
+                Container::new()
                     .child(
-                        UiBox::new()
+                        Container::new()
                             .style(Style::new().width(px(40.0)).height(px(20.0)))
                             .build()
                             .aria_label("Before")
@@ -705,7 +705,7 @@ mod links {
                             ),
                     )
                     .child(
-                        UiBox::new()
+                        Container::new()
                             .style(Style::new().width(px(40.0)).height(px(20.0)))
                             .build()
                             .aria_label("After")

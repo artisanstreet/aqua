@@ -131,14 +131,14 @@ impl super::UiTree {
         &self,
         node: aqua_core::NodeId,
         own: Option<aqua_core::Oklch>,
-        own_gpui: Option<Option<aqua_core::GpuiHsla>>,
-        own_source: Option<Option<aqua_core::GpuiTextColor>>,
+        own_encoded: Option<Option<aqua_core::Hsla>>,
+        own_source: Option<Option<aqua_core::HslTextColor>>,
     ) {
         let unchanged = self.pending_commands() == 0
             && self.interaction.nodes.get(&node).is_some_and(|entry| {
                 entry.color_registered
                     && entry.own_color == own
-                    && entry.own_gpui_color == own_gpui
+                    && entry.own_hsla_color == own_encoded
                     && entry.own_source_color == own_source
             });
         if !unchanged {
@@ -146,7 +146,7 @@ impl super::UiTree {
                 .interaction(InteractionCommand::TypographyColor {
                     node,
                     own,
-                    own_gpui,
+                    own_encoded,
                     own_source,
                 });
         }
@@ -205,8 +205,8 @@ pub enum InteractionCommand {
     TypographyColor {
         node: aqua_core::NodeId,
         own: Option<aqua_core::Oklch>,
-        own_gpui: Option<Option<aqua_core::GpuiHsla>>,
-        own_source: Option<Option<aqua_core::GpuiTextColor>>,
+        own_encoded: Option<Option<aqua_core::Hsla>>,
+        own_source: Option<Option<aqua_core::HslTextColor>>,
     },
     Semantics {
         node: aqua_core::NodeId,
@@ -235,8 +235,8 @@ struct RetainedInteraction {
     semantics: InteractionSemantics,
     color_registered: bool,
     own_color: Option<aqua_core::Oklch>,
-    own_gpui_color: Option<Option<aqua_core::GpuiHsla>>,
-    own_source_color: Option<Option<aqua_core::GpuiTextColor>>,
+    own_hsla_color: Option<Option<aqua_core::Hsla>>,
+    own_source_color: Option<Option<aqua_core::HslTextColor>>,
 }
 
 impl RetainedInteraction {
@@ -541,7 +541,7 @@ impl super::UiTree {
         if let Some(entry) = store.nodes.get_mut(&node) {
             entry.color_registered = true;
             entry.own_color = Some(color);
-            entry.own_gpui_color = Some(None);
+            entry.own_hsla_color = Some(None);
             entry.own_source_color = Some(None);
             self.refresh_interaction_colors(&store, node);
         } else if let Some(super::NodeKind::Text(text)) =
@@ -601,7 +601,7 @@ impl super::UiTree {
                             semantics: InteractionSemantics::default(),
                             color_registered: false,
                             own_color: None,
-                            own_gpui_color: None,
+                            own_hsla_color: None,
                             own_source_color: None,
                         });
                     if style_colors(&entry.refinement()) != (None, None, None) {
@@ -694,16 +694,16 @@ impl super::UiTree {
             InteractionCommand::TypographyColor {
                 node,
                 own,
-                own_gpui,
+                own_encoded,
                 own_source,
             } => {
-                if own.is_some() || own_gpui.is_some() || own_source.is_some() {
+                if own.is_some() || own_encoded.is_some() || own_source.is_some() {
                     self.invalidate_bindings(node);
                 }
                 if let Some(entry) = store.nodes.get_mut(&node) {
                     entry.color_registered = true;
                     entry.own_color = own;
-                    entry.own_gpui_color = own_gpui;
+                    entry.own_hsla_color = own_encoded;
                     entry.own_source_color = own_source;
                 }
                 if self.has_interaction_color(&store, node) {
@@ -785,14 +785,14 @@ impl super::UiTree {
         let resolve = |node: aqua_core::NodeId,
                        inherited: (
             aqua_core::Oklch,
-            Option<aqua_core::GpuiHsla>,
-            Option<aqua_core::GpuiTextColor>,
+            Option<aqua_core::Hsla>,
+            Option<aqua_core::HslTextColor>,
         )| {
             store.nodes.get(&node).map_or(inherited, |entry| {
-                let (color, gpui_color, source_color) = style_colors(&entry.refinement());
+                let (color, hsla_color, source_color) = style_colors(&entry.refinement());
                 (
                     color.or(entry.own_color).unwrap_or(inherited.0),
-                    gpui_color.or(entry.own_gpui_color).unwrap_or(inherited.1),
+                    hsla_color.or(entry.own_hsla_color).unwrap_or(inherited.1),
                     source_color
                         .or(entry.own_source_color)
                         .unwrap_or(inherited.2),
@@ -810,7 +810,7 @@ impl super::UiTree {
                 continue;
             };
             let children = record.children.clone();
-            let gpui_color = color.1.map(|value| [value.h, value.s, value.l, value.a]);
+            let hsla_color = color.1.map(|value| [value.h, value.s, value.l, value.a]);
             let source_color = color.2.map(|value| {
                 [
                     value.hue_degrees,
@@ -823,7 +823,7 @@ impl super::UiTree {
                 .nodes
                 .get(&node)
                 .is_some_and(|entry| entry.color_registered)
-                && matches!(&record.kind, super::NodeKind::Text(text) if text.color != color.0 || text.text_style.gpui_color != gpui_color || text.text_style.gpui_source_color != source_color);
+                && matches!(&record.kind, super::NodeKind::Text(text) if text.color != color.0 || text.text_style.hsla_color != hsla_color || text.text_style.hsl_color != source_color);
             pending.extend(children.into_iter().map(|child| (child, color)));
             if !change {
                 continue;
@@ -832,8 +832,8 @@ impl super::UiTree {
                 self.get_mut(node).map(|record| &mut record.kind)
             {
                 text.color = color.0;
-                text.text_style.gpui_color = gpui_color;
-                text.text_style.gpui_source_color = source_color;
+                text.text_style.hsla_color = hsla_color;
+                text.text_style.hsl_color = source_color;
             }
         }
     }
@@ -843,20 +843,20 @@ fn style_colors(
     style: &Style,
 ) -> (
     Option<aqua_core::Oklch>,
-    Option<Option<aqua_core::GpuiHsla>>,
-    Option<Option<aqua_core::GpuiTextColor>>,
+    Option<Option<aqua_core::Hsla>>,
+    Option<Option<aqua_core::HslTextColor>>,
 ) {
-    let gpui = style.gpui_text_color_opt().or_else(|| {
+    let encoded = style.hsla_text_color_opt().or_else(|| {
         style.text_style_opt().and_then(|text| {
-            text.gpui_color
-                .map(|[h, s, l, a]| Some(aqua_core::GpuiHsla { h, s, l, a }))
+            text.hsla_color
+                .map(|[h, s, l, a]| Some(aqua_core::Hsla { h, s, l, a }))
         })
     });
-    let source = style.gpui_source_text_color_opt().or_else(|| {
+    let source = style.hsl_text_color_opt().or_else(|| {
         style.text_style_opt().and_then(|text| {
-            text.gpui_source_color
+            text.hsl_color
                 .map(|[hue_degrees, saturation, lightness, alpha]| {
-                    Some(aqua_core::GpuiTextColor {
+                    Some(aqua_core::HslTextColor {
                         hue_degrees,
                         saturation,
                         lightness,
@@ -865,5 +865,5 @@ fn style_colors(
                 })
         })
     });
-    (style.text_color_opt(), gpui, source)
+    (style.text_color_opt(), encoded, source)
 }

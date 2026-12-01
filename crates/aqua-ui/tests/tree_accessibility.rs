@@ -1,7 +1,7 @@
 use aqua_core::Role;
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::Box;
+use aqua_ui::element::Container;
 use aqua_ui::tree::UiTree;
 
 #[test]
@@ -10,7 +10,7 @@ fn keyed_tree_item_refresh_updates_and_removes_level_and_expansion() {
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
     let item = |level| {
-        Box::new()
+        Container::new()
             .build()
             .with_key("item")
             .role(Role::TreeItem)
@@ -19,7 +19,7 @@ fn keyed_tree_item_refresh_updates_and_removes_level_and_expansion() {
             .aria_expanded(true)
     };
     let root = |child| {
-        Box::new()
+        Container::new()
             .child(child)
             .build()
             .role(Role::Tree)
@@ -44,7 +44,10 @@ fn keyed_tree_item_refresh_updates_and_removes_level_and_expansion() {
     view.set_content(
         &mut tree,
         vec![root(
-            Box::new().build().with_key("item").role(Role::TreeItem),
+            Container::new()
+                .build()
+                .with_key("item")
+                .role(Role::TreeItem),
         )],
     )
     .unwrap();

@@ -63,7 +63,7 @@ pub fn when(
     yes: impl Fn(&Scope) -> Element + 'static,
     no: impl Fn(&Scope) -> Element + 'static,
 ) -> Element {
-    crate::element::ui::Box::new()
+    crate::element::ui::Container::new()
         .style(crate::style::Style::new().opacity(1.0))
         .build()
         .install(Conditional {
@@ -86,7 +86,7 @@ impl MountBinding for Conditional {
         tree.install_region(
             node,
             Box::new(MountedConditional {
-                source: self.source.clone(),
+                source: self.source,
                 yes: self.yes.clone(),
                 no: self.no.clone(),
                 owner: scope.clone(),
@@ -178,6 +178,26 @@ impl Drop for MountedConditional {
         if let Some((_, _, view)) = self.current.take() {
             view.dispose();
         }
+    }
+}
+
+pub struct When;
+
+impl When {
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "When constructs a conditional Element directly"
+    )]
+    pub fn new<Y, N>(
+        source: ReadSignal<bool>,
+        yes: impl Fn(&Scope) -> Y + 'static,
+        no: impl Fn(&Scope) -> N + 'static,
+    ) -> Element
+    where
+        Y: Into<Element>,
+        N: Into<Element>,
+    {
+        when(source, move |s| yes(s).into(), move |s| no(s).into())
     }
 }
 

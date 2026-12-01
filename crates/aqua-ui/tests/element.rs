@@ -38,7 +38,7 @@ fn converted(colors: &[[u8; 3]]) -> Vec<Oklch> {
 }
 
 fn grid(width: u32, colors: &[Oklch]) -> Element {
-    ui::Box::new()
+    ui::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Column)
@@ -46,7 +46,7 @@ fn grid(width: u32, colors: &[Oklch]) -> Element {
                 .height(px((colors.len() / width as usize) as f32)),
         )
         .children(colors.chunks_exact(width as usize).map(|row| {
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Row)
@@ -55,7 +55,7 @@ fn grid(width: u32, colors: &[Oklch]) -> Element {
                         .flex_shrink(0.0),
                 )
                 .children(row.iter().map(|color| {
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(
                             Style::new()
                                 .width(px(1.0))
@@ -114,20 +114,23 @@ fn invalid_later_sibling_does_not_commit_earlier_paint_changes() {
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
     let content = |first, second| {
-        vec![ui::Box::new()
-            .child(ui::Box::new().fill(first).build())
+        vec![ui::Container::new()
+            .child(ui::Container::new().fill(first).build())
             .child(second)
             .build()]
     };
     let root = view
         .set_content(
             &mut tree,
-            content(Oklch::BLACK, ui::Box::new().fill(Oklch::BLACK).build()),
+            content(
+                Oklch::BLACK,
+                ui::Container::new().fill(Oklch::BLACK).build(),
+            ),
         )
         .unwrap()[0];
     tree.drain_commands();
     let first = tree.get(root).unwrap().children[0];
-    let invalid = ui::Box::new()
+    let invalid = ui::Container::new()
         .style(Style::new().transform(Transform2D {
             a: 0.0,
             b: 0.0,
@@ -149,8 +152,13 @@ fn reordered_boxes_keep_their_keyed_identity() {
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
     let content = |keys: [u32; 2]| {
-        vec![ui::Box::new()
-            .children(keys.map(|key| ui::Box::new().fill(Oklch::BLACK).build().with_key(key)))
+        vec![ui::Container::new()
+            .children(keys.map(|key| {
+                ui::Container::new()
+                    .fill(Oklch::BLACK)
+                    .build()
+                    .with_key(key)
+            }))
             .build()]
     };
     let root = view.set_content(&mut tree, content([1, 2])).unwrap()[0];
@@ -172,7 +180,7 @@ fn layout_reuse_survives_eviction_and_out_of_band_changes() {
     let content = |first| {
         let children = (0..45)
             .map(|index| {
-                ui::Box::new()
+                ui::Container::new()
                     .style(
                         Style::new()
                             .width(px(10.0 + index as f32))
@@ -187,7 +195,7 @@ fn layout_reuse_survives_eviction_and_out_of_band_changes() {
             .next()
             .unwrap()
             .style(Style::new().width(px(first)));
-        vec![ui::Box::new()
+        vec![ui::Container::new()
             .style(Style::new().width(px(4000.0)).height(px(10.0)))
             .child(first)
             .children(children)

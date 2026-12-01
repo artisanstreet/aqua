@@ -1,3 +1,4 @@
+#[cfg(feature = "legacy-hlsl")]
 mod compile;
 mod custom;
 pub(crate) mod debug;

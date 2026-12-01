@@ -20,12 +20,12 @@ if ! command -v spirv-val >/dev/null 2>&1; then
   report missing spirv-val "install spirv-tools"
 elif [[ -z "$dxc" || "$dxc" == *.exe ]]; then
   report missing "dxc with SPIR-V codegen" "set AQUA_DXC_SPIRV to a Linux dxc; the Windows SDK dxc.exe has no SPIR-V backend"
-elif "$dxc" -spirv -fspv-target-env=vulkan1.1 -fvk-use-dx-layout -T ps_6_0 -E ps_quad \
-  "$root/crates/aqua-shaders/hlsl/quad.hlsl" -Fo "$work/ps_quad.spv" >"$work/dxc.log" 2>&1 &&
-  spirv-val --target-env vulkan1.1 "$work/ps_quad.spv" >>"$work/dxc.log" 2>&1; then
+elif "$dxc" -spirv -fspv-target-env=vulkan1.1 -fvk-use-dx-layout -T ps_6_0 -E winter_sky \
+  "$root/crates/aqua-gpu-vulkan/tests/fixtures/editor/winter_sky.hlsl" -Fo "$work/winter_sky.spv" >"$work/dxc.log" 2>&1 &&
+  spirv-val --target-env vulkan1.1 "$work/winter_sky.spv" >>"$work/dxc.log" 2>&1; then
   report ok "dxc -spirv ($("$dxc" --version 2>&1 | head -n1)) and spirv-val"
 else
-  report missing "dxc with SPIR-V codegen" "$dxc could not compile ps_quad to valid SPIR-V: $(head -n3 "$work/dxc.log" | tr '\n' ' ')"
+  report missing "dxc with SPIR-V codegen" "$dxc could not compile winter_sky to valid SPIR-V: $(head -n3 "$work/dxc.log" | tr '\n' ' ')"
 fi
 
 dxcompiler=${AQUA_DXCOMPILER:-}

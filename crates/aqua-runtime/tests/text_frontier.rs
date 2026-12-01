@@ -1,6 +1,6 @@
 use aqua_runtime::{PopupOptions, Runtime};
 use aqua_text::{CaretAffinity, SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box, Text};
+use aqua_ui::element::ui::{Container, Text};
 use aqua_ui::style::{px, Style};
 use aqua_ui::tree::NodeKind;
 
@@ -61,13 +61,13 @@ fn retained_frontier_checks_boundaries_refresh_and_removed_nodes() {
 fn retained_frontier_supports_popup_text_after_frame_and_fails_after_close() {
     let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
     app.set_viewport(300.0, 200.0, 1.0);
-    app.mount(|_| Box::new().build()).unwrap();
+    app.mount(|_| Container::new().build()).unwrap();
     app.build_frame().unwrap();
     let owner = app.tree().root().unwrap();
     let popup = app
         .open_popup(
             owner,
-            Box::new()
+            Container::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .child(Text::new("popup\nline").multiline(true).build())
                 .build(),

@@ -110,8 +110,7 @@ Pure (no I/O, no clock, no threads; unsafe forbidden except aqua-kernels)
   aqua-runtime       sans-IO frame pipeline (Runtime) and render side (RenderSide)
   aqua-kernels       audited unsafe/SIMD kernels, each with a safe reference twin
 Adapters
-  aqua-gpu-d3d11     GpuBackend on Direct3D 11, the Windows default (decided 2026-11-05)
-  aqua-gpu-d3d12     GpuBackend on Direct3D 12, stashed: compiles and is selectable, not the default
+  aqua-gpu-d3d11     GpuBackend on Direct3D 11, the Windows backend
   aqua-gpu-vulkan    GpuBackend on Vulkan for Linux: offscreen and Wayland window surfaces, custom HLSL passes compiled at run time through libdxcompiler, lavapipe as the test device (14.LW)
   aqua-gpu-metal     GpuBackend on Metal for macOS: objc2-metal, MSL built from the shared HLSL, offscreen and CAMetalLayer window surfaces with owed-frame pacing, custom HLSL passes compiled at run time through libdxcompiler and the SPIRV-Cross C library, the runner's paravirtual device as the test device (14.MA)
   aqua-gpu-ref       GpuBackend on the CPU: the oracle, headless tests, CI
@@ -128,7 +127,8 @@ Adapters
   aqua-a11y-ax       NSAccessibility through accesskit_macos, answering the AppKit view's accessibility calls, fed from the shared bridge (14.MA)
   aqua-portal        Linux desktop services over D-Bus: portal settings, open and reveal, notifications, launcher badge (14.LW)
   aqua-fonts-system  system font enumeration (Windows font directories, fontconfig on Linux, Core Text on macOS), fallback, memory-mapped font files
-  aqua-shaders       build-time HLSL compilation to DXIL (dxc), DXBC SM 5.0 (fxc), SPIR-V (dxc, 14.LW) and MSL (SPIR-V through SPIRV-Cross, 14.MA)
+  aqua-shader-build  build-time WGSL compiler via naga to SPIR-V, MSL and HLSL SM 5.0
+  aqua-shaders       build-time WGSL compilation via naga to DXBC SM 5.0 (D3D11), SPIR-V (Vulkan) and MSL (Metal)
   aqua-transport     SPSC ring, render thread, GpuRenderHost, inspector socket
   aqua-oracle-dwrite DirectWrite, test-only, text pixel diffs
   aqua-avif          still AVIF decode through rav1d (unsafe FFI, decoder threads); aqua-media is its only user

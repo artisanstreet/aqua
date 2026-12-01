@@ -6,7 +6,7 @@ use aqua_text::{SharedFonts, SharedRuns};
 fn focused_field() -> (UiApp, aqua_reactive::ReadSignal<String>) {
     let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
     let (read, write) = app.scope().signal(String::new());
-    app.mount(|_| Text::builder().bind((read.clone(), write)).build())
+    app.mount(|_| Text::builder().bind((read, write)).build())
         .unwrap();
     let node = app.tree().root().unwrap();
     app.tree_mut().set_focused(Some(node));

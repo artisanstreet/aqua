@@ -87,17 +87,17 @@ fn backgrounds_follow_pinned_reference_painter_for_clusters_bidi_and_wraps() {
     let fixtures = [
         vec![
             StyledSpan::plain("a"),
-            StyledSpan::plain("\u{301}").gpui_background(red),
-            StyledSpan::plain("bc").gpui_background(blue),
+            StyledSpan::plain("\u{301}").background_paint(red),
+            StyledSpan::plain("bc").background_paint(blue),
         ],
         vec![
-            StyledSpan::plain("אב").gpui_background(red),
-            StyledSpan::plain("גד").gpui_background(blue),
+            StyledSpan::plain("אב").background_paint(red),
+            StyledSpan::plain("גד").background_paint(blue),
         ],
         vec![
             StyledSpan::plain("first "),
-            StyledSpan::plain("a long colored run crossing wrapped lines").gpui_background(red),
-            StyledSpan::plain(" end").gpui_background(blue),
+            StyledSpan::plain("a long colored run crossing wrapped lines").background_paint(red),
+            StyledSpan::plain(" end").background_paint(blue),
         ],
     ];
     let mut fonts = FontManager::new();
@@ -109,7 +109,7 @@ fn backgrounds_follow_pinned_reference_painter_for_clusters_bidi_and_wraps() {
         let shaped = layout.layout(&mut fonts);
         assert!(shaped.lines.iter().any(|line| !line.glyphs.is_empty()));
         assert_eq!(
-            layout.gpui_backgrounds().unwrap(),
+            layout.background_paints().unwrap(),
             source_backgrounds(&shaped, &spans)
         );
     }

@@ -3,7 +3,7 @@
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use aqua::{
-    ui::{Box as UiBox, Button, Text},
+    ui::{Button, Container, Text},
     UiApp,
 };
 use aqua_a11y_uia::{build_tree_update, pack_node_id, A11yBridge};
@@ -18,15 +18,15 @@ fn native_value_and_invoke_requests_update_the_real_bound_field_and_button() {
     let pressed = Rc::new(Cell::new(0));
     let callback = pressed.clone();
     app.mount(|_| {
-        UiBox::new()
+        Container::new()
             .child(
                 Text::builder()
-                    .bind((read.clone(), write))
+                    .bind((read, write))
                     .placeholder("Message")
                     .build(),
             )
             .child(
-                Button::new()
+                Button::builder()
                     .on_activate(move || callback.set(callback.get() + 1))
                     .child(Text::builder().arg("Send").build())
                     .build(),

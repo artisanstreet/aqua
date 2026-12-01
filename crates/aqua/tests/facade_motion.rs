@@ -39,7 +39,7 @@ fn runtime() -> Runtime {
 }
 
 fn root(children: impl IntoIterator<Item = Element>) -> Element {
-    Aqua::Box()
+    aqua::ui::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Column)
@@ -134,10 +134,10 @@ fn animate_retargets_once_and_the_render_side_interpolates() {
     let (on, set_on) = runtime.scope().signal(false);
     runtime
         .mount_reactive((on,), |(on,)| {
-            root([Aqua::Box()
+            root([aqua::ui::Container::new()
                 .style(Style::new().width(px(100.0)).height(px(40.0)))
                 .fill(if on { blue() } else { red() })
-                .animate(Aqua::Animate().fill(FADE))
+                .animate(aqua::motion::Animate::new().fill(FADE))
                 .build()])
         })
         .unwrap();
@@ -169,7 +169,7 @@ fn nodes_without_animate_change_instantly() {
     let (on, set_on) = runtime.scope().signal(false);
     runtime
         .mount_reactive((on,), |(on,)| {
-            root([Aqua::Box()
+            root([aqua::ui::Container::new()
                 .style(Style::new().width(px(100.0)).height(px(40.0)))
                 .fill(if on { blue() } else { red() })
                 .build()])
@@ -190,10 +190,10 @@ fn list_app() -> (UiApp, aqua_reactive::WriteSignal<Vec<u32>>) {
     runtime
         .mount_reactive((rows,), |(rows,)| {
             root(rows.iter().map(|id| {
-                Aqua::Box()
+                aqua::ui::Container::new()
                     .style(Style::new().width(px(100.0)).height(px(20.0)))
                     .fill(red())
-                    .presence(Aqua::Presence().enter(FADE).exit(FADE))
+                    .presence(aqua::motion::Presence::new().enter(FADE).exit(FADE))
                     .build()
                     .with_key(*id)
             }))
@@ -241,12 +241,12 @@ fn presence_enter_skips_first_mount_and_fades_later_arrivals() {
 #[test]
 fn motion_kit_tokens_resolve_through_a_theme() {
     const SLOW: aqua::MotionToken = aqua::MotionToken::new("slow");
-    let quick = Aqua::Motion().tween(0.1, Easing::EaseOut);
-    let springy = Aqua::Motion().spring(aqua::SpringParams::SNAPPY);
-    let theme = Aqua::Motion().theme(Motion::INSTANT).with(SLOW, quick);
+    let quick = aqua::MotionKit.tween(0.1, Easing::EaseOut);
+    let springy = aqua::MotionKit.spring(aqua::SpringParams::SNAPPY);
+    let theme = aqua::MotionKit.theme(Motion::INSTANT).with(SLOW, quick);
     assert_eq!(theme.resolve(SLOW.into()), quick);
     assert_eq!(theme.resolve(springy.into()), springy);
-    assert_eq!(Aqua::Motion().token("slow"), SLOW);
+    assert_eq!(aqua::MotionKit.token("slow"), SLOW);
     let retuned = theme.clone().with(SLOW, springy);
     assert_eq!(retuned.resolve(SLOW.into()), springy);
     assert_ne!(theme, retuned);
@@ -258,11 +258,11 @@ fn every_window_gets_its_own_runtime() {
     let second = AquaWindowId::new(2).unwrap();
     let mut first_runtime = runtime();
     first_runtime
-        .mount(|_| root([Aqua::Text("first").build()]))
+        .mount(|_| root([aqua::ui::Text::new("first").build()]))
         .unwrap();
     let mut app = UiApp::from_runtime(first_runtime).with_window_factory(|_| {
         let mut runtime = runtime();
-        runtime.mount(|_| root([Aqua::Text("second").build()]))?;
+        runtime.mount(|_| root([aqua::ui::Text::new("second").build()]))?;
         Ok(runtime)
     });
     let mut aqua = Aqua::new(AquaConfig::default()).unwrap();

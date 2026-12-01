@@ -136,7 +136,7 @@ impl ReactivePopup {
             subscribe: Rc::new(move |scope, pending| {
                 let render = render.clone();
                 let declared = deps.clone();
-                scope.effect(deps.clone(), move |values| {
+                scope.effect_tuple(deps.clone(), move |values| {
                     *pending.borrow_mut() =
                         Some(aqua_reactive::read_check::render_scope(&declared, || {
                             render(values)

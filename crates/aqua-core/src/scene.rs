@@ -113,17 +113,17 @@ pub struct SnapshotTransition {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiSnapshotTransition {
+pub struct HslaSnapshotTransition {
     pub duration: std::time::Duration,
     pub band: f32,
-    pub shimmer: crate::GpuiHsla,
+    pub shimmer: crate::Hsla,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiSourceSnapshotTransition {
+pub struct HslSnapshotTransition {
     pub duration: std::time::Duration,
     pub band: f32,
-    pub shimmer: crate::GpuiTextColor,
+    pub shimmer: crate::HslTextColor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,16 +135,16 @@ pub struct TextColorMap {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiTextColorMap {
+pub struct HslTextColorMap {
     pub bounds: Rect,
     pub phase: f32,
     pub spread: f32,
-    pub target: crate::GpuiTextColor,
+    pub target: crate::HslTextColor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiTextShimmer {
-    pub map: GpuiTextColorMap,
+pub struct HslTextShimmer {
+    pub map: HslTextColorMap,
     pub key: u64,
     pub duration: std::time::Duration,
     pub delay: std::time::Duration,
@@ -154,16 +154,16 @@ pub struct GpuiTextShimmer {
 pub struct TextShimmer {
     pub key: u64,
     pub spread: f32,
-    pub target: crate::GpuiTextColor,
+    pub target: crate::HslTextColor,
     pub duration: std::time::Duration,
     pub delay: std::time::Duration,
 }
 
 impl TextShimmer {
     #[must_use]
-    pub const fn over(self, bounds: Rect) -> GpuiTextShimmer {
-        GpuiTextShimmer {
-            map: GpuiTextColorMap {
+    pub const fn over(self, bounds: Rect) -> HslTextShimmer {
+        HslTextShimmer {
+            map: HslTextColorMap {
                 bounds,
                 phase: 0.0,
                 spread: self.spread,
@@ -202,23 +202,23 @@ impl ShadowLayer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiShadowLayer {
+pub struct HslaShadowLayer {
     pub dx: f32,
     pub dy: f32,
     pub blur: f32,
     pub spread: f32,
     pub inset: bool,
-    pub color: crate::GpuiHsla,
+    pub color: crate::Hsla,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiSvgTransform {
+pub struct SvgTransform {
     pub scale: crate::Point,
     pub translation: crate::Point,
     pub rotation_radians: f32,
 }
 
-impl Default for GpuiSvgTransform {
+impl Default for SvgTransform {
     fn default() -> Self {
         Self {
             scale: crate::Point::new(1.0, 1.0),
@@ -228,7 +228,7 @@ impl Default for GpuiSvgTransform {
     }
 }
 
-impl GpuiShadowLayer {
+impl HslaShadowLayer {
     pub fn bounds(self, bounds: Rect) -> Rect {
         if self.inset {
             return bounds;
@@ -244,13 +244,13 @@ impl GpuiShadowLayer {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct GpuiTextSelection {
+pub struct HslaTextSelection {
     pub bytes: std::ops::Range<usize>,
-    pub ink: crate::GpuiHsla,
+    pub ink: crate::Hsla,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct GpuiTextOpacityRange {
+pub struct TextOpacityRange {
     pub bytes: std::ops::Range<usize>,
     pub opacity: f32,
 }
@@ -274,47 +274,47 @@ pub enum DisplayItem {
         target: Rect,
         transition: crate::shape::ShapeTransition,
     },
-    PushGpuiQuadPulse(GpuiQuadPulse),
-    PopGpuiQuadPulse,
-    GpuiSvg {
+    PushQuadPulse(QuadPulse),
+    PopQuadPulse,
+    SvgMask {
         bounds: Rect,
         source: std::sync::Arc<str>,
-        tint: Option<crate::GpuiHsla>,
+        tint: Option<crate::Hsla>,
         opacity: f32,
     },
-    GpuiTransformedSvg {
+    TransformedSvg {
         bounds: Rect,
         source: std::sync::Arc<str>,
-        tint: crate::GpuiHsla,
+        tint: crate::Hsla,
         opacity: f32,
-        transform: GpuiSvgTransform,
+        transform: SvgTransform,
     },
-    GpuiShadow {
+    HslaShadow {
         bounds: Rect,
         corners: crate::geometry::CornerRadii,
-        layer: GpuiShadowLayer,
+        layer: HslaShadowLayer,
     },
-    GpuiPath {
+    VectorPath {
         transformed_window_logical_bounds: Rect,
-        path: std::sync::Arc<crate::vector::GpuiPath>,
+        path: std::sync::Arc<crate::vector::VectorPath>,
     },
-    GpuiMesh {
+    TriangleMesh {
         bounds: Rect,
         corners: crate::geometry::CornerRadii,
-        mesh: std::sync::Arc<crate::gpui_mesh::GpuiMesh>,
-        style: crate::gpui_mesh::GpuiMeshStyle,
+        mesh: std::sync::Arc<crate::triangle_mesh::TriangleMesh>,
+        style: crate::triangle_mesh::MeshStyle,
     },
-    GpuiBorder {
+    HslaBorder {
         bounds: Rect,
         corners: crate::geometry::CornerRadii,
         widths: crate::geometry::Insets,
-        color: crate::GpuiHsla,
+        color: crate::Hsla,
         dashed: bool,
     },
-    GpuiBackground {
+    BackgroundPaint {
         bounds: Rect,
         corners: crate::geometry::CornerRadii,
-        background: crate::GpuiBackground,
+        background: crate::BackgroundPaint,
     },
     Quad {
         bounds: Rect,
@@ -335,17 +335,17 @@ pub enum DisplayItem {
     },
     PushTextColorMap(TextColorMap),
     PopTextColorMap,
-    PushGpuiTextColorMap(GpuiTextColorMap),
-    PushGpuiTextShimmer(GpuiTextShimmer),
-    PopGpuiTextColorMap,
-    PushGpuiTextColor(crate::GpuiHsla),
-    PopGpuiTextColor,
-    PushGpuiTextOpacity(std::sync::Arc<[GpuiTextOpacityRange]>),
-    PopGpuiTextOpacity,
-    PushGpuiTextSelection(GpuiTextSelection),
-    PopGpuiTextSelection,
-    PushGpuiSourceTextColor(crate::GpuiTextColor),
-    PopGpuiSourceTextColor,
+    PushHslTextColorMap(HslTextColorMap),
+    PushHslTextShimmer(HslTextShimmer),
+    PopHslTextColorMap,
+    PushHslTextColor(crate::Hsla),
+    PopHslTextColor,
+    PushTextOpacity(std::sync::Arc<[TextOpacityRange]>),
+    PopTextOpacity,
+    PushHslaTextSelection(HslaTextSelection),
+    PopHslaTextSelection,
+    PushSourceHslTextColor(crate::HslTextColor),
+    PopSourceHslTextColor,
     PushContentBlur {
         bounds: Rect,
         radius: f32,
@@ -389,7 +389,7 @@ pub enum DisplayItem {
         /// Uniform corner radius.
         radius: f32,
     },
-    PushGpuiContentMask {
+    PushContentMask {
         bounds: Rect,
     },
     /// End the innermost clip.
@@ -405,7 +405,7 @@ pub enum DisplayItem {
     },
     BackdropBlurPath {
         transformed_window_logical_bounds: Rect,
-        path: std::sync::Arc<crate::vector::GpuiPath>,
+        path: std::sync::Arc<crate::vector::VectorPath>,
         radius: f32,
     },
     /// In-app backdrop blur of content behind this rect.
@@ -443,7 +443,7 @@ pub enum DisplayItem {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct GpuiQuadPulse {
+pub struct QuadPulse {
     pub start_ms: u32,
     pub period_ms: u32,
     pub min_opacity: f32,
@@ -503,7 +503,7 @@ impl DisplayItem {
         match self {
             DisplayItem::SrgbaRect { bounds, .. } => Some(*bounds),
             DisplayItem::Shadow { bounds, layer, .. } => Some(layer.bounds(*bounds)),
-            DisplayItem::GpuiShadow { bounds, layer, .. } => Some(layer.bounds(*bounds)),
+            DisplayItem::HslaShadow { bounds, layer, .. } => Some(layer.bounds(*bounds)),
             DisplayItem::Rect { bounds, shadow, .. } => {
                 let mut r = *bounds;
                 if let Some((ox, oy, blur, _)) = shadow {
@@ -518,7 +518,7 @@ impl DisplayItem {
                 }
                 Some(r)
             }
-            DisplayItem::GpuiPath {
+            DisplayItem::VectorPath {
                 transformed_window_logical_bounds,
                 ..
             }
@@ -526,19 +526,19 @@ impl DisplayItem {
                 transformed_window_logical_bounds,
                 ..
             } => Some(*transformed_window_logical_bounds),
-            DisplayItem::GpuiSvg { .. } | DisplayItem::GpuiTransformedSvg { .. } => None,
-            DisplayItem::GpuiBorder { bounds, .. }
-            | DisplayItem::GpuiMesh { bounds, .. }
+            DisplayItem::SvgMask { .. } | DisplayItem::TransformedSvg { .. } => None,
+            DisplayItem::HslaBorder { bounds, .. }
+            | DisplayItem::TriangleMesh { bounds, .. }
             | DisplayItem::Shader { bounds, .. }
             | DisplayItem::Shape { bounds, .. }
-            | DisplayItem::GpuiBackground { bounds, .. }
+            | DisplayItem::BackgroundPaint { bounds, .. }
             | DisplayItem::Quad { bounds, .. }
             | DisplayItem::PushRoundedClip { bounds, .. }
             | DisplayItem::Image { bounds, .. }
             | DisplayItem::Vector { bounds, .. }
             | DisplayItem::PushContentBlur { bounds, .. }
             | DisplayItem::PushClip { bounds, .. }
-            | DisplayItem::PushGpuiContentMask { bounds }
+            | DisplayItem::PushContentMask { bounds }
             | DisplayItem::BackdropBlurRounded { bounds, .. }
             | DisplayItem::BackdropBlur { bounds, .. }
             | DisplayItem::External { bounds, .. } => Some(*bounds),
@@ -551,19 +551,19 @@ impl DisplayItem {
             }
             DisplayItem::PushTextColorMap(_)
             | DisplayItem::PopTextColorMap
-            | DisplayItem::PushGpuiTextColorMap(_)
-            | DisplayItem::PushGpuiTextShimmer(_)
-            | DisplayItem::PopGpuiTextColorMap
-            | DisplayItem::PushGpuiTextColor(_)
-            | DisplayItem::PopGpuiTextColor
-            | DisplayItem::PushGpuiTextOpacity(_)
-            | DisplayItem::PopGpuiTextOpacity
-            | DisplayItem::PushGpuiTextSelection(_)
-            | DisplayItem::PopGpuiTextSelection
-            | DisplayItem::PushGpuiSourceTextColor(_)
-            | DisplayItem::PopGpuiSourceTextColor
-            | DisplayItem::PushGpuiQuadPulse(_)
-            | DisplayItem::PopGpuiQuadPulse
+            | DisplayItem::PushHslTextColorMap(_)
+            | DisplayItem::PushHslTextShimmer(_)
+            | DisplayItem::PopHslTextColorMap
+            | DisplayItem::PushHslTextColor(_)
+            | DisplayItem::PopHslTextColor
+            | DisplayItem::PushTextOpacity(_)
+            | DisplayItem::PopTextOpacity
+            | DisplayItem::PushHslaTextSelection(_)
+            | DisplayItem::PopHslaTextSelection
+            | DisplayItem::PushSourceHslTextColor(_)
+            | DisplayItem::PopSourceHslTextColor
+            | DisplayItem::PushQuadPulse(_)
+            | DisplayItem::PopQuadPulse
             | DisplayItem::PopContentBlur
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PopClip

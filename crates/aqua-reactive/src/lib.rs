@@ -31,7 +31,7 @@
 //! let rt = Runtime::new();
 //! let scope = rt.create_scope();
 //! let (count, set_count) = scope.signal(0);
-//! let label = scope.derive((count.clone(),), |(n,)| format!("n={n}"));
+//! let label = scope.derive_tuple((count.clone(),), |(n,)| format!("n={n}"));
 //! assert_eq!(label.get(), "n=0");
 //! set_count.set(2);
 //! assert_eq!(label.get(), "n=2");
@@ -53,7 +53,7 @@ pub use resource::{
     CompleteOutcome, FetchRequest, FetchTicket, Resource, ResourceState, StaleReason,
 };
 pub use runtime::{FlushReport, GraphError, GraphStats, Retention, Runtime, Scope};
-pub use signals::{DepTuple, EffectHandle, ReadSignal, WriteSignal};
+pub use signals::{DepTuple, Deps, EffectHandle, ReadSignal, Stored, Tracked, WriteSignal};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BindingCause {

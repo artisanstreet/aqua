@@ -28,6 +28,15 @@ pub enum ColorScheme {
     Unknown,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Vibrancy {
+    UnderWindow,
+    Sidebar,
+    Popover,
+    Menu,
+    Hud,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum WindowMaterial {
     #[default]
@@ -35,6 +44,7 @@ pub enum WindowMaterial {
     Mica,
     Acrylic,
     Tabbed,
+    Vibrancy(Vibrancy),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

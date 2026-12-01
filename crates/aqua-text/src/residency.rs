@@ -63,6 +63,20 @@ fn into_raster(image: GlyphImage) -> GlyphRaster {
             top: bitmap.top,
             coverage: bitmap.data,
         }),
+        GlyphImage::SubpixelRgb(bitmap) => {
+            let mut rgba = Vec::with_capacity(bitmap.width as usize * bitmap.height as usize * 4);
+            for rgb in bitmap.data.as_chunks::<3>().0 {
+                let alpha = rgb[0].max(rgb[1]).max(rgb[2]);
+                rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], alpha]);
+            }
+            GlyphRaster::Subpixel(ColorGlyphBitmap {
+                width: bitmap.width,
+                height: bitmap.height,
+                left: bitmap.left,
+                top: bitmap.top,
+                premultiplied_rgba: rgba,
+            })
+        }
         GlyphImage::Color(bitmap) => GlyphRaster::Color(ColorGlyphBitmap {
             width: bitmap.width,
             height: bitmap.height,
@@ -74,8 +88,24 @@ fn into_raster(image: GlyphImage) -> GlyphRaster {
 }
 
 impl GlyphResolver {
+    #[cfg(windows)]
+    pub fn refresh_window(&mut self, hwnd: isize) -> bool {
+        self.rasterizer.refresh_window(hwnd)
+    }
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn native() -> Self {
+        Self {
+            interned: FastMap::default(),
+            faces: Vec::new(),
+            rasterizer: Rasterizer::native(),
+        }
+    }
+
+    pub fn monitor_params(&self) -> Option<aqua_fonts_system::raster::MonitorTextParams> {
+        self.rasterizer.monitor_params()
     }
 
     pub fn key(&mut self, key: &RasterKey) -> GlyphKey {
@@ -153,7 +183,8 @@ impl GlyphResolver {
                 let placement = place_glyph(glyph, origin[0], origin[1] + line.baseline_y, true);
                 let pen = [placement.x, placement.y];
                 match self.resolve(residency, fonts, &placement.key)? {
-                    GlyphSlot::Mask(Slot::Resident(resident)) => draw.masks.push((
+                    GlyphSlot::Mask(Slot::Resident(resident))
+                    | GlyphSlot::Subpixel(Slot::Resident(resident)) => draw.masks.push((
                         resident.page,
                         glyph_instance(&resident, pen, style.color, style.clip, style.opacity),
                     )),
@@ -169,7 +200,9 @@ impl GlyphResolver {
                             image_instance(&resident, bounds, 0.0, style.opacity, style.clip),
                         ));
                     }
-                    GlyphSlot::Mask(Slot::Blank { .. }) | GlyphSlot::Color(Slot::Blank { .. }) => {
+                    GlyphSlot::Subpixel(Slot::Blank { .. })
+                    | GlyphSlot::Mask(Slot::Blank { .. })
+                    | GlyphSlot::Color(Slot::Blank { .. }) => {
                         draw.blank += 1;
                     }
                 }

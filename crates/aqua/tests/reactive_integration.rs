@@ -19,8 +19,8 @@ fn derived_observes_only_declared_inputs() {
     let scope = rt.create_scope();
     let (a, set_a) = scope.signal(1i32);
     let (c, set_c) = scope.signal(100i32);
-    let c_probe = c.clone();
-    let d = scope.derive((a.clone(),), move |(a,)| a + c_probe.try_get().unwrap_or(0));
+    let c_probe = c;
+    let d = scope.derive_tuple((a,), move |(a,)| a + c_probe.try_get().unwrap_or(0));
     assert_eq!(d.get(), 101);
     let v0 = d.version();
 
@@ -46,14 +46,14 @@ fn diamond_propagates_glitch_free() {
     let rt = Runtime::new();
     let scope = rt.create_scope();
     let (a, set_a) = scope.signal(1i32);
-    let b = scope.derive((a.clone(),), |(a,)| a + 1);
-    let c = scope.derive((a.clone(),), |(a,)| a * 10);
-    let e = scope.derive((b.clone(), c.clone()), |(b, c)| b + c);
+    let b = scope.derive_tuple((a,), |(a,)| a + 1);
+    let c = scope.derive_tuple((a,), |(a,)| a * 10);
+    let e = scope.derive_tuple((b, c), |(b, c)| b + c);
     assert_eq!(e.get(), 12);
 
     let seen = Rc::new(RefCell::new(Vec::new()));
     let seen2 = Rc::clone(&seen);
-    let _h = scope.effect((e.clone(),), move |(e,)| {
+    let _h = scope.effect_tuple((e,), move |(e,)| {
         seen2.borrow_mut().push(e);
     });
     assert_eq!(*seen.borrow(), vec![12]);
@@ -67,12 +67,12 @@ fn batch_coalesces_effects_to_latest_values() {
     let scope = rt.create_scope();
     let (x, set_x) = scope.signal(0i32);
     let (y, set_y) = scope.signal(0i32);
-    let sum = scope.derive((x.clone(), y.clone()), |(x, y)| x + y);
+    let sum = scope.derive_tuple((x, y), |(x, y)| x + y);
 
     let runs = Rc::new(RefCell::new(0usize));
     let last = Rc::new(RefCell::new(0i32));
     let (runs2, last2) = (Rc::clone(&runs), Rc::clone(&last));
-    let _h = scope.effect((sum.clone(),), move |(s,)| {
+    let _h = scope.effect_tuple((sum,), move |(s,)| {
         *runs2.borrow_mut() += 1;
         *last2.borrow_mut() = s;
     });
@@ -91,10 +91,10 @@ fn dispose_cascade_returns_counters_to_baseline() {
     let rt = Runtime::new();
     let parent = rt.create_scope();
     let (a, _wa) = parent.signal(1i32);
-    let _d = parent.derive((a.clone(),), |(a,)| a + 1);
+    let _d = parent.derive_tuple((a,), |(a,)| a + 1);
     let child = parent.child();
     let (b, _wb) = child.signal(2i32);
-    let _e = child.effect((b.clone(),), |_| {});
+    let _e = child.effect_tuple((b,), |_| {});
     assert_eq!(rt.stats().sources, 2);
     assert_eq!(rt.stats().derived, 1);
     assert_eq!(rt.stats().effects, 1);
@@ -132,8 +132,8 @@ fn derived_values_are_pure_read_only() {
     let scope = rt.create_scope();
     let (victim, wvictim) = scope.signal(0i32);
     let (a, _wa) = scope.signal(1i32);
-    let probe = wvictim.clone();
-    let _d = scope.derive((a.clone(),), move |(a,)| {
+    let probe = wvictim;
+    let _d = scope.derive_tuple((a,), move |(a,)| {
         let err = probe.try_set(a);
         assert!(
             matches!(err, Err(GraphError::DerivedWrite(_))),
@@ -155,7 +155,7 @@ fn manual_flush_with_wake_callback_for_scheduler() {
     let (a, set_a) = scope.signal(0i32);
     let fired = Rc::new(RefCell::new(0usize));
     let fired2 = Rc::clone(&fired);
-    let _h = scope.effect((a.clone(),), move |_| {
+    let _h = scope.effect_tuple((a,), move |_| {
         *fired2.borrow_mut() += 1;
     });
     // Creation-time effect is queued, not run (manual mode).
@@ -183,8 +183,8 @@ fn select_resubscribes_without_cost_on_inactive_alternatives() {
     let (key, set_key) = scope.signal(0u32);
     let (v0, set_v0) = scope.signal(10i32);
     let (v1, set_v1) = scope.signal(20i32);
-    let (c0, c1) = (v0.clone(), v1.clone());
-    let sel = scope.select(&key, move |k| if *k == 0 { c0.clone() } else { c1.clone() });
+    let (c0, c1) = (v0, v1);
+    let sel = scope.select(&key, move |k| if *k == 0 { c0 } else { c1 });
     assert_eq!(sel.get(), 10);
 
     // Inactive alternative changes schedule nothing observable.
@@ -205,10 +205,10 @@ fn equality_suppression_skips_dependent_notifications() {
     let scope = rt.create_scope();
     let (a, set_a) = scope.signal(1i32);
     // Integer division: 1/2 == 0 and 0/2... use values mapping to same output.
-    let half = scope.derive((a.clone(),), |(a,)| a / 2);
+    let half = scope.derive_tuple((a,), |(a,)| a / 2);
     let runs = Rc::new(RefCell::new(0usize));
     let runs2 = Rc::clone(&runs);
-    let _h = scope.effect((half.clone(),), move |_| *runs2.borrow_mut() += 1);
+    let _h = scope.effect_tuple((half,), move |_| *runs2.borrow_mut() += 1);
     assert_eq!(*runs.borrow(), 1);
     set_a.set(1); // same value, source always notifies...
     let _ = half.get();
@@ -223,7 +223,7 @@ fn set_if_changed_avoids_spurious_propagation() {
     let rt = Runtime::new();
     let scope = rt.create_scope();
     let (a, set_a) = scope.signal(5i32);
-    let d = scope.derive((a.clone(),), |(a,)| a * 2);
+    let d = scope.derive_tuple((a,), |(a,)| a * 2);
     let v0 = d.version();
     assert!(!set_a.set_if_changed(5), "equal write commits nothing");
     assert_eq!(d.version(), v0);

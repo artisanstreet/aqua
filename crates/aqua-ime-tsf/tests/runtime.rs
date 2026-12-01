@@ -8,7 +8,7 @@ use aqua_protocol::{
 };
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Style};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -83,7 +83,7 @@ impl Rig {
         let initial = initial.to_string();
         runtime
             .mount(move |_| {
-                UiBox::new()
+                Container::new()
                     .child(
                         UiText::builder()
                             .arg(initial.as_str())

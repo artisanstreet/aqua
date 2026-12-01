@@ -5,7 +5,7 @@ use aqua_protocol::{
 };
 use aqua_runtime::{PopupOptions, RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Scroll};
+use aqua_ui::element::ui::{Container, Scroll};
 use aqua_ui::overlay_host::PopupMotion;
 use aqua_ui::style::{px, Axis, Style};
 
@@ -120,7 +120,7 @@ fn scroller() -> Rig {
             Scroll::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)
@@ -262,9 +262,9 @@ fn popup_rig() -> (Rig, aqua_ui::overlay::OverlayId) {
     runtime.set_viewport(300.0, 200.0, 1.0);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(10.0)).height(px(10.0)))
                         .build(),
                 )
@@ -284,7 +284,7 @@ fn popup_rig() -> (Rig, aqua_ui::overlay::OverlayId) {
     let popup = runtime
         .open_popup(
             owner,
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(px(80.0))

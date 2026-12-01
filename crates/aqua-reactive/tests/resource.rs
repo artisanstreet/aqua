@@ -11,7 +11,7 @@ fn resource_loads_and_commits_current_generation() {
     let scope = rt.create_scope();
     let (query, _) = scope.signal("q".to_string());
     let res: aqua_reactive::Resource<String, String, String> =
-        scope.resource((query.clone(),), |(q,)| q.clone());
+        scope.resource((query,), |(q,)| q.clone());
 
     // Initial fetch queued on first flush; state is Loading{1}. Auto-flush
     // runs the creation effect synchronously: exactly one request.
@@ -39,7 +39,7 @@ fn slow_first_completion_is_superseded_without_flash() {
     let scope = rt.create_scope();
     let (query, set_query) = scope.signal("a".to_string());
     let res: aqua_reactive::Resource<String, String, String> =
-        scope.resource((query.clone(),), |(q,)| q.clone());
+        scope.resource((query,), |(q,)| q.clone());
 
     // Observe every committed state through a UI binding.
     let seen = Rc::new(RefCell::new(Vec::new()));
@@ -93,7 +93,7 @@ fn reload_refetches_and_duplicate_delivery_is_rejected() {
     let scope = rt.create_scope();
     let (query, _) = scope.signal("x".to_string());
     let res: aqua_reactive::Resource<String, String, String> =
-        scope.resource((query.clone(),), |(q,)| q.clone());
+        scope.resource((query,), |(q,)| q.clone());
 
     let gen1 = res.take_requests().pop().unwrap().ticket;
     // Reload before gen1 resolves: gen2 supersedes gen1.
@@ -129,7 +129,7 @@ fn cancel_resets_to_idle_and_rejects_late_success() {
     let scope = rt.create_scope();
     let (query, _) = scope.signal("x".to_string());
     let res: aqua_reactive::Resource<String, String, String> =
-        scope.resource((query.clone(),), |(q,)| q.clone());
+        scope.resource((query,), |(q,)| q.clone());
 
     let gen1 = res.take_requests().pop().unwrap().ticket;
     assert!(res.is_in_flight());
@@ -152,7 +152,7 @@ fn scope_disposal_rejects_late_completions() {
     let scope = rt.create_scope();
     let (query, _) = scope.signal("x".to_string());
     let res: aqua_reactive::Resource<String, String, String> =
-        scope.resource((query.clone(),), |(q,)| q.clone());
+        scope.resource((query,), |(q,)| q.clone());
     let ticket = res.take_requests().pop().unwrap().ticket;
 
     scope.dispose();
@@ -169,8 +169,7 @@ fn input_changes_retrigger_with_latest_params_and_coalesce() {
     let rt = Runtime::new();
     let scope = rt.create_scope();
     let (query, set_query) = scope.signal(0i32);
-    let res: aqua_reactive::Resource<String, String, i32> =
-        scope.resource((query.clone(),), |(q,)| q);
+    let res: aqua_reactive::Resource<String, String, i32> = scope.resource((query,), |(q,)| q);
     // Creation effect already queued gen1.
     let _ = res.take_requests();
 
@@ -197,7 +196,7 @@ fn failed_fetch_is_observable_and_retryable() {
     let scope = rt.create_scope();
     let (query, _) = scope.signal("x".to_string());
     let res: aqua_reactive::Resource<String, String, String> =
-        scope.resource((query.clone(),), |(q,)| q.clone());
+        scope.resource((query,), |(q,)| q.clone());
     let t1 = res.take_requests().pop().unwrap().ticket;
     assert_eq!(
         res.complete(&t1, Err("boom".to_string())),
@@ -232,8 +231,7 @@ fn notify_hook_fires_without_polling() {
     rt.set_auto_flush(false);
     let scope = rt.create_scope();
     let (query, set_query) = scope.signal(0i32);
-    let res: aqua_reactive::Resource<String, String, i32> =
-        scope.resource((query.clone(),), |(q,)| q);
+    let res: aqua_reactive::Resource<String, String, i32> = scope.resource((query,), |(q,)| q);
     let fires = Rc::new(RefCell::new(0usize));
     let fires_clone = fires.clone();
     res.set_notify(move || {

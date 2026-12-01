@@ -49,7 +49,7 @@ fn view(
     composer: (ReadSignal<String>, WriteSignal<String>),
     rows_built: Rc<Cell<usize>>,
 ) -> Element {
-    ui_builders::Box::new()
+    ui_builders::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Column)
@@ -181,7 +181,7 @@ fn editor_conversation_workload_combines_virtualization_rich_text_selection_stre
     app.mount(|_| {
         view(
             &messages,
-            (composer_read.clone(), composer_write),
+            (composer_read, composer_write),
             rows_built.clone(),
         )
     })

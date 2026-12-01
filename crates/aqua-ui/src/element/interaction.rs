@@ -4,7 +4,7 @@ use crate::tree::interaction::InteractionStyleKind;
 use super::{Element, ElementBinding, TypoChain};
 
 impl Element {
-    pub fn gpui_keyboard_activation(mut self) -> Self {
+    pub fn keyboard_activation(mut self) -> Self {
         self.bindings
             .push(ElementBinding::KeyboardReleaseActivation);
         self
@@ -125,11 +125,11 @@ impl TypoChain {
         self.color
     }
 
-    pub(crate) fn explicit_gpui_color(&self) -> Option<Option<aqua_core::GpuiHsla>> {
-        self.gpui_color
+    pub(crate) fn explicit_hsla_color(&self) -> Option<Option<aqua_core::Hsla>> {
+        self.hsla_color
     }
 
-    pub(crate) fn explicit_gpui_source_color(&self) -> Option<Option<aqua_core::GpuiTextColor>> {
-        self.gpui_source_color
+    pub(crate) fn explicit_hsl_color(&self) -> Option<Option<aqua_core::HslTextColor>> {
+        self.hsl_color
     }
 }

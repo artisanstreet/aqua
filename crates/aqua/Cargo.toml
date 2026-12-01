@@ -7,6 +7,7 @@ description = "Aqua public facade: application runtime, event orchestration, sho
 rust-version.workspace = true
 
 [dependencies]
+aqua-shaders = { path = "../aqua-shaders" }
 aqua-core = { workspace = true }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-runtime = { path = "../aqua-runtime" }
@@ -24,12 +25,12 @@ aqua-shell = { path = "../aqua-shell" }
 aqua-a11y = { path = "../aqua-a11y" }
 
 serde_json = "1"
+thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
 aqua-shell-win32 = { path = "../aqua-shell-win32" }
 aqua-ime-tsf = { path = "../aqua-ime-tsf" }
 aqua-gpu-d3d11 = { path = "../aqua-gpu-d3d11" }
-aqua-gpu-d3d12 = { path = "../aqua-gpu-d3d12", optional = true }
 aqua-a11y-uia = { path = "../aqua-a11y-uia" }
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Diagnostics_Debug", "Win32_System_LibraryLoader", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
@@ -37,7 +38,6 @@ windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_System_Me
 aqua-shell-wayland = { path = "../aqua-shell-wayland" }
 raw-window-handle = "0.6"
 rustix = { version = "1", features = ["event", "fs"] }
-thiserror = "2"
 aqua-gpu-vulkan = { path = "../aqua-gpu-vulkan" }
 aqua-ime-wayland = { path = "../aqua-ime-wayland" }
 aqua-a11y-atspi = { path = "../aqua-a11y-atspi" }
@@ -50,11 +50,13 @@ aqua-a11y-ax = { path = "../aqua-a11y-ax" }
 aqua-gpu-metal = { path = "../aqua-gpu-metal" }
 
 [features]
-d3d12 = ["dep:aqua-gpu-d3d12"]
+host = []
+testing = []
 probe-allocator = []
 profile-alloc = []
 
 [dev-dependencies]
+aqua = { path = ".", features = ["host"] }
 taffy = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
@@ -83,6 +85,7 @@ serde = "1"
 rustix = { version = "1", features = ["process", "system"] }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+aqua-shaders = { path = "../aqua-shaders", features = ["bundle-example"] }
 aqua-shell-appkit = { path = "../aqua-shell-appkit", features = ["testing"] }
 aqua-a11y-ax = { path = "../aqua-a11y-ax", features = ["testing"] }
 

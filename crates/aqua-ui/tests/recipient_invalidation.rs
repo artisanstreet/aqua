@@ -1,6 +1,6 @@
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::Box;
+use aqua_ui::element::Container;
 use aqua_ui::tree::UiTree;
 
 #[test]
@@ -19,13 +19,13 @@ fn mounted_bindings_invalidate_only_their_live_tree_on_every_signal_write() {
     first_view
         .set_content(
             &mut first_tree,
-            vec![Box::new().build().aria_checked_signal(first)],
+            vec![Container::new().build().aria_checked_signal(first)],
         )
         .unwrap();
     second_view
         .set_content(
             &mut second_tree,
-            vec![Box::new().build().aria_checked_signal(second)],
+            vec![Container::new().build().aria_checked_signal(second)],
         )
         .unwrap();
     runtime.flush();

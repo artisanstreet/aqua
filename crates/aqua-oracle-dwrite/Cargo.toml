@@ -23,6 +23,5 @@ aqua-media = { path = "../aqua-media" }
 aqua-core = { path = "../aqua-core" }
 aqua-graph = { path = "../aqua-graph" }
 aqua-protocol = { path = "../aqua-protocol" }
-aqua-gpu-d3d12 = { path = "../aqua-gpu-d3d12" }
 aqua-gpu-ref = { path = "../aqua-gpu-ref" }
 png = "0.18"

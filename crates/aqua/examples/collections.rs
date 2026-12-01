@@ -1,7 +1,7 @@
 //! Collection demo: a 100k-row virtualized list and a sortable table.
 //!
-//! Builder-first through the canonical factories: `Aqua::List()` /
-//! `Aqua::Table()` / `Aqua::Column(..)` with `fr(..)` tracks. Both collections
+//! Builder-first through the canonical factories: `aqua::ui::List::new()` /
+//! `aqua::ui::Table::new()` / `aqua::ui::ColumnBuilder::new(..)` with `fr(..)` tracks. Both collections
 //! opt in to virtualization (`.virtualize()`; OFF by default) and carry real
 //! styles. Table headers are real elements — the sortable column header is a
 //! real `Button` that re-sorts application-owned state, never a fake control.
@@ -49,7 +49,7 @@ fn make_rows(n: usize) -> Vec<Row> {
         .collect()
 }
 
-const PAGE: Style = Aqua::Style()
+const PAGE: Style = aqua::style::Style::new()
     .width(aqua::pct(100.0))
     .height(aqua::pct(100.0))
     .column()
@@ -61,34 +61,34 @@ const PAGE: Style = Aqua::Style()
         left: 24.0,
     })
     .background(Oklch::new(0.21, 0.006, 260.0));
-const CONTENT: Style = Aqua::Style()
+const CONTENT: Style = aqua::style::Style::new()
     .width(aqua::pct(100.0))
     .max_width(px(900.0))
     .column()
     .gap(16.0);
-const HEAD: Style = Aqua::Style()
+const HEAD: Style = aqua::style::Style::new()
     .row()
     .align(AlignItems::CENTER)
     .justify(JustifyContent::SPACE_BETWEEN)
     .width(aqua::pct(100.0));
-const TITLE: Style = Aqua::Style()
+const TITLE: Style = aqua::style::Style::new()
     .font_size(24.0)
     .text_color(Oklch::WHITE.with_alpha(0.93));
-const SUB: Style = Aqua::Style()
+const SUB: Style = aqua::style::Style::new()
     .font_size(12.0)
     .text_color(Oklch::WHITE.with_alpha(0.56));
 // Finite viewport heights: virtualization can bound the mounted window only
 // when the collection cannot expand to fit all rows.
-const LIST_BOX: Style = Aqua::Style()
+const LIST_BOX: Style = aqua::style::Style::new()
     .column()
     .gap(4.0)
     .width(aqua::pct(100.0))
     .height(px(220.0));
-const TABLE_BOX: Style = Aqua::Style()
+const TABLE_BOX: Style = aqua::style::Style::new()
     .column()
     .width(aqua::pct(100.0))
     .height(px(260.0));
-const ROW_BOX: Style = Aqua::Style()
+const ROW_BOX: Style = aqua::style::Style::new()
     .width(aqua::pct(100.0))
     .row()
     .align(AlignItems::CENTER)
@@ -96,28 +96,32 @@ const ROW_BOX: Style = Aqua::Style()
     .padding(px(8.0))
     .radius(px(8.0))
     .background(Oklch::WHITE.with_alpha(0.045));
-const CELL_NAME: Style = Aqua::Style()
+const CELL_NAME: Style = aqua::style::Style::new()
     .font_size(13.0)
     .text_color(Oklch::WHITE.with_alpha(0.9));
-const CELL_VALUE: Style = Aqua::Style()
+const CELL_VALUE: Style = aqua::style::Style::new()
     .font_size(13.0)
     .text_color(Oklch::WHITE.with_alpha(0.6));
-const HEADER_ROW: Style = Aqua::Style()
+const HEADER_ROW: Style = aqua::style::Style::new()
     .row()
     .gap(10.0)
     .padding(px(8.0))
     .background(Oklch::WHITE.with_alpha(0.07))
     .radius(px(8.0));
-const HEADER_TX: Style = Aqua::Style()
+const HEADER_TX: Style = aqua::style::Style::new()
     .font_size(12.0)
     .text_color(Oklch::WHITE.with_alpha(0.75));
 
 fn row_element(r: &Row) -> aqua_ui::element::Element {
-    Aqua::Box()
+    aqua::ui::Container::new()
         .styles([ROW_BOX])
-        .child(Aqua::Text(r.name.clone()).styles([CELL_NAME]).build())
         .child(
-            Aqua::Text(format!("{}", r.value))
+            aqua::ui::Text::new(r.name.clone())
+                .styles([CELL_NAME])
+                .build(),
+        )
+        .child(
+            aqua::ui::Text::new(format!("{}", r.value))
                 .styles([CELL_VALUE])
                 .build(),
         )
@@ -126,7 +130,7 @@ fn row_element(r: &Row) -> aqua_ui::element::Element {
 
 /// Full 100k-row virtualized list element.
 fn list_element(rows: &[Row]) -> aqua_ui::element::Element {
-    Aqua::List()
+    aqua::ui::List::new()
         .items(rows.iter().cloned())
         .key(|r: &Row| r.id)
         .row(row_element)
@@ -147,33 +151,43 @@ fn table_element(
     if !ascending {
         sorted.reverse();
     }
-    let name_col = Aqua::Column("name")
-        .header(|| Aqua::Text("Name").styles([HEADER_TX]).build())
-        .cell(|r: &Row| Aqua::Text(r.name.clone()).styles([CELL_NAME]).build())
+    let name_col = aqua::ui::ColumnBuilder::new("name")
+        .header(|| aqua::ui::Text::new("Name").styles([HEADER_TX]).build())
+        .cell(|r: &Row| {
+            aqua::ui::Text::new(r.name.clone())
+                .styles([CELL_NAME])
+                .build()
+        })
         .width(aqua::fr(2.0))
         .build();
     let value_header_label = if ascending { "Value ▲" } else { "Value ▼" };
     let value_header = move || match &sort_w {
         Some(w) => {
-            let w = w.clone();
-            Aqua::Button()
+            let w = *w;
+            aqua::ui::Button::builder()
                 .on_activate(move || w.update(|v| *v = !*v))
-                .child(Aqua::Text(value_header_label).styles([HEADER_TX]).build())
+                .child(
+                    aqua::ui::Text::new(value_header_label)
+                        .styles([HEADER_TX])
+                        .build(),
+                )
                 .build()
         }
-        None => Aqua::Text(value_header_label).styles([HEADER_TX]).build(),
+        None => aqua::ui::Text::new(value_header_label)
+            .styles([HEADER_TX])
+            .build(),
     };
-    let value_col = Aqua::Column("value")
+    let value_col = aqua::ui::ColumnBuilder::new("value")
         .header(value_header)
         .cell(|r: &Row| {
-            Aqua::Text(format!("{}", r.value))
+            aqua::ui::Text::new(format!("{}", r.value))
                 .styles([CELL_VALUE])
                 .build()
         })
         .width(aqua::fr(1.0))
         .min_width(90)
         .build();
-    Aqua::Table()
+    aqua::ui::Table::new()
         .items(sorted)
         .key(|r: &Row| r.id)
         .columns([name_col, value_col])
@@ -189,17 +203,17 @@ fn page_element(
     ascending: bool,
     sort_w: Option<aqua_reactive::WriteSignal<bool>>,
 ) -> aqua_ui::element::Element {
-    Aqua::Box()
+    aqua::ui::Container::new()
         .styles([PAGE])
         .child(
-            Aqua::Box()
+            aqua::ui::Container::new()
                 .styles([CONTENT])
                 .child(
-                    Aqua::Box()
+                    aqua::ui::Container::new()
                         .styles([HEAD])
-                        .child(Aqua::Text("Collections").styles([TITLE]).build())
+                        .child(aqua::ui::Text::new("Collections").styles([TITLE]).build())
                         .child(
-                            Aqua::Text(format!("{TOTAL_ROWS} rows, virtualized"))
+                            aqua::ui::Text::new(format!("{TOTAL_ROWS} rows, virtualized"))
                                 .styles([SUB])
                                 .build(),
                         )
@@ -299,7 +313,7 @@ fn collections_app(cx: &Context) -> impl IntoView + use<> {
     let (asc_r, asc_w) = cx.scope().signal(true);
     let rows = make_rows(TOTAL_ROWS);
     cx.view((asc_r,), move |(ascending,)| {
-        page_element(&rows, ascending, Some(asc_w.clone()))
+        page_element(&rows, ascending, Some(asc_w))
     })
 }
 
@@ -314,10 +328,10 @@ fn main() -> Result<(), aqua::Error> {
     if std::env::args().any(|a| a == "--headless") {
         return headless_demo().map_err(aqua::Error::Init);
     }
-    Aqua::App()
+    aqua::App::new()
         .config(
-            Aqua::Config().window(
-                Aqua::Window()
+            aqua::Config::default().window(
+                aqua::Window::new()
                     .title("Aqua — Collections")
                     .size(px(900.0), px(700.0))
                     .min_size(px(480.0), px(360.0))
@@ -326,5 +340,5 @@ fn main() -> Result<(), aqua::Error> {
                     .titlebar(Titlebar::Overlay),
             ),
         )
-        .run(collections_app)
+        .run_with_context(collections_app)
 }

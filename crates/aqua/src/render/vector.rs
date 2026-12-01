@@ -6,9 +6,9 @@ use std::sync::Arc;
 use aqua_core::geometry::Rect;
 use aqua_core::vector::VectorSource;
 use aqua_core::vector::{
-    Brush, Drawing, GpuiPath, GpuiPathStyle, GradientStop, PaintedPath, PathCommand, Stroke,
+    Brush, Drawing, GradientStop, PaintedPath, PathCommand, PathPaint, Stroke, VectorPath,
 };
-use aqua_core::{GpuiBackground, Oklch, Point, Transform2D};
+use aqua_core::{BackgroundPaint, Oklch, Point, Transform2D};
 
 use super::color;
 
@@ -305,10 +305,10 @@ pub fn gradient_axis(bounds: Rect, angle_degrees: f32) -> (Point, Point) {
     )
 }
 
-fn brush(background: GpuiBackground, bounds: Rect) -> Brush {
+fn brush(background: BackgroundPaint, bounds: Rect) -> Brush {
     match background {
-        GpuiBackground::Solid(color) => Brush::Solid(color::oklch(color::hsla(color))),
-        GpuiBackground::LinearGradient { angle, stops, .. } => {
+        BackgroundPaint::Solid(color) => Brush::Solid(color::oklch(color::hsla(color))),
+        BackgroundPaint::LinearGradient { angle, stops, .. } => {
             let (start, end) = gradient_axis(bounds, angle);
             Brush::Linear {
                 start,
@@ -538,15 +538,15 @@ impl VectorCache {
         made
     }
 
-    pub fn path(&mut self, path: &GpuiPath, device: Transform2D) -> Option<PathRaster> {
+    pub fn path(&mut self, path: &VectorPath, device: Transform2D) -> Option<PathRaster> {
         let to_device = |local: Point| {
             let window = path.window_logical_position(local);
             device.apply(window)
         };
         let scale = (device.a * device.d - device.b * device.c).abs().sqrt();
         let stroke_width = match &path.style {
-            GpuiPathStyle::Stroke { width, .. } => width * scale,
-            GpuiPathStyle::Fill { .. } => 0.0,
+            PathPaint::Stroke { width, .. } => width * scale,
+            PathPaint::Fill { .. } => 0.0,
         };
         let mut points = path
             .commands_local
@@ -606,12 +606,12 @@ impl VectorCache {
                             .collect();
                         let paint = brush(path.background, local_bounds);
                         let painted = match &path.style {
-                            GpuiPathStyle::Fill { rule } => {
+                            PathPaint::Fill { rule } => {
                                 let mut fill = PaintedPath::fill(commands, paint);
                                 fill.fill_rule = *rule;
                                 fill
                             }
-                            GpuiPathStyle::Stroke {
+                            PathPaint::Stroke {
                                 width,
                                 cap,
                                 join,

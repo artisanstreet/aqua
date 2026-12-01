@@ -5,7 +5,7 @@ use std::time::Duration;
 
 #[test]
 fn pulse_cadence_preserves_uncapped_and_monitor_rates_in_every_activity_state() {
-    use aqua_runtime::scheduler::gpui_pulse_interval;
+    use aqua_runtime::scheduler::pulse_interval;
     let now = Instant::from_secs_f64(10.0);
     for interval in [
         Duration::ZERO,
@@ -14,10 +14,7 @@ fn pulse_cadence_preserves_uncapped_and_monitor_rates_in_every_activity_state() 
     ] {
         for active in [false, true] {
             for last_input in [None, Some(now), Some(Instant::ZERO)] {
-                assert_eq!(
-                    gpui_pulse_interval(interval, active, last_input, now),
-                    interval
-                );
+                assert_eq!(pulse_interval(interval, active, last_input, now), interval);
             }
         }
     }
@@ -29,7 +26,7 @@ fn pulse_deadlines_do_not_consume_future_application_animation() {
     let now = Instant::ZERO;
     let mut scheduler = Scheduler::new();
     scheduler.request_animation_deadline(window, now + Duration::from_millis(40));
-    scheduler.request_gpui_pulse_deadline(window, now + Duration::from_millis(16));
+    scheduler.request_encoded_pulse_deadline(window, now + Duration::from_millis(16));
     assert_eq!(
         scheduler.next_wakeup(now),
         Some(now + Duration::from_millis(16))
@@ -37,7 +34,7 @@ fn pulse_deadlines_do_not_consume_future_application_animation() {
     let first = now + Duration::from_millis(16);
     assert_eq!(
         scheduler.ready_windows(first),
-        [(window, FrameReason::GPUI_PULSE)]
+        [(window, FrameReason::QUAD_PULSE)]
     );
     scheduler.mark_produced(&[window], first);
     scheduler.mark_presented(window);
@@ -45,10 +42,10 @@ fn pulse_deadlines_do_not_consume_future_application_animation() {
         scheduler.next_wakeup(first),
         Some(now + Duration::from_millis(40))
     );
-    scheduler.request_gpui_pulse_deadline(window, now + Duration::from_millis(40));
+    scheduler.request_encoded_pulse_deadline(window, now + Duration::from_millis(40));
     assert_eq!(
         scheduler.ready_windows(now + Duration::from_millis(40)),
-        [(window, FrameReason::GPUI_PULSE | FrameReason::ANIMATION)]
+        [(window, FrameReason::QUAD_PULSE | FrameReason::ANIMATION)]
     );
 }
 

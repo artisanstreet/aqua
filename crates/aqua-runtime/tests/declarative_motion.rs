@@ -5,7 +5,7 @@ use aqua_protocol::{
 };
 use aqua_runtime::{RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box as UiBox;
+use aqua_ui::element::ui::Container;
 use aqua_ui::motion::{Animate, Motion, Presence};
 use aqua_ui::style::{px, Axis, Style};
 
@@ -100,7 +100,7 @@ fn animated_fill_runtime() -> (Runtime, aqua_reactive::WriteSignal<bool>) {
     let (on, set_on) = runtime.scope().signal(false);
     runtime
         .mount_reactive((on,), |(on,)| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -108,7 +108,7 @@ fn animated_fill_runtime() -> (Runtime, aqua_reactive::WriteSignal<bool>) {
                         .height(px(200.0)),
                 )
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(100.0)).height(px(40.0)))
                         .fill(if on { blue() } else { red() })
                         .animate(Animate::new().fill(FADE))
@@ -196,7 +196,7 @@ fn list_runtime() -> (Runtime, aqua_reactive::WriteSignal<Vec<u32>>) {
     let (rows, set_rows) = runtime.scope().signal(vec![1u32, 2, 3]);
     runtime
         .mount_reactive((rows,), |(rows,)| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -204,7 +204,7 @@ fn list_runtime() -> (Runtime, aqua_reactive::WriteSignal<Vec<u32>>) {
                         .height(px(200.0)),
                 )
                 .children(rows.iter().map(|id| {
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(100.0)).height(px(20.0)))
                         .fill(red())
                         .presence(Presence::new().enter(FADE).exit(FADE))
@@ -262,7 +262,7 @@ fn popup_runtime() -> Runtime {
     runtime.set_viewport(300.0, 200.0, 1.0);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -276,7 +276,7 @@ fn popup_runtime() -> Runtime {
 }
 
 fn popup_content() -> aqua_ui::element::Element {
-    UiBox::new()
+    Container::new()
         .style(Style::new().width(px(80.0)).height(px(40.0)))
         .fill(red())
         .build()
@@ -349,7 +349,7 @@ fn frame_animation_moves_only_the_edge_that_moved_on_the_render_side() {
     let (wide, set_wide) = runtime.scope().signal(false);
     runtime
         .mount_reactive((wide,), |(wide,)| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -357,7 +357,7 @@ fn frame_animation_moves_only_the_edge_that_moved_on_the_render_side() {
                         .height(px(200.0)),
                 )
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .width(px(if wide { 200.0 } else { 100.0 }))
@@ -404,7 +404,7 @@ fn translate_and_text_color_changes_are_presented_by_the_render_side() {
     runtime
         .mount_reactive((moved,), |(moved,)| {
             let shift = if moved { 80.0 } else { 0.0 };
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -467,7 +467,7 @@ fn rows_with_presence_fade_in_even_when_the_first_frame_had_none() {
     let (rows, set_rows) = runtime.scope().signal(Vec::<u32>::new());
     runtime
         .mount_reactive((rows,), |(rows,)| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -475,7 +475,7 @@ fn rows_with_presence_fade_in_even_when_the_first_frame_had_none() {
                         .height(px(200.0)),
                 )
                 .children(rows.iter().map(|id| {
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(100.0)).height(px(20.0)))
                         .fill(red())
                         .presence(Presence::new().enter(FADE))
@@ -501,11 +501,11 @@ fn slide_only_presence_keeps_ink_opaque_and_finishes_on_the_render_side() {
     let (shown, set_shown) = runtime.scope().signal(false);
     runtime
         .mount_reactive((shown,), |(shown,)| {
-            UiBox::new()
+            Container::new()
                 .width(300.0)
                 .height(200.0)
                 .children(shown.then(|| {
-                    UiBox::new()
+                    Container::new()
                         .width(100.0)
                         .height(20.0)
                         .fill(red())
@@ -537,7 +537,7 @@ fn sliding_list_runtime() -> (Runtime, aqua_reactive::WriteSignal<Vec<u32>>) {
     let (rows, set_rows) = runtime.scope().signal(vec![1u32, 2, 3]);
     runtime
         .mount_reactive((rows,), |(rows,)| {
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -545,7 +545,7 @@ fn sliding_list_runtime() -> (Runtime, aqua_reactive::WriteSignal<Vec<u32>>) {
                         .height(px(200.0)),
                 )
                 .children(rows.iter().map(|id| {
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(100.0)).height(px(20.0)))
                         .fill(red())
                         .presence(Presence::new().enter(FADE).exit(FADE).slide(40.0, 0.0))

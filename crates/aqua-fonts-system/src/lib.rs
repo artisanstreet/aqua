@@ -13,6 +13,7 @@ mod coretext;
 mod discovery;
 #[cfg(target_os = "linux")]
 mod fontconfig;
+pub mod raster;
 #[cfg(feature = "testing")]
 pub mod testing;
 

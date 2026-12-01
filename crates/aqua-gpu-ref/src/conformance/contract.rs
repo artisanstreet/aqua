@@ -5,11 +5,11 @@ use aqua_protocol::{
 
 use super::cases::{cases, Case, STANDARD};
 use super::effects::requirements;
+use super::encoded;
 use super::glass::{
     blurred, column_steepest, glass_cases, interior_difference, profile, rim_pair, rows, MAX_STEP,
     MIN_SPREAD,
 };
-use super::gpui;
 
 const RIM_TOLERANCE: u8 = 2;
 use super::session::Session;
@@ -183,17 +183,17 @@ fn recovery_preserves_output<B: GpuBackend + GpuReadback>(backend: &mut B) -> Re
     Ok(())
 }
 
-fn translucent_white_matches_gpui<B: GpuBackend + GpuReadback>(
+fn translucent_white_matches_encoded<B: GpuBackend + GpuReadback>(
     backend: &mut B,
 ) -> Result<(), String> {
     let pixels = Session::new(backend)
-        .render_case(&gpui::translucent_white_case())
+        .render_case(&encoded::translucent_white_case())
         .map_err(describe)?;
-    match gpui::deviation(&pixels) {
+    match encoded::deviation(&pixels) {
         None => Ok(()),
         Some((x, y, expected, actual)) => Err(format!(
-            "translucent white over #111111 at ({x}, {y}) is {actual}, GPUI's gamma-space blend gives {expected} (tolerance {})",
-            gpui::TOLERANCE
+            "translucent white over #111111 at ({x}, {y}) is {actual}, encoded sRGB blending gives {expected} (tolerance {})",
+            encoded::TOLERANCE
         )),
     }
 }
@@ -276,8 +276,8 @@ pub fn run_contract<B: GpuBackend + GpuReadback>(backend: &mut B) -> Vec<Contrac
             recovery_preserves_output(backend),
         ),
         check(
-            "translucent_white_matches_gpui",
-            translucent_white_matches_gpui(backend),
+            "translucent_white_matches_encoded",
+            translucent_white_matches_encoded(backend),
         ),
         check(
             "backdrop_glass_is_blurred",

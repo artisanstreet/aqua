@@ -394,6 +394,15 @@ impl SceneRenderer {
         aqua_graph::validate(plan)
     }
 
+    pub fn register_compiled_compute(
+        &mut self,
+        id: aqua_graph::CustomShaderId,
+        shader: &aqua_graph::CompiledShader,
+    ) -> Result<(), Error> {
+        self.compute.register_compiled(id, shader)
+    }
+
+    #[cfg(feature = "legacy-hlsl")]
     pub fn register_compute(
         &mut self,
         id: aqua_graph::CustomShaderId,
@@ -933,7 +942,7 @@ impl SceneRenderer {
                         .clone()
                         .ok_or(Error::Unsupported("write to a persistent texture"))?;
                     let bounds = confine(scissor_of(spec.bounds, extent), scissor_bound);
-                    let vertex = self.custom.vertex()?;
+                    let vertex = self.custom.vertex(spec)?;
                     let pixel = self.custom.pixel(spec)?;
                     unsafe {
                         context.OMSetRenderTargets(
@@ -1123,6 +1132,10 @@ impl SceneRenderer {
                         _ => tone,
                     };
                     let kind = match pass.kind {
+                        PassKind::Glyphs {
+                            coverage: aqua_graph::Coverage::Subpixel,
+                            ..
+                        } => Kind::GlyphSubpixel,
                         PassKind::Glyphs { .. } => Kind::Glyph,
                         _ => Kind::Slug,
                     };

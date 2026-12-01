@@ -8,7 +8,7 @@ pub const DEFAULT_MAX_IN_FLIGHT: u32 = 2;
 
 pub const MIN_FRAME_INTERVAL: Duration = Duration::from_micros(1);
 
-pub fn gpui_pulse_interval(
+pub fn pulse_interval(
     refresh_interval: Duration,
     _active: bool,
     _last_invalidating_input: Option<Instant>,
@@ -44,7 +44,7 @@ pub struct Scheduler {
 }
 
 fn animation_only(reasons: FrameReason) -> bool {
-    !reasons.is_empty() && (FrameReason::ANIMATION | FrameReason::GPUI_PULSE).contains(reasons)
+    !reasons.is_empty() && (FrameReason::ANIMATION | FrameReason::QUAD_PULSE).contains(reasons)
 }
 
 impl Default for Scheduler {
@@ -161,7 +161,7 @@ impl Scheduler {
             .get(&window)
             .map_or(FrameReason::empty(), |p| p.reasons);
         if self.pulse_deadlines.contains_key(&window) {
-            reasons |= FrameReason::GPUI_PULSE;
+            reasons |= FrameReason::QUAD_PULSE;
         }
         (!reasons.is_empty()).then_some(reasons)
     }
@@ -170,7 +170,7 @@ impl Scheduler {
         !self.pending.is_empty() || !self.pulse_deadlines.is_empty()
     }
 
-    pub fn request_gpui_pulse_deadline(&mut self, window: WindowId, deadline: Instant) {
+    pub fn request_encoded_pulse_deadline(&mut self, window: WindowId, deadline: Instant) {
         self.pulse_deadlines.insert(window, deadline);
     }
 
@@ -208,7 +208,7 @@ impl Scheduler {
                 .get(&id)
                 .is_some_and(|deadline| now >= *deadline)
             {
-                reasons |= FrameReason::GPUI_PULSE;
+                reasons |= FrameReason::QUAD_PULSE;
             }
             if reasons.is_empty() || self.resize_blocked(id, reasons, now) {
                 continue;

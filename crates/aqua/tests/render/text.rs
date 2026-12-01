@@ -1,12 +1,12 @@
 use std::time::Duration;
 
 use aqua::render::text::{ShimmerClocks, TextScope, TextStack};
-use aqua_core::scene::{GpuiTextColorMap, GpuiTextOpacityRange, GpuiTextShimmer};
-use aqua_core::{GpuiHsla, GpuiTextColor, Rect};
+use aqua_core::scene::{HslTextColorMap, HslTextShimmer, TextOpacityRange};
+use aqua_core::{HslTextColor, Hsla, Rect};
 
-fn shimmer(key: u64, duration_ms: u64, delay_ms: u64) -> GpuiTextShimmer {
-    GpuiTextShimmer {
-        map: GpuiTextColorMap {
+fn shimmer(key: u64, duration_ms: u64, delay_ms: u64) -> HslTextShimmer {
+    HslTextShimmer {
+        map: HslTextColorMap {
             bounds: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -15,7 +15,7 @@ fn shimmer(key: u64, duration_ms: u64, delay_ms: u64) -> GpuiTextShimmer {
             },
             phase: 0.0,
             spread: 30.0,
-            target: GpuiTextColor {
+            target: HslTextColor {
                 hue_degrees: 0.0,
                 saturation: 0.0,
                 lightness: 1.0,
@@ -28,7 +28,7 @@ fn shimmer(key: u64, duration_ms: u64, delay_ms: u64) -> GpuiTextShimmer {
     }
 }
 
-fn phase_at(clocks: &mut ShimmerClocks, spec: &GpuiTextShimmer, seconds: f64) -> f32 {
+fn phase_at(clocks: &mut ShimmerClocks, spec: &HslTextShimmer, seconds: f64) -> f32 {
     clocks.begin_frame();
     let phase = clocks.phase(spec, seconds);
     clocks.end_frame();
@@ -72,7 +72,7 @@ fn one_phase_per_key_within_a_frame() {
 #[test]
 fn text_scopes_pop_only_their_own_kind() {
     let mut stack = TextStack::default();
-    stack.push_color(GpuiHsla {
+    stack.push_color(Hsla {
         h: 0.0,
         s: 1.0,
         l: 0.5,
@@ -120,7 +120,7 @@ fn opacity_lookup_preserves_boundaries_and_first_matching_range() {
     ] {
         let ranges: Vec<_> = ranges
             .into_iter()
-            .map(|(bytes, opacity)| GpuiTextOpacityRange { bytes, opacity })
+            .map(|(bytes, opacity)| TextOpacityRange { bytes, opacity })
             .collect();
         let mut stack = TextStack::default();
         stack.push_opacity(ranges.clone().into());
@@ -139,7 +139,7 @@ fn settled_opacity_scopes_restore_caching_and_pop_to_the_previous_scope() {
     let mut stack = TextStack::default();
     let signature = stack.cache_signature();
     stack.push_opacity(
-        vec![GpuiTextOpacityRange {
+        vec![TextOpacityRange {
             bytes: 0..10,
             opacity: 0.5,
         }]
@@ -147,7 +147,7 @@ fn settled_opacity_scopes_restore_caching_and_pop_to_the_previous_scope() {
     );
     assert!(stack.cache_signature().is_none());
     stack.push_opacity(
-        vec![GpuiTextOpacityRange {
+        vec![TextOpacityRange {
             bytes: 0..10,
             opacity: 1.0,
         }]

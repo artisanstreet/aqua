@@ -17,7 +17,7 @@ mod macos {
 
     use aqua::mailbox::Mailbox;
     use aqua::runtime::{AppCtx, Application};
-    use aqua::{px, Aqua, AquaConfig, Context, IntoView};
+    use aqua::{px, Aqua, AquaConfig, Scope};
     use aqua_a11y_ax::testing::Element;
     use aqua_core::{DisplayItem, InputEvent, Modifiers, Oklch, Rect};
     use aqua_protocol::{
@@ -134,7 +134,7 @@ mod macos {
             windows_input_smoke,
         ),
         case(
-            "a_bundled_app_draws_runtime_shaders_from_its_frameworks_and_reaches_notifications",
+            "a_bundled_app_draws_its_precompiled_shader_and_reaches_notifications",
             bundled_example,
         ),
     ];
@@ -300,33 +300,35 @@ mod macos {
         report("exited");
     }
 
-    fn field_view(cx: &Context) -> impl IntoView + use<> {
-        let (read, write) = cx.scope().signal(String::from("draft"));
-        let bump = write.clone();
-        Aqua::Box()
-            .styles([Aqua::Style().column().width(px(400.0)).height(px(200.0))])
+    fn field_view(scope: &Scope) -> aqua::ui::Element {
+        let (read, write) = scope.signal(String::from("draft"));
+        aqua::ui::Container::new()
+            .styles([aqua::style::Style::new()
+                .column()
+                .width(px(400.0))
+                .height(px(200.0))])
             .child(
-                Aqua::Button()
-                    .styles([Aqua::Style().width(px(160.0)).height(px(40.0))])
-                    .on_activate(move || bump.update(|text| text.push('!')))
-                    .child(Aqua::Text("Press").build())
+                aqua::ui::Button::builder()
+                    .styles([aqua::style::Style::new().width(px(160.0)).height(px(40.0))])
+                    .on_activate(move || write.update(|text| text.push('!')))
+                    .child(aqua::ui::Text::new("Press").build())
                     .build(),
             )
             .child(
-                Aqua::Text("")
+                aqua::ui::Text::new("")
                     .bind((read, write))
                     .editable(true)
-                    .styles([Aqua::Style().width(px(300.0)).height(px(32.0))])
+                    .styles([aqua::style::Style::new().width(px(300.0)).height(px(32.0))])
                     .build(),
             )
             .build()
     }
 
     fn field() {
-        let result = Aqua::App()
+        let result = aqua::App::new()
             .config(
-                Aqua::Config().window(
-                    Aqua::Window()
+                aqua::Config::default().window(
+                    aqua::Window::new()
                         .title("aqua field")
                         .size(px(SIZE.0 as f32), px(SIZE.1 as f32)),
                 ),

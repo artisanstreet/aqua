@@ -30,6 +30,9 @@ pub enum ExternalUpdate {
     },
     Transition(Settings),
     TextRaster(TextRasterMode),
+    Clear(aqua_core::Oklch),
+    #[cfg(windows)]
+    MonitorChanged,
 }
 
 pub type CompositionSink = Arc<dyn Fn(Box<dyn Any + Send>) + Send + Sync>;

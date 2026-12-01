@@ -31,6 +31,7 @@ pub struct ColorGlyphBitmap {
 pub enum GlyphRaster {
     Mask(GlyphBitmap),
     Color(ColorGlyphBitmap),
+    Subpixel(ColorGlyphBitmap),
 }
 
 pub trait GlyphSource {

@@ -20,6 +20,7 @@ use crate::sprite::SPRITE_STRIDE;
 pub enum Kind {
     Quad,
     Shadow,
+    GlyphSubpixel,
     Glyph,
     Slug,
     Image,
@@ -34,9 +35,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Quad,
         Kind::Shadow,
+        Kind::GlyphSubpixel,
         Kind::Glyph,
         Kind::Slug,
         Kind::Image,
@@ -100,6 +102,10 @@ fn shaders(kind: Kind) -> Shaders {
         Kind::Solid => instanced("vs_solid", "ps_solid", Layout::Solid),
         Kind::Quad => instanced("vs_quad", "ps_quad", floats(10, QUAD_STRIDE)),
         Kind::Shadow => instanced("vs_shadow", "ps_shadow", floats(5, SHADOW_STRIDE)),
+        Kind::GlyphSubpixel => Shaders {
+            blend: Blending::Dual,
+            ..instanced("vs_glyph", "ps_glyph_subpixel", floats(4, SPRITE_STRIDE))
+        },
         Kind::Glyph => instanced("vs_glyph", "ps_glyph", floats(4, SPRITE_STRIDE)),
         Kind::Slug => instanced("vs_slug", "ps_slug", floats(5, SPRITE_STRIDE)),
         Kind::Image => instanced("vs_image", "ps_image", floats(5, SPRITE_STRIDE)),

@@ -6,7 +6,7 @@ use aqua_graph::PaintCommand;
 use aqua_protocol::Instant;
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Scroll as UiScroll, Text as UiText};
+use aqua_ui::element::ui::{Container, Scroll as UiScroll, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::NodeKind;
 
@@ -18,7 +18,7 @@ fn mount(runtime: &mut Runtime, rows: usize) {
             UiScroll::new()
                 .style(Style::new().width(px(1200.0)).height(px(800.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)
@@ -26,7 +26,7 @@ fn mount(runtime: &mut Runtime, rows: usize) {
                                 .height(px(40000.0)),
                         )
                         .children((0..rows).map(|index| {
-                            UiBox::new()
+                            Container::new()
                                 .style(Style::new().width(px(760.0)))
                                 .child(
                                     UiText::builder()

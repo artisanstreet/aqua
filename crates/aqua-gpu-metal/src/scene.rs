@@ -3,7 +3,6 @@ pub mod dxc;
 mod formats;
 mod frames;
 mod hint;
-#[path = "../../aqua-shaders/msl/map.rs"]
 mod map;
 mod offscreen;
 mod persistent;

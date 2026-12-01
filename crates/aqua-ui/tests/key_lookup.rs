@@ -1,14 +1,14 @@
 use aqua_core::Size;
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::{Box, Key};
+use aqua_ui::element::{Container, Key};
 use aqua_ui::hash_key;
 use aqua_ui::layout::NaiveMeasurer;
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::UiTree;
 
 fn leaf(key: &'static str) -> aqua_ui::element::Element {
-    Box::new()
+    Container::new()
         .style(Style::new().width(px(10.0)).height(px(10.0)))
         .build()
         .with_key(key)
@@ -18,7 +18,7 @@ fn mounted() -> UiTree {
     let runtime = Runtime::new();
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
-    let content = Box::new()
+    let content = Container::new()
         .style(
             Style::new()
                 .width(px(100.0))

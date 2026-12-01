@@ -142,7 +142,7 @@ where
 
     /// Live read handle to the resource state. Bind UI to this.
     pub fn state(&self) -> ReadSignal<ResourceState<T, E>> {
-        self.state_r.clone()
+        self.state_r
     }
 
     /// Current generation (advanced by every request and cancel).

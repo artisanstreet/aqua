@@ -76,6 +76,23 @@ impl std::fmt::Display for NotificationError {
 impl std::error::Error for NotificationError {}
 
 impl Notification {
+    pub fn new(title: impl Into<String>) -> Self {
+        let title = title.into();
+        Self {
+            tag: title.clone(),
+            title,
+            body: String::new(),
+            actions: Vec::new(),
+        }
+    }
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = tag.into();
+        self
+    }
+    pub fn body(mut self, body: impl Into<String>) -> Self {
+        self.body = body.into();
+        self
+    }
     pub fn validate(&self) -> Result<(), NotificationError> {
         let valid_text = |value: &str| {
             value

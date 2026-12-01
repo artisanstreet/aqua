@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use aqua_core::scene::GpuiShadowLayer;
-use aqua_core::{GpuiBackground, GpuiHsla, Point, Transform2D};
+use aqua_core::scene::HslaShadowLayer;
+use aqua_core::{BackgroundPaint, Hsla, Point, Transform2D};
 use aqua_motion::Easing;
 use aqua_style::timeline::{Key, Timeline};
 use aqua_style::Paint;
 
-const CLEAR: GpuiHsla = GpuiHsla {
+const CLEAR: Hsla = Hsla {
     h: 0.0,
     s: 0.0,
     l: 0.0,
@@ -98,7 +98,7 @@ fn motion_is_applied_inside_the_resting_transform() {
 
 #[test]
 fn a_shadow_lane_adds_a_layer_over_the_resting_shadows() {
-    let base = GpuiShadowLayer {
+    let base = HslaShadowLayer {
         dx: 0.0,
         dy: 1.0,
         blur: 2.0,
@@ -106,20 +106,20 @@ fn a_shadow_lane_adds_a_layer_over_the_resting_shadows() {
         inset: false,
         color: CLEAR,
     };
-    let lift = GpuiShadowLayer {
+    let lift = HslaShadowLayer {
         dy: 12.0,
         blur: 28.0,
         ..base
     };
     let rest = Paint {
-        gpui_shadows: vec![base],
+        hsla_shadows: vec![base],
         ..Paint::default()
     };
     let timeline = Timeline::new(Duration::from_secs(1)).shadow([
         Key::new(0.0, lift, Easing::Linear),
         Key::new(
             1.0,
-            GpuiShadowLayer {
+            HslaShadowLayer {
                 dy: 0.0,
                 blur: 0.0,
                 ..base
@@ -127,7 +127,7 @@ fn a_shadow_lane_adds_a_layer_over_the_resting_shadows() {
             Easing::Linear,
         ),
     ]);
-    let shadows = timeline.sample(&rest, (0.0, 0.0), 0.5).gpui_shadows;
+    let shadows = timeline.sample(&rest, (0.0, 0.0), 0.5).hsla_shadows;
     assert_eq!(shadows.len(), 2);
     assert_eq!(shadows[0], base);
     assert_eq!((shadows[1].dy, shadows[1].blur), (6.0, 14.0));
@@ -135,15 +135,15 @@ fn a_shadow_lane_adds_a_layer_over_the_resting_shadows() {
 
 #[test]
 fn gradient_backgrounds_blend_stop_by_stop() {
-    let gradient = |edge: f32| GpuiBackground::LinearGradient {
+    let gradient = |edge: f32| BackgroundPaint::LinearGradient {
         angle: 45.0,
-        color_space: aqua_core::GpuiGradientColorSpace::Oklab,
+        color_space: aqua_core::GradientColorSpace::Oklab,
         stops: [
-            aqua_core::GpuiGradientStop {
+            aqua_core::BackgroundStop {
                 percentage: edge,
                 color: CLEAR,
             },
-            aqua_core::GpuiGradientStop {
+            aqua_core::BackgroundStop {
                 percentage: edge + 0.1,
                 color: CLEAR,
             },
@@ -156,7 +156,7 @@ fn gradient_backgrounds_blend_stop_by_stop() {
     assert_eq!(
         timeline
             .sample(&Paint::default(), (0.0, 0.0), 0.5)
-            .gpui_background,
+            .background_paint,
         Some(gradient(0.5))
     );
 }

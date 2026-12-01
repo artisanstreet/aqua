@@ -142,16 +142,12 @@ impl Showcase {
         let scope = rt.create_scope();
         let (todos_r, todos_w) = scope.signal(Vec::<Todo>::new());
         let (filter_r, filter_w) = scope.signal(Filter::All);
-        let visible =
-            scope.derive(
-                (todos_r.clone(), filter_r.clone()),
-                |(todos, filter)| match filter {
-                    Filter::All => todos.clone(),
-                    Filter::Active => todos.iter().filter(|t| !t.done).cloned().collect(),
-                    Filter::Done => todos.iter().filter(|t| t.done).cloned().collect(),
-                },
-            );
-        let counts = scope.derive((todos_r.clone(),), |(todos,)| {
+        let visible = scope.derive_tuple((todos_r, filter_r), |(todos, filter)| match filter {
+            Filter::All => todos.clone(),
+            Filter::Active => todos.iter().filter(|t| !t.done).cloned().collect(),
+            Filter::Done => todos.iter().filter(|t| t.done).cloned().collect(),
+        });
+        let counts = scope.derive_tuple((todos_r,), |(todos,)| {
             let done = todos.iter().filter(|t| t.done).count();
             (todos.len(), done, todos.len() - done)
         });

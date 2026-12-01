@@ -127,21 +127,20 @@ fn restyling_under_the_editor_scale_matches_a_tree_built_with_that_style() {
     let scale = Some(1.5);
     let mut restyled = UiTree::new();
     let node = restyled.mount_spec(box_spec(sized(20.0)));
-    restyled.set_gpui_layout_scale(scale);
+    restyled.set_layout_pixel_scale(scale);
     restyled.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
     restyled.set_style(node, sized(80.0));
     restyled.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
     let mut fresh = UiTree::new();
     let expected = fresh.mount_spec(box_spec(sized(80.0)));
-    fresh.set_gpui_layout_scale(scale);
+    fresh.set_layout_pixel_scale(scale);
     fresh.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
     assert_eq!(restyled.rect(node), fresh.rect(expected));
 }
 
 fn labelled(text: &str) -> aqua_ui::element::Element {
-    use aqua_ui::element::{Box as UiBox, Text};
-    UiBox::new()
-        .layout("column")
+    use aqua_ui::element::{Container, Text};
+    Container::column()
         .child(Text::new("stable heading").build())
         .child(Text::new(text).build())
         .build()

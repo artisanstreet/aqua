@@ -90,12 +90,12 @@ fn main() -> Result<(), String> {
     let mut app = UiApp::new(aqua.fonts().clone(), aqua.runs().clone());
     let (read, write) = app.scope().signal("AB".to_owned());
     app.mount(|_| {
-        aqua::ui::Box::new()
+        aqua::ui::Container::new()
             .padding(16)
             .width(aqua::px(360.0))
             .child(
                 aqua::ui::Text::builder()
-                    .bind((read.clone(), write))
+                    .bind((read, write))
                     .width(aqua::px(320.0))
                     .height(aqua::px(48.0))
                     .build(),

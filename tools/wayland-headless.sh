@@ -23,15 +23,20 @@ env -u WAYLAND_DISPLAY -u DISPLAY -u SWAYSOCK \
   WLR_LIBINPUT_NO_DEVICES=1 \
   "$compositor" --config "$root/tests/sway.conf" >"$log" 2>&1 &
 pid=$!
-socket=""
-for _ in $(seq 100); do
+ready=false
+deadline=$((SECONDS + 10))
+while (( SECONDS < deadline )); do
   socket=$(find "$runtime" -maxdepth 1 -name 'wayland-*' -type s -printf '%f\n' | head -n1)
   sway_socket=$(find "$runtime" -maxdepth 1 -name 'sway-ipc.*.sock' -type s | head -n1)
-  [[ -n "$socket" && -n "$sway_socket" ]] && break
+  if [[ -n "$socket" && -n "$sway_socket" ]] &&
+    swaymsg -s "$sway_socket" -t get_version >/dev/null 2>&1; then
+    ready=true
+    break
+  fi
   kill -0 "$pid" 2>/dev/null || break
   sleep 0.05
 done
-if [[ -z "$socket" || -z "$sway_socket" ]]; then
+if [[ "$ready" != true ]]; then
   echo "wayland-headless: $compositor did not come up; its log follows" >&2
   cat "$log" >&2
   exit 1

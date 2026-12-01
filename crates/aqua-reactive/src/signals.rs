@@ -1,107 +1,118 @@
-//! Typed signal handles and explicit dependency tuples.
-//!
-//! There is deliberately **no implicit subscription**: reading a
-//! [`ReadSignal`] never registers a dependency. A computation observes exactly
-//! the handles passed to it at creation, so extracting code into a helper
-//! cannot change the dependency set.
-
 use std::cell::RefCell;
+use std::marker::PhantomData;
 use std::rc::Rc;
 
 use crate::graph::{NodeId, Slot};
-use crate::runtime::{GraphError, GraphRef};
+use crate::runtime::{lookup_cell, lookup_graph, GraphError, GraphRef, RuntimeId};
 
-/// Typed value storage for one source or derived node.
 pub(crate) struct ValueCell<T> {
     pub value: T,
     pub version: u64,
     pub disposed: bool,
 }
 
-/// Read-only handle to a reactive value.
-///
-/// Cloning shares the handle; every clone observes the same node. Reads never
-/// subscribe — the only way to observe a value is to hold its handle, and the
-/// only way to depend on it is to pass the handle explicitly to
-/// [`Scope::derive`](crate::Scope::derive),
-/// [`Scope::effect`](crate::Scope::effect), or
-/// [`Scope::select`](crate::Scope::select).
 pub struct ReadSignal<T> {
-    pub(crate) graph: GraphRef,
+    pub(crate) runtime: RuntimeId,
     pub(crate) node: NodeId,
     pub(crate) slot: Slot,
-    pub(crate) cell: Rc<RefCell<ValueCell<T>>>,
     pub(crate) created_at: &'static std::panic::Location<'static>,
+    pub(crate) _marker: PhantomData<fn() -> T>,
 }
 
 impl<T> Clone for ReadSignal<T> {
     fn clone(&self) -> Self {
-        Self {
-            graph: self.graph.clone(),
-            node: self.node,
-            slot: self.slot,
-            cell: self.cell.clone(),
-            created_at: self.created_at,
-        }
+        *self
     }
 }
 
+impl<T> Copy for ReadSignal<T> {}
+
 impl<T> ReadSignal<T> {
-    /// This handle's node identity, for diagnostics and inspector output.
     pub fn node_id(&self) -> NodeId {
         self.node
     }
 
-    /// True when the runtime and this node are both still alive.
+    pub(crate) fn same_graph(&self, other: &GraphRef) -> bool {
+        self.runtime == other.runtime_id
+            && lookup_graph(self.runtime)
+                .and_then(|g| g.upgraded())
+                .zip(other.upgraded())
+                .is_some_and(|(a, b)| Rc::ptr_eq(&a, &b))
+    }
+}
+
+impl<T: 'static> ReadSignal<T> {
     pub fn is_live(&self) -> bool {
         self.try_version().is_some()
     }
 
-    /// Current version counter; advanced on every committed change.
-    /// Returns `None` when the runtime was dropped or the node disposed.
     pub fn try_version(&self) -> Option<u64> {
-        let inner = self.graph.inner.upgrade()?;
+        let graph = lookup_graph(self.runtime)?;
+        let inner = graph.upgraded()?;
         let guard = inner.borrow();
-        if guard.handle_live(self.node, self.slot) {
-            Some(self.cell.borrow().version)
-        } else {
-            None
+        if !guard.handle_live(self.node, self.slot) {
+            return None;
         }
+        drop(guard);
+        let cell = lookup_cell::<T>(self.runtime, self.node)?;
+        Some(cell.borrow().version)
     }
 
-    /// Current version counter. Panics with a diagnostic when the handle is stale.
     pub fn version(&self) -> u64 {
         self.try_version().unwrap_or_else(|| {
             panic!(
-                "aqua-reactive: version() on dead signal node {:?} \
-                 (runtime dropped or scope disposed)",
+                "aqua-reactive: version() on dead signal node {:?} (runtime dropped or scope disposed)",
                 self.node
             )
         })
     }
 
-    pub(crate) fn same_graph(&self, other: &GraphRef) -> bool {
-        match (self.graph.inner.upgrade(), other.inner.upgrade()) {
-            (Some(a), Some(b)) => Rc::ptr_eq(&a, &b),
-            _ => false,
+    pub(crate) fn cell(&self) -> Option<Rc<RefCell<ValueCell<T>>>> {
+        lookup_cell::<T>(self.runtime, self.node)
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        crate::read_check::note_read(self.node, self.created_at);
+        let graph = lookup_graph(self.runtime).unwrap_or_else(|| {
+            panic!(
+                "aqua-reactive: with() on dead signal node {:?} (runtime dropped)",
+                self.node
+            )
+        });
+        let inner = graph.upgraded().unwrap_or_else(|| {
+            panic!(
+                "aqua-reactive: with() on dead signal node {:?} (runtime dropped)",
+                self.node
+            )
+        });
+        if !inner.borrow().handle_live(self.node, self.slot) {
+            panic!(
+                "aqua-reactive: with() on dead signal node {:?} (scope disposed)",
+                self.node
+            );
         }
+        let cell = lookup_cell::<T>(self.runtime, self.node)
+            .unwrap_or_else(|| panic!("aqua-reactive: with() on dead signal node {:?}", self.node));
+        let guard = cell.borrow();
+        if guard.disposed {
+            panic!("aqua-reactive: with() on dead signal node {:?}", self.node);
+        }
+        f(&guard.value)
     }
 }
 
-impl<T: Clone> ReadSignal<T> {
-    /// Non-subscribing read. Returns `None` when the runtime was dropped or
-    /// the node was disposed.
-    ///
-    /// Because Aqua has no implicit tracking, *every* read is a snapshot:
-    /// calling this inside a computation does not add a dependency.
+impl<T: Clone + 'static> ReadSignal<T> {
     pub fn try_get(&self) -> Option<T> {
         crate::read_check::note_read(self.node, self.created_at);
-        let inner = self.graph.inner.upgrade()?;
+        let graph = lookup_graph(self.runtime)?;
+        let inner = graph.upgraded()?;
         let guard = inner.borrow();
         if !guard.handle_live(self.node, self.slot) {
             return None;
         }
-        let cell = self.cell.borrow();
+        drop(guard);
+        let cell = lookup_cell::<T>(self.runtime, self.node)?;
+        let cell = cell.borrow();
         if cell.disposed {
             None
         } else {
@@ -109,63 +120,46 @@ impl<T: Clone> ReadSignal<T> {
         }
     }
 
-    /// Non-subscribing read. Panics with a diagnostic when the handle is stale.
     pub fn get(&self) -> T {
         self.try_get().unwrap_or_else(|| {
             panic!(
-                "aqua-reactive: get() on dead signal node {:?} \
-                 (runtime dropped or scope disposed; use try_get() for fallible reads)",
+                "aqua-reactive: get() on dead signal node {:?} (runtime dropped or scope disposed; use try_get() for fallible reads)",
                 self.node
             )
         })
     }
 
-    /// Alias for [`try_get`](Self::try_get) that makes snapshot intent explicit
-    /// at call sites inside computations.
     pub fn snapshot(&self) -> Option<T> {
         self.try_get()
     }
 }
 
-/// Writable handle to a reactive source value.
-///
-/// Split from [`ReadSignal`] so authority to mutate is explicit: handing out a
-/// `ReadSignal` never grants mutation authority, and a derived value never
-/// produces a `WriteSignal`.
 pub struct WriteSignal<T> {
-    pub(crate) graph: GraphRef,
+    pub(crate) runtime: RuntimeId,
     pub(crate) node: NodeId,
     pub(crate) slot: Slot,
-    pub(crate) cell: Rc<RefCell<ValueCell<T>>>,
+    pub(crate) _marker: PhantomData<fn(T)>,
 }
 
 impl<T> Clone for WriteSignal<T> {
     fn clone(&self) -> Self {
-        Self {
-            graph: self.graph.clone(),
-            node: self.node,
-            slot: self.slot,
-            cell: self.cell.clone(),
-        }
+        *self
     }
 }
 
+impl<T> Copy for WriteSignal<T> {}
+
 impl<T: Clone + 'static> WriteSignal<T> {
-    /// This handle's node identity, for diagnostics and inspector output.
     pub fn node_id(&self) -> NodeId {
         self.node
     }
 
-    /// True when the runtime and this node are both still alive.
     pub fn is_live(&self) -> bool {
-        self.graph
-            .upgraded()
+        lookup_graph(self.runtime)
+            .and_then(|g| g.upgraded())
             .is_some_and(|inner| inner.borrow().handle_live(self.node, self.slot))
     }
 
-    /// Set the value and propagate. Always notifies (no equality check);
-    /// derived nodes apply their own equality suppression downstream.
-    /// Panics with a diagnostic on a stale handle.
     pub fn set(&self, value: T) {
         if let Err(e) = self.try_set(value) {
             panic!("aqua-reactive: set() failed: {e:?}");
@@ -173,7 +167,12 @@ impl<T: Clone + 'static> WriteSignal<T> {
     }
 
     pub(crate) fn check_writable(&self) -> Result<(), GraphError> {
-        let inner = self.graph.upgraded().ok_or(GraphError::RuntimeDropped)?;
+        self.check_writable_graph().map(|_| ())
+    }
+
+    pub(crate) fn check_writable_graph(&self) -> Result<GraphRef, GraphError> {
+        let graph = lookup_graph(self.runtime).ok_or(GraphError::RuntimeDropped)?;
+        let inner = graph.upgraded().ok_or(GraphError::RuntimeDropped)?;
         {
             let guard = inner.borrow();
             if !guard.handle_live(self.node, self.slot) {
@@ -184,72 +183,52 @@ impl<T: Clone + 'static> WriteSignal<T> {
             }
             if guard.derive_depth > 0 {
                 return Err(GraphError::DerivedWrite(format!(
-                    "write to signal node {:?} rejected: derived computations are pure and read-only; \
-                     move the write into an effect, an event handler, or setup code",
+                    "write to signal node {:?} rejected: derived computations are pure and read-only; move the write into an effect, an event handler, or setup code",
                     self.node
                 )));
             }
         }
-        Ok(())
+        Ok(graph)
     }
 
     pub fn try_set(&self, value: T) -> Result<(), GraphError> {
-        self.check_writable()?;
+        let graph = self.check_writable_graph()?;
+        let cell = lookup_cell::<T>(self.runtime, self.node).ok_or_else(|| {
+            GraphError::Disposed(format!("write to dead signal node {:?}", self.node))
+        })?;
         {
-            let mut cell = self.cell.borrow_mut();
+            let mut cell = cell.borrow_mut();
             cell.value = value;
             cell.version = cell.version.wrapping_add(1);
         }
-        self.graph.note_changed(self.node);
+        graph.note_changed(self.node);
         Ok(())
     }
 
-    /// Mutate in place and propagate. The closure runs briefly; it must not
-    /// reenter the graph (reads/writes inside it will panic on re-borrow).
     pub fn update(&self, f: impl FnOnce(&mut T)) {
         if let Err(e) = self.try_update(f) {
             panic!("aqua-reactive: update() failed: {e:?}");
         }
     }
 
-    /// Fallible [`update`](Self::update). Same [`GraphError::DerivedWrite`]
-    /// purity rule as [`try_set`](Self::try_set).
     pub fn try_update(&self, f: impl FnOnce(&mut T)) -> Result<(), GraphError> {
-        let inner = self.graph.upgraded().ok_or(GraphError::RuntimeDropped)?;
+        let graph = self.check_writable_graph()?;
+        let cell = lookup_cell::<T>(self.runtime, self.node).ok_or_else(|| {
+            GraphError::Disposed(format!("update of dead signal node {:?}", self.node))
+        })?;
         {
-            let guard = inner.borrow();
-            if !guard.handle_live(self.node, self.slot) {
-                return Err(GraphError::Disposed(format!(
-                    "update of dead signal node {:?}",
-                    self.node
-                )));
-            }
-            if guard.derive_depth > 0 {
-                return Err(GraphError::DerivedWrite(format!(
-                    "update of signal node {:?} rejected: derived computations are pure and read-only",
-                    self.node
-                )));
-            }
-        }
-        {
-            let mut cell = self.cell.borrow_mut();
+            let mut cell = cell.borrow_mut();
             f(&mut cell.value);
             cell.version = cell.version.wrapping_add(1);
         }
-        self.graph.note_changed(self.node);
+        graph.note_changed(self.node);
         Ok(())
     }
 }
 
 impl<T: Clone + PartialEq + 'static> WriteSignal<T> {
-    /// Set the value only when it differs from the current one. Returns `true`
-    /// when a change was committed (and propagated).
-    ///
-    /// This is the equality-aware write; plain [`set`](Self::set) always
-    /// notifies. NaN and large-collection costs are the caller's concern: NaN
-    /// != NaN always notifies, and comparison cost is `PartialEq` cost.
     pub fn set_if_changed(&self, value: T) -> bool {
-        let equal = match self.graph.upgraded() {
+        let equal = match lookup_graph(self.runtime).and_then(|g| g.upgraded()) {
             Some(inner) => {
                 let guard = inner.borrow();
                 if !guard.handle_live(self.node, self.slot) {
@@ -258,7 +237,15 @@ impl<T: Clone + PartialEq + 'static> WriteSignal<T> {
                         self.node
                     );
                 }
-                self.cell.borrow().value == value
+                drop(guard);
+                let cell = lookup_cell::<T>(self.runtime, self.node).unwrap_or_else(|| {
+                    panic!(
+                        "aqua-reactive: set_if_changed() on dead signal node {:?}",
+                        self.node
+                    )
+                });
+
+                cell.borrow().value == value
             }
             None => panic!("aqua-reactive: set_if_changed() after Runtime was dropped"),
         };
@@ -270,61 +257,183 @@ impl<T: Clone + PartialEq + 'static> WriteSignal<T> {
     }
 }
 
-/// Owned subscription to an effect. Dropping the handle does **not**
-/// unsubscribe (the owner scope owns the subscription); call
-/// [`dispose`](Self::dispose) or dispose the scope.
+pub struct Stored<T> {
+    pub(crate) runtime: RuntimeId,
+    pub(crate) node: NodeId,
+    pub(crate) slot: Slot,
+    pub(crate) _marker: PhantomData<fn(T) -> T>,
+}
+
+impl<T> Clone for Stored<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Stored<T> {}
+
+impl<T: 'static> Stored<T> {
+    pub fn is_live(&self) -> bool {
+        lookup_graph(self.runtime)
+            .and_then(|g| g.upgraded())
+            .is_some_and(|inner| inner.borrow().handle_live(self.node, self.slot))
+    }
+
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        let cell = lookup_cell::<T>(self.runtime, self.node).unwrap_or_else(|| {
+            panic!("aqua-reactive: Stored::with() on dead node {:?}", self.node)
+        });
+        let guard = cell.borrow();
+        if guard.disposed {
+            panic!(
+                "aqua-reactive: Stored::with() on disposed node {:?}",
+                self.node
+            );
+        }
+        f(&guard.value)
+    }
+
+    pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let cell = lookup_cell::<T>(self.runtime, self.node).unwrap_or_else(|| {
+            panic!(
+                "aqua-reactive: Stored::update() on dead node {:?}",
+                self.node
+            )
+        });
+        let mut guard = cell.borrow_mut();
+        if guard.disposed {
+            panic!(
+                "aqua-reactive: Stored::update() on disposed node {:?}",
+                self.node
+            );
+        }
+        f(&mut guard.value)
+    }
+
+    pub fn set(&self, value: T) {
+        self.update(|slot| *slot = value);
+    }
+}
+
+impl<T: Clone + 'static> Stored<T> {
+    pub fn try_get(&self) -> Option<T> {
+        let graph = lookup_graph(self.runtime)?;
+        let inner = graph.upgraded()?;
+        if !inner.borrow().handle_live(self.node, self.slot) {
+            return None;
+        }
+        let cell = lookup_cell::<T>(self.runtime, self.node)?;
+        let guard = cell.borrow();
+        if guard.disposed {
+            None
+        } else {
+            Some(guard.value.clone())
+        }
+    }
+
+    pub fn get(&self) -> T {
+        self.try_get()
+            .unwrap_or_else(|| panic!("aqua-reactive: Stored::get() on dead node {:?}", self.node))
+    }
+}
+
+#[derive(Clone, Copy)]
 pub struct EffectHandle {
-    pub(crate) graph: GraphRef,
+    pub(crate) runtime: RuntimeId,
     pub(crate) node: NodeId,
     pub(crate) slot: Slot,
 }
 
 impl EffectHandle {
-    /// This handle's node identity, for diagnostics and inspector output.
     pub fn node_id(&self) -> NodeId {
         self.node
     }
 
-    /// True when the runtime and this effect are both still alive.
     pub fn is_live(&self) -> bool {
-        self.graph
-            .upgraded()
+        lookup_graph(self.runtime)
+            .and_then(|g| g.upgraded())
             .is_some_and(|inner| inner.borrow().handle_live(self.node, self.slot))
     }
 
-    /// Detach this effect: it will not run again. Queued entries are purged
-    /// on dispose; any entry already popped is skipped by liveness check.
     pub fn dispose(self) {
-        self.graph.dispose_node(self.node);
+        if let Some(graph) = lookup_graph(self.runtime) {
+            graph.dispose_node(self.node);
+        }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Explicit dependency tuples
-// ---------------------------------------------------------------------------
+pub struct Tracked<T>(pub(crate) ReadSignal<T>);
 
-/// A tuple of [`ReadSignal`] handles passed as the declared inputs of a
-/// derived value or effect.
-///
-/// Implemented for 1- to 8-tuples. Single-handle convenience methods
-/// (`derive1`, `effect1`, `subscribe`) cover the common case without tuple
-/// syntax.
+impl<T> Clone for Tracked<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Tracked<T> {}
+
+impl<T: 'static> Tracked<T> {
+    pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
+        self.0.with(f)
+    }
+}
+
+impl<T: Clone + 'static> Tracked<T> {
+    pub fn get(&self) -> T {
+        self.0.get()
+    }
+
+    pub fn try_get(&self) -> Option<T> {
+        self.0.try_get()
+    }
+}
+
+pub struct Deps {
+    pub(crate) runtime: RuntimeId,
+    pub(crate) ids: Vec<NodeId>,
+    pub(crate) version_probes: Vec<Box<dyn Fn() -> Option<u64>>>,
+}
+
+impl Deps {
+    pub(crate) fn new(runtime: RuntimeId) -> Self {
+        Self {
+            runtime,
+            ids: Vec::new(),
+            version_probes: Vec::new(),
+        }
+    }
+
+    pub fn track<T: Clone + 'static>(&mut self, signal: ReadSignal<T>) -> Tracked<T> {
+        if signal.runtime != self.runtime {
+            panic!(
+                "aqua-reactive: Deps::track mixes handles from different Runtimes (rejected; signals carry runtime identity)"
+            );
+        }
+        self.ids.push(signal.node);
+        self.version_probes
+            .push(Box::new(move || signal.try_version()));
+        Tracked(signal)
+    }
+
+    pub(crate) fn push_versions(&self, out: &mut Vec<u64>) -> bool {
+        out.clear();
+        for probe in &self.version_probes {
+            let Some(v) = probe() else {
+                return false;
+            };
+            out.push(v);
+        }
+        true
+    }
+}
+
 pub trait DepTuple: Clone + 'static {
-    /// Cloned snapshot values, in tuple order.
     type Values;
-    /// Node ids, in tuple order.
     fn ids(&self) -> Vec<NodeId>;
-    /// Cloned values, in tuple order. Borrows are released before returning.
     fn snapshot(&self) -> Self::Values;
-    /// False when any input cell is already disposed.
     fn all_live(&self) -> bool;
-    /// Append current versions, in tuple order, reusing the caller's buffer
-    /// (no per-read allocation once warmed).
     fn push_versions(&self, out: &mut Vec<u64>);
-    /// True when `other` equals the current versions (same length and order).
     fn versions_match(&self, other: &[u64]) -> bool;
-    /// Upgraded runtime identity pointers, one per input. Hidden seam that
-    /// lets scopes reject cross-runtime mixing without exposing internals.
     #[doc(hidden)]
     fn __graph_ptrs(&self) -> Vec<*const ()>;
 }
@@ -337,12 +446,12 @@ macro_rules! impl_dep_tuple {
                 vec![$(self.$idx.node,)+]
             }
             fn push_versions(&self, out: &mut Vec<u64>) {
-                $( out.push(self.$idx.cell.borrow().version); )+
+                $( out.push(self.$idx.try_version().unwrap_or(0)); )+
             }
             fn versions_match(&self, other: &[u64]) -> bool {
                 let mut i = 0;
                 $(
-                    if other.get(i) != Some(&self.$idx.cell.borrow().version) {
+                    if other.get(i) != Some(&self.$idx.try_version().unwrap_or(0)) {
                         return false;
                     }
                     i += 1;
@@ -350,15 +459,20 @@ macro_rules! impl_dep_tuple {
                 i == other.len()
             }
             fn snapshot(&self) -> Self::Values {
-                ($(self.$idx.cell.borrow().value.clone(),)+)
+                ($(self.$idx.get(),)+)
             }
             fn all_live(&self) -> bool {
                 let mut ok = true;
-                $( ok = ok && !self.$idx.cell.borrow().disposed; )+
+                $( ok = ok && self.$idx.is_live(); )+
                 ok
             }
             fn __graph_ptrs(&self) -> Vec<*const ()> {
-                vec![$( self.$idx.graph.inner.upgrade().map(|rc| Rc::as_ptr(&rc) as *const ()).unwrap_or(std::ptr::null()), )+]
+                vec![$(
+                    lookup_graph(self.$idx.runtime)
+                        .and_then(|g| g.upgraded())
+                        .map(|rc| Rc::as_ptr(&rc) as *const ())
+                        .unwrap_or(std::ptr::null()),
+                )+]
             }
         }
     };

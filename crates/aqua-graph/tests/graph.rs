@@ -206,6 +206,7 @@ fn custom_spec(name: &str, param: f32) -> aqua_graph::CustomPassSpec {
         name: name.into(),
         hlsl: String::new(),
         entry: "main".into(),
+        compiled: None,
         bounds: EXTENT.bounds(),
         params: vec![param],
     }

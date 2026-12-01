@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use aqua::render::vector::{gradient_axis, rotated_svg, rotation_steps, VectorCache};
 use aqua_core::geometry::Rect;
-use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand};
-use aqua_core::{GpuiBackground, GpuiHsla, Point, Transform2D};
+use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath};
+use aqua_core::{BackgroundPaint, Hsla, Point, Transform2D};
 
 #[test]
 fn rotation_quantizes_to_whole_steps_and_wraps() {
@@ -45,8 +45,8 @@ fn gradient_axes_follow_css_angles() {
     assert!(start.x.abs() < 1e-3 && (end.x - 100.0).abs() < 1e-3);
 }
 
-fn triangle(origin: Point) -> GpuiPath {
-    GpuiPath {
+fn triangle(origin: Point) -> VectorPath {
+    VectorPath {
         commands_local: vec![
             PathCommand::Move(Point::new(0.0, 0.0)),
             PathCommand::Line(Point::new(10.0, 0.0)),
@@ -55,10 +55,10 @@ fn triangle(origin: Point) -> GpuiPath {
         ],
         origin_window_logical: origin,
         element_transform: Transform2D::IDENTITY,
-        style: GpuiPathStyle::Fill {
+        style: PathPaint::Fill {
             rule: FillRule::NonZero,
         },
-        background: GpuiBackground::Solid(GpuiHsla {
+        background: BackgroundPaint::Solid(Hsla {
             h: 0.0,
             s: 1.0,
             l: 0.5,
@@ -182,7 +182,7 @@ fn large_paths_survive_monitor_scale_round_trips() {
         PathCommand::Close,
     ];
     let mut scene = Scene::new();
-    scene.insert(DisplayItem::GpuiPath {
+    scene.insert(DisplayItem::VectorPath {
         transformed_window_logical_bounds: bounds,
         path: Arc::new(path),
     });
@@ -202,7 +202,7 @@ fn large_paths_survive_monitor_scale_round_trips() {
 
 #[test]
 fn tiled_path_gradients_match_the_unsplit_raster_at_tile_boundaries() {
-    use aqua_core::{GpuiGradientColorSpace, GpuiGradientStop};
+    use aqua_core::{BackgroundStop, GradientColorSpace};
     use aqua_media::vector::{rasterize, VectorBudget};
 
     let mut path = triangle(Point::new(20.0, 12.0));
@@ -213,22 +213,22 @@ fn tiled_path_gradients_match_the_unsplit_raster_at_tile_boundaries() {
         PathCommand::Line(Point::new(0.0, 900.0)),
         PathCommand::Close,
     ];
-    path.background = GpuiBackground::LinearGradient {
+    path.background = BackgroundPaint::LinearGradient {
         angle: 145.0,
-        color_space: GpuiGradientColorSpace::Srgb,
+        color_space: GradientColorSpace::Srgb,
         stops: [
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 0.0,
-                color: GpuiHsla {
+                color: Hsla {
                     h: 0.0,
                     s: 1.0,
                     l: 0.5,
                     a: 1.0,
                 },
             },
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 1.0,
-                color: GpuiHsla {
+                color: Hsla {
                     h: 0.6,
                     s: 1.0,
                     l: 0.5,
@@ -353,13 +353,13 @@ fn large_tiled_paths_keep_their_pixels_through_repeated_presents() {
     ];
     let mut scene = Scene::new();
     for hue in [0.0, 1.0 / 3.0, 2.0 / 3.0] {
-        path.background = GpuiBackground::Solid(GpuiHsla {
+        path.background = BackgroundPaint::Solid(Hsla {
             h: hue,
             s: 1.0,
             l: 0.5,
             a: 1.0,
         });
-        scene.insert(DisplayItem::GpuiPath {
+        scene.insert(DisplayItem::VectorPath {
             transformed_window_logical_bounds: Rect::from_edges(0.0, 0.0, 1500.0, 900.0),
             path: Arc::new(path.clone()),
         });
@@ -372,13 +372,13 @@ fn large_tiled_paths_keep_their_pixels_through_repeated_presents() {
         PathCommand::Line(Point::new(0.0, 300.0)),
         PathCommand::Close,
     ];
-    path.background = GpuiBackground::Solid(GpuiHsla {
+    path.background = BackgroundPaint::Solid(Hsla {
         h: 1.0 / 3.0,
         s: 1.0,
         l: 0.5,
         a: 1.0,
     });
-    scene.insert(DisplayItem::GpuiPath {
+    scene.insert(DisplayItem::VectorPath {
         transformed_window_logical_bounds: Rect::from_edges(300.0, 200.0, 700.0, 500.0),
         path: Arc::new(path),
     });
@@ -437,7 +437,7 @@ fn frequently_used_paths_survive_unrelated_cache_churn() {
 
 #[test]
 fn gradient_paths_and_even_odd_holes_use_curves_and_match_reference_pixels() {
-    use aqua_core::{DisplayItem, GpuiGradientColorSpace, GpuiGradientStop, Size};
+    use aqua_core::{BackgroundStop, DisplayItem, GradientColorSpace, Size};
     use aqua_scene::Scene;
     use aqua_text::{SharedFonts, SharedRuns};
     let mut path = triangle(Point::new(10.0, 10.0));
@@ -453,25 +453,25 @@ fn gradient_paths_and_even_odd_holes_use_curves_and_match_reference_pixels() {
         PathCommand::Line(Point::new(20.0, 40.0)),
         PathCommand::Close,
     ];
-    path.style = GpuiPathStyle::Fill {
+    path.style = PathPaint::Fill {
         rule: FillRule::EvenOdd,
     };
-    path.background = GpuiBackground::LinearGradient {
+    path.background = BackgroundPaint::LinearGradient {
         angle: 180.0,
-        color_space: GpuiGradientColorSpace::Srgb,
+        color_space: GradientColorSpace::Srgb,
         stops: [
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 0.0,
-                color: GpuiHsla {
+                color: Hsla {
                     h: 0.0,
                     s: 1.0,
                     l: 0.5,
                     a: 0.65,
                 },
             },
-            GpuiGradientStop {
+            BackgroundStop {
                 percentage: 1.0,
-                color: GpuiHsla {
+                color: Hsla {
                     h: 2.0 / 3.0,
                     s: 1.0,
                     l: 0.5,
@@ -481,7 +481,7 @@ fn gradient_paths_and_even_odd_holes_use_curves_and_match_reference_pixels() {
         ],
     };
     let mut scene = Scene::new();
-    scene.insert(DisplayItem::GpuiPath {
+    scene.insert(DisplayItem::VectorPath {
         transformed_window_logical_bounds: Rect {
             x: 10.0,
             y: 10.0,
@@ -640,7 +640,7 @@ fn raw_vector_source_caches_bound_bytes_and_release_evicted_sources() {
     drop(first);
     drop(drawing);
     for index in 1..32 {
-        path.background = GpuiBackground::Solid(GpuiHsla {
+        path.background = BackgroundPaint::Solid(Hsla {
             h: index as f32 / 40.0,
             s: 0.5,
             l: 0.5,

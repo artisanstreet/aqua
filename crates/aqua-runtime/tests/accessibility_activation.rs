@@ -10,7 +10,7 @@ use aqua_protocol::{A11yAction, A11yActionData, A11yActionRequest};
 mod support;
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box, Button};
+use aqua_ui::element::ui::{Button, Container};
 use aqua_ui::style::{px, Style};
 
 fn press(runtime: &mut Runtime, node: NodeId) {
@@ -31,7 +31,7 @@ fn accessibility_activation_is_independent_and_follows_keyed_lifecycle() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            Box::new()
+            Container::new()
                 .style(Style::new().width(px(100.0)).height(px(30.0)))
                 .build()
                 .with_key("row")
@@ -69,7 +69,7 @@ fn accessibility_activation_is_independent_and_follows_keyed_lifecycle() {
     assert_eq!(calls.get(), 1);
     let next = calls.clone();
     runtime
-        .refresh(vec![Box::new()
+        .refresh(vec![Container::new()
             .build()
             .with_key("row")
             .role(Role::TreeItem)
@@ -80,7 +80,7 @@ fn accessibility_activation_is_independent_and_follows_keyed_lifecycle() {
     press(&mut runtime, node);
     assert_eq!(calls.get(), 11);
     runtime
-        .refresh(vec![Box::new()
+        .refresh(vec![Container::new()
             .build()
             .with_key("row")
             .role(Role::TreeItem)
@@ -89,7 +89,7 @@ fn accessibility_activation_is_independent_and_follows_keyed_lifecycle() {
     press(&mut runtime, node);
     assert_eq!(calls.get(), 11);
     runtime
-        .refresh(vec![Box::new().build().with_key("other")])
+        .refresh(vec![Container::new().build().with_key("other")])
         .unwrap();
     press(&mut runtime, node);
     assert_eq!(calls.get(), 11);
@@ -102,7 +102,7 @@ fn accessibility_press_falls_back_to_existing_activation() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            Button::new()
+            Button::builder()
                 .on_activate(move || output.set(output.get() + 1))
                 .build()
         })
@@ -113,7 +113,7 @@ fn accessibility_press_falls_back_to_existing_activation() {
     let generic = calls.clone();
     let specific = calls.clone();
     runtime
-        .refresh(vec![Button::new()
+        .refresh(vec![Button::builder()
             .on_activate(move || generic.set(generic.get() + 1))
             .build()
             .on_accessibility_activate(move || {
@@ -130,7 +130,7 @@ fn expanding_a_disclosure_button_presses_it_only_when_the_state_changes() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     let disclosure = |expanded: bool| {
         let output = calls.clone();
-        Button::new()
+        Button::builder()
             .on_activate(move || output.set(output.get() + 1))
             .build()
             .with_key("menu")

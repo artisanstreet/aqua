@@ -7,7 +7,7 @@ mod native {
     use std::time::{Duration, Instant};
 
     use aqua::config::Titlebar;
-    use aqua::{px, Aqua, Context, IntoView};
+    use aqua::{px, Context, IntoView};
     use serde_json::Value;
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -26,21 +26,24 @@ mod native {
 
     fn app(cx: &Context) -> impl IntoView + use<> {
         let (read, write) = cx.scope().signal(String::from("draft"));
-        let bump = write.clone();
-        Aqua::Box()
-            .styles([Aqua::Style().column().width(px(400.0)).height(px(200.0))])
+        let bump = write;
+        aqua::ui::Container::new()
+            .styles([aqua::style::Style::new()
+                .column()
+                .width(px(400.0))
+                .height(px(200.0))])
             .child(
-                Aqua::Button()
-                    .styles([Aqua::Style().width(px(160.0)).height(px(40.0))])
+                aqua::ui::Button::builder()
+                    .styles([aqua::style::Style::new().width(px(160.0)).height(px(40.0))])
                     .on_activate(move || bump.update(|text| text.push('!')))
-                    .child(Aqua::Text("Press").build())
+                    .child(aqua::ui::Text::new("Press").build())
                     .build(),
             )
             .child(
-                Aqua::Text("")
+                aqua::ui::Text::new("")
                     .bind((read, write))
                     .editable(true)
-                    .styles([Aqua::Style().width(px(300.0)).height(px(32.0))])
+                    .styles([aqua::style::Style::new().width(px(300.0)).height(px(32.0))])
                     .build(),
             )
             .build()
@@ -221,16 +224,16 @@ mod native {
             }
             let _ = done.send(outcome);
         });
-        let result = Aqua::App()
+        let result = aqua::App::new()
             .config(
-                Aqua::Config().window(
-                    Aqua::Window()
+                aqua::Config::default().window(
+                    aqua::Window::new()
                         .title(TITLE)
                         .size(px(480.0), px(320.0))
                         .titlebar(Titlebar::Native),
                 ),
             )
-            .run(app);
+            .run_with_context(app);
         if let Err(error) = result {
             eprintln!("host_native: run failed: {error}");
             std::process::exit(1);

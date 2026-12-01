@@ -15,11 +15,11 @@ use aqua_graph::Extent;
 use aqua_motion::Easing;
 use aqua_protocol::geometry::{AquaWindowId, LogicalSize};
 use aqua_protocol::window::{ObservedWindowState, WindowEvent};
-use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuError, GpuReadback, SurfaceTarget};
+use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuReadback, SurfaceTarget};
 use aqua_reactive::WriteSignal;
 use aqua_runtime::{PopupOptions, RenderSide};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box as UiBox;
+use aqua_ui::element::ui::Container;
 use aqua_ui::motion::{Animate, Motion, Presence};
 use aqua_ui::style::{px, Axis, Style};
 
@@ -84,12 +84,12 @@ impl Probes {
     }
 }
 
-struct Tap<B: GpuBackend<Error = GpuError> + GpuReadback + 'static> {
-    inner: GpuFrames<B>,
+struct Tap {
+    inner: GpuFrames<OffscreenBackend>,
     sink: Arc<Mutex<Vec<Probes>>>,
 }
 
-impl<B: GpuBackend<Error = GpuError> + GpuReadback + 'static> FrameTarget for Tap<B> {
+impl FrameTarget for Tap {
     fn paced(&self) -> bool {
         true
     }
@@ -100,6 +100,10 @@ impl<B: GpuBackend<Error = GpuError> + GpuReadback + 'static> FrameTarget for Ta
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
         let feedback = self.inner.present(side, frame);
+        if self.inner.backend_mut().debug_layer() {
+            let messages = self.inner.backend_mut().debug_errors();
+            assert!(messages.is_empty(), "D3D11 validation: {messages:?}");
+        }
         let surface = self.inner.surface();
         if let Ok(read) = self.inner.backend_mut().read_surface(surface) {
             let width = read.extent.width as usize;
@@ -205,7 +209,7 @@ fn shape(
     height: f32,
     transform: Transform2D,
 ) -> aqua_ui::element::Element {
-    UiBox::new()
+    Container::new()
         .style(
             Style::new()
                 .width(px(width))
@@ -226,7 +230,7 @@ fn mount(app: &mut UiApp) -> Signals {
             true => "#0000ff",
             false => "#ff0000",
         };
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .axis(Axis::Column)
@@ -234,7 +238,7 @@ fn mount(app: &mut UiApp) -> Signals {
                     .height(px(HEIGHT as f32)),
             )
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .axis(Axis::Column)
@@ -243,7 +247,7 @@ fn mount(app: &mut UiApp) -> Signals {
                             .flex_shrink(0.0),
                     )
                     .children(rows.iter().map(|id| {
-                        UiBox::new()
+                        Container::new()
                             .style(
                                 Style::new()
                                     .width(px(200.0))
@@ -258,7 +262,7 @@ fn mount(app: &mut UiApp) -> Signals {
                     .build(),
             )
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .width(px(if wide { 300.0 } else { 100.0 }))
@@ -312,7 +316,7 @@ fn mount(app: &mut UiApp) -> Signals {
                 },
             ))
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .width(px(140.0))
@@ -376,6 +380,10 @@ impl Host {
     }
 
     fn settle(&mut self, limit: Duration) -> bool {
+        self.settle_until(limit, |_| true)
+    }
+
+    fn settle_until(&mut self, limit: Duration, finished: impl Fn(&Probes) -> bool) -> bool {
         let deadline = WallInstant::now() + limit;
         let mut last = (u64::MAX, WallInstant::now());
         while WallInstant::now() < deadline {
@@ -386,7 +394,7 @@ impl Host {
             }
             let quiet = last.1.elapsed() > Duration::from_millis(300);
             let idle = self.aqua.next_wake(self.aqua.clock()).is_none();
-            if presented > 0 && quiet && idle {
+            if quiet && idle && self.sink.lock().unwrap().last().is_some_and(&finished) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(2));
@@ -529,7 +537,7 @@ fn a_popup_slides_in_and_out_through_the_host() {
             .app
             .open_popup(
                 owner,
-                UiBox::new()
+                Container::new()
                     .style(Style::new().width(px(80.0)).height(px(40.0)))
                     .fill(red())
                     .build(),
@@ -589,10 +597,20 @@ fn a_snapshot_transition_crossfades_from_the_old_frame_to_the_new_one_through_th
             .unwrap();
         host.signals.ground.set(true);
         host.poke();
-        assert!(host.settle(Duration::from_secs(20)));
-        let pairs = host.series(from, |p| (p.near, p.far));
         let is_red = |c: &[u8; 4]| c[0] > 200 && c[2] < 40;
         let is_blue = |c: &[u8; 4]| c[2] > 200 && c[0] < 40;
+        assert!(
+            host.settle_until(Duration::from_secs(20), |p| is_blue(&p.near)
+                && is_blue(&p.far)),
+            "{label}: transition never presented the new backdrop"
+        );
+        let pairs = host.series(from, |p| (p.near, p.far));
+        for (near, far) in &pairs {
+            assert!(
+                near[..3] != [0, 0, 0] && far[..3] != [0, 0, 0],
+                "{label}: black backdrop during sweep: {pairs:?}"
+            );
+        }
         let first = pairs.first().unwrap();
         assert!(
             is_red(&first.0) && is_red(&first.1),

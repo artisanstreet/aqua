@@ -1,7 +1,7 @@
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke};
 
 #[test]
-fn device_snapping_matches_gpui_ties_and_strokes() {
+fn device_snapping_matches_encoded_ties_and_strokes() {
     for (value, scale, expected) in [
         (1.0, 1.5, 1.0),
         (-1.0, 1.5, -1.0),

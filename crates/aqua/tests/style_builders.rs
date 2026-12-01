@@ -7,7 +7,7 @@
 //! and input, and a `const`-position compile proof.
 
 use aqua::prelude::*;
-use aqua::ui::{Box as UiBox, Text as UiText};
+use aqua::ui::{Container, Text as UiText};
 use aqua::{auto, pct, px, Style, UiApp};
 use aqua_core::{Insets, NodeId};
 use aqua_text::{SharedFonts, SharedRuns};
@@ -96,7 +96,7 @@ fn explicit_none_overrides_value() {
 fn repeated_builder_styles_calls_mix_direct_setters() {
     // Real repeated `.styles` calls interleaved with direct setters: every
     // call merges in order, later set fields winning regardless of form.
-    let el = UiBox::builder()
+    let el = Container::builder()
         .width(200)
         .styles([BASE])
         .width(50)
@@ -118,11 +118,11 @@ fn repeated_builder_styles_calls_mix_direct_setters() {
     assert_eq!(paint.radius, 2.0);
 
     // The other direction: a direct setter after `.styles` wins.
-    let el = UiBox::builder().styles([OVERRIDE]).width(77).build();
+    let el = Container::builder().styles([OVERRIDE]).width(77).build();
     let specs = aqua_ui::element::lower_specs(&el).unwrap();
     assert_eq!(specs[0].style.width, aqua::Length::Px(77.0));
     // And a legacy `style:` single still merges in call order.
-    let el = UiBox::builder().styles([BASE]).style(OVERRIDE).build();
+    let el = Container::builder().styles([BASE]).style(OVERRIDE).build();
     let specs = aqua_ui::element::lower_specs(&el).unwrap();
     assert_eq!(specs[0].style.width, aqua::Length::Px(120.0));
 }
@@ -156,7 +156,7 @@ fn const_proof_resolves() {
 #[test]
 fn builders_accept_shared_style_arrays() {
     // Direct builder form: shared consts composed per use, no wrappers.
-    let el = UiBox::builder()
+    let el = Container::builder()
         .styles([BASE, OVERRIDE])
         .child(UiText::builder().arg("hi").styles([BASE]).build())
         .build();
@@ -169,7 +169,7 @@ fn builders_accept_shared_style_arrays() {
 #[test]
 fn button_paint_needs_no_wrapper_box() {
     // Painted button lowers to a single Box node carrying the fill.
-    let el = UiBox::builder()
+    let el = Container::builder()
         .child(
             aqua::ui::Button::builder()
                 .styles([BASE])
@@ -205,7 +205,7 @@ fn child_text_inherits_parent_typography_through_mount() {
     let (fonts, runs) = fonts_and_runs();
     let mut app = UiApp::new(fonts, runs);
     app.mount(|_scope| {
-        UiBox::builder()
+        Container::builder()
             .styles([Style::new().text_color(MINT).font_size(20.0)])
             .child(UiText::builder().arg("plain").build())
             .child(UiText::builder().arg("own").color(PAPER).build())
@@ -239,10 +239,10 @@ fn keyed_refresh_retains_node_focus_and_input() {
     let (fonts, runs) = fonts_and_runs();
     let mut app = UiApp::new(fonts, runs);
     let (read, write) = app.scope().signal("draft".to_string());
-    let (r2, w2) = (read.clone(), write.clone());
-    let (r3, w3) = (read.clone(), write.clone());
+    let (r2, w2) = (read, write);
+    let (r3, w3) = (read, write);
     app.mount(|_scope| {
-        UiBox::builder()
+        Container::builder()
             .child(
                 UiText::builder()
                     .bind((r2, w2))
@@ -274,7 +274,7 @@ fn keyed_refresh_retains_node_focus_and_input() {
         .expect("field still mounted");
     assert_ne!(typed, "draft", "keystroke lands in the bound editor");
 
-    app.refresh(vec![UiBox::builder()
+    app.refresh(vec![Container::builder()
         .child(UiText::builder().arg("row-a").build().with_key("a"))
         .child(UiText::builder().arg("row-b").build().with_key("b"))
         .child(

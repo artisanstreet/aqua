@@ -27,7 +27,7 @@ fn modality_changes_retained_focus_and_hover_without_changing_focus() {
 }
 
 #[test]
-fn refinements_follow_gpui_precedence_and_restore_base() {
+fn refinements_follow_encoded_precedence_and_restore_base() {
     let mut styles = InteractionStyles::default();
     styles.set(
         InteractionStyleKind::FocusVisible,
@@ -148,7 +148,7 @@ fn semantic_updates_are_ordered_and_removed_nodes_are_ignored() {
 fn controlled_semantics_follow_signals_after_keyed_refresh() {
     use aqua_reactive::Runtime;
     use aqua_ui::binding::View;
-    use aqua_ui::element::Box;
+    use aqua_ui::element::Container;
     use aqua_ui::tree::UiTree;
 
     let runtime = Runtime::new();
@@ -159,12 +159,12 @@ fn controlled_semantics_follow_signals_after_keyed_refresh() {
     let mut tree = UiTree::new();
     let mut view = View::new(scope, tree.command_sink());
     let content = || {
-        vec![Box::new()
+        vec![Container::new()
             .build()
             .with_key("control")
-            .aria_checked_signal(checked.clone())
-            .aria_expanded_signal(expanded.clone())
-            .aria_value_signal(value.clone())]
+            .aria_checked_signal(checked)
+            .aria_expanded_signal(expanded)
+            .aria_value_signal(value)]
     };
     let node = view.set_content(&mut tree, content()).unwrap()[0];
     tree.drain_commands();

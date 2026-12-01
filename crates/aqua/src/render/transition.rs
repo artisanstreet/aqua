@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use aqua_core::geometry::Rect;
-use aqua_core::scene::{GpuiSnapshotTransition, GpuiSourceSnapshotTransition, SnapshotTransition};
+use aqua_core::scene::{HslSnapshotTransition, HslaSnapshotTransition, SnapshotTransition};
 use aqua_gpu_ref::kernels::Kernels;
 use aqua_gpu_ref::raster::Layer;
 use aqua_graph::{CustomPassSpec, PaintCommand};
@@ -11,37 +11,6 @@ use super::color;
 
 pub const NAME: &str = "aqua.snapshot_transition";
 pub const ENTRY: &str = "transition";
-
-pub const HLSL: &str = "Texture2D<float4> input0 : register(t0);\n\
-cbuffer Parameters : register(b0) { float4 parameters[3]; };\n\
-struct CustomInput { float4 position : SV_Position; float2 uv : TEXCOORD0; };\n\
-float4 transition(CustomInput input) : SV_Target {\n\
-    float4 old = input0.Load(int3(input.position.xy, 0));\n\
-    float2 viewport = parameters[0].xy;\n\
-    float progress = parameters[0].z;\n\
-    float band = parameters[0].w;\n\
-    float4 tint = parameters[1];\n\
-    float2 uv = input.position.xy / viewport;\n\
-    float keep_old;\n\
-    float strength;\n\
-    if (parameters[2].x < 1.0) {\n\
-        float diagonal = (uv.x + uv.y) * 0.5;\n\
-        float edge = lerp(-band, 1.0 + band, progress);\n\
-        float reveal = 1.0 - smoothstep(edge - band * 0.5, edge + band * 0.5, diagonal);\n\
-        keep_old = 1.0 - reveal;\n\
-        strength = (1.0 - abs(2.0 * reveal - 1.0)) * tint.a;\n\
-    } else {\n\
-        float t = (uv.x + uv.y) * 0.5;\n\
-        float edge = -band + progress * (1.0 + 2.0 * band);\n\
-        keep_old = smoothstep(edge - 0.008, edge + 0.008, t);\n\
-        float offset = (t - edge) / max(band, 0.0001) + 0.5;\n\
-        float lobe = saturate(min(offset, 1.0 - offset) / 0.4);\n\
-        strength = tint.a * lobe * lobe * (3.0 - 2.0 * lobe);\n\
-    }\n\
-    float3 color = old.rgb * (1.0 - strength) * keep_old + tint.rgb * strength;\n\
-    float alpha = 1.0 - (1.0 - strength) * (1.0 - keep_old);\n\
-    return float4(color, alpha);\n\
-}\n";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sweep {
@@ -88,7 +57,7 @@ impl Settings {
         .checked()
     }
 
-    pub fn gpui(request: GpuiSnapshotTransition) -> Result<Self, Invalid> {
+    pub fn encoded(request: HslaSnapshotTransition) -> Result<Self, Invalid> {
         Self {
             duration: request.duration,
             band: request.band,
@@ -98,7 +67,7 @@ impl Settings {
         .checked()
     }
 
-    pub fn gpui_source(request: GpuiSourceSnapshotTransition) -> Result<Self, Invalid> {
+    pub fn encoded_source(request: HslSnapshotTransition) -> Result<Self, Invalid> {
         Self {
             duration: request.duration,
             band: request.band,
@@ -174,8 +143,9 @@ impl Transition {
             isolate_backdrop: true,
             reference: None,
             name: NAME.into(),
-            hlsl: HLSL.into(),
+            hlsl: String::new(),
             entry: ENTRY.into(),
+            compiled: Some(aqua_shaders::compiled(ENTRY)),
             bounds: surface,
             params: parameters(&self.settings, surface, progress),
         };

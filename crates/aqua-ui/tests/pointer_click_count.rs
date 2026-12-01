@@ -5,7 +5,7 @@ use std::time::Duration;
 use aqua_core::{ClickSettings, InputEvent, Point, PointerButton, PointerEvent, PointerKind};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::element::Box;
+use aqua_ui::element::Container;
 use aqua_ui::input::{EventPhase, InputKind, InputResponse};
 use aqua_ui::layout::NaiveMeasurer;
 use aqua_ui::style::{px, Style};
@@ -23,7 +23,7 @@ fn primary_down_exposes_platform_click_count_and_distance_reset() {
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
     view.set_content(
         &mut tree,
-        vec![Box::new()
+        vec![Container::new()
             .style(Style::new().width(px(100.0)).height(px(30.0)))
             .build()
             .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {

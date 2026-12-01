@@ -1,11 +1,11 @@
 use aqua_core::{
-    scene::{GpuiTextShimmer, TextShimmer},
-    DisplayItem, GpuiTextColor, Size,
+    scene::{HslTextShimmer, TextShimmer},
+    DisplayItem, HslTextColor, Size,
 };
 use aqua_reactive::Runtime;
 use aqua_ui::{
     binding::View,
-    element::{Box as UiBox, Element, Text},
+    element::{Container, Element, Text},
     layout::NaiveMeasurer,
     style::{Length, Style},
     tree::UiTree,
@@ -15,7 +15,7 @@ use std::time::Duration;
 const SHIMMER: TextShimmer = TextShimmer {
     key: 7,
     spread: 50.0,
-    target: GpuiTextColor {
+    target: HslTextColor {
         hue_degrees: 0.0,
         saturation: 0.0,
         lightness: 1.0,
@@ -26,16 +26,15 @@ const SHIMMER: TextShimmer = TextShimmer {
 };
 
 fn label(text: &str, above: f32) -> Element {
-    UiBox::new()
-        .layout("column")
+    Container::column()
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Px(120.0))
                 .height(Length::Px(above))
                 .build(),
         )
         .child(
-            UiBox::new()
+            Container::new()
                 .width(Length::Px(120.0))
                 .height(Length::Px(24.0))
                 .style(Style::new().text_shimmer(SHIMMER))
@@ -46,11 +45,11 @@ fn label(text: &str, above: f32) -> Element {
         .build()
 }
 
-fn scopes(tree: &mut UiTree) -> Vec<GpuiTextShimmer> {
+fn scopes(tree: &mut UiTree) -> Vec<HslTextShimmer> {
     tree.emit_scene()
         .into_iter()
         .filter_map(|(_, item)| match item {
-            DisplayItem::PushGpuiTextShimmer(shimmer) => Some(shimmer),
+            DisplayItem::PushHslTextShimmer(shimmer) => Some(shimmer),
             _ => None,
         })
         .collect()

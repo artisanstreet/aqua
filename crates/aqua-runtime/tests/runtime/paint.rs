@@ -43,7 +43,7 @@ fn retained_million_box_cpu_report() {
     Oklch::extend_srgb8(&mut initial, colors(width, height, 0));
     runtime
         .mount(|_| {
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .column()
@@ -51,10 +51,10 @@ fn retained_million_box_cpu_report() {
                         .height(px(height as f32)),
                 )
                 .children(initial.chunks_exact(width as usize).map(|row| {
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().row().height(px(1.0)).flex_shrink(0.0))
                         .children(row.iter().map(|color| {
-                            ui::Box::new()
+                            ui::Container::new()
                                 .style(Style::new().width(px(1.0)).height(px(1.0)).flex_shrink(0.0))
                                 .fill(*color)
                                 .build()

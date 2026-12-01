@@ -1,20 +1,20 @@
 use aqua_core::Point;
 use aqua_runtime::{PopupOptions, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box;
+use aqua_ui::element::ui::Container;
 use aqua_ui::style::{px, Style};
 
 #[test]
 fn pointer_anchor_updates_survive_layout_and_closed_handles() {
     let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
     app.set_viewport(200.0, 120.0, 1.0);
-    app.mount(|_| Box::new().build()).unwrap();
+    app.mount(|_| Container::new().build()).unwrap();
     app.build_frame().unwrap();
     let owner = app.tree().root().unwrap();
     let popup = app
         .open_popup(
             owner,
-            Box::new()
+            Container::new()
                 .style(Style::new().width(px(80.0)).height(px(40.0)))
                 .build()
                 .debug_selector("preview"),

@@ -63,12 +63,12 @@ mod wayland {
         "/usr/libexec/at-spi-bus-launcher",
         "/usr/lib/at-spi2-core/at-spi-bus-launcher",
     ];
-    const EXAMPLES: &[(&str, usize)] = &[
-        ("showcase", 1),
-        ("todo", 1),
-        ("editor_shell", 1),
-        ("conversation", 1),
-        ("multi_window", 2),
+    const EXAMPLES: &[(&str, &str, usize)] = &[
+        ("showcase", "showcase", 1),
+        ("todo", "todo", 1),
+        ("editor_shell", "editor_shell", 1),
+        ("conversation", "com.artisanstreet.conversation", 1),
+        ("multi_window", "multi_window", 2),
     ];
 
     pub fn main() {
@@ -82,21 +82,24 @@ mod wayland {
 
     fn app(cx: &Context) -> impl IntoView + use<> {
         let (read, write) = cx.scope().signal(String::from("draft"));
-        let bump = write.clone();
-        Aqua::Box()
-            .styles([Aqua::Style().column().width(px(400.0)).height(px(200.0))])
+        let bump = write;
+        aqua::ui::Container::new()
+            .styles([aqua::style::Style::new()
+                .column()
+                .width(px(400.0))
+                .height(px(200.0))])
             .child(
-                Aqua::Button()
-                    .styles([Aqua::Style().width(px(160.0)).height(px(40.0))])
+                aqua::ui::Button::builder()
+                    .styles([aqua::style::Style::new().width(px(160.0)).height(px(40.0))])
                     .on_activate(move || bump.update(|text| text.push('!')))
-                    .child(Aqua::Text("Press").build())
+                    .child(aqua::ui::Text::new("Press").build())
                     .build(),
             )
             .child(
-                Aqua::Text("")
+                aqua::ui::Text::new("")
                     .bind((read, write))
                     .editable(true)
-                    .styles([Aqua::Style().width(px(300.0)).height(px(32.0))])
+                    .styles([aqua::style::Style::new().width(px(300.0)).height(px(32.0))])
                     .build(),
             )
             .build()
@@ -104,16 +107,16 @@ mod wayland {
 
     fn child() {
         let app_id = AppId::new(APP_ID).expect("the test app id is valid");
-        let result = Aqua::App()
+        let result = aqua::App::new()
             .config(
-                Aqua::Config().app_id(app_id).window(
-                    Aqua::Window()
+                aqua::Config::default().app_id(app_id).window(
+                    aqua::Window::new()
                         .title(TITLE)
                         .size(px(480.0), px(320.0))
                         .titlebar(Titlebar::Hidden),
                 ),
             )
-            .run(app);
+            .run_with_context(app);
         if let Err(error) = result {
             eprintln!("host_wayland: the app failed: {error}");
             std::process::exit(1);
@@ -1082,10 +1085,10 @@ mod wayland {
         let pointer = VirtualPointer::new(&desktop.compositor).expect("the virtual pointer binds");
         let mut keyboard = VirtualKeyboard::with_layout(&desktop.compositor, "us", "")
             .expect("the virtual keyboard binds");
-        for (name, windows) in EXAMPLES {
+        for (name, app_id, windows) in EXAMPLES {
             let program = example(name);
             let mut app = desktop.spawn(&program, name, &[]);
-            let views = desktop.mapped(name, *windows);
+            let views = desktop.mapped(app_id, *windows);
             views.iter().for_each(|(_, rect)| desktop.rendered(*rect));
             let (_, first) = views[0];
             pointer
@@ -1100,14 +1103,14 @@ mod wayland {
             assert!(app.running(), "{name} survives keyboard and pointer input");
             if let [(_, kept), .., (closed, _)] = views.as_slice() {
                 desktop.kill(&format!("[con_id={closed}]"));
-                desktop.mapped(name, windows - 1);
+                desktop.mapped(app_id, windows - 1);
                 assert!(
                     app.running(),
                     "{name} keeps running after one of its windows closes"
                 );
                 desktop.rendered(*kept);
             }
-            desktop.kill(&format!("[app_id=\"^{name}$\"]"));
+            desktop.kill(&format!("[app_id=\"^{app_id}$\"]"));
             assert!(
                 app.exit().success(),
                 "{name} quits cleanly when its windows close"

@@ -198,15 +198,15 @@ impl DamageTracker {
             h: r.h * s,
         };
         match new_item {
-            DisplayItem::GpuiPath { .. }
-            | DisplayItem::GpuiMesh { .. }
+            DisplayItem::VectorPath { .. }
+            | DisplayItem::TriangleMesh { .. }
             | DisplayItem::Shader { .. }
             | DisplayItem::Shape { .. }
-            | DisplayItem::GpuiSvg { .. }
-            | DisplayItem::GpuiTransformedSvg { .. }
-            | DisplayItem::GpuiShadow { .. }
-            | DisplayItem::GpuiBorder { .. }
-            | DisplayItem::GpuiBackground { .. }
+            | DisplayItem::SvgMask { .. }
+            | DisplayItem::TransformedSvg { .. }
+            | DisplayItem::HslaShadow { .. }
+            | DisplayItem::HslaBorder { .. }
+            | DisplayItem::BackgroundPaint { .. }
             | DisplayItem::Quad { .. }
             | DisplayItem::Shadow { .. }
             | DisplayItem::Image { .. }
@@ -233,24 +233,24 @@ impl DamageTracker {
             }
             DisplayItem::PushTextColorMap(_)
             | DisplayItem::PopTextColorMap
-            | DisplayItem::PushGpuiTextColorMap(_)
-            | DisplayItem::PushGpuiTextShimmer(_)
-            | DisplayItem::PopGpuiTextColorMap
-            | DisplayItem::PushGpuiTextColor(_)
-            | DisplayItem::PopGpuiTextColor
-            | DisplayItem::PushGpuiTextOpacity(_)
-            | DisplayItem::PopGpuiTextOpacity
-            | DisplayItem::PushGpuiTextSelection(_)
-            | DisplayItem::PopGpuiTextSelection
-            | DisplayItem::PushGpuiSourceTextColor(_)
-            | DisplayItem::PopGpuiSourceTextColor
-            | DisplayItem::PushGpuiQuadPulse(_)
-            | DisplayItem::PopGpuiQuadPulse
+            | DisplayItem::PushHslTextColorMap(_)
+            | DisplayItem::PushHslTextShimmer(_)
+            | DisplayItem::PopHslTextColorMap
+            | DisplayItem::PushHslTextColor(_)
+            | DisplayItem::PopHslTextColor
+            | DisplayItem::PushTextOpacity(_)
+            | DisplayItem::PopTextOpacity
+            | DisplayItem::PushHslaTextSelection(_)
+            | DisplayItem::PopHslaTextSelection
+            | DisplayItem::PushSourceHslTextColor(_)
+            | DisplayItem::PopSourceHslTextColor
+            | DisplayItem::PushQuadPulse(_)
+            | DisplayItem::PopQuadPulse
             | DisplayItem::PushContentBlur { .. }
             | DisplayItem::PopContentBlur
             | DisplayItem::PushRoundedClip { .. }
             | DisplayItem::PushClip { .. }
-            | DisplayItem::PushGpuiContentMask { .. }
+            | DisplayItem::PushContentMask { .. }
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PopClip
             | DisplayItem::PopOpacity
@@ -373,24 +373,24 @@ fn reason_of(item: &DisplayItem) -> InvalidationReason {
         | DisplayItem::BackdropBlurPath { .. } => InvalidationReason::EffectParamChanged,
         DisplayItem::PushTextColorMap(_)
         | DisplayItem::PopTextColorMap
-        | DisplayItem::PushGpuiTextColorMap(_)
-        | DisplayItem::PushGpuiTextShimmer(_)
-        | DisplayItem::PopGpuiTextColorMap
-        | DisplayItem::PushGpuiTextColor(_)
-        | DisplayItem::PopGpuiTextColor
-        | DisplayItem::PushGpuiTextOpacity(_)
-        | DisplayItem::PopGpuiTextOpacity
-        | DisplayItem::PushGpuiTextSelection(_)
-        | DisplayItem::PopGpuiTextSelection
-        | DisplayItem::PushGpuiSourceTextColor(_)
-        | DisplayItem::PopGpuiSourceTextColor
-        | DisplayItem::PushGpuiQuadPulse(_)
-        | DisplayItem::PopGpuiQuadPulse
+        | DisplayItem::PushHslTextColorMap(_)
+        | DisplayItem::PushHslTextShimmer(_)
+        | DisplayItem::PopHslTextColorMap
+        | DisplayItem::PushHslTextColor(_)
+        | DisplayItem::PopHslTextColor
+        | DisplayItem::PushTextOpacity(_)
+        | DisplayItem::PopTextOpacity
+        | DisplayItem::PushHslaTextSelection(_)
+        | DisplayItem::PopHslaTextSelection
+        | DisplayItem::PushSourceHslTextColor(_)
+        | DisplayItem::PopSourceHslTextColor
+        | DisplayItem::PushQuadPulse(_)
+        | DisplayItem::PopQuadPulse
         | DisplayItem::PushContentBlur { .. }
         | DisplayItem::PopContentBlur
         | DisplayItem::PushRoundedClip { .. }
         | DisplayItem::PushClip { .. }
-        | DisplayItem::PushGpuiContentMask { .. }
+        | DisplayItem::PushContentMask { .. }
         | DisplayItem::PushOpacity(_)
         | DisplayItem::PopClip
         | DisplayItem::PopOpacity

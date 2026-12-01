@@ -148,10 +148,10 @@ fn bulk_ui_fills_reuse_scene_and_text_then_fall_back_for_geometry_changes() {
     runtime.set_viewport(100.0, 100.0, 1.0);
     runtime
         .mount(|_| {
-            ui::Box::new()
+            ui::Container::new()
                 .style(Style::new().width(px(100.0)).height(px(100.0)).clip(true))
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().width(px(10.0)).height(px(10.0)))
                         .fill(Oklch::BLACK)
                         .build()
@@ -230,7 +230,7 @@ fn native_ui_batches_reach_render_nodes_without_rebuilding_geometry() {
     runtime.set_viewport(100.0, 100.0, 1.25);
     runtime
         .mount(|_| {
-            ui::Box::new()
+            ui::Container::new()
                 .style(Style::new().width(px(10.0)).height(px(10.0)))
                 .fill(Oklch::BLACK)
                 .build()

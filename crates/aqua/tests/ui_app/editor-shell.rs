@@ -24,7 +24,7 @@ struct ShellState {
 }
 
 fn button(label: &str, callback: impl Fn() + 'static) -> Element {
-    ui_builders::Button::new()
+    ui_builders::Button::builder()
         .style(
             Style::new()
                 .width(px(170.0))
@@ -36,8 +36,8 @@ fn button(label: &str, callback: impl Fn() + 'static) -> Element {
         .build()
 }
 
-fn column(width: f32) -> aqua::ui::Box {
-    ui_builders::Box::new().style(
+fn column(width: f32) -> aqua::ui::Container {
+    ui_builders::Container::new().style(
         Style::new()
             .axis(Axis::Column)
             .width(px(width))
@@ -58,14 +58,14 @@ fn shell(state: &ShellState) -> Element {
                 ..InputResponse::handled()
             }
         });
-    let query = state.query.clone();
+    let query = state.query;
     let command = state.command.clone();
     let palette = button("Commands", || {}).popup_reactive(
         PopupOptions::dialog(),
-        (query.0.clone(),),
+        (query.0,),
         move |(filter,)| {
             let command = command.clone();
-            ui_builders::Box::new()
+            ui_builders::Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -74,7 +74,7 @@ fn shell(state: &ShellState) -> Element {
                 )
                 .child(
                     ui_builders::Text::builder()
-                        .bind(query.clone())
+                        .bind(query)
                         .style(Style::new().width(px(300.0)).height(px(32.0)))
                         .build(),
                 )
@@ -177,7 +177,7 @@ fn shell(state: &ShellState) -> Element {
         )
         .build();
     let attached = state.attached.clone();
-    let composer = ui_builders::Text::builder().bind(state.composer.clone()).multiline(true)
+    let composer = ui_builders::Text::builder().bind(state.composer).multiline(true)
         .style(Style::new().width(px(220.0)).height(px(100.0))).build()
         .on_input(InputKind::DragOver, EventPhase::Bubble, |event| InputResponse {
             accept_drop: matches!(&event.input, RoutedInput::DragOver { payload, .. } if payload.get::<ThreadReference>().is_some()),
@@ -197,7 +197,7 @@ fn shell(state: &ShellState) -> Element {
         )
         .child(composer)
         .build();
-    ui_builders::Box::new()
+    ui_builders::Container::new()
         .style(
             Style::new()
                 .axis(Axis::Row)

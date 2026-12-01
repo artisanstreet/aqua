@@ -10,7 +10,7 @@ use aqua_protocol::{ImeEvent, RenderCommand, RenderInput};
 use aqua_runtime::{RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_transport::lower::lower_items;
-use aqua_ui::element::ui::{Box as UiBox, Scroll, Text as UiText};
+use aqua_ui::element::ui::{Container, Scroll, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_verify::fingerprint;
 
@@ -47,7 +47,7 @@ fn mounted() -> Runtime {
             Scroll::new()
                 .style(Style::new().width(px(360.0)).height(px(280.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)
@@ -61,7 +61,7 @@ fn mounted() -> Runtime {
                                     .editable(true)
                                     .style(Style::new().width(px(320.0)).height(px(32.0)))
                                     .build(),
-                                _ => UiBox::new()
+                                _ => Container::new()
                                     .fill(Oklch::from_hex("#223344").unwrap())
                                     .radius(4.0)
                                     .style(Style::new().width(px(320.0)).height(px(30.0)))

@@ -5,7 +5,7 @@ use std::time::Instant;
 use aqua_core::{NodeId, Oklch};
 use aqua_runtime::{FrameWork, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::NodeKind;
 
@@ -61,10 +61,10 @@ fn measure(work: impl FnOnce()) -> Cost {
 #[test]
 fn cached_path_lookup_allocation_stays_bounded_as_geometry_grows() {
     use aqua::render::vector::VectorCache;
-    use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand, VectorSource};
-    use aqua_core::{GpuiBackground, GpuiHsla, Point, Transform2D};
+    use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath, VectorSource};
+    use aqua_core::{BackgroundPaint, Hsla, Point, Transform2D};
 
-    let path = GpuiPath {
+    let path = VectorPath {
         commands_local: std::iter::once(PathCommand::Move(Point::new(0.0, 0.0)))
             .chain((0..10_000).map(|_| PathCommand::Cubic {
                 first: Point::new(10.0, 0.0),
@@ -75,10 +75,10 @@ fn cached_path_lookup_allocation_stays_bounded_as_geometry_grows() {
             .collect(),
         origin_window_logical: Point::new(3.25, 7.5),
         element_transform: Transform2D::IDENTITY,
-        style: GpuiPathStyle::Fill {
+        style: PathPaint::Fill {
             rule: FillRule::NonZero,
         },
-        background: GpuiBackground::Solid(GpuiHsla {
+        background: BackgroundPaint::Solid(Hsla {
             h: 0.0,
             s: 1.0,
             l: 0.5,
@@ -145,10 +145,10 @@ fn background() -> Oklch {
 fn mount_transcript(runtime: &mut Runtime, rows: usize) {
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column).width(px(760.0)))
                 .children((0..rows).map(|index| {
-                    UiBox::new()
+                    Container::new()
                         .fill(background())
                         .radius(6.0)
                         .style(Style::new().width(px(760.0)))

@@ -53,6 +53,7 @@ fn spec(name: &str, hlsl: &str, entry: &str, bounds: Rect, params: Vec<f32>) -> 
         isolate_backdrop: false,
         reference: None,
         name: name.into(),
+        compiled: None,
         hlsl: hlsl.into(),
         entry: entry.into(),
         bounds,
@@ -364,7 +365,7 @@ fn registered_compute_shaders_write_their_output() {
 }
 
 #[test]
-fn without_libdxcompiler_custom_passes_are_reported_unsupported() {
+fn without_libdxcompiler_raw_hlsl_is_reported_unsupported() {
     let missing = std::env::temp_dir().join("aqua-no-such-dir/libdxcompiler.so");
     let options = OffscreenOptions {
         device: support::options(AdapterPreference::Software, Descriptors::Automatic),
@@ -374,7 +375,7 @@ fn without_libdxcompiler_custom_passes_are_reported_unsupported() {
     let Some(mut backend) = support::open_with(options) else {
         return;
     };
-    assert!(!backend.capabilities().features.custom_passes);
+    assert!(backend.capabilities().features.custom_passes);
     match backend.runtime_compiler().error() {
         Some(LoadError::NotFound { attempts }) => {
             assert_eq!(attempts.len(), 1);

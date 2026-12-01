@@ -454,13 +454,13 @@ fn screen_space_canvases_that_cancel_the_scroll_are_patched_as_units() {
 
 #[test]
 fn retiring_changing_paths_keeps_unrelated_scene_spans_reusable() {
-    use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand};
-    use aqua_core::{GpuiBackground, GpuiHsla, Point};
+    use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath};
+    use aqua_core::{BackgroundPaint, Hsla, Point};
     use std::sync::Arc;
     let mut rig = rig(120);
-    let path = |width| DisplayItem::GpuiPath {
+    let path = |width| DisplayItem::VectorPath {
         transformed_window_logical_bounds: rect(0.0, 0.0, width, 20.0),
-        path: Arc::new(GpuiPath {
+        path: Arc::new(VectorPath {
             commands_local: vec![
                 PathCommand::Move(Point::new(0.0, 0.0)),
                 PathCommand::Line(Point::new(width, 0.0)),
@@ -470,10 +470,10 @@ fn retiring_changing_paths_keeps_unrelated_scene_spans_reusable() {
             ],
             origin_window_logical: Point::ZERO,
             element_transform: Transform2D::IDENTITY,
-            style: GpuiPathStyle::Fill {
+            style: PathPaint::Fill {
                 rule: FillRule::NonZero,
             },
-            background: GpuiBackground::Solid(GpuiHsla {
+            background: BackgroundPaint::Solid(Hsla {
                 h: 0.0,
                 s: 0.0,
                 l: 0.5,

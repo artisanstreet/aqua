@@ -129,8 +129,8 @@ pub struct TextLayout {
     line_mode: LineMode,
     max_width: Option<f32>,
     scale: f32,
-    gpui_line_height: bool,
-    gpui_wrap: bool,
+    rounded_line_height: bool,
+    pixel_wrap: bool,
     mask: Option<char>,
     shaped: Option<ShapedCache>,
     placed: HashMap<usize, PlacedParagraph>,
@@ -155,8 +155,8 @@ struct InputKey {
     line_mode: LineMode,
     width_bits: Option<u32>,
     scale_bits: u32,
-    gpui_line_height: bool,
-    gpui_wrap: bool,
+    rounded_line_height: bool,
+    pixel_wrap: bool,
     mask: Option<char>,
     fonts_rev: u64,
 }
@@ -355,7 +355,7 @@ impl InputKey {
     fn same_shaping(&self, other: &InputKey) -> bool {
         self.fonts_rev == other.fonts_rev
             && self.scale_bits == other.scale_bits
-            && self.gpui_line_height == other.gpui_line_height
+            && self.rounded_line_height == other.rounded_line_height
             && self.mask == other.mask
             && self.line_mode == other.line_mode
             && self.style_key == other.style_key
@@ -390,13 +390,13 @@ fn span_colors(spans: &[StyledSpan]) -> SpanColors {
         let color = span.color_hsla.or_else(|| {
             (span.color_srgb.is_none()
                 && span.source_color_hsla.is_none()
-                && span.style.gpui_source_color.is_none())
-            .then_some(span.style.gpui_color)
+                && span.style.hsl_color.is_none())
+            .then_some(span.style.hsla_color)
             .flatten()
         });
         let source = span.source_color_hsla.or_else(|| {
             (span.color_srgb.is_none() && span.color_hsla.is_none())
-                .then_some(span.style.gpui_source_color)
+                .then_some(span.style.hsl_color)
                 .flatten()
         });
         colors.push((span.color_srgb, color, source));
@@ -469,8 +469,8 @@ impl TextLayout {
             line_mode: LineMode::Multi,
             max_width: None,
             scale: 1.0,
-            gpui_line_height: false,
-            gpui_wrap: false,
+            rounded_line_height: false,
+            pixel_wrap: false,
             mask: None,
             shaped: None,
             placed: HashMap::new(),
@@ -537,16 +537,16 @@ impl TextLayout {
         }
     }
 
-    pub fn set_gpui_line_height(&mut self, enabled: bool) {
-        if self.gpui_line_height != enabled {
-            self.gpui_line_height = enabled;
+    pub fn set_rounded_line_height(&mut self, enabled: bool) {
+        if self.rounded_line_height != enabled {
+            self.rounded_line_height = enabled;
             self.last_key = None;
         }
     }
 
-    pub fn set_gpui_wrap(&mut self, enabled: bool) {
-        if self.gpui_wrap != enabled {
-            self.gpui_wrap = enabled;
+    pub fn set_pixel_wrap(&mut self, enabled: bool) {
+        if self.pixel_wrap != enabled {
+            self.pixel_wrap = enabled;
             self.last_key = None;
         }
     }
@@ -558,12 +558,12 @@ impl TextLayout {
         }
     }
 
-    pub fn has_gpui_colors(&self) -> bool {
+    pub fn has_hsla_colors(&self) -> bool {
         self.spans.iter().any(|span| {
             span.color_hsla.is_some()
-                || span.style.gpui_color.is_some()
+                || span.style.hsla_color.is_some()
                 || span.source_color_hsla.is_some()
-                || span.style.gpui_source_color.is_some()
+                || span.style.hsl_color.is_some()
         })
     }
 
@@ -799,8 +799,8 @@ impl TextLayout {
             line_mode: self.line_mode,
             width_bits: self.max_width.map(|w| (w * self.scale).to_bits()),
             scale_bits: self.scale.to_bits(),
-            gpui_line_height: self.gpui_line_height,
-            gpui_wrap: self.gpui_wrap,
+            rounded_line_height: self.rounded_line_height,
+            pixel_wrap: self.pixel_wrap,
             mask: self.mask,
             fonts_rev,
         }
@@ -837,7 +837,7 @@ impl TextLayout {
                 spans: &self.spans,
                 span_ranges: &span_ranges,
                 scale: self.scale,
-                gpui_line_height: self.gpui_line_height,
+                rounded_line_height: self.rounded_line_height,
                 inline_cells: self.mask.is_none(),
             };
             let paragraphs = paragraph_ranges(&display)
@@ -867,7 +867,7 @@ impl TextLayout {
             .expect("shaped cache present")
             .paragraphs;
 
-        let wrap = if self.line_mode == LineMode::Single || self.gpui_wrap {
+        let wrap = if self.line_mode == LineMode::Single || self.pixel_wrap {
             WrapMode::None
         } else {
             self.wrap
@@ -958,12 +958,12 @@ impl TextLayout {
         };
 
         let mut lines = lines_out;
-        if self.gpui_wrap
+        if self.pixel_wrap
             && self.line_mode == LineMode::Multi
             && self.wrap != WrapMode::None
             && let Some(width) = width_px
         {
-            lines = gpui_wrapped_lines(lines, &display, width);
+            lines = pixel_wrapped_lines(lines, &display, width);
             max_w = lines.iter().map(|line| line.width).fold(0.0, f32::max);
             total_h = lines.last().map_or(0.0, |line| line.y_top + line.height);
         }
@@ -1111,7 +1111,7 @@ impl TextLayout {
             .collect()
     }
 
-    pub fn gpui_backgrounds(&self) -> Result<Vec<TextBackground>, &'static str> {
+    pub fn background_paints(&self) -> Result<Vec<TextBackground>, &'static str> {
         let laid = self.cached.as_ref().ok_or("text has not been shaped")?;
         let mut output = Vec::new();
         let mut span_index = 0;
@@ -1138,7 +1138,7 @@ impl TextLayout {
                         if width == 0.0 {
                             x -= glyph
                                 .font_max_width
-                                .ok_or("GPUI background requires font metrics")?
+                                .ok_or("HSL background requires font metrics")?
                                 / 2.0;
                         }
                         output.push(TextBackground {
@@ -1166,10 +1166,10 @@ impl TextLayout {
                 if width == 0.0 {
                     let boundary = next
                         .or_else(|| line.glyphs.last())
-                        .ok_or("GPUI background requires a glyph")?;
+                        .ok_or("HSL background requires a glyph")?;
                     let half = boundary
                         .font_max_width
-                        .ok_or("GPUI background requires font metrics")?
+                        .ok_or("HSL background requires font metrics")?
                         / 2.0;
                     x -= half;
                     width = half;
@@ -1636,7 +1636,7 @@ impl TextLayout {
 
     pub fn single_line_height(&self) -> f32 {
         if let Some(s) = self.spans.first() {
-            scaled_line_height(s.style.line_height_px, self.scale, self.gpui_line_height)
+            scaled_line_height(s.style.line_height_px, self.scale, self.rounded_line_height)
         } else {
             16.0 * self.scale
         }
@@ -1731,7 +1731,7 @@ fn para_starts_for(laid: &LaidOut) -> Vec<usize> {
     starts
 }
 
-fn gpui_word_char(c: char) -> bool {
+fn word_character(c: char) -> bool {
     c.is_ascii_alphanumeric()
         || matches!(c, '\u{00c0}'..='\u{024f}' | '\u{0400}'..='\u{04ff}' | '\u{1e00}'..='\u{1eff}' | '\u{0300}'..='\u{036f}' | '\u{0980}'..='\u{09ff}')
         || matches!(
@@ -1766,7 +1766,7 @@ fn gpui_word_char(c: char) -> bool {
         )
 }
 
-fn gpui_wrapped_lines(lines: Vec<LaidLine>, text: &str, width: f32) -> Vec<LaidLine> {
+fn pixel_wrapped_lines(lines: Vec<LaidLine>, text: &str, width: f32) -> Vec<LaidLine> {
     let mut result = Vec::new();
     let mut added_y = 0.0;
     for line in lines {
@@ -1786,7 +1786,7 @@ fn gpui_wrapped_lines(lines: Vec<LaidLine>, text: &str, width: f32) -> Vec<LaidL
             if ch == '\n' {
                 continue;
             }
-            if ((gpui_word_char(ch) && previous == ' ') || !gpui_word_char(ch))
+            if ((word_character(ch) && previous == ' ') || !word_character(ch))
                 && ch != ' '
                 && first_non_whitespace
             {

@@ -204,6 +204,7 @@ pub struct GlyphInstance {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Coverage {
+    Subpixel,
     #[default]
     Text,
     Exact,
@@ -212,7 +213,7 @@ pub enum Coverage {
 impl Coverage {
     pub fn tone(self, text: ToneCurve) -> ToneCurve {
         match self {
-            Self::Text => text,
+            Self::Text | Self::Subpixel => text,
             Self::Exact => ToneCurve::EXACT,
         }
     }
@@ -283,6 +284,8 @@ pub enum Barrier {
     },
 }
 
+pub use aqua_core::shader::CompiledShader;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomPassSpec {
     pub isolate_backdrop: bool,
@@ -290,6 +293,7 @@ pub struct CustomPassSpec {
     pub name: String,
     pub hlsl: String,
     pub entry: String,
+    pub compiled: Option<CompiledShader>,
     pub bounds: Rect,
     pub params: Vec<f32>,
 }

@@ -6,7 +6,7 @@ fn worker_dispatch_delivers_completion_to_owner_thread() {
     let rt = Runtime::new();
     let scope = rt.create_scope();
     let (query, _) = scope.signal(7i32);
-    let res: aqua_reactive::Resource<i32, String, i32> = scope.resource((query.clone(),), |(q,)| q);
+    let res: aqua_reactive::Resource<i32, String, i32> = scope.resource((query,), |(q,)| q);
 
     let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let wakes_clone = wakes.clone();

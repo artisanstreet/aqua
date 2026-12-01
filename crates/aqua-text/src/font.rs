@@ -330,6 +330,10 @@ impl FontEntry {
         COLOR_FONT_POSTSCRIPT.contains(&self.postscript_name.as_str())
     }
 
+    pub(crate) fn face_bytes(&self) -> &FaceBytes {
+        &self.bytes
+    }
+
     pub fn data(&self) -> &[u8] {
         self.bytes.bytes()
     }

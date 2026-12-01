@@ -4,10 +4,10 @@ use aqua::render::lower::Lowering;
 use aqua::ui::Text;
 use aqua::UiApp;
 use aqua_core::geometry::{CornerRadii, Insets, Rect};
-use aqua_core::gpui_mesh::{GpuiMesh, GpuiMeshStyle, GpuiMeshVertex};
-use aqua_core::scene::{DisplayItem, GpuiShadowLayer, ShadowLayer, TextRasterMode};
-use aqua_core::vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand, VectorSource};
-use aqua_core::{GpuiBackground, GpuiHsla, Oklch, Point, Size, Transform2D};
+use aqua_core::scene::{DisplayItem, HslaShadowLayer, ShadowLayer, TextRasterMode};
+use aqua_core::triangle_mesh::{MeshStyle, MeshVertex, TriangleMesh};
+use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath, VectorSource};
+use aqua_core::{BackgroundPaint, Hsla, Oklch, Point, Size, Transform2D};
 use aqua_graph::ToneCurve;
 use aqua_scene::Scene;
 use aqua_text::{SharedFonts, SharedRuns};
@@ -155,14 +155,14 @@ fn inset_shadows_darken_the_inside_of_the_edges_only() {
 }
 
 #[test]
-fn gpui_inset_shadow_matches_the_native_one_in_shape() {
-    let layer = GpuiShadowLayer {
+fn encoded_inset_shadow_matches_the_native_one_in_shape() {
+    let layer = HslaShadowLayer {
         dx: 0.0,
         dy: 0.0,
         blur: 10.0,
         spread: 0.0,
         inset: true,
-        color: GpuiHsla {
+        color: Hsla {
             h: 0.0,
             s: 0.0,
             l: 0.0,
@@ -173,17 +173,17 @@ fn gpui_inset_shadow_matches_the_native_one_in_shape() {
         let frame = paint(
             &mut painter,
             vec![
-                DisplayItem::GpuiBackground {
+                DisplayItem::BackgroundPaint {
                     bounds: rect(8.0, 8.0, 48.0, 32.0),
                     corners: CornerRadii::uniform(6.0),
-                    background: GpuiBackground::Solid(GpuiHsla {
+                    background: BackgroundPaint::Solid(Hsla {
                         h: 0.0,
                         s: 0.0,
                         l: 1.0,
                         a: 1.0,
                     }),
                 },
-                DisplayItem::GpuiShadow {
+                DisplayItem::HslaShadow {
                     bounds: rect(8.0, 8.0, 48.0, 32.0),
                     corners: CornerRadii::uniform(6.0),
                     layer,
@@ -319,7 +319,7 @@ fn rotated_quads_are_rotated_exactly_and_not_reported_as_approximated() {
 #[test]
 fn svg_vectors_paths_and_meshes_reach_the_surface() {
     let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\" fill=\"#ff0000\"/></svg>";
-    let path = GpuiPath {
+    let path = VectorPath {
         commands_local: vec![
             PathCommand::Move(Point::new(0.0, 0.0)),
             PathCommand::Line(Point::new(16.0, 0.0)),
@@ -329,10 +329,10 @@ fn svg_vectors_paths_and_meshes_reach_the_surface() {
         ],
         origin_window_logical: Point::new(40.0, 4.0),
         element_transform: Transform2D::IDENTITY,
-        style: GpuiPathStyle::Fill {
+        style: PathPaint::Fill {
             rule: FillRule::NonZero,
         },
-        background: GpuiBackground::Solid(GpuiHsla {
+        background: BackgroundPaint::Solid(Hsla {
             h: 2.0 / 3.0,
             s: 1.0,
             l: 0.5,
@@ -340,8 +340,8 @@ fn svg_vectors_paths_and_meshes_reach_the_surface() {
         }),
     };
     let corner =
-        |x: f32, y: f32| GpuiMeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0], Some([0.0, 1.0, 0.0]));
-    let mesh = Arc::new(GpuiMesh::new(vec![
+        |x: f32, y: f32| MeshVertex::new([x, y, 0.0], [0.0, 0.0, 1.0], Some([0.0, 1.0, 0.0]));
+    let mesh = Arc::new(TriangleMesh::new(vec![
         corner(-1.0, -1.0),
         corner(1.0, -1.0),
         corner(1.0, 1.0),
@@ -364,10 +364,10 @@ fn svg_vectors_paths_and_meshes_reach_the_surface() {
                     source: VectorSource::svg(svg),
                     opacity: 1.0,
                 },
-                DisplayItem::GpuiSvg {
+                DisplayItem::SvgMask {
                     bounds: rect(2.0, 24.0, 16.0, 16.0),
                     source: svg.into(),
-                    tint: Some(GpuiHsla {
+                    tint: Some(Hsla {
                         h: 1.0 / 3.0,
                         s: 1.0,
                         l: 0.5,
@@ -375,15 +375,15 @@ fn svg_vectors_paths_and_meshes_reach_the_surface() {
                     }),
                     opacity: 1.0,
                 },
-                DisplayItem::GpuiPath {
+                DisplayItem::VectorPath {
                     transformed_window_logical_bounds: rect(40.0, 4.0, 16.0, 16.0),
                     path: Arc::new(path.clone()),
                 },
-                DisplayItem::GpuiMesh {
+                DisplayItem::TriangleMesh {
                     bounds: rect(24.0, 24.0, 24.0, 20.0),
                     corners: CornerRadii::uniform(0.0),
                     mesh: mesh.clone(),
-                    style: GpuiMeshStyle {
+                    style: MeshStyle {
                         view: identity,
                         projection,
                         base_color: [0.5, 0.5, 0.5],
@@ -458,7 +458,7 @@ fn context() -> LowerContext {
     }
 }
 
-fn rgba_path(path: GpuiPath) -> DisplayItem {
+fn rgba_path(path: VectorPath) -> DisplayItem {
     let raster = aqua::render::vector::VectorCache::default()
         .path(&path, Transform2D::IDENTITY)
         .unwrap();
@@ -471,31 +471,31 @@ fn rgba_path(path: GpuiPath) -> DisplayItem {
 
 #[test]
 fn solid_path_masks_preserve_translucent_fill_and_stroke_edges() {
-    let color = GpuiHsla {
+    let color = Hsla {
         h: 0.13,
         s: 0.71,
         l: 0.36,
         a: 0.43,
     };
-    let gradient = GpuiBackground::LinearGradient {
+    let gradient = BackgroundPaint::LinearGradient {
         angle: 37.0,
-        color_space: aqua_core::GpuiGradientColorSpace::Srgb,
+        color_space: aqua_core::GradientColorSpace::Srgb,
         stops: [
-            aqua_core::GpuiGradientStop {
+            aqua_core::BackgroundStop {
                 percentage: 0.0,
                 color,
             },
-            aqua_core::GpuiGradientStop {
+            aqua_core::BackgroundStop {
                 percentage: 1.0,
                 color,
             },
         ],
     };
     for style in [
-        GpuiPathStyle::Fill {
+        PathPaint::Fill {
             rule: FillRule::EvenOdd,
         },
-        GpuiPathStyle::Stroke {
+        PathPaint::Stroke {
             width: 2.4,
             cap: aqua_core::vector::LineCap::Round,
             join: aqua_core::vector::LineJoin::Round,
@@ -503,7 +503,7 @@ fn solid_path_masks_preserve_translucent_fill_and_stroke_edges() {
             dash_offset: 0.7,
         },
     ] {
-        let path = GpuiPath {
+        let path = VectorPath {
             commands_local: vec![
                 PathCommand::Move(Point::new(0.0, 0.0)),
                 PathCommand::Line(Point::new(22.0, 3.0)),
@@ -513,10 +513,10 @@ fn solid_path_masks_preserve_translucent_fill_and_stroke_edges() {
             origin_window_logical: Point::new(11.3, 8.7),
             element_transform: Transform2D::IDENTITY,
             style,
-            background: GpuiBackground::Solid(color),
+            background: BackgroundPaint::Solid(color),
         };
         for mut painter in painters() {
-            let item = |path| DisplayItem::GpuiPath {
+            let item = |path| DisplayItem::VectorPath {
                 transformed_window_logical_bounds: rect(8.0, 5.0, 32.0, 32.0),
                 path: Arc::new(path),
             };
@@ -540,13 +540,13 @@ fn solid_path_masks_preserve_translucent_fill_and_stroke_edges() {
 #[test]
 fn alpha_gradient_path_masks_match_rgba_fills_and_dashed_strokes() {
     for color in [
-        GpuiHsla {
+        Hsla {
             h: 0.0,
             s: 0.0,
             l: 1.0,
             a: 0.43,
         },
-        GpuiHsla {
+        Hsla {
             h: 0.13,
             s: 0.71,
             l: 0.36,
@@ -554,10 +554,10 @@ fn alpha_gradient_path_masks_match_rgba_fills_and_dashed_strokes() {
         },
     ] {
         for style in [
-            GpuiPathStyle::Fill {
+            PathPaint::Fill {
                 rule: FillRule::EvenOdd,
             },
-            GpuiPathStyle::Stroke {
+            PathPaint::Stroke {
                 width: 2.4,
                 cap: aqua_core::vector::LineCap::Round,
                 join: aqua_core::vector::LineJoin::Round,
@@ -565,7 +565,7 @@ fn alpha_gradient_path_masks_match_rgba_fills_and_dashed_strokes() {
                 dash_offset: 0.7,
             },
         ] {
-            let path = GpuiPath {
+            let path = VectorPath {
                 commands_local: vec![
                     PathCommand::Move(Point::new(0.0, 0.0)),
                     PathCommand::Line(Point::new(22.0, 3.0)),
@@ -575,17 +575,17 @@ fn alpha_gradient_path_masks_match_rgba_fills_and_dashed_strokes() {
                 origin_window_logical: Point::new(11.3, 8.7),
                 element_transform: Transform2D::IDENTITY,
                 style,
-                background: GpuiBackground::LinearGradient {
+                background: BackgroundPaint::LinearGradient {
                     angle: 37.0,
-                    color_space: aqua_core::GpuiGradientColorSpace::Srgb,
+                    color_space: aqua_core::GradientColorSpace::Srgb,
                     stops: [
-                        aqua_core::GpuiGradientStop {
+                        aqua_core::BackgroundStop {
                             percentage: 0.15,
                             color,
                         },
-                        aqua_core::GpuiGradientStop {
+                        aqua_core::BackgroundStop {
                             percentage: 0.75,
-                            color: GpuiHsla { a: 0.0, ..color },
+                            color: Hsla { a: 0.0, ..color },
                         },
                     ],
                 },
@@ -593,7 +593,7 @@ fn alpha_gradient_path_masks_match_rgba_fills_and_dashed_strokes() {
             for mut painter in painters() {
                 let mask = paint(
                     &mut painter,
-                    vec![DisplayItem::GpuiPath {
+                    vec![DisplayItem::VectorPath {
                         transformed_window_logical_bounds: rect(8.0, 5.0, 32.0, 32.0),
                         path: Arc::new(path.clone()),
                     }],
@@ -619,30 +619,30 @@ fn alpha_gradient_path_masks_match_rgba_fills_and_dashed_strokes() {
 
 #[test]
 fn constant_color_paths_reuse_curve_geometry_without_raster_uploads() {
-    let color = GpuiHsla {
+    let color = Hsla {
         h: 0.2,
         s: 0.6,
         l: 0.4,
         a: 0.7,
     };
     for background in [
-        GpuiBackground::Solid(color),
-        GpuiBackground::LinearGradient {
+        BackgroundPaint::Solid(color),
+        BackgroundPaint::LinearGradient {
             angle: 145.0,
-            color_space: aqua_core::GpuiGradientColorSpace::Srgb,
+            color_space: aqua_core::GradientColorSpace::Srgb,
             stops: [
-                aqua_core::GpuiGradientStop {
+                aqua_core::BackgroundStop {
                     percentage: 0.15,
                     color,
                 },
-                aqua_core::GpuiGradientStop {
+                aqua_core::BackgroundStop {
                     percentage: 0.8,
-                    color: GpuiHsla { a: 0.0, ..color },
+                    color: Hsla { a: 0.0, ..color },
                 },
             ],
         },
     ] {
-        let path = GpuiPath {
+        let path = VectorPath {
             commands_local: vec![
                 PathCommand::Move(Point::new(0.0, 0.0)),
                 PathCommand::Line(Point::new(1000.0, 0.0)),
@@ -652,13 +652,13 @@ fn constant_color_paths_reuse_curve_geometry_without_raster_uploads() {
             ],
             origin_window_logical: Point::new(0.0, 0.0),
             element_transform: Transform2D::IDENTITY,
-            style: GpuiPathStyle::Fill {
+            style: PathPaint::Fill {
                 rule: FillRule::NonZero,
             },
             background,
         };
         let scene = |path| {
-            scene_of(vec![DisplayItem::GpuiPath {
+            scene_of(vec![DisplayItem::VectorPath {
                 transformed_window_logical_bounds: rect(0.0, 0.0, 1000.0, 250.0),
                 path: Arc::new(path),
             }])
@@ -675,17 +675,17 @@ fn constant_color_paths_reuse_curve_geometry_without_raster_uploads() {
         assert!(repeated.uploads.textures.is_empty());
         assert_eq!(mask_lowering.residency().stats().rasterizations, 0);
         let mut colored = path;
-        colored.background = GpuiBackground::LinearGradient {
+        colored.background = BackgroundPaint::LinearGradient {
             angle: 0.0,
-            color_space: aqua_core::GpuiGradientColorSpace::Srgb,
+            color_space: aqua_core::GradientColorSpace::Srgb,
             stops: [
-                aqua_core::GpuiGradientStop {
+                aqua_core::BackgroundStop {
                     percentage: 0.0,
                     color,
                 },
-                aqua_core::GpuiGradientStop {
+                aqua_core::BackgroundStop {
                     percentage: 1.0,
-                    color: GpuiHsla { l: 0.8, ..color },
+                    color: Hsla { l: 0.8, ..color },
                 },
             ],
         };
@@ -708,11 +708,12 @@ fn outline_text_raster_mode_lowers_with_exact_glyph_coverage() {
     let (app, fonts, runs) = text_app();
     let scene = app.scene();
     let mut lowering = Lowering::new(fonts, runs);
-    assert_eq!(lowered(&mut lowering, scene).text_tone, ToneCurve::native());
+    let native = lowered(&mut lowering, scene).text_tone;
+    assert_ne!(native, ToneCurve::EXACT);
     lowering.set_text_raster(TextRasterMode::Outline);
     assert_eq!(lowered(&mut lowering, scene).text_tone, ToneCurve::EXACT);
     lowering.set_text_raster(TextRasterMode::PlatformDefault);
-    assert_eq!(lowered(&mut lowering, scene).text_tone, ToneCurve::native());
+    assert_eq!(lowered(&mut lowering, scene).text_tone, native);
 }
 
 #[test]
@@ -906,8 +907,8 @@ fn stable_outline_text_reuses_commands_and_moving_text_keeps_its_position() {
     lowering.set_text_raster(TextRasterMode::Outline);
     let view = Size::new(160.0, 64.0);
     let mut covered = Scene::new();
-    covered.insert(DisplayItem::PushGpuiTextOpacity(Arc::from([
-        aqua_core::scene::GpuiTextOpacityRange {
+    covered.insert(DisplayItem::PushTextOpacity(Arc::from([
+        aqua_core::scene::TextOpacityRange {
             bytes: 0..100,
             opacity: 1.0,
         },
@@ -915,7 +916,7 @@ fn stable_outline_text_reuses_commands_and_moving_text_keeps_its_position() {
     for (_, item) in app.scene().ordered() {
         covered.insert(item.clone());
     }
-    covered.insert(DisplayItem::PopGpuiTextOpacity);
+    covered.insert(DisplayItem::PopTextOpacity);
     let (first, _, cold) = lowering.commands(&covered, view, 1.0, aqua_protocol::Instant::ZERO);
     let (reused, _, warm) = lowering.commands(&covered, view, 1.0, aqua_protocol::Instant::ZERO);
     assert!(warm.cached_text_runs > 0);

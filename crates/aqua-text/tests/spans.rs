@@ -36,12 +36,12 @@ fn shared_cache_distinguishes_styled_boundaries_and_colors() {
 }
 
 #[test]
-fn gpui_span_color_retains_float_components_through_shaping() {
+fn encoded_span_color_retains_float_components_through_shaping() {
     use aqua_text::{FontManager, StyledSpan, TextLayout};
     let color = [0.312345, 0.876543, 0.421234, 0.781234];
     let mut layout = TextLayout::new();
-    layout.set_spans(vec![StyledSpan::plain("hello").gpui_color(color)]);
-    assert!(layout.has_gpui_colors());
+    layout.set_spans(vec![StyledSpan::plain("hello").hsla_color(color)]);
+    assert!(layout.has_hsla_colors());
     let mut fonts = FontManager::new();
     let shaped = layout.layout(&mut fonts);
     assert!(shaped

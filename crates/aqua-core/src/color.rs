@@ -282,11 +282,11 @@ fn lch_to_oklab(c: f32, h_deg: f32) -> (f32, f32) {
 pub enum ColorProfile {
     #[default]
     AquaLinear,
-    GpuiWindowsEncoded,
+    EncodedSrgb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiHsla {
+pub struct Hsla {
     pub h: f32,
     pub s: f32,
     pub l: f32,
@@ -294,14 +294,14 @@ pub struct GpuiHsla {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiTextColor {
+pub struct HslTextColor {
     pub hue_degrees: f32,
     pub saturation: f32,
     pub lightness: f32,
     pub alpha: f32,
 }
 
-impl GpuiHsla {
+impl Hsla {
     pub fn to_srgba(self) -> [f32; 4] {
         let h = self.h * 6.0;
         let c = (1.0 - (2.0 * self.l - 1.0).abs()) * self.s;
@@ -325,28 +325,28 @@ impl GpuiHsla {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GpuiGradientColorSpace {
+pub enum GradientColorSpace {
     Srgb,
     Oklab,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiGradientStop {
+pub struct BackgroundStop {
     pub percentage: f32,
-    pub color: GpuiHsla,
+    pub color: Hsla,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum GpuiBackground {
-    Solid(GpuiHsla),
+pub enum BackgroundPaint {
+    Solid(Hsla),
     LinearGradient {
         angle: f32,
-        color_space: GpuiGradientColorSpace,
-        stops: [GpuiGradientStop; 2],
+        color_space: GradientColorSpace,
+        stops: [BackgroundStop; 2],
     },
 }
 
-impl GpuiBackground {
+impl BackgroundPaint {
     #[must_use]
     pub fn slice(self, whole: crate::geometry::Rect, part: crate::geometry::Rect) -> Self {
         let Self::LinearGradient {
@@ -371,7 +371,7 @@ impl GpuiBackground {
             true => Self::LinearGradient {
                 angle,
                 color_space,
-                stops: stops.map(|stop| GpuiGradientStop {
+                stops: stops.map(|stop| BackgroundStop {
                     percentage: (whole_start + stop.percentage * whole_length - part_start)
                         / part_length,
                     ..stop
@@ -387,12 +387,12 @@ mod tests {
 
     #[test]
     fn stacked_slices_meet_at_the_same_gradient_position() {
-        let gradient = GpuiBackground::LinearGradient {
+        let gradient = BackgroundPaint::LinearGradient {
             angle: 180.0,
-            color_space: GpuiGradientColorSpace::Srgb,
-            stops: [0.0, 1.0].map(|percentage| GpuiGradientStop {
+            color_space: GradientColorSpace::Srgb,
+            stops: [0.0, 1.0].map(|percentage| BackgroundStop {
                 percentage,
-                color: GpuiHsla {
+                color: Hsla {
                     h: 0.6,
                     s: 0.5,
                     l: percentage,
@@ -403,10 +403,10 @@ mod tests {
         let rect = |x, y, w, h| crate::geometry::Rect { x, y, w, h };
         let whole = rect(0.0, 0.0, 100.0, 40.0);
         let position = |part: crate::geometry::Rect, t: f32| match gradient.slice(whole, part) {
-            GpuiBackground::LinearGradient { stops, .. } => {
+            BackgroundPaint::LinearGradient { stops, .. } => {
                 (t - stops[0].percentage) / (stops[1].percentage - stops[0].percentage)
             }
-            GpuiBackground::Solid(_) => f32::NAN,
+            BackgroundPaint::Solid(_) => f32::NAN,
         };
         let first = rect(20.0, 0.0, 80.0, 20.0);
         let second = rect(0.0, 20.0, 50.0, 20.0);

@@ -1,6 +1,6 @@
 //! Reactive todo list on the canonical `App` builder: the builder-first path.
 //!
-//! - `Aqua::App().config(Aqua::Config().window(Aqua::Window()...)).run(todo_app)`
+//! - `aqua::App::new().config(aqua::Config::default().window(aqua::Window::new()...)).run_with_context(todo_app)`
 //!   with `fn todo_app(cx: &Context)` returning `cx.view(explicit deps, render)`;
 //!   `Context::scope()` owns signals, `Context::material().is_glass()` picks
 //!   the glass styling. No hidden subscriptions: the dep tuple is the whole
@@ -53,91 +53,91 @@ const MUTED: Oklch = Oklch::WHITE.with_alpha(0.56);
 const EDGE: Oklch = Oklch::WHITE.with_alpha(0.10);
 const ACCENT: Oklch = Oklch::new(0.65, 0.17, 252.0);
 
-const PAGE: Style = Aqua::Style()
+const PAGE: Style = aqua::style::Style::new()
     .width(pct(100.0))
     .height(pct(100.0))
     .column()
     .align(AlignItems::CENTER)
     .padding(px(28.0))
     .background(INK);
-const GLASS_PAGE: Style = Aqua::Style().background(INK.with_alpha(0.26));
+const GLASS_PAGE: Style = aqua::style::Style::new().background(INK.with_alpha(0.26));
 // Overlay-titlebar drag zone: empty ~40-logical strip at the very top.
 // Transparent (glass shows through); native controls live top-right.
 // Keeps content clear of them with no extra title text or eyebrows.
-const TOP_STRIP: Style = Aqua::Style().width(pct(100.0)).height(px(40.0));
-const CONTENT: Style = Aqua::Style()
+const TOP_STRIP: Style = aqua::style::Style::new().width(pct(100.0)).height(px(40.0));
+const CONTENT: Style = aqua::style::Style::new()
     .width(pct(100.0))
     .max_width(px(640.0))
     .column()
     .gap(22.0);
-const ROW: Style = Aqua::Style()
+const ROW: Style = aqua::style::Style::new()
     .row()
     .align(AlignItems::CENTER)
     .gap(10.0)
     .width(pct(100.0));
-const HEADER: Style = Aqua::Style()
+const HEADER: Style = aqua::style::Style::new()
     .row()
     .align(AlignItems::CENTER)
     .justify(JustifyContent::SPACE_BETWEEN)
     .width(pct(100.0));
-const TASKS: Style = Aqua::Style().column().gap(8.0);
-const HERO: Style = Aqua::Style().font_size(27.0).text_color(TEXT);
-const PILL_BOX: Style = Aqua::Style()
+const TASKS: Style = aqua::style::Style::new().column().gap(8.0);
+const HERO: Style = aqua::style::Style::new().font_size(27.0).text_color(TEXT);
+const PILL_BOX: Style = aqua::style::Style::new()
     .background(Oklch::WHITE.with_alpha(0.06))
     .radius(px(9.0))
     .padding_insets(Insets::hv(10.0, 6.0));
-const PILL_TX: Style = Aqua::Style().font_size(12.0).text_color(MUTED);
+const PILL_TX: Style = aqua::style::Style::new().font_size(12.0).text_color(MUTED);
 
-const BTN_BASE: Style = Aqua::Style()
+const BTN_BASE: Style = aqua::style::Style::new()
     .align(AlignItems::CENTER)
     .justify(JustifyContent::CENTER)
     .flex_shrink(0.0)
     .clip(true);
-const BTN_PRIMARY: Style = Aqua::Style()
+const BTN_PRIMARY: Style = aqua::style::Style::new()
     .width(px(76.0))
     .height(px(48.0))
     .background(ACCENT.with_alpha(0.88))
     .radius(px(12.0))
     .border_of(1.0, Oklch::WHITE.with_alpha(0.18));
-const BTN_REMOVE: Style = Aqua::Style()
+const BTN_REMOVE: Style = aqua::style::Style::new()
     .width(px(66.0))
     .height(px(30.0))
     .background(Oklch::WHITE.with_alpha(0.04))
     .radius(px(8.0));
-const BTN_PRIMARY_TX: Style = Aqua::Style().font_size(14.0).text_color(TEXT);
-const BTN_REMOVE_TX: Style = Aqua::Style().font_size(12.0).text_color(MUTED);
+const BTN_PRIMARY_TX: Style = aqua::style::Style::new().font_size(14.0).text_color(TEXT);
+const BTN_REMOVE_TX: Style = aqua::style::Style::new().font_size(12.0).text_color(MUTED);
 
-const FIELD_BOX: Style = Aqua::Style()
+const FIELD_BOX: Style = aqua::style::Style::new()
     .flex_grow(1.0)
     .min_width(px(0.0))
     .background(Oklch::WHITE.with_alpha(0.045))
     .radius(px(12.0))
     .clip(true);
-const FIELD_FOCUS: Style = Aqua::Style().border_of(1.5, ACCENT.with_alpha(0.85));
-const FIELD_IDLE: Style = Aqua::Style().border_of(1.0, EDGE);
-const FIELD_TEXT: Style = Aqua::Style()
+const FIELD_FOCUS: Style = aqua::style::Style::new().border_of(1.5, ACCENT.with_alpha(0.85));
+const FIELD_IDLE: Style = aqua::style::Style::new().border_of(1.0, EDGE);
+const FIELD_TEXT: Style = aqua::style::Style::new()
     .width(pct(100.0))
     .height(px(48.0))
     .padding(px(14.0))
     .font_size(16.0)
     .text_color(TEXT);
 
-const CHECK_ROW: Style = Aqua::Style()
+const CHECK_ROW: Style = aqua::style::Style::new()
     .flex_grow(1.0)
     .width(px(0.0))
     .min_width(px(0.0))
     .min_height(px(34.0))
     .align(AlignItems::CENTER)
     .gap(12.0);
-const TITLE_BASE: Style = Aqua::Style()
+const TITLE_BASE: Style = aqua::style::Style::new()
     .flex_grow(1.0)
     .width(px(0.0))
     .min_width(px(0.0))
     .font_size(15.0)
     .text_wrap(true);
-const TITLE_TODO: Style = Aqua::Style().text_color(TEXT);
-const TITLE_DONE: Style = Aqua::Style().text_color(MUTED);
-const ROW_BASE: Style = Aqua::Style()
+const TITLE_TODO: Style = aqua::style::Style::new().text_color(TEXT);
+const TITLE_DONE: Style = aqua::style::Style::new().text_color(MUTED);
+const ROW_BASE: Style = aqua::style::Style::new()
     .padding_insets(Insets {
         left: 14.0,
         right: 10.0,
@@ -146,9 +146,9 @@ const ROW_BASE: Style = Aqua::Style()
     })
     .radius(px(12.0))
     .border_of(1.0, EDGE);
-const ROW_TODO: Style = Aqua::Style().background(Oklch::WHITE.with_alpha(0.055));
-const ROW_DONE: Style = Aqua::Style().background(Oklch::WHITE.with_alpha(0.025));
-const EMPTY_BOX: Style = Aqua::Style()
+const ROW_TODO: Style = aqua::style::Style::new().background(Oklch::WHITE.with_alpha(0.055));
+const ROW_DONE: Style = aqua::style::Style::new().background(Oklch::WHITE.with_alpha(0.025));
+const EMPTY_BOX: Style = aqua::style::Style::new()
     .height(px(136.0))
     .width(pct(100.0))
     .align(AlignItems::CENTER)
@@ -156,7 +156,7 @@ const EMPTY_BOX: Style = Aqua::Style()
     .background(Oklch::WHITE.with_alpha(0.025))
     .radius(px(14.0))
     .border_of(1.0, Oklch::WHITE.with_alpha(0.055));
-const EMPTY_TITLE: Style = Aqua::Style().font_size(15.0).text_color(MUTED);
+const EMPTY_TITLE: Style = aqua::style::Style::new().font_size(15.0).text_color(MUTED);
 
 fn action_button(label: &str, primary: bool, action: impl Fn() + 'static) -> Element {
     // Direct button paint: the Button carries background/radius/clip itself
@@ -166,24 +166,24 @@ fn action_button(label: &str, primary: bool, action: impl Fn() + 'static) -> Ele
     } else {
         (BTN_REMOVE, BTN_REMOVE_TX)
     };
-    Aqua::Button()
+    aqua::ui::Button::builder()
         .styles([BTN_BASE, variant])
         .on_activate(action)
-        .child(Aqua::Text(label).styles([label_style]).build())
+        .child(aqua::ui::Text::new(label).styles([label_style]).build())
         .build()
 }
 
 fn todo_row(t: &Todo, todos_w: &aqua_reactive::WriteSignal<Vec<Todo>>) -> Element {
-    let toggle_write = todos_w.clone();
+    let toggle_write = *todos_w;
     let toggle_id = t.id;
-    let remove_write = todos_w.clone();
+    let remove_write = *todos_w;
     let remove_id = t.id;
     let title_style = if t.done { TITLE_DONE } else { TITLE_TODO };
     let row_style = if t.done { ROW_DONE } else { ROW_TODO };
-    Aqua::Box()
+    aqua::ui::Container::new()
         .styles([ROW, ROW_BASE, row_style])
         .child(
-            Aqua::Checkbox("")
+            aqua::ui::Checkbox::new("")
                 .checked(t.done)
                 .styles([CHECK_ROW])
                 .on_toggle(move || {
@@ -194,7 +194,7 @@ fn todo_row(t: &Todo, todos_w: &aqua_reactive::WriteSignal<Vec<Todo>>) -> Elemen
                     })
                 })
                 .child(
-                    Aqua::Text(t.title.clone())
+                    aqua::ui::Text::new(t.title.clone())
                         .styles([TITLE_BASE, title_style])
                         .build(),
                 )
@@ -217,9 +217,6 @@ fn todo_view(
     let (focused_r, focused_w) = scope.signal(false);
     let next_id = Rc::new(RefCell::new(1u64));
     let add: Rc<dyn Fn()> = {
-        let todos_w = todos_w.clone();
-        let draft_r = draft_r.clone();
-        let draft_w = draft_w.clone();
         Rc::new(move || {
             let title = draft_r.get().trim().to_string();
             if title.is_empty() {
@@ -243,25 +240,25 @@ fn todo_view(
         let count = format!("{done}/{total}");
         let add_submit = Rc::clone(&add);
         let add_click = Rc::clone(&add);
-        let focus_write = focused_w.clone();
+        let focus_write = focused_w;
         let field_style = if focused { FIELD_FOCUS } else { FIELD_IDLE };
 
-        let header = Aqua::Box()
+        let header = aqua::ui::Container::new()
             .styles([HEADER])
-            .child(Aqua::Text("Tasks").styles([HERO]).build())
+            .child(aqua::ui::Text::new("Tasks").styles([HERO]).build())
             .child(
-                Aqua::Box()
+                aqua::ui::Container::new()
                     .styles([PILL_BOX])
-                    .child(Aqua::Text(count).styles([PILL_TX]).build())
+                    .child(aqua::ui::Text::new(count).styles([PILL_TX]).build())
                     .build(),
             )
             .build();
 
-        let field = Aqua::Box()
+        let field = aqua::ui::Container::new()
             .styles([FIELD_BOX, field_style])
             .child(
-                Aqua::Text("")
-                    .bind((draft_r.clone(), draft_w.clone()))
+                aqua::ui::Text::new("")
+                    .bind((draft_r, draft_w))
                     .styles([FIELD_TEXT])
                     .placeholder("New task")
                     .on_focus(move |value| {
@@ -271,7 +268,7 @@ fn todo_view(
                     .build(),
             )
             .build();
-        let entry_row = Aqua::Box()
+        let entry_row = aqua::ui::Container::new()
             .styles([ROW])
             .child(field)
             .child(action_button("Add", true, move || add_click()))
@@ -280,30 +277,34 @@ fn todo_view(
         // Rows from a lazy iterator over the snapshot: keyed, with actions.
         // Arrays, Vecs, and lazy iterators feed `.children` in call order.
         let rows = todos.iter().map(|t| todo_row(t, &todos_w));
-        let mut tasks = Aqua::Box().styles([TASKS]);
+        let mut tasks = aqua::ui::Container::new().styles([TASKS]);
         if todos.is_empty() {
             tasks = tasks.child(
-                Aqua::Box()
+                aqua::ui::Container::new()
                     .styles([EMPTY_BOX])
-                    .child(Aqua::Text("No tasks").styles([EMPTY_TITLE]).build())
+                    .child(
+                        aqua::ui::Text::new("No tasks")
+                            .styles([EMPTY_TITLE])
+                            .build(),
+                    )
                     .build(),
             );
         } else {
             tasks = tasks.children(rows);
         }
 
-        let content = Aqua::Box()
+        let content = aqua::ui::Container::new()
             .styles([CONTENT])
             .child(header)
             .child(entry_row)
             .child(tasks.build())
             .build();
 
-        let mut page = Aqua::Box().styles([PAGE]);
+        let mut page = aqua::ui::Container::new().styles([PAGE]);
         if glass {
             page = page.style(GLASS_PAGE);
         }
-        page.child(Aqua::Box().styles([TOP_STRIP]).build())
+        page.child(aqua::ui::Container::new().styles([TOP_STRIP]).build())
             .child(content)
             .build()
     };
@@ -517,10 +518,10 @@ fn main() -> Result<(), aqua::Error> {
     // Overlay titlebar: full client area with native caption buttons
     // top-right; the empty TOP_STRIP below is the drag zone (default 40
     // logical px titlebar height — no explicit height needed).
-    Aqua::App()
+    aqua::App::new()
         .config(
-            Aqua::Config().window(
-                Aqua::Window()
+            aqua::Config::default().window(
+                aqua::Window::new()
                     .title("Aqua — Tasks")
                     .size(px(760.0), px(560.0))
                     .min_size(px(480.0), px(360.0))
@@ -529,7 +530,7 @@ fn main() -> Result<(), aqua::Error> {
                     .titlebar(Titlebar::Overlay),
             ),
         )
-        .run(todo_app)
+        .run_with_context(todo_app)
 }
 
 // Keep the `auto` helper referenced so the canonical length vocabulary

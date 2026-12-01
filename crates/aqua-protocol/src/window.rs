@@ -27,7 +27,7 @@ bitflags::bitflags! {
         const RESIZE     = 0b0000_0010_0000;
         const MATERIAL   = 0b0000_0100_0000;
         const EXPLICIT   = 0b0000_1000_0000;
-        const GPUI_PULSE = 0b0001_0000_0000;
+        const QUAD_PULSE = 0b0001_0000_0000;
     }
 }
 
@@ -124,6 +124,7 @@ impl std::error::Error for WindowError {}
 pub enum WindowRequest {
     Create(WindowOptions),
     SetTitle(AquaWindowId, String),
+    SetAppearance(AquaWindowId, ThemePreference),
     SetInnerSize(AquaWindowId, LogicalSize),
     SetVisible(AquaWindowId, bool),
     RequestRedraw(AquaWindowId),
@@ -138,8 +139,8 @@ pub enum WindowRequest {
     SetOuterPosition(AquaWindowId, PhysicalPosition),
     Center(AquaWindowId),
     BeginSnapshotTransition(AquaWindowId, aqua_core::scene::SnapshotTransition),
-    BeginGpuiSnapshotTransition(AquaWindowId, aqua_core::scene::GpuiSnapshotTransition),
-    BeginGpuiSourceSnapshotTransition(AquaWindowId, aqua_core::scene::GpuiSourceSnapshotTransition),
+    BeginHslaSnapshotTransition(AquaWindowId, aqua_core::scene::HslaSnapshotTransition),
+    BeginHslSnapshotTransition(AquaWindowId, aqua_core::scene::HslSnapshotTransition),
     SetTextRasterMode(AquaWindowId, aqua_core::scene::TextRasterMode),
 }
 

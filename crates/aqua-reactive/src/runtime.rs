@@ -19,14 +19,46 @@
 //! nor trigger the temporarily-removed thunk coherently. Effects *may* write;
 //! those writes queue further effects bounded by the flush limit.
 
-use std::cell::RefCell;
+use std::any::Any;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
 
 use crate::graph::{EdgeOp, Inner, NodeId, NodeKind, ScopeId, Slot};
 use crate::resource::{Resource, ResourceShared, ResourceState};
-use crate::signals::{DepTuple, EffectHandle, ReadSignal, ValueCell, WriteSignal};
+use crate::signals::{DepTuple, Deps, EffectHandle, ReadSignal, Stored, ValueCell, WriteSignal};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct RuntimeId(u64);
+
+thread_local! {
+    static NEXT_RUNTIME_ID: Cell<u64> = const { Cell::new(1) };
+    static RUNTIMES: RefCell<HashMap<RuntimeId, GraphRef>> = RefCell::new(HashMap::new());
+}
+
+fn next_runtime_id() -> RuntimeId {
+    NEXT_RUNTIME_ID.with(|cell| {
+        let id = cell.get();
+        cell.set(id.wrapping_add(1).max(1));
+        RuntimeId(id)
+    })
+}
+
+pub(crate) fn lookup_graph(id: RuntimeId) -> Option<GraphRef> {
+    RUNTIMES.with(|map| map.borrow().get(&id).cloned())
+}
+
+pub(crate) fn lookup_cell<T: 'static>(
+    runtime: RuntimeId,
+    node: NodeId,
+) -> Option<Rc<RefCell<ValueCell<T>>>> {
+    let graph = lookup_graph(runtime)?;
+    let values = graph.values.upgrade()?;
+    let any = values.borrow().get(&node).cloned()?;
+    Rc::downcast::<RefCell<ValueCell<T>>>(any).ok()
+}
 
 /// Why a fallible operation failed. Creation APIs (`signal`, `derive`,
 /// `effect`, `select`) panic with a diagnostic instead: wiring a dead scope
@@ -105,7 +137,8 @@ pub(crate) enum Thunk {
     Effect(Box<dyn FnMut() -> bool>),
 }
 
-/// The four live shared tables, upgraded together or not at all.
+type ValueMap = HashMap<NodeId, Rc<dyn Any>>;
+
 type Upgraded = (
     Rc<RefCell<Inner>>,
     Rc<RefCell<HashMap<NodeId, Thunk>>>,
@@ -113,26 +146,24 @@ type Upgraded = (
     Rc<RefCell<Config>>,
 );
 
-/// Strong shared state, owned exclusively by [`Runtime`].
 #[derive(Clone)]
 struct Shared {
+    runtime_id: RuntimeId,
     inner: Rc<RefCell<Inner>>,
     thunks: Rc<RefCell<HashMap<NodeId, Thunk>>>,
     edge_ops: Rc<RefCell<Vec<EdgeOp>>>,
     config: Rc<RefCell<Config>>,
+    values: Rc<RefCell<ValueMap>>,
 }
 
-/// Weak back-reference held by every signal handle, effect handle, and scope.
-///
-/// Upgrading fails once the owning [`Runtime`] is dropped; every access maps
-/// that to [`GraphError::RuntimeDropped`] (or a diagnostic panic for
-/// programmer-error paths) instead of use-after-free.
 #[derive(Clone)]
 pub(crate) struct GraphRef {
+    pub(crate) runtime_id: RuntimeId,
     pub(crate) inner: Weak<RefCell<Inner>>,
     pub(crate) thunks: Weak<RefCell<HashMap<NodeId, Thunk>>>,
     pub(crate) edge_ops: Weak<RefCell<Vec<EdgeOp>>>,
     pub(crate) config: Weak<RefCell<Config>>,
+    pub(crate) values: Weak<RefCell<ValueMap>>,
 }
 
 impl GraphRef {
@@ -149,16 +180,23 @@ impl GraphRef {
         ))
     }
 
-    /// Rebuild a [`Runtime`] while shared state is alive (used by scopes to
-    /// run batch/flush against the live graph).
+    fn insert_value<T: 'static>(&self, node: NodeId, cell: Rc<RefCell<ValueCell<T>>>) {
+        if let Some(values) = self.values.upgrade() {
+            values.borrow_mut().insert(node, cell);
+        }
+    }
+
     fn runtime(&self) -> Option<Runtime> {
         let (inner, thunks, edge_ops, config) = self.upgrade_all()?;
+        let values = self.values.upgrade()?;
         Some(Runtime {
             shared: Shared {
+                runtime_id: self.runtime_id,
                 inner,
                 thunks,
                 edge_ops,
                 config,
+                values,
             },
         })
     }
@@ -373,6 +411,8 @@ impl GraphRef {
         let mut stack = vec![id];
         let mut drop_thunks: Vec<Thunk> = Vec::new();
         let mut drop_disposers: Vec<Box<dyn Fn()>> = Vec::new();
+        let values_table = self.values.upgrade();
+        let mut drop_values: Vec<Rc<dyn Any>> = Vec::new();
         {
             let mut guard = inner.borrow_mut();
             while let Some(cur) = stack.pop() {
@@ -383,17 +423,21 @@ impl GraphRef {
                 if let Some(t) = thunks.borrow_mut().remove(&cur) {
                     drop_thunks.push(t);
                 }
+                if let Some(ref values) = values_table
+                    && let Some(v) = values.borrow_mut().remove(&cur)
+                {
+                    drop_values.push(v);
+                }
                 if let Some(d) = det.on_dispose {
                     drop_disposers.push(d);
                 }
             }
         }
-        // User `Drop` impls and cleanups run with no graph borrow held
-        // (they must still not reenter the graph).
         for d in drop_disposers {
             d();
         }
         drop(drop_thunks);
+        drop(drop_values);
     }
 }
 
@@ -421,10 +465,23 @@ impl Default for Runtime {
     }
 }
 
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        if Rc::strong_count(&self.shared.inner) == 1 {
+            let id = self.shared.runtime_id;
+            let _ = RUNTIMES.try_with(|map| {
+                map.borrow_mut().remove(&id);
+            });
+        }
+    }
+}
+
 impl Runtime {
     pub fn new() -> Self {
-        Self {
+        let runtime_id = next_runtime_id();
+        let rt = Self {
             shared: Shared {
+                runtime_id,
                 inner: Rc::new(RefCell::new(Inner::new())),
                 thunks: Rc::new(RefCell::new(HashMap::new())),
                 edge_ops: Rc::new(RefCell::new(Vec::new())),
@@ -433,16 +490,24 @@ impl Runtime {
                     flush_limit: 1024,
                     wake: None,
                 })),
+                values: Rc::new(RefCell::new(HashMap::new())),
             },
-        }
+        };
+        let gref = rt.graph_ref();
+        RUNTIMES.with(|map| {
+            map.borrow_mut().insert(runtime_id, gref);
+        });
+        rt
     }
 
     fn graph_ref(&self) -> GraphRef {
         GraphRef {
+            runtime_id: self.shared.runtime_id,
             inner: Rc::downgrade(&self.shared.inner),
             thunks: Rc::downgrade(&self.shared.thunks),
             edge_ops: Rc::downgrade(&self.shared.edge_ops),
             config: Rc::downgrade(&self.shared.config),
+            values: Rc::downgrade(&self.shared.values),
         }
     }
 
@@ -454,6 +519,7 @@ impl Runtime {
         guard.scopes.insert(
             id,
             crate::graph::ScopeRecord {
+                contexts: Default::default(),
                 parent: None,
                 children: Vec::new(),
                 members: Vec::new(),
@@ -742,6 +808,49 @@ impl Scope {
         self.graph.scope_live(self.id)
     }
 
+    pub fn provide<T: Copy + 'static>(&self, value: T) {
+        self.graph.ensure_scope(self.id, "Scope::provide");
+        let inner = self
+            .graph
+            .upgraded()
+            .expect("invariant: scope graph is alive");
+        inner
+            .borrow_mut()
+            .scopes
+            .get_mut(&self.id)
+            .expect("invariant: scope is registered")
+            .contexts
+            .insert(std::any::TypeId::of::<T>(), Box::new(value));
+    }
+
+    pub fn context<T: Copy + 'static>(&self) -> Option<T> {
+        let graph = self.graph.upgraded()?;
+        let inner = graph.borrow();
+        let mut id = self.id;
+        loop {
+            let scope = inner.scopes.get(&id)?;
+            if scope.disposed {
+                return None;
+            }
+            if let Some(value) = scope.contexts.get(&std::any::TypeId::of::<T>()) {
+                return value.downcast_ref::<T>().copied();
+            }
+            id = scope.parent?;
+        }
+    }
+
+    pub fn theme<T: 'static>(&self) -> ReadSignal<T> {
+        self.context::<(ReadSignal<T>, WriteSignal<T>)>()
+            .expect("invariant: App::with_theme registered the requested theme")
+            .0
+    }
+
+    pub fn set_theme<T: 'static>(&self) -> WriteSignal<T> {
+        self.context::<(ReadSignal<T>, WriteSignal<T>)>()
+            .expect("invariant: App::with_theme registered the requested theme")
+            .1
+    }
+
     pub fn shares_runtime<T>(&self, source: &ReadSignal<T>) -> bool {
         source.same_graph(&self.graph)
     }
@@ -774,6 +883,7 @@ impl Scope {
         guard.scopes.insert(
             id,
             crate::graph::ScopeRecord {
+                contexts: Default::default(),
                 parent: Some(self.id),
                 children: Vec::new(),
                 members: Vec::new(),
@@ -857,7 +967,6 @@ impl Scope {
         }
     }
 
-    /// Create a writable source signal with an initial value.
     #[track_caller]
     pub fn signal<T: Clone + 'static>(&self, initial: T) -> (ReadSignal<T>, WriteSignal<T>) {
         self.graph.ensure_scope(self.id, "Scope::signal");
@@ -873,21 +982,152 @@ impl Scope {
                 cell_clone.borrow_mut().disposed = true;
             })),
         );
+        self.graph.insert_value(node, cell);
         (
             ReadSignal {
-                graph: self.graph.clone(),
+                runtime: self.graph.runtime_id,
                 node,
                 slot,
-                cell: cell.clone(),
                 created_at: std::panic::Location::caller(),
+                _marker: PhantomData,
             },
             WriteSignal {
-                graph: self.graph.clone(),
+                runtime: self.graph.runtime_id,
                 node,
                 slot,
-                cell,
+                _marker: PhantomData,
             },
         )
+    }
+
+    pub fn stored<T: 'static>(&self, initial: T) -> Stored<T> {
+        self.graph.ensure_scope(self.id, "Scope::stored");
+        let cell = Rc::new(RefCell::new(ValueCell {
+            value: initial,
+            version: 0,
+            disposed: false,
+        }));
+        let cell_clone = cell.clone();
+        let (node, slot) = self.alloc_member(
+            NodeKind::Source,
+            Some(Box::new(move || {
+                cell_clone.borrow_mut().disposed = true;
+            })),
+        );
+        self.graph.insert_value(node, cell);
+        Stored {
+            runtime: self.graph.runtime_id,
+            node,
+            slot,
+            _marker: PhantomData,
+        }
+    }
+
+    #[track_caller]
+    pub fn derive<T, Setup, Compute>(&self, setup: Setup) -> ReadSignal<T>
+    where
+        T: Clone + PartialEq + 'static,
+        Setup: FnOnce(&mut Deps) -> Compute,
+        Compute: FnMut() -> T + 'static,
+    {
+        self.graph.ensure_scope(self.id, "Scope::derive");
+        let mut deps = Deps::new(self.graph.runtime_id);
+        let mut compute = setup(&mut deps);
+        let initial = self.graph.guarded_eval(&mut compute);
+        let mut last = Vec::new();
+        deps.push_versions(&mut last);
+        let dep_ids = deps.ids.clone();
+        let cell = Rc::new(RefCell::new(ValueCell {
+            value: initial,
+            version: 0,
+            disposed: false,
+        }));
+        let out = cell.clone();
+        let mut scratch = Vec::new();
+        let thunk = Thunk::Derive(Box::new(move || {
+            if !deps.push_versions(&mut scratch) {
+                return false;
+            }
+            if scratch == last {
+                return false;
+            }
+            let computed = compute();
+            std::mem::swap(&mut last, &mut scratch);
+            let mut guard = out.borrow_mut();
+            if guard.value == computed {
+                return false;
+            }
+            guard.value = computed;
+            guard.version = guard.version.wrapping_add(1);
+            true
+        }));
+        let cell_clone = cell.clone();
+        let (node, slot) = self.alloc_member(
+            NodeKind::Derived,
+            Some(Box::new(move || {
+                cell_clone.borrow_mut().disposed = true;
+            })),
+        );
+        self.graph.insert_value(node, cell);
+        if let Some((_, thunks, _, _)) = self.graph.upgrade_all() {
+            thunks.borrow_mut().insert(node, thunk);
+        }
+        for dep in dep_ids {
+            self.link(dep, node, "Scope::derive");
+        }
+        ReadSignal {
+            runtime: self.graph.runtime_id,
+            node,
+            slot,
+            created_at: std::panic::Location::caller(),
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn effect<Setup, Run>(&self, setup: Setup) -> EffectHandle
+    where
+        Setup: FnOnce(&mut Deps) -> Run,
+        Run: FnMut() + 'static,
+    {
+        self.graph.ensure_scope(self.id, "Scope::effect");
+        let mut deps = Deps::new(self.graph.runtime_id);
+        let mut run = setup(&mut deps);
+        let dep_ids = deps.ids.clone();
+        let mut last = Vec::new();
+        let mut scratch = Vec::new();
+        let mut armed = false;
+        let thunk = Thunk::Effect(Box::new(move || {
+            if !deps.push_versions(&mut scratch) {
+                return false;
+            }
+            if armed && scratch == last {
+                return false;
+            }
+            run();
+            std::mem::swap(&mut last, &mut scratch);
+            armed = true;
+            true
+        }));
+        let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
+        for dep in dep_ids {
+            self.link(dep, node, "Scope::effect");
+        }
+        let graph = self.graph.clone();
+        if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
+            thunks.borrow_mut().insert(node, thunk);
+            {
+                let mut guard = inner.borrow_mut();
+                guard.set_queued(slot, true);
+                guard.queue.push_back(node);
+            }
+            drop(inner);
+            graph.maybe_flush_or_wake(1);
+        }
+        EffectHandle {
+            runtime: self.graph.runtime_id,
+            node,
+            slot,
+        }
     }
 
     /// Derived value over explicitly declared tuple inputs. Recomputes eagerly
@@ -902,7 +1142,7 @@ impl Scope {
     /// The initial computation runs during creation, before the node is
     /// linked — a failure leaves no half-linked node behind.
     #[track_caller]
-    pub fn derive<D, T, F>(&self, deps: D, f: F) -> ReadSignal<T>
+    pub fn derive_tuple<D, T, F>(&self, deps: D, f: F) -> ReadSignal<T>
     where
         D: DepTuple,
         T: Clone + PartialEq + 'static,
@@ -977,6 +1217,7 @@ impl Scope {
                 cell_clone.borrow_mut().disposed = true;
             })),
         );
+        self.graph.insert_value(node, cell);
         if let Some((_, thunks, _, _)) = self.graph.upgrade_all() {
             thunks.borrow_mut().insert(node, thunk);
         }
@@ -984,11 +1225,11 @@ impl Scope {
             self.link(dep, node, "Scope::derive");
         }
         ReadSignal {
-            graph: self.graph.clone(),
+            runtime: self.graph.runtime_id,
             node,
             slot,
-            cell,
             created_at: std::panic::Location::caller(),
+            _marker: PhantomData,
         }
     }
 
@@ -1000,7 +1241,7 @@ impl Scope {
         T: Clone + PartialEq + 'static,
         F: FnMut(A) -> T + 'static,
     {
-        self.derive((a.clone(),), move |(a,)| f(a))
+        self.derive_tuple((*a,), move |(a,)| f(a))
     }
 
     /// Fallible derivation: stores `Result<T, E>` so both success and failure
@@ -1015,7 +1256,7 @@ impl Scope {
         E: Clone + PartialEq + 'static,
         F: FnMut(D::Values) -> Result<T, E> + 'static,
     {
-        self.derive(deps, f)
+        self.derive_tuple(deps, f)
     }
 
     /// Owned synchronization with external systems over declared inputs.
@@ -1023,7 +1264,7 @@ impl Scope {
     /// coalesced so multiple writes before a flush run the effect once with
     /// the latest values. May write signals; those writes queue further
     /// effects processed in the same flush, bounded by the flush limit.
-    pub fn effect<D, F>(&self, deps: D, mut f: F) -> EffectHandle
+    pub fn effect_tuple<D, F>(&self, deps: D, mut f: F) -> EffectHandle
     where
         D: DepTuple,
         F: FnMut(D::Values) + 'static,
@@ -1064,7 +1305,11 @@ impl Scope {
             drop(inner);
             graph.maybe_flush_or_wake(1);
         }
-        EffectHandle { graph, node, slot }
+        EffectHandle {
+            runtime: self.graph.runtime_id,
+            node,
+            slot,
+        }
     }
 
     pub fn bind<T: Clone + 'static, S: crate::BindingSink<T>>(
@@ -1095,9 +1340,9 @@ impl Scope {
         S: crate::BindingSink<T>,
     {
         self.graph.ensure_scope(self.id, "Scope::bind");
-        self.ensure_inputs(&(source.clone(),), "Scope::bind");
+        self.ensure_inputs(&(*source,), "Scope::bind");
         let needs_initial = delivered != source.try_version();
-        let source = source.clone();
+        let source = *source;
         let dependency = source.node_id();
         let mut last = delivered;
         let thunk = Thunk::Effect(Box::new(move || {
@@ -1107,8 +1352,11 @@ impl Scope {
             if last == Some(version) {
                 return false;
             }
+            let Some(cell) = source.cell() else {
+                return false;
+            };
             sink.write(
-                &source.cell.borrow().value,
+                &cell.borrow().value,
                 crate::BindingCause {
                     source: dependency,
                     version,
@@ -1130,7 +1378,11 @@ impl Scope {
                 graph.maybe_flush_or_wake(1);
             }
         }
-        EffectHandle { graph, node, slot }
+        EffectHandle {
+            runtime: self.graph.runtime_id,
+            node,
+            slot,
+        }
     }
 
     /// Async resource with explicit inputs and generation-checked completion.
@@ -1170,7 +1422,7 @@ impl Scope {
         // Input-tracking effect: pure parameter mapping here; the async work
         // is the host's job. `track_request` only touches the outbox + state.
         let res_effect = res.clone();
-        let _effect = self.effect(deps, move |values| {
+        let _effect = self.effect_tuple(deps, move |values| {
             let params = params_of(values);
             res_effect.track_request(params);
         });
@@ -1184,7 +1436,7 @@ impl Scope {
         A: Clone + 'static,
         F: FnMut(A) + 'static,
     {
-        self.effect((a.clone(),), move |(a,)| f(a))
+        self.effect_tuple((*a,), move |(a,)| f(a))
     }
 
     /// Alias for [`effect1`](Self::effect1) with binding intent: connect a
@@ -1245,25 +1497,24 @@ impl Scope {
         if !key.same_graph(&self.graph) {
             panic!("aqua-reactive: Scope::select key belongs to a different Runtime (rejected)");
         }
-        let key_cell = key.cell.clone();
+        let key_cell = key.cell().expect("key signal live");
         let key_node = key.node;
         let key_value = key.get();
-        // Initial resolution runs before linking: failure installs nothing.
-        // Guarded: resolution is derivation and must stay read-only.
         let initial_target = self.graph.guarded_eval(|| resolve(&key_value));
         if !initial_target.same_graph(&self.graph) {
             panic!("aqua-reactive: Scope::select resolved a foreign Runtime handle (rejected)");
         }
+        let initial_target_cell = initial_target.cell().expect("initial target live");
         let cell = Rc::new(RefCell::new(ValueCell {
-            value: initial_target.cell.borrow().value.clone(),
+            value: initial_target_cell.borrow().value.clone(),
             version: 0,
             disposed: false,
         }));
         let out = cell.clone();
         let mut key_seen = key_cell.borrow().version;
         let mut cur_node = initial_target.node;
-        let mut cur_cell = initial_target.cell.clone();
-        let mut last_target_version: Option<u64> = Some(initial_target.cell.borrow().version);
+        let mut cur_cell = initial_target_cell;
+        let mut last_target_version: Option<u64> = Some(cur_cell.borrow().version);
         let self_id_holder = Rc::new(RefCell::new(None::<NodeId>));
         let self_id_writer = self_id_holder.clone();
         let graph = self.graph.clone();
@@ -1289,7 +1540,9 @@ impl Scope {
                         });
                     }
                     cur_node = next.node;
-                    cur_cell = next.cell.clone();
+                    if let Some(next_cell) = next.cell() {
+                        cur_cell = next_cell;
+                    }
                     last_target_version = None;
                 }
             }
@@ -1318,17 +1571,18 @@ impl Scope {
             })),
         );
         *self_id_holder.borrow_mut() = Some(node);
+        self.graph.insert_value(node, cell);
         if let Some((_, thunks, _, _)) = self.graph.upgrade_all() {
             thunks.borrow_mut().insert(node, thunk);
         }
         self.link(key_node, node, "Scope::select");
         self.link(cur_node, node, "Scope::select");
         ReadSignal {
-            graph: self.graph.clone(),
+            runtime: self.graph.runtime_id,
             node,
             slot,
-            cell,
             created_at: std::panic::Location::caller(),
+            _marker: PhantomData,
         }
     }
 

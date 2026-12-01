@@ -1,41 +1,21 @@
-# Authoring UI with `Aqua::*()` factories
+# Authoring UI
 
-Canonical entry point: associated factories on the existing concrete
-runtime struct [`Aqua`](crates/aqua/src/runtime.rs). There is no second
-`Aqua` type and no namespace alias.
+`App::run` mounts the root once. A component receives its scope, declares its dependencies and returns an element. Child builders convert directly into elements.
 
 ```rust
-use aqua::{Aqua, px};
+use aqua::state::Scope;
+use aqua::ui::{Button, Container, Element, Text};
 
-let ui = Aqua::Box()
-    .styles([Aqua::Style().width(px(200.0))])
-    .child(Aqua::Text("Tasks").build())
-    .child(
-        Aqua::Button()
-            .on_activate(|| {})
-            .child(Aqua::Text("Add").build())
-            .build(),
-    )
-    .build();
-```
-
-## Persistent programs
-
-`Context::program` is the primary application entry point. Its builder runs
-once. Literal properties stay static; signals bind directly to mounted
-properties. Ordinary Rust functions construct reusable components without a
-render lifecycle.
-
-```rust
-fn counter(cx: &aqua::Context) -> aqua::Program {
-    cx.program(|scope| {
-        let (count, set_count) = scope.signal(0u64);
-        let label = scope.derive((count.clone(),), |(count,)| count.to_string());
-        Aqua::Button()
-            .on_activate(move || set_count.set(count.get() + 1))
-            .child(Aqua::Text(label).build())
-            .build()
-    })
+fn counter(scope: &Scope) -> Element {
+    let (count, set_count) = scope.signal(0u64);
+    let label = scope.derive(|deps| {
+        let count = deps.track(count);
+        move || count.get().to_string()
+    });
+    Container::column()
+        .child(Text::new(label))
+        .child(Button::new("Add").on_activate(move || set_count.update(|n| *n += 1)))
+        .into()
 }
 ```
 
@@ -45,7 +25,7 @@ Targets include `Text`, `Appearance`, `Layout`, `Opacity`, `TextColor`,
 they use the graph's boundary scheduler and enqueue typed property writes.
 An accessible label update does not invalidate paint or layout.
 
-`Aqua::When(condition, yes, no)` owns a structural region. Each branch
+`When::new(condition, yes, no)` owns a structural region. Each branch
 factory receives its owner scope and runs on entry. Leaving the branch
 disposes its signals, resources and bindings. Equal condition writes preserve
 the mounted branch.
@@ -56,7 +36,7 @@ deltas. `count_where` and `query` maintain aggregates and sorted membership
 from those deltas. `Query::configure` explicitly scans the data when filter
 or sort rules change and returns the inspected record count.
 
-`Aqua::LiveList(collection, row)` and `LiveList::query(query, row)` virtualize
+`LiveList::new(collection, row)` and `LiveList::query(query, row)` virtualize
 by default. A row factory receives its owner scope, stable key and observable
 record. Only resident rows allocate record signals and bindings; eviction
 disposes them. Record updates do not reconstruct collection snapshots or
@@ -79,35 +59,35 @@ operations with causal sources. Tracing is disabled by default.
 Run `cargo run -p aqua --example conversation -- --headless` for the
 headless lifecycle, or omit `--headless` on Windows for the native window.
 The `conversation` example combines 20,000 records, an unread aggregate,
-query filtering, virtual rows and targeted token appends. `Context::view`
+query filtering, virtual rows and targeted token appends. `Context::view (legacy)`
 remains as a deprecated compatibility path for subtree reconstruction.
 
 ## Factory inventory
 
 | Factory | Builder input |
 |---|---|
-| `Aqua::Box()` | container |
-| `Aqua::Text(content)` | literal or `ReadSignal` (`content: impl TextSource`) |
-| `Aqua::Button()` | activation |
-| `Aqua::Scroll()` | scrollable viewport |
-| `Aqua::Canvas()` | custom painter |
-| `Aqua::Viewport3D()` | programmable GPU viewport |
-| `Aqua::Checkbox(label)` | stateless toggle, app-owned `checked` |
-| `Aqua::Slider(value)` | 0..=1 visual value |
-| `Aqua::Dropdown(label)` | activator + open notification |
-| `Aqua::Tabs()` | tab row, app-owned `selected` |
-| `Aqua::Fragment()` | structural group, no node |
-| `Aqua::Dynamic(source)` | explicit `ReadSignal` text |
-| `Aqua::Media(image)` | visual asset layer |
-| `Aqua::When(condition, yes, no)` | owned conditional region |
-| `Aqua::LiveList(collection, row)` | persistent virtualized record list |
+| `Container::new()` | container |
+| `Text::new(content)` | literal or `ReadSignal` (`content: impl TextSource`) |
+| `Button::builder()` | activation |
+| `Scroll::new()` | scrollable viewport |
+| `Canvas::new()` | custom painter |
+| `Viewport3D::new()` | programmable GPU viewport |
+| `Checkbox::new(label)` | stateless toggle, app-owned `checked` |
+| `Slider::new(value)` | 0..=1 visual value |
+| `Dropdown::new(label)` | activator + open notification |
+| `Tabs::new()` | tab row, app-owned `selected` |
+| `Fragment::new()` | structural group, no node |
+| `Dynamic::new(source)` | explicit `ReadSignal` text |
+| `Media::new(image)` | visual asset layer |
+| `When::new(condition, yes, no)` | owned conditional region |
+| `LiveList::new(collection, row)` | persistent virtualized record list |
 | `Aqua::List::<T>()` | snapshot row list |
 | `Aqua::Table::<T>()` | virtualized-capable table |
 | `Aqua::Column::<T>(id)` | column builder → `Column<T>` |
-| `Aqua::App()` | root application builder |
-| `Aqua::Config()` | authoring config builder |
-| `Aqua::Window()` | authoring window builder |
-| `Aqua::Style()` | empty partial style |
+| `App::new()` | root application builder |
+| `Config::default()` | authoring config builder |
+| `Window::new()` | authoring window builder |
+| `Style::new()` | empty partial style |
 
 Capitalized names are intentional (`#[allow(non_snake_case)]` on the
 impl).
@@ -120,7 +100,7 @@ order. It can be mixed with `.child()` without changing sibling order:
 ```rust
 use aqua::Aqua;
 
-let ui = Aqua::Box()
+let ui = Container::new()
     .children([header(), composer()])
     .children(extra_components) // Vec<Element>
     .children(todos.iter().map(todo_row))
@@ -137,27 +117,27 @@ create a reactive subscription.
 use aqua::{Aqua, fr, px};
 
 // 100k rows, opt-in virtualization (OFF by default), real styles.
-let list = Aqua::List()
+let list = List::new()
     .items(rows.iter().cloned())       // arrays, Vecs, lazy iterators
     .key(|r: &Row| r.id)              // K: Into<Key>
-    .row(|r: &Row| Aqua::Text(r.name.clone()).build())
+    .row(|r: &Row| Text::new(r.name.clone()).build())
     .styles([LIST_STYLE])
     .virtualize()                     // opt in; default mounts every row
     .build();
 
 // Table with a shared width plan and real header elements.
-let table = Aqua::Table()
+let table = Table::new()
     .items(rows.iter().cloned())
     .key(|r: &Row| r.id)
     .columns([
-        Aqua::Column("name")
-            .header(|| Aqua::Text("Name").build())
-            .cell(|r: &Row| Aqua::Text(r.name.clone()).build())
+        ColumnBuilder::new("name")
+            .header(|| Text::new("Name").build())
+            .cell(|r: &Row| Text::new(r.name.clone()).build())
             .width(fr(2.0))
             .build(),
-        Aqua::Column("value")
-            .header(|| Aqua::Text("Value").build())
-            .cell(|r: &Row| Aqua::Text(format!("{}", r.value)).build())
+        ColumnBuilder::new("value")
+            .header(|| Text::new("Value").build())
+            .cell(|r: &Row| Text::new(format!("{}", r.value)).build())
             .width(px(90.0))
             .min_width(60)
             .build(),
@@ -180,7 +160,7 @@ Rules (frozen contract [`COLLECTION_IMPLEMENTATION_CONTRACT.md`](COLLECTION_IMPL
 - Column widths use explicit `px`, `pct`, or proportional `fr` tracks.
   There is no implicit scan of virtual rows to fit content.
 - Runtime construction implies no reactive subscription. Structural updates
-  go through explicit `Context::view` dependencies; targeted prop updates
+  go through explicit `Context::view (legacy)` dependencies; targeted prop updates
   flow through bindings.
 
 ## Compatibility: explicit reconstructing views

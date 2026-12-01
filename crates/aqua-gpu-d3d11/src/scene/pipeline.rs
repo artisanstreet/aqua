@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use windows::core::{s, PCSTR};
+use windows::core::s;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
@@ -13,6 +13,7 @@ pub const CONSTANT_FLOATS: usize = 36;
 pub enum Kind {
     Quad,
     Shadow,
+    GlyphSubpixel,
     Glyph,
     Slug,
     Image,
@@ -27,9 +28,10 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 14] = [
         Kind::Quad,
         Kind::Shadow,
+        Kind::GlyphSubpixel,
         Kind::Glyph,
         Kind::Slug,
         Kind::Image,
@@ -96,6 +98,10 @@ fn shaders(kind: Kind) -> Shaders {
         Kind::Solid => instanced("vs_solid", "ps_solid", Layout::Solid),
         Kind::Quad => instanced("vs_quad", "ps_quad", Layout::Quad),
         Kind::Shadow => instanced("vs_shadow", "ps_shadow", Layout::Shadow),
+        Kind::GlyphSubpixel => Shaders {
+            blend: Blending::Dual,
+            ..instanced("vs_glyph", "ps_glyph_subpixel", Layout::Glyph)
+        },
         Kind::Glyph => instanced("vs_glyph", "ps_glyph", Layout::Glyph),
         Kind::Slug => instanced("vs_slug", "ps_slug", Layout::Slug),
         Kind::Image => instanced("vs_image", "ps_image", Layout::Image),
@@ -111,10 +117,10 @@ fn shaders(kind: Kind) -> Shaders {
     }
 }
 
-fn element(name: PCSTR, index: u32) -> D3D11_INPUT_ELEMENT_DESC {
+fn element(index: u32) -> D3D11_INPUT_ELEMENT_DESC {
     D3D11_INPUT_ELEMENT_DESC {
-        SemanticName: name,
-        SemanticIndex: 0,
+        SemanticName: s!("TEXCOORD"),
+        SemanticIndex: index,
         Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
         InputSlot: 0,
         AlignedByteOffset: index * 16,
@@ -125,59 +131,27 @@ fn element(name: PCSTR, index: u32) -> D3D11_INPUT_ELEMENT_DESC {
 
 fn elements(layout: Layout) -> Vec<D3D11_INPUT_ELEMENT_DESC> {
     if layout == Layout::Srgba {
-        let mut fill = element(s!("FILL"), 0);
+        let mut fill = element(1);
         fill.InputSlot = 1;
+        fill.AlignedByteOffset = 0;
         fill.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        return vec![element(s!("BOUNDS"), 0), fill];
+        return vec![element(0), fill];
     }
     if layout == Layout::Solid {
-        let mut space = element(s!("COLOR_SPACE"), 2);
+        let mut space = element(2);
         space.Format = DXGI_FORMAT_R32_UINT;
-        return vec![element(s!("BOUNDS"), 0), element(s!("FILL"), 1), space];
+        return vec![element(0), element(1), space];
     }
-    let names: &[PCSTR] = match layout {
-        Layout::None | Layout::Srgba => &[],
-        Layout::Solid => &[s!("BOUNDS"), s!("FILL")],
-        Layout::Quad => &[
-            s!("BOUNDS"),
-            s!("CLIP"),
-            s!("SHAPE"),
-            s!("FILL"),
-            s!("BORDER"),
-            s!("GRADIENT"),
-            s!("STOPA"),
-            s!("STOPB"),
-            s!("STOPOFFSETS"),
-            s!("XFORM"),
-        ],
-        Layout::Shadow => &[
-            s!("BOUNDS"),
-            s!("CLIP"),
-            s!("SHAPE"),
-            s!("OFFSET"),
-            s!("COLOR"),
-        ],
-        Layout::Glyph => &[s!("BOUNDS"), s!("TEXELS"), s!("CLIP"), s!("COLOR")],
-        Layout::Image => &[
-            s!("BOUNDS"),
-            s!("TEXELS"),
-            s!("CLIP"),
-            s!("PARAMS"),
-            s!("XFORM"),
-        ],
-        Layout::Slug => &[
-            s!("PLACEMENT"),
-            s!("GLYPH"),
-            s!("EMBOUNDS"),
-            s!("CLIP"),
-            s!("COLOR"),
-        ],
+    let count: u32 = match layout {
+        Layout::None | Layout::Srgba => 0,
+        Layout::Solid => 2,
+        Layout::Quad => 10,
+        Layout::Shadow => 5,
+        Layout::Glyph => 4,
+        Layout::Image => 5,
+        Layout::Slug => 5,
     };
-    names
-        .iter()
-        .enumerate()
-        .map(|(index, name)| element(*name, index as u32))
-        .collect()
+    (0..count).map(element).collect()
 }
 
 fn blend_desc(blending: Blending) -> D3D11_BLEND_DESC {

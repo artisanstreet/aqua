@@ -9,13 +9,13 @@ use aqua_ui::tree::NodeKind;
 
 fn transcript_row(index: usize) -> Element {
     let paragraphs = 2 + index % 5;
-    ui::Box::new()
+    ui::Container::new()
         .style(Style::new().axis(Axis::Column).width(px(700.0)))
         .child(
-            ui::Box::new()
+            ui::Container::new()
                 .style(Style::new().axis(Axis::Row).height(px(24.0)))
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().width(px(20.0)).height(px(20.0)))
                         .build(),
                 )
@@ -27,7 +27,7 @@ fn transcript_row(index: usize) -> Element {
                 .build(),
         )
         .children((0..paragraphs).map(|paragraph| {
-            ui::Box::new()
+            ui::Container::new()
                 .style(Style::new().axis(Axis::Column))
                 .child(
                     ui::Text::builder()
@@ -39,7 +39,7 @@ fn transcript_row(index: usize) -> Element {
                         .build(),
                 )
                 .child(
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(Style::new().axis(Axis::Row).height(px(18.0)))
                         .child(ui::Text::builder().arg("copy").build())
                         .child(ui::Text::builder().arg("retry").build())

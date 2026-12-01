@@ -869,7 +869,7 @@ impl ResizeHandle {
             Axis::Row => aqua_core::CursorIcon::ColResize,
             Axis::Column => aqua_core::CursorIcon::RowResize,
         };
-        crate::element::Box::new()
+        crate::element::Container::new()
             .style(self.style)
             .control(Control::Resize(self.control))
             .build()

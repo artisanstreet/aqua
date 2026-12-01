@@ -1,7 +1,7 @@
 #[cfg(windows)]
 fn main() {
     use aqua::{
-        ui::{Box as UiBox, Text},
+        ui::{Container, Text},
         Aqua, AquaConfig, UiApp,
     };
     use aqua_core::Transform2D;
@@ -10,7 +10,7 @@ fn main() {
     if std::env::args().any(|argument| argument == "--window") {
         let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
         app.mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column))
                 .children([
                     Text::new("Aé👩‍💻Z")

@@ -6,7 +6,7 @@ use aqua_protocol::{
 };
 use aqua_runtime::{PopupOptions, RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Scroll};
+use aqua_ui::element::ui::{Container, Scroll};
 use aqua_ui::motion::{Animate, Motion, Presence};
 use aqua_ui::overlay::OverlayId;
 use aqua_ui::style::{px, Axis, Style};
@@ -164,7 +164,7 @@ fn edge_rig(scrolled: bool) -> Rig {
             Scroll::new()
                 .style(Style::new().width(px(200.0)).height(px(500.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)
@@ -173,7 +173,7 @@ fn edge_rig(scrolled: bool) -> Rig {
                                 .flex_shrink(0.0),
                         )
                         .child(
-                            UiBox::new()
+                            Container::new()
                                 .style(
                                     Style::new()
                                         .width(px(200.0))
@@ -183,7 +183,7 @@ fn edge_rig(scrolled: bool) -> Rig {
                                 .build(),
                         )
                         .child(
-                            UiBox::new()
+                            Container::new()
                                 .style(
                                     Style::new()
                                         .width(px(100.0))
@@ -293,7 +293,7 @@ fn layout_edge_motion_has_no_one_frame_jump_and_lands_on_the_final_layout() {
 fn presence_rig() -> Rig {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime.set_viewport(300.0, 200.0, 1.0);
-    runtime.mount(|_| UiBox::new().build()).unwrap();
+    runtime.mount(|_| Container::new().build()).unwrap();
     let mut rig = Rig::new(runtime);
     rig.resize();
     rig.runtime.build_frame().unwrap();
@@ -306,7 +306,7 @@ fn open(rig: &mut Rig) -> OverlayId {
     rig.runtime
         .open_popup(
             owner,
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(px(80.0))

@@ -20,13 +20,13 @@ fn raw_base_color_yields_to_explicit_span_colors() {
     let base = [0.31, 0.7, 0.4, 0.8];
     let override_color = [0.8, 0.2, 0.6, 0.5];
     let style = TextStyle {
-        gpui_color: Some(base),
+        hsla_color: Some(base),
         ..TextStyle::default()
     };
     let mut layout = TextLayout::new();
     layout.set_spans(vec![
         StyledSpan::new("a", style.clone()),
-        StyledSpan::new("b", style.clone()).gpui_color(override_color),
+        StyledSpan::new("b", style.clone()).hsla_color(override_color),
         StyledSpan::new("c", style).color([1, 2, 3, 255]),
     ]);
     let shaped = layout.layout(&mut FontManager::new());
@@ -43,7 +43,7 @@ fn raw_base_color_yields_to_explicit_span_colors() {
 }
 
 #[test]
-fn gpui_profile_snaps_line_spacing_without_changing_default_layout() {
+fn encoded_profile_snaps_line_spacing_without_changing_default_layout() {
     let mut fonts = FontManager::new();
     let mut layout = TextLayout::new();
     layout.set_text("first\nsecond", &TextStyle::default());
@@ -51,12 +51,12 @@ fn gpui_profile_snaps_line_spacing_without_changing_default_layout() {
     let regular = layout.layout(&mut fonts);
     assert_eq!(regular.lines.len(), 2);
     assert_eq!(regular.lines[1].y_top - regular.lines[0].y_top, 27.5);
-    layout.set_gpui_line_height(true);
+    layout.set_rounded_line_height(true);
     let snapped = layout.layout(&mut fonts);
     assert_eq!(snapped.lines.len(), 2);
     assert_eq!(snapped.lines[0].y_top, regular.lines[0].y_top);
     assert_eq!(snapped.lines[1].y_top - snapped.lines[0].y_top, 27.0);
-    layout.set_gpui_line_height(false);
+    layout.set_rounded_line_height(false);
     let restored = layout.layout(&mut fonts);
     assert_eq!(restored.lines[1].y_top - restored.lines[0].y_top, 27.5);
 }

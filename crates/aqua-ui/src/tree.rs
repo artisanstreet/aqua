@@ -126,11 +126,11 @@ pub struct TextAppearance {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GpuiTextAppearance {
-    pub selection: aqua_core::GpuiBackground,
-    pub caret: aqua_core::GpuiHsla,
+pub struct HslTextAppearance {
+    pub selection: aqua_core::BackgroundPaint,
+    pub caret: aqua_core::Hsla,
     pub caret_width: f32,
-    pub ime_underline: aqua_core::GpuiHsla,
+    pub ime_underline: aqua_core::Hsla,
     pub ime_underline_width: f32,
 }
 
@@ -142,9 +142,9 @@ pub struct TextInlineGlyph {
     pub source: aqua_core::vector::VectorSource,
 }
 
-pub(crate) fn valid_gpui_text_opacity(
+pub(crate) fn valid_text_opacity(
     text: &str,
-    ranges: &[aqua_core::scene::GpuiTextOpacityRange],
+    ranges: &[aqua_core::scene::TextOpacityRange],
 ) -> bool {
     let mut previous_end = 0;
     ranges.iter().all(|range| {
@@ -170,17 +170,17 @@ pub struct TextInlinePaint {
 pub enum TextInlinePaintContent {
     Svg {
         source: std::sync::Arc<str>,
-        tint: Option<aqua_core::GpuiHsla>,
+        tint: Option<aqua_core::Hsla>,
     },
     FixedSvg {
         source: std::sync::Arc<str>,
-        tint: Option<aqua_core::GpuiHsla>,
+        tint: Option<aqua_core::Hsla>,
         size: f32,
         intrinsic: Option<(f32, f32)>,
     },
     Swatch {
-        fill: aqua_core::GpuiHsla,
-        edge: aqua_core::GpuiHsla,
+        fill: aqua_core::Hsla,
+        edge: aqua_core::Hsla,
         centered: bool,
     },
 }
@@ -198,12 +198,12 @@ pub struct TextContent {
     pub spans: Vec<StyledSpan>,
     pub inline_glyphs: Vec<TextInlineGlyph>,
     pub inline_paints: Vec<TextInlinePaint>,
-    pub gpui_text_opacity: std::sync::Arc<[aqua_core::scene::GpuiTextOpacityRange]>,
+    pub text_opacity: std::sync::Arc<[aqua_core::scene::TextOpacityRange]>,
     pub selection_source: Option<SelectionBinding>,
     pub interaction_ranges: Vec<aqua_text::TextInteractionRange>,
     pub selection_auto_scroll: bool,
     pub text_appearance: Option<TextAppearance>,
-    pub gpui_text_appearance: Option<GpuiTextAppearance>,
+    pub hsl_text_appearance: Option<HslTextAppearance>,
     pub external_text_input: bool,
     pub native_text_model: Option<Rc<dyn NativeTextModel>>,
     pub viewport_scroll_max: Option<(f32, f32)>,
@@ -230,8 +230,8 @@ pub struct TextContent {
     pub placeholder: String,
     pub overflow: Option<aqua_text::overflow::OverflowMode>,
     pub placeholder_color: Option<Oklch>,
-    pub gpui_placeholder_color: Option<aqua_core::GpuiHsla>,
-    pub gpui_source_placeholder_color: Option<aqua_core::GpuiTextColor>,
+    pub hsla_placeholder_color: Option<aqua_core::Hsla>,
+    pub hsl_placeholder_color: Option<aqua_core::HslTextColor>,
 }
 
 impl TextContent {
@@ -241,20 +241,20 @@ impl TextContent {
         style.size_px = self.font_size;
         style.line_height_px *= ratio;
         if self.is_placeholder() {
-            if let Some(color) = self.gpui_source_placeholder_color {
-                style.gpui_source_color = Some([
+            if let Some(color) = self.hsl_placeholder_color {
+                style.hsl_color = Some([
                     color.hue_degrees,
                     color.saturation,
                     color.lightness,
                     color.alpha,
                 ]);
-                style.gpui_color = None;
-            } else if let Some(color) = self.gpui_placeholder_color {
-                style.gpui_source_color = None;
-                style.gpui_color = Some([color.h, color.s, color.l, color.a]);
+                style.hsla_color = None;
+            } else if let Some(color) = self.hsla_placeholder_color {
+                style.hsl_color = None;
+                style.hsla_color = Some([color.h, color.s, color.l, color.a]);
             } else if self.placeholder_color.is_some() {
-                style.gpui_color = None;
-                style.gpui_source_color = None;
+                style.hsla_color = None;
+                style.hsl_color = None;
             }
         }
         style
@@ -292,12 +292,12 @@ impl TextContent {
             spans: Vec::new(),
             inline_glyphs: Vec::new(),
             inline_paints: Vec::new(),
-            gpui_text_opacity: Default::default(),
+            text_opacity: Default::default(),
             selection_source: None,
             interaction_ranges: Vec::new(),
             selection_auto_scroll: true,
             text_appearance: None,
-            gpui_text_appearance: None,
+            hsl_text_appearance: None,
             external_text_input: false,
             native_text_model: None,
             viewport_scroll_max: None,
@@ -311,8 +311,8 @@ impl TextContent {
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
-            gpui_placeholder_color: None,
-            gpui_source_placeholder_color: None,
+            hsla_placeholder_color: None,
+            hsl_placeholder_color: None,
         }
     }
 
@@ -335,12 +335,12 @@ impl TextContent {
             spans: Vec::new(),
             inline_glyphs: Vec::new(),
             inline_paints: Vec::new(),
-            gpui_text_opacity: Default::default(),
+            text_opacity: Default::default(),
             selection_source: None,
             interaction_ranges: Vec::new(),
             selection_auto_scroll: true,
             text_appearance: None,
-            gpui_text_appearance: None,
+            hsl_text_appearance: None,
             external_text_input: false,
             native_text_model: None,
             viewport_scroll_max: None,
@@ -354,8 +354,8 @@ impl TextContent {
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
-            gpui_placeholder_color: None,
-            gpui_source_placeholder_color: None,
+            hsla_placeholder_color: None,
+            hsl_placeholder_color: None,
         }
     }
 
@@ -1271,7 +1271,7 @@ pub struct UiTree {
     non_fill_version: u64,
     interaction: interaction::InteractionStore,
     editing: aqua_core::EditingConventions,
-    gpui_paint: bool,
+    encoded_paint: bool,
     portal_roots: std::collections::HashSet<NodeId>,
     portal_order: Vec<NodeId>,
     follow_caret_queue: Vec<NodeId>,
@@ -1303,7 +1303,7 @@ pub struct UiTree {
     nodes: Arena<NodeRecord>,
     root: Option<NodeId>,
     taffy: TaffyTree<LeafCtx>,
-    gpui_layout_scale: Option<f32>,
+    layout_pixel_scale: Option<f32>,
     layout_styles_dirty: bool,
     key_index: RefCell<Option<HashMap<KeyHash, KeySlot>>>,
     structure_epoch: u64,
@@ -1373,7 +1373,7 @@ impl UiTree {
         scale: Option<f32>,
     ) -> Result<f32, String> {
         let mut tree = Self::new();
-        tree.set_gpui_layout_scale(scale);
+        tree.set_layout_pixel_scale(scale);
         let root = tree.mount_spec(spec);
         let dirty = tree.collect_dirty_layout(root);
         tree.sync_layout_styles(&dirty)?;
@@ -1393,7 +1393,7 @@ impl UiTree {
                         |_, _| 0.0,
                         |known, available| match scale {
                             Some(scale) => {
-                                measure_leaf_gpui(known, available, ctx, measurer, scale, epoch)
+                                measure_leaf_encoded(known, available, ctx, measurer, scale, epoch)
                             }
                             None => measure_leaf(known, available, ctx, measurer, epoch),
                         },
@@ -1410,8 +1410,8 @@ impl UiTree {
         Ok(width / scale.unwrap_or(1.0))
     }
 
-    pub(crate) fn gpui_layout_scale(&self) -> Option<f32> {
-        self.gpui_layout_scale
+    pub(crate) fn layout_pixel_scale(&self) -> Option<f32> {
+        self.layout_pixel_scale
     }
 
     #[must_use]
@@ -1433,7 +1433,7 @@ impl UiTree {
             srgba_changes: aqua_core::SrgbaFillBatch::default(),
             fill_base: 0,
             non_fill_version: 0,
-            gpui_paint: false,
+            encoded_paint: false,
             portal_roots: std::collections::HashSet::new(),
             follow_caret_queue: Vec::new(),
             portal_order: Vec::new(),
@@ -1468,7 +1468,7 @@ impl UiTree {
             nodes: Arena::new(),
             root: None,
             taffy: TaffyTree::new(),
-            gpui_layout_scale: None,
+            layout_pixel_scale: None,
             layout_styles_dirty: false,
             key_index: RefCell::new(None),
             structure_epoch: 0,
@@ -1521,22 +1521,22 @@ impl UiTree {
         self.layout_visited.replace(0)
     }
 
-    pub fn set_gpui_paint(&mut self, enabled: bool) {
-        if self.gpui_paint != enabled {
-            self.gpui_paint = enabled;
+    pub fn set_encoded_paint(&mut self, enabled: bool) {
+        if self.encoded_paint != enabled {
+            self.encoded_paint = enabled;
             self.content_version += 1;
             self.invalidate_fill_changes();
         }
     }
 
-    pub fn set_gpui_layout_scale(&mut self, scale: Option<f32>) -> bool {
+    pub fn set_layout_pixel_scale(&mut self, scale: Option<f32>) -> bool {
         if scale.is_some_and(|value| !value.is_finite() || value <= 0.0) {
             return false;
         }
-        if self.gpui_layout_scale == scale {
+        if self.layout_pixel_scale == scale {
             return false;
         }
-        self.gpui_layout_scale = scale;
+        self.layout_pixel_scale = scale;
         self.full_layout = true;
         self.layout_styles_dirty = true;
         if scale.is_some() {
@@ -2942,12 +2942,12 @@ impl UiTree {
                             cur.spans = t.spans;
                             cur.inline_glyphs = t.inline_glyphs;
                             cur.inline_paints = t.inline_paints;
-                            cur.gpui_text_opacity = t.gpui_text_opacity;
+                            cur.text_opacity = t.text_opacity;
                             cur.selection_source = t.selection_source;
                             cur.interaction_ranges = t.interaction_ranges;
                             cur.selection_auto_scroll = t.selection_auto_scroll;
                             cur.text_appearance = t.text_appearance;
-                            cur.gpui_text_appearance = t.gpui_text_appearance;
+                            cur.hsl_text_appearance = t.hsl_text_appearance;
                             cur.external_text_input = t.external_text_input;
                             cur.native_text_model = t.native_text_model;
                             cur.viewport_scroll_max = t.viewport_scroll_max;
@@ -2959,8 +2959,8 @@ impl UiTree {
                             cur.placeholder = t.placeholder;
                             cur.overflow = t.overflow;
                             cur.placeholder_color = t.placeholder_color;
-                            cur.gpui_placeholder_color = t.gpui_placeholder_color;
-                            cur.gpui_source_placeholder_color = t.gpui_source_placeholder_color;
+                            cur.hsla_placeholder_color = t.hsla_placeholder_color;
+                            cur.hsl_placeholder_color = t.hsl_placeholder_color;
                         }
                         rec.dirty_paint = true;
                     }
@@ -2985,12 +2985,12 @@ impl UiTree {
                         cur.spans = t.spans;
                         cur.inline_glyphs = t.inline_glyphs;
                         cur.inline_paints = t.inline_paints;
-                        cur.gpui_text_opacity = t.gpui_text_opacity;
+                        cur.text_opacity = t.text_opacity;
                         cur.selection_source = t.selection_source;
                         cur.interaction_ranges = t.interaction_ranges;
                         cur.selection_auto_scroll = t.selection_auto_scroll;
                         cur.text_appearance = t.text_appearance;
-                        cur.gpui_text_appearance = t.gpui_text_appearance;
+                        cur.hsl_text_appearance = t.hsl_text_appearance;
                         cur.external_text_input = t.external_text_input;
                         cur.native_text_model = t.native_text_model;
                         cur.viewport_scroll_max = t.viewport_scroll_max;
@@ -3001,8 +3001,8 @@ impl UiTree {
                         cur.placeholder = t.placeholder;
                         cur.overflow = t.overflow;
                         cur.placeholder_color = t.placeholder_color;
-                        cur.gpui_placeholder_color = t.gpui_placeholder_color;
-                        cur.gpui_source_placeholder_color = t.gpui_source_placeholder_color;
+                        cur.hsla_placeholder_color = t.hsla_placeholder_color;
+                        cur.hsl_placeholder_color = t.hsl_placeholder_color;
                     }
                     self.sync_text_leaf_if_changed(id);
                     self.touch_paint(id);
@@ -3513,7 +3513,7 @@ impl UiTree {
                 && (!self.paint_changes.contains(&id) || self.own_paint_changes.contains(&id))
         };
         let border = |paint: &Paint| {
-            paint.gpui_border.map(|border| border.widths).or_else(|| {
+            paint.hsla_border.map(|border| border.widths).or_else(|| {
                 paint.border.map(|border| {
                     paint
                         .border_widths
@@ -3521,7 +3521,8 @@ impl UiTree {
                 })
             })
         };
-        let layout_changed = self.gpui_layout_scale.is_some() && border(&current) != border(&paint);
+        let layout_changed =
+            self.layout_pixel_scale.is_some() && border(&current) != border(&paint);
         match &mut rec.kind {
             NodeKind::Box(b) => b.set_paint(paint),
             _ => {
@@ -3953,10 +3954,10 @@ impl UiTree {
         true
     }
 
-    pub fn set_gpui_text_opacity(
+    pub fn set_text_opacity(
         &mut self,
         id: NodeId,
-        ranges: std::sync::Arc<[aqua_core::scene::GpuiTextOpacityRange]>,
+        ranges: std::sync::Arc<[aqua_core::scene::TextOpacityRange]>,
     ) -> bool {
         let Some(rec) = self.nodes.get_mut(id.raw()) else {
             return false;
@@ -3964,13 +3965,13 @@ impl UiTree {
         let NodeKind::Text(text) = &mut rec.kind else {
             return false;
         };
-        if !valid_gpui_text_opacity(text.text(), &ranges) {
+        if !valid_text_opacity(text.text(), &ranges) {
             return false;
         }
-        if text.gpui_text_opacity == ranges {
+        if text.text_opacity == ranges {
             return true;
         }
-        text.gpui_text_opacity = ranges;
+        text.text_opacity = ranges;
         rec.dirty_paint = true;
         self.touch_paint(id);
         true
@@ -4287,7 +4288,7 @@ impl UiTree {
     }
 
     fn sync_layout_styles(&mut self, dirty: &HashSet<RawId>) -> Result<(), String> {
-        if self.gpui_layout_scale.is_none() && !self.layout_styles_dirty {
+        if self.layout_pixel_scale.is_none() && !self.layout_styles_dirty {
             return Ok(());
         }
         let full = self.layout_styles_dirty;
@@ -4301,14 +4302,14 @@ impl UiTree {
             let Some(&node) = self.tmap.get(&id) else {
                 continue;
             };
-            let style = match self.gpui_layout_scale {
+            let style = match self.layout_pixel_scale {
                 Some(scale) => {
                     let mut style = crate::layout::editor::to_taffy(&record.style, scale);
                     let paint = match &record.kind {
                         NodeKind::Box(content) => content.paint_ref(),
                         _ => std::borrow::Cow::Borrowed(record.paint()),
                     };
-                    let widths = paint.gpui_border.map(|border| border.widths).or_else(|| {
+                    let widths = paint.hsla_border.map(|border| border.widths).or_else(|| {
                         paint.border.map(|border| {
                             paint
                                 .border_widths
@@ -4452,7 +4453,7 @@ impl UiTree {
         let dirty = self.collect_dirty_layout(root);
         self.sync_layout_styles(&dirty)?;
         let measured = std::cell::Cell::new(0usize);
-        let scale = self.gpui_layout_scale;
+        let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
         let epoch = measurer.memo_epoch();
         self.taffy
@@ -4470,7 +4471,7 @@ impl UiTree {
                         style,
                         |_, _| 0.0,
                         |known_dimensions, available_space| match scale {
-                            Some(scale) => measure_leaf_gpui(
+                            Some(scale) => measure_leaf_encoded(
                                 known_dimensions,
                                 available_space,
                                 ctx,
@@ -4525,7 +4526,7 @@ impl UiTree {
         let mut measured = 0;
         let mut committed = 0;
         let before = self.layout_visited.get();
-        let scale = self.gpui_layout_scale;
+        let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
         let epoch = measurer.memo_epoch();
         let roots_count = roots.len();
@@ -4552,7 +4553,7 @@ impl UiTree {
                         |_, _| 0.0,
                         |known, available| match scale {
                             Some(scale) => {
-                                measure_leaf_gpui(known, available, ctx, measurer, scale, epoch)
+                                measure_leaf_encoded(known, available, ctx, measurer, scale, epoch)
                             }
                             None => measure_leaf(known, available, ctx, measurer, epoch),
                         },
@@ -4959,7 +4960,7 @@ impl UiTree {
             .shadows
             .iter()
             .fold(rect, |bounds, shadow| bounds.union(shadow.bounds(rect)));
-        let footprint = paint.gpui_shadows.iter().fold(footprint, |bounds, shadow| {
+        let footprint = paint.hsla_shadows.iter().fold(footprint, |bounds, shadow| {
             bounds.union(shadow.bounds(rect))
         });
         let footprint = if let Some(shadow) = paint.shadow {
@@ -4977,7 +4978,7 @@ impl UiTree {
         if cull.is_some_and(|cull| cull.intersect(visual_footprint).is_empty())
             && Some(id) != self.root
             && !paint.shadows.iter().any(|layer| !layer.inset)
-            && !paint.gpui_shadows.iter().any(|layer| !layer.inset)
+            && !paint.hsla_shadows.iter().any(|layer| !layer.inset)
             && paint.shadow.is_none()
             && !matches!(&rec.kind, NodeKind::Canvas(_))
             && (paint.clip || matches!(&rec.kind, NodeKind::Scroll(_)) || rec.children.is_empty())
@@ -4988,8 +4989,8 @@ impl UiTree {
         if let Some(transform) = transform {
             out.push((id, DisplayItem::PushTransform(transform)));
         }
-        if let Some(pulse) = paint.gpui_quad_pulse {
-            out.push((id, DisplayItem::PushGpuiQuadPulse(pulse)));
+        if let Some(pulse) = paint.quad_pulse {
+            out.push((id, DisplayItem::PushQuadPulse(pulse)));
         }
         if let Some(radius) = paint.content_blur {
             out.push((
@@ -5003,17 +5004,17 @@ impl UiTree {
         if let Some(map) = paint.text_color_map {
             out.push((id, DisplayItem::PushTextColorMap(map)));
         }
-        if let Some(map) = paint.gpui_text_color_map {
-            out.push((id, DisplayItem::PushGpuiTextColorMap(map)));
+        if let Some(map) = paint.hsl_text_color_map {
+            out.push((id, DisplayItem::PushHslTextColorMap(map)));
         }
-        if let Some(shimmer) = paint.gpui_text_shimmer {
-            out.push((id, DisplayItem::PushGpuiTextShimmer(shimmer)));
+        if let Some(shimmer) = paint.hsl_text_shimmer {
+            out.push((id, DisplayItem::PushHslTextShimmer(shimmer)));
         }
         let own_shimmer = paint.text_shimmer.filter(|_| rect.w > 0.0);
         if let Some(shimmer) = own_shimmer {
             out.push((
                 id,
-                DisplayItem::PushGpuiTextShimmer(
+                DisplayItem::PushHslTextShimmer(
                     shimmer.over(rect.translate(-scrolled.x, -scrolled.y)),
                 ),
             ));
@@ -5034,20 +5035,20 @@ impl UiTree {
                 },
             ));
         }
-        for layer in paint.gpui_shadows.iter().filter(|layer| !layer.inset) {
+        for layer in paint.hsla_shadows.iter().filter(|layer| !layer.inset) {
             out.push((
                 id,
-                DisplayItem::GpuiShadow {
+                DisplayItem::HslaShadow {
                     bounds: rect,
                     corners,
                     layer: *layer,
                 },
             ));
         }
-        if let Some(background) = paint.gpui_background {
+        if let Some(background) = paint.background_paint {
             out.push((
                 id,
-                DisplayItem::GpuiBackground {
+                DisplayItem::BackgroundPaint {
                     bounds: rect,
                     corners,
                     background,
@@ -5055,13 +5056,13 @@ impl UiTree {
             ));
         }
         let native_fill = match &rec.kind {
-            NodeKind::Box(content) if !self.gpui_paint => content.srgba(),
+            NodeKind::Box(content) if !self.encoded_paint => content.srgba(),
             _ => None,
         };
-        let shaped = paint.gpui_background.is_some()
-            || paint.gpui_border.is_some()
-            || !paint.gpui_shadows.is_empty()
-            || self.gpui_paint
+        let shaped = paint.background_paint.is_some()
+            || paint.hsla_border.is_some()
+            || !paint.hsla_shadows.is_empty()
+            || self.encoded_paint
             || corners.top_left != corners.top_right
             || corners.top_left != corners.bottom_right
             || corners.top_left != corners.bottom_left
@@ -5125,10 +5126,10 @@ impl UiTree {
                 },
             ));
         }
-        for layer in paint.gpui_shadows.iter().filter(|layer| layer.inset) {
+        for layer in paint.hsla_shadows.iter().filter(|layer| layer.inset) {
             out.push((
                 id,
-                DisplayItem::GpuiShadow {
+                DisplayItem::HslaShadow {
                     bounds: rect,
                     corners,
                     layer: *layer,
@@ -5183,9 +5184,9 @@ impl UiTree {
         if clips {
             out.push((
                 id,
-                if self.gpui_paint {
+                if self.encoded_paint {
                     let widths = paint
-                        .gpui_border
+                        .hsla_border
                         .filter(|border| border.color.a > 0.0)
                         .map(|border| border.widths)
                         .or_else(|| {
@@ -5199,7 +5200,7 @@ impl UiTree {
                                 })
                         })
                         .unwrap_or_default();
-                    DisplayItem::PushGpuiContentMask {
+                    DisplayItem::PushContentMask {
                         bounds: Rect::from_edges(
                             rect.x + widths.left,
                             rect.y + widths.top,
@@ -5233,30 +5234,31 @@ impl UiTree {
             NodeKind::Box(_) | NodeKind::Scroll(_) => {}
             NodeKind::Text(t) => {
                 let raw_color = if t.is_placeholder() {
-                    t.gpui_placeholder_color.or_else(|| {
-                        if t.placeholder_color.is_some()
-                            || t.gpui_source_placeholder_color.is_some()
-                        {
+                    t.hsla_placeholder_color.or_else(|| {
+                        if t.placeholder_color.is_some() || t.hsl_placeholder_color.is_some() {
                             None
                         } else {
-                            t.text_style
-                                .gpui_color
-                                .map(|[h, s, l, a]| aqua_core::GpuiHsla { h, s, l, a })
+                            t.text_style.hsla_color.map(|[h, s, l, a]| aqua_core::Hsla {
+                                h,
+                                s,
+                                l,
+                                a,
+                            })
                         }
                     })
                 } else {
                     t.text_style
-                        .gpui_color
-                        .map(|[h, s, l, a]| aqua_core::GpuiHsla { h, s, l, a })
+                        .hsla_color
+                        .map(|[h, s, l, a]| aqua_core::Hsla { h, s, l, a })
                 };
                 let source_color = if t.is_placeholder() {
-                    t.gpui_source_placeholder_color.or_else(|| {
-                        if t.placeholder_color.is_some() || t.gpui_placeholder_color.is_some() {
+                    t.hsl_placeholder_color.or_else(|| {
+                        if t.placeholder_color.is_some() || t.hsla_placeholder_color.is_some() {
                             None
                         } else {
-                            t.text_style.gpui_source_color.map(
+                            t.text_style.hsl_color.map(
                                 |[hue_degrees, saturation, lightness, alpha]| {
-                                    aqua_core::GpuiTextColor {
+                                    aqua_core::HslTextColor {
                                         hue_degrees,
                                         saturation,
                                         lightness,
@@ -5267,26 +5269,25 @@ impl UiTree {
                         }
                     })
                 } else {
-                    t.text_style.gpui_source_color.map(
-                        |[hue_degrees, saturation, lightness, alpha]| aqua_core::GpuiTextColor {
-                            hue_degrees,
-                            saturation,
-                            lightness,
-                            alpha,
-                        },
-                    )
+                    t.text_style
+                        .hsl_color
+                        .map(|[hue_degrees, saturation, lightness, alpha]| {
+                            aqua_core::HslTextColor {
+                                hue_degrees,
+                                saturation,
+                                lightness,
+                                alpha,
+                            }
+                        })
                 };
                 if let Some(color) = raw_color {
-                    out.push((id, DisplayItem::PushGpuiTextColor(color)));
+                    out.push((id, DisplayItem::PushHslTextColor(color)));
                 }
                 if let Some(color) = source_color {
-                    out.push((id, DisplayItem::PushGpuiSourceTextColor(color)));
+                    out.push((id, DisplayItem::PushSourceHslTextColor(color)));
                 }
-                if !t.is_placeholder() && !t.gpui_text_opacity.is_empty() {
-                    out.push((
-                        id,
-                        DisplayItem::PushGpuiTextOpacity(t.gpui_text_opacity.clone()),
-                    ));
+                if !t.is_placeholder() && !t.text_opacity.is_empty() {
+                    out.push((id, DisplayItem::PushTextOpacity(t.text_opacity.clone())));
                 }
                 out.push((
                     id,
@@ -5303,19 +5304,19 @@ impl UiTree {
                         opacity: 1.0,
                     },
                 ));
-                if !t.is_placeholder() && !t.gpui_text_opacity.is_empty() {
-                    out.push((id, DisplayItem::PopGpuiTextOpacity));
+                if !t.is_placeholder() && !t.text_opacity.is_empty() {
+                    out.push((id, DisplayItem::PopTextOpacity));
                 }
                 if source_color.is_some() {
-                    out.push((id, DisplayItem::PopGpuiSourceTextColor));
+                    out.push((id, DisplayItem::PopSourceHslTextColor));
                 }
                 if raw_color.is_some() {
-                    out.push((id, DisplayItem::PopGpuiTextColor));
+                    out.push((id, DisplayItem::PopHslTextColor));
                 }
             }
             NodeKind::Media(m) => {
                 if let Some(image) = &m.image {
-                    let nonuniform = self.gpui_paint
+                    let nonuniform = self.encoded_paint
                         || corners.top_left != corners.top_right
                         || corners.top_left != corners.bottom_right
                         || corners.top_left != corners.bottom_left;
@@ -5466,10 +5467,10 @@ impl UiTree {
             out.push((id, DisplayItem::PopClip));
         }
         if shaped {
-            if let Some(border) = paint.gpui_border {
+            if let Some(border) = paint.hsla_border {
                 out.push((
                     id,
-                    DisplayItem::GpuiBorder {
+                    DisplayItem::HslaBorder {
                         bounds: rect,
                         corners,
                         widths: border.widths,
@@ -5515,7 +5516,7 @@ impl UiTree {
         {
             out.push((
                 id,
-                if self.gpui_paint {
+                if self.encoded_paint {
                     DisplayItem::Quad {
                         bounds: rect,
                         corners,
@@ -5543,19 +5544,19 @@ impl UiTree {
             out.push((id, DisplayItem::PopTextColorMap));
         }
         if own_shimmer.is_some() {
-            out.push((id, DisplayItem::PopGpuiTextColorMap));
+            out.push((id, DisplayItem::PopHslTextColorMap));
         }
-        if paint.gpui_text_shimmer.is_some() {
-            out.push((id, DisplayItem::PopGpuiTextColorMap));
+        if paint.hsl_text_shimmer.is_some() {
+            out.push((id, DisplayItem::PopHslTextColorMap));
         }
-        if paint.gpui_text_color_map.is_some() {
-            out.push((id, DisplayItem::PopGpuiTextColorMap));
+        if paint.hsl_text_color_map.is_some() {
+            out.push((id, DisplayItem::PopHslTextColorMap));
         }
         if paint.content_blur.is_some() {
             out.push((id, DisplayItem::PopContentBlur));
         }
-        if paint.gpui_quad_pulse.is_some() {
-            out.push((id, DisplayItem::PopGpuiQuadPulse));
+        if paint.quad_pulse.is_some() {
+            out.push((id, DisplayItem::PopQuadPulse));
         }
         if transform.is_some() {
             out.push((id, DisplayItem::PopTransform));
@@ -5634,7 +5635,7 @@ impl UiTree {
     }
 }
 
-fn measure_leaf_gpui(
+fn measure_leaf_encoded(
     known_dimensions: taffy::geometry::Size<Option<f32>>,
     available_space: taffy::geometry::Size<AvailableSpace>,
     ctx: Option<&mut LeafCtx>,

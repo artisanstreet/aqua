@@ -2,7 +2,7 @@ use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point};
 use aqua_runtime::{PopupOptions, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::controls::SelectOption;
-use aqua_ui::element::ui::{Box, Dropdown, Text};
+use aqua_ui::element::ui::{Container, Dropdown, Text};
 use aqua_ui::overlay::OverlayId;
 use aqua_ui::style::{px, Axis, Style};
 
@@ -17,7 +17,7 @@ fn key(key: NamedKey) -> InputEvent {
 fn rig() -> Runtime {
     let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| {
-        Box::new()
+        Container::new()
             .style(Style::new().axis(Axis::Column))
             .child(Text::new("base").build())
             .child(
@@ -43,7 +43,7 @@ fn open(app: &mut Runtime, nested: bool) -> Vec<OverlayId> {
     let outer = app
         .open_popup(
             owner,
-            Box::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(px(80.0))
@@ -63,7 +63,7 @@ fn open(app: &mut Runtime, nested: bool) -> Vec<OverlayId> {
         out.push(
             app.open_popup(
                 host_root,
-                Box::new()
+                Container::new()
                     .style(Style::new().width(px(60.0)).height(px(30.0)))
                     .child(Text::new("inner").build())
                     .build(),

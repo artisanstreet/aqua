@@ -3,7 +3,7 @@ use std::time::Instant;
 use aqua_core::Size;
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text as UiText};
+use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::style::{px, Axis, Style};
 
 mod support;
@@ -13,10 +13,10 @@ const PARAGRAPH: &str = "Aqua keeps retained text, layout and scene state betwee
 fn mount_transcript(runtime: &mut Runtime, rows: usize) {
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().axis(Axis::Column).width(px(760.0)))
                 .children((0..rows).map(|index| {
-                    UiBox::new()
+                    Container::new()
                         .style(Style::new().width(px(760.0)))
                         .child(
                             UiText::builder()

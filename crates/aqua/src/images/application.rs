@@ -31,6 +31,7 @@ pub struct ManagedUiApp {
     images: ImageAssets,
     mailbox: Mailbox<()>,
     _subscription: super::ImageSubscription,
+    chrome: Option<crate::app::ChromeAppearance>,
     states: HashMap<Option<AquaWindowId>, ImageState>,
 }
 
@@ -483,6 +484,16 @@ impl ManagedUiApp {
     pub fn new(ui: UiApp, images: ImageAssets) -> Self {
         let mailbox = Mailbox::new(NonZeroUsize::MIN);
         let sender = mailbox.sender();
+        let chrome = ui.scope().context::<crate::app::ChromeAppearance>();
+        if let Some(chrome) = chrome {
+            let notify = sender.clone();
+            ui.scope()
+                .effect1(&chrome.0, move |_| match notify.send(()) {
+                    Ok(())
+                    | Err(crate::mailbox::SendError::Full(()))
+                    | Err(crate::mailbox::SendError::Closed(())) => {}
+                });
+        }
         let subscription = images.subscribe(Arc::new(move || {
             let _ = sender.send(());
         }));
@@ -491,9 +502,18 @@ impl ManagedUiApp {
             images,
             mailbox,
             _subscription: subscription,
+            chrome,
             states: HashMap::new(),
         }
     }
+    fn sync_chrome(&self, ctx: &mut AppCtx, id: AquaWindowId) {
+        if let Some(chrome) = self.chrome {
+            let preference = chrome.0.get().preference();
+            ctx.request_window(aqua_protocol::WindowRequest::SetAppearance(id, preference))
+                .expect("invariant: a typed appearance request is valid");
+        }
+    }
+
     pub fn ui(&self) -> &UiApp {
         &self.ui
     }
@@ -576,6 +596,12 @@ impl ManagedUiApp {
 }
 
 impl Application for ManagedUiApp {
+    fn on_backdrop(&mut self, _: AquaWindowId, resolved: crate::window::ResolvedBackdrop) {
+        if let Some(window) = self.ui.scope().context::<crate::services::WindowState>() {
+            window.update(resolved);
+        }
+    }
+
     fn input_invalidation_epoch(&self, id: AquaWindowId) -> u64 {
         self.ui.input_invalidation_epoch(id)
     }
@@ -596,6 +622,14 @@ impl Application for ManagedUiApp {
     }
     fn on_start(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
         ctx.bind_mailbox(id, &self.mailbox);
+        if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+            if let Some(window) = self.ui.scope().context::<crate::services::WindowState>() {
+                window.attach(ctx, id);
+            }
+            platform.bind(self.mailbox.sender());
+            platform.dispatch(ctx, id);
+        }
+        self.sync_chrome(ctx, id);
         self.ui.on_start(ctx, id);
     }
     fn can_close(&mut self, ctx: &mut AppCtx, id: AquaWindowId) -> bool {
@@ -603,7 +637,11 @@ impl Application for ManagedUiApp {
     }
     fn on_wake(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
         self.images.flush_notifications();
+        if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+            platform.dispatch(ctx, id);
+        }
         if !self.mailbox.drain().is_empty() {
+            self.sync_chrome(ctx, id);
             ctx.request_frame(id, FrameReason::MEDIA);
         }
         self.ui.on_wake(ctx, id);
@@ -640,10 +678,24 @@ impl Application for ManagedUiApp {
         request: aqua_protocol::RequestId,
         outcome: aqua_protocol::DialogOutcome,
     ) {
+        if self
+            .ui
+            .scope()
+            .context::<crate::services::Platform>()
+            .is_some_and(|platform| platform.finish(request, &outcome))
+        {
+            return;
+        }
         self.ui.on_dialog(ctx, id, request, outcome);
     }
     fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent) {
         let key = self.key_of(id);
+        if let WindowEvent::ThemeChanged(_, scheme) = event {
+            if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+                platform.update(*scheme);
+            }
+            self.sync_chrome(ctx, id);
+        }
         match event {
             WindowEvent::Focused(_, false) => {
                 if let Some(state) = self.states.get_mut(&key) {

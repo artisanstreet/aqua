@@ -1,7 +1,7 @@
 use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box;
+use aqua_ui::element::ui::Container;
 use aqua_ui::input::{EventPhase, InputKind, InputResponse};
 
 #[test]
@@ -9,7 +9,7 @@ fn handled_input_and_redraw_are_independent() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime
         .mount(|_| {
-            Box::new().build().focusable(true).on_input(
+            Container::new().build().focusable(true).on_input(
                 InputKind::KeyDown,
                 EventPhase::Bubble,
                 |_| InputResponse::handled(),
@@ -31,7 +31,7 @@ fn handled_input_and_redraw_are_independent() {
         repeat: false,
     });
     runtime
-        .refresh(vec![Box::new().build().focusable(true)])
+        .refresh(vec![Container::new().build().focusable(true)])
         .unwrap();
     let outcome = runtime.step_input_with_default_outcome(&unhandled, |_| Some(false));
     assert!(outcome.consumed);

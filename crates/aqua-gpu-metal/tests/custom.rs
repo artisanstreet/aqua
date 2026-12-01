@@ -54,6 +54,7 @@ fn spec(name: &str, hlsl: &str, entry: &str, bounds: Rect, params: Vec<f32>) -> 
         isolate_backdrop: false,
         reference: None,
         name: name.into(),
+        compiled: None,
         hlsl: hlsl.into(),
         entry: entry.into(),
         bounds,
@@ -371,7 +372,7 @@ fn assert_unsupported_without_a_library(compiler: ShaderCompiler) -> Option<Offs
         ..OffscreenOptions::default()
     };
     let mut backend = support::open_with(options)?;
-    assert!(!backend.capabilities().features.custom_passes);
+    assert!(backend.capabilities().features.custom_passes);
     let case = build(
         "sky_without_compiler",
         EDITOR,
@@ -400,7 +401,7 @@ fn assert_unsupported_without_a_library(compiler: ShaderCompiler) -> Option<Offs
 }
 
 #[test]
-fn without_libdxcompiler_custom_passes_are_reported_unsupported() {
+fn without_libdxcompiler_raw_hlsl_is_reported_unsupported() {
     let missing = std::env::temp_dir().join("aqua-no-such-dir/libdxcompiler.dylib");
     let Some(backend) = assert_unsupported_without_a_library(ShaderCompiler::Enabled {
         dxcompiler: LibrarySource::Library(missing.clone()),

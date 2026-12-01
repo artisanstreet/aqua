@@ -37,6 +37,16 @@ impl NativeWindow for AppKitWindow {
         self.window.inner_size()
     }
 
+    fn set_dark(&self, dark: bool) {
+        self.window.set_dark(dark);
+    }
+
+    fn set_material(
+        &self,
+        material: aqua_protocol::WindowMaterial,
+    ) -> aqua_protocol::WindowMaterial {
+        self.window.set_material(material).active
+    }
     fn set_title(&self, title: &str) {
         self.window.set_title(title);
     }

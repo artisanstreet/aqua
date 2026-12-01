@@ -70,20 +70,18 @@ fn near(actual: f32, expected: f32) {
 }
 
 #[test]
-fn painted_text_fits_gpui_measured_bounds_at_each_device_scale() {
+fn painted_text_fits_encoded_measured_bounds_at_each_device_scale() {
     let fonts = SharedFonts::new();
     let runs = SharedRuns::new();
     for scale in [1.0, 1.25, 2.0] {
         let mut app = UiApp::from_runtime(
-            Runtime::new(fonts.clone(), runs.clone())
-                .with_color_profile(ColorProfile::GpuiWindowsEncoded),
+            Runtime::new(fonts.clone(), runs.clone()).with_color_profile(ColorProfile::EncodedSrgb),
         );
-        app.tree_mut().set_gpui_paint(true);
-        app.tree_mut().set_gpui_layout_scale(Some(scale));
+        app.tree_mut().set_encoded_paint(true);
+        app.tree_mut().set_layout_pixel_scale(Some(scale));
         app.set_viewport(VIEWPORT.w, VIEWPORT.h, scale);
         app.mount(|_| {
-            aqua_ui::element::Box::new()
-                .layout("row")
+            aqua_ui::element::Container::row()
                 .child(Text::new("MMMMMMMM").font_size(16.0).build())
                 .build()
         })
@@ -121,7 +119,7 @@ fn painted_text_fits_gpui_measured_bounds_at_each_device_scale() {
         let laid = layout.laid_out().unwrap();
         assert!(
             (laid.size.0 / scale - measured.w).abs() <= 1.0,
-            "shaped logical width must agree with GPUI measurement"
+            "shaped logical width must agree with the layout measurement"
         );
         for (painted, glyph) in painted
             .iter()

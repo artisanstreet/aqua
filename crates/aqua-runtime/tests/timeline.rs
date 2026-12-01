@@ -3,7 +3,7 @@ use std::time::Duration;
 use aqua_motion::Easing;
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box as UiBox;
+use aqua_ui::element::ui::Container;
 use aqua_ui::style::timeline::{Key, Timeline};
 use aqua_ui::style::{px, Style};
 
@@ -20,9 +20,9 @@ fn mounted(timeline: Timeline) -> Runtime {
     runtime.advance_clock(10.0);
     runtime
         .mount(move |_| {
-            UiBox::new()
+            Container::new()
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .width(px(50.0))
@@ -72,7 +72,7 @@ fn rebuilding_with_the_same_timeline_keeps_the_run_going() {
     runtime
         .refresh_subtree(
             "faded",
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(px(50.0))
@@ -92,7 +92,7 @@ fn rebuilding_every_frame_only_to_change_paint_is_reported() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime.set_viewport(200.0, 100.0, 1.0);
     let element = |opacity: f32| {
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .width(px(50.0))
@@ -103,7 +103,7 @@ fn rebuilding_every_frame_only_to_change_paint_is_reported() {
             .with_key("pulsing")
     };
     runtime
-        .mount(move |_| UiBox::new().child(element(0.0)).build())
+        .mount(move |_| Container::new().child(element(0.0)).build())
         .unwrap();
     runtime.build_frame().unwrap();
     let mut reports = Vec::new();

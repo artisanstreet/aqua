@@ -186,7 +186,7 @@ mod mac {
 
     use aqua_fonts_system::testing::core_text::{self, ChosenFace};
     use aqua_fonts_system::{FontDatabase, Generic};
-    use aqua_text::raster::{place_glyph, GlyphImage, Rasterizer};
+    use aqua_text::raster::{place_glyph, Rasterizer};
     use aqua_text::{FontFamily, FontManager, TextLayout, TextStyle};
 
     const HIRAGANA: char = 'あ';
@@ -297,9 +297,12 @@ mod mac {
                 assert_ne!(glyph.glyph_id, 0, "every letter has a real glyph");
                 let placement = place_glyph(glyph, 0.0, line.baseline_y, true);
                 match rasterizer.rasterize(&mut system.fonts, &placement.key) {
-                    Some(GlyphImage::Mask(bitmap) | GlyphImage::Color(bitmap)) => {
-                        bitmap.data.iter().filter(|value| **value > 0).count()
-                    }
+                    Some(image) => image
+                        .bitmap()
+                        .data
+                        .iter()
+                        .filter(|value| **value > 0)
+                        .count(),
                     None => 0,
                 }
             })

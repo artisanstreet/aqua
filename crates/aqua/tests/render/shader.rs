@@ -18,6 +18,7 @@ fn shader(animated: bool) -> DisplayItem {
         bounds: Rect { x: 10.0, y: 12.0, w: 80.0, h: 50.0 },
         program: Arc::new(FragmentShader {
             name: "test.coordinates".into(),
+            compiled: None,
             hlsl: "cbuffer Parameters : register(b0) { float4 p; }; struct Input { float4 position : SV_Position; float2 uv : TEXCOORD0; }; float4 shade(Input input) : SV_Target { return float4(input.uv, abs(sin(p.z)), 1.0); }".into(),
             entry: "shade".into(),
             reference: Some(ReferenceShader(sample)),

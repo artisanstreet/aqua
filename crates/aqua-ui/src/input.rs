@@ -447,6 +447,21 @@ pub struct Shortcut {
     pub repeat: bool,
 }
 
+impl Shortcut {
+    pub const fn primary(key: Key) -> Self {
+        Self {
+            key,
+            modifiers: if cfg!(target_os = "macos") {
+                Modifiers::LOGO
+            } else {
+                Modifiers::CONTROL
+            },
+            action: ActionKind::Activate,
+            repeat: false,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoutedOutcome {
     pub target: Option<NodeId>,
@@ -509,6 +524,7 @@ pub(crate) struct InputRouter {
     hovered: Vec<NodeId>,
     cursors: HashMap<NodeId, CursorIcon>,
     shortcuts: HashMap<NodeId, Vec<Shortcut>>,
+    accelerators: Vec<(NodeId, Shortcut)>,
     modifiers: Modifiers,
     bound: HashMap<NodeId, Vec<BoundInput>>,
     last_pointer: Option<PointerEvent>,
@@ -527,6 +543,7 @@ impl InputRouter {
         self.hovered.retain(|id| *id != node);
         self.cursors.remove(&node);
         self.shortcuts.remove(&node);
+        self.accelerators.retain(|(owner, _)| *owner != node);
         self.bound.remove(&node);
     }
 }
@@ -579,7 +596,13 @@ impl UiTree {
         self.input.remove_node(node);
     }
 
+    pub(crate) fn bind_accelerator(&mut self, node: NodeId, shortcut: Shortcut) {
+        self.invalidate_bindings(node);
+        self.input.accelerators.push((node, shortcut));
+    }
+
     pub fn clear_input_bindings(&mut self, node: NodeId) {
+        self.input.accelerators.retain(|(owner, _)| *owner != node);
         let Some(bindings) = self.input.bound.remove(&node) else {
             return;
         };
@@ -1641,6 +1664,11 @@ pub fn route_input(
         && !crate::events::text_is_composing(tree)
         && let Some(target) = target
     {
+        let matches = |binding: &Shortcut| {
+            keys_match(binding.key, key.key)
+                && binding.modifiers == key.modifiers
+                && (!key.repeat || binding.repeat)
+        };
         let shortcut = event_path(tree, target)
             .into_iter()
             .filter(|node| allowed(tree, *node) && !tree.is_disabled(*node))
@@ -1649,13 +1677,22 @@ pub fn route_input(
                     .shortcuts
                     .get(&node)?
                     .iter()
-                    .find(|binding| {
-                        keys_match(binding.key, key.key)
-                            && binding.modifiers == key.modifiers
-                            && (!key.repeat || binding.repeat)
-                    })
                     .copied()
+                    .find(&matches)
                     .map(|binding| (node, binding))
+            })
+            .or_else(|| {
+                tree.input
+                    .accelerators
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|(node, binding)| {
+                        matches(binding)
+                            && allowed(tree, *node)
+                            && !tree.is_disabled(*node)
+                            && !tree.is_access_hidden(*node)
+                    })
             });
         if let Some((node, shortcut)) = shortcut
             && dispatch_action_allowed(

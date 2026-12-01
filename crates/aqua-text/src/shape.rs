@@ -218,13 +218,13 @@ pub(crate) struct ShapeContext<'a> {
     pub spans: &'a [StyledSpan],
     pub span_ranges: &'a [SpanText],
     pub scale: f32,
-    pub gpui_line_height: bool,
+    pub rounded_line_height: bool,
     pub inline_cells: bool,
 }
 
-pub(crate) fn scaled_line_height(height: f32, scale: f32, gpui: bool) -> f32 {
+pub(crate) fn scaled_line_height(height: f32, scale: f32, encoded: bool) -> f32 {
     let height = height * scale;
-    if gpui {
+    if encoded {
         (height.abs() - 0.5).ceil().copysign(height).max(1.0)
     } else {
         height.max(1.0)
@@ -365,7 +365,7 @@ pub(crate) fn shape_paragraph(
         let line_height = scaled_line_height(
             span.style.line_height_px,
             context.scale,
-            context.gpui_line_height,
+            context.rounded_line_height,
         );
         let piece_text = &display[piece.range.clone()];
         let rtl = piece.level % 2 == 1;
@@ -458,12 +458,12 @@ pub(crate) fn shape_paragraph(
         .position(|span| span.range.end > range.start)
         .unwrap_or(context.spans.len().saturating_sub(1));
     let empty_line_height = context.spans.get(empty_span).map_or(
-        scaled_line_height(22.0, context.scale, context.gpui_line_height),
+        scaled_line_height(22.0, context.scale, context.rounded_line_height),
         |span| {
             scaled_line_height(
                 span.style.line_height_px,
                 context.scale,
-                context.gpui_line_height,
+                context.rounded_line_height,
             )
         },
     );

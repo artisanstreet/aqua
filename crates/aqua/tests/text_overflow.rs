@@ -1,5 +1,5 @@
 use aqua::{
-    ui::{Box as UiBox, Text},
+    ui::{Container, Text},
     Style, UiApp,
 };
 use aqua_core::DisplayItem;
@@ -12,7 +12,7 @@ fn constrained_text_keeps_full_accessibility_and_source_geometry() {
     let runs = SharedRuns::new();
     let mut app = UiApp::new(SharedFonts::new(), runs.clone());
     app.mount(move |_| {
-        UiBox::new()
+        Container::new()
             .width(90.0)
             .child(
                 Text::new(source)

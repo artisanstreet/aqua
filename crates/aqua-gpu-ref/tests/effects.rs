@@ -98,6 +98,7 @@ fn custom_passes_run_registered_kernels_and_refuse_unknown_ones() {
         name: name.into(),
         hlsl: String::new(),
         entry: "main".into(),
+        compiled: None,
         bounds: EXTENT.bounds(),
         params: vec![1.0],
     };
@@ -223,6 +224,7 @@ fn isolated_custom_effects_keep_backdrop_blur_inside_their_own_frame() {
                         isolate_backdrop,
                         reference: None,
                         name: INVERT.into(),
+                        compiled: None,
                         hlsl: String::new(),
                         entry: "main".into(),
                         bounds,

@@ -89,7 +89,7 @@ impl CollectionSource for TSource {
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
         self.row_calls.set(self.row_calls.get() + 1);
         let it = &self.items[index];
-        ui::Box::builder()
+        ui::Container::builder()
             .height(it.height)
             .child(ui::Text::builder().arg(it.label.clone()).build())
             .build()
@@ -669,9 +669,7 @@ impl CollectionSource for LiveSource {
         }
     }
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
-        ui::Text::builder()
-            .value(self.sigs[index].0.clone())
-            .build()
+        ui::Text::builder().value(self.sigs[index].0).build()
     }
     fn header(&self, _layout: &CollectionLayout) -> Option<Element> {
         None
@@ -703,7 +701,7 @@ fn unmounted_rows_dispose_scopes() {
     let scope = rt.create_scope();
     let sigs: Rc<Vec<SigPair>> =
         Rc::new((0..N).map(|i| scope.signal(format!("sig-{i}"))).collect());
-    let writers: Vec<WriteSignal<String>> = sigs.iter().map(|(_, w)| w.clone()).collect();
+    let writers: Vec<WriteSignal<String>> = sigs.iter().map(|(_, w)| *w).collect();
     let source: Rc<dyn CollectionSource> = Rc::new(LiveSource { sigs });
     let mut tree = UiTree::new();
     let scope2 = rt.create_scope();
@@ -1328,7 +1326,7 @@ impl CollectionSource for EditSource {
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
         let k = self.items[index];
         let (r, w) = &self.sigs[k as usize];
-        ui::Text::builder().bind((r.clone(), w.clone())).build()
+        ui::Text::builder().bind((*r, *w)).build()
     }
     fn header(&self, _layout: &CollectionLayout) -> Option<Element> {
         None
@@ -1661,7 +1659,7 @@ fn stable_indexed_collection_does_not_allocate_or_scan_all_rows() {
             }
         }
         fn row(&self, _: usize, _: &CollectionLayout) -> Element {
-            ui::Box::builder().build()
+            ui::Container::builder().build()
         }
         fn header(&self, _: &CollectionLayout) -> Option<Element> {
             None
@@ -1791,7 +1789,7 @@ impl RetentionHarness {
                 .try_batched_row_with_layout(move |(key, _), _| {
                     built.borrow_mut().push(*key);
                     Ok(BatchedCollectionRow {
-                        element: ui::Box::builder()
+                        element: ui::Container::builder()
                             .height(32.0)
                             .child(ui::Text::builder().arg(format!("row-{key}")).build())
                             .build(),

@@ -70,13 +70,13 @@ fn is_group_open(item: &DisplayItem) -> bool {
         DisplayItem::PushTransform(_)
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PushTextColorMap(_)
-            | DisplayItem::PushGpuiTextColorMap(_)
-            | DisplayItem::PushGpuiTextShimmer(_)
-            | DisplayItem::PushGpuiTextColor(_)
-            | DisplayItem::PushGpuiTextOpacity(_)
-            | DisplayItem::PushGpuiTextSelection(_)
-            | DisplayItem::PushGpuiSourceTextColor(_)
-            | DisplayItem::PushGpuiQuadPulse(_)
+            | DisplayItem::PushHslTextColorMap(_)
+            | DisplayItem::PushHslTextShimmer(_)
+            | DisplayItem::PushHslTextColor(_)
+            | DisplayItem::PushTextOpacity(_)
+            | DisplayItem::PushHslaTextSelection(_)
+            | DisplayItem::PushSourceHslTextColor(_)
+            | DisplayItem::PushQuadPulse(_)
     )
 }
 
@@ -86,19 +86,19 @@ fn is_group_close(item: &DisplayItem) -> bool {
         DisplayItem::PopTransform
             | DisplayItem::PopOpacity
             | DisplayItem::PopTextColorMap
-            | DisplayItem::PopGpuiTextColorMap
-            | DisplayItem::PopGpuiTextColor
-            | DisplayItem::PopGpuiTextOpacity
-            | DisplayItem::PopGpuiTextSelection
-            | DisplayItem::PopGpuiSourceTextColor
-            | DisplayItem::PopGpuiQuadPulse
+            | DisplayItem::PopHslTextColorMap
+            | DisplayItem::PopHslTextColor
+            | DisplayItem::PopTextOpacity
+            | DisplayItem::PopHslaTextSelection
+            | DisplayItem::PopSourceHslTextColor
+            | DisplayItem::PopQuadPulse
     )
 }
 
 fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<Rect>) -> Kind {
     match item {
         DisplayItem::Text { run, .. } => ink(run).map_or(Kind::Unmeasured, Kind::Paint),
-        DisplayItem::GpuiSvg { .. } | DisplayItem::GpuiTransformedSvg { .. } => Kind::Unmeasured,
+        DisplayItem::SvgMask { .. } | DisplayItem::TransformedSvg { .. } => Kind::Unmeasured,
         other => match other.bounds() {
             Some(rect) => Kind::Paint(rect),
             None if is_group_close(other)

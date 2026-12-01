@@ -16,7 +16,6 @@ pub const PURE_CRATES: &[&str] = &[
 
 pub const ADAPTER_CRATES: &[&str] = &[
     "aqua-gpu-d3d11",
-    "aqua-gpu-d3d12",
     "aqua-gpu-vulkan",
     "aqua-gpu-metal",
     "aqua-gpu-ref",
@@ -33,6 +32,7 @@ pub const ADAPTER_CRATES: &[&str] = &[
     "aqua-a11y-ax",
     "aqua-portal",
     "aqua-fonts-system",
+    "aqua-shader-build",
     "aqua-shaders",
     "aqua-transport",
     "aqua-oracle-dwrite",
@@ -81,6 +81,7 @@ pub const FORBIDDEN_ADAPTER_CRATES: &[&str] = &[
     "aqua-a11y-ax",
     "aqua-portal",
     "aqua-fonts-system",
+    "aqua-shader-build",
     "aqua-shaders",
     "aqua-transport",
     "aqua-oracle-dwrite",
@@ -145,7 +146,6 @@ pub const REFERENCE_ONLY_KERNEL_USERS: &[&str] = &["aqua-gpu-ref"];
 
 pub const ADAPTER_PORT_IMPLS: &[(&str, &str)] = &[
     ("aqua-gpu-d3d11", "GpuBackend"),
-    ("aqua-gpu-d3d12", "GpuBackend"),
     ("aqua-gpu-vulkan", "GpuBackend"),
     ("aqua-gpu-metal", "GpuBackend"),
     ("aqua-gpu-ref", "GpuBackend"),
@@ -169,20 +169,6 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "stages",
             "pack",
             "pool",
-            "sprite",
-            "window",
-            "scene",
-        ],
-    ),
-    (
-        "aqua-gpu-d3d12",
-        &[
-            "hal",
-            "half",
-            "ledger",
-            "pack",
-            "placement",
-            "policy",
             "sprite",
             "window",
             "scene",
@@ -493,7 +479,21 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "default_fallback_index_path",
             "system_font_directories",
             "weight_distance_order",
+            "raster",
             "testing",
+        ],
+    ),
+    (
+        "aqua-shader-build",
+        &[
+            "Target",
+            "Stage",
+            "BuildError",
+            "CompiledEntry",
+            "compile_wgsl",
+            "compile_file",
+            "compile_asset",
+            "compile_dir",
         ],
     ),
     (
@@ -501,10 +501,10 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
         &[
             "Stage",
             "Blob",
-            "find",
             "find_dxbc",
             "find_spirv",
             "find_msl",
+            "compiled",
         ],
     ),
     (

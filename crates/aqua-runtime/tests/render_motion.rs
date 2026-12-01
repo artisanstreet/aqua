@@ -3,7 +3,7 @@ use aqua_motion::{Easing, MotionKind, MotionValue, Property};
 use aqua_protocol::{Instant, Machine, RenderCommand, RenderInput, RuntimeInput, RuntimeOutput};
 use aqua_runtime::{PopupOptions, RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Scroll};
+use aqua_ui::element::ui::{Container, Scroll};
 use aqua_ui::overlay_host::PopupMotion;
 use aqua_ui::style::{px, Axis, Style};
 
@@ -92,7 +92,7 @@ fn scroller() -> Runtime {
             Scroll::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)
@@ -208,14 +208,14 @@ fn removing_the_scroll_node_disposes_its_track() {
 fn popup_rig() -> (Rig, aqua_ui::overlay::OverlayId, NodeId) {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime.set_viewport(300.0, 200.0, 1.0);
-    runtime.mount(|_| UiBox::new().build()).unwrap();
+    runtime.mount(|_| Container::new().build()).unwrap();
     support::resize(&mut runtime, 300.0, 200.0, 1.0);
     runtime.build_frame().unwrap();
     let owner = runtime.tree().root().unwrap();
     let popup = runtime
         .open_popup(
             owner,
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(px(80.0))

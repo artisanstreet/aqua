@@ -6,6 +6,10 @@ use aqua_protocol::{BadgeError, TaskbarBadge, WindowRequest};
 pub trait NativeWindow {
     fn scale(&self) -> f64;
     fn inner_size(&self) -> (u32, u32);
+    fn set_material(&self, _: aqua_protocol::WindowMaterial) -> aqua_protocol::WindowMaterial {
+        aqua_protocol::WindowMaterial::Solid
+    }
+    fn set_dark(&self, _dark: bool) {}
     fn set_title(&self, title: &str);
     fn set_logical_size(&self, width: f64, height: f64);
     fn set_visible(&self, visible: bool);

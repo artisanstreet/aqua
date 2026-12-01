@@ -43,7 +43,7 @@ fn opens_clip(item: &DisplayItem) -> bool {
         item,
         DisplayItem::PushClip { .. }
             | DisplayItem::PushRoundedClip { .. }
-            | DisplayItem::PushGpuiContentMask { .. }
+            | DisplayItem::PushContentMask { .. }
     )
 }
 
@@ -164,11 +164,11 @@ impl Runtime {
         ));
     }
 
-    pub fn set_selection_background(&mut self, background: Option<aqua_core::GpuiBackground>) {
+    pub fn set_selection_background(&mut self, background: Option<aqua_core::BackgroundPaint>) {
         self.selection_background = background;
     }
 
-    pub fn set_selection_ink(&mut self, ink: Option<aqua_core::GpuiHsla>) {
+    pub fn set_selection_ink(&mut self, ink: Option<aqua_core::Hsla>) {
         self.selection_ink = ink;
     }
 

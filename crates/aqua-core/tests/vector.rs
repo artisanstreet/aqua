@@ -1,18 +1,18 @@
 use aqua_core::{
-    vector::{FillRule, GpuiPath, GpuiPathStyle, PathCommand},
-    DisplayItem, GpuiBackground, GpuiHsla, Point, Rect, Transform2D,
+    vector::{FillRule, PathCommand, PathPaint, VectorPath},
+    BackgroundPaint, DisplayItem, Hsla, Point, Rect, Transform2D,
 };
 
 #[test]
-fn gpui_path_places_local_geometry_before_element_and_device_scaling() {
-    let mut path = GpuiPath {
+fn encoded_path_places_local_geometry_before_element_and_device_scaling() {
+    let mut path = VectorPath {
         commands_local: vec![PathCommand::Move(Point::new(3.0, 4.0))],
         origin_window_logical: Point::new(20.0, 30.0),
         element_transform: Transform2D::IDENTITY,
-        style: GpuiPathStyle::Fill {
+        style: PathPaint::Fill {
             rule: FillRule::NonZero,
         },
-        background: GpuiBackground::Solid(GpuiHsla {
+        background: BackgroundPaint::Solid(Hsla {
             h: 0.0,
             s: 0.0,
             l: 0.5,
@@ -43,7 +43,7 @@ fn gpui_path_places_local_geometry_before_element_and_device_scaling() {
     );
 
     let bounds = Rect::from_edges(40.0, 65.0, 52.0, 79.0);
-    let item = DisplayItem::GpuiPath {
+    let item = DisplayItem::VectorPath {
         transformed_window_logical_bounds: bounds,
         path: std::sync::Arc::new(path),
     };

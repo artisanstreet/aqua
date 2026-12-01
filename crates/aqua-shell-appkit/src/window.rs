@@ -13,13 +13,18 @@ use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::{DragRegions, MaterialCapability, WindowId, WindowMaterial};
 use aqua_shell::{Chrome, ShellError, ShellEvent, WindowKind, WindowOptions};
 use objc2::rc::Retained;
+use objc2::runtime::NSObjectProtocol;
 use objc2::runtime::ProtocolObject;
-use objc2::AnyThread;
+use objc2::{AnyThread, ClassType, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSColor, NSPasteboardTypeFileURL, NSTrackingArea, NSTrackingAreaOptions,
     NSWindowCollectionBehavior, NSWindowLevel, NSWindowOrderingMode, NSWindowStyleMask,
     NSWindowTabbingMode, NSWindowTitleVisibility,
+};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
+    NSVisualEffectView,
 };
 use objc2_foundation::{MainThreadMarker, NSArray, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::{kCAGravityTopLeft, CAMetalLayer};
@@ -286,6 +291,7 @@ impl Window {
             },
         );
         native.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        Window { id }.set_material(options.material);
         if let Some(owner) = options.owner.and_then(state::native) {
             unsafe { owner.addChildWindow_ordered(&native, NSWindowOrderingMode::Above) };
         }
@@ -382,7 +388,49 @@ impl Window {
     }
 
     pub fn set_material(self, material: WindowMaterial) -> MaterialCapability {
-        crate::capability::material_capability(material)
+        let capability = crate::capability::material_capability(material);
+        let Some((native, view)) = state::window(self.id, |window| {
+            (window.native.clone(), window.view.clone())
+        }) else {
+            return MaterialCapability::fallback(material, "window closed");
+        };
+        let view = &*view;
+
+        if let WindowMaterial::Vibrancy(kind) = material {
+            use aqua_protocol::shell::Vibrancy;
+            let existing = native
+                .contentView()
+                .and_then(|root| root.downcast::<NSVisualEffectView>().ok());
+            let effect = existing.unwrap_or_else(|| {
+                let effect = NSVisualEffectView::initWithFrame(
+                    NSVisualEffectView::alloc(marker()),
+                    view.frame(),
+                );
+                view.removeFromSuperview();
+                native.setContentView(Some(&effect));
+                effect.addSubview(view);
+                effect
+            });
+            effect.setMaterial(match kind {
+                Vibrancy::UnderWindow => NSVisualEffectMaterial::UnderWindowBackground,
+                Vibrancy::Sidebar => NSVisualEffectMaterial::Sidebar,
+                Vibrancy::Popover => NSVisualEffectMaterial::Popover,
+                Vibrancy::Menu => NSVisualEffectMaterial::Menu,
+                Vibrancy::Hud => NSVisualEffectMaterial::HUDWindow,
+            });
+            effect.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+            view.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+        } else if native
+            .contentView()
+            .is_some_and(|root| root.isKindOfClass(NSVisualEffectView::class()))
+        {
+            view.removeFromSuperview();
+            native.setContentView(Some(view));
+        }
+        capability
     }
 
     pub fn set_dark(self, dark: bool) -> bool {

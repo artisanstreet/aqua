@@ -18,17 +18,20 @@ mod native {
     use aqua_protocol::{Instant, ObservedWindowState, WindowEvent, WindowRequest};
     use aqua_reactive::WriteSignal;
     use aqua_scene::Scene;
-    use aqua_ui::element::ui::Box as UiBox;
+    use aqua_ui::element::ui::Container;
     use aqua_ui::element::Element;
     use aqua_ui::motion::{Motion, Presence};
     use aqua_ui::style::{px, Axis, Style};
     use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
-        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-        HDC,
+        BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+        GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
 
     const WIDTH: f32 = 480.0;
     const HEIGHT: f32 = 360.0;
@@ -48,36 +51,38 @@ mod native {
         bgra: Vec<u8>,
     }
 
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> i32;
-    }
-
     impl Shot {
         fn take(hwnd: HWND) -> Result<Shot, String> {
             unsafe {
-                let mut outer = RECT::default();
-                GetWindowRect(hwnd, &mut outer).map_err(|e| e.to_string())?;
+                DwmFlush().map_err(|e| e.to_string())?;
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
-                let mut origin = POINT { x: 0, y: 0 };
-                if !ClientToScreen(hwnd, &mut origin).as_bool() {
-                    return Err("ClientToScreen failed".into());
-                }
-                let (full_width, full_height) =
-                    (outer.right - outer.left, outer.bottom - outer.top);
-                let (dx, dy) = (origin.x - outer.left, origin.y - outer.top);
                 let (width, height) = (client.right, client.bottom);
+                let mut origin = POINT::default();
+                ClientToScreen(hwnd, &mut origin)
+                    .ok()
+                    .map_err(|e| e.to_string())?;
                 let screen = GetDC(None);
                 let memory = CreateCompatibleDC(Some(screen));
-                let bitmap = CreateCompatibleBitmap(screen, full_width, full_height);
+                let bitmap = CreateCompatibleBitmap(screen, width, height);
                 let previous = SelectObject(memory, bitmap.into());
-                let printed = PrintWindow(hwnd, memory, 2);
+                let captured = BitBlt(
+                    memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(screen),
+                    origin.x,
+                    origin.y,
+                    SRCCOPY | CAPTUREBLT,
+                );
+                SelectObject(memory, previous);
                 let mut info = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
                         biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                        biWidth: full_width,
-                        biHeight: -full_height,
+                        biWidth: width,
+                        biHeight: -height,
                         biPlanes: 1,
                         biBitCount: 32,
                         biCompression: BI_RGB.0,
@@ -85,27 +90,22 @@ mod native {
                     },
                     ..Default::default()
                 };
-                let mut full = vec![0u8; (full_width * full_height * 4) as usize];
-                GetDIBits(
+                let mut bgra = vec![0u8; (width * height * 4) as usize];
+                let copied = GetDIBits(
                     memory,
                     bitmap,
                     0,
-                    full_height as u32,
-                    Some(full.as_mut_ptr().cast()),
+                    height as u32,
+                    Some(bgra.as_mut_ptr().cast()),
                     &mut info,
                     DIB_RGB_COLORS,
                 );
-                SelectObject(memory, previous);
                 let _ = DeleteObject(bitmap.into());
                 let _ = DeleteDC(memory);
                 ReleaseDC(None, screen);
-                if printed == 0 {
-                    return Err("PrintWindow failed".into());
-                }
-                let mut bgra = Vec::with_capacity((width * height * 4) as usize);
-                for row in 0..height {
-                    let start = (((row + dy) * full_width + dx) * 4) as usize;
-                    bgra.extend_from_slice(&full[start..start + (width * 4) as usize]);
+                captured.map_err(|e| e.to_string())?;
+                if copied != height {
+                    return Err(format!("GetDIBits copied {copied} of {height} client rows"));
                 }
                 Ok(Shot {
                     width,
@@ -120,6 +120,13 @@ mod native {
             let row = (y * self.scale) as i32;
             let at = ((row * self.width + column) * 4) as usize;
             [self.bgra[at + 2], self.bgra[at + 1], self.bgra[at]]
+        }
+
+        fn backdrop(&self) -> ([u8; 3], [u8; 3]) {
+            (
+                self.at(WIDTH / 8.0, HEIGHT / 8.0),
+                self.at(WIDTH * 7.0 / 8.0, HEIGHT * 7.0 / 8.0),
+            )
         }
 
         fn green(&self, x: f32, y: f32) -> bool {
@@ -152,7 +159,7 @@ mod native {
     }
 
     fn shape(left: f32, top: f32, width: f32, height: f32, transform: Transform2D) -> Element {
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .width(px(width))
@@ -167,10 +174,10 @@ mod native {
     fn root(rows: Vec<u32>, ground: bool) -> Element {
         let backdrop = Oklch::from_hex(if ground { "#0000ff" } else { "#ff0000" }).unwrap();
         let half = std::f32::consts::FRAC_1_SQRT_2;
-        UiBox::new()
+        Container::new()
             .style(Style::new().width(px(WIDTH)).height(px(HEIGHT)))
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .width(px(WIDTH))
@@ -223,7 +230,7 @@ mod native {
                 },
             ))
             .child(
-                UiBox::new()
+                Container::new()
                     .style(
                         Style::new()
                             .axis(Axis::Column)
@@ -232,7 +239,7 @@ mod native {
                             .absolute_at(Some(ROW_X), Some(ROW_Y), None, None),
                     )
                     .children(rows.iter().map(|id| {
-                        UiBox::new()
+                        Container::new()
                             .style(
                                 Style::new()
                                     .width(px(ROW_W))
@@ -268,6 +275,7 @@ mod native {
         Sweeping {
             since: Instant,
             started: u64,
+            sampled: u64,
             pairs: Vec<([u8; 3], [u8; 3])>,
         },
         Done,
@@ -416,6 +424,7 @@ mod native {
                             Phase::Sweeping {
                                 since: now,
                                 started: self.completed,
+                                sampled: self.completed,
                                 pairs: Vec::new(),
                             }
                         }
@@ -424,16 +433,21 @@ mod native {
                 Phase::Sweeping {
                     since,
                     started,
+                    sampled,
                     mut pairs,
                 } => {
-                    if let Ok(shot) = Shot::take(hwnd) {
-                        pairs.push((shot.at(4.0, 4.0), shot.at(WIDTH - 4.0, HEIGHT - 4.0)));
+                    if self.completed > sampled {
+                        match Shot::take(hwnd) {
+                            Ok(shot) => pairs.push(shot.backdrop()),
+                            Err(error) => self.fail(error),
+                        }
                     }
                     match now.saturating_duration_since(since) >= SWEEP + Duration::from_millis(600)
                     {
                         false => Phase::Sweeping {
                             since,
                             started,
+                            sampled: self.completed,
                             pairs,
                         },
                         true => {
@@ -451,6 +465,15 @@ mod native {
                             }
                             let first = pairs.first().copied();
                             let last = pairs.last().copied();
+                            if let Some(frame) = pairs
+                                .iter()
+                                .position(|(near, far)| *near == [0, 0, 0] || *far == [0, 0, 0])
+                            {
+                                self.fail(format!(
+                                    "black backdrop at presented sample {frame}: {:?}",
+                                    pairs[frame]
+                                ));
+                            }
                             if between < 2 {
                                 self.fail(format!(
                                     "no diagonal sweep was presented: {between} of {}",
@@ -461,7 +484,8 @@ mod native {
                                 .is_some_and(|(near, far)| red(near) || (blue(near) && red(far)))
                             {
                                 self.fail(format!(
-                                    "transition did not start on the old frame: {first:?}"
+                                    "transition did not start on the old frame: {:?}",
+                                    &pairs[..pairs.len().min(10)]
                                 ));
                             }
                             if !last.is_some_and(|(near, far)| blue(near) && blue(far)) {
@@ -491,6 +515,18 @@ mod native {
     impl Application for Swap {
         fn on_start(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
             self.ui.on_start(ctx, id);
+            unsafe {
+                SetWindowPos(
+                    HWND(id.raw() as *mut _),
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            }
+            .expect("keep the swapchain visible for desktop capture");
             ctx.bind_mailbox(id, &self.ticks);
             let sender = self.ticks.sender();
             std::thread::spawn(move || loop {
@@ -549,7 +585,10 @@ mod native {
     fn child(out: String) {
         unsafe { std::env::set_var("AQUA_RENDER_WHEN_COVERED", "1") };
         unsafe { std::env::set_var("AQUA_SMOKE_MS", "30000") };
-        let mut config = AquaConfig::default();
+        let mut config = AquaConfig {
+            vsync: true,
+            ..AquaConfig::default()
+        };
         config.window.title = "aqua host swapchain".into();
         config.window.inner_size = LogicalSize::new(f64::from(WIDTH), f64::from(HEIGHT));
         let aqua = Aqua::new(config).expect("aqua");
@@ -610,5 +649,5 @@ fn main() {
     #[cfg(windows)]
     native::run();
     #[cfg(not(windows))]
-    eprintln!("host_swapchain: skipped; Windows only: captures the swapchain through PrintWindow");
+    eprintln!("host_swapchain: skipped; Windows desktop capture required");
 }

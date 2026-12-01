@@ -123,7 +123,7 @@ fn tabs_use_roving_keyboard_focus_and_emit_selection_before_tab_exits() {
     let changes = Rc::new(RefCell::new(Vec::new()));
     let recorded = changes.clone();
     let mut runtime = mounted(
-        ui::Box::new()
+        ui::Container::new()
             .style(Style::new().axis(Axis::Column))
             .child(
                 ui::Tabs::new()
@@ -136,7 +136,7 @@ fn tabs_use_roving_keyboard_focus_and_emit_selection_before_tab_exits() {
                     .build(),
             )
             .child(
-                ui::Button::new()
+                ui::Button::builder()
                     .child(ui::Text::builder().arg("after").build())
                     .build(),
             )
@@ -172,10 +172,10 @@ fn modal_bound_fields_survive_background_refresh_and_dispose_bindings_on_close()
     let (read, write) = runtime.scope().signal("draft".to_owned());
     runtime
         .mount(|_| {
-            ui::Box::new()
+            ui::Container::new()
                 .style(Style::new().width(px(500.0)).height(px(350.0)))
                 .child(
-                    ui::Button::new()
+                    ui::Button::builder()
                         .child(ui::Text::builder().arg("open").build())
                         .build()
                         .with_key(1u64),
@@ -197,17 +197,17 @@ fn modal_bound_fields_survive_background_refresh_and_dispose_bindings_on_close()
     let popup = runtime
         .open_popup(
             owner,
-            ui::Box::new()
+            ui::Container::new()
                 .style(
                     Style::new()
                         .width(px(260.0))
                         .height(px(140.0))
                         .axis(Axis::Column),
                 )
-                .child(ui::Text::builder().arg(read.clone()).build())
+                .child(ui::Text::builder().arg(read).build())
                 .child(
                     ui::Text::builder()
-                        .bind((read.clone(), write.clone()))
+                        .bind((read, write))
                         .style(Style::new().width(px(220.0)).height(px(32.0)))
                         .build(),
                 )
@@ -222,10 +222,10 @@ fn modal_bound_fields_survive_background_refresh_and_dispose_bindings_on_close()
     runtime.build_frame().unwrap();
     assert_eq!(read.get(), "!draft");
     runtime
-        .refresh(vec![ui::Box::new()
+        .refresh(vec![ui::Container::new()
             .style(Style::new().width(px(500.0)).height(px(350.0)))
             .child(
-                ui::Button::new()
+                ui::Button::builder()
                     .child(ui::Text::builder().arg("open").build())
                     .build()
                     .with_key(1u64),
@@ -264,10 +264,10 @@ fn keyed_aligned_reveal_finds_popup_and_rejects_ambiguous_keys() {
     }
 
     let mut runtime = mounted(
-        ui::Box::new()
+        ui::Container::new()
             .style(Style::new().width(px(500.0)).height(px(350.0)))
             .child(
-                ui::Button::new()
+                ui::Button::builder()
                     .child(ui::Text::builder().arg("open").build())
                     .build(),
             )
@@ -354,7 +354,7 @@ fn declarative_popup_and_pointer_context_menu_mount_interactive_bound_content() 
     let activated = Rc::new(RefCell::new(0));
     let choices = activated.clone();
     let mut runtime = mounted(
-        ui::Box::new()
+        ui::Container::new()
             .style(
                 Style::new()
                     .axis(Axis::Column)
@@ -362,12 +362,12 @@ fn declarative_popup_and_pointer_context_menu_mount_interactive_bound_content() 
                     .height(px(200.0)),
             )
             .child(
-                ui::Button::new()
+                ui::Button::builder()
                     .style(Style::new().width(px(120.0)).height(px(32.0)))
                     .child(ui::Text::builder().arg("settings").build())
                     .build()
                     .popup(PopupOptions::dialog(), || {
-                        ui::Box::new()
+                        ui::Container::new()
                             .style(Style::new().width(px(200.0)).height(px(80.0)))
                             .child(
                                 ui::Text::builder()
@@ -380,16 +380,16 @@ fn declarative_popup_and_pointer_context_menu_mount_interactive_bound_content() 
                     }),
             )
             .child(
-                ui::Button::new()
+                ui::Button::builder()
                     .style(Style::new().width(px(120.0)).height(px(32.0)))
                     .child(ui::Text::builder().arg("item").build())
                     .build()
                     .context_menu(move || {
                         let choices = choices.clone();
-                        ui::Box::new()
+                        ui::Container::new()
                             .style(Style::new().width(px(140.0)).height(px(40.0)))
                             .child(
-                                ui::Button::new()
+                                ui::Button::builder()
                                     .style(Style::new().width(px(140.0)).height(px(32.0)))
                                     .child(ui::Text::builder().arg("inspect").build())
                                     .on_activate(move || *choices.borrow_mut() += 1)
@@ -432,12 +432,12 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
     use aqua_protocol::Instant;
 
     let mut runtime = mounted(
-        ui::Button::new()
+        ui::Button::builder()
             .style(Style::new().width(px(120.0)).height(px(32.0)))
             .child(ui::Text::builder().arg("usage").build())
             .build()
             .tooltip(0.5, || {
-                ui::Box::new()
+                ui::Container::new()
                     .style(Style::new().width(px(200.0)).height(px(40.0)))
                     .child(ui::Text::builder().arg("remaining quota").build())
                     .build()
@@ -473,12 +473,12 @@ fn delayed_tooltip_sizes_content_that_wraps_to_its_own_height() {
     use crate::support;
 
     let mut runtime = mounted(
-        ui::Button::new()
+        ui::Button::builder()
             .style(Style::new().width(px(120.0)).height(px(32.0)))
             .child(ui::Text::builder().arg("usage").build())
             .build()
             .tooltip(0.5, || {
-                ui::Box::new()
+                ui::Container::new()
                     .style(Style::new().width(px(200.0)))
                     .child(ui::Text::builder().arg("remaining quota").build())
                     .build()
@@ -543,7 +543,7 @@ fn accessibility_controls_apply_range_actions_and_select_expansion_through_same_
     let changes = Rc::new(RefCell::new(Vec::new()));
     let output = changes.clone();
     let mut runtime = mounted(
-        ui::Box::new()
+        ui::Container::new()
             .style(Style::new().axis(Axis::Column))
             .child(
                 ui::Slider::new(10)
@@ -639,18 +639,18 @@ fn popup_structural_results_update_without_losing_caret_and_stop_observing_when_
     use std::cell::Cell;
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     let (query, write) = runtime.scope().signal(String::new());
-    let after_close_write = write.clone();
+    let after_close_write = write;
     let builds = Rc::new(Cell::new(0));
     let observed = builds.clone();
     runtime
         .mount(|_| {
-            ui::Button::new()
+            ui::Button::builder()
                 .style(Style::new().width(px(120.0)).height(px(32.0)))
                 .child(ui::Text::builder().arg("palette").build())
                 .build()
-                .popup_reactive(PopupOptions::dialog(), (query.clone(),), move |(filter,)| {
+                .popup_reactive(PopupOptions::dialog(), (query,), move |(filter,)| {
                     observed.set(observed.get() + 1);
-                    ui::Box::new()
+                    ui::Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)
@@ -659,7 +659,7 @@ fn popup_structural_results_update_without_losing_caret_and_stop_observing_when_
                         )
                         .child(
                             ui::Text::builder()
-                                .bind((query.clone(), write.clone()))
+                                .bind((query, write))
                                 .style(Style::new().width(px(240.0)).height(px(30.0)))
                                 .build()
                                 .with_key("query"),
@@ -669,7 +669,7 @@ fn popup_structural_results_update_without_losing_caret_and_stop_observing_when_
                                 .into_iter()
                                 .filter(|value| value.contains(&filter))
                                 .map(|value| {
-                                    ui::Button::new()
+                                    ui::Button::builder()
                                         .child(ui::Text::builder().arg(value).build())
                                         .build()
                                         .with_key(value)
@@ -705,7 +705,7 @@ fn declarative_action_removed_by_refresh_does_not_leave_a_live_stale_callback() 
     let calls = Rc::new(Cell::new(0));
     let output = calls.clone();
     let mut runtime = mounted(
-        ui::Button::new()
+        ui::Button::builder()
             .style(Style::new().width(px(120.0)).height(px(32.0)))
             .on_activate(move || output.set(output.get() + 1))
             .build(),
@@ -714,7 +714,7 @@ fn declarative_action_removed_by_refresh_does_not_leave_a_live_stale_callback() 
     runtime.handle_input(&pointer(Point::new(10.0, 10.0), false, 0));
     assert_eq!(calls.get(), 1);
     runtime
-        .refresh(vec![ui::Button::new()
+        .refresh(vec![ui::Button::builder()
             .style(Style::new().width(px(120.0)).height(px(32.0)))
             .build()])
         .unwrap();
@@ -728,10 +728,10 @@ fn keyboard_focus_ring_tracks_roving_focus_and_rejects_focus_inside_disabled_anc
     use aqua_core::{DisplayItem, Oklch};
     let color = Oklch::new(0.75, 0.12, 190.0);
     let mut runtime = mounted(
-        ui::Box::new()
+        ui::Container::new()
             .style(Style::new().axis(Axis::Column))
             .children(["first", "second"].into_iter().map(|name| {
-                ui::Button::new()
+                ui::Button::builder()
                     .style(
                         Style::new()
                             .width(px(100.0))

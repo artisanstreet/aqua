@@ -3,7 +3,7 @@ use aqua_motion::Easing;
 use aqua_protocol::{Instant, Machine, RenderCommand, RenderEvent, RenderInput, RuntimeInput};
 use aqua_runtime::{RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Scroll};
+use aqua_ui::element::ui::{Container, Scroll};
 use aqua_ui::motion::{Animate, Motion};
 use aqua_ui::style::{px, Axis, Style};
 
@@ -27,7 +27,7 @@ impl Rig {
                 Scroll::new()
                     .style(Style::new().width(px(200.0)).height(px(150.0)))
                     .child(
-                        UiBox::new()
+                        Container::new()
                             .style(
                                 Style::new()
                                     .axis(Axis::Column)
@@ -36,7 +36,7 @@ impl Rig {
                                     .flex_shrink(0.0),
                             )
                             .child(
-                                UiBox::new()
+                                Container::new()
                                     .style(
                                         Style::new()
                                             .width(px(200.0))
@@ -46,7 +46,7 @@ impl Rig {
                                     .build(),
                             )
                             .child(
-                                UiBox::new()
+                                Container::new()
                                     .style(
                                         Style::new()
                                             .width(px(100.0))

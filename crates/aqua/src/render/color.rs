@@ -1,4 +1,4 @@
-use aqua_core::{GpuiHsla, GpuiTextColor, Oklch};
+use aqua_core::{HslTextColor, Hsla, Oklch};
 
 pub type Srgba = [f32; 4];
 
@@ -20,13 +20,13 @@ pub fn srgb(color: Oklch) -> Srgba {
 }
 
 #[must_use]
-pub fn hsla(color: GpuiHsla) -> Srgba {
+pub fn hsla(color: Hsla) -> Srgba {
     color.to_srgba()
 }
 
 #[must_use]
 pub fn hsla_array(color: [f32; 4]) -> Srgba {
-    hsla(GpuiHsla {
+    hsla(Hsla {
         h: color[0],
         s: color[1],
         l: color[2],
@@ -45,7 +45,7 @@ pub fn source_array(color: [f32; 4]) -> Srgba {
 }
 
 #[must_use]
-pub fn text_color(color: GpuiTextColor) -> Srgba {
+pub fn text_color(color: HslTextColor) -> Srgba {
     source_array([
         color.hue_degrees,
         color.saturation,

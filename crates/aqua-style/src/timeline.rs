@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use aqua_core::scene::GpuiShadowLayer;
-use aqua_core::{GpuiBackground, GpuiGradientStop, GpuiHsla, Transform2D};
+use aqua_core::scene::HslaShadowLayer;
+use aqua_core::{BackgroundPaint, BackgroundStop, Hsla, Transform2D};
 use aqua_motion::Easing;
 
 use crate::Paint;
@@ -28,8 +28,8 @@ pub enum Lane {
         origin: (f32, f32),
         keys: Vec<Key<f32>>,
     },
-    Shadow(Vec<Key<GpuiShadowLayer>>),
-    Background(Vec<Key<GpuiBackground>>),
+    Shadow(Vec<Key<HslaShadowLayer>>),
+    Background(Vec<Key<BackgroundPaint>>),
     Blur(Vec<Key<f32>>),
 }
 
@@ -86,11 +86,11 @@ impl Timeline {
         })
     }
     #[must_use]
-    pub fn shadow(self, keys: impl Into<Vec<Key<GpuiShadowLayer>>>) -> Self {
+    pub fn shadow(self, keys: impl Into<Vec<Key<HslaShadowLayer>>>) -> Self {
         self.lane(Lane::Shadow(keys.into()))
     }
     #[must_use]
-    pub fn background(self, keys: impl Into<Vec<Key<GpuiBackground>>>) -> Self {
+    pub fn background(self, keys: impl Into<Vec<Key<BackgroundPaint>>>) -> Self {
         self.lane(Lane::Background(keys.into()))
     }
 
@@ -147,9 +147,9 @@ impl Timeline {
                         .then(Transform2D::translate(ox, oy))
                         .then(motion);
                 }
-                Lane::Shadow(keys) => paint.gpui_shadows.extend(at(keys, progress)),
+                Lane::Shadow(keys) => paint.hsla_shadows.extend(at(keys, progress)),
                 Lane::Background(keys) => {
-                    paint.gpui_background = at(keys, progress).or(paint.gpui_background);
+                    paint.background_paint = at(keys, progress).or(paint.background_paint);
                 }
                 Lane::Blur(keys) => paint.content_blur = at(keys, progress).or(paint.content_blur),
             }
@@ -181,7 +181,7 @@ impl Blend for (f32, f32) {
     }
 }
 
-impl Blend for GpuiHsla {
+impl Blend for Hsla {
     fn blend(self, to: Self, t: f32) -> Self {
         let turn = (to.h - self.h + 0.5).rem_euclid(1.0) - 0.5;
         let (from_h, to_h) = match (self.s == 0.0, to.s == 0.0) {
@@ -198,7 +198,7 @@ impl Blend for GpuiHsla {
     }
 }
 
-impl Blend for GpuiShadowLayer {
+impl Blend for HslaShadowLayer {
     fn blend(self, to: Self, t: f32) -> Self {
         Self {
             dx: self.dx.blend(to.dx, t),
@@ -211,7 +211,7 @@ impl Blend for GpuiShadowLayer {
     }
 }
 
-impl Blend for GpuiGradientStop {
+impl Blend for BackgroundStop {
     fn blend(self, to: Self, t: f32) -> Self {
         Self {
             percentage: self.percentage.blend(to.percentage, t),
@@ -220,7 +220,7 @@ impl Blend for GpuiGradientStop {
     }
 }
 
-impl Blend for GpuiBackground {
+impl Blend for BackgroundPaint {
     fn blend(self, to: Self, t: f32) -> Self {
         match (self, to) {
             (Self::Solid(from), Self::Solid(to)) => Self::Solid(from.blend(to, t)),

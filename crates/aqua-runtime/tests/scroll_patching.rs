@@ -4,7 +4,7 @@ use std::rc::Rc;
 use aqua_core::{DisplayItem, Oklch, Point, Rect};
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Canvas, Scroll};
+use aqua_ui::element::ui::{Canvas, Container, Scroll};
 use aqua_ui::element::Element;
 use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::tree::NodeKind;
@@ -42,7 +42,7 @@ fn content(probe: Probe, seen: Rc<RefCell<Vec<Rect>>>, calls: Rc<Cell<u32>>) -> 
     Scroll::new()
         .style(Style::new().width(px(200.0)).height(px(100.0)))
         .child(
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .axis(Axis::Column)
@@ -146,7 +146,7 @@ fn observers_stay_quiet_when_nothing_changed() {
 
 fn clipped_rows() -> Element {
     let rows = (0..30).map(|_| {
-        UiBox::new()
+        Container::new()
             .style(
                 Style::new()
                     .width(px(200.0))
@@ -156,13 +156,13 @@ fn clipped_rows() -> Element {
             .fill(Oklch::WHITE)
             .build()
     });
-    UiBox::new()
+    Container::new()
         .style(Style::new().width(px(200.0)).height(px(100.0)).clip(true))
         .child(
             Scroll::new()
                 .style(Style::new().width(px(200.0)).height(px(100.0)))
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .style(
                             Style::new()
                                 .axis(Axis::Column)

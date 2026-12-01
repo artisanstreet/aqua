@@ -5,7 +5,7 @@ use aqua_core::{DisplayItem, Oklch};
 use aqua_reactive::collection::Collection;
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::{Box as UiBox, Text};
+use aqua_ui::element::ui::{Container, Text};
 use aqua_ui::live::LiveList;
 use aqua_ui::program;
 use aqua_ui::style::{px, Axis, Style};
@@ -26,7 +26,7 @@ fn compiled_properties_patch_only_their_retained_fragment() {
     let (color, set_color) = scope.signal(Oklch::WHITE);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .layout(Axis::Column)
                 .child(
                     Text::new(label)
@@ -116,7 +116,7 @@ fn bound_opacity_updates_do_not_visit_the_groups_descendants() {
     let (opacity, set_opacity) = scope.signal(1.0f32);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .layout(Axis::Column)
                 .children((0..3000).map(|index| Text::new(index.to_string()).build()))
                 .build()
@@ -145,7 +145,7 @@ fn bound_background_updates_patch_only_the_containers_paint_slot() {
     let (color, set_color) = scope.signal(Oklch::WHITE);
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .layout(Axis::Column)
                 .children((0..3000).map(|index| Text::new(index.to_string()).build()))
                 .build()
@@ -274,10 +274,10 @@ fn contained_layout_changes_do_not_visit_unrelated_panels() {
     let (text, set_text) = scope.signal("small".to_string());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .layout(Axis::Column)
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .layout(Axis::Column)
                         .child(Text::new(text).multiline(true).width(280).build())
                         .child(Text::new("following sibling").height(20).build())
@@ -285,7 +285,7 @@ fn contained_layout_changes_do_not_visit_unrelated_panels() {
                         .layout_boundary(aqua_core::Size::new(300.0, 100.0)),
                 )
                 .children((0..1000).map(|index| {
-                    UiBox::new()
+                    Container::new()
                         .child(Text::new(index.to_string()).build())
                         .build()
                         .layout_boundary(aqua_core::Size::new(300.0, 100.0))
@@ -339,14 +339,14 @@ fn contained_layout_preserves_rounding_at_fractional_parent_offsets() {
         let (text, set_text) = scope.signal("small".to_string());
         runtime
             .mount(|_| {
-                UiBox::new()
+                Container::new()
                     .width(800.5)
                     .height(600.7)
                     .padding(3.4)
                     .gap(5.9)
-                    .child(UiBox::new().width(13.3).height(11.1).build())
+                    .child(Container::new().width(13.3).height(11.1).build())
                     .child(
-                        UiBox::new()
+                        Container::new()
                             .layout(Axis::Column)
                             .padding(2.7)
                             .gap(1.3)
@@ -390,7 +390,7 @@ fn branch_topology_updates_emit_only_the_owned_region() {
     let region = aqua_ui::region::when(
         branch,
         |_| {
-            UiBox::new()
+            Container::new()
                 .child(Text::new("first").build())
                 .child(Text::new("second").build())
                 .build()
@@ -400,7 +400,7 @@ fn branch_topology_updates_emit_only_the_owned_region() {
     .layout_boundary(aqua_core::Size::new(300.0, 80.0));
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .layout(Axis::Column)
                 .child(region)
                 .children((0..1000).map(|index| {
@@ -467,9 +467,9 @@ fn virtual_conversation_keeps_offscreen_records_unsubscribed() {
     let unread = messages.count_where(&scope, |message| message.unread);
     let factories = Rc::new(Cell::new(0));
     let observed = factories.clone();
-    let list = LiveList::new(messages.clone(), move |owner, _, message| {
+    let list = LiveList::new(messages, move |owner, _, message| {
         observed.set(observed.get() + 1);
-        let text = owner.derive((message,), |(message,)| message.text.clone());
+        let text = owner.derive_tuple((message,), |(message,)| message.text.clone());
         Text::new(text).width(700).height(32).build()
     })
     .styles([Style::new().width(px(760.0)).height(px(400.0))])
@@ -529,8 +529,8 @@ fn replacing_a_record_with_the_same_key_rebinds_the_mounted_row() {
     let mut runtime = runtime();
     let scope = runtime.scope().clone();
     let rows = Collection::new(&scope, [(1u32, "old".to_string())]).unwrap();
-    let list = LiveList::new(rows.clone(), |owner, _, record| {
-        let text = owner.derive((record,), |(text,)| (*text).clone());
+    let list = LiveList::new(rows, |owner, _, record| {
+        let text = owner.derive_tuple((record,), |(text,)| (*text).clone());
         Text::new(text).build()
     })
     .styles([Style::new().width(px(300.0)).height(px(100.0))])
@@ -573,8 +573,8 @@ fn query_lists_retain_rows_across_filter_changes_and_evict_removed_scopes() {
     )
     .unwrap();
     let query = messages.query(&scope, |message| message.unread, |_| 0u32);
-    let list = LiveList::query(query.clone(), |owner, _, record| {
-        let text = owner.derive((record,), |(message,)| message.text.clone());
+    let list = LiveList::query(query, |owner, _, record| {
+        let text = owner.derive_tuple((record,), |(message,)| message.text.clone());
         Text::new(text).editable(true).width(700).height(32).build()
     })
     .styles([Style::new().width(px(760.0)).height(px(400.0))])
@@ -609,7 +609,7 @@ fn nested_regions_realize_their_initial_branch_in_the_first_frame() {
                 outer,
                 move |_| {
                     aqua_ui::region::when(
-                        inner.clone(),
+                        inner,
                         |_| Text::new("nested").build(),
                         |_| Text::new("other").build(),
                     )
@@ -646,12 +646,12 @@ fn dynamic_regions_preserve_inherited_typography() {
         )],
     )
     .unwrap();
-    let source = messages.clone();
+    let source = messages;
     let region = aqua_ui::region::when(
         open,
         move |_| {
-            LiveList::new(source.clone(), |owner, _, record| {
-                let text = owner.derive((record,), |(record,)| record.text.clone());
+            LiveList::new(source, |owner, _, record| {
+                let text = owner.derive_tuple((record,), |(record,)| record.text.clone());
                 Text::new(text).build()
             })
             .styles([Style::new().width(px(300.0)).height(px(100.0))])
@@ -661,7 +661,7 @@ fn dynamic_regions_preserve_inherited_typography() {
     );
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .style(Style::new().font_size(28.0))
                 .child(region)
                 .build()
@@ -728,7 +728,7 @@ fn unsupported_property_targets_fail_before_mounting_nodes() {
     let mut runtime = runtime();
     let scope = runtime.scope().clone();
     let (text, _) = scope.signal("invalid target".to_string());
-    let outcome = runtime.mount(|_| UiBox::new().build().bind(program::Text, text));
+    let outcome = runtime.mount(|_| Container::new().build().bind(program::Text, text));
     assert!(outcome.is_err());
     assert!(runtime.tree().root().is_none());
 }
@@ -740,12 +740,16 @@ fn dense_paint_updates_preserve_scene_identity_and_resume_sparse_updates() {
     let (label, set_label) = scope.signal("first".to_string());
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .layout(Axis::Column)
                 .child(Text::new(label).width(300).height(24).build())
-                .children(
-                    (0..128).map(|_| UiBox::new().width(8).height(8).fill(Oklch::BLACK).build()),
-                )
+                .children((0..128).map(|_| {
+                    Container::new()
+                        .width(8)
+                        .height(8)
+                        .fill(Oklch::BLACK)
+                        .build()
+                }))
                 .build()
         })
         .unwrap();
@@ -807,10 +811,14 @@ fn adding_paint_operations_after_a_dense_frame_matches_full_reconstruction() {
     let mut runtime = runtime();
     runtime
         .mount(|_| {
-            UiBox::new()
-                .children(
-                    (0..64).map(|_| UiBox::new().width(8).height(8).fill(Oklch::BLACK).build()),
-                )
+            Container::new()
+                .children((0..64).map(|_| {
+                    Container::new()
+                        .width(8)
+                        .height(8)
+                        .fill(Oklch::BLACK)
+                        .build()
+                }))
                 .build()
         })
         .unwrap();
@@ -851,13 +859,19 @@ fn repainting_a_culled_child_does_not_reuse_its_old_parent_context() {
     let mut runtime = runtime();
     runtime
         .mount(|_| {
-            UiBox::new()
+            Container::new()
                 .child(
-                    UiBox::new()
+                    Container::new()
                         .width(100)
                         .height(100)
                         .clip(true)
-                        .child(UiBox::new().width(20).height(20).fill(Oklch::BLACK).build())
+                        .child(
+                            Container::new()
+                                .width(20)
+                                .height(20)
+                                .fill(Oklch::BLACK)
+                                .build(),
+                        )
                         .build(),
                 )
                 .build()

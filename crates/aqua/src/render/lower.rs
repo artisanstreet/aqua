@@ -8,7 +8,7 @@ use std::time::Instant as WallInstant;
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke, CornerRadii, Rect};
 use aqua_core::image::ImagePlacement;
 use aqua_core::scene::{DisplayItem, ShadowLayer, TextRasterMode};
-use aqua_core::{GpuiBackground, GpuiHsla, Oklch, Point, Size, Transform2D};
+use aqua_core::{BackgroundPaint, Hsla, Oklch, Point, Size, Transform2D};
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
@@ -215,15 +215,15 @@ fn kind_name(item: &DisplayItem) -> &'static str {
         DisplayItem::Image { .. } => "Image",
         DisplayItem::External { .. } => "External",
         DisplayItem::Vector { .. } => "Vector",
-        DisplayItem::GpuiSvg { .. } => "GpuiSvg",
-        DisplayItem::GpuiTransformedSvg { .. } => "GpuiTransformedSvg",
-        DisplayItem::GpuiPath { .. } => "GpuiPath",
-        DisplayItem::GpuiMesh { .. } => "GpuiMesh",
+        DisplayItem::SvgMask { .. } => "SvgMask",
+        DisplayItem::TransformedSvg { .. } => "TransformedSvg",
+        DisplayItem::VectorPath { .. } => "VectorPath",
+        DisplayItem::TriangleMesh { .. } => "TriangleMesh",
         DisplayItem::Shader { .. } => "Shader",
         DisplayItem::Shape { .. } => "Shape",
-        DisplayItem::GpuiShadow { .. } | DisplayItem::Shadow { .. } => "Shadow",
-        DisplayItem::GpuiBackground { .. } => "GpuiBackground",
-        DisplayItem::GpuiBorder { .. } => "GpuiBorder",
+        DisplayItem::HslaShadow { .. } | DisplayItem::Shadow { .. } => "Shadow",
+        DisplayItem::BackgroundPaint { .. } => "BackgroundPaint",
+        DisplayItem::HslaBorder { .. } => "HslaBorder",
         DisplayItem::PushClip { .. } | DisplayItem::PushRoundedClip { .. } => "PushClip",
         DisplayItem::BackdropBlur { .. }
         | DisplayItem::BackdropBlurRounded { .. }
@@ -507,6 +507,8 @@ pub struct Lowering {
     runs: SharedRuns,
     residency: Residency,
     resolver: GlyphResolver,
+    #[cfg(windows)]
+    text_window: Option<isize>,
     slug_cache: SlugCache,
     slug_store: SlugStore,
     path_store: SlugStore<u64>,
@@ -624,14 +626,14 @@ fn scale_paint(paint: Paint, factor: f32) -> Paint {
     }
 }
 
-fn hsla_oklch(color: GpuiHsla) -> Oklch {
+fn hsla_oklch(color: Hsla) -> Oklch {
     color::oklch(color::hsla(color))
 }
 
-fn background_paint(background: GpuiBackground, bounds: Rect) -> Paint {
+fn background_paint(background: BackgroundPaint, bounds: Rect) -> Paint {
     match background {
-        GpuiBackground::Solid(solid) => Paint::Solid(hsla_oklch(solid)),
-        GpuiBackground::LinearGradient { angle, stops, .. } => {
+        BackgroundPaint::Solid(solid) => Paint::Solid(hsla_oklch(solid)),
+        BackgroundPaint::LinearGradient { angle, stops, .. } => {
             let (start, end) = gradient_axis(bounds, angle);
             Paint::Gradient(Gradient {
                 start: [start.x, start.y],
@@ -665,12 +667,12 @@ fn shadow_spec(layer: &ShadowLayer, color: Oklch, scale: f32) -> ShadowSpec {
     }
 }
 
-fn path_style_label(path: &aqua_core::vector::GpuiPath) -> &'static str {
-    use aqua_core::vector::GpuiPathStyle;
+fn path_style_label(path: &aqua_core::vector::VectorPath) -> &'static str {
+    use aqua_core::vector::PathPaint;
     match (&path.style, &path.background) {
-        (GpuiPathStyle::Fill { .. }, aqua_core::GpuiBackground::Solid(_)) => "fill_solid",
-        (GpuiPathStyle::Fill { .. }, _) => "fill_gradient",
-        (_, aqua_core::GpuiBackground::Solid(_)) => "stroke_solid",
+        (PathPaint::Fill { .. }, aqua_core::BackgroundPaint::Solid(_)) => "fill_solid",
+        (PathPaint::Fill { .. }, _) => "fill_gradient",
+        (_, aqua_core::BackgroundPaint::Solid(_)) => "stroke_solid",
         _ => "stroke_gradient",
     }
 }
@@ -722,7 +724,9 @@ impl Lowering {
             fonts,
             runs,
             residency: Residency::new(residency_config()),
-            resolver: GlyphResolver::new(),
+            resolver: GlyphResolver::native(),
+            #[cfg(windows)]
+            text_window: None,
             slug_cache: SlugCache::new(),
             slug_store: SlugStore::new(),
             path_store: SlugStore::with_budget(8 << 20),
@@ -832,9 +836,20 @@ impl Lowering {
             });
     }
 
+    #[cfg(windows)]
+    pub fn with_text_window(mut self, hwnd: isize) -> Self {
+        self.text_window = Some(hwnd);
+        self.resolver.refresh_window(hwnd);
+        self
+    }
+
     pub fn reset(&mut self) {
         self.residency = Residency::new(residency_config());
-        self.resolver = GlyphResolver::new();
+        self.resolver = GlyphResolver::native();
+        #[cfg(windows)]
+        if let Some(hwnd) = self.text_window {
+            self.resolver.refresh_window(hwnd);
+        }
         self.slug_cache.clear();
         self.slug_store.reset();
         self.path_store.reset();
@@ -1762,7 +1777,7 @@ impl Lowering {
                 let paint = scale_paint(Paint::Solid(*fill), factor);
                 walk.emit_box(bounds, radii, Some(paint), Some(border));
             }
-            DisplayItem::GpuiBackground {
+            DisplayItem::BackgroundPaint {
                 bounds,
                 corners,
                 background,
@@ -1773,7 +1788,7 @@ impl Lowering {
                 let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
                 walk.emit_box(bounds, radii, Some(paint), None);
             }
-            DisplayItem::GpuiBorder {
+            DisplayItem::HslaBorder {
                 bounds,
                 corners,
                 widths,
@@ -1802,7 +1817,7 @@ impl Lowering {
                 );
                 walk.note(fidelity);
             }
-            DisplayItem::GpuiShadow {
+            DisplayItem::HslaShadow {
                 bounds,
                 corners,
                 layer,
@@ -1830,7 +1845,7 @@ impl Lowering {
                 let rect = at.rect(*bounds);
                 self.push_clip(walk, rect, Radii::scaled(*corners, s));
             }
-            DisplayItem::PushGpuiContentMask { bounds } => {
+            DisplayItem::PushContentMask { bounds } => {
                 let rect = outward(at.rect(*bounds));
                 walk.open_clip(rect);
                 walk.out.push(PaintCommand::PushClip(rect));
@@ -1953,7 +1968,7 @@ impl Lowering {
                 source,
                 opacity,
             } => self.emit_vector(source.clone(), at.rect(*bounds), *opacity, walk),
-            DisplayItem::GpuiSvg {
+            DisplayItem::SvgMask {
                 bounds,
                 source,
                 tint,
@@ -1966,7 +1981,7 @@ impl Lowering {
                 let vector = self.vectors.svg(source, tint.map(hsla_oklch), 0);
                 self.emit_vector(vector, destination, *opacity, walk);
             }
-            DisplayItem::GpuiTransformedSvg {
+            DisplayItem::TransformedSvg {
                 bounds,
                 source,
                 tint,
@@ -1993,7 +2008,7 @@ impl Lowering {
                 );
                 self.emit_vector(vector, destination, *opacity, walk);
             }
-            DisplayItem::GpuiPath {
+            DisplayItem::VectorPath {
                 path,
                 transformed_window_logical_bounds,
             } => {
@@ -2001,7 +2016,7 @@ impl Lowering {
                     self.emit_path(path, at, walk)
                 }
             }
-            DisplayItem::GpuiMesh {
+            DisplayItem::TriangleMesh {
                 bounds,
                 corners,
                 mesh,
@@ -2053,6 +2068,7 @@ impl Lowering {
                     name: program.name.to_string(),
                     hlsl: program.hlsl.to_string(),
                     entry: program.entry.to_string(),
+                    compiled: program.compiled.clone(),
                     bounds: destination,
                     params,
                     reference: program.reference,
@@ -2064,7 +2080,7 @@ impl Lowering {
                 walk.out.push(PaintCommand::PopCustomEffect);
                 walk.report.shader_animation |= *animated && self.shader_time.is_none();
             }
-            DisplayItem::PushGpuiQuadPulse(pulse) => {
+            DisplayItem::PushQuadPulse(pulse) => {
                 let cycle = Cycle::Pulse {
                     period: f64::from(pulse.period_ms) / 1000.0,
                     floor: pulse.min_opacity,
@@ -2072,29 +2088,29 @@ impl Lowering {
                 let factor = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
                 walk.pulses.push(factor)
             }
-            DisplayItem::PopGpuiQuadPulse => {
+            DisplayItem::PopQuadPulse => {
                 if walk.pulses.pop().is_none() {
                     walk.skip(Unsupported::UnbalancedScope);
                 }
             }
             DisplayItem::PushTextColorMap(map) => self.text.push_legacy(*map),
             DisplayItem::PopTextColorMap => self.pop_text(TextScope::LegacyMap, walk),
-            DisplayItem::PushGpuiTextColorMap(map) => self.text.push_map(*map, None),
-            DisplayItem::PushGpuiTextShimmer(shimmer) => {
+            DisplayItem::PushHslTextColorMap(map) => self.text.push_map(*map, None),
+            DisplayItem::PushHslTextShimmer(shimmer) => {
                 self.shimmer.phase(shimmer, walk.now_secs);
                 self.text.push_map(shimmer.map, Some(*shimmer))
             }
-            DisplayItem::PopGpuiTextColorMap => self.pop_text(TextScope::Map, walk),
-            DisplayItem::PushGpuiTextColor(color) => self.text.push_color(*color),
-            DisplayItem::PopGpuiTextColor => self.pop_text(TextScope::Color, walk),
-            DisplayItem::PushGpuiTextOpacity(ranges) => self.text.push_opacity(ranges.clone()),
-            DisplayItem::PopGpuiTextOpacity => self.pop_text(TextScope::Opacity, walk),
-            DisplayItem::PushGpuiTextSelection(selection) => {
+            DisplayItem::PopHslTextColorMap => self.pop_text(TextScope::Map, walk),
+            DisplayItem::PushHslTextColor(color) => self.text.push_color(*color),
+            DisplayItem::PopHslTextColor => self.pop_text(TextScope::Color, walk),
+            DisplayItem::PushTextOpacity(ranges) => self.text.push_opacity(ranges.clone()),
+            DisplayItem::PopTextOpacity => self.pop_text(TextScope::Opacity, walk),
+            DisplayItem::PushHslaTextSelection(selection) => {
                 self.text.push_selection(selection.clone())
             }
-            DisplayItem::PopGpuiTextSelection => self.pop_text(TextScope::Selection, walk),
-            DisplayItem::PushGpuiSourceTextColor(color) => self.text.push_source(*color),
-            DisplayItem::PopGpuiSourceTextColor => self.pop_text(TextScope::SourceColor, walk),
+            DisplayItem::PopHslaTextSelection => self.pop_text(TextScope::Selection, walk),
+            DisplayItem::PushSourceHslTextColor(color) => self.text.push_source(*color),
+            DisplayItem::PopSourceHslTextColor => self.pop_text(TextScope::SourceColor, walk),
         }
     }
 
@@ -2303,6 +2319,7 @@ impl Lowering {
                     }
                 };
                 let (GlyphSlot::Mask(Slot::Resident(placement))
+                | GlyphSlot::Subpixel(Slot::Resident(placement))
                 | GlyphSlot::Color(Slot::Resident(placement))) = slot
                 else {
                     continue;
@@ -2313,7 +2330,7 @@ impl Lowering {
                 }
                 let glyph_x = match slot {
                     GlyphSlot::Color(_) => pixel_x + i32::from(subpixel >= SUBPIXEL_STEPS / 2),
-                    GlyphSlot::Mask(_) => pixel_x,
+                    GlyphSlot::Mask(_) | GlyphSlot::Subpixel(_) => pixel_x,
                 };
                 let bounds = Rect {
                     x: (glyph_x + placement.bearing[0]) as f32,
@@ -2322,7 +2339,7 @@ impl Lowering {
                     h: placement.height as f32,
                 };
                 match slot {
-                    GlyphSlot::Mask(_) => {
+                    GlyphSlot::Mask(_) | GlyphSlot::Subpixel(_) => {
                         let factor = opacity * self.text.range_opacity(glyph);
                         let center = x + glyph.w * s * 0.5;
                         let tinted = self.tint(
@@ -2370,7 +2387,10 @@ impl Lowering {
         for (page, glyphs, pens) in batches {
             walk.out.push(PaintCommand::Glyphs(GlyphRun {
                 atlas: texture_handle(page),
-                coverage: Coverage::Text,
+                coverage: match page.format {
+                    aqua_media::atlas::PageFormat::Color8 => Coverage::Subpixel,
+                    aqua_media::atlas::PageFormat::Mask8 => Coverage::Text,
+                },
                 glyphs: glyphs.into(),
             }));
             run_pens.push(pens);
@@ -2559,7 +2579,7 @@ impl Lowering {
 
     fn emit_blur_path(
         &mut self,
-        path: &aqua_core::vector::GpuiPath,
+        path: &aqua_core::vector::VectorPath,
         radius: f32,
         at: Affine,
         walk: &mut Walk,
@@ -2598,7 +2618,7 @@ impl Lowering {
         }
     }
 
-    fn emit_path(&mut self, path: &aqua_core::vector::GpuiPath, at: Affine, walk: &mut Walk) {
+    fn emit_path(&mut self, path: &aqua_core::vector::VectorPath, at: Affine, walk: &mut Walk) {
         let described = std::time::Instant::now();
         let Some(raster) = self.vectors.path(path, at.0) else {
             walk.skip(Unsupported::PathFailed);
@@ -2609,8 +2629,8 @@ impl Lowering {
             return;
         }
         let tint = match path.background {
-            GpuiBackground::Solid(value) => Some(color::oklch(color::hsla(value)).with_alpha(1.0)),
-            GpuiBackground::LinearGradient { stops, .. } => {
+            BackgroundPaint::Solid(value) => Some(color::oklch(color::hsla(value)).with_alpha(1.0)),
+            BackgroundPaint::LinearGradient { stops, .. } => {
                 let first = color::hsla(stops[0].color);
                 let second = color::hsla(stops[1].color);
                 (first[..3] == second[..3]).then(|| color::oklch(first).with_alpha(1.0))
@@ -2778,8 +2798,8 @@ impl Lowering {
         &mut self,
         bounds: Rect,
         corners: CornerRadii,
-        mesh: &Arc<aqua_core::GpuiMesh>,
-        style: &aqua_core::GpuiMeshStyle,
+        mesh: &Arc<aqua_core::TriangleMesh>,
+        style: &aqua_core::MeshStyle,
         scale: f32,
         walk: &mut Walk,
     ) {
@@ -2836,7 +2856,13 @@ impl Lowering {
             .as_ref()
             .map(|receiver| receiver.try_iter().collect())
             .unwrap_or_default();
-        updates.into_iter().for_each(|update| match update {
+        for update in updates {
+            self.apply_external(update);
+        }
+    }
+
+    pub fn apply_external(&mut self, update: ExternalUpdate) {
+        match update {
             ExternalUpdate::Image {
                 layer,
                 width,
@@ -2845,8 +2871,18 @@ impl Lowering {
             } => self.register_image(layer, width, height, &rgba),
             ExternalUpdate::Release { layer } => self.release_image(layer),
             ExternalUpdate::Transition(settings) => self.begin_transition(settings),
+            #[cfg(windows)]
+            ExternalUpdate::MonitorChanged => {
+                if self
+                    .text_window
+                    .is_some_and(|hwnd| self.resolver.refresh_window(hwnd))
+                {
+                    self.reset();
+                }
+            }
+            ExternalUpdate::Clear(color) => self.clear = color,
             ExternalUpdate::TextRaster(mode) => self.set_text_raster(mode),
-        });
+        }
     }
 
     fn retire_reshaped_paths(&mut self) {
@@ -2883,7 +2919,19 @@ impl Lowering {
     fn text_tone(&self) -> ToneCurve {
         match self.outline_text {
             true => ToneCurve::EXACT,
-            false => ToneCurve::native(),
+            false => self
+                .resolver
+                .monitor_params()
+                .map_or_else(ToneCurve::native, |p| {
+                    ToneCurve::new(
+                        p.gamma,
+                        if p.subpixel_rgb {
+                            p.enhanced_contrast
+                        } else {
+                            p.grayscale_enhanced_contrast
+                        },
+                    )
+                }),
         }
     }
 
@@ -3006,27 +3054,27 @@ fn scope_kind(item: &DisplayItem) -> ScopeKind {
         DisplayItem::PopTransform => ScopeKind::Close(Nesting::Transform),
         DisplayItem::PushClip { .. }
         | DisplayItem::PushRoundedClip { .. }
-        | DisplayItem::PushGpuiContentMask { .. } => ScopeKind::Open(Nesting::Clip),
+        | DisplayItem::PushContentMask { .. } => ScopeKind::Open(Nesting::Clip),
         DisplayItem::PopClip => ScopeKind::Close(Nesting::Clip),
         DisplayItem::PushOpacity(_)
         | DisplayItem::PushContentBlur { .. }
         | DisplayItem::PushTextColorMap(_)
-        | DisplayItem::PushGpuiTextColorMap(_)
-        | DisplayItem::PushGpuiTextShimmer(_)
-        | DisplayItem::PushGpuiTextColor(_)
-        | DisplayItem::PushGpuiTextOpacity(_)
-        | DisplayItem::PushGpuiTextSelection(_)
-        | DisplayItem::PushGpuiSourceTextColor(_)
-        | DisplayItem::PushGpuiQuadPulse(_) => ScopeKind::Open(Nesting::Other),
+        | DisplayItem::PushHslTextColorMap(_)
+        | DisplayItem::PushHslTextShimmer(_)
+        | DisplayItem::PushHslTextColor(_)
+        | DisplayItem::PushTextOpacity(_)
+        | DisplayItem::PushHslaTextSelection(_)
+        | DisplayItem::PushSourceHslTextColor(_)
+        | DisplayItem::PushQuadPulse(_) => ScopeKind::Open(Nesting::Other),
         DisplayItem::PopOpacity
         | DisplayItem::PopContentBlur
         | DisplayItem::PopTextColorMap
-        | DisplayItem::PopGpuiTextColorMap
-        | DisplayItem::PopGpuiTextColor
-        | DisplayItem::PopGpuiTextOpacity
-        | DisplayItem::PopGpuiTextSelection
-        | DisplayItem::PopGpuiSourceTextColor
-        | DisplayItem::PopGpuiQuadPulse => ScopeKind::Close(Nesting::Other),
+        | DisplayItem::PopHslTextColorMap
+        | DisplayItem::PopHslTextColor
+        | DisplayItem::PopTextOpacity
+        | DisplayItem::PopHslaTextSelection
+        | DisplayItem::PopSourceHslTextColor
+        | DisplayItem::PopQuadPulse => ScopeKind::Close(Nesting::Other),
         _ => ScopeKind::Leaf,
     }
 }
@@ -3039,12 +3087,12 @@ fn patchable(item: &DisplayItem) -> bool {
             item,
             DisplayItem::Rect { .. }
                 | DisplayItem::Quad { .. }
-                | DisplayItem::GpuiBackground { .. }
-                | DisplayItem::GpuiBorder { .. }
+                | DisplayItem::BackgroundPaint { .. }
+                | DisplayItem::HslaBorder { .. }
                 | DisplayItem::Shadow { .. }
-                | DisplayItem::GpuiShadow { .. }
-                | DisplayItem::GpuiSvg { .. }
-                | DisplayItem::GpuiTransformedSvg { .. }
+                | DisplayItem::HslaShadow { .. }
+                | DisplayItem::SvgMask { .. }
+                | DisplayItem::TransformedSvg { .. }
         ),
     }
 }
@@ -3056,8 +3104,8 @@ fn patch_start(item: &DisplayItem) -> bool {
 fn taints_span(item: &DisplayItem) -> bool {
     matches!(
         item,
-        DisplayItem::PushGpuiTextShimmer(_)
-            | DisplayItem::PushGpuiQuadPulse(_)
+        DisplayItem::PushHslTextShimmer(_)
+            | DisplayItem::PushQuadPulse(_)
             | DisplayItem::External { .. }
             | DisplayItem::Shader { .. }
             | DisplayItem::Shape { .. }

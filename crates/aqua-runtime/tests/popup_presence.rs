@@ -3,7 +3,7 @@ use aqua_motion::Easing;
 use aqua_protocol::{Instant, Machine, RenderCommand, RenderInput, RuntimeInput};
 use aqua_runtime::{PopupOptions, RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_ui::element::ui::Box as UiBox;
+use aqua_ui::element::ui::Container;
 use aqua_ui::motion::{Motion, Presence};
 use aqua_ui::style::{px, Style};
 
@@ -68,14 +68,14 @@ impl Rig {
 fn rig_with_popup() -> (Rig, aqua_ui::overlay::OverlayId, NodeId) {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime.set_viewport(300.0, 200.0, 1.0);
-    runtime.mount(|_| UiBox::new().build()).unwrap();
+    runtime.mount(|_| Container::new().build()).unwrap();
     support::resize(&mut runtime, 300.0, 200.0, 1.0);
     runtime.build_frame().unwrap();
     let owner = runtime.tree().root().unwrap();
     let popup = runtime
         .open_popup(
             owner,
-            UiBox::new()
+            Container::new()
                 .style(
                     Style::new()
                         .width(px(80.0))

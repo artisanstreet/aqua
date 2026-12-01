@@ -436,8 +436,8 @@ fn literal_motions_ignore_theme_changes() {
 
 #[test]
 fn builder_methods_carry_motion_through_lowering() {
-    use aqua_ui::element::{lower_specs, Box as UiBox};
-    let element = UiBox::new()
+    use aqua_ui::element::{lower_specs, Container};
+    let element = Container::new()
         .fill(red())
         .animate(Animate::new().fill(CARD))
         .presence(Presence::new().exit(FADE))

@@ -12,7 +12,6 @@ pub mod cursor;
 pub mod editing;
 pub mod event;
 pub mod geometry;
-pub mod gpui_mesh;
 pub mod hash;
 pub mod id;
 pub mod image;
@@ -20,13 +19,14 @@ pub mod scene;
 pub mod semantic;
 pub mod shader;
 pub mod shape;
+pub mod triangle_mesh;
 pub mod vector;
 
 pub use arena::Arena;
 pub use click::ClickSettings;
 pub use color::{
-    ColorProfile, GpuiBackground, GpuiGradientColorSpace, GpuiGradientStop, GpuiHsla,
-    GpuiTextColor, Oklch, Srgba8,
+    BackgroundPaint, BackgroundStop, ColorProfile, GradientColorSpace, HslTextColor, Hsla, Oklch,
+    Srgba8,
 };
 pub use cursor::CursorIcon;
 pub use editing::{
@@ -37,7 +37,6 @@ pub use event::{
     PointerKind, ScrollDelta,
 };
 pub use geometry::{CornerRadii, Insets, Point, Rect, Size, Transform2D};
-pub use gpui_mesh::{GpuiMesh, GpuiMeshStyle, GpuiMeshVertex};
 pub use id::{ImageId, NodeId, RawId, ViewportId};
 pub use scene::{
     decode_layer, media_layer, viewport_layer, DisplayItem, FillPatch, LayerKind, TextRun,
@@ -46,6 +45,7 @@ pub use scene::{
 pub use semantic::{
     CollectionSemantics, LiveRegion, NumericRangeSemantics, Role, ScrollSemantics, SemanticNode,
 };
+pub use triangle_mesh::{MeshStyle, MeshVertex, TriangleMesh};
 
 pub use image::ImageRef;
 

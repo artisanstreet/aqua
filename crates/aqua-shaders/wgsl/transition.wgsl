@@ -2,9 +2,8 @@
 @group(0) @binding(0) var<uniform> parameters: array<vec4<f32>,3>;
 
 @fragment
-fn transition(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+fn transition(@builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let old = textureLoad(previous, vec2<i32>(position.xy), 0);
-    let uv = position.xy / parameters[0].xy;
     let progress = parameters[0].z;
     let band = parameters[0].w;
     let tint = parameters[1];

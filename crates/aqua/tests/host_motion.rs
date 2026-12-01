@@ -15,7 +15,7 @@ use aqua_graph::Extent;
 use aqua_motion::Easing;
 use aqua_protocol::geometry::{AquaWindowId, LogicalSize};
 use aqua_protocol::window::{ObservedWindowState, WindowEvent};
-use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuError, GpuReadback, SurfaceTarget};
+use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuReadback, SurfaceTarget};
 use aqua_reactive::WriteSignal;
 use aqua_runtime::{PopupOptions, RenderSide};
 use aqua_text::{SharedFonts, SharedRuns};
@@ -84,12 +84,12 @@ impl Probes {
     }
 }
 
-struct Tap<B: GpuBackend<Error = GpuError> + GpuReadback + 'static> {
-    inner: GpuFrames<B>,
+struct Tap {
+    inner: GpuFrames<OffscreenBackend>,
     sink: Arc<Mutex<Vec<Probes>>>,
 }
 
-impl<B: GpuBackend<Error = GpuError> + GpuReadback + 'static> FrameTarget for Tap<B> {
+impl FrameTarget for Tap {
     fn paced(&self) -> bool {
         true
     }
@@ -100,6 +100,10 @@ impl<B: GpuBackend<Error = GpuError> + GpuReadback + 'static> FrameTarget for Ta
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
         let feedback = self.inner.present(side, frame);
+        if self.inner.backend_mut().debug_layer() {
+            let messages = self.inner.backend_mut().debug_errors();
+            assert!(messages.is_empty(), "D3D11 validation: {messages:?}");
+        }
         let surface = self.inner.surface();
         if let Ok(read) = self.inner.backend_mut().read_surface(surface) {
             let width = read.extent.width as usize;
@@ -601,6 +605,12 @@ fn a_snapshot_transition_crossfades_from_the_old_frame_to_the_new_one_through_th
             "{label}: transition never presented the new backdrop"
         );
         let pairs = host.series(from, |p| (p.near, p.far));
+        for (near, far) in &pairs {
+            assert!(
+                near[..3] != [0, 0, 0] && far[..3] != [0, 0, 0],
+                "{label}: black backdrop during sweep: {pairs:?}"
+            );
+        }
         let first = pairs.first().unwrap();
         assert!(
             is_red(&first.0) && is_red(&first.1),

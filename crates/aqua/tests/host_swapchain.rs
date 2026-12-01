@@ -22,14 +22,16 @@ mod native {
     use aqua_ui::element::Element;
     use aqua_ui::motion::{Motion, Presence};
     use aqua_ui::style::{px, Axis, Style};
-    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
     use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-        ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
+        GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        CAPTUREBLT, DIB_RGB_COLORS, SRCCOPY,
     };
-    use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS, PW_CLIENTONLY};
-    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, PW_RENDERFULLCONTENT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
 
     const WIDTH: f32 = 480.0;
     const HEIGHT: f32 = 360.0;
@@ -56,12 +58,25 @@ mod native {
                 let mut client = RECT::default();
                 GetClientRect(hwnd, &mut client).map_err(|e| e.to_string())?;
                 let (width, height) = (client.right, client.bottom);
+                let mut origin = POINT::default();
+                ClientToScreen(hwnd, &mut origin)
+                    .ok()
+                    .map_err(|e| e.to_string())?;
                 let screen = GetDC(None);
                 let memory = CreateCompatibleDC(Some(screen));
                 let bitmap = CreateCompatibleBitmap(screen, width, height);
                 let previous = SelectObject(memory, bitmap.into());
-                let flags = PRINT_WINDOW_FLAGS(PW_CLIENTONLY.0 | PW_RENDERFULLCONTENT);
-                let printed = PrintWindow(hwnd, memory, flags);
+                let captured = BitBlt(
+                    memory,
+                    0,
+                    0,
+                    width,
+                    height,
+                    Some(screen),
+                    origin.x,
+                    origin.y,
+                    SRCCOPY | CAPTUREBLT,
+                );
                 SelectObject(memory, previous);
                 let mut info = BITMAPINFO {
                     bmiHeader: BITMAPINFOHEADER {
@@ -88,9 +103,7 @@ mod native {
                 let _ = DeleteObject(bitmap.into());
                 let _ = DeleteDC(memory);
                 ReleaseDC(None, screen);
-                if !printed.as_bool() {
-                    return Err("PrintWindow failed".into());
-                }
+                captured.map_err(|e| e.to_string())?;
                 if copied != height {
                     return Err(format!("GetDIBits copied {copied} of {height} client rows"));
                 }
@@ -452,6 +465,15 @@ mod native {
                             }
                             let first = pairs.first().copied();
                             let last = pairs.last().copied();
+                            if let Some(frame) = pairs
+                                .iter()
+                                .position(|(near, far)| *near == [0, 0, 0] || *far == [0, 0, 0])
+                            {
+                                self.fail(format!(
+                                    "black backdrop at presented sample {frame}: {:?}",
+                                    pairs[frame]
+                                ));
+                            }
                             if between < 2 {
                                 self.fail(format!(
                                     "no diagonal sweep was presented: {between} of {}",
@@ -493,6 +515,18 @@ mod native {
     impl Application for Swap {
         fn on_start(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
             self.ui.on_start(ctx, id);
+            unsafe {
+                SetWindowPos(
+                    HWND(id.raw() as *mut _),
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                )
+            }
+            .expect("keep the swapchain visible for desktop capture");
             ctx.bind_mailbox(id, &self.ticks);
             let sender = self.ticks.sender();
             std::thread::spawn(move || loop {
@@ -612,5 +646,5 @@ fn main() {
     #[cfg(windows)]
     native::run();
     #[cfg(not(windows))]
-    eprintln!("host_swapchain: skipped; Windows only: captures the swapchain through PrintWindow");
+    eprintln!("host_swapchain: skipped; Windows desktop capture required");
 }

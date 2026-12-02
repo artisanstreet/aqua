@@ -1,6 +1,6 @@
 use std::time::Instant as WallInstant;
 
-use aqua::render::damage::DamagePlanner;
+use aqua::render::damage::{DamagePlanner, LastLowering};
 use aqua::render::lower::Lowering;
 use aqua_core::{Oklch, Point, Size};
 use aqua_graph::{plan_paint_with, Extent, PaintCommand, PlanLimits};
@@ -101,7 +101,7 @@ fn emit_phase_report() {
         runtime.build_frame().unwrap();
         build.push(started.elapsed().as_secs_f64() * 1e6);
         let started = WallInstant::now();
-        planner.plan(runtime.scene(), &runs, size, 1.0, true);
+        planner.plan(runtime.scene(), &runs, size, 1.0, LastLowering::SETTLED);
         planner.commit();
         damage.push(started.elapsed().as_secs_f64() * 1e6);
         let started = WallInstant::now();
@@ -142,11 +142,11 @@ fn animated_frame_report() {
     let size = Size::new(1200.0, 800.0);
     let (mut warm, mut culled, mut damage) = (vec![], vec![], vec![]);
     let (mut full_items, mut full_commands, mut small_commands, mut small_culled) = (0, 0, 0, 0);
-    planner.plan(runtime.scene(), &runs, size, 1.0, true);
+    planner.plan(runtime.scene(), &runs, size, 1.0, LastLowering::SETTLED);
     planner.commit();
     for step in 0..400 {
         let started = WallInstant::now();
-        planner.plan(runtime.scene(), &runs, size, 1.0, true);
+        planner.plan(runtime.scene(), &runs, size, 1.0, LastLowering::SETTLED);
         damage.push(started.elapsed().as_secs_f64() * 1e6);
         lowering.set_cull(None);
         let started = WallInstant::now();

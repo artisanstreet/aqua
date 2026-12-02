@@ -617,10 +617,14 @@ impl ManagedUiApp {
         });
         crate::profile::plot_bytes("images decoded", memory.decoded_bytes);
         crate::profile::plot_bytes("images encoded held", memory.encoded_bytes);
+        crate::profile::plot_bytes("images encoded spilled", memory.spilled_bytes);
+        crate::profile::plot_bytes("images spill file", memory.spill_file_bytes);
         crate::profile::plot_bytes("images pending", memory.pending_bytes as u64);
         crate::profile::plot_bytes("images gpu resident", gpu_bytes);
         crate::profile::plot_count("images live", memory.images as u64);
         crate::profile::plot_count("images retired", memory.retired as u64);
+        crate::profile::plot_count("images spill failures", memory.spill_failures);
+        crate::profile::plot_count("images spill denied", memory.spill_denied);
         crate::profile::plot_count("images gpu resident count", gpu_images);
     }
 }

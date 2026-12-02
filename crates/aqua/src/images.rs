@@ -79,6 +79,15 @@ pub struct ImageAssetStats {
     pub workers: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImageMemory {
+    pub images: usize,
+    pub retired: usize,
+    pub decoded_bytes: u64,
+    pub pending_bytes: usize,
+    pub encoded_bytes: u64,
+}
+
 #[derive(Clone)]
 pub struct ImageAssets {
     state: Arc<Mutex<State>>,
@@ -382,6 +391,25 @@ impl ImageAssets {
 
     pub fn stats(&self) -> ImageAssetStats {
         lock(&self.state).stats
+    }
+    pub fn memory(&self) -> ImageMemory {
+        let state = lock(&self.state);
+        let live = || state.slots.values().filter(|slot| slot.phase.is_some());
+        let mut files = std::collections::HashSet::new();
+        let encoded_bytes = live()
+            .filter_map(|slot| slot.retention.as_ref())
+            .filter(|retention| files.insert(Arc::as_ptr(&retention.encoded).cast::<u8>()))
+            .map(|retention| retention.encoded.len() as u64)
+            .sum();
+        ImageMemory {
+            images: state.stats.images,
+            retired: live()
+                .filter(|slot| matches!(slot.phase, Some(Phase::Retired)))
+                .count(),
+            decoded_bytes: state.stats.decoded_bytes,
+            pending_bytes: state.stats.pending_bytes,
+            encoded_bytes,
+        }
     }
     pub fn insert(&self, image: DecodedImage) -> Result<ImageHandle, ImageAssetError> {
         let data = Data::Still(Arc::new(image));

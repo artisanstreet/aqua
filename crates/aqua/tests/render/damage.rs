@@ -1,4 +1,4 @@
-use aqua::render::damage::{DamagePlanner, Plan};
+use aqua::render::damage::{DamagePlanner, LastLowering, Plan};
 use aqua_core::geometry::Transform2D;
 use aqua_core::{DisplayItem, NodeId, Oklch, Rect, Size};
 use aqua_scene::Scene;
@@ -20,9 +20,9 @@ fn retained_buffer_repaint_expands_culling_across_blur_zones() {
         },
         radius: 4.0,
     });
-    planner.plan(&scene, &runs, SIZE, 1.5, true);
+    planner.plan(&scene, &runs, SIZE, 1.5, LastLowering::SETTLED);
     planner.commit();
-    planner.plan(&scene, &runs, SIZE, 1.5, true);
+    planner.plan(&scene, &runs, SIZE, 1.5, LastLowering::SETTLED);
     planner.commit();
     let retained = Rect {
         x: 30.0,
@@ -75,7 +75,7 @@ fn backdrop_inside_a_rounded_layer_expands_the_snapshot_cull() {
         radius: 2.0,
     });
     scene.insert(DisplayItem::PopClip);
-    planner.plan(&scene, &runs, SIZE, 1.0, true);
+    planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     planner.commit();
     let region = Rect {
         x: 150.0,
@@ -123,14 +123,16 @@ fn rig() -> Rig {
 }
 
 fn settle(rig: &mut Rig, scale: f32) -> Plan {
-    let plan = rig.planner.plan(&rig.scene, &rig.runs, SIZE, scale, true);
+    let plan = rig
+        .planner
+        .plan(&rig.scene, &rig.runs, SIZE, scale, LastLowering::SETTLED);
     rig.planner.commit();
     plan
 }
 
 fn covers(plan: &Plan, target: Rect) -> bool {
     match plan {
-        Plan::Full => true,
+        Plan::Full => false,
         Plan::Regions(regions) => regions.iter().any(|r| {
             r.x <= target.x
                 && r.y <= target.y
@@ -226,7 +228,9 @@ fn an_uncommitted_frame_does_not_advance_the_baseline() {
     let mut rig = rig();
     settle(&mut rig, 1.0);
     rig.scene.update(rig.blocks[1], block(70.0, 140.0));
-    let lost = rig.planner.plan(&rig.scene, &rig.runs, SIZE, 1.0, true);
+    let lost = rig
+        .planner
+        .plan(&rig.scene, &rig.runs, SIZE, 1.0, LastLowering::SETTLED);
     assert!(matches!(lost, Plan::Regions(_)));
     rig.planner.invalidate();
     assert_eq!(settle(&mut rig, 1.0), Plan::Full);
@@ -242,13 +246,13 @@ fn moving_a_group_damages_both_extents() {
     scene.insert(block(300.0, 200.0));
     let runs = SharedRuns::new();
     let mut planner = DamagePlanner::new();
-    planner.plan(&scene, &runs, SIZE, 1.0, true);
+    planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     planner.commit();
     scene.update(
         push,
         DisplayItem::PushTransform(Transform2D::translate(0.0, 100.0)),
     );
-    let plan = planner.plan(&scene, &runs, SIZE, 1.0, true);
+    let plan = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     assert!(covers(
         &plan,
         Rect {
@@ -432,8 +436,592 @@ fn a_blur_zone_that_swallows_most_of_the_frame_repaints_fully() {
     assert_eq!(settle(&mut rig, 1.0), Plan::Full);
 }
 
+fn shape_paint(_: Rect, target: Rect, _: &[f32]) -> Vec<DisplayItem> {
+    vec![quad(target.x, target.y)]
+}
+
+fn breathing_paint(_: Rect, target: Rect, _: &[f32]) -> Vec<DisplayItem> {
+    vec![pulse(), quad(target.x, target.y), DisplayItem::PopQuadPulse]
+}
+
+const SHAPE_CANVAS: Rect = Rect {
+    x: 10.0,
+    y: 140.0,
+    w: 100.0,
+    h: 120.0,
+};
+
+const SHAPE_REACH: Rect = Rect {
+    x: 10.0,
+    y: 190.0,
+    w: 100.0,
+    h: 45.0,
+};
+
+fn shape_with(
+    paint: fn(Rect, Rect, &[f32]) -> Vec<DisplayItem>,
+    canvas: Rect,
+    reach: Rect,
+    target: Rect,
+) -> DisplayItem {
+    shape_carrying(paint, &[], canvas, reach, target)
+}
+
+fn shape_carrying(
+    paint: fn(Rect, Rect, &[f32]) -> Vec<DisplayItem>,
+    parameters: &[f32],
+    canvas: Rect,
+    reach: Rect,
+    target: Rect,
+) -> DisplayItem {
+    DisplayItem::Shape {
+        bounds: canvas,
+        damage: reach,
+        program: std::sync::Arc::new(aqua_core::shape::ShapeProgram {
+            name: "test.morph".into(),
+            parameters: std::sync::Arc::from(parameters),
+            paint,
+        }),
+        target,
+        transition: aqua_core::shape::ShapeTransition {
+            duration: std::time::Duration::from_secs(1),
+            easing: [0.0, 0.0, 1.0, 1.0],
+            vertical_reveal: false,
+        },
+    }
+}
+
+fn resting_at(x: f32) -> Rect {
+    Rect {
+        x,
+        y: 200.0,
+        w: 30.0,
+        h: 30.0,
+    }
+}
+
+fn shape(target: Rect) -> DisplayItem {
+    shape_with(shape_paint, SHAPE_CANVAS, SHAPE_REACH, target)
+}
+
+fn pulsing_quad(scene: &mut Scene, x: f32, y: f32) {
+    scene.insert(pulse());
+    scene.insert(quad(x, y));
+    scene.insert(DisplayItem::PopQuadPulse);
+}
+
+fn shape_rig() -> (Rig, NodeId) {
+    let mut rig = rig();
+    let shape = rig.scene.insert(shape(resting_at(20.0)));
+    pulsing_quad(&mut rig.scene, 300.0, 200.0);
+    settle(&mut rig, 1.0);
+    (rig, shape)
+}
+
+#[test]
+fn a_shape_at_rest_stays_out_of_an_unrelated_pulse_repaint() {
+    let (mut rig, _) = shape_rig();
+    let plan = settle(&mut rig, 1.0);
+    assert!(untouched(regions(&plan), 60.0, 210.0), "{plan:?}");
+}
+
+#[test]
+fn only_the_moving_shape_repaints_and_it_repaints_its_whole_canvas() {
+    let (mut rig, moving_id) = shape_rig();
+    let other = Rect {
+        x: 150.0,
+        y: 20.0,
+        w: 100.0,
+        h: 60.0,
+    };
+    rig.scene
+        .insert(shape_with(shape_paint, other, other, resting_at(160.0)));
+    settle(&mut rig, 1.0);
+    let moving = [moving_id];
+    let last = LastLowering {
+        settled: true,
+        moving_shapes: &moving,
+    };
+    let plan = rig.planner.plan(&rig.scene, &rig.runs, SIZE, 1.0, last);
+    rig.planner.commit();
+    assert!(covers(&plan, SHAPE_CANVAS), "{plan:?}");
+    assert!(untouched(regions(&plan), 200.0, 50.0), "{plan:?}");
+}
+
+fn frosted_paint(_: Rect, target: Rect, _: &[f32]) -> Vec<DisplayItem> {
+    vec![DisplayItem::BackdropBlur {
+        bounds: target,
+        radius: 8.0,
+    }]
+}
+
+#[test]
+fn damage_that_reaches_a_blur_a_shape_paints_widens_to_its_blur_zone() {
+    let mut rig = rig();
+    let glass = Rect {
+        x: 200.0,
+        y: 200.0,
+        w: 50.0,
+        h: 50.0,
+    };
+    rig.scene
+        .insert(shape_with(frosted_paint, SHAPE_CANVAS_FAR, glass, glass));
+    settle(&mut rig, 1.0);
+    rig.scene.update(rig.blocks[0], block(200.0, 190.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(
+        covers(
+            &plan,
+            Rect {
+                x: 200.0 - 48.0,
+                y: 200.0 - 48.0,
+                w: 50.0 + 96.0,
+                h: 50.0 + 96.0
+            }
+        ),
+        "{plan:?}"
+    );
+}
+
+fn frosted_aside_paint(_: Rect, target: Rect, _: &[f32]) -> Vec<DisplayItem> {
+    vec![
+        DisplayItem::PushTransform(Transform2D::translate(100.0, 0.0)),
+        DisplayItem::BackdropBlur {
+            bounds: target,
+            radius: 8.0,
+        },
+        DisplayItem::PopTransform,
+    ]
+}
+
+#[test]
+fn a_blur_a_shape_paints_under_its_own_transform_widens_damage_where_it_lands() {
+    let mut rig = rig();
+    let glass = Rect {
+        x: 200.0,
+        y: 200.0,
+        w: 50.0,
+        h: 50.0,
+    };
+    rig.scene.insert(shape_with(
+        frosted_aside_paint,
+        SHAPE_CANVAS_FAR,
+        glass,
+        glass.translate(-100.0, 0.0),
+    ));
+    settle(&mut rig, 1.0);
+    rig.scene.update(rig.blocks[0], block(200.0, 190.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(
+        covers(
+            &plan,
+            Rect {
+                x: 200.0 - 48.0,
+                y: 200.0 - 48.0,
+                w: 50.0 + 96.0,
+                h: 50.0 + 96.0
+            }
+        ),
+        "{plan:?}"
+    );
+}
+
+const SHAPE_CANVAS_FAR: Rect = Rect {
+    x: 150.0,
+    y: 150.0,
+    w: 150.0,
+    h: 150.0,
+};
+
+#[test]
+fn a_shape_inside_a_pulse_repaints_everything_it_paints() {
+    let mut rig = rig();
+    rig.scene.insert(pulse());
+    rig.scene.insert(shape(resting_at(20.0)));
+    rig.scene.insert(DisplayItem::PopQuadPulse);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(&plan, SHAPE_CANVAS), "{plan:?}");
+}
+
+struct Live {
+    scene: Scene,
+    fonts: aqua_text::SharedFonts,
+    runs: SharedRuns,
+    planner: DamagePlanner,
+    lowering: aqua::render::lower::Lowering,
+    report: aqua::render::lower::LowerReport,
+}
+
+impl Live {
+    fn new(scene: Scene) -> Self {
+        let runs = SharedRuns::new();
+        let fonts = aqua_text::SharedFonts::new();
+        Live {
+            scene,
+            lowering: aqua::render::lower::Lowering::new(fonts.clone(), runs.clone()),
+            fonts,
+            runs,
+            planner: DamagePlanner::new(),
+            report: aqua::render::lower::LowerReport::default(),
+        }
+    }
+
+    fn frame(&mut self, seconds: f64) -> (Plan, Vec<aqua_graph::PaintCommand>) {
+        let plan = self.planner.plan(
+            &self.scene,
+            &self.runs,
+            SIZE,
+            1.0,
+            self.report.last_lowering(),
+        );
+        self.lowering.set_cull(match &plan {
+            Plan::Full => None,
+            Plan::Regions(regions) => regions.iter().copied().reduce(Rect::union),
+        });
+        let (commands, _, report) = self.lowering.commands(
+            &self.scene,
+            SIZE,
+            1.0,
+            aqua_protocol::Instant::from_secs_f64(seconds),
+        );
+        self.planner.commit();
+        self.report = report;
+        (plan, commands)
+    }
+}
+
+fn quads_at(commands: &[aqua_graph::PaintCommand], x: f32) -> usize {
+    commands
+        .iter()
+        .filter(|command| {
+            matches!(command, aqua_graph::PaintCommand::Quad(quad) if (quad.bounds.x - x).abs() < 0.5)
+        })
+        .count()
+}
+
+#[test]
+fn a_shape_culled_while_resting_morphs_when_retargeted_and_stops_once_settled() {
+    let mut scene = Scene::new();
+    let shape_id = scene.insert(shape(resting_at(20.0)));
+    pulsing_quad(&mut scene, 300.0, 200.0);
+    let mut live = Live::new(scene);
+    live.frame(1.0);
+    for step in 1..4 {
+        let (plan, commands) = live.frame(1.0 + f64::from(step) * 0.1);
+        assert!(untouched(regions(&plan), 60.0, 210.0), "{plan:?}");
+        assert_eq!(quads_at(&commands, 20.0), 0);
+    }
+    live.scene.update(shape_id, shape(resting_at(80.0)));
+    live.frame(2.0);
+    assert!(live.report.shape_animation);
+    let (plan, commands) = live.frame(2.5);
+    assert!(covers(&plan, SHAPE_REACH), "{plan:?}");
+    assert_eq!(quads_at(&commands, 50.0), 1, "{commands:?}");
+    let (plan, commands) = live.frame(3.05);
+    assert!(covers(&plan, SHAPE_REACH), "{plan:?}");
+    assert_eq!(quads_at(&commands, 80.0), 1, "{commands:?}");
+    assert!(!live.report.shape_animation);
+    let (plan, _) = live.frame(3.1);
+    assert!(untouched(regions(&plan), 60.0, 210.0), "{plan:?}");
+}
+
+#[test]
+fn a_shape_that_paints_its_own_pulse_keeps_repainting_what_it_paints() {
+    let mut scene = Scene::new();
+    scene.insert(shape_with(
+        breathing_paint,
+        SHAPE_CANVAS,
+        SHAPE_REACH,
+        resting_at(20.0),
+    ));
+    pulsing_quad(&mut scene, 300.0, 200.0);
+    let mut live = Live::new(scene);
+    live.frame(1.0);
+    live.frame(1.1);
+    for step in 2..5 {
+        let (plan, commands) = live.frame(1.0 + f64::from(step) * 0.1);
+        assert!(covers(&plan, SHAPE_CANVAS), "{plan:?}");
+        assert_eq!(quads_at(&commands, 20.0), 1, "{commands:?}");
+    }
+}
+
+#[test]
+fn a_pulsing_shape_that_morphs_still_counts_as_a_morph() {
+    let mut scene = Scene::new();
+    let id = scene.insert(shape_with(
+        breathing_paint,
+        SHAPE_CANVAS,
+        SHAPE_REACH,
+        resting_at(20.0),
+    ));
+    let mut live = Live::new(scene);
+    live.frame(1.0);
+    live.scene.update(
+        id,
+        shape_with(breathing_paint, SHAPE_CANVAS, SHAPE_REACH, resting_at(80.0)),
+    );
+    live.frame(2.0);
+    assert!(live.report.shape_animation);
+    let (plan, commands) = live.frame(2.5);
+    assert!(covers(&plan, SHAPE_CANVAS), "{plan:?}");
+    assert_eq!(quads_at(&commands, 50.0), 1, "{commands:?}");
+}
+
+#[test]
+fn a_shimmer_repaints_a_shape_that_paints_text_and_leaves_one_that_paints_none() {
+    let mut rig = rig();
+    let (run, _) = laid_run(&rig.runs, "Worked", 1.0);
+    let quads_only = Rect {
+        x: 150.0,
+        y: 20.0,
+        w: 100.0,
+        h: 60.0,
+    };
+    rig.scene.insert(shimmer_over(SHAPE_CANVAS));
+    rig.scene.insert(shape_carrying(
+        labelled_paint,
+        &[run.id as f32],
+        SHAPE_CANVAS,
+        SHAPE_REACH,
+        resting_at(20.0),
+    ));
+    rig.scene.insert(shape_with(
+        shape_paint,
+        quads_only,
+        quads_only,
+        resting_at(160.0),
+    ));
+    rig.scene.insert(DisplayItem::PopHslTextColorMap);
+    pulsing_quad(&mut rig.scene, 300.0, 200.0);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(&plan, SHAPE_CANVAS), "{plan:?}");
+    assert!(untouched(regions(&plan), 200.0, 50.0), "{plan:?}");
+}
+
+fn turned(radians: f32, tx: f32, ty: f32) -> Transform2D {
+    let (sin, cos) = radians.sin_cos();
+    Transform2D {
+        a: cos,
+        b: sin,
+        c: -sin,
+        d: cos,
+        tx,
+        ty,
+    }
+}
+
+fn counter_turned_frost_paint(_: Rect, target: Rect, _: &[f32]) -> Vec<DisplayItem> {
+    vec![
+        DisplayItem::PushTransform(turned(std::f32::consts::FRAC_PI_4, 0.0, 0.0)),
+        DisplayItem::BackdropBlur {
+            bounds: target,
+            radius: 2.0,
+        },
+        DisplayItem::PopTransform,
+    ]
+}
+
+#[test]
+fn a_blur_a_turned_shape_paints_counts_as_wide_as_lowering_boxes_it() {
+    let mut rig = rig();
+    let canvas = Rect {
+        x: -150.0,
+        y: -150.0,
+        w: 300.0,
+        h: 300.0,
+    };
+    let glass = Rect {
+        x: -100.0,
+        y: -10.0,
+        w: 200.0,
+        h: 20.0,
+    };
+    rig.scene.insert(DisplayItem::PushTransform(turned(
+        -std::f32::consts::FRAC_PI_4,
+        200.0,
+        150.0,
+    )));
+    rig.scene
+        .insert(shape_with(counter_turned_frost_paint, canvas, glass, glass));
+    rig.scene.insert(DisplayItem::PopTransform);
+    settle(&mut rig, 1.0);
+    rig.scene.update(rig.blocks[2], block(120.0, 45.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(
+        covers(
+            &plan,
+            Rect {
+                x: 150.0,
+                y: 240.0,
+                w: 20.0,
+                h: 20.0
+            }
+        ),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn a_repaint_anywhere_on_a_shapes_canvas_redraws_the_shape() {
+    let mut scene = Scene::new();
+    scene.insert(shape(Rect {
+        x: 20.0,
+        y: 150.0,
+        w: 30.0,
+        h: 30.0,
+    }));
+    let mut live = Live::new(scene);
+    live.frame(1.0);
+    live.lowering.set_cull(Some(Rect {
+        x: 15.0,
+        y: 145.0,
+        w: 40.0,
+        h: 30.0,
+    }));
+    let (commands, _, _) = live.lowering.commands(
+        &live.scene,
+        SIZE,
+        1.0,
+        aqua_protocol::Instant::from_secs_f64(1.1),
+    );
+    assert_eq!(quads_at(&commands, 20.0), 1, "{commands:?}");
+}
+
+#[test]
+fn shapes_clipped_out_of_view_give_up_their_motion_slots() {
+    let mut scene = Scene::new();
+    let open = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 300.0,
+    };
+    let clip = scene.insert(DisplayItem::PushClip {
+        bounds: open,
+        radius: 0.0,
+    });
+    for index in 0..64 {
+        let x = (index % 16) as f32 * 20.0;
+        let y = (index / 16) as f32 * 20.0;
+        let cell = Rect {
+            x,
+            y,
+            w: 20.0,
+            h: 20.0,
+        };
+        scene.insert(shape_with(shape_paint, cell, cell, cell));
+    }
+    scene.insert(DisplayItem::PopClip);
+    let visible = scene.insert(shape(resting_at(20.0)));
+    let mut live = Live::new(scene);
+    live.frame(1.0);
+    live.scene.update(
+        clip,
+        DisplayItem::PushClip {
+            bounds: Rect {
+                x: 390.0,
+                y: 290.0,
+                w: 1.0,
+                h: 1.0,
+            },
+            radius: 0.0,
+        },
+    );
+    live.frame(1.1);
+    live.planner.invalidate();
+    live.frame(1.2);
+    live.scene.update(visible, shape(resting_at(80.0)));
+    live.frame(2.0);
+    let (_, commands) = live.frame(2.5);
+    assert_eq!(quads_at(&commands, 50.0), 1, "{commands:?}");
+}
+
+fn worked_layout() -> aqua_text::TextLayout {
+    let mut layout = aqua_text::TextLayout::new();
+    layout.set_text(
+        "Worked",
+        &aqua_text::TextStyle {
+            size_px: 16.0,
+            line_height_px: 24.0,
+            ..aqua_text::TextStyle::default()
+        },
+    );
+    layout
+}
+
+fn labelled_paint(_: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayItem> {
+    vec![DisplayItem::Text {
+        at: [target.x, target.y],
+        run: aqua_core::scene::TextRun {
+            id: parameters[0] as u64,
+            revision: 1,
+        },
+        color: Oklch::from_hex("#ffffff").unwrap(),
+        opacity: 1.0,
+    }]
+}
+
+#[test]
+fn a_shape_whose_text_was_still_laying_out_repaints_once_the_text_is_ready() {
+    let mut scene = Scene::new();
+    pulsing_quad(&mut scene, 300.0, 200.0);
+    let mut live = Live::new(scene);
+    let (run, _) = live.runs.lock().insert(worked_layout());
+    live.scene.insert(shape_carrying(
+        labelled_paint,
+        &[run.0 as f32],
+        SHAPE_CANVAS,
+        SHAPE_REACH,
+        resting_at(20.0),
+    ));
+    live.frame(1.0);
+    assert!(!live.report.last_lowering().settled);
+    let mut ready = worked_layout();
+    ready.layout(&mut live.fonts.lock());
+    live.runs.lock().update(run, ready);
+    let (plan, _) = live.frame(1.1);
+    assert!(covers(&plan, SHAPE_CANVAS), "{plan:?}");
+    assert!(live.report.last_lowering().settled);
+    let (plan, _) = live.frame(1.2);
+    assert!(untouched(regions(&plan), 60.0, 210.0), "{plan:?}");
+}
+
+#[test]
+fn shapes_moved_off_the_surface_give_up_their_motion_slots() {
+    let mut scene = Scene::new();
+    let shift = scene.insert(DisplayItem::PushTransform(Transform2D::IDENTITY));
+    for index in 0..64 {
+        let x = (index % 16) as f32 * 20.0;
+        let y = (index / 16) as f32 * 20.0;
+        let cell = Rect {
+            x,
+            y,
+            w: 20.0,
+            h: 20.0,
+        };
+        scene.insert(shape_with(shape_paint, cell, cell, cell));
+    }
+    scene.insert(DisplayItem::PopTransform);
+    let visible = scene.insert(shape(resting_at(20.0)));
+    let mut live = Live::new(scene);
+    live.frame(1.0);
+    live.scene.update(
+        shift,
+        DisplayItem::PushTransform(Transform2D::translate(5000.0, 0.0)),
+    );
+    live.frame(1.1);
+    live.planner.invalidate();
+    live.frame(1.2);
+    live.scene.update(visible, shape(resting_at(80.0)));
+    live.frame(2.0);
+    let (_, commands) = live.frame(2.5);
+    assert_eq!(quads_at(&commands, 50.0), 1, "{commands:?}");
+}
+
 mod differential {
-    use aqua::render::damage::{DamagePlanner, Plan};
+    use aqua::render::damage::{DamagePlanner, LastLowering, Plan};
     use aqua_core::geometry::Transform2D;
     use aqua_core::{DisplayItem, NodeId, Oklch, Rect, Size};
     use aqua_gpu_ref::RefBackend;
@@ -559,7 +1147,7 @@ mod differential {
         };
         let mut backend = RefBackend::new();
         let mut shown = render(&mut backend, &scene, scale);
-        planner.plan(&scene, &runs, size, scale, true);
+        planner.plan(&scene, &runs, size, scale, LastLowering::SETTLED);
         planner.commit();
         let mut partial = 0;
         for step in 0..30 {
@@ -590,7 +1178,7 @@ mod differential {
                     nodes.push(scene.insert(item(&mut rng)));
                 }
             }
-            let plan = planner.plan(&scene, &runs, size, scale, true);
+            let plan = planner.plan(&scene, &runs, size, scale, LastLowering::SETTLED);
             planner.commit();
             let fresh = render(&mut backend, &scene, scale);
             match &plan {
@@ -657,16 +1245,19 @@ fn an_animated_quad_keeps_damaging_across_unchanged_frames() {
         w: 20.0,
         h: 20.0,
     };
-    assert_eq!(planner.plan(&scene, &runs, SIZE, 1.0, true), Plan::Full);
+    assert_eq!(
+        planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED),
+        Plan::Full
+    );
     planner.commit();
-    let first = planner.plan(&scene, &runs, SIZE, 1.0, true);
+    let first = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     planner.commit();
-    let second = planner.plan(&scene, &runs, SIZE, 1.0, true);
+    let second = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     planner.commit();
     assert!(covers(&first, animated));
     assert_eq!(first, second);
     scene.update(far, block(310.0, 200.0));
-    let moved = planner.plan(&scene, &runs, SIZE, 1.0, true);
+    let moved = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     assert!(covers(&moved, animated));
     assert!(covers(
         &moved,
@@ -679,7 +1270,10 @@ fn an_animated_quad_keeps_damaging_across_unchanged_frames() {
     ));
     planner.commit();
     planner.invalidate();
-    assert_eq!(planner.plan(&scene, &runs, SIZE, 1.0, true), Plan::Full);
+    assert_eq!(
+        planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED),
+        Plan::Full
+    );
 }
 
 #[test]
@@ -699,10 +1293,10 @@ fn restyling_a_text_scope_damages_what_it_wraps_and_not_the_whole_frame() {
     scene.insert(block(300.0, 220.0));
     let runs = SharedRuns::new();
     let mut planner = DamagePlanner::new();
-    planner.plan(&scene, &runs, SIZE, 1.0, true);
+    planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     planner.commit();
     scene.update(push, tint(0.8));
-    let plan = planner.plan(&scene, &runs, SIZE, 1.0, true);
+    let plan = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     planner.commit();
     assert!(matches!(plan, Plan::Regions(_)), "{plan:?}");
     assert!(covers(
@@ -721,7 +1315,7 @@ fn restyling_a_text_scope_damages_what_it_wraps_and_not_the_whole_frame() {
     scene.insert(tint(0.2));
     scene.insert(block(60.0, 120.0));
     scene.insert(DisplayItem::PopHslTextColor);
-    let grown = planner.plan(&scene, &runs, SIZE, 1.0, true);
+    let grown = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     assert!(matches!(grown, Plan::Regions(_)), "{grown:?}");
 }
 

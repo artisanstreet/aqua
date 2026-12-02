@@ -8,7 +8,7 @@ use std::time::Instant as WallInstant;
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke, CornerRadii, Rect};
 use aqua_core::image::ImagePlacement;
 use aqua_core::scene::{DisplayItem, ShadowLayer, TextRasterMode};
-use aqua_core::{BackgroundPaint, Hsla, Oklch, Point, Size, Transform2D};
+use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transform2D};
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
@@ -31,10 +31,12 @@ use aqua_transport::{LowerContext, Lowered as Commands, TrimRequest};
 
 use super::affine::Affine;
 use super::color;
+use super::damage::LastLowering;
 use super::host::RenderStats;
 use super::link::ExternalUpdate;
 use super::mesh;
 use super::shape::{self, Border, Fidelity, Paint, Radii, ShadowSpec, Sides};
+use super::shape_motion::paints_motion;
 use super::span::{self, SpanCache};
 use super::text::{ShimmerClocks, TextScope, TextStack};
 use super::transition::{Phase, Settings, Transition};
@@ -95,12 +97,21 @@ pub struct LowerReport {
     pub pulsing: bool,
     pub shader_animation: bool,
     pub shape_animation: bool,
+    pub moving_shapes: Vec<NodeId>,
     pub shimmering: bool,
     pub still_micros: Option<u64>,
     pub skipped: BTreeMap<Unsupported, u32>,
 }
 
 impl LowerReport {
+    #[must_use]
+    pub fn last_lowering(&self) -> LastLowering<'_> {
+        LastLowering {
+            settled: self.pending == 0,
+            moving_shapes: &self.moving_shapes,
+        }
+    }
+
     #[must_use]
     pub fn animated(&self) -> bool {
         self.pulsing || self.shader_animation || self.shape_animation
@@ -364,6 +375,22 @@ struct Walk {
     clips: Vec<Rect>,
 }
 
+impl Walk {
+    fn node(&self) -> NodeId {
+        NodeId::from_raw(RawId {
+            index: self.item.0,
+            generation: self.item.1,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Visibility {
+    Shown,
+    Culled,
+    Clipped,
+}
+
 fn outside_region(rect: Rect, region: Rect, pad: f32) -> bool {
     rect.x - pad >= region.right()
         || region.x >= rect.right() + pad
@@ -395,20 +422,32 @@ impl Walk {
         }
     }
 
-    fn hidden(&mut self, rect: Rect, reach: f32) -> bool {
+    fn visibility(&mut self, rect: Rect, reach: f32) -> Visibility {
         if self.lifted || self.open.contains(&Scope::Blur) {
-            return false;
+            return Visibility::Shown;
         }
         let pad = reach + CULL_EDGE_PAD;
-        let outside = self
-            .cull
-            .into_iter()
-            .chain(self.clips.last().copied())
-            .any(|region| outside_region(rect, region, pad));
-        if outside {
+        let outside =
+            |region: Option<Rect>| region.is_some_and(|region| outside_region(rect, region, pad));
+        let visibility = match (outside(self.clips.last().copied()), outside(self.cull)) {
+            (true, _) => Visibility::Clipped,
+            (false, true) => Visibility::Culled,
+            (false, false) => Visibility::Shown,
+        };
+        if visibility != Visibility::Shown {
             self.report.culled += 1;
         }
-        outside
+        visibility
+    }
+
+    fn off_surface(&self, rect: Rect) -> bool {
+        !self.lifted
+            && !self.open.contains(&Scope::Blur)
+            && outside_region(rect, self.surface, CULL_EDGE_PAD)
+    }
+
+    fn hidden(&mut self, rect: Rect, reach: f32) -> bool {
+        self.visibility(rect, reach) != Visibility::Shown
     }
 
     fn emit_box(
@@ -2029,10 +2068,17 @@ impl Lowering {
                 transition,
                 ..
             } => {
-                if walk.hidden(at.rect(*bounds), 0.0) {
-                    return;
+                let canvas = at.rect(*bounds);
+                match (walk.off_surface(canvas), walk.visibility(canvas, 0.0)) {
+                    (false, Visibility::Shown) => {}
+                    (false, Visibility::Culled) => {
+                        self.shapes.keep(walk.item);
+                        return;
+                    }
+                    (true, _) | (_, Visibility::Clipped) => return,
                 }
-                let (commands, animated) = self.shapes.paint(
+                let pending = walk.report.pending;
+                let (commands, morphing) = self.shapes.paint(
                     walk.item,
                     *bounds,
                     program,
@@ -2040,11 +2086,15 @@ impl Lowering {
                     *transition,
                     walk.now_secs,
                 );
-                walk.report.shape_animation |= animated;
+                let animating = paints_motion(&commands, self.shader_time.is_none());
+                walk.report.shape_animation |= morphing;
                 for command in commands {
                     if !matches!(command, DisplayItem::Shape { .. }) {
                         self.emit(&command, walk);
                     }
+                }
+                if morphing || animating || walk.report.pending > pending {
+                    walk.report.moving_shapes.push(walk.node());
                 }
             }
             DisplayItem::Shader {

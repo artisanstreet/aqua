@@ -6,6 +6,15 @@ use aqua_core::{DisplayItem, Rect};
 
 const MAX_SHAPES: usize = 64;
 
+#[must_use]
+pub fn paints_motion(commands: &[DisplayItem], shader_clock_runs: bool) -> bool {
+    commands.iter().any(|command| match command {
+        DisplayItem::Shader { animated, .. } => *animated && shader_clock_runs,
+        DisplayItem::PushQuadPulse(_) | DisplayItem::PushHslTextShimmer(_) => true,
+        _ => false,
+    })
+}
+
 fn curve(first: f32, second: f32, t: f32) -> f32 {
     let inverse = 1.0 - t;
     3.0 * inverse * inverse * t * first + 3.0 * inverse * t * t * second + t * t * t
@@ -79,6 +88,12 @@ impl Shapes {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+    }
+
+    pub fn keep(&mut self, id: (u32, u32)) {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.seen = true;
+        }
     }
 
     pub fn paint(

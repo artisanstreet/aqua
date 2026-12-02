@@ -3,7 +3,10 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 use aqua_protocol::probe::{Event, Metric, Phase};
-use tracy_client::{span_location, Client, FrameName, PlotName, Span, SpanLocation};
+use tracy_client::{
+    span_location, Client, FrameName, PlotConfiguration, PlotFormat, PlotName, Span,
+    SpanLocation,
+};
 
 use super::recorder::Role;
 use super::totals::{FrameKey, Ledger, METRICS};
@@ -39,6 +42,26 @@ fn series((role, window): FrameKey) -> (FrameName, [PlotName; METRICS]) {
         }
     });
     (found.frame, found.plots)
+}
+
+static BYTE_PLOTS: LazyLock<Mutex<HashMap<String, PlotName>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub(super) fn plot_bytes(name: &str, bytes: u64) {
+    if let (Some(client), true) = (Client::running(), connected()) {
+        let mut plots = BYTE_PLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+        let plot = match plots.get(name) {
+            Some(plot) => *plot,
+            None => {
+                let plot = PlotName::new_leak(name.to_owned());
+                client.plot_config(plot, PlotConfiguration::default().format(PlotFormat::Memory));
+                plots.insert(name.to_owned(), plot);
+                plot
+            }
+        };
+        drop(plots);
+        client.plot(plot, bytes as f64);
+    }
 }
 
 fn location(phase: Phase) -> &'static SpanLocation {

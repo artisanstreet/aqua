@@ -267,6 +267,65 @@ pub fn process_heap() -> Option<ProcessHeap> {
     None
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProcessMemory {
+    pub private: u64,
+    pub working_set: u64,
+}
+
+#[cfg(windows)]
+pub fn process_memory() -> std::io::Result<ProcessMemory> {
+    use windows::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut counters = PROCESS_MEMORY_COUNTERS_EX {
+        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32,
+        ..PROCESS_MEMORY_COUNTERS_EX::default()
+    };
+    unsafe {
+        GetProcessMemoryInfo(
+            GetCurrentProcess(),
+            (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>(),
+            counters.cb,
+        )
+    }?;
+    Ok(ProcessMemory {
+        private: counters.PrivateUsage as u64,
+        working_set: counters.WorkingSetSize as u64,
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn process_memory() -> std::io::Result<ProcessMemory> {
+    status_memory(&std::fs::read_to_string("/proc/self/status")?)
+}
+
+#[cfg(target_os = "macos")]
+pub fn process_memory() -> std::io::Result<ProcessMemory> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+pub fn status_memory(status: &str) -> std::io::Result<ProcessMemory> {
+    let kibibytes = |field: &str| {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(field)?.strip_prefix(':'))
+            .and_then(|value| value.trim().strip_suffix("kB")?.trim().parse::<u64>().ok())
+            .map(|value| value * 1024)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("/proc/self/status has no readable {field}"),
+                )
+            })
+    };
+    Ok(ProcessMemory {
+        private: kibibytes("RssAnon")?,
+        working_set: kibibytes("VmRSS")?,
+    })
+}
+
 pub fn memory_report_enabled() -> bool {
     std::env::var_os("AQUA_MEMORY_REPORT").is_some_and(|value| value == "1")
 }

@@ -111,6 +111,21 @@ pub fn sampling() -> bool {
     enabled() || traced
 }
 
+#[must_use]
+pub fn plotting() -> bool {
+    #[cfg(feature = "tracy")]
+    let plotting = tracy::connected();
+    #[cfg(not(feature = "tracy"))]
+    let plotting = false;
+    plotting
+}
+
+#[cfg_attr(not(feature = "tracy"), expect(unused_variables))]
+pub fn plot_bytes(name: &str, bytes: u64) {
+    #[cfg(feature = "tracy")]
+    tracy::plot_bytes(name, bytes);
+}
+
 pub fn note(text: impl FnOnce() -> String) {
     if !sampling() {
         return;

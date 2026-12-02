@@ -126,6 +126,12 @@ pub fn plot_bytes(name: &str, bytes: u64) {
     tracy::plot_bytes(name, bytes);
 }
 
+#[cfg_attr(not(feature = "tracy"), expect(unused_variables))]
+pub fn plot_count(name: &str, count: u64) {
+    #[cfg(feature = "tracy")]
+    tracy::plot_count(name, count);
+}
+
 pub fn note(text: impl FnOnce() -> String) {
     if !sampling() {
         return;

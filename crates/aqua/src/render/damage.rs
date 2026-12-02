@@ -2,7 +2,7 @@ use aqua_core::geometry::{Point, Transform2D};
 use aqua_core::hash::FastMap;
 use aqua_core::NodeId;
 use aqua_core::{DisplayItem, Rect, Size};
-use aqua_scene::{DamageTracker, Footprints, Scene};
+use aqua_scene::{DamageTracker, Footprints, Scene, TextExtent};
 use aqua_text::{RunId, SharedRuns};
 
 const MAX_REGIONS: usize = 8;
@@ -75,7 +75,7 @@ fn blur_zone(bounds: Rect, radius: f32) -> Rect {
     }
 }
 
-fn traits_of(scene: &Scene, ink: &FastMap<u64, Rect>) -> SceneTraits {
+fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTraits {
     let mut traits = SceneTraits::default();
     let mut worlds: Vec<Transform2D> = Vec::new();
     let mut pulses = 0usize;
@@ -122,9 +122,13 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Rect>) -> SceneTraits {
             DisplayItem::Shape { damage, .. } => {
                 traits.animated.push(transformed(*damage, world));
             }
-            DisplayItem::Text { run, .. } => {
+            DisplayItem::Text { at, run, .. } => {
                 if let Some(map) = maps.iter().rev().find_map(|map| *map) {
-                    let local = ink.get(&run.id).map_or(map, |ink| ink.union(map));
+                    let local = ink
+                        .get(&run.id)
+                        .copied()
+                        .flatten()
+                        .map_or(map, |extent| extent.placed(*at).union(map));
                     traits.animated.push(transformed(local, world));
                 }
             }
@@ -151,33 +155,30 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Rect>) -> SceneTraits {
     traits
 }
 
-fn ink_boxes(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Rect> {
-    let mut boxes: FastMap<u64, Rect> = FastMap::default();
+fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Option<TextExtent>> {
+    let mut extents: FastMap<u64, Option<TextExtent>> = FastMap::default();
     let guard = runs.lock();
     for (_, item) in scene.ordered() {
-        let DisplayItem::Text { at, run, .. } = item else {
+        let DisplayItem::Text { run, .. } = item else {
             continue;
         };
-        let Some((width, height)) = guard
-            .resolve(RunId(run.id))
-            .and_then(|handle| handle.layout.laid_out_shared())
-            .map(|laid| laid.size)
-        else {
-            continue;
-        };
-        let pad = OVERHANG_PAD + OVERHANG_RATIO * height;
-        let rect = Rect {
-            x: at[0] - pad,
-            y: at[1] - pad,
-            w: width + 2.0 * pad,
-            h: height + 2.0 * pad,
-        };
-        boxes
-            .entry(run.id)
-            .and_modify(|existing| *existing = existing.union(rect))
-            .or_insert(rect);
+        extents.entry(run.id).or_insert_with(|| {
+            guard.resolve(RunId(run.id)).and_then(|handle| {
+                let scale = handle.layout.scale();
+                handle.layout.laid_out_shared().map(|laid| {
+                    let (width, height) = (laid.size.0 / scale, laid.size.1 / scale);
+                    let pad = OVERHANG_PAD + OVERHANG_RATIO * height;
+                    TextExtent(Rect {
+                        x: -pad,
+                        y: -pad,
+                        w: width + 2.0 * pad,
+                        h: height + 2.0 * pad,
+                    })
+                })
+            })
+        });
     }
-    boxes
+    extents
 }
 
 fn pixel_rect(rect: Rect, frame: Rect) -> Option<Rect> {
@@ -226,8 +227,8 @@ impl DamagePlanner {
             }
             _ => {}
         }
-        let ink = ink_boxes(scene, runs);
-        let after = Footprints::of_scene(scene, &|run| ink.get(&run.id).copied());
+        let ink = ink_extents(scene, runs);
+        let after = Footprints::of_scene(scene, &|run| ink.get(&run.id).copied().flatten());
         let traits = traits_of(scene, &ink);
         let plan = match (&self.committed, self.viewport) {
             (Some(before), Some(previous)) if previous == viewport => diff(

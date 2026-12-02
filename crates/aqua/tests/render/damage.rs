@@ -724,3 +724,135 @@ fn restyling_a_text_scope_damages_what_it_wraps_and_not_the_whole_frame() {
     let grown = planner.plan(&scene, &runs, SIZE, 1.0, true);
     assert!(matches!(grown, Plan::Regions(_)), "{grown:?}");
 }
+
+fn laid_run(runs: &SharedRuns, text: &str, scale: f32) -> (aqua_core::scene::TextRun, f32) {
+    let fonts = aqua_text::SharedFonts::new();
+    let mut layout = aqua_text::TextLayout::new();
+    layout.set_text(
+        text,
+        &aqua_text::TextStyle {
+            size_px: 16.0,
+            line_height_px: 24.0,
+            ..aqua_text::TextStyle::default()
+        },
+    );
+    layout.set_scale(scale);
+    layout.layout(&mut fonts.lock());
+    let width = layout.laid_out().map(|laid| laid.size.0 / scale).unwrap();
+    let (id, revision) = runs.lock().insert(layout);
+    (aqua_core::scene::TextRun { id: id.0, revision }, width)
+}
+
+fn text_at(run: &aqua_core::scene::TextRun, x: f32, y: f32) -> DisplayItem {
+    DisplayItem::Text {
+        at: [x, y],
+        run: run.clone(),
+        color: Oklch::from_hex("#ffffff").unwrap(),
+        opacity: 1.0,
+    }
+}
+
+fn shimmer_over(bounds: Rect) -> DisplayItem {
+    DisplayItem::PushHslTextShimmer(aqua_core::scene::HslTextShimmer {
+        map: aqua_core::scene::HslTextColorMap {
+            bounds,
+            phase: 0.0,
+            spread: 30.0,
+            target: aqua_core::HslTextColor {
+                hue_degrees: 0.0,
+                saturation: 0.0,
+                lightness: 1.0,
+                alpha: 1.0,
+            },
+        },
+        key: 9,
+        duration: std::time::Duration::from_secs(1),
+        delay: std::time::Duration::from_secs(2),
+    })
+}
+
+fn untouched(regions: &[Rect], x: f32, y: f32) -> bool {
+    regions
+        .iter()
+        .all(|r| !(r.x < x && r.right() > x && r.y < y && r.bottom() > y))
+}
+
+fn regions(plan: &Plan) -> &[Rect] {
+    match plan {
+        Plan::Regions(regions) => regions,
+        Plan::Full => panic!("expected regions, got a full plan"),
+    }
+}
+
+#[test]
+fn moving_one_copy_of_a_text_run_damages_only_that_copy() {
+    let mut rig = rig();
+    let (run, _) = laid_run(&rig.runs, "Worked", 1.0);
+    rig.scene.insert(text_at(&run, 10.0, 100.0));
+    let moving = rig.scene.insert(text_at(&run, 300.0, 260.0));
+    settle(&mut rig, 1.0);
+    rig.scene.update(moving, text_at(&run, 300.0, 250.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(
+        &plan,
+        Rect {
+            x: 300.0,
+            y: 250.0,
+            w: 20.0,
+            h: 20.0
+        }
+    ));
+    assert!(untouched(regions(&plan), 20.0, 110.0), "{plan:?}");
+    assert!(untouched(regions(&plan), 180.0, 180.0), "{plan:?}");
+}
+
+#[test]
+fn a_shimmering_label_repaints_only_its_own_text_when_its_run_is_shown_elsewhere() {
+    let mut rig = rig();
+    let (run, _) = laid_run(&rig.runs, "Thinking", 1.0);
+    rig.scene.insert(text_at(&run, 10.0, 100.0));
+    rig.scene.insert(shimmer_over(Rect {
+        x: 300.0,
+        y: 260.0,
+        w: 80.0,
+        h: 24.0,
+    }));
+    rig.scene.insert(text_at(&run, 300.0, 260.0));
+    rig.scene.insert(DisplayItem::PopHslTextColorMap);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(
+        &plan,
+        Rect {
+            x: 300.0,
+            y: 260.0,
+            w: 80.0,
+            h: 24.0
+        }
+    ));
+    assert!(untouched(regions(&plan), 20.0, 110.0), "{plan:?}");
+    assert!(untouched(regions(&plan), 180.0, 180.0), "{plan:?}");
+}
+
+#[test]
+fn text_laid_out_at_a_higher_scale_damages_its_logical_footprint() {
+    let mut rig = rig();
+    let (run, width) = laid_run(&rig.runs, "Worked", 2.0);
+    let moving = rig.scene.insert(text_at(&run, 10.0, 200.0));
+    settle(&mut rig, 1.0);
+    rig.scene.update(moving, text_at(&run, 10.0, 230.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(
+        &plan,
+        Rect {
+            x: 10.0,
+            y: 230.0,
+            w: width,
+            h: 20.0
+        }
+    ));
+    assert!(
+        untouched(regions(&plan), 10.0 + width + 30.0, 240.0),
+        "{plan:?}"
+    );
+}

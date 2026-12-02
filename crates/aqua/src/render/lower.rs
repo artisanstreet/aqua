@@ -7,7 +7,7 @@ use std::time::Instant as WallInstant;
 
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke, CornerRadii, Rect};
 use aqua_core::image::ImagePlacement;
-use aqua_core::scene::{DisplayItem, ShadowLayer, TextRasterMode};
+use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer, TextRasterMode};
 use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transform2D};
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
@@ -381,6 +381,13 @@ impl Walk {
             index: self.item.0,
             generation: self.item.1,
         })
+    }
+}
+
+fn placed_map(map: HslTextColorMap, at: Affine) -> HslTextColorMap {
+    HslTextColorMap {
+        bounds: at.rect(map.bounds),
+        ..map
     }
 }
 
@@ -1737,7 +1744,11 @@ impl Lowering {
         let current = walk.at();
         let stays = matches!(
             item,
-            DisplayItem::PushTransform(_) | DisplayItem::PopTransform | DisplayItem::Text { .. }
+            DisplayItem::PushTransform(_)
+                | DisplayItem::PopTransform
+                | DisplayItem::Text { .. }
+                | DisplayItem::PushHslTextColorMap(_)
+                | DisplayItem::PushHslTextShimmer(_)
         );
         match current.is_exact() || stays {
             true => self.emit_item(item, walk),
@@ -2145,10 +2156,16 @@ impl Lowering {
             }
             DisplayItem::PushTextColorMap(map) => self.text.push_legacy(*map),
             DisplayItem::PopTextColorMap => self.pop_text(TextScope::LegacyMap, walk),
-            DisplayItem::PushHslTextColorMap(map) => self.text.push_map(*map, None),
+            DisplayItem::PushHslTextColorMap(map) => {
+                self.text.push_map(placed_map(*map, walk.at()), None)
+            }
             DisplayItem::PushHslTextShimmer(shimmer) => {
                 self.shimmer.phase(shimmer, walk.now_secs);
-                self.text.push_map(shimmer.map, Some(*shimmer))
+                let placed = HslTextShimmer {
+                    map: placed_map(shimmer.map, walk.at()),
+                    ..*shimmer
+                };
+                self.text.push_map(placed.map, Some(placed))
             }
             DisplayItem::PopHslTextColorMap => self.pop_text(TextScope::Map, walk),
             DisplayItem::PushHslTextColor(color) => self.text.push_color(*color),
@@ -2241,7 +2258,7 @@ impl Lowering {
         let map_bounds = self
             .text
             .top_map()
-            .map_or(walk.surface, |map| at.rect(map.bounds));
+            .map_or(walk.surface, |map| map.bounds);
         let mut batches: Vec<(aqua_media::atlas::PageId, Vec<Glyph>, Vec<PenY>)> = Vec::new();
         let mut color_images: Vec<PaintCommand> = Vec::new();
         let mut color_pens: Vec<PenY> = Vec::new();

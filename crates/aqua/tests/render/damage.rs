@@ -989,6 +989,42 @@ fn a_shape_whose_text_was_still_laying_out_repaints_once_the_text_is_ready() {
 }
 
 #[test]
+fn a_shimmer_in_a_scrolled_view_repaints_only_the_text_it_sweeps() {
+    let mut rig = rig();
+    let (run, _) = laid_run(&rig.runs, "Thinking", 1.0);
+    rig.scene
+        .insert(DisplayItem::PushTransform(Transform2D::translate(
+            0.0, -500.0,
+        )));
+    rig.scene.insert(shimmer_over(Rect {
+        x: 10.0,
+        y: 520.0,
+        w: 80.0,
+        h: 24.0,
+    }));
+    rig.scene
+        .insert(DisplayItem::PushTransform(Transform2D::translate(
+            0.0, 500.0,
+        )));
+    rig.scene.insert(text_at(&run, 10.0, 20.0));
+    rig.scene.insert(DisplayItem::PopTransform);
+    rig.scene.insert(DisplayItem::PopHslTextColorMap);
+    rig.scene.insert(DisplayItem::PopTransform);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(
+        &plan,
+        Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 80.0,
+            h: 24.0
+        }
+    ));
+    assert!(untouched(regions(&plan), 50.0, 150.0), "{plan:?}");
+}
+
+#[test]
 fn shapes_moved_off_the_surface_give_up_their_motion_slots() {
     let mut scene = Scene::new();
     let shift = scene.insert(DisplayItem::PushTransform(Transform2D::IDENTITY));

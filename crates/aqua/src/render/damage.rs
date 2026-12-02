@@ -204,7 +204,9 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
             DisplayItem::PushQuadPulse(_) => pulses += 1,
             DisplayItem::PopQuadPulse => pulses = pulses.saturating_sub(1),
             DisplayItem::PushHslTextColorMap(_) => maps.push(None),
-            DisplayItem::PushHslTextShimmer(shimmer) => maps.push(Some(shimmer.map.bounds)),
+            DisplayItem::PushHslTextShimmer(shimmer) => {
+                maps.push(Some(space.place(shimmer.map.bounds)));
+            }
             DisplayItem::PopHslTextColorMap => {
                 maps.pop();
             }
@@ -251,12 +253,12 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
             }
             DisplayItem::Text { at, run, .. } => {
                 if let Some(map) = maps.iter().rev().find_map(|map| *map) {
-                    let local = ink
+                    let swept = ink
                         .get(&run.id)
                         .copied()
                         .flatten()
-                        .map_or(map, |extent| extent.placed(*at).union(map));
-                    traits.animated.push(space.place(local));
+                        .map_or(map, |extent| space.place(extent.placed(*at)).union(map));
+                    traits.animated.push(swept);
                 }
             }
             other => {

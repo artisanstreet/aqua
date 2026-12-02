@@ -236,7 +236,8 @@ impl DamagePlanner {
                 &traits.blurs,
                 &traits.animated,
             ),
-            _ => Plan::Full,
+            (Some(_), Some(_)) => full_because(|| "the viewport changed".to_owned()),
+            _ => full_because(|| "no committed baseline: first frame or invalidated".to_owned()),
         };
         self.staged = Some(after);
         self.staged_viewport = Some(viewport);
@@ -348,6 +349,11 @@ fn absorb_blur_zones(damage: &mut Vec<Rect>, zones: &[Rect]) -> bool {
     absorbed.contains(&true)
 }
 
+pub(super) fn full_because(reason: impl FnOnce() -> String) -> Plan {
+    crate::profile::note(|| format!("damage full: {}", reason()));
+    Plan::Full
+}
+
 fn diff(
     changes: Option<(&Footprints, &Footprints)>,
     viewport: Viewport,
@@ -390,7 +396,10 @@ fn diff(
             .reduce(Rect::union)
             .is_some_and(|bound| bound.w * bound.h > physical.w * physical.h * FULL_AREA_RATIO);
     match (set.full, mostly_frame) {
-        (true, _) | (_, true) => Plan::Full,
+        (true, _) => full_because(|| format!("invalidated by {:?}", set.reasons)),
+        (_, true) => {
+            full_because(|| "damage widened by blur zones spans most of the frame".to_owned())
+        }
         _ => {
             set.coalesce(MAX_REGIONS);
             let rects: Vec<Rect> = set
@@ -405,7 +414,7 @@ fn diff(
                     && rect.bottom() >= physical.h
             });
             match (rects.is_empty(), covers_frame) {
-                (_, true) => Plan::Full,
+                (_, true) => full_because(|| "the damaged regions cover the frame".to_owned()),
                 (true, false) => Plan::Regions(vec![Rect {
                     x: 0.0,
                     y: 0.0,

@@ -43,8 +43,9 @@ enum Control {
 struct Shared {
     signal: Signal,
     control: Mutex<VecDeque<Control>>,
-    next: AtomicU64,
 }
+
+static NEXT_SLOT: AtomicU64 = AtomicU64::new(0);
 
 impl Shared {
     fn push(&self, control: Control) {
@@ -60,7 +61,7 @@ pub struct ServiceHandle {
 
 impl ServiceHandle {
     pub fn add(&self, slot: NewSlot) -> u64 {
-        let id = self.shared.next.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
         self.shared.push(Control::Add(id, Box::new(slot)));
         id
     }
@@ -336,7 +337,7 @@ impl Slot {
     }
 
     fn run(&mut self, started: WallInstant, arrived: bool, trim: bool, repaint: bool) {
-        crate::profile::begin_frame();
+        crate::profile::begin_traced_frame(crate::profile::Role::Render, self.id);
         self.stats.waits.fetch_add(1, Ordering::Relaxed);
         self.stats.picked_ns.store(epoch_ns(), Ordering::Relaxed);
         self.stats
@@ -377,10 +378,14 @@ impl Slot {
             let feedback = execution.feedback;
             let silent = silent && !execution.late_commands;
             let maintenance = forced && trim && !execution.late_commands;
-            self.presented_last = maintenance
-                || feedback
-                    .iter()
-                    .any(|item| matches!(item, Feedback::Presented(_)));
+            let presented = feedback
+                .iter()
+                .any(|item| matches!(item, Feedback::Presented(_)));
+            #[cfg(feature = "tracy")]
+            if presented {
+                crate::profile::framed();
+            }
+            self.presented_last = maintenance || presented;
             let feedback = match maintenance || silent {
                 true => feedback
                     .into_iter()
@@ -438,7 +443,7 @@ impl Slot {
             },
             totals,
         );
-        crate::profile::end_frame(crate::profile::Role::Render, self.id);
+        crate::profile::end_traced_frame(crate::profile::Role::Render, self.id);
         self.not_before = match self.paced || !self.presented_last {
             true => Some(started + self.interval),
             false => None,

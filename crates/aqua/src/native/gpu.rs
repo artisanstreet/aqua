@@ -248,7 +248,7 @@ pub struct WindowHandle {
     capabilities: GpuCapabilities,
     damage: DamageSlot,
     presenting: Option<Vec<Rect>>,
-    profile_mark: Cell<(u32, u32, u64)>,
+    profile_mark: Cell<Option<(u32, u32, u64)>>,
 }
 
 impl WindowHandle {
@@ -273,7 +273,7 @@ impl WindowHandle {
             capabilities,
             damage,
             presenting: None,
-            profile_mark: Cell::new((0, 0, 0)),
+            profile_mark: Cell::new(None),
         })
     }
 
@@ -330,7 +330,8 @@ impl WindowHandle {
     }
 
     fn profile_backend(&self) {
-        if !crate::profile::enabled() {
+        if !crate::profile::sampling() {
+            self.profile_mark.set(None);
             return;
         }
         let backend = self.hub.backend.borrow();
@@ -347,19 +348,21 @@ impl WindowHandle {
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let resident = backend.persistent_stats().resident_bytes;
-        let (compiled, loaded, before) = self.profile_mark.get();
-        self.profile_mark
-            .set((pipelines.compiled, pipelines.loaded, resident));
-        use aqua_protocol::probe::{count, Metric};
-        count(
-            Metric::PsoCompiled,
-            u64::from(pipelines.compiled.saturating_sub(compiled)),
-        );
-        count(
-            Metric::PsoLoaded,
-            u64::from(pipelines.loaded.saturating_sub(loaded)),
-        );
-        count(Metric::AtlasGrowthBytes, resident.saturating_sub(before));
+        let since = self
+            .profile_mark
+            .replace(Some((pipelines.compiled, pipelines.loaded, resident)));
+        if let Some((compiled, loaded, before)) = since {
+            use aqua_protocol::probe::{count, Metric};
+            count(
+                Metric::PsoCompiled,
+                u64::from(pipelines.compiled.saturating_sub(compiled)),
+            );
+            count(
+                Metric::PsoLoaded,
+                u64::from(pipelines.loaded.saturating_sub(loaded)),
+            );
+            count(Metric::AtlasGrowthBytes, resident.saturating_sub(before));
+        }
         crate::profile::note(|| {
             #[cfg(not(target_os = "macos"))]
             let passes: Vec<String> = backend

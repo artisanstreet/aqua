@@ -1,3 +1,6 @@
+#[path = "profile/totals.rs"]
+mod totals;
+
 use std::time::{Duration, Instant};
 
 use aqua::profile::recorder::{Recorder, Role};
@@ -87,4 +90,17 @@ fn heap_counters_are_charged_to_the_phase_that_allocated() {
     assert!(lower.allocs >= 50, "{lower:?}");
     assert!(lower.bytes >= 50 * 1024, "{lower:?}");
     assert!(frame.heap[Phase::Plan.index()].allocs < 5);
+}
+
+#[test]
+fn a_message_too_long_for_the_profiler_is_cut_on_a_character_boundary() {
+    let short = "post wake";
+    assert_eq!(aqua::profile::bounded(short), short);
+    let long = "€".repeat(aqua::profile::MESSAGE_LIMIT);
+    let cut = aqua::profile::bounded(&long);
+    assert_eq!(
+        cut.len(),
+        aqua::profile::MESSAGE_LIMIT - aqua::profile::MESSAGE_LIMIT % 3
+    );
+    assert!(cut.chars().all(|letter| letter == '€'));
 }

@@ -229,6 +229,7 @@ impl<A: Application + 'static> Host<A> {
                 Ok(job) => self.dialogs.push((id, request, job)),
                 Err(error) => {
                     let outcome = DialogOutcome::Failed(error.to_string());
+                    zone!("aqua.on_dialog");
                     self.aqua
                         .with_ctx(|ctx| self.app.on_dialog(ctx, id, request, outcome));
                 }
@@ -256,6 +257,7 @@ impl<A: Application + 'static> Host<A> {
                 ),
                 Err(error) => DialogOutcome::Failed(error.to_string()),
             };
+            zone!("aqua.on_dialog");
             self.aqua
                 .with_ctx(|ctx| self.app.on_dialog(ctx, id, request, outcome));
         }

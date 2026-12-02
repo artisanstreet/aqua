@@ -9,8 +9,7 @@ const MAX_REGIONS: usize = 8;
 const ANTIALIAS_PAD: f32 = 1.0;
 const OVERHANG_PAD: f32 = 6.0;
 const OVERHANG_RATIO: f32 = 0.15;
-const BLUR_REACH_PAD: f32 = 16.0;
-const BLUR_REACH_RADII: f32 = 4.0;
+const BLUR_EDGE_PAD: f32 = 2.0;
 const FULL_AREA_RATIO: f32 = 0.75;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,8 +59,8 @@ impl SceneTraits {
             .collect()
     }
 
-    fn blur(&mut self, bounds: Rect, radius: f32, clips: &[Option<Rect>]) {
-        self.blurs.push(blur_zone(bounds, radius));
+    fn blur(&mut self, bounds: Rect, clips: &[Option<Rect>]) {
+        self.blurs.push(bounds.inflate(BLUR_EDGE_PAD));
         for clip in clips.iter().flatten() {
             if !self.blurs.contains(clip) {
                 self.blurs.push(*clip);
@@ -70,16 +69,15 @@ impl SceneTraits {
     }
 }
 
-fn backdrop(item: &DisplayItem) -> Option<(Rect, f32)> {
+fn backdrop(item: &DisplayItem) -> Option<Rect> {
     match item {
-        DisplayItem::BackdropBlur { bounds, radius }
-        | DisplayItem::BackdropBlurRounded { bounds, radius, .. }
+        DisplayItem::BackdropBlur { bounds, .. }
+        | DisplayItem::BackdropBlurRounded { bounds, .. }
         | DisplayItem::BackdropBlurPath {
             transformed_window_logical_bounds: bounds,
-            radius,
             ..
         }
-        | DisplayItem::PushContentBlur { bounds, radius } => Some((*bounds, *radius)),
+        | DisplayItem::PushContentBlur { bounds, .. } => Some(*bounds),
         _ => None,
     }
 }
@@ -116,16 +114,6 @@ fn transformed(rect: Rect, transform: Transform2D) -> Rect {
         edge(|p| p.x, f32::max, f32::NEG_INFINITY),
         edge(|p| p.y, f32::max, f32::NEG_INFINITY),
     )
-}
-
-fn blur_zone(bounds: Rect, radius: f32) -> Rect {
-    let reach = radius.abs() * BLUR_REACH_RADII + BLUR_REACH_PAD;
-    Rect {
-        x: bounds.x - reach,
-        y: bounds.y - reach,
-        w: bounds.w + 2.0 * reach,
-        h: bounds.h + 2.0 * reach,
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -237,8 +225,8 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
                     if painted.enter(item) {
                         continue;
                     }
-                    if let Some((blurred, radius)) = backdrop(item) {
-                        traits.blur(painted.place(blurred), radius, &painted.clips);
+                    if let Some(blurred) = backdrop(item) {
+                        traits.blur(painted.place(blurred), &painted.clips);
                     }
                 }
                 let swept = maps.iter().any(Option::is_some)
@@ -262,8 +250,8 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
                 }
             }
             other => {
-                if let Some((blurred, radius)) = backdrop(other) {
-                    traits.blur(space.place(blurred), radius, &space.clips);
+                if let Some(blurred) = backdrop(other) {
+                    traits.blur(space.place(blurred), &space.clips);
                 }
             }
         }

@@ -111,6 +111,7 @@ impl LowerReport {
         LastLowering {
             settled: self.pending == 0,
             moving_shapes: &self.moving_shapes,
+            lifted: &[],
         }
     }
 
@@ -679,6 +680,7 @@ pub struct Lowering {
     diag_seen: FastMap<aqua_core::NodeId, u64>,
     lift_pulses: bool,
     liftable: HashMap<LayerKey, f32>,
+    lift_key: Option<Option<u64>>,
     layers: Vec<PulseLayer>,
 }
 
@@ -900,6 +902,7 @@ impl Lowering {
             diag_seen: FastMap::default(),
             lift_pulses: false,
             liftable: HashMap::new(),
+            lift_key: None,
             layers: Vec::new(),
         }
     }
@@ -1013,6 +1016,52 @@ impl Lowering {
         &self.residency
     }
 
+    pub fn lifted_pulses(&mut self, scene: &Scene) -> Vec<LayerKey> {
+        self.refresh_lift(scene);
+        self.liftable.keys().copied().collect()
+    }
+
+    fn refresh_lift(&mut self, scene: &Scene) {
+        let wanted = self.lift_pulses && self.transition.is_none();
+        let key = wanted.then(|| scene.revision());
+        if self.lift_key == Some(key) {
+            return;
+        }
+        self.lift_key = Some(key);
+        self.liftable = match wanted {
+            true => {
+                let runs = self.runs.clone();
+                let lift = super::lift::liftable_pulses(scene, &mut || {
+                    super::damage::ink_extents(scene, &runs)
+                });
+                crate::profile::note(|| {
+                    let named = |position: usize| {
+                        scene
+                            .item_at(position)
+                            .map_or("gone", |(_, item)| kind_name(item))
+                    };
+                    let verdicts: Vec<String> = lift
+                        .verdicts
+                        .iter()
+                        .map(|(key, verdict)| {
+                            let reason = match verdict {
+                                super::lift::Verdict::Holds(at) => format!("holds {}", named(*at)),
+                                super::lift::Verdict::Covered(at) => {
+                                    format!("covered by {}", named(*at))
+                                }
+                                other => format!("{other:?}"),
+                            };
+                            format!("{}:{} {reason}", key.index, key.generation)
+                        })
+                        .collect();
+                    format!("lift={verdicts:?}")
+                });
+                lift.lifted
+            }
+            false => HashMap::new(),
+        };
+    }
+
     pub fn set_cull(&mut self, region: Option<Rect>) {
         self.cull = region;
     }
@@ -1071,38 +1120,7 @@ impl Lowering {
             layer: None,
             layers: Vec::new(),
         };
-        self.liftable = match self.lift_pulses && self.transition.is_none() {
-            true => {
-                let runs = self.runs.clone();
-                let lift = super::lift::liftable_pulses(scene, &mut || {
-                    super::damage::ink_extents(scene, &runs)
-                });
-                crate::profile::note(|| {
-                    let named = |position: usize| {
-                        scene
-                            .item_at(position)
-                            .map_or("gone", |(_, item)| kind_name(item))
-                    };
-                    let verdicts: Vec<String> = lift
-                        .verdicts
-                        .iter()
-                        .map(|(key, verdict)| {
-                            let reason = match verdict {
-                                super::lift::Verdict::Holds(at) => format!("holds {}", named(*at)),
-                                super::lift::Verdict::Covered(at) => {
-                                    format!("covered by {}", named(*at))
-                                }
-                                other => format!("{other:?}"),
-                            };
-                            format!("{}:{} {reason}", key.index, key.generation)
-                        })
-                        .collect();
-                    format!("lift={verdicts:?}")
-                });
-                lift.lifted
-            }
-            false => HashMap::new(),
-        };
+        self.refresh_lift(scene);
         let profiled = crate::profile::enabled();
         let mut kinds: std::collections::BTreeMap<&'static str, (u32, u64)> = Default::default();
         if profiled {

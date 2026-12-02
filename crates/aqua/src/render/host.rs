@@ -14,7 +14,7 @@ use aqua_transport::{
     GpuRenderHost, HostConfig, HostCounters, Inspector, MonotonicClock, RenderHost,
 };
 
-use super::damage::{DamagePlanner, Plan};
+use super::damage::{DamagePlanner, LastLowering, Plan};
 use super::link::ExternalUpdate;
 use super::lower::Lowering;
 
@@ -358,13 +358,19 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
             _ if self.host.retains_solid_geometry(side) => {
                 super::damage::full_because(|| "solid geometry is retained".to_owned())
             }
-            Some((size, scale)) => stage.planner.plan(
-                side.scene(),
-                &stage.runs,
-                size,
-                scale,
-                self.host.lowering().last_report().last_lowering(),
-            ),
+            Some((size, scale)) => {
+                let lifted = self.host.lowering_mut().lifted_pulses(side.scene());
+                stage.planner.plan(
+                    side.scene(),
+                    &stage.runs,
+                    size,
+                    scale,
+                    LastLowering {
+                        lifted: &lifted,
+                        ..self.host.lowering().last_report().last_lowering()
+                    },
+                )
+            }
             None => super::damage::full_because(|| "the window has no viewport yet".to_owned()),
         };
         let region = match (&plan, &self.probe) {

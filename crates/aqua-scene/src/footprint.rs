@@ -7,6 +7,16 @@ use crate::damage::DamageTracker;
 use crate::scene::{DisplayItem, NodeId, Rect, Scene, TextRun};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextExtent(pub Rect);
+
+impl TextExtent {
+    #[must_use]
+    pub fn placed(self, at: [f32; 2]) -> Rect {
+        self.0.translate(at[0], at[1])
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Paint(Rect),
     Group,
@@ -95,9 +105,11 @@ fn is_group_close(item: &DisplayItem) -> bool {
     )
 }
 
-fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<Rect>) -> Kind {
+fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<TextExtent>) -> Kind {
     match item {
-        DisplayItem::Text { run, .. } => ink(run).map_or(Kind::Unmeasured, Kind::Paint),
+        DisplayItem::Text { at, run, .. } => {
+            ink(run).map_or(Kind::Unmeasured, |extent| Kind::Paint(extent.placed(*at)))
+        }
         DisplayItem::SvgMask { .. } | DisplayItem::TransformedSvg { .. } => Kind::Unmeasured,
         other => match other.bounds() {
             Some(rect) => Kind::Paint(rect),
@@ -112,7 +124,7 @@ fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<Rect>) -> Kin
 }
 
 impl Footprints {
-    pub fn of_scene(scene: &Scene, ink: &dyn Fn(&TextRun) -> Option<Rect>) -> Self {
+    pub fn of_scene(scene: &Scene, ink: &dyn Fn(&TextRun) -> Option<TextExtent>) -> Self {
         let mut out = Footprints {
             entries: FastMap::with_capacity_and_hasher(scene.len(), Default::default()),
             groups: FastMap::default(),

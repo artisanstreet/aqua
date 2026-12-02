@@ -999,3 +999,171 @@ fn sharp_inset_borders_follow_all_rounded_corners() {
         }
     }
 }
+
+const SWEPT: Size = Size { w: 200.0, h: 80.0 };
+
+fn sweep_over(bounds: Rect) -> DisplayItem {
+    DisplayItem::PushHslTextShimmer(
+        aqua_core::scene::TextShimmer {
+            key: 11,
+            spread: 40.0,
+            target: aqua_core::HslTextColor {
+                hue_degrees: 0.0,
+                saturation: 0.0,
+                lightness: 0.0,
+                alpha: 1.0,
+            },
+            duration: std::time::Duration::from_secs(2),
+            delay: std::time::Duration::ZERO,
+        }
+        .over(bounds),
+    )
+}
+
+fn swept_label(fonts: &SharedFonts, runs: &SharedRuns) -> impl Fn(f32) -> DisplayItem {
+    let mut layout = aqua_text::TextLayout::new();
+    layout.set_text(
+        "MMMMMMMMMMMMMMMM",
+        &aqua_text::TextStyle {
+            size_px: 16.0,
+            line_height_px: 24.0,
+            ..aqua_text::TextStyle::default()
+        },
+    );
+    layout.set_scale(1.0);
+    layout.layout(&mut fonts.lock());
+    let (id, revision) = runs.lock().insert(layout);
+    move |x| DisplayItem::Text {
+        at: [x, 0.0],
+        run: aqua_core::scene::TextRun { id: id.0, revision },
+        color: Oklch::WHITE,
+        opacity: 1.0,
+    }
+}
+
+fn assert_sweeps_alike(
+    fonts: &SharedFonts,
+    runs: &SharedRuns,
+    expected: Vec<DisplayItem>,
+    actual: Vec<DisplayItem>,
+) {
+    let at = |ms: u64| aqua::Instant::from_nanos(ms * 1_000_000);
+    let unswept = scene_of(
+        expected
+            .iter()
+            .filter(|item| {
+                !matches!(
+                    item,
+                    DisplayItem::PushHslTextShimmer(_) | DisplayItem::PopHslTextColorMap
+                )
+            })
+            .cloned()
+            .collect(),
+    );
+    let (expected, actual) = (scene_of(expected), scene_of(actual));
+    for ((mut still, mut moved), mut plain) in support::painters(fonts, runs)
+        .into_iter()
+        .zip(support::painters(fonts, runs))
+        .zip(support::painters(fonts, runs))
+    {
+        still.paint_at(&expected, SWEPT, 1.0, at(0));
+        moved.paint_at(&actual, SWEPT, 1.0, at(0));
+        let wanted = still.paint_at(&expected, SWEPT, 1.0, at(700));
+        let painted = moved.paint_at(&actual, SWEPT, 1.0, at(700));
+        assert!(
+            wanted.pixels().any(|pixel| pixel[3] > 80),
+            "{}: the label paints",
+            still.label
+        );
+        assert_ne!(
+            wanted.rgba8,
+            plain.paint_at(&unswept, SWEPT, 1.0, at(700)).rgba8,
+            "{}: the sweep recolours the label",
+            still.label
+        );
+        assert_eq!(
+            wanted.rgba8, painted.rgba8,
+            "{}: the sweep sits where it was pushed",
+            still.label
+        );
+    }
+}
+
+#[test]
+fn a_shimmer_sweeps_in_the_space_it_was_pushed_in_whatever_its_text_draws_under() {
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let text = swept_label(&fonts, &runs);
+    assert_sweeps_alike(
+        &fonts,
+        &runs,
+        vec![
+            sweep_over(rect(20.0, 0.0, 120.0, 40.0)),
+            text(20.0),
+            DisplayItem::PopHslTextColorMap,
+        ],
+        vec![
+            DisplayItem::PushTransform(Transform2D::translate(-80.0, 0.0)),
+            sweep_over(rect(100.0, 0.0, 120.0, 40.0)),
+            DisplayItem::PushTransform(Transform2D::translate(80.0, 0.0)),
+            text(20.0),
+            DisplayItem::PopTransform,
+            DisplayItem::PopHslTextColorMap,
+            DisplayItem::PopTransform,
+        ],
+    );
+}
+
+#[test]
+fn a_shimmer_pushed_under_a_rotation_sweeps_the_rotated_box() {
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let text = swept_label(&fonts, &runs);
+    let (sin, cos) = 0.05_f32.sin_cos();
+    let tilt = Transform2D {
+        a: cos,
+        b: sin,
+        c: -sin,
+        d: cos,
+        tx: 40.0,
+        ty: 10.0,
+    };
+    let label = rect(0.0, 0.0, 120.0, 40.0);
+    let corners = [
+        Point::new(label.x, label.y),
+        Point::new(label.right(), label.y),
+        Point::new(label.x, label.bottom()),
+        Point::new(label.right(), label.bottom()),
+    ]
+    .map(|corner| tilt.apply(corner));
+    let on_screen = Rect::from_edges(
+        corners.iter().map(|p| p.x).fold(f32::INFINITY, f32::min),
+        corners.iter().map(|p| p.y).fold(f32::INFINITY, f32::min),
+        corners
+            .iter()
+            .map(|p| p.x)
+            .fold(f32::NEG_INFINITY, f32::max),
+        corners
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::NEG_INFINITY, f32::max),
+    );
+    assert_sweeps_alike(
+        &fonts,
+        &runs,
+        vec![
+            sweep_over(on_screen),
+            DisplayItem::PushTransform(tilt),
+            text(0.0),
+            DisplayItem::PopTransform,
+            DisplayItem::PopHslTextColorMap,
+        ],
+        vec![
+            DisplayItem::PushTransform(tilt),
+            sweep_over(label),
+            text(0.0),
+            DisplayItem::PopHslTextColorMap,
+            DisplayItem::PopTransform,
+        ],
+    );
+}

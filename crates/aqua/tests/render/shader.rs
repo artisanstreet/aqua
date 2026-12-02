@@ -119,14 +119,14 @@ fn procedural_passes_need_no_input_texture_and_render_in_reference_backend() {
 
 #[test]
 fn animation_damage_is_confined_to_the_shader_and_stops_for_static_artwork() {
-    use aqua::render::damage::{DamagePlanner, Plan};
+    use aqua::render::damage::{DamagePlanner, LastLowering, Plan};
     let runs = SharedRuns::new();
     for animated in [true, false] {
         let scene = scene(animated);
         let mut planner = DamagePlanner::new();
-        planner.plan(&scene, &runs, SIZE, 2.0, true);
+        planner.plan(&scene, &runs, SIZE, 2.0, LastLowering::SETTLED);
         planner.commit();
-        let plan = planner.plan(&scene, &runs, SIZE, 2.0, true);
+        let plan = planner.plan(&scene, &runs, SIZE, 2.0, LastLowering::SETTLED);
         let Plan::Regions(regions) = plan else {
             panic!("an unchanged scene must not damage the whole window");
         };

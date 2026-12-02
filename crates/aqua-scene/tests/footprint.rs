@@ -1,7 +1,7 @@
 use aqua_core::geometry::Transform2D;
 use aqua_core::Oklch;
 use aqua_scene::scene::{DisplayItem, NodeId, Rect, Scene, TextRun};
-use aqua_scene::{DamageSet, DamageTracker, Footprints};
+use aqua_scene::{DamageSet, DamageTracker, Footprints, TextExtent};
 
 fn quad(x: f32, y: f32) -> DisplayItem {
     DisplayItem::Rect {
@@ -19,7 +19,7 @@ fn quad(x: f32, y: f32) -> DisplayItem {
     }
 }
 
-fn no_ink(_: &TextRun) -> Option<Rect> {
+fn no_ink(_: &TextRun) -> Option<TextExtent> {
     None
 }
 
@@ -167,4 +167,33 @@ fn unmeasured_text_change_falls_back_to_full() {
     );
     let after = Footprints::of_scene(&scene, &no_ink);
     assert!(damage(&before, &after).full);
+}
+
+#[test]
+fn every_copy_of_a_text_run_is_placed_at_its_own_origin() {
+    let run = TextRun { id: 7, revision: 1 };
+    let text = |x: f32, y: f32| DisplayItem::Text {
+        at: [x, y],
+        run: run.clone(),
+        color: Oklch::WHITE,
+        opacity: 1.0,
+    };
+    let mut scene = Scene::new();
+    scene.insert(DisplayItem::PushTransform(Transform2D::translate(5.0, 7.0)));
+    let near = scene.insert(text(10.0, 20.0));
+    let far = scene.insert(text(300.0, 200.0));
+    scene.insert(DisplayItem::PopTransform);
+    let extent = |_: &TextRun| {
+        Some(TextExtent(Rect {
+            x: -2.0,
+            y: -3.0,
+            w: 50.0,
+            h: 20.0,
+        }))
+    };
+    let footprints = Footprints::of_scene(&scene, &extent);
+    let near = footprints.item(near).unwrap();
+    let far = footprints.item(far).unwrap();
+    assert_eq!((near.x, near.y, near.w, near.h), (13.0, 24.0, 50.0, 20.0));
+    assert_eq!((far.x, far.y, far.w, far.h), (303.0, 204.0, 50.0, 20.0));
 }

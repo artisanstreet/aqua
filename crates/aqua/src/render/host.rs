@@ -333,7 +333,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
                 &stage.runs,
                 size,
                 scale,
-                self.host.lowering().last_report().pending == 0,
+                self.host.lowering().last_report().last_lowering(),
             ),
             None => super::damage::full_because(|| "the window has no viewport yet".to_owned()),
         };

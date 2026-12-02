@@ -283,7 +283,8 @@ impl DamageTracker {
     }
 
     fn record_optional(&mut self, new: Option<Rect>, old: Option<Rect>) {
-        match (new, old) {
+        let painted = |rect: Option<Rect>| rect.filter(|rect| !rect.is_empty());
+        match (painted(new), painted(old)) {
             (Some(new), old) => self.record_rect_change(new, old),
             (None, Some(old)) => self.record_rect_change(old, None),
             (None, None) => {}

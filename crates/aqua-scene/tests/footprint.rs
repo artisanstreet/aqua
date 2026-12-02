@@ -129,6 +129,21 @@ fn nested_group_motion_propagates_to_the_outer_extent() {
 }
 
 #[test]
+fn moving_an_empty_group_damages_nothing() {
+    let rig = rig(0);
+    let before = Footprints::of_scene(&rig.scene, &no_ink);
+    let mut scene = rig.scene;
+    scene.update(
+        rig.push,
+        DisplayItem::PushTransform(Transform2D::translate(0.0, -28.0)),
+    );
+    let after = Footprints::of_scene(&scene, &no_ink);
+    let set = damage(&before, &after);
+    assert!(!set.full, "{set:?}");
+    assert!(set.damage.is_empty(), "{:?}", set.damage);
+}
+
+#[test]
 fn removing_a_group_damages_its_old_extent() {
     let rig = rig(2);
     let before = Footprints::of_scene(&rig.scene, &no_ink);

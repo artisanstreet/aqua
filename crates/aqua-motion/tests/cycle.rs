@@ -1,4 +1,4 @@
-use aqua_motion::{Cycle, CycleSet};
+use aqua_motion::{CubicSegment, Cycle, CycleSet};
 
 const PULSE: Cycle = Cycle::Pulse {
     period: 1.6,
@@ -146,4 +146,40 @@ fn a_cycle_set_reports_the_hold_relative_to_its_anchor() {
     assert!((set.holds_for(1, 10.5).unwrap() - 1.5).abs() < 1e-9);
     assert_eq!(set.holds_for(1, 12.5), None);
     assert_eq!(set.holds_for(2, 10.5), None);
+}
+
+fn segment_at(segments: &[CubicSegment], t: f64) -> f32 {
+    let segment = segments
+        .iter()
+        .rev()
+        .find(|segment| segment.begin <= t)
+        .expect("the first segment begins at zero");
+    segment.at(t - segment.begin)
+}
+
+#[test]
+fn compositor_pulse_curve_tracks_the_rendered_pulse_within_a_tenth_of_a_percent() {
+    let segments = Cycle::pulse_segments(1.6, 0.4, 8);
+    assert_eq!(segments.len(), 8);
+    let worst = (0..=1600)
+        .map(|step| f64::from(step) / 1000.0)
+        .filter(|t| *t < 1.6)
+        .map(|t| (segment_at(&segments, t) - PULSE.value(t)).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(worst < 0.001, "worst opacity error {worst}");
+}
+
+#[test]
+fn compositor_pulse_curve_joins_without_jumps_and_wraps_to_its_start() {
+    let segments = Cycle::pulse_segments(1.6, 0.4, 8);
+    for pair in segments.windows(2) {
+        let end = pair[0].at(pair[1].begin - pair[0].begin);
+        assert!(
+            (end - pair[1].constant).abs() < 1e-5,
+            "jump at {}",
+            pair[1].begin
+        );
+    }
+    let last = segments.last().expect("eight segments");
+    assert!((last.at(1.6 - last.begin) - segments[0].constant).abs() < 1e-5);
 }

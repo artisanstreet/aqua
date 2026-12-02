@@ -6,6 +6,8 @@ mod color;
 mod cull;
 #[path = "render/host.rs"]
 mod host;
+#[path = "render/lift.rs"]
+mod lift;
 #[path = "render/lowering.rs"]
 mod lowering;
 #[path = "render/mesh.rs"]

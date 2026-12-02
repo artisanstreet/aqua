@@ -97,7 +97,9 @@ fn is_group_close(item: &DisplayItem) -> bool {
 
 fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<Rect>) -> Kind {
     match item {
-        DisplayItem::Text { run, .. } => ink(run).map_or(Kind::Unmeasured, Kind::Paint),
+        DisplayItem::Text { at, run, .. } => ink(run).map_or(Kind::Unmeasured, |extent| {
+            Kind::Paint(extent.translate(at[0], at[1]))
+        }),
         DisplayItem::SvgMask { .. } | DisplayItem::TransformedSvg { .. } => Kind::Unmeasured,
         other => match other.bounds() {
             Some(rect) => Kind::Paint(rect),

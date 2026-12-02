@@ -352,6 +352,116 @@ fn a_blur_zone_that_swallows_most_of_the_frame_repaints_fully() {
     assert_eq!(settle(&mut rig, 1.0), Plan::Full);
 }
 
+#[test]
+fn pulses_on_both_sides_of_a_blur_leave_the_blur_zone_alone() {
+    let mut rig = rig();
+    rig.scene.insert(blur_at(175.0, 125.0));
+    rig.scene.insert(pulse());
+    rig.scene.insert(quad(10.0, 10.0));
+    rig.scene.insert(quad(360.0, 260.0));
+    rig.scene.insert(DisplayItem::PopQuadPulse);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    let Plan::Regions(regions) = &plan else {
+        panic!("expected regions, got {plan:?}")
+    };
+    assert!(covers(&plan, Rect { x: 10.0, y: 10.0, w: 30.0, h: 30.0 }));
+    assert!(covers(&plan, Rect { x: 360.0, y: 260.0, w: 30.0, h: 30.0 }));
+    assert!(regions
+        .iter()
+        .all(|r| !(r.x < 200.0 && r.right() > 200.0 && r.y < 150.0 && r.bottom() > 150.0)));
+}
+
+fn laid_run(runs: &SharedRuns, text: &str) -> aqua_core::scene::TextRun {
+    let fonts = aqua_text::SharedFonts::new();
+    let mut layout = aqua_text::TextLayout::new();
+    layout.set_text(
+        text,
+        &aqua_text::TextStyle {
+            size_px: 16.0,
+            line_height_px: 24.0,
+            ..aqua_text::TextStyle::default()
+        },
+    );
+    layout.layout(&mut fonts.lock());
+    let (id, revision) = runs.lock().insert(layout);
+    aqua_core::scene::TextRun { id: id.0, revision }
+}
+
+fn text_at(run: &aqua_core::scene::TextRun, x: f32, y: f32) -> DisplayItem {
+    DisplayItem::Text {
+        at: [x, y],
+        run: run.clone(),
+        color: Oklch::from_hex("#ffffff").unwrap(),
+        opacity: 1.0,
+    }
+}
+
+fn shimmer_over(bounds: Rect) -> DisplayItem {
+    DisplayItem::PushHslTextShimmer(aqua_core::scene::HslTextShimmer {
+        map: aqua_core::scene::HslTextColorMap {
+            bounds,
+            phase: 0.0,
+            spread: 30.0,
+            target: aqua_core::HslTextColor {
+                hue_degrees: 0.0,
+                saturation: 0.0,
+                lightness: 1.0,
+                alpha: 1.0,
+            },
+        },
+        key: 9,
+        duration: std::time::Duration::from_secs(1),
+        delay: std::time::Duration::from_secs(2),
+    })
+}
+
+fn far_from(regions: &[Rect], x: f32, y: f32) -> bool {
+    regions
+        .iter()
+        .all(|r| !(r.x < x && r.right() > x && r.y < y && r.bottom() > y))
+}
+
+#[test]
+fn moving_one_copy_of_a_text_run_damages_only_that_copy() {
+    let mut rig = rig();
+    let run = laid_run(&rig.runs, "Worked");
+    rig.scene.insert(text_at(&run, 10.0, 100.0));
+    let moving = rig.scene.insert(text_at(&run, 300.0, 260.0));
+    settle(&mut rig, 1.0);
+    rig.scene.update(moving, text_at(&run, 300.0, 250.0));
+    let plan = settle(&mut rig, 1.0);
+    let Plan::Regions(regions) = &plan else {
+        panic!("expected regions, got {plan:?}")
+    };
+    assert!(covers(&plan, Rect { x: 300.0, y: 250.0, w: 20.0, h: 20.0 }));
+    assert!(far_from(regions, 20.0, 110.0), "{regions:?}");
+    assert!(far_from(regions, 180.0, 180.0), "{regions:?}");
+}
+
+#[test]
+fn a_shimmering_label_repaints_only_its_own_text_when_its_run_is_shown_elsewhere() {
+    let mut rig = rig();
+    let run = laid_run(&rig.runs, "Thinking");
+    rig.scene.insert(text_at(&run, 10.0, 100.0));
+    rig.scene.insert(shimmer_over(Rect {
+        x: 300.0,
+        y: 260.0,
+        w: 80.0,
+        h: 24.0,
+    }));
+    rig.scene.insert(text_at(&run, 300.0, 260.0));
+    rig.scene.insert(DisplayItem::PopHslTextColorMap);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    let Plan::Regions(regions) = &plan else {
+        panic!("expected regions, got {plan:?}")
+    };
+    assert!(covers(&plan, Rect { x: 300.0, y: 260.0, w: 20.0, h: 20.0 }));
+    assert!(far_from(regions, 20.0, 110.0), "{regions:?}");
+    assert!(far_from(regions, 180.0, 180.0), "{regions:?}");
+}
+
 mod differential {
     use aqua::render::damage::{DamagePlanner, Plan};
     use aqua_core::geometry::Transform2D;

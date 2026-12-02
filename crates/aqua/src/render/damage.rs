@@ -122,9 +122,11 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Rect>) -> SceneTraits {
             DisplayItem::Shape { damage, .. } => {
                 traits.animated.push(transformed(*damage, world));
             }
-            DisplayItem::Text { run, .. } => {
+            DisplayItem::Text { at, run, .. } => {
                 if let Some(map) = maps.iter().rev().find_map(|map| *map) {
-                    let local = ink.get(&run.id).map_or(map, |ink| ink.union(map));
+                    let local = ink
+                        .get(&run.id)
+                        .map_or(map, |extent| extent.translate(at[0], at[1]));
                     traits.animated.push(transformed(local, world));
                 }
             }
@@ -151,13 +153,16 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Rect>) -> SceneTraits {
     traits
 }
 
-fn ink_boxes(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Rect> {
-    let mut boxes: FastMap<u64, Rect> = FastMap::default();
+fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Rect> {
+    let mut extents: FastMap<u64, Rect> = FastMap::default();
     let guard = runs.lock();
     for (_, item) in scene.ordered() {
-        let DisplayItem::Text { at, run, .. } = item else {
+        let DisplayItem::Text { run, .. } = item else {
             continue;
         };
+        if extents.contains_key(&run.id) {
+            continue;
+        }
         let Some((width, height)) = guard
             .resolve(RunId(run.id))
             .and_then(|handle| handle.layout.laid_out_shared())
@@ -166,18 +171,17 @@ fn ink_boxes(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Rect> {
             continue;
         };
         let pad = OVERHANG_PAD + OVERHANG_RATIO * height;
-        let rect = Rect {
-            x: at[0] - pad,
-            y: at[1] - pad,
-            w: width + 2.0 * pad,
-            h: height + 2.0 * pad,
-        };
-        boxes
-            .entry(run.id)
-            .and_modify(|existing| *existing = existing.union(rect))
-            .or_insert(rect);
+        extents.insert(
+            run.id,
+            Rect {
+                x: -pad,
+                y: -pad,
+                w: width + 2.0 * pad,
+                h: height + 2.0 * pad,
+            },
+        );
     }
-    boxes
+    extents
 }
 
 fn pixel_rect(rect: Rect, frame: Rect) -> Option<Rect> {
@@ -226,7 +230,7 @@ impl DamagePlanner {
             }
             _ => {}
         }
-        let ink = ink_boxes(scene, runs);
+        let ink = ink_extents(scene, runs);
         let after = Footprints::of_scene(scene, &|run| ink.get(&run.id).copied());
         let traits = traits_of(scene, &ink);
         let plan = match (&self.committed, self.viewport) {
@@ -332,13 +336,7 @@ fn absorb_blur_zones(damage: &mut Vec<Rect>, zones: &[Rect]) -> bool {
     loop {
         let mut grew = false;
         for (zone, taken) in zones.iter().zip(absorbed.iter_mut()) {
-            if !*taken
-                && damage
-                    .iter()
-                    .copied()
-                    .reduce(Rect::union)
-                    .is_some_and(|rect| overlaps(rect, *zone))
-            {
+            if !*taken && damage.iter().any(|rect| overlaps(*rect, *zone)) {
                 damage.push(*zone);
                 *taken = true;
                 grew = true;

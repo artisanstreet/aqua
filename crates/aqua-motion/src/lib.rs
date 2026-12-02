@@ -13,6 +13,6 @@ pub use curve::{
     Completion, Easing, MotionError, MotionKind, MotionValue, ReducedMotion, Seconds, SpringParams,
     SpringSegment, SPRING_MAX_DURATION_SECS,
 };
-pub use cycle::{Cycle, CycleSet};
+pub use cycle::{CubicSegment, Cycle, CycleSet};
 pub use render::{Presented, Sampled, TrackSet};
 pub use track::Track;

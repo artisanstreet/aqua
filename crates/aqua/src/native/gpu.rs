@@ -656,6 +656,51 @@ impl WindowHandle {
     fn composition_content(&self, surface: SurfaceId) -> Result<windows::core::IUnknown, GpuError> {
         self.hub.backend.borrow().composition_content(surface)
     }
+
+    #[cfg(windows)]
+    pub(crate) fn device_generation(&self) -> u32 {
+        self.hub.backend.borrow().generation()
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn create_layer_surface(
+        &mut self,
+        window: WindowId,
+        extent: Extent,
+    ) -> Result<SurfaceId, GpuError> {
+        self.hub
+            .backend
+            .borrow_mut()
+            .create_composition_surface(window, extent)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn layer_content(
+        &self,
+        surface: SurfaceId,
+    ) -> Result<windows::core::IUnknown, GpuError> {
+        self.composition_content(surface)
+    }
+}
+
+#[cfg(windows)]
+fn compositor_layers(
+    hwnd: isize,
+    window: WindowId,
+) -> impl FnMut(&mut WindowHandle, Vec<aqua_transport::PulseLayer>) -> Result<(), GpuError> {
+    let mut overlay: Option<super::overlay::Overlay> = None;
+    move |backend, layers| {
+        let overlay = match (&mut overlay, layers.is_empty()) {
+            (Some(overlay), _) => overlay,
+            (None, true) => return Ok(()),
+            (None, false) => overlay.insert(super::overlay::Overlay::create(
+                hwnd,
+                window,
+                backend.device_generation(),
+            )?),
+        };
+        overlay.compose(backend, layers)
+    }
 }
 
 impl Drop for WindowHandle {
@@ -1039,6 +1084,10 @@ pub fn factory(
                 clear,
             };
             let frames = window_frames(wiring, handle, surface, extent, externals, stats);
+            let frames = match transparent {
+                true => frames,
+                false => frames.with_layers(compositor_layers(hwnd, window)),
+            };
             let mut target = WindowTarget {
                 stats: shared_stats,
                 frames,

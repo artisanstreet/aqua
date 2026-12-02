@@ -97,7 +97,7 @@ impl LastLowering<'static> {
     };
 }
 
-fn transformed(rect: Rect, transform: Transform2D) -> Rect {
+pub(super) fn transformed(rect: Rect, transform: Transform2D) -> Rect {
     let corners = [
         Point::new(rect.x, rect.y),
         Point::new(rect.right(), rect.y),
@@ -271,7 +271,7 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
     traits
 }
 
-fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Option<TextExtent>> {
+pub(super) fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Option<TextExtent>> {
     let mut extents: FastMap<u64, Option<TextExtent>> = FastMap::default();
     let guard = runs.lock();
     for (_, item) in scene.ordered() {

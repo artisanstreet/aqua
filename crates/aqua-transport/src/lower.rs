@@ -11,6 +11,29 @@ pub struct Lowered {
     pub approximated: u32,
     pub glyphs: u32,
     pub text_tone: ToneCurve,
+    pub layers: Vec<PulseLayer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LayerKey {
+    pub index: u32,
+    pub generation: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Breathing {
+    pub period_ms: u32,
+    pub floor: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PulseLayer {
+    pub key: LayerKey,
+    pub origin: [i32; 2],
+    pub extent: aqua_graph::Extent,
+    pub clip: Option<[i32; 4]>,
+    pub breathing: Breathing,
+    pub commands: Vec<PaintCommand>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +71,8 @@ pub trait Lowering: 'static {
     fn trim(&mut self, _request: TrimRequest) -> usize {
         0
     }
+
+    fn lift_pulses(&mut self, _lift: bool) {}
 }
 
 #[derive(Clone, Copy, Debug, Default)]

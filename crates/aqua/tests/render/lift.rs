@@ -1,0 +1,268 @@
+use aqua::render::lower::Lowering;
+use aqua_core::geometry::{CornerRadii, Insets, Rect};
+use aqua_core::scene::{DisplayItem, QuadPulse};
+use aqua_core::{Oklch, Size};
+use aqua_graph::PaintCommand;
+use aqua_protocol::Instant;
+use aqua_scene::Scene;
+use aqua_text::{SharedFonts, SharedRuns};
+use aqua_transport::{LowerContext, Lowered, Lowering as _};
+
+const SIZE: Size = Size { w: 200.0, h: 100.0 };
+const SCALE: f32 = 1.5;
+
+fn quad(bounds: Rect, fill: &str) -> DisplayItem {
+    DisplayItem::Quad {
+        bounds,
+        corners: CornerRadii::uniform(bounds.w * 0.5),
+        fill: Oklch::from_hex(fill).unwrap(),
+        border_widths: Insets::uniform(0.0),
+        border_color: Oklch::TRANSPARENT,
+        dashed: false,
+    }
+}
+
+fn dot() -> Rect {
+    Rect {
+        x: 20.0,
+        y: 30.0,
+        w: 6.0,
+        h: 6.0,
+    }
+}
+
+fn scene(items: Vec<DisplayItem>) -> Scene {
+    let mut scene = Scene::new();
+    items.into_iter().for_each(|item| {
+        scene.insert(item);
+    });
+    scene
+}
+
+fn pulsing(dot_fill: &str) -> Vec<DisplayItem> {
+    vec![
+        DisplayItem::PushQuadPulse(QuadPulse {
+            start_ms: 0,
+            period_ms: 1600,
+            min_opacity: 0.4,
+        }),
+        quad(dot(), dot_fill),
+        DisplayItem::PopQuadPulse,
+    ]
+}
+
+fn background() -> DisplayItem {
+    quad(
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 200.0,
+            h: 100.0,
+        },
+        "#101010",
+    )
+}
+
+fn lower(lowering: &mut Lowering, scene: &Scene, seconds: f64) -> Lowered {
+    aqua_transport::Lowering::lower(
+        lowering,
+        scene,
+        &LowerContext {
+            size: SIZE,
+            scale: SCALE,
+            now: Instant::from_secs_f64(seconds),
+        },
+    )
+}
+
+fn lifting() -> Lowering {
+    let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    lowering.lift_pulses(true);
+    lowering
+}
+
+fn quads(commands: &[PaintCommand]) -> Vec<aqua_graph::Quad> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::Quad(quad) => Some(*quad),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_pulse_nothing_paints_over_leaves_the_frame_for_a_compositor_layer_drawn_at_full_strength() {
+    let mut items = vec![background()];
+    items.extend(pulsing("#33cc66"));
+    let scene = scene(items);
+    let mut lowering = lifting();
+
+    let lowered = lower(&mut lowering, &scene, 0.8);
+
+    assert_eq!(
+        quads(&lowered.commands).len(),
+        1,
+        "only the background stays in the frame"
+    );
+    assert!(
+        !lowering.last_report().pulsing,
+        "the frame no longer animates for the pulse"
+    );
+    let [layer] = lowered.layers.as_slice() else {
+        panic!("one compositor layer, got {:?}", lowered.layers);
+    };
+    let device = Rect {
+        x: dot().x * SCALE,
+        y: dot().y * SCALE,
+        w: dot().w * SCALE,
+        h: dot().h * SCALE,
+    };
+    assert!(layer.origin[0] as f32 <= device.x && layer.origin[1] as f32 <= device.y);
+    assert!(
+        (layer.origin[0] as f32 + layer.extent.width as f32) >= device.right()
+            && (layer.origin[1] as f32 + layer.extent.height as f32) >= device.bottom()
+    );
+    let [painted] = quads(&layer.commands)[..] else {
+        panic!("the dot is the layer's only quad");
+    };
+    assert!(
+        (painted.fill.alpha - 1.0).abs() < 1e-6,
+        "the compositor applies the breathing, not the pixels"
+    );
+    assert!(
+        painted.bounds.x >= 0.0 && painted.bounds.y >= 0.0,
+        "layer content sits at the layer origin"
+    );
+    assert_eq!(layer.breathing.period_ms, 1600);
+    assert!((layer.breathing.floor - 0.4).abs() < 1e-6);
+}
+
+#[test]
+fn a_pulse_that_later_content_overlaps_keeps_breathing_inside_the_frame() {
+    let mut items = vec![background()];
+    items.extend(pulsing("#33cc66"));
+    items.push(quad(
+        Rect {
+            x: 22.0,
+            y: 28.0,
+            w: 40.0,
+            h: 20.0,
+        },
+        "#202020",
+    ));
+    let scene = scene(items);
+    let mut lowering = lifting();
+
+    lower(&mut lowering, &scene, 0.0);
+    let lowered = lower(&mut lowering, &scene, 0.8);
+
+    assert!(lowered.layers.is_empty());
+    assert!(lowering.last_report().pulsing);
+    let dot_alpha = quads(&lowered.commands)
+        .iter()
+        .find(|quad| (quad.bounds.x - dot().x * SCALE).abs() < 1.0)
+        .map(|quad| quad.fill.alpha)
+        .expect("the dot is drawn in the frame");
+    assert!(
+        (dot_alpha - 0.4).abs() < 1e-3,
+        "half a period in, the frame draws the dot at its floor"
+    );
+}
+
+#[test]
+fn a_clipped_pulse_carries_its_clip_to_the_compositor() {
+    let clip = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 23.0,
+        h: 100.0,
+    };
+    let mut items = vec![DisplayItem::PushClip {
+        bounds: clip,
+        radius: 0.0,
+    }];
+    items.extend(pulsing("#33cc66"));
+    items.push(DisplayItem::PopClip);
+    let mut lowering = lifting();
+
+    let lowered = lower(&mut lowering, &scene(items), 0.0);
+
+    let [layer] = lowered.layers.as_slice() else {
+        panic!("one compositor layer, got {:?}", lowered.layers);
+    };
+    let [left, top, right, bottom] = layer.clip.expect("the clip travels with the layer");
+    assert_eq!((left, top), (0, 0));
+    assert_eq!(right, (clip.right() * SCALE).ceil() as i32);
+    assert_eq!(bottom, (clip.bottom() * SCALE).ceil() as i32);
+}
+
+fn rounded(clip: Rect, opacity: f32) -> Vec<DisplayItem> {
+    let mut items = vec![
+        DisplayItem::PushClip {
+            bounds: clip,
+            radius: 8.0,
+        },
+        DisplayItem::PushOpacity(opacity),
+    ];
+    items.extend(pulsing("#33cc66"));
+    items.extend([DisplayItem::PopOpacity, DisplayItem::PopClip]);
+    items
+}
+
+#[test]
+fn a_pulse_inside_a_rounded_faded_panel_lifts_with_the_panel_fade_baked_in() {
+    let panel = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 120.0,
+        h: 90.0,
+    };
+    let mut lowering = lifting();
+
+    let lowered = lower(&mut lowering, &scene(rounded(panel, 0.5)), 0.0);
+
+    let [layer] = lowered.layers.as_slice() else {
+        panic!("one compositor layer, got {:?}", lowered.layers);
+    };
+    let [painted] = quads(&layer.commands)[..] else {
+        panic!("the dot is the layer's only quad");
+    };
+    assert!((painted.fill.alpha - 0.5).abs() < 1e-6);
+    assert!(!lowering.last_report().pulsing);
+}
+
+#[test]
+fn a_pulse_in_a_rounded_corner_or_without_compositor_support_stays_in_the_frame() {
+    let tight = Rect {
+        x: 16.0,
+        y: 26.0,
+        w: 80.0,
+        h: 60.0,
+    };
+    let mut lowering = lifting();
+    let lowered = lower(&mut lowering, &scene(rounded(tight, 1.0)), 0.0);
+    assert!(lowered.layers.is_empty(), "the corner would cut the dot");
+    assert!(lowering.last_report().pulsing);
+
+    let mut plain = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    let lowered = lower(&mut plain, &scene(pulsing("#33cc66")), 0.0);
+    assert!(lowered.layers.is_empty());
+    assert!(plain.last_report().pulsing);
+}
+
+#[test]
+fn a_recoloured_dot_produces_new_layer_content_while_an_unchanged_one_does_not() {
+    let mut lowering = lifting();
+    let green = scene(pulsing("#33cc66"));
+    let first = lower(&mut lowering, &green, 0.0);
+    let again = lower(&mut lowering, &green, 0.9);
+    let red = scene(pulsing("#cc3333"));
+    let recoloured = lower(&mut lowering, &red, 1.0);
+
+    assert_eq!(
+        first.layers, again.layers,
+        "time alone never changes layer content"
+    );
+    assert_ne!(first.layers[0].commands, recoloured.layers[0].commands);
+}

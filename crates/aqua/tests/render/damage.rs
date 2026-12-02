@@ -38,7 +38,7 @@ fn retained_buffer_repaint_expands_culling_across_blur_zones() {
             x: 30.0,
             y: 30.0,
             w: 510.0,
-            h: 318.0
+            h: 273.0
         }
     );
     assert_eq!(planner.repaint_bounds(expanded), expanded);
@@ -303,12 +303,22 @@ fn damage_that_reaches_a_backdrop_blur_widens_to_the_whole_blur_zone() {
     assert!(covers(
         &plan,
         Rect {
-            x: 200.0 - 48.0,
-            y: 200.0 - 48.0,
-            w: 50.0 + 96.0,
-            h: 50.0 + 96.0
+            x: 200.0 - 2.0,
+            y: 200.0 - 2.0,
+            w: 50.0 + 4.0,
+            h: 50.0 + 4.0
         }
     ));
+}
+
+#[test]
+fn damage_just_outside_a_backdrop_blur_leaves_the_glass_alone() {
+    let mut rig = rig();
+    rig.scene.insert(blur_at(200.0, 200.0));
+    settle(&mut rig, 1.0);
+    rig.scene.update(rig.blocks[0], block(210.0, 170.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(untouched(regions(&plan), 225.0, 230.0), "{plan:?}");
 }
 
 #[test]
@@ -458,10 +468,10 @@ fn a_pulse_behind_a_blur_repaints_the_whole_blur_zone_and_nothing_far_from_it() 
     settle(&mut rig, 1.0);
     let plan = settle(&mut rig, 1.0);
     let zone = Rect {
-        x: 290.0 - 48.0,
-        y: 190.0 - 48.0,
-        w: 50.0 + 96.0,
-        h: 50.0 + 96.0,
+        x: 290.0 - 2.0,
+        y: 190.0 - 2.0,
+        w: 50.0 + 4.0,
+        h: 50.0 + 4.0,
     };
     assert!(covers(&plan, zone));
     let Plan::Regions(regions) = &plan else {
@@ -629,10 +639,10 @@ fn damage_that_reaches_a_blur_a_shape_paints_widens_to_its_blur_zone() {
         covers(
             &plan,
             Rect {
-                x: 200.0 - 48.0,
-                y: 200.0 - 48.0,
-                w: 50.0 + 96.0,
-                h: 50.0 + 96.0
+                x: 200.0 - 2.0,
+                y: 200.0 - 2.0,
+                w: 50.0 + 4.0,
+                h: 50.0 + 4.0
             }
         ),
         "{plan:?}"
@@ -672,10 +682,10 @@ fn a_blur_a_shape_paints_under_its_own_transform_widens_damage_where_it_lands() 
         covers(
             &plan,
             Rect {
-                x: 200.0 - 48.0,
-                y: 200.0 - 48.0,
-                w: 50.0 + 96.0,
-                h: 50.0 + 96.0
+                x: 200.0 - 2.0,
+                y: 200.0 - 2.0,
+                w: 50.0 + 4.0,
+                h: 50.0 + 4.0
             }
         ),
         "{plan:?}"

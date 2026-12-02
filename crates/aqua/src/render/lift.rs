@@ -52,6 +52,14 @@ pub(super) enum Verdict {
     Covered(usize),
 }
 
+pub(super) fn layer_key(id: aqua_core::NodeId) -> LayerKey {
+    let raw = id.raw();
+    LayerKey {
+        index: raw.index,
+        generation: raw.generation,
+    }
+}
+
 pub(super) struct Lift {
     pub lifted: HashMap<LayerKey, f32>,
     pub verdicts: Vec<(LayerKey, Verdict)>,
@@ -187,11 +195,7 @@ pub(super) fn liftable_pulses(
     };
     let mut extents = None;
     for (position, (id, item)) in scene.ordered().enumerate() {
-        let raw = id.raw();
-        let key = LayerKey {
-            index: raw.index,
-            generation: raw.generation,
-        };
+        let key = layer_key(id);
         match (walk.pulse, item) {
             (Pulse::Outside, DisplayItem::PushQuadPulse(_)) => {
                 walk.pulse = match walk.eligible() {

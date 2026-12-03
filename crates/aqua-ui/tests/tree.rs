@@ -522,3 +522,36 @@ fn non_box_paint_round_trips_and_returns_to_default() {
     assert!(tree.set_paint(node, Paint::default()));
     assert_eq!(tree.paint(node), Some(Paint::default()));
 }
+
+#[test]
+fn a_canvas_respecified_in_place_keeps_one_registered_painter() {
+    use aqua_ui::tree::{hash_key, CanvasContent};
+    use aqua_ui::BoxContent;
+    let canvas = |width: f32| {
+        let mut spec = NodeSpec::new(
+            NodeKind::Canvas(CanvasContent { painter: None }),
+            LayoutStyle {
+                width: aqua_ui::style::Length::Px(width),
+                ..LayoutStyle::default()
+            },
+        );
+        spec.key = Some(hash_key("canvas"));
+        spec
+    };
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(NodeSpec::new(
+        NodeKind::Box(BoxContent::default()),
+        LayoutStyle::default(),
+    ));
+    for width in 1..=50u8 {
+        let ids = tree.sync_children(root, vec![canvas(f32::from(width))]);
+        tree.set_canvas_painter(ids[0], Box::new(|_| Vec::new()));
+        tree.compute_layout(Size::new(100.0, 100.0), &NaiveMeasurer)
+            .expect("the canvas lays out");
+    }
+    assert_eq!(
+        tree.footprint().canvas_painters,
+        1,
+        "a canvas that keeps its node keeps one painter"
+    );
+}

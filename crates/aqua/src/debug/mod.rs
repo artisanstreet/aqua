@@ -31,6 +31,12 @@ pub struct Watched {
 
 static DEBUG: OnceLock<Debug> = OnceLock::new();
 
+#[must_use]
+pub fn requested() -> bool {
+    std::env::var_os(PANEL_ENV).is_some_and(|value| value == "1")
+        || std::env::var_os(LOG_ENV).is_some_and(|path| !path.is_empty())
+}
+
 pub fn init_from_environment() -> bool {
     let panel = std::env::var_os(PANEL_ENV).is_some_and(|value| value == "1");
     let log = std::env::var_os(LOG_ENV)

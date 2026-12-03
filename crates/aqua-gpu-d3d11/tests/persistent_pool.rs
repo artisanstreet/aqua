@@ -127,3 +127,102 @@ fn a_different_shape_creates_a_fresh_texture_and_draining_empties_the_pool() {
     assert_eq!(textures.drain_pool(), 1);
     assert_eq!(textures.stats().pooled_bytes, 0);
 }
+
+const PAGE: Extent = Extent {
+    width: 1024,
+    height: 512,
+};
+
+fn page_contents(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext1,
+    textures: &PersistentTextures,
+    handle: u32,
+) -> Vec<u8> {
+    let entry = textures.get(TextureHandle(handle)).unwrap();
+    read_texture(device, context, &entry.texture, |bytes, pitch| {
+        (0..PAGE.height as usize)
+            .flat_map(|row| bytes[row * pitch..row * pitch + PAGE.width as usize].to_vec())
+            .collect()
+    })
+    .unwrap()
+}
+
+fn picture(width: u32, height: u32) -> Vec<u8> {
+    (0..height)
+        .flat_map(|y| (0..width).map(move |x| ((x * 7 + y * 13) % 251) as u8 + 1))
+        .collect()
+}
+
+#[test]
+fn a_large_picture_lands_exactly_where_it_was_placed() {
+    let (device, context) = device();
+    let mut textures = PersistentTextures::new(&device);
+    let (x, y, width, height) = (100, 40, 600, 450);
+    textures
+        .apply(
+            &context,
+            &batch(vec![
+                (1, create(PAGE)),
+                (
+                    1,
+                    TextureOp::Write {
+                        region: TextureRegion {
+                            x,
+                            y,
+                            extent: Extent { width, height },
+                        },
+                        data: picture(width, height),
+                    },
+                ),
+            ]),
+        )
+        .unwrap();
+    let page = page_contents(&device, &context, &textures, 1);
+    let expected = picture(width, height);
+    for row in 0..PAGE.height {
+        for column in 0..PAGE.width {
+            let inside = (x..x + width).contains(&column) && (y..y + height).contains(&row);
+            let want = match inside {
+                true => expected[((row - y) * width + (column - x)) as usize],
+                false => 0,
+            };
+            assert_eq!(
+                page[(row * PAGE.width + column) as usize],
+                want,
+                "texel {column},{row}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_large_released_page_is_reused_clean() {
+    let (device, context) = device();
+    let mut textures = PersistentTextures::new(&device);
+    textures
+        .apply(
+            &context,
+            &batch(vec![
+                (1, create(PAGE)),
+                (
+                    1,
+                    TextureOp::Write {
+                        region: TextureRegion {
+                            x: 0,
+                            y: 0,
+                            extent: PAGE,
+                        },
+                        data: picture(PAGE.width, PAGE.height),
+                    },
+                ),
+                (1, TextureOp::Release),
+                (2, create(PAGE)),
+            ]),
+        )
+        .unwrap();
+    assert_eq!(textures.stats().reused, 1);
+    assert!(page_contents(&device, &context, &textures, 2)
+        .iter()
+        .all(|byte| *byte == 0));
+}

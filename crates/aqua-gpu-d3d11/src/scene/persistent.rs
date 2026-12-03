@@ -39,6 +39,20 @@ pub struct PersistentTextures {
 }
 
 const SMALL_PAGE_BYTES: u64 = 512 * 1024;
+const STAGED_WRITE_BYTES: u64 = 256 * 1024;
+
+#[derive(Clone, Copy)]
+struct Placement {
+    x: u32,
+    y: u32,
+    extent: Extent,
+}
+
+#[derive(Clone, Copy)]
+enum Texels<'a> {
+    Copied(&'a [u8]),
+    Cleared,
+}
 
 fn texture_label(extent: Extent, format: TextureFormat) -> &'static str {
     let large = texture_bytes(extent, format) > SMALL_PAGE_BYTES;
@@ -123,29 +137,28 @@ impl PersistentTextures {
         handle: TextureHandle,
         extent: Extent,
         format: TextureFormat,
-    ) -> Option<Entry> {
+    ) -> Result<Option<Entry>, Error> {
         let in_place = self
             .entries
             .get(&handle)
             .is_some_and(|entry| entry.extent == extent && entry.format == format);
-        let entry = match in_place {
-            true => self.entries.remove(&handle)?,
-            false => self.pool.take(&(extent, format))?,
+        let taken = match in_place {
+            true => self.entries.remove(&handle),
+            false => self.pool.take(&(extent, format)),
         };
-        let pitch = extent.width as u64 * format.bytes_per_texel();
-        let zeros = vec![0u8; (pitch * extent.height as u64) as usize];
-        unsafe {
-            context.UpdateSubresource(
-                &entry.texture,
-                0,
-                None,
-                zeros.as_ptr() as *const _,
-                pitch as u32,
-                0,
-            )
+        let Some(entry) = taken else {
+            return Ok(None);
         };
+        write_texels(
+            &self.device,
+            context,
+            &entry.texture,
+            Placement { x: 0, y: 0, extent },
+            format.bytes_per_texel(),
+            Texels::Cleared,
+        )?;
         self.reused += 1;
-        Some(entry)
+        Ok(Some(entry))
     }
 
     fn create(
@@ -160,7 +173,7 @@ impl PersistentTextures {
         if extent.width == 0 || extent.height == 0 {
             return Err(Error::Texture("persistent texture has an empty extent"));
         }
-        if let Some(entry) = self.reuse(context, handle, extent, format) {
+        if let Some(entry) = self.reuse(context, handle, extent, format)? {
             if let Some(replaced) = self.entries.insert(handle, entry) {
                 self.retire(replaced);
             }
@@ -247,24 +260,18 @@ impl PersistentTextures {
                     if extent.width == 0 || extent.height == 0 {
                         continue;
                     }
-                    let target = D3D11_BOX {
-                        left: region.x,
-                        top: region.y,
-                        front: 0,
-                        right: region.x + extent.width,
-                        bottom: region.y + extent.height,
-                        back: 1,
-                    };
-                    unsafe {
-                        context.UpdateSubresource(
-                            &entry.texture,
-                            0,
-                            Some(&target),
-                            data.as_ptr() as *const _,
-                            (extent.width as u64 * bytes) as u32,
-                            0,
-                        )
-                    };
+                    write_texels(
+                        &self.device,
+                        context,
+                        &entry.texture,
+                        Placement {
+                            x: region.x,
+                            y: region.y,
+                            extent,
+                        },
+                        bytes,
+                        Texels::Copied(data),
+                    )?;
                     written += data.len() as u64;
                 }
             }
@@ -272,4 +279,99 @@ impl PersistentTextures {
         self.uploaded_bytes += written;
         Ok(written)
     }
+}
+
+fn write_texels(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext1,
+    texture: &ID3D11Texture2D,
+    placement: Placement,
+    texel_bytes: u64,
+    texels: Texels,
+) -> Result<(), Error> {
+    let row = placement.extent.width as u64 * texel_bytes;
+    match row * placement.extent.height as u64 >= STAGED_WRITE_BYTES {
+        true => write_staged(device, context, texture, placement, row as usize, texels),
+        false => {
+            write_direct(context, texture, placement, row, texels);
+            Ok(())
+        }
+    }
+}
+
+fn write_direct(
+    context: &ID3D11DeviceContext1,
+    texture: &ID3D11Texture2D,
+    placement: Placement,
+    row: u64,
+    texels: Texels,
+) {
+    let target = D3D11_BOX {
+        left: placement.x,
+        top: placement.y,
+        front: 0,
+        right: placement.x + placement.extent.width,
+        bottom: placement.y + placement.extent.height,
+        back: 1,
+    };
+    let cleared;
+    let data = match texels {
+        Texels::Copied(data) => data,
+        Texels::Cleared => {
+            cleared = vec![0u8; (row * placement.extent.height as u64) as usize];
+            &cleared
+        }
+    };
+    unsafe {
+        context.UpdateSubresource(
+            texture,
+            0,
+            Some(&target),
+            data.as_ptr() as *const _,
+            row as u32,
+            0,
+        )
+    };
+}
+
+fn write_staged(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext1,
+    texture: &ID3D11Texture2D,
+    placement: Placement,
+    row: usize,
+    texels: Texels,
+) -> Result<(), Error> {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    unsafe { texture.GetDesc(&mut desc) };
+    let staging_desc = D3D11_TEXTURE2D_DESC {
+        Width: placement.extent.width,
+        Height: placement.extent.height,
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+        MiscFlags: 0,
+        ..desc
+    };
+    let mut staging = None;
+    unsafe { device.CreateTexture2D(&staging_desc, None, Some(&mut staging))? };
+    let staging: ID3D11Texture2D = staging.ok_or(Error::NoAdapter)?;
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    unsafe { context.Map(&staging, 0, D3D11_MAP_WRITE, 0, Some(&mut mapped))? };
+    let base = mapped.pData.cast::<u8>();
+    let pitch = mapped.RowPitch as usize;
+    for line in 0..placement.extent.height as usize {
+        let destination = unsafe { base.add(line * pitch) };
+        match texels {
+            Texels::Copied(data) => unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr().add(line * row), destination, row)
+            },
+            Texels::Cleared => unsafe { std::ptr::write_bytes(destination, 0, row) },
+        }
+    }
+    unsafe {
+        context.Unmap(&staging, 0);
+        context.CopySubresourceRegion(texture, 0, placement.x, placement.y, 0, &staging, 0, None);
+    }
+    Ok(())
 }

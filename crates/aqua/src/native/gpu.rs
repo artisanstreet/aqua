@@ -148,6 +148,11 @@ fn stage_nth(label: &str, counter: &std::sync::atomic::AtomicU32, limit: u32) {
 
 fn window_options() -> WindowOptions {
     let options = WindowOptions::from_env();
+    #[cfg(windows)]
+    let options = WindowOptions {
+        gpu_timing: crate::profile::requested(),
+        ..options
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,

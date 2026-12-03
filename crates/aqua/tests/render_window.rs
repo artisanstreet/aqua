@@ -23,6 +23,7 @@ use test_window::TestWindow;
 fn options() -> WindowOptions {
     WindowOptions {
         device: DeviceOptions::default().with_preference(AdapterPreference::HighPerformance),
+        gpu_timing: true,
         ..WindowOptions::default()
     }
 }

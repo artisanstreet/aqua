@@ -42,6 +42,7 @@ fn present_on(info: &AdapterInfo) -> (bool, u64, u64) {
     let mut backend = WindowBackend::new(WindowOptions {
         device: options(preference).device,
         mirror_textures: false,
+        gpu_timing: false,
     })
     .unwrap_or_else(|error| panic!("{} must open: {error}", info.name));
     assert_eq!(backend.capabilities().adapter, info.name);
@@ -131,6 +132,7 @@ fn the_integrated_adapter_presents_and_matches_the_reference() {
     let mut backend = WindowBackend::new(WindowOptions {
         device: options(AdapterPreference::Luid(integrated.luid)).device,
         mirror_textures: false,
+        gpu_timing: false,
     })
     .expect("integrated adapter opens");
     assert_eq!(backend.capabilities().adapter, integrated.name);

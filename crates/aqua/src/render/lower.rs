@@ -27,7 +27,9 @@ use aqua_text::residency::GlyphResolver;
 use aqua_text::runs::RunId;
 use aqua_text::slug::{SlugCache, SlugStore, StoreLookup, STORE_HANDLE};
 use aqua_text::{SharedFonts, SharedRuns};
-use aqua_transport::{LowerContext, Lowered as Commands, TrimRequest};
+use aqua_transport::{
+    Breathing, LayerKey, LowerContext, Lowered as Commands, PulseLayer, TrimRequest,
+};
 
 use super::affine::Affine;
 use super::color;
@@ -109,6 +111,7 @@ impl LowerReport {
         LastLowering {
             settled: self.pending == 0,
             moving_shapes: &self.moving_shapes,
+            lifted: &[],
         }
     }
 
@@ -373,6 +376,74 @@ struct Walk {
     lifted: bool,
     cull: Option<Rect>,
     clips: Vec<Rect>,
+    layer: Option<LayerBuild>,
+    layers: Vec<PulseLayer>,
+}
+
+struct LayerBox {
+    bounds: Rect,
+    radii: Radii,
+    paint: Option<Paint>,
+    border: Option<Border>,
+}
+
+struct LayerBuild {
+    key: LayerKey,
+    breathing: Breathing,
+    clip: Option<Rect>,
+    opacity: f32,
+    boxes: Vec<LayerBox>,
+}
+
+impl LayerBuild {
+    fn finish(self) -> Option<PulseLayer> {
+        let painted = self
+            .boxes
+            .iter()
+            .map(|layer| layer.bounds)
+            .reduce(Rect::union)?
+            .inflate(1.0);
+        let left = painted.x.floor();
+        let top = painted.y.floor();
+        let right = painted.right().ceil();
+        let bottom = painted.bottom().ceil();
+        let visible = self.clip.map_or(painted, |clip| clip.intersect(painted));
+        if visible.is_empty() || right <= left || bottom <= top {
+            return None;
+        }
+        let mut commands = Vec::with_capacity(self.boxes.len() * 2);
+        for layer in self.boxes {
+            let bounds = Rect {
+                x: layer.bounds.x - left,
+                y: layer.bounds.y - top,
+                ..layer.bounds
+            };
+            let paint = layer.paint.map(|paint| scale_paint(paint, self.opacity));
+            let border = layer.border.map(|border| Border {
+                color: with_factor(border.color, self.opacity),
+                ..border
+            });
+            shape::emit_box(&mut commands, bounds, layer.radii, paint, border);
+        }
+        Some(PulseLayer {
+            key: self.key,
+            origin: [left as i32, top as i32],
+            extent: aqua_graph::Extent {
+                width: (right - left) as u32,
+                height: (bottom - top) as u32,
+            },
+            clip: self.clip.map(|clip| {
+                [
+                    clip.x.floor() as i32,
+                    clip.y.floor() as i32,
+                    clip.right().ceil() as i32,
+                    clip.bottom().ceil() as i32,
+                ]
+            }),
+            breathing: self.breathing,
+            commands,
+        })
+    }
 }
 
 impl Walk {
@@ -426,6 +497,8 @@ impl Walk {
             lifted: false,
             cull: None,
             clips: context.clip.into_iter().collect(),
+            layer: None,
+            layers: Vec::new(),
         }
     }
 
@@ -464,6 +537,15 @@ impl Walk {
         paint: Option<Paint>,
         border: Option<Border>,
     ) {
+        if let Some(layer) = self.layer.as_mut() {
+            layer.boxes.push(LayerBox {
+                bounds,
+                radii,
+                paint,
+                border,
+            });
+            return;
+        }
         if !self.hidden(bounds, 0.0) {
             shape::emit_box(&mut self.out, bounds, radii, paint, border);
         }
@@ -538,6 +620,9 @@ impl Walk {
     }
 
     fn pulse_factor(&mut self) -> f32 {
+        if self.layer.is_some() {
+            return 1.0;
+        }
         match self.pulses.last().copied() {
             Some(factor) => {
                 self.report.pulsing = true;
@@ -593,6 +678,10 @@ pub struct Lowering {
     span_frame: u64,
     slug_generation: u64,
     diag_seen: FastMap<aqua_core::NodeId, u64>,
+    lift_pulses: bool,
+    liftable: HashMap<LayerKey, f32>,
+    lift_key: Option<Option<u64>>,
+    layers: Vec<PulseLayer>,
 }
 
 fn residency_config() -> ResidencyConfig {
@@ -811,6 +900,10 @@ impl Lowering {
             span_frame: 0,
             slug_generation: 0,
             diag_seen: FastMap::default(),
+            lift_pulses: false,
+            liftable: HashMap::new(),
+            lift_key: None,
+            layers: Vec::new(),
         }
     }
 
@@ -923,6 +1016,52 @@ impl Lowering {
         &self.residency
     }
 
+    pub fn lifted_pulses(&mut self, scene: &Scene) -> Vec<LayerKey> {
+        self.refresh_lift(scene);
+        self.liftable.keys().copied().collect()
+    }
+
+    fn refresh_lift(&mut self, scene: &Scene) {
+        let wanted = self.lift_pulses && self.transition.is_none();
+        let key = wanted.then(|| scene.revision());
+        if self.lift_key == Some(key) {
+            return;
+        }
+        self.lift_key = Some(key);
+        self.liftable = match wanted {
+            true => {
+                let runs = self.runs.clone();
+                let lift = super::lift::liftable_pulses(scene, &mut || {
+                    super::damage::ink_extents(scene, &runs)
+                });
+                crate::profile::note(|| {
+                    let named = |position: usize| {
+                        scene
+                            .item_at(position)
+                            .map_or("gone", |(_, item)| kind_name(item))
+                    };
+                    let verdicts: Vec<String> = lift
+                        .verdicts
+                        .iter()
+                        .map(|(key, verdict)| {
+                            let reason = match verdict {
+                                super::lift::Verdict::Holds(at) => format!("holds {}", named(*at)),
+                                super::lift::Verdict::Covered(at) => {
+                                    format!("covered by {}", named(*at))
+                                }
+                                other => format!("{other:?}"),
+                            };
+                            format!("{}:{} {reason}", key.index, key.generation)
+                        })
+                        .collect();
+                    format!("lift={verdicts:?}")
+                });
+                lift.lifted
+            }
+            false => HashMap::new(),
+        };
+    }
+
     pub fn set_cull(&mut self, region: Option<Rect>) {
         self.cull = region;
     }
@@ -978,7 +1117,10 @@ impl Lowering {
                 (false, false) => self.cull,
                 _ => None,
             },
+            layer: None,
+            layers: Vec::new(),
         };
+        self.refresh_lift(scene);
         let profiled = crate::profile::enabled();
         let mut kinds: std::collections::BTreeMap<&'static str, (u32, u64)> = Default::default();
         if profiled {
@@ -1085,6 +1227,7 @@ impl Lowering {
             position += 1;
         }
         walk.recordings.clear();
+        self.layers = std::mem::take(&mut walk.layers);
         let loop_us = loop_started.elapsed().as_micros();
         while let Some(kind) = walk.open.pop() {
             walk.out.push(match kind {
@@ -2145,6 +2288,35 @@ impl Lowering {
                 });
                 walk.out.push(PaintCommand::PopCustomEffect);
                 walk.report.shader_animation |= *animated && self.shader_time.is_none();
+            }
+            DisplayItem::PushQuadPulse(pulse)
+                if self.liftable.contains_key(&LayerKey {
+                    index: walk.item.0,
+                    generation: walk.item.1,
+                }) =>
+            {
+                let key = LayerKey {
+                    index: walk.item.0,
+                    generation: walk.item.1,
+                };
+                walk.layer = Some(LayerBuild {
+                    opacity: self.liftable[&key],
+                    key: LayerKey {
+                        index: walk.item.0,
+                        generation: walk.item.1,
+                    },
+                    breathing: Breathing {
+                        period_ms: pulse.period_ms,
+                        floor: pulse.min_opacity,
+                    },
+                    clip: walk.clips.last().copied(),
+                    boxes: Vec::new(),
+                });
+            }
+            DisplayItem::PopQuadPulse if walk.layer.is_some() => {
+                if let Some(layer) = walk.layer.take().and_then(LayerBuild::finish) {
+                    walk.layers.push(layer);
+                }
             }
             DisplayItem::PushQuadPulse(pulse) => {
                 let cycle = Cycle::Pulse {
@@ -3330,7 +3502,12 @@ impl aqua_transport::Lowering for Lowering {
             approximated: report.approximated,
             glyphs: report.glyphs,
             text_tone: self.text_tone(),
+            layers: std::mem::take(&mut self.layers),
         }
+    }
+
+    fn lift_pulses(&mut self, lift: bool) {
+        self.lift_pulses = lift;
     }
 
     fn sync(&mut self) {

@@ -11,6 +11,8 @@ mod attach_win32;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub(crate) mod gpu;
 #[cfg(windows)]
+mod overlay;
+#[cfg(windows)]
 mod hook;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod inspector;

@@ -18,8 +18,8 @@ pub use inspector::{
     InspectorSnapshot,
 };
 pub use lower::{
-    lower_items, Breathing, GeometryLowering, LayerKey, LowerContext, Lowered, Lowering,
-    PulseLayer, TrimRequest,
+    lower_items, Breathing, GeometryLowering, LayerKey, LayerMotion, LowerContext, Lowered,
+    Lowering, MotionLayer, TrimRequest,
 };
 pub use ring::{channel, channel_with_notify, Notify, Receiver, RecvError, SendError, Sender};
 pub use thread::{spawn_render_thread, spawn_render_thread_with, RenderHost, RenderThread};

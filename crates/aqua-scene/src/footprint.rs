@@ -87,6 +87,7 @@ fn is_group_open(item: &DisplayItem) -> bool {
             | DisplayItem::PushHslaTextSelection(_)
             | DisplayItem::PushSourceHslTextColor(_)
             | DisplayItem::PushQuadPulse(_)
+            | DisplayItem::PushSpin(_)
     )
 }
 
@@ -102,6 +103,7 @@ fn is_group_close(item: &DisplayItem) -> bool {
             | DisplayItem::PopHslaTextSelection
             | DisplayItem::PopSourceHslTextColor
             | DisplayItem::PopQuadPulse
+            | DisplayItem::PopSpin
     )
 }
 

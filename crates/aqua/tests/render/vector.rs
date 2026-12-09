@@ -835,3 +835,48 @@ fn rotating_an_svg_icon_turns_its_curves_with_it() {
         );
     }
 }
+
+#[test]
+fn a_spinner_drawn_in_the_frame_turns_a_quarter_in_a_quarter_period() {
+    use aqua_core::scene::Spin;
+    use aqua_core::{DisplayItem, Size};
+    use aqua_protocol::Instant;
+    use aqua_scene::Scene;
+    use aqua_text::{SharedFonts, SharedRuns};
+    let mut scene = Scene::new();
+    scene.insert(DisplayItem::PushSpin(Spin {
+        center: Point::new(40.0, 40.0),
+        period_ms: 1000,
+    }));
+    scene.insert(DisplayItem::SvgMask {
+        bounds: Rect {
+            x: 20.0,
+            y: 20.0,
+            w: 40.0,
+            h: 40.0,
+        },
+        source: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\"><rect x=\"0\" y=\"0\" width=\"20\" height=\"20\" fill=\"#fff\"/></svg>".into(),
+        tint: None,
+        opacity: 1.0,
+    });
+    scene.insert(DisplayItem::PopSpin);
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let size = Size { w: 80.0, h: 80.0 };
+    for mut painter in super::support::painters(&fonts, &runs) {
+        let lit = |frame: &super::support::Frame, x: usize, y: usize| frame.pixel(x, y)[3] > 128;
+        let first = painter.paint_at(&scene, size, 1.0, Instant::from_secs_f64(3.0));
+        assert!(painter.report.spinning, "{}", painter.label);
+        assert!(
+            lit(&first, 30, 30) && !lit(&first, 50, 30),
+            "{}",
+            painter.label
+        );
+        let quarter = painter.paint_at(&scene, size, 1.0, Instant::from_secs_f64(3.25));
+        assert!(
+            !lit(&quarter, 30, 30) && lit(&quarter, 50, 30),
+            "{}: a quarter period turns the icon a quarter",
+            painter.label
+        );
+    }
+}

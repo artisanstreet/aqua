@@ -44,6 +44,7 @@ impl Repaint {
     ) -> Self {
         let shader_only = report.shader_animation
             && !report.pulsing
+            && !report.spinning
             && !report.shimmering
             && !report.shape_animation;
         let still = report
@@ -173,7 +174,7 @@ type Release<B> = Box<dyn FnMut(&mut B)>;
 type Pressure<B> = Box<dyn FnMut(&mut B) -> bool>;
 type Visibility<B> = Box<dyn FnMut(&mut B, bool) -> bool>;
 type MemoryPlot<B> = Box<dyn FnMut(&B)>;
-type Layers<B> = Box<dyn FnMut(&mut B, Vec<aqua_transport::PulseLayer>) -> Result<(), GpuError>>;
+type Layers<B> = Box<dyn FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError>>;
 
 struct DamageStage {
     planner: DamagePlanner,
@@ -242,7 +243,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
 
     pub fn with_layers(
         mut self,
-        layers: impl FnMut(&mut B, Vec<aqua_transport::PulseLayer>) -> Result<(), GpuError> + 'static,
+        layers: impl FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError> + 'static,
     ) -> Self {
         aqua_transport::Lowering::lift_pulses(self.host.lowering_mut(), true);
         self.layers = Some(Box::new(layers));
@@ -587,8 +588,12 @@ impl<B: GpuBackend<Error = GpuError> + 'static> FrameTarget for GpuFrames<B> {
         let transition = self.host.lowering().transition_active();
         crate::profile::note(|| {
             format!(
-                "animation=pulse:{},shader:{},shimmer:{},transition:{}",
-                report.pulsing, report.shader_animation, report.shimmering, transition
+                "animation=pulse:{},spin:{},shader:{},shimmer:{},transition:{}",
+                report.pulsing,
+                report.spinning,
+                report.shader_animation,
+                report.shimmering,
+                transition
             )
         });
         Repaint::from_report(report, transition, self.repaint_ratio)

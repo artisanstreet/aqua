@@ -1,6 +1,6 @@
 use aqua::render::lower::Lowering;
 use aqua_core::geometry::{CornerRadii, Insets, Rect};
-use aqua_core::scene::{DisplayItem, QuadPulse};
+use aqua_core::scene::{DisplayItem, QuadPulse, Spin};
 use aqua_core::{Oklch, Size};
 use aqua_graph::PaintCommand;
 use aqua_protocol::Instant;
@@ -134,8 +134,11 @@ fn a_pulse_nothing_paints_over_leaves_the_frame_for_a_compositor_layer_drawn_at_
         painted.bounds.x >= 0.0 && painted.bounds.y >= 0.0,
         "layer content sits at the layer origin"
     );
-    assert_eq!(layer.breathing.period_ms, 1600);
-    assert!((layer.breathing.floor - 0.4).abs() < 1e-6);
+    let aqua_transport::LayerMotion::Breathing(breathing) = layer.motion else {
+        panic!("a pulse layer breathes, got {:?}", layer.motion);
+    };
+    assert_eq!(breathing.period_ms, 1600);
+    assert!((breathing.floor - 0.4).abs() < 1e-6);
 }
 
 #[test]
@@ -265,4 +268,93 @@ fn a_recoloured_dot_produces_new_layer_content_while_an_unchanged_one_does_not()
         "time alone never changes layer content"
     );
     assert_ne!(first.layers[0].commands, recoloured.layers[0].commands);
+}
+
+const TURNING_ICON: Rect = Rect {
+    x: 40.0,
+    y: 20.0,
+    w: 24.0,
+    h: 24.0,
+};
+
+fn turning(period_ms: u32) -> Vec<DisplayItem> {
+    vec![
+        DisplayItem::PushSpin(Spin {
+            center: TURNING_ICON.center(),
+            period_ms,
+        }),
+        DisplayItem::SvgMask {
+            bounds: TURNING_ICON,
+            source: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect width=\"12\" height=\"12\" fill=\"#fff\"/></svg>".into(),
+            tint: None,
+            opacity: 1.0,
+        },
+        DisplayItem::PopSpin,
+    ]
+}
+
+#[test]
+fn a_spinner_nothing_paints_over_turns_in_the_compositor_around_its_own_centre() {
+    let mut items = vec![background()];
+    items.extend(turning(900));
+    let mut lowering = lifting();
+
+    let lowered = lower(&mut lowering, &scene(items), 0.3);
+
+    assert!(
+        !lowering.last_report().spinning,
+        "the frame no longer animates for the spinner"
+    );
+    assert!(
+        lowered
+            .commands
+            .iter()
+            .all(|command| !matches!(command, PaintCommand::Slug(_))),
+        "the icon left the frame"
+    );
+    let [layer] = lowered.layers.as_slice() else {
+        panic!("one compositor layer, got {:?}", lowered.layers);
+    };
+    let aqua_transport::LayerMotion::Turning { period_ms, center } = layer.motion else {
+        panic!("a spinner turns, got {:?}", layer.motion);
+    };
+    assert_eq!(period_ms, 900);
+    let device_center = [
+        TURNING_ICON.center().x * SCALE,
+        TURNING_ICON.center().y * SCALE,
+    ];
+    assert!((layer.origin[0] as f32 + center[0] - device_center[0]).abs() < 1e-3);
+    assert!((layer.origin[1] as f32 + center[1] - device_center[1]).abs() < 1e-3);
+    let corner_reach = TURNING_ICON.w * SCALE * std::f32::consts::FRAC_1_SQRT_2;
+    assert!(
+        center[0] >= corner_reach
+            && center[1] >= corner_reach
+            && layer.extent.width as f32 - center[0] >= corner_reach
+            && layer.extent.height as f32 - center[1] >= corner_reach,
+        "the icon's corners stay inside the layer at every angle: {layer:?}"
+    );
+    assert!(lowered
+        .layers
+        .iter()
+        .flat_map(|layer| &layer.commands)
+        .any(|command| matches!(command, PaintCommand::Slug(_))));
+}
+
+#[test]
+fn a_spinner_that_later_content_overlaps_turns_inside_the_frame() {
+    let mut items = turning(1000);
+    items.push(quad(
+        Rect {
+            x: 50.0,
+            y: 30.0,
+            w: 30.0,
+            h: 30.0,
+        },
+        "#202020",
+    ));
+    let mut lowering = lifting();
+
+    lower(&mut lowering, &scene(items), 0.0);
+
+    assert!(lowering.last_report().spinning);
 }

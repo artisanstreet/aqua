@@ -3402,6 +3402,26 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                     ..*image
                 })),
             }),
+            PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
+                store: run.store,
+                glyphs: run
+                    .glyphs
+                    .iter()
+                    .map(|glyph| {
+                        let origin = lift.apply(Point::new(glyph.origin[0], glyph.origin[1]));
+                        SlugInstance {
+                            origin: [origin.x, origin.y],
+                            linear: glyph.linear.then(linear),
+                            clip: glyph.clip.map(|clip| {
+                                approximated += 1;
+                                Rect::transform(clip, lift)
+                            }),
+                            ..*glyph
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .into(),
+            })),
             PaintCommand::Shadow(shadow) => {
                 approximated += 1;
                 let offset = linear.apply(shadow.offset);

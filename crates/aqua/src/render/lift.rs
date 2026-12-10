@@ -103,6 +103,12 @@ pub(super) fn swept(painted: Rect, center: Point) -> Rect {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Inner {
+    translations: usize,
+    opacities: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Pulse {
     Outside,
@@ -112,8 +118,24 @@ enum Pulse {
         reach: Option<Rect>,
         opacity: f32,
         rounded: usize,
+        inner: Inner,
     },
     Rejected(Motion),
+}
+
+impl Pulse {
+    fn nest(&mut self, change: impl FnOnce(&mut Inner)) {
+        match self {
+            Pulse::Collecting { inner, .. } => change(inner),
+            Pulse::Outside | Pulse::Rejected(_) => {
+                unreachable!("only a collecting pulse opens inner scopes")
+            }
+        }
+    }
+}
+
+fn is_translation(local: &Transform2D) -> bool {
+    local.a == 1.0 && local.d == 1.0 && local.b == 0.0 && local.c == 0.0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -192,6 +214,7 @@ impl Walk {
                     .iter()
                     .filter(|scope| matches!(scope, Scope::Rounded { .. }))
                     .count(),
+                inner: Inner::default(),
             },
             false => {
                 self.verdicts
@@ -344,13 +367,43 @@ pub(super) fn liftable_pulses(
                     reach,
                     opacity,
                     rounded,
+                    inner,
                 },
                 closing,
                 None,
-            ) if motion.closed_by(closing) => {
+            ) if motion.closed_by(closing) && inner == Inner::default() => {
                 walk.pulse = Pulse::Outside;
                 walk.leave_motion(motion);
                 walk.finish(key, motion, reach, opacity, rounded);
+                continue;
+            }
+            (Pulse::Collecting { .. }, DisplayItem::PushTransform(local), None)
+                if is_translation(local) =>
+            {
+                walk.worlds.push(local.then(walk.world()));
+                walk.open(Scope::Transform);
+                walk.pulse.nest(|inner| inner.translations += 1);
+                continue;
+            }
+            (Pulse::Collecting { inner, .. }, DisplayItem::PopTransform, None)
+                if inner.translations > 0 =>
+            {
+                walk.close(Scope::Transform.kind());
+                walk.pulse.nest(|inner| inner.translations -= 1);
+                continue;
+            }
+            (Pulse::Collecting { .. }, DisplayItem::PushOpacity(value), None)
+                if (*value - 1.0).abs() <= f32::EPSILON =>
+            {
+                walk.open(Scope::Opacity(*value));
+                walk.pulse.nest(|inner| inner.opacities += 1);
+                continue;
+            }
+            (Pulse::Collecting { inner, .. }, DisplayItem::PopOpacity, None)
+                if inner.opacities > 0 =>
+            {
+                walk.close(Scope::Opacity(1.0).kind());
+                walk.pulse.nest(|inner| inner.opacities -= 1);
                 continue;
             }
             (Pulse::Rejected(motion), closing, None) if motion.closed_by(closing) => {
@@ -365,6 +418,7 @@ pub(super) fn liftable_pulses(
                     reach,
                     opacity,
                     rounded,
+                    inner,
                 },
                 held,
                 None,
@@ -380,6 +434,7 @@ pub(super) fn liftable_pulses(
                     },
                     opacity,
                     rounded,
+                    inner,
                 };
                 continue;
             }

@@ -142,6 +142,73 @@ fn a_pulse_nothing_paints_over_leaves_the_frame_for_a_compositor_layer_drawn_at_
 }
 
 #[test]
+fn a_pulse_wrapping_its_dot_in_a_translation_and_a_full_opacity_group_still_lifts() {
+    let scene = scene(vec![
+        background(),
+        DisplayItem::PushQuadPulse(QuadPulse {
+            start_ms: 0,
+            period_ms: 1600,
+            min_opacity: 0.4,
+        }),
+        DisplayItem::PushTransform(aqua_core::Transform2D::translate(10.0, 5.0)),
+        DisplayItem::PushOpacity(1.0),
+        quad(dot(), "#33cc66"),
+        DisplayItem::PopOpacity,
+        DisplayItem::PopTransform,
+        DisplayItem::PopQuadPulse,
+    ]);
+    let mut lowering = lifting();
+
+    let lowered = lower(&mut lowering, &scene, 0.8);
+
+    assert_eq!(
+        quads(&lowered.commands).len(),
+        1,
+        "only the background stays in the frame"
+    );
+    assert!(!lowering.last_report().pulsing);
+    let [layer] = lowered.layers.as_slice() else {
+        panic!("one compositor layer, got {:?}", lowered.layers);
+    };
+    let moved = (dot().x + 10.0) * SCALE;
+    assert!(
+        layer.origin[0] as f32 <= moved
+            && layer.origin[0] as f32 + layer.extent.width as f32 >= moved + dot().w * SCALE,
+        "the layer covers the translated dot"
+    );
+}
+
+#[test]
+fn a_pulse_wrapping_its_dot_in_a_scaled_or_faded_group_stays_in_the_frame() {
+    for (push, pop) in [
+        (
+            DisplayItem::PushTransform(aqua_core::Transform2D::scale(2.0, 2.0)),
+            DisplayItem::PopTransform,
+        ),
+        (DisplayItem::PushOpacity(0.5), DisplayItem::PopOpacity),
+    ] {
+        let scene = scene(vec![
+            background(),
+            DisplayItem::PushQuadPulse(QuadPulse {
+                start_ms: 0,
+                period_ms: 1600,
+                min_opacity: 0.4,
+            }),
+            push,
+            quad(dot(), "#33cc66"),
+            pop,
+            DisplayItem::PopQuadPulse,
+        ]);
+        let mut lowering = lifting();
+
+        let lowered = lower(&mut lowering, &scene, 0.8);
+
+        assert!(lowered.layers.is_empty());
+        assert!(lowering.last_report().pulsing);
+    }
+}
+
+#[test]
 fn a_pulse_that_later_content_overlaps_keeps_breathing_inside_the_frame() {
     let mut items = vec![background()];
     items.extend(pulsing("#33cc66"));

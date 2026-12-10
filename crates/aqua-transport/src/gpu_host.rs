@@ -167,6 +167,7 @@ pub struct GpuRenderHost<B: GpuBackend<Error = GpuError>, L: Lowering, C: Clock>
     retained: RetainedPlan,
     plans_built: u64,
     plans_reused: u64,
+    layers: Option<Vec<crate::MotionLayer>>,
 }
 
 fn extent_of(size: Size, scale: f32) -> Extent {
@@ -206,6 +207,7 @@ where
             retained: RetainedPlan::default(),
             plans_built: 0,
             plans_reused: 0,
+            layers: None,
         }
     }
 
@@ -253,6 +255,10 @@ where
 
     pub fn lowering_mut(&mut self) -> &mut L {
         &mut self.lowering
+    }
+
+    pub fn take_layers(&mut self) -> Option<Vec<crate::MotionLayer>> {
+        self.layers.take()
     }
 
     #[must_use]
@@ -376,10 +382,11 @@ where
                 self.solids_rejected = solids.is_none().then_some(key);
             }
         }
-        let lowered = match solids {
+        let mut lowered = match solids {
             Some(_) => crate::Lowered::default(),
             None => self.lowering.lower(side.scene(), &context),
         };
+        self.layers = Some(std::mem::take(&mut lowered.layers));
         drop(lower_span);
         let uploaded = !lowered.uploads.textures.is_empty();
         if uploaded {

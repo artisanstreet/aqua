@@ -10,7 +10,9 @@ const MAX_SHAPES: usize = 64;
 pub fn paints_motion(commands: &[DisplayItem], shader_clock_runs: bool) -> bool {
     commands.iter().any(|command| match command {
         DisplayItem::Shader { animated, .. } => *animated && shader_clock_runs,
-        DisplayItem::PushQuadPulse(_) | DisplayItem::PushHslTextShimmer(_) => true,
+        DisplayItem::PushQuadPulse(_)
+        | DisplayItem::PushSpin(_)
+        | DisplayItem::PushHslTextShimmer(_) => true,
         _ => false,
     })
 }

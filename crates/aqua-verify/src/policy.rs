@@ -526,6 +526,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-transport",
         &[
+            "Breathing",
             "Clock",
             "FrameRecord",
             "GeometryLowering",
@@ -537,10 +538,13 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "InspectorError",
             "InspectorServer",
             "InspectorSnapshot",
+            "LayerKey",
+            "LayerMotion",
             "LowerContext",
             "Lowered",
             "Lowering",
             "MonotonicClock",
+            "MotionLayer",
             "Notify",
             "Receiver",
             "RecvError",

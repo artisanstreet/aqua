@@ -4,6 +4,9 @@ use aqua_core::NodeId;
 use aqua_core::{DisplayItem, Rect, Size};
 use aqua_scene::{DamageTracker, Footprints, Scene, TextExtent};
 use aqua_text::{RunId, SharedRuns};
+use aqua_transport::LayerKey;
+
+use super::lift::{layer_key, swept};
 
 const MAX_REGIONS: usize = 8;
 const ANTIALIAS_PAD: f32 = 1.0;
@@ -35,13 +38,29 @@ pub struct DamagePlanner {
     staged_revision: Option<u64>,
     traits: Option<(u64, SceneTraits)>,
     seen: FastMap<NodeId, u64>,
+    lifted: Vec<LayerKey>,
+    staged_lifted: Option<Vec<LayerKey>>,
 }
 
 #[derive(Debug, Default)]
 struct SceneTraits {
     animated: Vec<Rect>,
+    moving: Vec<MotionReach>,
     shapes: Vec<ShapeReach>,
     blurs: Vec<Rect>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MotionReach {
+    layer: Option<LayerKey>,
+    reach: Rect,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Spinning {
+    key: LayerKey,
+    center: Point,
+    painted: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -51,6 +70,15 @@ struct ShapeReach {
 }
 
 impl SceneTraits {
+    fn animated(&self, steady: &[LayerKey]) -> Vec<Rect> {
+        self.moving
+            .iter()
+            .filter(|reach| reach.layer.is_none_or(|layer| !steady.contains(&layer)))
+            .map(|reach| reach.reach)
+            .chain(self.animated.iter().copied())
+            .collect()
+    }
+
     fn moving_shapes(&self, last: LastLowering<'_>) -> Vec<Rect> {
         self.shapes
             .iter()
@@ -86,16 +114,18 @@ fn backdrop(item: &DisplayItem) -> Option<Rect> {
 pub struct LastLowering<'a> {
     pub settled: bool,
     pub moving_shapes: &'a [NodeId],
+    pub lifted: &'a [LayerKey],
 }
 
 impl LastLowering<'static> {
     pub const SETTLED: Self = Self {
         settled: true,
         moving_shapes: &[],
+        lifted: &[],
     };
 }
 
-fn transformed(rect: Rect, transform: Transform2D) -> Rect {
+pub(super) fn transformed(rect: Rect, transform: Transform2D) -> Rect {
     let corners = [
         Point::new(rect.x, rect.y),
         Point::new(rect.right(), rect.y),
@@ -148,6 +178,10 @@ impl Space {
         transformed(transformed(rect, self.local()), self.base)
     }
 
+    fn place_point(&self, point: Point) -> Point {
+        self.base.apply(self.local().apply(point))
+    }
+
     fn enter(&mut self, item: &DisplayItem) -> bool {
         match item {
             DisplayItem::PushTransform(local) => self.worlds.push(local.then(self.local())),
@@ -182,15 +216,53 @@ fn pulsed(item: &DisplayItem) -> bool {
 fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTraits {
     let mut traits = SceneTraits::default();
     let mut space = Space::of_scene();
-    let mut pulses = 0usize;
+    let mut pulses: Vec<LayerKey> = Vec::new();
+    let mut spins: Vec<Spinning> = Vec::new();
     let mut maps: Vec<Option<Rect>> = Vec::new();
     for (id, item) in scene.ordered() {
         if space.enter(item) {
             continue;
         }
         match item {
-            DisplayItem::PushQuadPulse(_) => pulses += 1,
-            DisplayItem::PopQuadPulse => pulses = pulses.saturating_sub(1),
+            DisplayItem::PushSpin(spin) => {
+                spins.push(Spinning {
+                    key: layer_key(id),
+                    center: space.place_point(spin.center),
+                    painted: None,
+                });
+                continue;
+            }
+            DisplayItem::PopSpin => {
+                if let Some(spun) = spins.pop()
+                    && let Some(painted) = spun.painted
+                {
+                    let reach = swept(painted, spun.center);
+                    match spins.last_mut() {
+                        Some(outer) => {
+                            outer.painted =
+                                Some(outer.painted.map_or(reach, |rect| rect.union(reach)));
+                        }
+                        None => traits.moving.push(MotionReach {
+                            layer: pulses.is_empty().then_some(spun.key),
+                            reach,
+                        }),
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(spun) = spins.last_mut()
+            && let Some(bounds) = item.bounds()
+        {
+            let placed = space.place(bounds);
+            spun.painted = Some(spun.painted.map_or(placed, |rect| rect.union(placed)));
+        }
+        match item {
+            DisplayItem::PushQuadPulse(_) => pulses.push(layer_key(id)),
+            DisplayItem::PopQuadPulse => {
+                pulses.pop();
+            }
             DisplayItem::PushHslTextColorMap(_) => maps.push(None),
             DisplayItem::PushHslTextShimmer(shimmer) => {
                 maps.push(Some(space.place(shimmer.map.bounds)));
@@ -201,9 +273,15 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
             DisplayItem::Quad { bounds, .. }
             | DisplayItem::BackgroundPaint { bounds, .. }
             | DisplayItem::HslaBorder { bounds, .. }
-                if pulses > 0 =>
+                if !pulses.is_empty() =>
             {
-                traits.animated.push(space.place(*bounds));
+                traits.moving.push(MotionReach {
+                    layer: match (pulses.as_slice(), spins.is_empty()) {
+                        ([only], true) => Some(*only),
+                        _ => None,
+                    },
+                    reach: space.place(*bounds),
+                });
             }
             DisplayItem::Shader {
                 bounds,
@@ -234,7 +312,7 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
                         .iter()
                         .any(|item| matches!(item, DisplayItem::Text { .. }));
                 let reach = space.place(bounds.union(*damage));
-                match swept || (pulses > 0 && output.iter().any(pulsed)) {
+                match swept || (!pulses.is_empty() && output.iter().any(pulsed)) {
                     true => traits.animated.push(reach),
                     false => traits.shapes.push(ShapeReach { id, reach }),
                 }
@@ -259,7 +337,7 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
     traits
 }
 
-fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Option<TextExtent>> {
+pub(super) fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Option<TextExtent>> {
     let mut extents: FastMap<u64, Option<TextExtent>> = FastMap::default();
     let guard = runs.lock();
     for (_, item) in scene.ordered() {
@@ -318,6 +396,13 @@ impl DamagePlanner {
         if crate::profile::enabled() {
             self.note_changes(scene);
         }
+        let steady: Vec<LayerKey> = last
+            .lifted
+            .iter()
+            .filter(|key| self.lifted.contains(key))
+            .copied()
+            .collect();
+        self.staged_lifted = Some(last.lifted.to_vec());
         let unchanged = last.settled
             && self.committed.is_some()
             && self.viewport == Some(viewport)
@@ -331,7 +416,7 @@ impl DamagePlanner {
                     None,
                     viewport,
                     &traits.blurs,
-                    &traits.animated,
+                    &traits.animated(&steady),
                     &traits.moving_shapes(last),
                 );
             }
@@ -345,7 +430,7 @@ impl DamagePlanner {
                 Some((before, &after)),
                 viewport,
                 &traits.blurs,
-                &traits.animated,
+                &traits.animated(&steady),
                 &traits.moving_shapes(last),
             ),
             (Some(_), Some(_)) => full_because(|| "the viewport changed".to_owned()),
@@ -420,6 +505,9 @@ impl DamagePlanner {
             self.viewport = self.staged_viewport.take();
             self.committed_revision = self.staged_revision.take();
         }
+        if let Some(lifted) = self.staged_lifted.take() {
+            self.lifted = lifted;
+        }
     }
 
     pub fn invalidate(&mut self) {
@@ -430,6 +518,8 @@ impl DamagePlanner {
         self.committed_revision = None;
         self.staged_revision = None;
         self.traits = None;
+        self.lifted.clear();
+        self.staged_lifted = None;
     }
 }
 

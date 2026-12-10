@@ -3,6 +3,7 @@ use aqua_core::geometry::Transform2D;
 use aqua_core::{DisplayItem, NodeId, Oklch, Rect, Size};
 use aqua_scene::Scene;
 use aqua_text::SharedRuns;
+use aqua_transport::LayerKey;
 
 const SIZE: Size = Size { w: 400.0, h: 300.0 };
 
@@ -380,6 +381,60 @@ fn a_pulsing_quad_damages_only_its_own_footprint_every_frame() {
         .all(|r| !(r.x < 100.0 && r.right() > 100.0 && r.y < 50.0 && r.bottom() > 50.0)));
 }
 
+fn breathing_key(id: NodeId) -> LayerKey {
+    let raw = id.raw();
+    LayerKey {
+        index: raw.index,
+        generation: raw.generation,
+    }
+}
+
+fn plan_lifting(rig: &mut Rig, lifted: &[LayerKey]) -> Plan {
+    let last = LastLowering {
+        lifted,
+        ..LastLowering::SETTLED
+    };
+    let plan = rig.planner.plan(&rig.scene, &rig.runs, SIZE, 1.0, last);
+    rig.planner.commit();
+    plan
+}
+
+const BREATHING_DOT: Rect = Rect {
+    x: 300.0,
+    y: 200.0,
+    w: 30.0,
+    h: 30.0,
+};
+
+fn breathing_dot(rig: &mut Rig) -> LayerKey {
+    let pulse = rig.scene.insert(pulse());
+    rig.scene.insert(quad(BREATHING_DOT.x, BREATHING_DOT.y));
+    rig.scene.insert(DisplayItem::PopQuadPulse);
+    breathing_key(pulse)
+}
+
+#[test]
+fn a_pulse_the_compositor_breathes_stops_repainting_once_it_has_moved_there() {
+    let mut rig = rig();
+    let dot = breathing_dot(&mut rig);
+    settle(&mut rig, 1.0);
+    let moving = plan_lifting(&mut rig, &[dot]);
+    assert!(covers(&moving, BREATHING_DOT), "{moving:?}");
+    let steady = plan_lifting(&mut rig, &[dot]);
+    assert!(untouched(regions(&steady), 315.0, 215.0), "{steady:?}");
+}
+
+#[test]
+fn a_pulse_that_leaves_the_compositor_repaints_in_the_frame_that_takes_it_back() {
+    let mut rig = rig();
+    let dot = breathing_dot(&mut rig);
+    settle(&mut rig, 1.0);
+    plan_lifting(&mut rig, &[dot]);
+    plan_lifting(&mut rig, &[dot]);
+    let back = plan_lifting(&mut rig, &[]);
+    assert!(covers(&back, BREATHING_DOT), "{back:?}");
+}
+
 #[test]
 fn a_pulse_under_a_transform_damages_the_transformed_footprint() {
     let mut rig = rig();
@@ -551,6 +606,7 @@ fn only_the_moving_shape_repaints_and_it_repaints_its_whole_canvas() {
     let last = LastLowering {
         settled: true,
         moving_shapes: &moving,
+        lifted: &[],
     };
     let plan = rig.planner.plan(&rig.scene, &rig.runs, SIZE, 1.0, last);
     rig.planner.commit();
@@ -1495,4 +1551,47 @@ fn text_laid_out_at_a_higher_scale_damages_its_logical_footprint() {
         untouched(regions(&plan), 10.0 + width + 30.0, 240.0),
         "{plan:?}"
     );
+}
+
+fn spinning_square(rig: &mut Rig) -> LayerKey {
+    let spin = rig
+        .scene
+        .insert(DisplayItem::PushSpin(aqua_core::scene::Spin {
+            center: BREATHING_DOT.center(),
+            period_ms: 1000,
+        }));
+    rig.scene.insert(quad(BREATHING_DOT.x, BREATHING_DOT.y));
+    rig.scene.insert(DisplayItem::PopSpin);
+    breathing_key(spin)
+}
+
+fn swept_square() -> Rect {
+    let reach = BREATHING_DOT.w * std::f32::consts::FRAC_1_SQRT_2;
+    let center = BREATHING_DOT.center();
+    Rect {
+        x: center.x - reach,
+        y: center.y - reach,
+        w: reach * 2.0,
+        h: reach * 2.0,
+    }
+}
+
+#[test]
+fn a_spinner_turning_in_the_frame_repaints_every_angle_its_corners_reach() {
+    let mut rig = rig();
+    spinning_square(&mut rig);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(&plan, swept_square()), "{plan:?}");
+}
+
+#[test]
+fn a_spinner_the_compositor_turns_stops_repainting_once_it_has_moved_there() {
+    let mut rig = rig();
+    let spinner = spinning_square(&mut rig);
+    settle(&mut rig, 1.0);
+    let moving = plan_lifting(&mut rig, &[spinner]);
+    assert!(covers(&moving, swept_square()), "{moving:?}");
+    let steady = plan_lifting(&mut rig, &[spinner]);
+    assert!(untouched(regions(&steady), 315.0, 215.0), "{steady:?}");
 }

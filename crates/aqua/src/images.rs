@@ -10,6 +10,8 @@ use aqua_media::decode::animation::{decode_animation, AnimationBudget, DecodedAn
 static NEXT_IMAGE_INDEX: AtomicU32 = AtomicU32::new(0x8000_0000);
 
 mod application;
+mod spill;
+pub use spill::{SpillConfig, SpillFailure, SpillStep};
 pub use application::ManagedUiApp;
 use aqua_media::decode::Detail;
 pub use aqua_media::decode::{DecodedImage, MediaError};
@@ -20,6 +22,7 @@ pub enum ImageAssetError {
     Decode(String),
     Upload(String),
     Worker(String),
+    Spill(SpillFailure),
 }
 
 impl std::fmt::Display for ImageAssetError {
@@ -37,6 +40,7 @@ pub struct ImageAssetBudget {
     pub workers: usize,
     pub gpu_bytes: u64,
     pub gpu_images: usize,
+    pub spilled_bytes: u64,
 }
 impl Default for ImageAssetBudget {
     fn default() -> Self {
@@ -47,6 +51,7 @@ impl Default for ImageAssetBudget {
             workers: 4,
             gpu_bytes: 128 * 1024 * 1024,
             gpu_images: 64,
+            spilled_bytes: 512 * 1024 * 1024,
         }
     }
 }
@@ -59,6 +64,7 @@ impl ImageAssetBudget {
             workers: 4,
             gpu_bytes: 256 * 1024 * 1024,
             gpu_images: 64,
+            spilled_bytes: 1024 * 1024 * 1024,
         }
     }
 }
@@ -86,6 +92,11 @@ pub struct ImageMemory {
     pub decoded_bytes: u64,
     pub pending_bytes: usize,
     pub encoded_bytes: u64,
+    pub spilled_bytes: u64,
+    pub spill_file_bytes: u64,
+    pub spill_denied: u64,
+    pub spill_failures: u64,
+    pub last_spill_failure: Option<SpillFailure>,
 }
 
 #[derive(Clone)]
@@ -176,7 +187,7 @@ enum Phase {
     Failed(ImageAssetError),
 }
 struct Retention {
-    encoded: Arc<[u8]>,
+    encoded: Arc<spill::Encoded>,
     width: u32,
     height: u32,
     source: Option<(u32, u32)>,
@@ -195,9 +206,14 @@ struct Decoded {
 }
 const RETIRE_MIN_BYTES: u64 = 256 * 1024;
 pub(crate) const RETIRE_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
+enum Load {
+    Resident(Arc<[u8]>),
+    Disk,
+}
 struct DecodeJob {
     id: ImageId,
-    encoded: Arc<[u8]>,
+    encoded: Arc<spill::Encoded>,
+    load: Load,
     preview: bool,
     detail: Detail,
     _guard: Option<Box<dyn Send>>,
@@ -207,6 +223,14 @@ struct DecodeJob {
 static TEST_SERIAL: Mutex<()> = Mutex::new(());
 #[cfg(test)]
 type DecodeStarted = Arc<dyn Fn(ImageId) + Send + Sync>;
+#[cfg(test)]
+type SpillStarted = Arc<dyn Fn() + Send + Sync>;
+#[cfg(test)]
+static SPILL_WAITING: std::sync::LazyLock<Mutex<Option<SpillStarted>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
+#[cfg(test)]
+static SPILL_STARTED: std::sync::LazyLock<Mutex<Option<SpillStarted>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
 #[cfg(test)]
 static DECODE_STARTED: std::sync::LazyLock<Mutex<Option<DecodeStarted>>> =
     std::sync::LazyLock::new(|| Mutex::new(None));
@@ -220,6 +244,46 @@ struct State {
     revision: u64,
     wake: Option<crate::mailbox::Wake>,
     fonts: Option<aqua_text::SharedFonts>,
+    spiller: Spiller,
+    sources: HashMap<usize, Weak<spill::Encoded>>,
+    revive_deferred: bool,
+}
+
+enum SpillerPhase {
+    Idle,
+    Running,
+    Waiting(std::thread::Thread),
+    Backoff { until: std::time::Instant },
+}
+
+struct Spiller {
+    arena: Arc<spill::Arena>,
+    retry_after: std::time::Duration,
+    queue: VecDeque<Weak<spill::Encoded>>,
+    phase: SpillerPhase,
+    failures: u64,
+    last_failure: Option<SpillFailure>,
+}
+
+impl Drop for Spiller {
+    fn drop(&mut self) {
+        if let SpillerPhase::Waiting(thread) = &self.phase {
+            thread.unpark();
+        }
+    }
+}
+
+impl Spiller {
+    fn record(&mut self, failure: SpillFailure) {
+        self.failures += 1;
+        self.last_failure = Some(failure);
+    }
+    fn abandon_queue(&mut self) {
+        self.queue
+            .drain(..)
+            .filter_map(|queued| queued.upgrade())
+            .for_each(|encoded| encoded.abandon_spill());
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +298,31 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl State {
+    fn encoded_retained(&self) -> impl Iterator<Item = &Arc<spill::Encoded>> {
+        let mut seen = std::collections::HashSet::new();
+        self.slots
+            .values()
+            .filter_map(|slot| slot.retention.as_ref())
+            .map(|retention| &retention.encoded)
+            .filter(move |encoded| seen.insert(Arc::as_ptr(encoded)))
+    }
+    fn encoded_for(&mut self, bytes: Arc<[u8]>) -> Arc<spill::Encoded> {
+        let key = Arc::as_ptr(&bytes).cast::<u8>() as usize;
+        if let Some(encoded) = self
+            .sources
+            .get(&key)
+            .and_then(Weak::upgrade)
+            .filter(|encoded| encoded.holds(&bytes))
+        {
+            return encoded;
+        }
+        if self.sources.len() >= 2 * self.stats.images.max(16) {
+            self.sources.retain(|_, encoded| encoded.strong_count() > 0);
+        }
+        let encoded = spill::Encoded::held(bytes);
+        self.sources.insert(key, Arc::downgrade(&encoded));
+        encoded
+    }
     fn slot(&self, id: ImageId) -> Option<&Slot> {
         self.slots
             .get(&id.raw().index)
@@ -294,6 +383,7 @@ impl State {
         }
         self.stats.images -= 1;
         let slot = self.slots.get_mut(&id.raw().index).unwrap();
+        slot.retention = None;
         if slot.generation < aqua_core::scene::LAYER_MAX_GENERATION {
             slot.generation += 1;
             self.free.push(id.raw().index);
@@ -314,6 +404,9 @@ impl ImageAssets {
         lock(&self.state).fonts = Some(fonts);
     }
     pub fn new(budget: ImageAssetBudget) -> Self {
+        Self::spilling_to(budget, SpillConfig::default())
+    }
+    pub fn spilling_to(budget: ImageAssetBudget, spill: SpillConfig) -> Self {
         let subscribers = Arc::new(Mutex::new(Subscribers::default()));
         let weak = Arc::downgrade(&subscribers);
         let wake: crate::mailbox::Wake = Arc::new(move || {
@@ -342,6 +435,16 @@ impl ImageAssets {
                 revision: 0,
                 wake: Some(wake),
                 fonts: None,
+                spiller: Spiller {
+                    arena: spill::Arena::new(spill.dir, budget.spilled_bytes),
+                    retry_after: spill.retry_after,
+                    queue: VecDeque::new(),
+                    phase: SpillerPhase::Idle,
+                    failures: 0,
+                    last_failure: None,
+                },
+                sources: HashMap::new(),
+                revive_deferred: false,
             })),
         }
     }
@@ -394,21 +497,26 @@ impl ImageAssets {
     }
     pub fn memory(&self) -> ImageMemory {
         let state = lock(&self.state);
-        let live = || state.slots.values().filter(|slot| slot.phase.is_some());
-        let mut files = std::collections::HashSet::new();
-        let encoded_bytes = live()
-            .filter_map(|slot| slot.retention.as_ref())
-            .filter(|retention| files.insert(Arc::as_ptr(&retention.encoded).cast::<u8>()))
-            .map(|retention| retention.encoded.len() as u64)
+        let arena = state.spiller.arena.usage();
+        let resident: u64 = state
+            .encoded_retained()
+            .map(|encoded| encoded.memory_bytes())
             .sum();
         ImageMemory {
             images: state.stats.images,
-            retired: live()
+            retired: state
+                .slots
+                .values()
                 .filter(|slot| matches!(slot.phase, Some(Phase::Retired)))
                 .count(),
             decoded_bytes: state.stats.decoded_bytes,
             pending_bytes: state.stats.pending_bytes,
-            encoded_bytes,
+            encoded_bytes: resident,
+            spilled_bytes: arena.used,
+            spill_file_bytes: arena.file,
+            spill_denied: arena.denied,
+            spill_failures: state.spiller.failures,
+            last_spill_failure: state.spiller.last_failure,
         }
     }
     pub fn insert(&self, image: DecodedImage) -> Result<ImageHandle, ImageAssetError> {
@@ -465,9 +573,12 @@ impl ImageAssets {
             }
             let id = state.allocate(Phase::Pending, preview)?;
             state.stats.pending_bytes += encoded.len();
+            let load = Load::Resident(Arc::clone(&encoded));
+            let encoded = state.encoded_for(encoded);
             state.queue.push_back(DecodeJob {
                 id,
                 encoded,
+                load,
                 preview,
                 detail: Detail::STANDARD,
                 _guard: guard,
@@ -518,6 +629,66 @@ impl ImageAssets {
             state.stats.decoded_bytes -= bytes;
         }
     }
+    fn spill_offscreen(&self, keep: &std::collections::HashSet<ImageId>) {
+        let mut state = lock(&self.state);
+        match state.spiller.phase {
+            SpillerPhase::Waiting(_) => return,
+            SpillerPhase::Backoff { until } if std::time::Instant::now() < until => return,
+            SpillerPhase::Backoff { .. } => state.spiller.phase = SpillerPhase::Idle,
+            SpillerPhase::Idle | SpillerPhase::Running => {}
+        }
+        state.spiller.arena.take_freed();
+        let nothing_to_spill = state.spiller.queue.is_empty()
+            && !state.spiller.arena.wants_shrink()
+            && !state.slots.values().any(|slot| {
+                matches!(slot.phase, Some(Phase::Retired))
+                    && slot
+                        .retention
+                        .as_ref()
+                        .is_some_and(|retention| retention.encoded.spillable())
+            });
+        if nothing_to_spill {
+            return;
+        }
+        let kept: std::collections::HashSet<*const spill::Encoded> = keep
+            .iter()
+            .filter_map(|id| state.slot(*id)?.retention.as_ref())
+            .map(|retention| Arc::as_ptr(&retention.encoded))
+            .collect();
+        state.spiller.queue.retain(|queued| match queued.upgrade() {
+            Some(encoded) if kept.contains(&Arc::as_ptr(&encoded)) => {
+                encoded.abandon_spill();
+                false
+            }
+            Some(_) => true,
+            None => false,
+        });
+        let mut seen = std::collections::HashSet::new();
+        let candidates: Vec<Arc<spill::Encoded>> = state
+            .slots
+            .values()
+            .filter(|slot| matches!(slot.phase, Some(Phase::Retired)))
+            .filter_map(|slot| slot.retention.as_ref())
+            .map(|retention| &retention.encoded)
+            .filter(|encoded| {
+                let source = Arc::as_ptr(encoded);
+                !kept.contains(&source) && seen.insert(source) && encoded.spillable()
+            })
+            .cloned()
+            .collect();
+        let arena = Arc::clone(&state.spiller.arena);
+        for encoded in candidates {
+            if encoded.begin_spill(&arena) {
+                state.spiller.queue.push_back(Arc::downgrade(&encoded));
+            }
+        }
+        let work = !state.spiller.queue.is_empty() || arena.wants_shrink();
+        if work && matches!(state.spiller.phase, SpillerPhase::Idle) {
+            state.spiller.phase = SpillerPhase::Running;
+            drop(state);
+            spawn_spiller(&self.state);
+        }
+    }
     fn retire_idle(&self, keep: &std::collections::HashSet<ImageId>, idle: std::time::Duration) {
         let candidates: Vec<ImageId> = {
             let state = lock(&self.state);
@@ -539,6 +710,7 @@ impl ImageAssets {
                 .collect()
         };
         candidates.into_iter().for_each(|id| self.retire(id));
+        self.spill_offscreen(keep);
     }
     fn revive(&self, id: ImageId, detail: Detail) {
         self.redecode(id, detail, false);
@@ -549,6 +721,10 @@ impl ImageAssets {
     fn redecode(&self, id: ImageId, detail: Detail, replace_ready: bool) {
         let start = {
             let mut state = lock(&self.state);
+            let room = state
+                .budget
+                .pending_bytes
+                .saturating_sub(state.stats.pending_bytes);
             let Some(slot) = state.slot_mut(id) else {
                 return;
             };
@@ -565,7 +741,15 @@ impl ImageAssets {
                 }
                 _ => return,
             };
-            let encoded = retention.encoded.clone();
+            let encoded = Arc::clone(&retention.encoded);
+            let load = match encoded.resident() {
+                Some(bytes) => Load::Resident(bytes),
+                None if encoded.len() <= room => Load::Disk,
+                None => {
+                    state.revive_deferred = true;
+                    return;
+                }
+            };
             let preview = slot.preview;
             slot.phase = Some(Phase::Pending);
             slot.detail = detail;
@@ -574,6 +758,7 @@ impl ImageAssets {
             state.queue.push_back(DecodeJob {
                 id,
                 encoded,
+                load,
                 preview,
                 detail,
                 _guard: None,
@@ -655,6 +840,26 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
                 };
                 (job, state.budget.decoded_bytes, state.fonts.clone())
             };
+            let whole = |data| Decoded { data, source: None };
+            let loaded = match &job.load {
+                Load::Resident(bytes) => Ok(Arc::clone(bytes)),
+                Load::Disk => job.encoded.bytes(),
+            };
+            let encoded = match loaded {
+                Ok(encoded) => encoded,
+                Err(failure) => {
+                    if let Some(shared) = weak.upgrade() {
+                        lock(&shared).spiller.record(failure);
+                        complete(
+                            &shared,
+                            job.id,
+                            job.encoded,
+                            Err(ImageAssetError::Spill(failure)),
+                        );
+                    }
+                    continue;
+                }
+            };
             #[cfg(test)]
             let callback = DECODE_STARTED
                 .lock()
@@ -664,17 +869,16 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
             if let Some(callback) = callback {
                 callback(job.id);
             }
-            let whole = |data| Decoded { data, source: None };
-            let result = if aqua_media::decode::is_svg(&job.encoded) {
+            let result = if aqua_media::decode::is_svg(&encoded) {
                 let source = match &fonts {
-                    Some(fonts) => aqua_text::svg::outline_text(&job.encoded, &mut fonts.lock()),
-                    None => std::borrow::Cow::Borrowed(&job.encoded[..]),
+                    Some(fonts) => aqua_text::svg::outline_text(&encoded, &mut fonts.lock()),
+                    None => std::borrow::Cow::Borrowed(&encoded[..]),
                 };
                 aqua_media::decode::decode_svg(&source, budget)
                     .map(|image| whole(Data::Still(Arc::new(image))))
                     .map_err(|error| ImageAssetError::Decode(error.to_string()))
-            } else if job.preview && !aqua_media::decode::is_gif(&job.encoded) {
-                aqua_media::decode::decode_still(&job.encoded, job.detail, budget)
+            } else if job.preview && !aqua_media::decode::is_gif(&encoded) {
+                aqua_media::decode::decode_still(&encoded, job.detail, budget)
                     .map(|still| Decoded {
                         data: Data::Still(Arc::new(still.image)),
                         source: Some(still.source),
@@ -682,10 +886,10 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
                     .map_err(|error| ImageAssetError::Decode(error.to_string()))
             } else {
                 let result = if job.preview {
-                    aqua_media::decode::animation::decode_preview_gif(&job.encoded, budget)
+                    aqua_media::decode::animation::decode_preview_gif(&encoded, budget)
                 } else {
                     decode_animation(
-                        &job.encoded,
+                        &encoded,
                         AnimationBudget {
                             max_bytes: budget.min(64 * 1024 * 1024),
                             ..Default::default()
@@ -724,15 +928,114 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
     }
 }
 
+fn spawn_spiller(shared: &Arc<Mutex<State>>) {
+    let weak = Arc::downgrade(shared);
+    let spiller = std::thread::Builder::new()
+        .name("aqua-image-spill".into())
+        .spawn(move || {
+            let failure = loop {
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let arena = Arc::clone(&lock(&shared).spiller.arena);
+                if let Err(failure) = arena.shrink() {
+                    break failure;
+                }
+                let mut state = lock(&shared);
+                let next = state.spiller.queue.pop_front();
+                let Some(next) = next else {
+                    if arena.wants_shrink() {
+                        continue;
+                    }
+                    state.spiller.phase = SpillerPhase::Idle;
+                    let wake = arena.take_freed().then(|| state.wake.clone()).flatten();
+                    drop(state);
+                    drop(shared);
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                    return;
+                };
+                drop(state);
+                drop(shared);
+                let Some(encoded) = next.upgrade() else {
+                    continue;
+                };
+                #[cfg(test)]
+                let callback = SPILL_STARTED
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone();
+                #[cfg(test)]
+                if let Some(callback) = callback {
+                    callback();
+                }
+                if let Err(failure) = encoded.finish_spill() {
+                    break failure;
+                }
+            };
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let until = {
+                let mut state = lock(&shared);
+                state.spiller.record(failure);
+                state.spiller.abandon_queue();
+                state.spiller.phase = SpillerPhase::Waiting(std::thread::current());
+                std::time::Instant::now() + state.spiller.retry_after
+            };
+            drop(shared);
+            #[cfg(test)]
+            let callback = SPILL_WAITING
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            #[cfg(test)]
+            if let Some(callback) = callback {
+                callback();
+            }
+            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+                if weak.strong_count() == 0 {
+                    return;
+                }
+                std::thread::park_timeout(left);
+            }
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let wake = {
+                let mut state = lock(&shared);
+                state.spiller.phase = SpillerPhase::Idle;
+                state.wake.clone()
+            };
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+    if let Err(error) = spiller {
+        let mut state = lock(shared);
+        state.spiller.abandon_queue();
+        state
+            .spiller
+            .record(SpillFailure::new(SpillStep::Thread, &error));
+        state.spiller.phase = SpillerPhase::Backoff {
+            until: std::time::Instant::now() + state.spiller.retry_after,
+        };
+    }
+}
+
 fn complete(
     shared: &Mutex<State>,
     id: ImageId,
-    encoded: Arc<[u8]>,
+    encoded: Arc<spill::Encoded>,
     result: Result<Decoded, ImageAssetError>,
 ) {
+    let len = encoded.len();
+    let mut encoded = Some(encoded);
     let wake = {
         let mut state = lock(shared);
-        state.stats.pending_bytes -= encoded.len();
+        state.stats.pending_bytes -= len;
+        let revive = std::mem::take(&mut state.revive_deferred);
         let result = result.and_then(|decoded| {
             if state
                 .stats
@@ -751,7 +1054,7 @@ fn complete(
                     data: Data::Still(image),
                     source,
                 }) => Some(Retention {
-                    encoded,
+                    encoded: encoded.take().expect("invariant: a finished decode owns its source once"),
                     width: image.width(),
                     height: image.height(),
                     source: *source,
@@ -770,10 +1073,12 @@ fn complete(
             slot.retention = retention;
             slot.ready_at = Some(std::time::Instant::now());
             state.revision = state.revision.wrapping_add(1);
-            state.wake.clone()
-        } else {
-            None
         }
+        drop(encoded);
+        let freed = state.spiller.arena.take_freed();
+        (state.slot(id).is_some() || revive || freed)
+            .then(|| state.wake.clone())
+            .flatten()
     };
     if let Some(wake) = wake {
         wake();

@@ -134,6 +134,16 @@ fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fin
             h.write_rect(*rect);
             h.write_f32(*radius);
         }
+        PaintCommand::PushMask { bounds, tiles } => {
+            h.write_u32(20);
+            h.write_rect(*bounds);
+            h.write_u64(tiles.len() as u64);
+            for tile in tiles {
+                h.write_u32(tile.source.0);
+                h.write_rect(tile.bounds);
+                h.write_rect(tile.texels);
+            }
+        }
         PaintCommand::PopClip => h.write_u32(11),
         PaintCommand::PushOpacity(opacity) => {
             h.write_u32(12);

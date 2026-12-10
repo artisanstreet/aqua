@@ -274,7 +274,7 @@ impl OffscreenBackend {
     }
 
     pub fn trim(&mut self, trim: &Trim) -> Result<u64, GpuError> {
-        Ok(self.gpu.renderer.trim(trim))
+        self.gpu.renderer.trim(trim).map_err(GpuError::from)
     }
 
     pub fn register_compiled_compute(

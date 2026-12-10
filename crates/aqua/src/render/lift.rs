@@ -15,6 +15,7 @@ pub(super) enum Scope {
     Transform,
     PlainClip,
     Rounded { rect: Rect, radius: f32 },
+    Path,
     Opacity(f32),
     Blur,
     Spin,
@@ -24,7 +25,7 @@ impl Scope {
     fn kind(self) -> u8 {
         match self {
             Scope::Transform => 0,
-            Scope::PlainClip | Scope::Rounded { .. } => 1,
+            Scope::PlainClip | Scope::Rounded { .. } | Scope::Path => 1,
             Scope::Opacity(_) => 2,
             Scope::Blur => 3,
             Scope::Spin => 4,
@@ -311,6 +312,7 @@ fn painted_bounds(
         }
         DisplayItem::PushClip { .. }
         | DisplayItem::PushRoundedClip { .. }
+        | DisplayItem::PushPathClip { .. }
         | DisplayItem::PushContentMask { .. }
         | DisplayItem::PushContentBlur { .. } => None,
         other => other.bounds(),
@@ -410,6 +412,7 @@ pub(super) fn liftable_pulses(
                     .max(corners.bottom_right)
                     .max(corners.bottom_left),
             }),
+            DisplayItem::PushPathClip { .. } => walk.open(Scope::Path),
             DisplayItem::PushContentMask { .. } => walk.open(Scope::PlainClip),
             DisplayItem::PopClip => walk.close(Scope::PlainClip.kind()),
             DisplayItem::PushOpacity(opacity) => walk.open(Scope::Opacity(*opacity)),

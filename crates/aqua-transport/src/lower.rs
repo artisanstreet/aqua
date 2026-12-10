@@ -213,6 +213,7 @@ impl State {
             },
             DisplayItem::PushClip { bounds, .. }
             | DisplayItem::PushRoundedClip { bounds, .. }
+            | DisplayItem::PushPathClip { bounds, .. }
             | DisplayItem::PushContentMask { bounds } => {
                 let rect = self.device(*bounds);
                 self.push(PaintCommand::PushClip(rect));

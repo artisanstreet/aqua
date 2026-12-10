@@ -204,7 +204,8 @@ impl Space {
                 let placed = (*radius > 0.0).then(|| self.place(*bounds));
                 self.clips.push(placed);
             }
-            DisplayItem::PushRoundedClip { bounds, .. } => {
+            DisplayItem::PushRoundedClip { bounds, .. }
+            | DisplayItem::PushPathClip { bounds, .. } => {
                 let placed = self.place(*bounds);
                 self.clips.push(Some(placed));
             }

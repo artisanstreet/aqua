@@ -270,7 +270,7 @@ fn mask_texel(texture: &RefTexture, x: f32, y: f32) -> f32 {
     }
 }
 
-fn mask_cover(texture: &RefTexture, mask: ImageMask, px: f32, py: f32) -> f32 {
+pub fn mask_cover(texture: &RefTexture, mask: ImageMask, px: f32, py: f32) -> f32 {
     let shifted = (
         px * mask.scale[0] + mask.offset[0] - 0.5,
         py * mask.scale[1] + mask.offset[1] - 0.5,

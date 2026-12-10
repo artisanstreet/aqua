@@ -880,3 +880,53 @@ fn a_spinner_drawn_in_the_frame_turns_a_quarter_in_a_quarter_period() {
         );
     }
 }
+
+#[test]
+fn path_clips_show_their_children_only_inside_the_path() {
+    use aqua_core::{CornerRadii, DisplayItem, Insets, Oklch};
+    use aqua_scene::Scene;
+    use aqua_text::{SharedFonts, SharedRuns};
+    let bounds = Rect::from_edges(100.0, 100.0, 300.0, 300.0);
+    let mut path = triangle(Point::new(100.0, 100.0));
+    path.commands_local = vec![
+        PathCommand::Move(Point::new(0.0, 0.0)),
+        PathCommand::Line(Point::new(200.0, 0.0)),
+        PathCommand::Line(Point::new(0.0, 200.0)),
+        PathCommand::Close,
+    ];
+    let mut scene = Scene::new();
+    scene.insert(DisplayItem::PushPathClip {
+        bounds,
+        path: Arc::new(path),
+    });
+    scene.insert(DisplayItem::Quad {
+        bounds,
+        corners: CornerRadii::default(),
+        fill: Oklch::WHITE,
+        border_widths: Insets::uniform(0.0),
+        border_color: Oklch::TRANSPARENT,
+        dashed: false,
+    });
+    scene.insert(DisplayItem::PopClip);
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    #[cfg(windows)]
+    let painters = crate::support::hardware(fonts, runs);
+    #[cfg(not(windows))]
+    let painters = crate::support::painters(&fonts, &runs);
+    for mut painter in painters {
+        let frame = painter.paint(&scene, aqua_core::Size::new(400.0, 400.0), 1.0);
+        let inside = frame.pixel(140, 140);
+        let cut = frame.pixel(260, 260);
+        assert!(
+            inside[0] > 250 && inside[1] > 250 && inside[2] > 250,
+            "{} must paint inside the path, got {inside:?}",
+            painter.label
+        );
+        assert!(
+            cut[0] < 5 && cut[1] < 5 && cut[2] < 5,
+            "{} must cut the box outside the path, got {cut:?}",
+            painter.label
+        );
+    }
+}

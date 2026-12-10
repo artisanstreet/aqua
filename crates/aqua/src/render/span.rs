@@ -315,6 +315,16 @@ pub fn replay(
                 rect: moved(*rect, dx, dy),
                 radius: *radius,
             }),
+            PaintCommand::PushMask { bounds, tiles } => Some(PaintCommand::PushMask {
+                bounds: moved(*bounds, dx, dy),
+                tiles: tiles
+                    .iter()
+                    .map(|tile| aqua_graph::BlurMask {
+                        bounds: moved(tile.bounds, dx, dy),
+                        ..*tile
+                    })
+                    .collect(),
+            }),
             PaintCommand::PushContentBlur { bounds, radius } => {
                 Some(PaintCommand::PushContentBlur {
                     bounds: moved(*bounds, dx, dy),

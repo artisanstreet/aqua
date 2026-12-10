@@ -5012,12 +5012,7 @@ impl UiTree {
         }
         let own_shimmer = paint.text_shimmer.filter(|_| rect.w > 0.0);
         if let Some(shimmer) = own_shimmer {
-            out.push((
-                id,
-                DisplayItem::PushHslTextShimmer(
-                    shimmer.over(rect.translate(-scrolled.x, -scrolled.y)),
-                ),
-            ));
+            out.push((id, DisplayItem::PushHslTextShimmer(shimmer.over(rect))));
         }
         if let Some(opacity) = group_opacity {
             out.push((id, DisplayItem::PushOpacity(opacity)));

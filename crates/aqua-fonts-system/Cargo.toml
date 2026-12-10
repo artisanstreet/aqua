@@ -10,6 +10,8 @@ testing = []
 
 [dependencies]
 skrifa = "0.46.2"
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 memmap2 = "0.9"
 
 [target.'cfg(windows)'.dependencies]

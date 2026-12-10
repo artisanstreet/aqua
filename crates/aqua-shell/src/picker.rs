@@ -85,6 +85,25 @@ impl DialogRequest {
         self.kind.ok_or(DialogError::NoKind)
     }
 
+    fn apply_to_async(&self, mut dialog: rfd::AsyncFileDialog) -> rfd::AsyncFileDialog {
+        if let Some(title) = &self.title {
+            dialog = dialog.set_title(title);
+        }
+        if let Some(directory) = &self.start_dir {
+            dialog = dialog.set_directory(directory);
+        }
+        if let Some(name) = &self.file_name {
+            dialog = dialog.set_file_name(name);
+        }
+        for filter in &self.filters {
+            dialog = dialog.add_filter(&filter.name, &filter.extensions);
+        }
+        dialog
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl DialogRequest {
     fn apply_to(&self, mut dialog: rfd::FileDialog) -> rfd::FileDialog {
         if let Some(t) = &self.title {
             dialog = dialog.set_title(t);
@@ -137,7 +156,7 @@ impl DialogRequest {
 
     async fn execute_async_with(
         &self,
-        mut dialog: rfd::AsyncFileDialog,
+        dialog: rfd::AsyncFileDialog,
     ) -> Result<Vec<PathBuf>, DialogError> {
         let kind = self.validated()?;
         if !dialogs_available() {
@@ -145,18 +164,7 @@ impl DialogRequest {
                 "no display / portal for native dialogs in this session",
             ));
         }
-        if let Some(title) = &self.title {
-            dialog = dialog.set_title(title);
-        }
-        if let Some(directory) = &self.start_dir {
-            dialog = dialog.set_directory(directory);
-        }
-        if let Some(name) = &self.file_name {
-            dialog = dialog.set_file_name(name);
-        }
-        for filter in &self.filters {
-            dialog = dialog.add_filter(&filter.name, &filter.extensions);
-        }
+        let dialog = self.apply_to_async(dialog);
         let files = match kind {
             DialogKind::OpenFiles => dialog.pick_files().await.unwrap_or_default(),
             DialogKind::OpenFile => dialog.pick_file().await.into_iter().collect(),
@@ -199,6 +207,24 @@ impl DialogRequest {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl DialogRequest {
+    pub async fn pick_browser_files(&self) -> Result<Vec<web_sys::File>, DialogError> {
+        let kind = self.validated()?;
+        let dialog = self.apply_to_async(rfd::AsyncFileDialog::new());
+        let files = match kind {
+            DialogKind::OpenFiles => dialog.pick_files().await.into_iter().flatten().collect(),
+            DialogKind::OpenFile => dialog.pick_file().await.into_iter().collect::<Vec<_>>(),
+            DialogKind::SaveFile | DialogKind::PickFolder => {
+                return Err(DialogError::Unavailable(
+                    "browser dialog only supports file uploads",
+                ));
+            }
+        };
+        Ok(files.into_iter().map(|file| file.inner().clone()).collect())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DialogError {
     NoKind,
@@ -233,7 +259,10 @@ pub fn dialogs_capability() -> DialogCapability {
     if dialogs_available() {
         DialogCapability {
             supported: true,
+            #[cfg(not(target_arch = "wasm32"))]
             reason: "native OS dialog backend reachable",
+            #[cfg(target_arch = "wasm32")]
+            reason: "browser file uploads",
         }
     } else {
         DialogCapability {
@@ -259,6 +288,7 @@ mod tests {
         assert!(DialogRequest::default().validated().is_err());
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn headless_execute_is_honest() {
         if dialogs_available() {

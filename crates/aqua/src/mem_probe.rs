@@ -104,7 +104,7 @@ pub fn return_memory_to_os() {
         flags: u32,
     }
     let before = process_heap();
-    let started = std::time::Instant::now();
+    let started = web_time::Instant::now();
     if let Ok(heap) = unsafe { GetProcessHeap() } {
         unsafe { HeapCompact(heap, HEAP_FLAGS(0)) };
         let optimize = HeapOptimizeResourcesInformation {

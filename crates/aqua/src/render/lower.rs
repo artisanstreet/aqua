@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::Instant as WallInstant;
+use web_time::Instant as WallInstant;
 
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke, CornerRadii, Rect};
 use aqua_core::image::ImagePlacement;
@@ -2964,7 +2964,7 @@ impl Lowering {
     }
 
     fn emit_path(&mut self, path: &aqua_core::vector::VectorPath, at: Affine, walk: &mut Walk) {
-        let described = std::time::Instant::now();
+        let described = web_time::Instant::now();
         let Some(raster) = self.vectors.path(path, at.0) else {
             walk.skip(Unsupported::PathFailed);
             return;
@@ -2986,7 +2986,7 @@ impl Lowering {
             None => VectorMode::Color,
         };
         for raster in self.vectors.tiles(raster) {
-            let resident = std::time::Instant::now();
+            let resident = web_time::Instant::now();
             let slot = self
                 .residency
                 .vector(&raster.source, raster.width, raster.height, mode);

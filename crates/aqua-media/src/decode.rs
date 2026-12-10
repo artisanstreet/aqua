@@ -30,10 +30,11 @@ impl std::fmt::Display for MediaError {
         match self {
             MediaError::Empty => write!(f, "media: empty input"),
             MediaError::UnsupportedFormat => {
-                write!(
-                    f,
-                    "media: unsupported format (enabled: png, jpeg, webp, gif, bmp, tiff, ico, avif, heic)"
-                )
+                #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                let enabled = "png, jpeg, webp, gif, bmp, tiff, ico, heic";
+                #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+                let enabled = "png, jpeg, webp, gif, bmp, tiff, ico, avif, heic";
+                write!(f, "media: unsupported format (enabled: {enabled})")
             }
             MediaError::Decode(m) => write!(f, "media: decode failed: {m}"),
             MediaError::DimensionsTooLarge(w, h) => {

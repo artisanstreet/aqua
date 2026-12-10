@@ -14,5 +14,10 @@ resvg = { version = "0.48.1", default-features = false, features = ["svgz", "ras
 kurbo = "0.13"
 roxmltree = "0.21"
 image = { version = "0.25", default-features = false, features = ["png", "bmp", "jpeg", "gif", "webp", "tiff", "ico"] }
+
+[target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 aqua-avif = { path = "../aqua-avif" }
 heic-rs = "0.1.4"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+heic-rs = { version = "0.1.4", default-features = false, features = ["std"] }

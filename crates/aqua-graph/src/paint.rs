@@ -189,7 +189,7 @@ pub enum PaintCommand {
 enum Effect {
     Blur(f32),
     ColorMatrix(ColorMatrix),
-    Custom(CustomPassSpec),
+    Custom(Box<CustomPassSpec>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,7 +330,7 @@ fn parse(commands: &[PaintCommand]) -> Result<Vec<Node>, PlanError> {
             PaintCommand::PushCustomEffect { bounds, spec } => stack.push((
                 Some(Frame::Effect {
                     bounds: *bounds,
-                    effect: Effect::Custom(spec.clone()),
+                    effect: Effect::Custom(Box::new(spec.clone())),
                 }),
                 Vec::new(),
             )),
@@ -865,7 +865,7 @@ impl Emitter {
         };
         if let (Effect::Custom(spec), true) = (effect, children.is_empty()) {
             let output = self.graph.create(region.extent, TextureFormat::Rgba16Float);
-            let mut spec = spec.clone();
+            let mut spec = CustomPassSpec::clone(spec);
             spec.bounds = region.extent.bounds();
             self.draw(PassKind::Custom(spec), Vec::new(), output);
             self.composite(output, region, context.opacity, Blend::Over, context);
@@ -918,7 +918,7 @@ impl Emitter {
             }
             Effect::Custom(spec) => {
                 let output = self.graph.create(region.extent, TextureFormat::Rgba16Float);
-                let mut spec = spec.clone();
+                let mut spec = CustomPassSpec::clone(spec);
                 spec.bounds = region.extent.bounds();
                 self.draw(PassKind::Custom(spec), vec![layer], output);
                 self.composite(output, region, context.opacity, Blend::Over, context);

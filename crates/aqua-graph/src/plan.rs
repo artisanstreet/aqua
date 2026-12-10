@@ -391,6 +391,7 @@ pub enum PassKind {
     Slug {
         store: TextureHandle,
         instances: Vec<SlugInstance>,
+        shimmer: Option<crate::slug::SlugShimmer>,
     },
     Fullscreen {
         shader: ShaderId,

@@ -288,7 +288,9 @@ fn check_kind(plan: &FramePlan, index: usize) -> Result<(), PlanError> {
                 .then_some(())
                 .ok_or(non_finite)
         }
-        PassKind::Slug { store, instances } => {
+        PassKind::Slug {
+            store, instances, ..
+        } => {
             if pass.reads.as_slice() != [TextureRef::Persistent(*store)] || !single_target {
                 return Err(bad_bindings);
             }

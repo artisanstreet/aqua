@@ -247,6 +247,11 @@ impl TextStack {
     pub fn has_map(&self) -> bool {
         !self.maps.is_empty() || !self.legacy.is_empty()
     }
+
+    #[must_use]
+    pub fn has_legacy_map(&self) -> bool {
+        !self.legacy.is_empty()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -280,19 +285,28 @@ impl ShimmerClocks {
     }
 
     pub fn phase(&mut self, shimmer: &HslTextShimmer, now: f64) -> f32 {
-        if let Some(phase) = self.phases.get(&shimmer.key) {
+        self.sample_key(
+            shimmer.key,
+            shimmer.delay.as_secs_f64(),
+            shimmer.duration.as_secs_f64(),
+            now,
+        )
+    }
+
+    pub fn sample_key(&mut self, key: u64, delay_secs: f64, duration_secs: f64, now: f64) -> f32 {
+        if let Some(phase) = self.phases.get(&key) {
             return *phase;
         }
         let cycle = Cycle::Sweep {
-            delay: shimmer.delay.as_secs_f64(),
-            duration: shimmer.duration.as_secs_f64(),
+            delay: delay_secs,
+            duration: duration_secs,
         };
-        let phase = self.cycles.sample(shimmer.key, cycle, now);
-        match self.cycles.holds_for(shimmer.key, now) {
+        let phase = self.cycles.sample(key, cycle, now);
+        match self.cycles.holds_for(key, now) {
             Some(held) => self.still_for = Some(self.still_for.map_or(held, |s| s.min(held))),
             None => self.moving = true,
         }
-        self.phases.insert(shimmer.key, phase);
+        self.phases.insert(key, phase);
         phase
     }
 }

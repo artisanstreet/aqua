@@ -25,6 +25,6 @@ pub use plan::{
     SolidColor, SolidInstance, SpecConstant, TextureFormat, TextureHandle, TextureRef, TransientId,
     TransientTexture,
 };
-pub use slug::SlugInstance;
+pub use slug::{SlugInstance, SlugShimmer};
 pub use tone::ToneCurve;
 pub use validate::{validate, PlanError};

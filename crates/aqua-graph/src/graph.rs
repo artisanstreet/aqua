@@ -174,13 +174,14 @@ impl RenderGraph {
         &mut self,
         target: TextureRef,
         store: TextureHandle,
+        shimmer: Option<crate::slug::SlugShimmer>,
         glyphs: impl Iterator<Item = SlugInstance>,
     ) {
         let mut scratch = std::mem::take(&mut self.slug_scratch);
         scratch.clear();
         scratch.extend(glyphs);
         let extent = fold_extent(scratch.iter().map(|g| clip_to(g.covered(), g.clip))).flatten();
-        let found = self.find_batch(target, Tag::Slug(store), extent);
+        let found = self.find_batch(target, Tag::Slug(store, shimmer), extent);
         match found {
             Some(index) => {
                 if let PassKind::Slug { instances, .. } = &mut self.passes[index].kind {
@@ -193,6 +194,7 @@ impl RenderGraph {
                 PassKind::Slug {
                     store,
                     instances: scratch.clone(),
+                    shimmer,
                 },
                 vec![TextureRef::Persistent(store)],
                 target,
@@ -428,7 +430,18 @@ fn same_batch(a: &Pass, b: &Pass) -> bool {
                 },
             ) => x == y && a == b,
             (PassKind::Images { .. }, PassKind::Images { .. }) => true,
-            (PassKind::Slug { store: x, .. }, PassKind::Slug { store: y, .. }) => x == y,
+            (
+                PassKind::Slug {
+                    store: x,
+                    shimmer: sx,
+                    ..
+                },
+                PassKind::Slug {
+                    store: y,
+                    shimmer: sy,
+                    ..
+                },
+            ) => x == y && sx == sy,
             _ => false,
         }
     }
@@ -474,7 +487,7 @@ enum Tag {
     Quad,
     Shadow,
     Glyphs(TextureHandle, Coverage),
-    Slug(TextureHandle),
+    Slug(TextureHandle, Option<crate::slug::SlugShimmer>),
 }
 
 impl Tag {
@@ -494,7 +507,9 @@ impl Tag {
                     atlas, coverage, ..
                 },
             ) => a == *atlas && tone == *coverage,
-            (Tag::Slug(a), PassKind::Slug { store, .. }) => a == *store,
+            (Tag::Slug(a, sa), PassKind::Slug { store, shimmer, .. }) => {
+                a == *store && sa == *shimmer
+            }
             _ => false,
         }
     }

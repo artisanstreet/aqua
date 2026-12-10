@@ -183,12 +183,16 @@ impl<'a> Frame<'a> {
                 );
                 Ok(())
             }
-            PassKind::Slug { store, instances } => {
+            PassKind::Slug {
+                store,
+                instances,
+                shimmer,
+            } => {
                 let store = self
                     .persistent
                     .get(*store)
                     .ok_or_else(|| failure(format!("unknown slug store {}", store.0)))?;
-                draw_slug(target, store, instances, self.plan.text_tone);
+                draw_slug(target, store, instances, *shimmer, self.plan.text_tone);
                 Ok(())
             }
             PassKind::Images { instances } => {

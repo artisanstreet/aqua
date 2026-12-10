@@ -122,6 +122,7 @@ impl FromIterator<SlugInstance> for SlugList {
 pub struct SlugRun {
     pub store: TextureHandle,
     pub glyphs: SlugList,
+    pub shimmer: Option<crate::slug::SlugShimmer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1031,6 +1032,7 @@ impl Emitter {
             Leaf::Slug(run) => self.graph.draw_slug(
                 target,
                 run.store,
+                run.shimmer.map(|s| s.offset_x(-context.origin[0])),
                 run.glyphs.iter().map(|glyph| SlugInstance {
                     origin: [
                         glyph.origin[0] - context.origin[0],

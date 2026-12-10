@@ -1171,6 +1171,7 @@ pub struct TreeFootprint {
     pub taffy_nodes: usize,
     pub layout_slots: usize,
     pub interaction_entries: usize,
+    pub canvas_painters: usize,
 }
 
 /// Per-leaf Taffy context. Text leaves carry measurable content; every other
@@ -2341,6 +2342,7 @@ impl UiTree {
             taffy_nodes: self.taffy.total_node_count(),
             layout_slots: self.tmap.capacity() + self.rects.capacity() + self.content.capacity(),
             interaction_entries: self.interaction.entry_capacity(),
+            canvas_painters: self.painters.len(),
         }
     }
 
@@ -3035,9 +3037,18 @@ impl UiTree {
                 self.touch_paint(id);
             }
             NodeKind::Canvas(c) => {
-                if let Some(rec) = self.nodes.get_mut(id.raw()) {
+                let incoming = c.painter;
+                let replaced = self.nodes.get_mut(id.raw()).and_then(|rec| {
+                    let previous = match &rec.kind {
+                        NodeKind::Canvas(previous) => previous.painter,
+                        _ => None,
+                    };
                     rec.kind = NodeKind::Canvas(c);
                     rec.dirty_paint = true;
+                    previous.filter(|previous| Some(*previous) != incoming)
+                });
+                if let Some(painter) = replaced {
+                    self.painters.remove(&painter);
                 }
                 self.touch_paint(id);
             }
@@ -5012,12 +5023,7 @@ impl UiTree {
         }
         let own_shimmer = paint.text_shimmer.filter(|_| rect.w > 0.0);
         if let Some(shimmer) = own_shimmer {
-            out.push((
-                id,
-                DisplayItem::PushHslTextShimmer(
-                    shimmer.over(rect.translate(-scrolled.x, -scrolled.y)),
-                ),
-            ));
+            out.push((id, DisplayItem::PushHslTextShimmer(shimmer.over(rect))));
         }
         if let Some(opacity) = group_opacity {
             out.push((id, DisplayItem::PushOpacity(opacity)));

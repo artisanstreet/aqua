@@ -246,6 +246,8 @@ impl DamageTracker {
             | DisplayItem::PopSourceHslTextColor
             | DisplayItem::PushQuadPulse(_)
             | DisplayItem::PopQuadPulse
+            | DisplayItem::PushSpin(_)
+            | DisplayItem::PopSpin
             | DisplayItem::PushContentBlur { .. }
             | DisplayItem::PopContentBlur
             | DisplayItem::PushRoundedClip { .. }
@@ -386,6 +388,8 @@ fn reason_of(item: &DisplayItem) -> InvalidationReason {
         | DisplayItem::PopSourceHslTextColor
         | DisplayItem::PushQuadPulse(_)
         | DisplayItem::PopQuadPulse
+        | DisplayItem::PushSpin(_)
+        | DisplayItem::PopSpin
         | DisplayItem::PushContentBlur { .. }
         | DisplayItem::PopContentBlur
         | DisplayItem::PushRoundedClip { .. }

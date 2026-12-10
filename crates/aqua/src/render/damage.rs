@@ -2,15 +2,17 @@ use aqua_core::geometry::{Point, Transform2D};
 use aqua_core::hash::FastMap;
 use aqua_core::NodeId;
 use aqua_core::{DisplayItem, Rect, Size};
-use aqua_scene::{DamageTracker, Footprints, Scene};
+use aqua_scene::{DamageTracker, Footprints, Scene, TextExtent};
 use aqua_text::{RunId, SharedRuns};
+use aqua_transport::LayerKey;
+
+use super::lift::{layer_key, swept};
 
 const MAX_REGIONS: usize = 8;
 const ANTIALIAS_PAD: f32 = 1.0;
 const OVERHANG_PAD: f32 = 6.0;
 const OVERHANG_RATIO: f32 = 0.15;
-const BLUR_REACH_PAD: f32 = 16.0;
-const BLUR_REACH_RADII: f32 = 4.0;
+const BLUR_EDGE_PAD: f32 = 2.0;
 const FULL_AREA_RATIO: f32 = 0.75;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,15 +38,94 @@ pub struct DamagePlanner {
     staged_revision: Option<u64>,
     traits: Option<(u64, SceneTraits)>,
     seen: FastMap<NodeId, u64>,
+    lifted: Vec<LayerKey>,
+    staged_lifted: Option<Vec<LayerKey>>,
 }
 
 #[derive(Debug, Default)]
 struct SceneTraits {
     animated: Vec<Rect>,
+    moving: Vec<MotionReach>,
+    shapes: Vec<ShapeReach>,
     blurs: Vec<Rect>,
 }
 
-fn transformed(rect: Rect, transform: Transform2D) -> Rect {
+#[derive(Clone, Copy, Debug)]
+struct MotionReach {
+    layer: Option<LayerKey>,
+    reach: Rect,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Spinning {
+    key: LayerKey,
+    center: Point,
+    painted: Option<Rect>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ShapeReach {
+    id: NodeId,
+    reach: Rect,
+}
+
+impl SceneTraits {
+    fn animated(&self, steady: &[LayerKey]) -> Vec<Rect> {
+        self.moving
+            .iter()
+            .filter(|reach| reach.layer.is_none_or(|layer| !steady.contains(&layer)))
+            .map(|reach| reach.reach)
+            .chain(self.animated.iter().copied())
+            .collect()
+    }
+
+    fn moving_shapes(&self, last: LastLowering<'_>) -> Vec<Rect> {
+        self.shapes
+            .iter()
+            .filter(|shape| last.moving_shapes.contains(&shape.id))
+            .map(|shape| shape.reach)
+            .collect()
+    }
+
+    fn blur(&mut self, bounds: Rect, clips: &[Option<Rect>]) {
+        self.blurs.push(bounds.inflate(BLUR_EDGE_PAD));
+        for clip in clips.iter().flatten() {
+            if !self.blurs.contains(clip) {
+                self.blurs.push(*clip);
+            }
+        }
+    }
+}
+
+fn backdrop(item: &DisplayItem) -> Option<Rect> {
+    match item {
+        DisplayItem::BackdropBlur { bounds, .. }
+        | DisplayItem::BackdropBlurRounded { bounds, .. }
+        | DisplayItem::BackdropBlurPath {
+            transformed_window_logical_bounds: bounds,
+            ..
+        }
+        | DisplayItem::PushContentBlur { bounds, .. } => Some(*bounds),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LastLowering<'a> {
+    pub settled: bool,
+    pub moving_shapes: &'a [NodeId],
+    pub lifted: &'a [LayerKey],
+}
+
+impl LastLowering<'static> {
+    pub const SETTLED: Self = Self {
+        settled: true,
+        moving_shapes: &[],
+        lifted: &[],
+    };
+}
+
+pub(super) fn transformed(rect: Rect, transform: Transform2D) -> Rect {
     let corners = [
         Point::new(rect.x, rect.y),
         Point::new(rect.right(), rect.y),
@@ -65,119 +146,221 @@ fn transformed(rect: Rect, transform: Transform2D) -> Rect {
     )
 }
 
-fn blur_zone(bounds: Rect, radius: f32) -> Rect {
-    let reach = radius.abs() * BLUR_REACH_RADII + BLUR_REACH_PAD;
-    Rect {
-        x: bounds.x - reach,
-        y: bounds.y - reach,
-        w: bounds.w + 2.0 * reach,
-        h: bounds.h + 2.0 * reach,
+#[derive(Clone, Debug)]
+struct Space {
+    base: Transform2D,
+    worlds: Vec<Transform2D>,
+    clips: Vec<Option<Rect>>,
+}
+
+impl Space {
+    fn of_scene() -> Self {
+        Self {
+            base: Transform2D::IDENTITY,
+            worlds: Vec::new(),
+            clips: Vec::new(),
+        }
+    }
+
+    fn inside(&self) -> Self {
+        Self {
+            base: self.local().then(self.base),
+            worlds: Vec::new(),
+            clips: self.clips.clone(),
+        }
+    }
+
+    fn local(&self) -> Transform2D {
+        self.worlds.last().copied().unwrap_or(Transform2D::IDENTITY)
+    }
+
+    fn place(&self, rect: Rect) -> Rect {
+        transformed(transformed(rect, self.local()), self.base)
+    }
+
+    fn place_point(&self, point: Point) -> Point {
+        self.base.apply(self.local().apply(point))
+    }
+
+    fn enter(&mut self, item: &DisplayItem) -> bool {
+        match item {
+            DisplayItem::PushTransform(local) => self.worlds.push(local.then(self.local())),
+            DisplayItem::PopTransform => {
+                self.worlds.pop();
+            }
+            DisplayItem::PushClip { bounds, radius } => {
+                let placed = (*radius > 0.0).then(|| self.place(*bounds));
+                self.clips.push(placed);
+            }
+            DisplayItem::PushRoundedClip { bounds, .. } => {
+                let placed = self.place(*bounds);
+                self.clips.push(Some(placed));
+            }
+            DisplayItem::PushContentMask { .. } => self.clips.push(None),
+            DisplayItem::PopClip => {
+                self.clips.pop();
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
-fn traits_of(scene: &Scene, ink: &FastMap<u64, Rect>) -> SceneTraits {
+fn pulsed(item: &DisplayItem) -> bool {
+    matches!(
+        item,
+        DisplayItem::Quad { .. } | DisplayItem::BackgroundPaint { .. } | DisplayItem::HslaBorder { .. }
+    )
+}
+
+fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTraits {
     let mut traits = SceneTraits::default();
-    let mut worlds: Vec<Transform2D> = Vec::new();
-    let mut pulses = 0usize;
+    let mut space = Space::of_scene();
+    let mut pulses: Vec<LayerKey> = Vec::new();
+    let mut spins: Vec<Spinning> = Vec::new();
     let mut maps: Vec<Option<Rect>> = Vec::new();
-    let mut clips: Vec<Option<Rect>> = Vec::new();
-    for (_, item) in scene.ordered() {
-        let world = worlds.last().copied().unwrap_or(Transform2D::IDENTITY);
+    for (id, item) in scene.ordered() {
+        if space.enter(item) {
+            continue;
+        }
         match item {
-            DisplayItem::PushTransform(local) => worlds.push(local.then(world)),
-            DisplayItem::PopTransform => {
-                worlds.pop();
+            DisplayItem::PushSpin(spin) => {
+                spins.push(Spinning {
+                    key: layer_key(id),
+                    center: space.place_point(spin.center),
+                    painted: None,
+                });
+                continue;
             }
-            DisplayItem::PushClip { bounds, radius } => {
-                clips.push((*radius > 0.0).then(|| transformed(*bounds, world)));
+            DisplayItem::PopSpin => {
+                if let Some(spun) = spins.pop()
+                    && let Some(painted) = spun.painted
+                {
+                    let reach = swept(painted, spun.center);
+                    match spins.last_mut() {
+                        Some(outer) => {
+                            outer.painted =
+                                Some(outer.painted.map_or(reach, |rect| rect.union(reach)));
+                        }
+                        None => traits.moving.push(MotionReach {
+                            layer: pulses.is_empty().then_some(spun.key),
+                            reach,
+                        }),
+                    }
+                }
+                continue;
             }
-            DisplayItem::PushRoundedClip { bounds, .. } => {
-                clips.push(Some(transformed(*bounds, world)));
+            _ => {}
+        }
+        if let Some(spun) = spins.last_mut()
+            && let Some(bounds) = item.bounds()
+        {
+            let placed = space.place(bounds);
+            spun.painted = Some(spun.painted.map_or(placed, |rect| rect.union(placed)));
+        }
+        match item {
+            DisplayItem::PushQuadPulse(_) => pulses.push(layer_key(id)),
+            DisplayItem::PopQuadPulse => {
+                pulses.pop();
             }
-            DisplayItem::PushContentMask { .. } => clips.push(None),
-            DisplayItem::PopClip => {
-                clips.pop();
-            }
-            DisplayItem::PushQuadPulse(_) => pulses += 1,
-            DisplayItem::PopQuadPulse => pulses = pulses.saturating_sub(1),
             DisplayItem::PushHslTextColorMap(_) => maps.push(None),
-            DisplayItem::PushHslTextShimmer(shimmer) => maps.push(Some(shimmer.map.bounds)),
+            DisplayItem::PushHslTextShimmer(shimmer) => {
+                maps.push(Some(space.place(shimmer.map.bounds)));
+            }
             DisplayItem::PopHslTextColorMap => {
                 maps.pop();
             }
             DisplayItem::Quad { bounds, .. }
             | DisplayItem::BackgroundPaint { bounds, .. }
             | DisplayItem::HslaBorder { bounds, .. }
-                if pulses > 0 =>
+                if !pulses.is_empty() =>
             {
-                traits.animated.push(transformed(*bounds, world));
+                traits.moving.push(MotionReach {
+                    layer: match (pulses.as_slice(), spins.is_empty()) {
+                        ([only], true) => Some(*only),
+                        _ => None,
+                    },
+                    reach: space.place(*bounds),
+                });
             }
             DisplayItem::Shader {
                 bounds,
                 animated: true,
                 ..
             } => {
-                traits.animated.push(transformed(*bounds, world));
+                traits.animated.push(space.place(*bounds));
             }
-            DisplayItem::Shape { damage, .. } => {
-                traits.animated.push(transformed(*damage, world));
-            }
-            DisplayItem::Text { run, .. } => {
-                if let Some(map) = maps.iter().rev().find_map(|map| *map) {
-                    let local = ink.get(&run.id).map_or(map, |ink| ink.union(map));
-                    traits.animated.push(transformed(local, world));
-                }
-            }
-            DisplayItem::BackdropBlur { bounds, radius }
-            | DisplayItem::BackdropBlurRounded { bounds, radius, .. }
-            | DisplayItem::BackdropBlurPath {
-                transformed_window_logical_bounds: bounds,
-                radius,
+            DisplayItem::Shape {
+                bounds,
+                damage,
+                program,
+                target,
                 ..
-            }
-            | DisplayItem::PushContentBlur { bounds, radius } => {
-                traits
-                    .blurs
-                    .push(blur_zone(transformed(*bounds, world), *radius));
-                for clip in clips.iter().flatten() {
-                    if !traits.blurs.contains(clip) {
-                        traits.blurs.push(*clip);
+            } => {
+                let output = (program.paint)(*bounds, *target, &program.parameters);
+                let mut painted = space.inside();
+                for item in &output {
+                    if painted.enter(item) {
+                        continue;
+                    }
+                    if let Some(blurred) = backdrop(item) {
+                        traits.blur(painted.place(blurred), &painted.clips);
                     }
                 }
+                let swept = maps.iter().any(Option::is_some)
+                    && output
+                        .iter()
+                        .any(|item| matches!(item, DisplayItem::Text { .. }));
+                let reach = space.place(bounds.union(*damage));
+                match swept || (!pulses.is_empty() && output.iter().any(pulsed)) {
+                    true => traits.animated.push(reach),
+                    false => traits.shapes.push(ShapeReach { id, reach }),
+                }
             }
-            _ => {}
+            DisplayItem::Text { at, run, .. } => {
+                if let Some(map) = maps.iter().rev().find_map(|map| *map) {
+                    let swept = ink
+                        .get(&run.id)
+                        .copied()
+                        .flatten()
+                        .map_or(map, |extent| space.place(extent.placed(*at)).union(map));
+                    traits.animated.push(swept);
+                }
+            }
+            other => {
+                if let Some(blurred) = backdrop(other) {
+                    traits.blur(space.place(blurred), &space.clips);
+                }
+            }
         }
     }
     traits
 }
 
-fn ink_boxes(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Rect> {
-    let mut boxes: FastMap<u64, Rect> = FastMap::default();
+pub(super) fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Option<TextExtent>> {
+    let mut extents: FastMap<u64, Option<TextExtent>> = FastMap::default();
     let guard = runs.lock();
     for (_, item) in scene.ordered() {
-        let DisplayItem::Text { at, run, .. } = item else {
+        let DisplayItem::Text { run, .. } = item else {
             continue;
         };
-        let Some((width, height)) = guard
-            .resolve(RunId(run.id))
-            .and_then(|handle| handle.layout.laid_out_shared())
-            .map(|laid| laid.size)
-        else {
-            continue;
-        };
-        let pad = OVERHANG_PAD + OVERHANG_RATIO * height;
-        let rect = Rect {
-            x: at[0] - pad,
-            y: at[1] - pad,
-            w: width + 2.0 * pad,
-            h: height + 2.0 * pad,
-        };
-        boxes
-            .entry(run.id)
-            .and_modify(|existing| *existing = existing.union(rect))
-            .or_insert(rect);
+        extents.entry(run.id).or_insert_with(|| {
+            guard.resolve(RunId(run.id)).and_then(|handle| {
+                let scale = handle.layout.scale();
+                handle.layout.laid_out_shared().map(|laid| {
+                    let (width, height) = (laid.size.0 / scale, laid.size.1 / scale);
+                    let pad = OVERHANG_PAD + OVERHANG_RATIO * height;
+                    TextExtent(Rect {
+                        x: -pad,
+                        y: -pad,
+                        w: width + 2.0 * pad,
+                        h: height + 2.0 * pad,
+                    })
+                })
+            })
+        });
     }
-    boxes
+    extents
 }
 
 fn pixel_rect(rect: Rect, frame: Rect) -> Option<Rect> {
@@ -202,7 +385,7 @@ impl DamagePlanner {
         runs: &SharedRuns,
         size: Size,
         scale: f32,
-        stable: bool,
+        last: LastLowering<'_>,
     ) -> Plan {
         let viewport = Viewport {
             width: size.w,
@@ -213,7 +396,14 @@ impl DamagePlanner {
         if crate::profile::enabled() {
             self.note_changes(scene);
         }
-        let unchanged = stable
+        let steady: Vec<LayerKey> = last
+            .lifted
+            .iter()
+            .filter(|key| self.lifted.contains(key))
+            .copied()
+            .collect();
+        self.staged_lifted = Some(last.lifted.to_vec());
+        let unchanged = last.settled
             && self.committed.is_some()
             && self.viewport == Some(viewport)
             && self.committed_revision == Some(revision);
@@ -222,21 +412,29 @@ impl DamagePlanner {
                 self.staged = None;
                 self.staged_viewport = None;
                 self.staged_revision = None;
-                return diff(None, viewport, &traits.blurs, &traits.animated);
+                return diff(
+                    None,
+                    viewport,
+                    &traits.blurs,
+                    &traits.animated(&steady),
+                    &traits.moving_shapes(last),
+                );
             }
             _ => {}
         }
-        let ink = ink_boxes(scene, runs);
-        let after = Footprints::of_scene(scene, &|run| ink.get(&run.id).copied());
+        let ink = ink_extents(scene, runs);
+        let after = Footprints::of_scene(scene, &|run| ink.get(&run.id).copied().flatten());
         let traits = traits_of(scene, &ink);
         let plan = match (&self.committed, self.viewport) {
             (Some(before), Some(previous)) if previous == viewport => diff(
                 Some((before, &after)),
                 viewport,
                 &traits.blurs,
-                &traits.animated,
+                &traits.animated(&steady),
+                &traits.moving_shapes(last),
             ),
-            _ => Plan::Full,
+            (Some(_), Some(_)) => full_because(|| "the viewport changed".to_owned()),
+            _ => full_because(|| "no committed baseline: first frame or invalidated".to_owned()),
         };
         self.staged = Some(after);
         self.staged_viewport = Some(viewport);
@@ -307,6 +505,9 @@ impl DamagePlanner {
             self.viewport = self.staged_viewport.take();
             self.committed_revision = self.staged_revision.take();
         }
+        if let Some(lifted) = self.staged_lifted.take() {
+            self.lifted = lifted;
+        }
     }
 
     pub fn invalidate(&mut self) {
@@ -317,6 +518,8 @@ impl DamagePlanner {
         self.committed_revision = None;
         self.staged_revision = None;
         self.traits = None;
+        self.lifted.clear();
+        self.staged_lifted = None;
     }
 }
 
@@ -348,11 +551,17 @@ fn absorb_blur_zones(damage: &mut Vec<Rect>, zones: &[Rect]) -> bool {
     absorbed.contains(&true)
 }
 
+pub(super) fn full_because(reason: impl FnOnce() -> String) -> Plan {
+    crate::profile::note(|| format!("damage full: {}", reason()));
+    Plan::Full
+}
+
 fn diff(
     changes: Option<(&Footprints, &Footprints)>,
     viewport: Viewport,
     blurs: &[Rect],
     animated: &[Rect],
+    moving_shapes: &[Rect],
 ) -> Plan {
     let physical = Rect {
         x: 0.0,
@@ -367,6 +576,7 @@ fn diff(
     }
     animated
         .iter()
+        .chain(moving_shapes)
         .for_each(|rect| tracker.record_rect_change(*rect, None));
     let mut set = tracker.take();
     let scale = viewport.scale;
@@ -390,7 +600,10 @@ fn diff(
             .reduce(Rect::union)
             .is_some_and(|bound| bound.w * bound.h > physical.w * physical.h * FULL_AREA_RATIO);
     match (set.full, mostly_frame) {
-        (true, _) | (_, true) => Plan::Full,
+        (true, _) => full_because(|| format!("invalidated by {:?}", set.reasons)),
+        (_, true) => {
+            full_because(|| "damage widened by blur zones spans most of the frame".to_owned())
+        }
         _ => {
             set.coalesce(MAX_REGIONS);
             let rects: Vec<Rect> = set
@@ -405,7 +618,7 @@ fn diff(
                     && rect.bottom() >= physical.h
             });
             match (rects.is_empty(), covers_frame) {
-                (_, true) => Plan::Full,
+                (_, true) => full_because(|| "the damaged regions cover the frame".to_owned()),
                 (true, false) => Plan::Regions(vec![Rect {
                     x: 0.0,
                     y: 0.0,

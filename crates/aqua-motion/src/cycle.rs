@@ -7,6 +7,7 @@ use crate::curve::Seconds;
 pub enum Cycle {
     Pulse { period: Seconds, floor: f32 },
     Sweep { delay: Seconds, duration: Seconds },
+    Turn { period: Seconds },
 }
 
 impl Cycle {
@@ -34,7 +35,59 @@ impl Cycle {
                 }
                 false => 0.0,
             },
+            Cycle::Turn { period } => match period > 0.0 {
+                true => ((elapsed % period) / period) as f32,
+                false => 0.0,
+            },
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CubicSegment {
+    pub begin: Seconds,
+    pub constant: f32,
+    pub linear: f32,
+    pub quadratic: f32,
+    pub cubic: f32,
+}
+
+impl CubicSegment {
+    #[must_use]
+    pub fn at(self, offset: Seconds) -> f32 {
+        let t = offset as f32;
+        self.constant + t * (self.linear + t * (self.quadratic + t * self.cubic))
+    }
+}
+
+impl Cycle {
+    #[must_use]
+    pub fn pulse_segments(period: Seconds, floor: f32, segments: u32) -> Vec<CubicSegment> {
+        let period = period.max(f64::EPSILON);
+        let segments = segments.max(1);
+        let floor = f64::from(floor.clamp(0.0, 1.0));
+        let middle = (1.0 + floor) * 0.5;
+        let swing = (1.0 - floor) * 0.5;
+        let omega = std::f64::consts::TAU / period;
+        let value = |t: f64| middle + swing * (omega * t).cos();
+        let slope = |t: f64| -swing * omega * (omega * t).sin();
+        let step = period / f64::from(segments);
+        (0..segments)
+            .map(|segment| {
+                let begin = step * f64::from(segment);
+                let end = begin + step;
+                let (start, finish) = (value(begin), value(end));
+                let (leaving, arriving) = (slope(begin), slope(end));
+                let rise = (finish - start) / step;
+                CubicSegment {
+                    begin,
+                    constant: start as f32,
+                    linear: leaving as f32,
+                    quadratic: ((3.0 * rise - 2.0 * leaving - arriving) / step) as f32,
+                    cubic: ((leaving + arriving - 2.0 * rise) / (step * step)) as f32,
+                }
+            })
+            .collect()
     }
 }
 
@@ -42,7 +95,7 @@ impl Cycle {
     #[must_use]
     pub fn holds_for(self, elapsed: Seconds) -> Option<Seconds> {
         match self {
-            Cycle::Pulse { .. } => None,
+            Cycle::Pulse { .. } | Cycle::Turn { .. } => None,
             Cycle::Sweep { delay, duration } => match duration > 0.0 && delay > 0.0 {
                 true => {
                     let at = elapsed.max(0.0) % (delay + duration);

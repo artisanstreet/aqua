@@ -3,6 +3,7 @@ pub mod color;
 pub mod cull;
 pub mod damage;
 pub mod host;
+mod lift;
 pub mod link;
 pub mod lower;
 pub mod mesh;

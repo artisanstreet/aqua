@@ -45,6 +45,7 @@ pub struct DamagePlanner {
 #[derive(Debug, Default)]
 struct SceneTraits {
     animated: Vec<Rect>,
+    exact_animated: Vec<Rect>,
     moving: Vec<MotionReach>,
     shapes: Vec<ShapeReach>,
     blurs: Vec<Rect>,
@@ -288,7 +289,7 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
                 animated: true,
                 ..
             } => {
-                traits.animated.push(space.place(*bounds));
+                traits.exact_animated.push(space.place(*bounds));
             }
             DisplayItem::Shape {
                 bounds,
@@ -363,12 +364,12 @@ pub(super) fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Opti
     extents
 }
 
-fn pixel_rect(rect: Rect, frame: Rect) -> Option<Rect> {
+fn pixel_rect(rect: Rect, frame: Rect, pad: f32) -> Option<Rect> {
     let padded = Rect::from_edges(
-        (rect.x - ANTIALIAS_PAD).floor(),
-        (rect.y - ANTIALIAS_PAD).floor(),
-        (rect.right() + ANTIALIAS_PAD).ceil(),
-        (rect.bottom() + ANTIALIAS_PAD).ceil(),
+        (rect.x - pad).floor(),
+        (rect.y - pad).floor(),
+        (rect.right() + pad).ceil(),
+        (rect.bottom() + pad).ceil(),
     );
     let clipped = padded.intersect(frame);
     (clipped.w > 0.0 && clipped.h > 0.0).then_some(clipped)
@@ -417,6 +418,7 @@ impl DamagePlanner {
                     viewport,
                     &traits.blurs,
                     &traits.animated(&steady),
+                    &traits.exact_animated,
                     &traits.moving_shapes(last),
                 );
             }
@@ -431,6 +433,7 @@ impl DamagePlanner {
                 viewport,
                 &traits.blurs,
                 &traits.animated(&steady),
+                &traits.exact_animated,
                 &traits.moving_shapes(last),
             ),
             (Some(_), Some(_)) => full_because(|| "the viewport changed".to_owned()),
@@ -561,6 +564,7 @@ fn diff(
     viewport: Viewport,
     blurs: &[Rect],
     animated: &[Rect],
+    exact_animated: &[Rect],
     moving_shapes: &[Rect],
 ) -> Plan {
     let physical = Rect {
@@ -574,8 +578,13 @@ fn diff(
     if let Some((before, after)) = changes {
         tracker.record_scene_diff(before, after);
     }
+    let exact_only = changes.is_none()
+        && animated.is_empty()
+        && moving_shapes.is_empty()
+        && !exact_animated.is_empty();
     animated
         .iter()
+        .chain(exact_animated)
         .chain(moving_shapes)
         .for_each(|rect| tracker.record_rect_change(*rect, None));
     let mut set = tracker.take();
@@ -606,10 +615,14 @@ fn diff(
         }
         _ => {
             set.coalesce(MAX_REGIONS);
+            let pad = match exact_only && !widened {
+                true => 0.0,
+                false => ANTIALIAS_PAD,
+            };
             let rects: Vec<Rect> = set
                 .damage
                 .iter()
-                .filter_map(|rect| pixel_rect(*rect, physical))
+                .filter_map(|rect| pixel_rect(*rect, physical, pad))
                 .collect();
             let covers_frame = rects.iter().any(|rect| {
                 rect.x <= 0.0

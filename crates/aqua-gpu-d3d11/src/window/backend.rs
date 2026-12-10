@@ -33,6 +33,7 @@ const FRAME_WAIT_MS: u32 = 1000;
 pub struct WindowOptions {
     pub device: DeviceOptions,
     pub mirror_textures: bool,
+    pub gpu_timing: bool,
 }
 
 impl WindowOptions {
@@ -40,6 +41,7 @@ impl WindowOptions {
         Self {
             device: DeviceOptions::from_env(),
             mirror_textures: std::env::var("AQUA_MIRROR_TEXTURES").as_deref() == Ok("1"),
+            gpu_timing: false,
         }
     }
 
@@ -169,9 +171,18 @@ pub struct WindowBackend {
     listener: Option<Box<dyn FnMut(RecoveryNotice)>>,
 }
 
-fn build_gpu(core: &Core, cache: Option<&[u8]>, deferred: bool) -> Result<Gpu, GpuError> {
+fn build_gpu(
+    core: &Core,
+    cache: Option<&[u8]>,
+    deferred: bool,
+    timing: bool,
+) -> Result<Gpu, GpuError> {
     let stages = crate::stages::StageClock::from_env();
-    let mut renderer = SceneRenderer::new(core.device(), cache, SceneOptions::default())?;
+    let options = SceneOptions {
+        timestamps: timing,
+        ..SceneOptions::default()
+    };
+    let mut renderer = SceneRenderer::new(core.device(), cache, options)?;
     stages.mark("  renderer_new");
     match deferred {
         true => renderer.warm_first_frame()?,
@@ -281,7 +292,7 @@ impl WindowBackend {
         cache: Option<&[u8]>,
     ) -> Result<Self, GpuError> {
         let core = Core::new(options.device)?;
-        let gpu = build_gpu(&core, cache, false)?;
+        let gpu = build_gpu(&core, cache, false, options.gpu_timing)?;
         Ok(Self::assemble(options, core, gpu))
     }
 
@@ -303,7 +314,8 @@ impl WindowBackend {
                 .map_err(GpuError::from)
                 .and_then(|core| {
                     stages.mark("create_device");
-                    build_gpu(&core, cache.as_deref(), true).map(|gpu| (core, gpu))
+                    build_gpu(&core, cache.as_deref(), true, options.gpu_timing)
+                        .map(|gpu| (core, gpu))
                 });
             stages.mark("build_gpu");
             if let Ok((_, gpu)) = &outcome {
@@ -914,7 +926,7 @@ impl WindowBackend {
                 (Core::new(device)?, self.generation() + 1)
             }
         };
-        let gpu = build_gpu(&core, cache.as_deref(), false)?;
+        let gpu = build_gpu(&core, cache.as_deref(), false, self.options.gpu_timing)?;
         for (id, window, kind, extent) in &layout {
             self.surfaces
                 .insert(*id, new_surface(&core, *window, *kind, *extent)?);

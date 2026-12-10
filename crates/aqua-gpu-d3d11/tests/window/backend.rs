@@ -20,6 +20,7 @@ pub(crate) fn options(preference: AdapterPreference) -> WindowOptions {
     WindowOptions {
         device: DeviceOptions::from_env().with_preference(preference),
         mirror_textures: false,
+        gpu_timing: false,
     }
 }
 

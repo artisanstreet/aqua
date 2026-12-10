@@ -204,6 +204,7 @@ fn steady_window_frames_allocate_nothing() {
         let mut backend = WindowBackend::new(WindowOptions {
             device: DeviceOptions::default().with_preference(preference),
             mirror_textures: false,
+            gpu_timing: false,
         })
         .unwrap_or_else(|error| panic!("adapter {preference:?} unavailable: {error}"));
         let window = test_window::TestWindow::open(480, 320);

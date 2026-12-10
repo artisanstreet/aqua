@@ -85,6 +85,11 @@ pub fn init_from_environment() -> bool {
 }
 
 #[must_use]
+pub fn requested() -> bool {
+    std::env::var_os("AQUA_PROFILE").is_some_and(|value| value == "1") || crate::debug::requested()
+}
+
+#[must_use]
 pub fn enabled() -> bool {
     SESSION.get().is_some()
 }

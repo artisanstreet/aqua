@@ -16,6 +16,7 @@ pub const PURE_CRATES: &[&str] = &[
 
 pub const ADAPTER_CRATES: &[&str] = &[
     "aqua-gpu-d3d11",
+    "aqua-gpu-webgpu",
     "aqua-gpu-vulkan",
     "aqua-gpu-metal",
     "aqua-gpu-ref",
@@ -58,11 +59,16 @@ pub const BANNED_EVERYWHERE: &[&str] = &[
     "aqua-gpu-wgpu",
 ];
 
+pub const BROWSER_GPU_CRATE: &str = "aqua-gpu-webgpu";
+
+pub const BROWSER_GPU_PACKAGES: &[&str] = &["wgpu", "wgpu-core", "wgpu-hal", "wgpu-types"];
+
 pub const UNSAFE_AUDITED_CRATES: &[&str] = &["aqua-kernels"];
 
 pub const FORBIDDEN_ADAPTER_CRATES: &[&str] = &[
     "aqua",
     "aqua-gpu-d3d11",
+    "aqua-gpu-webgpu",
     "aqua-gpu-d3d12",
     "aqua-gpu-vulkan",
     "aqua-gpu-metal",
@@ -149,6 +155,7 @@ pub const ADAPTER_PORT_IMPLS: &[(&str, &str)] = &[
     ("aqua-gpu-vulkan", "GpuBackend"),
     ("aqua-gpu-metal", "GpuBackend"),
     ("aqua-gpu-ref", "GpuBackend"),
+    ("aqua-gpu-webgpu", "GpuBackend"),
     ("aqua-ime-tsf", "ImeBackend"),
     ("aqua-ime-wayland", "ImeBackend"),
     ("aqua-ime-appkit", "ImeBackend"),
@@ -157,6 +164,7 @@ pub const ADAPTER_PORT_IMPLS: &[(&str, &str)] = &[
 ];
 
 pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
+    ("aqua-gpu-webgpu", &["WebGpu"]),
     ("aqua-avif", &["decode", "dimensions", "AvifError", "Rgba"]),
     (
         "aqua-gpu-d3d11",
@@ -504,6 +512,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "find_dxbc",
             "find_spirv",
             "find_msl",
+            "find_wgsl",
             "compiled",
         ],
     ),

@@ -86,6 +86,54 @@ fn public_text_links_route_id_range_and_modifiers_without_firing_on_drag() {
 }
 
 #[test]
+fn middle_clicking_a_link_opens_it_and_keeps_the_browser_from_autoscrolling() {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    let callback = opened.clone();
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            UiText::new("open reference")
+                .interaction_range(3, 0..4)
+                .style(Style::new().width(px(200.0)).height(px(40.0)))
+                .build()
+                .on_input(
+                    InputKind::TextRangeActivated,
+                    EventPhase::Bubble,
+                    move |event| {
+                        let RoutedInput::TextRangeActivated { id, .. } = &event.input else {
+                            panic!()
+                        };
+                        callback.borrow_mut().push(*id);
+                        InputResponse::handled()
+                    },
+                )
+        })
+        .unwrap();
+    runtime.set_viewport(300.0, 200.0, 1.0);
+    runtime.build_frame().unwrap();
+    let link = Point::new(5.0, 8.0);
+    assert!(runtime.handle_input(&InputEvent::PointerDown(
+        pointer(link, 4),
+        PointerButton::Middle,
+    )));
+    runtime.handle_input(&InputEvent::PointerUp(
+        pointer(link, 0),
+        PointerButton::Middle,
+    ));
+    assert_eq!(*opened.borrow(), vec![3]);
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerDown(
+        pointer(link, 4),
+        PointerButton::Middle,
+    ));
+    runtime.handle_input(&InputEvent::PointerUp(
+        pointer(link, 0),
+        PointerButton::Primary,
+    ));
+    assert_eq!(opened.borrow().len(), 1);
+}
+
+#[test]
 fn platform_file_drop_reaches_public_typed_listener_at_hovered_target() {
     let files = Rc::new(RefCell::new(Vec::new()));
     let output = files.clone();

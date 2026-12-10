@@ -554,6 +554,7 @@ fn draws_subpixel_text(nodes: &[Node]) -> bool {
         Node::Leaf(_) => false,
         Node::Clip(_, children)
         | Node::RoundedClip { children, .. }
+        | Node::Masked { children, .. }
         | Node::Group(_, children)
         | Node::Effect { children, .. } => draws_subpixel_text(children),
     })

@@ -1091,6 +1091,35 @@ fn a_shimmer_in_a_scrolled_view_repaints_only_the_text_it_sweeps() {
 }
 
 #[test]
+fn a_shimmer_over_a_wide_row_repaints_only_the_text_it_sweeps() {
+    let mut rig = rig();
+    let (run, width) = laid_run(&rig.runs, "Thinking", 1.0);
+    rig.scene.insert(shimmer_over(Rect {
+        x: 10.0,
+        y: 20.0,
+        w: 600.0,
+        h: 24.0,
+    }));
+    rig.scene.insert(text_at(&run, 10.0, 20.0));
+    rig.scene.insert(DisplayItem::PopHslTextColorMap);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(
+        &plan,
+        Rect {
+            x: 10.0,
+            y: 20.0,
+            w: width,
+            h: 16.0
+        }
+    ));
+    assert!(
+        untouched(regions(&plan), 10.0 + width + 60.0, 30.0),
+        "{plan:?}"
+    );
+}
+
+#[test]
 fn shapes_moved_off_the_surface_give_up_their_motion_slots() {
     let mut scene = Scene::new();
     let shift = scene.insert(DisplayItem::PushTransform(Transform2D::IDENTITY));

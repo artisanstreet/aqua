@@ -66,7 +66,7 @@ pub struct ShapeCacheStats {
     pub rotations: u64,
 }
 
-pub const SHAPE_CACHE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
+pub const SHAPE_CACHE_BUDGET_BYTES: usize = 1024 * 1024;
 
 pub(crate) struct ShapeCache {
     current: FastMap<ParagraphKey, Arc<ShapedParagraph>>,

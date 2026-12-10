@@ -89,7 +89,7 @@ impl SlugKey {
     }
 }
 
-pub const SLUG_CACHE_BUDGET_BYTES: usize = 4 * 1024 * 1024;
+pub const SLUG_CACHE_BUDGET_BYTES: usize = 64 * 1024;
 
 fn lookup_bytes(lookup: &SlugLookup) -> usize {
     match lookup {
@@ -501,8 +501,8 @@ impl<K: Copy + Eq + std::hash::Hash> SlugStore<K> {
             return UploadBatch { textures };
         }
         let needed_rows = self.texels.len().div_ceil(ROW_TEXELS) as u32;
-        let wanted_rows = needed_rows.max(MIN_STORE_ROWS).next_power_of_two();
-        let shrink = self.created && !self.texels.is_empty() && wanted_rows * 4 <= self.rows;
+        let wanted_rows = needed_rows.max(MIN_STORE_ROWS).div_ceil(MIN_STORE_ROWS) * MIN_STORE_ROWS;
+        let shrink = self.created && !self.texels.is_empty() && wanted_rows * 2 <= self.rows;
         let recreate = !self.created || needed_rows > self.rows || shrink;
         let rows_range = match recreate {
             true => {
@@ -551,6 +551,9 @@ impl<K: Copy + Eq + std::hash::Hash> SlugStore<K> {
             });
         }
         self.dirty = None;
+        if self.texels.capacity() > self.texels.len() + ROW_TEXELS * 2 {
+            self.texels.shrink_to_fit();
+        }
         UploadBatch { textures }
     }
 }

@@ -50,7 +50,7 @@ const CULL_EDGE_PAD: f32 = 2.0;
 const STILL_MARGIN_MICROS: u64 = 1_000;
 const TEXT_OVERHANG_PAD: f32 = 6.0;
 const TEXT_OVERHANG_RATIO: f32 = 0.15;
-const RUN_CACHE_BYTES: usize = 3 << 20;
+const RUN_CACHE_BYTES: usize = 512 << 10;
 const PATH_STORE_HANDLE: aqua_graph::TextureHandle = aqua_graph::TextureHandle(0x00ff_fffd);
 
 fn touch_curves(
@@ -3663,6 +3663,8 @@ impl aqua_transport::Lowering for Lowering {
         match request {
             TrimRequest::IdleFrames(frames) => {
                 self.spans.clear();
+                self.run_cache.clear();
+                self.slug_cache.clear();
                 self.residency.trim_idle(frames)
             }
             TrimRequest::Everything => {

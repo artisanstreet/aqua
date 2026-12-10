@@ -18,6 +18,12 @@ use web_sys::{
 use crate::render::{host::GpuFrames, lower::Lowering};
 use crate::{Application, Aqua};
 
+mod access;
+mod clipboard;
+mod window;
+
+use access::{DomMirror, MirrorHandle};
+
 pub struct BrowserApp<A: Application> {
     state: Rc<RefCell<State<A>>>,
     listeners: Vec<Listener>,
@@ -34,6 +40,7 @@ struct State<A> {
     viewport: Viewport,
     callback: Option<Animation>,
     pending: Option<i32>,
+    mirror: MirrorHandle,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -87,6 +94,11 @@ impl<A: Application> State<A> {
             self.viewport = next;
         }
         self.aqua.pump_inbox(&mut self.app);
+        self.aqua.drain_access_actions(&mut self.app, self.id);
+        if self.mirror.wants_refresh() {
+            self.aqua
+                .request_window_frame(self.id, aqua_protocol::FrameReason::INPUT);
+        }
         self.aqua.drain_text(&mut self.app);
         let native_windows = self.aqua.dispatch_window_requests(&mut self.app);
         debug_assert!(
@@ -177,9 +189,19 @@ impl PreparedCanvas {
             surface,
         } = self;
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
-        let mut observed = ObservedWindowState::new(id, title, viewport.logical);
+        let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
-        aqua.add_headless_window(observed);
+        aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard::default()));
+        aqua.add_native_window(
+            observed,
+            Rc::new(window::BrowserWindow::new(
+                browser.clone(),
+                canvas.clone(),
+                title,
+            )),
+        );
+        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        aqua.attach_access(id, Box::new(mirror));
         let fonts = aqua.fonts().clone();
         let runs = aqua.runs().clone();
         let extent = viewport.physical;
@@ -215,6 +237,7 @@ impl PreparedCanvas {
             viewport,
             callback: None,
             pending: None,
+            mirror: mirror_handle,
         }));
         let listeners = input_listeners(&state)?;
         let weak = Rc::downgrade(&state);
@@ -365,6 +388,16 @@ fn input_listeners<A: Application + 'static>(
             },
         )?);
     }
+    listeners.push(Listener::install(
+        &target,
+        "contextmenu",
+        state,
+        |_, event: web_sys::MouseEvent| {
+            if !event.shift_key() {
+                event.prevent_default();
+            }
+        },
+    )?);
     for (name, focused) in [("focus", true), ("blur", false)] {
         listeners.push(Listener::install(
             &target,

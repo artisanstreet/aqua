@@ -568,45 +568,60 @@ impl Slot {
     }
 }
 
+enum Turn {
+    Shutdown,
+    Wait {
+        now: WallInstant,
+        next: Option<WallInstant>,
+    },
+}
+
 fn serve(shared: &Shared) {
     crate::native::raise_thread_priority();
     let mut slots: Vec<Slot> = Vec::new();
     loop {
-        let mut shutdown = false;
-        let controls: Vec<Control> = locked(&shared.control).drain(..).collect();
-        for control in controls {
-            match control {
-                Control::Add(id, new) => slots.push(Slot::new(id, *new)),
-                Control::Remove(id, reply) => {
-                    let removed = slots
-                        .iter()
-                        .position(|slot| slot.id == id)
-                        .map(|index| slots.remove(index).finish());
-                    let _ = reply.send(removed);
-                }
-                Control::Shutdown => shutdown = true,
-            }
-        }
-        if shutdown {
-            break;
-        }
-        let now = WallInstant::now();
-        let mut next: Option<WallInstant> = None;
-        slots.retain_mut(|slot| match slot.tick(now) {
-            Status::Closed => false,
-            Status::Ran => {
-                next = Some(now);
-                true
-            }
-            Status::Waiting(at) => {
-                next = [next, at].into_iter().flatten().min();
-                true
-            }
-        });
-        match next {
-            Some(at) if at <= now => {}
-            Some(at) => shared.signal.wait(Some(at - now)),
-            None => shared.signal.wait(None),
+        match crate::native::autorelease_scope(|| turn(shared, &mut slots)) {
+            Turn::Shutdown => break,
+            Turn::Wait { now, next } => match next {
+                Some(at) if at <= now => {}
+                Some(at) => shared.signal.wait(Some(at - now)),
+                None => shared.signal.wait(None),
+            },
         }
     }
+}
+
+fn turn(shared: &Shared, slots: &mut Vec<Slot>) -> Turn {
+    let controls: Vec<Control> = locked(&shared.control).drain(..).collect();
+    let mut shutdown = false;
+    for control in controls {
+        match control {
+            Control::Add(id, new) => slots.push(Slot::new(id, *new)),
+            Control::Remove(id, reply) => {
+                let removed = slots
+                    .iter()
+                    .position(|slot| slot.id == id)
+                    .map(|index| slots.remove(index).finish());
+                let _ = reply.send(removed);
+            }
+            Control::Shutdown => shutdown = true,
+        }
+    }
+    if shutdown {
+        return Turn::Shutdown;
+    }
+    let now = WallInstant::now();
+    let mut next: Option<WallInstant> = None;
+    slots.retain_mut(|slot| match slot.tick(now) {
+        Status::Closed => false,
+        Status::Ran => {
+            next = Some(now);
+            true
+        }
+        Status::Waiting(at) => {
+            next = [next, at].into_iter().flatten().min();
+            true
+        }
+    });
+    Turn::Wait { now, next }
 }

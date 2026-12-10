@@ -129,6 +129,14 @@ fn ambiguous_duplicate_programs_and_changed_shader_contracts_are_replanned() {
     };
     spec.hlsl.push('\n');
     assert!(reuse(&mut cache, &changed).is_none());
+
+    store(&mut cache, &shader(0.0));
+    let mut isolated = shader(0.0);
+    let PaintCommand::PushCustomEffect { spec, .. } = &mut isolated[0] else {
+        unreachable!()
+    };
+    spec.isolate_backdrop = true;
+    assert!(reuse(&mut cache, &isolated).is_none());
 }
 
 #[test]

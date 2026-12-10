@@ -1,15 +1,15 @@
 <img src="assets/repo-banner/lwq50comgxqmien3t3345tdp.png" alt="Aqua" width="100%">
 
 **Aqua by Artisan Street.** A GPU-accelerated GUI framework in Rust. Aqua is a sans-IO state machine that aims to make developing applications faster and easier.
-Native where it counts (text, input, accessibility, windowing), and free to draw whatever you want everywhere else. You're not boxed into WinUI 3's look.
+Native where it counts (text, input, accessibility, windowing), and free to draw whatever you want everywhere else.
 
-**Explicit, `Copy` signal-based reactivity.** No implicit subscriptions: every computation declares its inputs via `deps.track(...)`, handles are `Copy`, and updates stay localized.
+**Explicit, signal-based reactivity.** Every reactivity model has its edge cases by trying to be clever. We made our very obtuse instead.
 
-**A better alternative to keyframes.** Motion is spring curves evaluated on a dedicated render thread, so animations stay smooth even when your app is busy.
+**A better alternative to keyframes.** All motion is handled as a spring curve, and renders on a seperate render thread, so your app stays smooth under load.
 
-**OS-native text rendering.** Aqua rasterizes glyphs through DirectWrite ClearType on Windows, CoreText on macOS and FreeType on Linux (with a deterministic software rasterizer for headless tests).
+**Native text rendering.** Usually, your operating system knows how to render text better than us, so we simply just let them do it.
 
-**WGSL shaders, zero runtime compilers.** Built-in and custom shaders are written in WGSL and precompiled via `naga` at build time to DXBC (D3D11), SPIR-V (Vulkan), and MSL (Metal).
+**WGSL shaders, zero runtime compilers.** A WGSL based shader core, and of course Aqua handles the translation for each target aswell.
 
 **Deterministic all the way down.** The core has no clock, threads or I/O of its own, so any session can be recorded, replayed and compared pixel for pixel.
 

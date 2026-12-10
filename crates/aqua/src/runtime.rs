@@ -1201,7 +1201,13 @@ impl Aqua {
         id
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        target_os = "macos",
+        target_arch = "wasm32",
+        test
+    ))]
     pub(crate) fn add_native_window(
         &mut self,
         observed: ObservedWindowState,
@@ -1552,6 +1558,17 @@ impl Aqua {
 
     pub(crate) fn motion_reduced(&self) -> bool {
         self.prefs.reduce_motion.is_on() || self.config.reduced_motion
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn request_window_frame(&mut self, id: AquaWindowId, reason: FrameReason) {
+        self.scheduler.request_frame(id, reason);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn replace_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.clipboard = clipboard;
+        self.clipboard_backend = ClipboardBackend::System;
     }
 
     pub fn clipboard_backend(&self) -> ClipboardBackend {

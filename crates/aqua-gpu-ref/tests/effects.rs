@@ -3,8 +3,13 @@ use aqua_gpu_ref::conformance::cases::{backdrop_blur, build, hex, quad, rect};
 use aqua_gpu_ref::conformance::{requirements, Requirement, Session};
 use aqua_gpu_ref::kernels::INVERT;
 use aqua_gpu_ref::RefBackend;
-use aqua_graph::{ColorMatrix, CustomPassSpec, Extent, PaintCommand, PassKind, ShaderId};
-use aqua_protocol::{GpuBackend, SurfacePixels};
+use aqua_graph::{
+    plan_paint, ColorMatrix, Coverage, CustomPassSpec, Extent, Glyph, GlyphRun, PaintCommand,
+    PassKind, ShaderId, TextureFormat, TextureHandle,
+};
+use aqua_protocol::{
+    GpuBackend, SurfacePixels, TextureOp, TextureRegion, TextureUpload, UploadBatch,
+};
 
 const EXTENT: Extent = Extent::new(48, 32);
 
@@ -240,6 +245,79 @@ fn isolated_custom_effects_keep_backdrop_blur_inside_their_own_frame() {
             at(&pixels, 24, 16),
             expected,
             "isolated: {isolate_backdrop}"
+        );
+    }
+}
+
+const FRINGED_ATLAS: TextureHandle = TextureHandle(9);
+
+fn prose_with_cleartype_text(opacity: f32) -> Vec<PaintCommand> {
+    vec![
+        quad(0.0, 0.0, 48.0, 32.0, "#f4f4f2", 1.0, 0.0, 0.0),
+        PaintCommand::PushOpacity(opacity),
+        quad(4.0, 4.0, 6.0, 6.0, "#ffffff", 1.0, 0.0, 0.0),
+        PaintCommand::Glyphs(GlyphRun {
+            atlas: FRINGED_ATLAS,
+            coverage: Coverage::Subpixel,
+            glyphs: vec![Glyph {
+                bounds: rect(8.0, 8.0, 32.0, 16.0),
+                texels: rect(0.0, 0.0, 1.0, 1.0),
+                color: hex("#1a1a1a", 1.0),
+            }]
+            .into(),
+        }),
+        PaintCommand::PopOpacity,
+    ]
+}
+
+fn render_cleartype(backend: &mut RefBackend, opacity: f32) -> SurfacePixels {
+    let region = TextureRegion {
+        x: 0,
+        y: 0,
+        extent: Extent::new(1, 1),
+    };
+    let case = aqua_gpu_ref::conformance::cases::Case {
+        name: "cleartype fade".into(),
+        plan: plan_paint(
+            EXTENT,
+            Oklch::TRANSPARENT,
+            &prose_with_cleartype_text(opacity),
+        )
+        .expect("plans"),
+        uploads: UploadBatch {
+            textures: vec![
+                TextureUpload {
+                    handle: FRINGED_ATLAS,
+                    op: TextureOp::Create {
+                        extent: region.extent,
+                        format: TextureFormat::Rgba8Unorm,
+                    },
+                },
+                TextureUpload {
+                    handle: FRINGED_ATLAS,
+                    op: TextureOp::Write {
+                        region,
+                        data: vec![255, 96, 0, 255],
+                    },
+                },
+            ],
+        },
+    };
+    Session::new(backend).render_case(&case).expect("renders")
+}
+
+#[test]
+fn half_faded_cleartype_text_sits_halfway_between_backdrop_and_crisp_text() {
+    let mut backend = RefBackend::new();
+    let backdrop = at(&render_cleartype(&mut backend, 0.0), 24, 16);
+    let crisp = at(&render_cleartype(&mut backend, 1.0), 24, 16);
+    let faded = at(&render_cleartype(&mut backend, 0.5), 24, 16);
+    assert_ne!(crisp[0], crisp[2]);
+    for channel in 0..3 {
+        let halfway = (i32::from(backdrop[channel]) + i32::from(crisp[channel])) / 2;
+        assert!(
+            (i32::from(faded[channel]) - halfway).abs() <= 2,
+            "channel {channel}: backdrop {backdrop:?}, crisp {crisp:?}, faded {faded:?}"
         );
     }
 }

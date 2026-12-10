@@ -512,6 +512,17 @@ fn backdrops_inside(children: &[Node], clip: Option<Rect>, band: Rect) -> bool {
     })
 }
 
+fn draws_subpixel_text(nodes: &[Node]) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Leaf(Leaf::Glyphs(run)) => run.coverage == Coverage::Subpixel,
+        Node::Leaf(_) => false,
+        Node::Clip(_, children)
+        | Node::RoundedClip { children, .. }
+        | Node::Group(_, children)
+        | Node::Effect { children, .. } => draws_subpixel_text(children),
+    })
+}
+
 fn foldable(children: &[Node], clip: Option<Rect>) -> bool {
     let mut rects = Vec::new();
     units(children, clip, &mut rects);
@@ -700,6 +711,12 @@ impl Emitter {
                     return;
                 };
                 let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
+                if context.behind.is_none() && draws_subpixel_text(children) {
+                    let inner = self.seeded(layer, region, context);
+                    self.emit(children, inner);
+                    self.composite(layer, region, combined, Blend::Over, context);
+                    return;
+                }
                 self.emit(children, context.layer(layer, region));
                 if !self.written(layer) {
                     return;
@@ -805,24 +822,7 @@ impl Emitter {
         let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
         let seeded = context.behind.is_none() && reads_backdrop(children, Some(bounded));
         let inner = match seeded {
-            true => {
-                let local = context.local(region.rect);
-                let mut seed = Pass::new(
-                    PassKind::Copy {
-                        source_origin: [local.x as u32, local.y as u32],
-                        dest_origin: [0, 0],
-                        size: region.extent,
-                    },
-                    vec![context.target],
-                    vec![layer],
-                );
-                seed.load = LoadOp::DontCare;
-                self.graph.push(seed);
-                Context {
-                    behind: None,
-                    ..context.layer(layer, region)
-                }
-            }
+            true => self.seeded(layer, region, context),
             false => context.layer(layer, region),
         };
         self.emit(children, inner);
@@ -850,6 +850,25 @@ impl Emitter {
             vec![layer],
             context.target,
         );
+    }
+
+    fn seeded(&mut self, layer: TextureRef, region: PixelRegion, context: Context) -> Context {
+        let local = context.local(region.rect);
+        let mut seed = Pass::new(
+            PassKind::Copy {
+                source_origin: [local.x as u32, local.y as u32],
+                dest_origin: [0, 0],
+                size: region.extent,
+            },
+            vec![context.target],
+            vec![layer],
+        );
+        seed.load = LoadOp::DontCare;
+        self.graph.push(seed);
+        Context {
+            behind: None,
+            ..context.layer(layer, region)
+        }
     }
 
     fn effect(&mut self, bounds: Rect, effect: &Effect, children: &[Node], context: Context) {

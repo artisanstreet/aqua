@@ -32,16 +32,38 @@ struct Entry {
     groups: Arc<[NodeId]>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Extent {
+    Measured(Rect),
+    Unmeasured,
+}
+
+impl Extent {
+    fn union(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Measured(a), Self::Measured(b)) => Self::Measured(a.union(b)),
+            (Self::Unmeasured, _) | (_, Self::Unmeasured) => Self::Unmeasured,
+        }
+    }
+
+    fn measured(self) -> Option<Rect> {
+        match self {
+            Self::Measured(rect) => Some(rect),
+            Self::Unmeasured => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Footprints {
     entries: FastMap<NodeId, Entry>,
-    groups: FastMap<NodeId, Rect>,
+    groups: FastMap<NodeId, Extent>,
 }
 
 struct Open {
     id: NodeId,
     transform: Transform2D,
-    extent: Rect,
+    extent: Extent,
 }
 
 fn empty() -> Rect {
@@ -110,7 +132,20 @@ fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<TextExtent>) 
         DisplayItem::Text { at, run, .. } => {
             ink(run).map_or(Kind::Unmeasured, |extent| Kind::Paint(extent.placed(*at)))
         }
-        DisplayItem::SvgMask { .. } | DisplayItem::TransformedSvg { .. } => Kind::Unmeasured,
+        DisplayItem::SvgMask { bounds, .. } => Kind::Paint(*bounds),
+        DisplayItem::TransformedSvg {
+            bounds, transform, ..
+        } => {
+            let center = bounds.center();
+            let w = bounds.w * transform.scale.x.abs();
+            let h = bounds.h * transform.scale.y.abs();
+            Kind::Paint(Rect {
+                x: center.x + transform.translation.x - w * 0.5,
+                y: center.y + transform.translation.y - h * 0.5,
+                w,
+                h,
+            })
+        }
         other => match other.bounds() {
             Some(rect) => Kind::Paint(rect),
             None if is_group_close(other)
@@ -156,7 +191,7 @@ impl Footprints {
                     stack.push(Open {
                         id,
                         transform: own,
-                        extent: empty(),
+                        extent: Extent::Measured(empty()),
                     });
                     Kind::Group
                 }
@@ -173,9 +208,15 @@ impl Footprints {
                     Kind::Paint(rect) => {
                         let placed = transformed(rect, world);
                         if let Some(top) = stack.last_mut() {
-                            top.extent = top.extent.union(placed);
+                            top.extent = top.extent.union(Extent::Measured(placed));
                         }
                         Kind::Paint(placed)
+                    }
+                    Kind::Unmeasured => {
+                        if let Some(top) = stack.last_mut() {
+                            top.extent = Extent::Unmeasured;
+                        }
+                        Kind::Unmeasured
                     }
                     other => other,
                 },
@@ -197,7 +238,7 @@ impl Footprints {
 
     #[must_use]
     pub fn group(&self, id: NodeId) -> Option<Rect> {
-        self.groups.get(&id).copied()
+        self.groups.get(&id).and_then(|extent| extent.measured())
     }
 
     #[must_use]
@@ -233,9 +274,7 @@ impl DamageTracker {
             match entry.kind {
                 Kind::Group => {
                     if param_changed(*id, after, before) {
-                        let new = after.groups.get(id).copied();
-                        let old = before.groups.get(id).copied();
-                        self.record_optional(new, old);
+                        self.record_group(after.groups.get(id), before.groups.get(id));
                     }
                 }
                 Kind::Pop => {}
@@ -270,7 +309,7 @@ impl DamageTracker {
                 continue;
             }
             match entry.kind {
-                Kind::Group => self.record_optional(None, before.groups.get(id).copied()),
+                Kind::Group => self.record_group(None, before.groups.get(id)),
                 Kind::Paint(rect) if !covered(entry, before, after) => {
                     self.record_optional(None, Some(rect));
                 }
@@ -279,6 +318,18 @@ impl DamageTracker {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn record_group(&mut self, new: Option<&Extent>, old: Option<&Extent>) {
+        match (new, old) {
+            (Some(Extent::Unmeasured), _) | (_, Some(Extent::Unmeasured)) => {
+                self.invalidate_full(crate::damage::InvalidationReason::EffectParamChanged);
+            }
+            (new, old) => self.record_optional(
+                new.and_then(|extent| extent.measured()),
+                old.and_then(|extent| extent.measured()),
+            ),
         }
     }
 

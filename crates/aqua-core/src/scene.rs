@@ -276,6 +276,8 @@ pub enum DisplayItem {
     },
     PushQuadPulse(QuadPulse),
     PopQuadPulse,
+    PushSpin(Spin),
+    PopSpin,
     SvgMask {
         bounds: Rect,
         source: std::sync::Arc<str>,
@@ -449,6 +451,12 @@ pub struct QuadPulse {
     pub min_opacity: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spin {
+    pub center: crate::Point,
+    pub period_ms: u32,
+}
+
 impl DisplayItem {
     pub fn set_fill(&mut self, color: Oklch) -> bool {
         match self {
@@ -564,6 +572,8 @@ impl DisplayItem {
             | DisplayItem::PopSourceHslTextColor
             | DisplayItem::PushQuadPulse(_)
             | DisplayItem::PopQuadPulse
+            | DisplayItem::PushSpin(_)
+            | DisplayItem::PopSpin
             | DisplayItem::PopContentBlur
             | DisplayItem::PushOpacity(_)
             | DisplayItem::PopClip

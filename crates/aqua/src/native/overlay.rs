@@ -4,12 +4,12 @@ use aqua_core::Oklch;
 use aqua_motion::Cycle;
 use aqua_graph::{plan_paint_with, Extent, PaintCommand};
 use aqua_protocol::{FrameInputs, GpuBackend, GpuError, PresentHint, SurfaceId, WindowId};
-use aqua_transport::{Breathing, LayerKey, PulseLayer};
+use aqua_transport::{Breathing, LayerKey, LayerMotion, MotionLayer};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice, IDCompositionAnimation, IDCompositionDevice,
-    IDCompositionEffectGroup, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice, IDCompositionAnimation, IDCompositionDevice, IDCompositionTarget,
+    IDCompositionVisual, DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 
@@ -25,10 +25,10 @@ struct Entry {
     surface: SurfaceId,
     extent: Extent,
     visual: IDCompositionVisual,
-    effect: IDCompositionEffectGroup,
+    content: IDCompositionVisual,
     origin: [i32; 2],
     clip: Option<[i32; 4]>,
-    breathing: Breathing,
+    motion: LayerMotion,
     commands: Vec<PaintCommand>,
 }
 
@@ -63,7 +63,7 @@ impl Overlay {
     pub(crate) fn compose(
         &mut self,
         backend: &mut WindowHandle,
-        layers: Vec<PulseLayer>,
+        layers: Vec<MotionLayer>,
     ) -> Result<(), GpuError> {
         let mut changed = false;
         if backend.device_generation() != self.generation {
@@ -103,7 +103,18 @@ impl Overlay {
         Ok(())
     }
 
-    fn place(&mut self, backend: &mut WindowHandle, layer: PulseLayer) -> Result<bool, GpuError> {
+    fn place(&mut self, backend: &mut WindowHandle, layer: MotionLayer) -> Result<bool, GpuError> {
+        let rebuilt = self.entries.get(&layer.key).is_some_and(|entry| {
+            std::mem::discriminant(&entry.motion) != std::mem::discriminant(&layer.motion)
+        });
+        if rebuilt {
+            let entry = self
+                .entries
+                .remove(&layer.key)
+                .expect("invariant: a rebuilt layer has an entry");
+            unsafe { self.root.RemoveVisual(&entry.visual) }.map_err(failed("remove"))?;
+            backend.destroy_surface(entry.surface)?;
+        }
         let Some(entry) = self.entries.get_mut(&layer.key) else {
             let key = layer.key;
             let entry = self.create_entry(backend, layer)?;
@@ -118,7 +129,7 @@ impl Overlay {
             entry.surface = backend.create_layer_surface(self.window, layer.extent)?;
             entry.extent = layer.extent;
             let content = backend.layer_content(entry.surface)?;
-            unsafe { entry.visual.SetContent(&content) }.map_err(failed("content"))?;
+            unsafe { entry.content.SetContent(&content) }.map_err(failed("content"))?;
             render(backend, entry.surface, entry.extent, &layer.commands)?;
             entry.commands = layer.commands;
             changed = true;
@@ -136,10 +147,9 @@ impl Overlay {
             entry.clip = layer.clip;
             changed = true;
         }
-        if entry.breathing != layer.breathing {
-            let animation = animation(&self.device, layer.breathing)?;
-            unsafe { entry.effect.SetOpacity(&animation) }.map_err(failed("opacity"))?;
-            entry.breathing = layer.breathing;
+        if entry.motion != layer.motion {
+            animate(&self.device, &entry.content, layer.motion)?;
+            entry.motion = layer.motion;
             changed = true;
         }
         Ok(changed)
@@ -148,27 +158,30 @@ impl Overlay {
     fn create_entry(
         &self,
         backend: &mut WindowHandle,
-        layer: PulseLayer,
+        layer: MotionLayer,
     ) -> Result<Entry, GpuError> {
         let surface = backend.create_layer_surface(self.window, layer.extent)?;
-        let content = backend.layer_content(surface)?;
+        let surface_content = backend.layer_content(surface)?;
         render(backend, surface, layer.extent, &layer.commands)?;
         let visual = unsafe { self.device.CreateVisual() }.map_err(failed("visual"))?;
-        unsafe { visual.SetContent(&content) }.map_err(failed("content"))?;
+        let content = unsafe { self.device.CreateVisual() }.map_err(failed("content visual"))?;
+        unsafe { content.SetContent(&surface_content) }.map_err(failed("content"))?;
+        unsafe {
+            content.SetBitmapInterpolationMode(DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR)
+        }
+        .map_err(failed("interpolation"))?;
+        unsafe { visual.AddVisual(&content, false, None) }.map_err(failed("nest"))?;
         position(&visual, layer.origin)?;
         clip(&visual, layer.clip, layer.origin)?;
-        let effect = unsafe { self.device.CreateEffectGroup() }.map_err(failed("effect"))?;
-        let animation = animation(&self.device, layer.breathing)?;
-        unsafe { effect.SetOpacity(&animation) }.map_err(failed("opacity"))?;
-        unsafe { visual.SetEffect(&effect) }.map_err(failed("effect"))?;
+        animate(&self.device, &content, layer.motion)?;
         Ok(Entry {
             surface,
             extent: layer.extent,
             visual,
-            effect,
+            content,
             origin: layer.origin,
             clip: layer.clip,
-            breathing: layer.breathing,
+            motion: layer.motion,
             commands: layer.commands,
         })
     }
@@ -215,7 +228,42 @@ fn clip(
     unsafe { visual.SetClip2(&rect) }.map_err(failed("clip"))
 }
 
-fn animation(
+fn animate(
+    device: &IDCompositionDevice,
+    content: &IDCompositionVisual,
+    motion: LayerMotion,
+) -> Result<(), GpuError> {
+    match motion {
+        LayerMotion::Breathing(breathing) => {
+            let effect = unsafe { device.CreateEffectGroup() }.map_err(failed("effect"))?;
+            let animation = breathing_curve(device, breathing)?;
+            unsafe { effect.SetOpacity(&animation) }.map_err(failed("opacity"))?;
+            unsafe { content.SetEffect(&effect) }.map_err(failed("effect"))
+        }
+        LayerMotion::Turning { period_ms, center } => {
+            let rotate = unsafe { device.CreateRotateTransform() }.map_err(failed("rotate"))?;
+            unsafe { rotate.SetCenterX2(center[0]) }.map_err(failed("rotate centre"))?;
+            unsafe { rotate.SetCenterY2(center[1]) }.map_err(failed("rotate centre"))?;
+            let angle = turning_curve(device, period_ms)?;
+            unsafe { rotate.SetAngle(&angle) }.map_err(failed("angle"))?;
+            unsafe { content.SetTransform(&rotate) }.map_err(failed("transform"))
+        }
+    }
+}
+
+fn turning_curve(
+    device: &IDCompositionDevice,
+    period_ms: u32,
+) -> Result<IDCompositionAnimation, GpuError> {
+    let animation = unsafe { device.CreateAnimation() }.map_err(failed("animation"))?;
+    let period = f64::from(period_ms.max(1)) / 1000.0;
+    unsafe { animation.AddCubic(0.0, 0.0, (360.0 / period) as f32, 0.0, 0.0) }
+        .map_err(failed("curve"))?;
+    unsafe { animation.AddRepeat(period, period) }.map_err(failed("repeat"))?;
+    Ok(animation)
+}
+
+fn breathing_curve(
     device: &IDCompositionDevice,
     breathing: Breathing,
 ) -> Result<IDCompositionAnimation, GpuError> {

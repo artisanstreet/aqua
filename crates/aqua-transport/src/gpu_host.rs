@@ -167,7 +167,7 @@ pub struct GpuRenderHost<B: GpuBackend<Error = GpuError>, L: Lowering, C: Clock>
     retained: RetainedPlan,
     plans_built: u64,
     plans_reused: u64,
-    layers: Option<Vec<crate::PulseLayer>>,
+    layers: Option<Vec<crate::MotionLayer>>,
 }
 
 fn extent_of(size: Size, scale: f32) -> Extent {
@@ -257,7 +257,7 @@ where
         &mut self.lowering
     }
 
-    pub fn take_layers(&mut self) -> Option<Vec<crate::PulseLayer>> {
+    pub fn take_layers(&mut self) -> Option<Vec<crate::MotionLayer>> {
         self.layers.take()
     }
 

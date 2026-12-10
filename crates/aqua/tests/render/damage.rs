@@ -1542,3 +1542,46 @@ fn text_laid_out_at_a_higher_scale_damages_its_logical_footprint() {
         "{plan:?}"
     );
 }
+
+fn spinning_square(rig: &mut Rig) -> LayerKey {
+    let spin = rig
+        .scene
+        .insert(DisplayItem::PushSpin(aqua_core::scene::Spin {
+            center: BREATHING_DOT.center(),
+            period_ms: 1000,
+        }));
+    rig.scene.insert(quad(BREATHING_DOT.x, BREATHING_DOT.y));
+    rig.scene.insert(DisplayItem::PopSpin);
+    breathing_key(spin)
+}
+
+fn swept_square() -> Rect {
+    let reach = BREATHING_DOT.w * std::f32::consts::FRAC_1_SQRT_2;
+    let center = BREATHING_DOT.center();
+    Rect {
+        x: center.x - reach,
+        y: center.y - reach,
+        w: reach * 2.0,
+        h: reach * 2.0,
+    }
+}
+
+#[test]
+fn a_spinner_turning_in_the_frame_repaints_every_angle_its_corners_reach() {
+    let mut rig = rig();
+    spinning_square(&mut rig);
+    settle(&mut rig, 1.0);
+    let plan = settle(&mut rig, 1.0);
+    assert!(covers(&plan, swept_square()), "{plan:?}");
+}
+
+#[test]
+fn a_spinner_the_compositor_turns_stops_repainting_once_it_has_moved_there() {
+    let mut rig = rig();
+    let spinner = spinning_square(&mut rig);
+    settle(&mut rig, 1.0);
+    let moving = plan_lifting(&mut rig, &[spinner]);
+    assert!(covers(&moving, swept_square()), "{moving:?}");
+    let steady = plan_lifting(&mut rig, &[spinner]);
+    assert!(untouched(regions(&steady), 315.0, 215.0), "{steady:?}");
+}

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use aqua_core::geometry::Transform2D;
+use aqua_core::geometry::{Point, Transform2D};
 use aqua_core::hash::FastMap;
 use aqua_core::{DisplayItem, Rect};
 use aqua_scene::{Scene, TextExtent};
@@ -17,6 +17,7 @@ pub(super) enum Scope {
     Rounded { rect: Rect, radius: f32 },
     Opacity(f32),
     Blur,
+    Spin,
 }
 
 impl Scope {
@@ -26,7 +27,79 @@ impl Scope {
             Scope::PlainClip | Scope::Rounded { .. } => 1,
             Scope::Opacity(_) => 2,
             Scope::Blur => 3,
+            Scope::Spin => 4,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Motion {
+    Pulse,
+    Spin { center: Point },
+}
+
+impl Motion {
+    fn of_push(item: &DisplayItem) -> Option<Motion> {
+        match item {
+            DisplayItem::PushQuadPulse(_) => Some(Motion::Pulse),
+            DisplayItem::PushSpin(spin) => Some(Motion::Spin {
+                center: spin.center,
+            }),
+            _ => None,
+        }
+    }
+
+    fn closed_by(self, item: &DisplayItem) -> bool {
+        matches!(
+            (self, item),
+            (Motion::Pulse, DisplayItem::PopQuadPulse)
+                | (Motion::Spin { .. }, DisplayItem::PopSpin)
+        )
+    }
+
+    fn reach(self, painted: Rect) -> Rect {
+        match self {
+            Motion::Pulse => painted,
+            Motion::Spin { center } => swept(painted, center),
+        }
+    }
+
+    fn holds(self, item: &DisplayItem) -> bool {
+        let boxed = matches!(
+            item,
+            DisplayItem::Quad { .. }
+                | DisplayItem::BackgroundPaint { .. }
+                | DisplayItem::HslaBorder { .. }
+        );
+        let drawn = matches!(
+            item,
+            DisplayItem::SvgMask { .. }
+                | DisplayItem::TransformedSvg { .. }
+                | DisplayItem::Vector { .. }
+                | DisplayItem::VectorPath { .. }
+        );
+        match self {
+            Motion::Pulse => boxed,
+            Motion::Spin { .. } => boxed || drawn,
+        }
+    }
+}
+
+pub(super) fn swept(painted: Rect, center: Point) -> Rect {
+    let radius = [
+        Point::new(painted.x, painted.y),
+        Point::new(painted.right(), painted.y),
+        Point::new(painted.x, painted.bottom()),
+        Point::new(painted.right(), painted.bottom()),
+    ]
+    .into_iter()
+    .map(|corner| (corner.x - center.x).hypot(corner.y - center.y))
+    .fold(0.0_f32, f32::max);
+    Rect {
+        x: center.x - radius,
+        y: center.y - radius,
+        w: radius * 2.0,
+        h: radius * 2.0,
     }
 }
 
@@ -35,11 +108,18 @@ enum Pulse {
     Outside,
     Collecting {
         key: LayerKey,
+        motion: Motion,
         reach: Option<Rect>,
         opacity: f32,
         rounded: usize,
     },
-    Rejected,
+    Rejected(Motion),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Lifted {
+    pub opacity: f32,
+    pub reach: Rect,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +141,7 @@ pub(super) fn layer_key(id: aqua_core::NodeId) -> LayerKey {
 }
 
 pub(super) struct Lift {
-    pub lifted: HashMap<LayerKey, f32>,
+    pub lifted: HashMap<LayerKey, Lifted>,
     pub verdicts: Vec<(LayerKey, Verdict)>,
 }
 
@@ -69,7 +149,7 @@ struct Walk {
     worlds: Vec<Transform2D>,
     scopes: Vec<Scope>,
     pulse: Pulse,
-    closed: Vec<(LayerKey, Rect, f32)>,
+    closed: Vec<(LayerKey, Lifted)>,
     verdicts: Vec<(LayerKey, Verdict)>,
 }
 
@@ -92,6 +172,61 @@ impl Walk {
                     Scope::Transform | Scope::PlainClip | Scope::Rounded { .. } | Scope::Opacity(_)
                 )
             })
+    }
+
+    fn start(&mut self, key: LayerKey, motion: Motion) -> Pulse {
+        let motion = match motion {
+            Motion::Spin { center } => Motion::Spin {
+                center: self.world().apply(center),
+            },
+            Motion::Pulse => Motion::Pulse,
+        };
+        match self.eligible() {
+            true => Pulse::Collecting {
+                key,
+                motion,
+                reach: None,
+                opacity: self.opacity(),
+                rounded: self
+                    .scopes
+                    .iter()
+                    .filter(|scope| matches!(scope, Scope::Rounded { .. }))
+                    .count(),
+            },
+            false => {
+                self.verdicts
+                    .push((key, Verdict::Enclosed(self.scopes.clone())));
+                Pulse::Rejected(motion)
+            }
+        }
+    }
+
+    fn finish(
+        &mut self,
+        key: LayerKey,
+        motion: Motion,
+        reach: Option<Rect>,
+        opacity: f32,
+        rounded: usize,
+    ) {
+        let reach = reach.map(|painted| motion.reach(painted));
+        match reach.map(|reach| (reach, self.corner(reach, rounded))) {
+            Some((reach, None)) => self.closed.push((key, Lifted { opacity, reach })),
+            Some((_, Some(rect))) => self.verdicts.push((key, Verdict::Corner(rect))),
+            None => self.verdicts.push((key, Verdict::Empty)),
+        }
+    }
+
+    fn enter_motion(&mut self, motion: Motion) {
+        if let Motion::Spin { .. } = motion {
+            self.open(Scope::Spin);
+        }
+    }
+
+    fn leave_motion(&mut self, motion: Motion) {
+        if let Motion::Spin { .. } = motion {
+            self.close(Scope::Spin.kind());
+        }
     }
 
     fn opacity(&self) -> f32 {
@@ -131,8 +266,8 @@ impl Walk {
 
     fn cover(&mut self, painted: Rect, position: usize) {
         let verdicts = &mut self.verdicts;
-        self.closed.retain(|(key, reach, _)| {
-            let clear = painted.intersect(*reach).is_empty();
+        self.closed.retain(|(key, lifted)| {
+            let clear = painted.intersect(lifted.reach).is_empty();
             if !clear {
                 verdicts.push((*key, Verdict::Covered(position)));
             }
@@ -196,71 +331,61 @@ pub(super) fn liftable_pulses(
     let mut extents = None;
     for (position, (id, item)) in scene.ordered().enumerate() {
         let key = layer_key(id);
-        match (walk.pulse, item) {
-            (Pulse::Outside, DisplayItem::PushQuadPulse(_)) => {
-                walk.pulse = match walk.eligible() {
-                    true => Pulse::Collecting {
-                        key,
-                        reach: None,
-                        opacity: walk.opacity(),
-                        rounded: walk
-                            .scopes
-                            .iter()
-                            .filter(|scope| matches!(scope, Scope::Rounded { .. }))
-                            .count(),
-                    },
-                    false => {
-                        walk.verdicts
-                            .push((key, Verdict::Enclosed(walk.scopes.clone())));
-                        Pulse::Rejected
-                    }
-                };
+        match (walk.pulse, item, Motion::of_push(item)) {
+            (Pulse::Outside, _, Some(motion)) => {
+                walk.pulse = walk.start(key, motion);
+                walk.enter_motion(motion);
                 continue;
             }
             (
                 Pulse::Collecting {
                     key,
+                    motion,
                     reach,
                     opacity,
                     rounded,
                 },
-                DisplayItem::PopQuadPulse,
-            ) => {
+                closing,
+                None,
+            ) if motion.closed_by(closing) => {
                 walk.pulse = Pulse::Outside;
-                match reach.map(|reach| (reach, walk.corner(reach, rounded))) {
-                    Some((reach, None)) => walk.closed.push((key, reach, opacity)),
-                    Some((_, Some(rect))) => walk.verdicts.push((key, Verdict::Corner(rect))),
-                    None => walk.verdicts.push((key, Verdict::Empty)),
-                }
+                walk.leave_motion(motion);
+                walk.finish(key, motion, reach, opacity, rounded);
                 continue;
             }
-            (Pulse::Rejected, DisplayItem::PopQuadPulse) => {
+            (Pulse::Rejected(motion), closing, None) if motion.closed_by(closing) => {
                 walk.pulse = Pulse::Outside;
+                walk.leave_motion(motion);
                 continue;
             }
             (
                 Pulse::Collecting {
                     key,
+                    motion,
                     reach,
                     opacity,
                     rounded,
                 },
-                DisplayItem::Quad { bounds, .. }
-                | DisplayItem::BackgroundPaint { bounds, .. }
-                | DisplayItem::HslaBorder { bounds, .. },
-            ) => {
-                let placed = walk.place(*bounds).inflate(REACH_MARGIN);
+                held,
+                None,
+            ) if motion.holds(held) => {
+                let placed = painted_bounds(held, ink, &mut extents)
+                    .map(|bounds| walk.place(bounds).inflate(REACH_MARGIN));
                 walk.pulse = Pulse::Collecting {
                     key,
-                    reach: Some(reach.map_or(placed, |reach| reach.union(placed))),
+                    motion,
+                    reach: match (reach, placed) {
+                        (Some(reach), Some(placed)) => Some(reach.union(placed)),
+                        (reach, placed) => reach.or(placed),
+                    },
                     opacity,
                     rounded,
                 };
                 continue;
             }
-            (Pulse::Collecting { key, .. }, _) => {
+            (Pulse::Collecting { key, motion, .. }, _, _) => {
                 walk.verdicts.push((key, Verdict::Holds(position)));
-                walk.pulse = Pulse::Rejected;
+                walk.pulse = Pulse::Rejected(motion);
             }
             _ => {}
         }
@@ -301,13 +426,12 @@ pub(super) fn liftable_pulses(
             walk.cover(painted, position);
         }
     }
-    let lifted = walk
-        .closed
-        .iter()
-        .map(|(key, _, opacity)| (*key, *opacity))
-        .collect();
-    walk.verdicts
-        .extend(walk.closed.into_iter().map(|(key, _, _)| (key, Verdict::Lifted)));
+    let lifted = walk.closed.iter().copied().collect();
+    walk.verdicts.extend(
+        walk.closed
+            .into_iter()
+            .map(|(key, _)| (key, Verdict::Lifted)),
+    );
     Lift {
         lifted,
         verdicts: walk.verdicts,

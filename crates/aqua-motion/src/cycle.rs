@@ -7,6 +7,7 @@ use crate::curve::Seconds;
 pub enum Cycle {
     Pulse { period: Seconds, floor: f32 },
     Sweep { delay: Seconds, duration: Seconds },
+    Turn { period: Seconds },
 }
 
 impl Cycle {
@@ -32,6 +33,10 @@ impl Cycle {
                         false => (((at - delay) / duration) as f32).min(1.0),
                     }
                 }
+                false => 0.0,
+            },
+            Cycle::Turn { period } => match period > 0.0 {
+                true => ((elapsed % period) / period) as f32,
                 false => 0.0,
             },
         }
@@ -90,7 +95,7 @@ impl Cycle {
     #[must_use]
     pub fn holds_for(self, elapsed: Seconds) -> Option<Seconds> {
         match self {
-            Cycle::Pulse { .. } => None,
+            Cycle::Pulse { .. } | Cycle::Turn { .. } => None,
             Cycle::Sweep { delay, duration } => match duration > 0.0 && delay > 0.0 {
                 true => {
                     let at = elapsed.max(0.0) % (delay + duration);

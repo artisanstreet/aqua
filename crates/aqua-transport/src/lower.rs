@@ -11,7 +11,7 @@ pub struct Lowered {
     pub approximated: u32,
     pub glyphs: u32,
     pub text_tone: ToneCurve,
-    pub layers: Vec<PulseLayer>,
+    pub layers: Vec<MotionLayer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,13 +26,19 @@ pub struct Breathing {
     pub floor: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LayerMotion {
+    Breathing(Breathing),
+    Turning { period_ms: u32, center: [f32; 2] },
+}
+
 #[derive(Clone, Debug, PartialEq)]
-pub struct PulseLayer {
+pub struct MotionLayer {
     pub key: LayerKey,
     pub origin: [i32; 2],
     pub extent: aqua_graph::Extent,
     pub clip: Option<[i32; 4]>,
-    pub breathing: Breathing,
+    pub motion: LayerMotion,
     pub commands: Vec<PaintCommand>,
 }
 

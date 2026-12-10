@@ -6,7 +6,7 @@ use aqua_scene::{DamageTracker, Footprints, Scene, TextExtent};
 use aqua_text::{RunId, SharedRuns};
 use aqua_transport::LayerKey;
 
-use super::lift::layer_key;
+use super::lift::{layer_key, swept};
 
 const MAX_REGIONS: usize = 8;
 const ANTIALIAS_PAD: f32 = 1.0;
@@ -46,15 +46,22 @@ pub struct DamagePlanner {
 #[derive(Debug, Default)]
 struct SceneTraits {
     animated: Vec<Rect>,
-    pulsed: Vec<PulsedQuad>,
+    moving: Vec<MotionReach>,
     shapes: Vec<ShapeReach>,
     blurs: Vec<Rect>,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct PulsedQuad {
-    pulse: Option<LayerKey>,
+struct MotionReach {
+    layer: Option<LayerKey>,
     reach: Rect,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Spinning {
+    key: LayerKey,
+    center: Point,
+    painted: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -65,10 +72,10 @@ struct ShapeReach {
 
 impl SceneTraits {
     fn animated(&self, steady: &[LayerKey]) -> Vec<Rect> {
-        self.pulsed
+        self.moving
             .iter()
-            .filter(|quad| quad.pulse.is_none_or(|pulse| !steady.contains(&pulse)))
-            .map(|quad| quad.reach)
+            .filter(|reach| reach.layer.is_none_or(|layer| !steady.contains(&layer)))
+            .map(|reach| reach.reach)
             .chain(self.animated.iter().copied())
             .collect()
     }
@@ -183,6 +190,10 @@ impl Space {
         transformed(transformed(rect, self.local()), self.base)
     }
 
+    fn place_point(&self, point: Point) -> Point {
+        self.base.apply(self.local().apply(point))
+    }
+
     fn enter(&mut self, item: &DisplayItem) -> bool {
         match item {
             DisplayItem::PushTransform(local) => self.worlds.push(local.then(self.local())),
@@ -218,10 +229,46 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
     let mut traits = SceneTraits::default();
     let mut space = Space::of_scene();
     let mut pulses: Vec<LayerKey> = Vec::new();
+    let mut spins: Vec<Spinning> = Vec::new();
     let mut maps: Vec<Option<Rect>> = Vec::new();
     for (id, item) in scene.ordered() {
         if space.enter(item) {
             continue;
+        }
+        match item {
+            DisplayItem::PushSpin(spin) => {
+                spins.push(Spinning {
+                    key: layer_key(id),
+                    center: space.place_point(spin.center),
+                    painted: None,
+                });
+                continue;
+            }
+            DisplayItem::PopSpin => {
+                if let Some(spun) = spins.pop()
+                    && let Some(painted) = spun.painted
+                {
+                    let reach = swept(painted, spun.center);
+                    match spins.last_mut() {
+                        Some(outer) => {
+                            outer.painted =
+                                Some(outer.painted.map_or(reach, |rect| rect.union(reach)));
+                        }
+                        None => traits.moving.push(MotionReach {
+                            layer: pulses.is_empty().then_some(spun.key),
+                            reach,
+                        }),
+                    }
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(spun) = spins.last_mut()
+            && let Some(bounds) = item.bounds()
+        {
+            let placed = space.place(bounds);
+            spun.painted = Some(spun.painted.map_or(placed, |rect| rect.union(placed)));
         }
         match item {
             DisplayItem::PushQuadPulse(_) => pulses.push(layer_key(id)),
@@ -240,9 +287,9 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
             | DisplayItem::HslaBorder { bounds, .. }
                 if !pulses.is_empty() =>
             {
-                traits.pulsed.push(PulsedQuad {
-                    pulse: match pulses.as_slice() {
-                        [only] => Some(*only),
+                traits.moving.push(MotionReach {
+                    layer: match (pulses.as_slice(), spins.is_empty()) {
+                        ([only], true) => Some(*only),
                         _ => None,
                     },
                     reach: space.place(*bounds),

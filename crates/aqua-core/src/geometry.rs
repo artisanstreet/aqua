@@ -376,6 +376,26 @@ impl Transform2D {
         }
     }
 
+    #[must_use]
+    pub fn rotate(radians: f32) -> Self {
+        let (sin, cos) = radians.sin_cos();
+        Self {
+            a: cos,
+            b: sin,
+            c: -sin,
+            d: cos,
+            tx: 0.0,
+            ty: 0.0,
+        }
+    }
+
+    #[must_use]
+    pub fn rotate_about(center: Point, radians: f32) -> Self {
+        Self::translate(-center.x, -center.y)
+            .then(Self::rotate(radians))
+            .then(Self::translate(center.x, center.y))
+    }
+
     /// Compose: apply `self` first, then `after`.
     #[must_use]
     pub fn then(self, after: Transform2D) -> Transform2D {

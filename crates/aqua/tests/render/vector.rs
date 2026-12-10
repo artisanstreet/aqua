@@ -780,3 +780,103 @@ fn drawing_curves_stretch_nonzero_view_boxes_and_keep_fill_before_stroke() {
         }
     }
 }
+
+#[test]
+fn rotating_an_svg_icon_turns_its_curves_with_it() {
+    use aqua_core::{DisplayItem, Size};
+    use aqua_scene::Scene;
+    use aqua_text::{SharedFonts, SharedRuns};
+    let icon = Rect {
+        x: 20.0,
+        y: 20.0,
+        w: 40.0,
+        h: 40.0,
+    };
+    let source: Arc<str> = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\"><rect x=\"0\" y=\"0\" width=\"20\" height=\"20\" fill=\"#fff\"/></svg>".into();
+    let quarter = Transform2D::rotate_about(Point::new(40.0, 40.0), std::f32::consts::FRAC_PI_2);
+    let painted = |turn: Option<Transform2D>| {
+        let mut scene = Scene::new();
+        if let Some(turn) = turn {
+            scene.insert(DisplayItem::PushTransform(turn));
+        }
+        scene.insert(DisplayItem::SvgMask {
+            bounds: icon,
+            source: source.clone(),
+            tint: Some(Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 1.0,
+                a: 1.0,
+            }),
+            opacity: 1.0,
+        });
+        if turn.is_some() {
+            scene.insert(DisplayItem::PopTransform);
+        }
+        scene
+    };
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let size = Size { w: 80.0, h: 80.0 };
+    for mut painter in super::support::painters(&fonts, &runs) {
+        let still = painter.paint(&painted(None), size, 1.0);
+        assert_eq!(painter.report.curves, 1, "{}", painter.label);
+        let turned = painter.paint(&painted(Some(quarter)), size, 1.0);
+        let lit = |frame: &super::support::Frame, x: usize, y: usize| frame.pixel(x, y)[3] > 128;
+        assert!(
+            lit(&still, 30, 30) && !lit(&still, 50, 30),
+            "{}",
+            painter.label
+        );
+        assert!(
+            !lit(&turned, 30, 30) && lit(&turned, 50, 30),
+            "{}: a quarter turn moves the top-left square to the top-right",
+            painter.label
+        );
+    }
+}
+
+#[test]
+fn a_spinner_drawn_in_the_frame_turns_a_quarter_in_a_quarter_period() {
+    use aqua_core::scene::Spin;
+    use aqua_core::{DisplayItem, Size};
+    use aqua_protocol::Instant;
+    use aqua_scene::Scene;
+    use aqua_text::{SharedFonts, SharedRuns};
+    let mut scene = Scene::new();
+    scene.insert(DisplayItem::PushSpin(Spin {
+        center: Point::new(40.0, 40.0),
+        period_ms: 1000,
+    }));
+    scene.insert(DisplayItem::SvgMask {
+        bounds: Rect {
+            x: 20.0,
+            y: 20.0,
+            w: 40.0,
+            h: 40.0,
+        },
+        source: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 40\"><rect x=\"0\" y=\"0\" width=\"20\" height=\"20\" fill=\"#fff\"/></svg>".into(),
+        tint: None,
+        opacity: 1.0,
+    });
+    scene.insert(DisplayItem::PopSpin);
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let size = Size { w: 80.0, h: 80.0 };
+    for mut painter in super::support::painters(&fonts, &runs) {
+        let lit = |frame: &super::support::Frame, x: usize, y: usize| frame.pixel(x, y)[3] > 128;
+        let first = painter.paint_at(&scene, size, 1.0, Instant::from_secs_f64(3.0));
+        assert!(painter.report.spinning, "{}", painter.label);
+        assert!(
+            lit(&first, 30, 30) && !lit(&first, 50, 30),
+            "{}",
+            painter.label
+        );
+        let quarter = painter.paint_at(&scene, size, 1.0, Instant::from_secs_f64(3.25));
+        assert!(
+            !lit(&quarter, 30, 30) && lit(&quarter, 50, 30),
+            "{}: a quarter period turns the icon a quarter",
+            painter.label
+        );
+    }
+}

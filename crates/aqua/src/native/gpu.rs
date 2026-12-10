@@ -687,7 +687,7 @@ impl WindowHandle {
 fn compositor_layers(
     hwnd: isize,
     window: WindowId,
-) -> impl FnMut(&mut WindowHandle, Vec<aqua_transport::PulseLayer>) -> Result<(), GpuError> {
+) -> impl FnMut(&mut WindowHandle, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError> {
     let mut overlay: Option<super::overlay::Overlay> = None;
     move |backend, layers| {
         let overlay = match (&mut overlay, layers.is_empty()) {

@@ -165,6 +165,10 @@ pub enum PaintCommand {
         rect: Rect,
         radius: f32,
     },
+    PushMask {
+        bounds: Rect,
+        tiles: Vec<BlurMask>,
+    },
     PopClip,
     PushOpacity(f32),
     PopOpacity,
@@ -228,6 +232,11 @@ enum Node {
         radius: f32,
         children: Vec<Node>,
     },
+    Masked {
+        bounds: Rect,
+        tiles: Vec<BlurMask>,
+        children: Vec<Node>,
+    },
     Group(f32, Vec<Node>),
     Effect {
         bounds: Rect,
@@ -239,6 +248,7 @@ enum Node {
 enum Frame {
     Clip(Rect),
     RoundedClip { rect: Rect, radius: f32 },
+    Masked { bounds: Rect, tiles: Vec<BlurMask> },
     Group(f32),
     Effect { bounds: Rect, effect: Effect },
 }
@@ -310,6 +320,13 @@ fn parse(commands: &[PaintCommand]) -> Result<Vec<Node>, PlanError> {
                 }),
                 Vec::new(),
             )),
+            PaintCommand::PushMask { bounds, tiles } => stack.push((
+                Some(Frame::Masked {
+                    bounds: *bounds,
+                    tiles: tiles.clone(),
+                }),
+                Vec::new(),
+            )),
             PaintCommand::PushOpacity(opacity) => {
                 stack.push((Some(Frame::Group(*opacity)), Vec::new()))
             }
@@ -343,6 +360,14 @@ fn parse(commands: &[PaintCommand]) -> Result<Vec<Node>, PlanError> {
                         Node::RoundedClip {
                             rect,
                             radius,
+                            children,
+                        },
+                    ),
+                    Some(Frame::Masked { bounds, tiles }) => push(
+                        &mut stack,
+                        Node::Masked {
+                            bounds,
+                            tiles,
                             children,
                         },
                     ),
@@ -415,7 +440,12 @@ fn units(nodes: &[Node], clip: Option<Rect>, out: &mut Vec<Rect>) {
                     units(children, Some(next), out);
                 }
             }
-            Node::RoundedClip { rect, children, .. } => {
+            Node::RoundedClip { rect, children, .. }
+            | Node::Masked {
+                bounds: rect,
+                children,
+                ..
+            } => {
                 if let Some(next) = clipped(*rect, clip) {
                     let mut inner = Vec::new();
                     units(children, Some(next), &mut inner);
@@ -483,7 +513,13 @@ fn backdrops(nodes: &[Node], clip: Option<Rect>, out: &mut Vec<Rect>) {
         match node {
             Node::Leaf(Leaf::Backdrop(blur)) => out.extend(clipped(blur.bounds, clip)),
             Node::Leaf(_) => {}
-            Node::Clip(rect, children) | Node::RoundedClip { rect, children, .. } => {
+            Node::Clip(rect, children)
+            | Node::RoundedClip { rect, children, .. }
+            | Node::Masked {
+                bounds: rect,
+                children,
+                ..
+            } => {
                 if let Some(next) = clipped(*rect, clip) {
                     backdrops(children, Some(next), out);
                 }
@@ -602,6 +638,22 @@ impl Context {
         }
     }
 
+    fn image_mask(&self, mask: BlurMask) -> ImageMask {
+        let at = self.local(mask.bounds);
+        let scale = [
+            mask.texels.w / at.w.max(1.0e-4),
+            mask.texels.h / at.h.max(1.0e-4),
+        ];
+        ImageMask {
+            source: TextureRef::Persistent(mask.source),
+            offset: [
+                mask.texels.x - at.x * scale[0],
+                mask.texels.y - at.y * scale[1],
+            ],
+            scale,
+        }
+    }
+
     fn layer(&self, target: TextureRef, region: PixelRegion) -> Context {
         Context {
             clip: self.clip,
@@ -692,6 +744,11 @@ impl Emitter {
                 radius,
                 children,
             } => self.rounded_clip(*rect, *radius, children, context),
+            Node::Masked {
+                bounds,
+                tiles,
+                children,
+            } => self.masked(*bounds, tiles, children, context),
             Node::Group(opacity, children) => {
                 let combined = context.opacity * opacity.clamp(0.0, 1.0);
                 if combined <= 0.0 || children.is_empty() {
@@ -768,6 +825,54 @@ impl Emitter {
                 }],
             },
             vec![layer],
+            context.target,
+        );
+    }
+
+    fn masked(&mut self, bounds: Rect, tiles: &[BlurMask], children: &[Node], context: Context) {
+        let Some(clip) = clipped(bounds, context.clip) else {
+            return;
+        };
+        let Some(region) = children_region(children, Some(clip), &context) else {
+            return;
+        };
+        let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
+        self.emit(
+            children,
+            Context {
+                clip: Some(clip),
+                ..context.layer(layer, region)
+            },
+        );
+        if !self.written(layer) {
+            return;
+        }
+        let instances = tiles
+            .iter()
+            .filter_map(|tile| {
+                let shown = intersect(tile.bounds, clip)?;
+                Some(ImageInstance {
+                    source: layer,
+                    bounds: context.local(region.rect),
+                    texels: region.extent.bounds(),
+                    radius: 0.0,
+                    opacity: context.opacity,
+                    clip: Some(context.local(shown)),
+                    clip_radius: 0.0,
+                    blend: Blend::Over,
+                    linear: Linear2::IDENTITY,
+                    mask: Some(context.image_mask(*tile)),
+                })
+            })
+            .collect::<Vec<_>>();
+        if instances.is_empty() {
+            return;
+        }
+        self.draw(
+            PassKind::Images { instances },
+            std::iter::once(layer)
+                .chain(tiles.iter().map(|tile| TextureRef::Persistent(tile.source)))
+                .collect(),
             context.target,
         );
     }
@@ -978,21 +1083,7 @@ impl Emitter {
                     clip_radius: 0.0,
                     blend,
                     linear: Linear2::IDENTITY,
-                    mask: mask.map(|mask| {
-                        let at = context.local(mask.bounds);
-                        let scale = [
-                            mask.texels.w / at.w.max(1.0e-4),
-                            mask.texels.h / at.h.max(1.0e-4),
-                        ];
-                        ImageMask {
-                            source: TextureRef::Persistent(mask.source),
-                            offset: [
-                                mask.texels.x - at.x * scale[0],
-                                mask.texels.y - at.y * scale[1],
-                            ],
-                            scale,
-                        }
-                    }),
+                    mask: mask.map(|mask| context.image_mask(mask)),
                 }],
             },
             std::iter::once(output.texture)

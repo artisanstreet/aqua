@@ -5190,7 +5190,25 @@ impl UiTree {
         if clips {
             out.push((
                 id,
-                if self.encoded_paint {
+                if let Some(clip_path) = &paint.clip_path {
+                    DisplayItem::PushPathClip {
+                        bounds: rect,
+                        path: std::sync::Arc::new(aqua_core::vector::VectorPath {
+                            commands_local: clip_path.fitted(rect.size()),
+                            origin_window_logical: rect.origin(),
+                            element_transform: Transform2D::IDENTITY,
+                            style: aqua_core::vector::PathPaint::Fill {
+                                rule: aqua_core::vector::FillRule::NonZero,
+                            },
+                            background: aqua_core::BackgroundPaint::Solid(aqua_core::Hsla {
+                                h: 0.0,
+                                s: 0.0,
+                                l: 1.0,
+                                a: 1.0,
+                            }),
+                        }),
+                    }
+                } else if self.encoded_paint {
                     let widths = paint
                         .hsla_border
                         .filter(|border| border.color.a > 0.0)

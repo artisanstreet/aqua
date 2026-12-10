@@ -43,6 +43,7 @@ fn opens_clip(item: &DisplayItem) -> bool {
         item,
         DisplayItem::PushClip { .. }
             | DisplayItem::PushRoundedClip { .. }
+            | DisplayItem::PushPathClip { .. }
             | DisplayItem::PushContentMask { .. }
     )
 }

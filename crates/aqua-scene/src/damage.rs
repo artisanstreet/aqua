@@ -251,6 +251,7 @@ impl DamageTracker {
             | DisplayItem::PushContentBlur { .. }
             | DisplayItem::PopContentBlur
             | DisplayItem::PushRoundedClip { .. }
+            | DisplayItem::PushPathClip { .. }
             | DisplayItem::PushClip { .. }
             | DisplayItem::PushContentMask { .. }
             | DisplayItem::PushOpacity(_)
@@ -393,6 +394,7 @@ fn reason_of(item: &DisplayItem) -> InvalidationReason {
         | DisplayItem::PushContentBlur { .. }
         | DisplayItem::PopContentBlur
         | DisplayItem::PushRoundedClip { .. }
+        | DisplayItem::PushPathClip { .. }
         | DisplayItem::PushClip { .. }
         | DisplayItem::PushContentMask { .. }
         | DisplayItem::PushOpacity(_)

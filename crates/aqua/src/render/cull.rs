@@ -70,7 +70,9 @@ fn closes_empty(open: &PaintCommand, close: &PaintCommand) -> bool {
     matches!(
         (open, close),
         (
-            PaintCommand::PushClip(_) | PaintCommand::PushRoundedClip { .. },
+            PaintCommand::PushClip(_)
+                | PaintCommand::PushRoundedClip { .. }
+                | PaintCommand::PushMask { .. },
             PaintCommand::PopClip
         ) | (PaintCommand::PushOpacity(_), PaintCommand::PopOpacity)
     )

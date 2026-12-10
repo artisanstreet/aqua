@@ -246,7 +246,8 @@ impl ImageState {
                     }
                 }
                 DisplayItem::PushClip { bounds, .. }
-                | DisplayItem::PushRoundedClip { bounds, .. } => {
+                | DisplayItem::PushRoundedClip { bounds, .. }
+                | DisplayItem::PushPathClip { bounds, .. } => {
                     clips.push(clips.last().unwrap().intersect(world(*bounds)))
                 }
                 DisplayItem::PopClip => {

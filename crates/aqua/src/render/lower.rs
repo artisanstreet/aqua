@@ -2129,6 +2129,18 @@ impl Lowering {
                 let rect = at.rect(*bounds);
                 self.push_clip(walk, rect, Radii::scaled(*corners, s));
             }
+            DisplayItem::PushPathClip { bounds, path } => {
+                let rect = outward(at.rect(*bounds));
+                walk.open_clip(rect);
+                let command = match self.path_mask(path, at, walk) {
+                    Some(tiles) => PaintCommand::PushMask {
+                        bounds: rect,
+                        tiles,
+                    },
+                    None => PaintCommand::PushClip(rect),
+                };
+                walk.out.push(command);
+            }
             DisplayItem::PushContentMask { bounds } => {
                 let rect = outward(at.rect(*bounds));
                 walk.open_clip(rect);
@@ -2931,6 +2943,46 @@ impl Lowering {
         }
     }
 
+    fn path_mask(
+        &mut self,
+        path: &aqua_core::vector::VectorPath,
+        at: Affine,
+        walk: &mut Walk,
+    ) -> Option<Vec<aqua_graph::BlurMask>> {
+        let Some(raster) = self.vectors.path(path, at.0) else {
+            walk.skip(Unsupported::PathFailed);
+            return None;
+        };
+        let mut tiles = Vec::new();
+        for raster in self.vectors.tiles(raster) {
+            match self.residency.vector(
+                &raster.source,
+                raster.width,
+                raster.height,
+                VectorMode::Mask,
+            ) {
+                Ok(Slot::Resident(placement)) => {
+                    self.path_keys_now.push(Residency::vector_key(
+                        &raster.source,
+                        raster.width,
+                        raster.height,
+                    ));
+                    tiles.push(aqua_graph::BlurMask {
+                        source: texture_handle(placement.page),
+                        bounds: raster.placement,
+                        texels: texel_rect(&placement, full_source()),
+                    });
+                }
+                Ok(Slot::Blank { .. }) => {}
+                Err(_) => {
+                    walk.skip(Unsupported::PathFailed);
+                    return None;
+                }
+            }
+        }
+        Some(tiles)
+    }
+
     fn emit_blur_path(
         &mut self,
         path: &aqua_core::vector::VectorPath,
@@ -3434,6 +3486,7 @@ fn scope_kind(item: &DisplayItem) -> ScopeKind {
         DisplayItem::PopTransform => ScopeKind::Close(Nesting::Transform),
         DisplayItem::PushClip { .. }
         | DisplayItem::PushRoundedClip { .. }
+        | DisplayItem::PushPathClip { .. }
         | DisplayItem::PushContentMask { .. } => ScopeKind::Open(Nesting::Clip),
         DisplayItem::PopClip => ScopeKind::Close(Nesting::Clip),
         DisplayItem::PushOpacity(_)
@@ -3582,6 +3635,19 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                 Some(PaintCommand::PushRoundedClip {
                     rect: Rect::transform(*rect, lift),
                     radius: *radius * scale,
+                })
+            }
+            PaintCommand::PushMask { bounds, tiles } => {
+                approximated += 1;
+                Some(PaintCommand::PushMask {
+                    bounds: Rect::transform(*bounds, lift),
+                    tiles: tiles
+                        .iter()
+                        .map(|tile| aqua_graph::BlurMask {
+                            bounds: Rect::transform(tile.bounds, lift),
+                            ..*tile
+                        })
+                        .collect(),
                 })
             }
             PaintCommand::PushContentBlur { bounds, radius } => {

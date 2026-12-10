@@ -429,6 +429,10 @@ impl Window {
         };
     }
 
+    pub fn set_min_logical_size(self, size: Option<(f64, f64)>) {
+        state::window(self.hwnd, |w| w.min_logical = size);
+    }
+
     pub fn set_logical_size(self, width: f64, height: f64) {
         let scale = self.scale();
         let kind = state::window(self.hwnd, |w| (w.kind, w.chrome));

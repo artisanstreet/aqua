@@ -8,6 +8,12 @@ use crate::runtime::ExternalFileDrag;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zoom(f64);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NativeChrome {
+    pub min_size: Option<LogicalSize>,
+    pub titlebar_height: f64,
+}
+
 impl Zoom {
     pub const ACTUAL: Self = Self(1.0);
 
@@ -38,6 +44,14 @@ impl Zoom {
     #[must_use]
     pub fn outward_size(self, size: LogicalSize) -> LogicalSize {
         LogicalSize::new(size.width * self.0, size.height * self.0)
+    }
+
+    #[must_use]
+    pub fn chrome(self, chrome: NativeChrome) -> NativeChrome {
+        NativeChrome {
+            min_size: chrome.min_size.map(|size| self.outward_size(size)),
+            titlebar_height: chrome.titlebar_height * self.0,
+        }
     }
 
     #[must_use]

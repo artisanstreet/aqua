@@ -33,7 +33,7 @@ use crate::render::link::{CompositionSink, ExternalUpdate, InitFactory, RenderLi
 use crate::render::pressure::MemoryPressure;
 use crate::render::service::RenderService;
 use crate::render::transition::{Invalid, Settings};
-use crate::zoom::Zoom;
+use crate::zoom::{NativeChrome, Zoom};
 
 pub use aqua_ui::input::ExternalFileDragEvent as ExternalFileDrag;
 
@@ -141,6 +141,7 @@ pub(crate) struct WindowRecord {
     pub(crate) access_epoch: u64,
     pub(crate) access_published: Option<(u64, u64)>,
     pub(crate) zoom: Zoom,
+    pub(crate) chrome: Option<NativeChrome>,
 }
 
 impl WindowRecord {
@@ -161,6 +162,7 @@ impl WindowRecord {
             access_epoch: 0,
             access_published: None,
             zoom: Zoom::ACTUAL,
+            chrome: None,
         }
     }
 }
@@ -1217,10 +1219,12 @@ impl Aqua {
         &mut self,
         observed: ObservedWindowState,
         native: Rc<dyn NativeWindow>,
+        chrome: NativeChrome,
     ) -> AquaWindowId {
         let id = self.add_headless_window(observed);
         if let Some(record) = self.windows.get_mut(&id) {
             record.native = Some(native);
+            record.chrome = Some(chrome);
         }
         id
     }
@@ -1562,6 +1566,13 @@ impl Aqua {
         let native_size = previous.outward_size(record.observed.inner_size);
         let native_scale = record.observed.scale_factor / previous.factor();
         record.zoom = zoom;
+        record.observed.inner_size = zoom.inward_size(native_size);
+        record.observed.scale_factor = native_scale * zoom.factor();
+        if let (Some(native), Some(chrome)) = (record.native.as_ref(), record.chrome) {
+            let zoomed = zoom.chrome(chrome);
+            native.set_min_logical_size(zoomed.min_size);
+            native.set_titlebar_height(zoomed.titlebar_height);
+        }
         self.dispatch_window_event(app, id, &WindowEvent::Resized(id, native_size));
         self.dispatch_window_event(app, id, &WindowEvent::ScaleChanged(id, native_scale));
     }
@@ -2753,6 +2764,12 @@ mod tests {
                 .borrow_mut()
                 .push(format!("size:{width}x{height}"));
         }
+        fn set_min_logical_size(&self, size: Option<LogicalSize>) {
+            self.0 .0.borrow_mut().push(format!("min:{size:?}"));
+        }
+        fn set_titlebar_height(&self, height: f64) {
+            self.0 .0.borrow_mut().push(format!("titlebar:{height}"));
+        }
         fn set_visible(&self, visible: bool) {
             self.0 .0.borrow_mut().push(format!("visible:{visible}"));
         }
@@ -2852,6 +2869,10 @@ mod tests {
                 maximized: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::Free)),
+            NativeChrome {
+                min_size: None,
+                titlebar_height: 0.0,
+            },
         );
         let window = aqua_protocol::WindowId::new(id.raw()).unwrap();
         let mut app = Scripted {
@@ -2895,6 +2916,59 @@ mod tests {
     }
 
     #[test]
+    fn zooming_a_window_keeps_its_layout_minimum_and_titlebar_on_screen_pixels() {
+        let mut aqua = Aqua::new(AquaConfig {
+            headless: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let id = aqua.alloc_id();
+        let calls = Rc::new(Calls::default());
+        aqua.add_native_window(
+            ObservedWindowState {
+                id,
+                title: "zoomed".into(),
+                inner_size: LogicalSize::new(1000.0, 800.0),
+                scale_factor: 1.5,
+                focused: true,
+                visible: true,
+                occluded: false,
+                maximized: false,
+            },
+            Rc::new(FakeWindow(calls.clone(), Placement::Free)),
+            NativeChrome {
+                min_size: Some(LogicalSize::new(720.0, 480.0)),
+                titlebar_height: 40.0,
+            },
+        );
+        let mut app = Scripted {
+            outputs: VecDeque::new(),
+            fed: Vec::new(),
+            errors: Vec::new(),
+        };
+        aqua.set_zoom(&mut app, id, Zoom::new(1.25).unwrap());
+        let observed = &aqua.windows[&id].observed;
+        assert_eq!(observed.inner_size, LogicalSize::new(800.0, 640.0));
+        assert!((observed.scale_factor - 1.875).abs() < 1e-9);
+        assert_eq!(
+            calls.0.borrow().as_slice(),
+            [
+                format!("min:{:?}", Some(LogicalSize::new(900.0, 600.0))),
+                "titlebar:50".to_owned(),
+            ]
+        );
+
+        aqua.set_zoom(&mut app, id, Zoom::ACTUAL);
+        assert_eq!(
+            calls.0.borrow()[2..],
+            [
+                format!("min:{:?}", Some(LogicalSize::new(720.0, 480.0))),
+                "titlebar:40".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn positioning_a_window_on_a_backend_that_cannot_reports_unsupported_to_the_app() {
         let mut aqua = Aqua::new(AquaConfig {
             headless: true,
@@ -2915,6 +2989,10 @@ mod tests {
                 maximized: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::ByCompositor)),
+            NativeChrome {
+                min_size: None,
+                titlebar_height: 0.0,
+            },
         );
         let mut app = Scripted {
             outputs: VecDeque::new(),

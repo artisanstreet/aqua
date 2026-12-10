@@ -475,6 +475,18 @@ impl Window {
         state::window(self.id, |window| window.raw_mouse = enabled);
     }
 
+    pub fn set_min_logical_size(self, size: Option<(f64, f64)>) {
+        if let Some(native) = state::native(self.id) {
+            let (width, height) = size.unwrap_or((0.0, 0.0));
+            native.setContentMinSize(NSSize::new(width, height));
+        }
+    }
+
+    pub fn set_titlebar_height(self, height: f64) {
+        state::window(self.id, |window| window.spec.titlebar_height = height);
+        crate::chrome::place_buttons(self.id);
+    }
+
     pub fn set_logical_size(self, width: f64, height: f64) -> Result<(), Unsupported> {
         let Some(native) = state::native(self.id) else {
             return Ok(());

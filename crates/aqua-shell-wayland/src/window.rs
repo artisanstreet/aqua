@@ -307,6 +307,21 @@ impl Window {
         }
     }
 
+    pub fn set_min_logical_size(self, size: Option<(f64, f64)>) {
+        state::with(|shell| {
+            let Some(window) = shell.windows.get_mut(&self.id) else {
+                return;
+            };
+            window.spec.min_logical = size.map(rounded);
+            if window.spec.resizable
+                && let Some(toplevel) = window.role.toplevel()
+            {
+                let (width, height) = window.spec.min_logical.unwrap_or((0, 0));
+                toplevel.toplevel.set_min_size(width, height);
+            }
+        });
+    }
+
     pub fn set_logical_size(self, width: f64, height: f64) -> Result<(), Unsupported> {
         let constrained = state::window(self.id, |window| window.states.constrained());
         match constrained {

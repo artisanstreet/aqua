@@ -33,7 +33,10 @@ pub struct ManagedUiApp {
     _subscription: super::ImageSubscription,
     chrome: Option<crate::app::ChromeAppearance>,
     states: HashMap<Option<AquaWindowId>, ImageState>,
+    images_plotted: Option<std::time::Instant>,
 }
+
+const IMAGE_PLOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct PreviewInstance {
     source: ImageId,
@@ -504,6 +507,7 @@ impl ManagedUiApp {
             _subscription: subscription,
             chrome,
             states: HashMap::new(),
+            images_plotted: None,
         }
     }
     fn sync_chrome(&self, ctx: &mut AppCtx, id: AquaWindowId) {
@@ -591,7 +595,37 @@ impl ManagedUiApp {
                 keep.extend(state.resident.keys().map(|id| state.source_id(*id)));
             });
         images.retire_idle(&keep, super::RETIRE_IDLE);
+        self.plot_images();
         frames
+    }
+
+    fn plot_images(&mut self) {
+        let due = self
+            .images_plotted
+            .is_none_or(|at| at.elapsed() >= IMAGE_PLOT_INTERVAL);
+        if !(due && crate::profile::plotting()) {
+            return;
+        }
+        self.images_plotted = Some(std::time::Instant::now());
+        let memory = self.images.memory();
+        let resident = self
+            .states
+            .values()
+            .flat_map(|state| state.resident.values());
+        let (gpu_images, gpu_bytes) = resident.fold((0u64, 0u64), |(count, bytes), image| {
+            (count + 1, bytes + image.bytes())
+        });
+        crate::profile::plot_bytes("images decoded", memory.decoded_bytes);
+        crate::profile::plot_bytes("images encoded held", memory.encoded_bytes);
+        crate::profile::plot_bytes("images encoded spilled", memory.spilled_bytes);
+        crate::profile::plot_bytes("images spill file", memory.spill_file_bytes);
+        crate::profile::plot_bytes("images pending", memory.pending_bytes as u64);
+        crate::profile::plot_bytes("images gpu resident", gpu_bytes);
+        crate::profile::plot_count("images live", memory.images as u64);
+        crate::profile::plot_count("images retired", memory.retired as u64);
+        crate::profile::plot_count("images spill failures", memory.spill_failures);
+        crate::profile::plot_count("images spill denied", memory.spill_denied);
+        crate::profile::plot_count("images gpu resident count", gpu_images);
     }
 }
 

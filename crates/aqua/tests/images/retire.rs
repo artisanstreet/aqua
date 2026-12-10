@@ -91,3 +91,42 @@ fn idle_retirement_spares_kept_images_and_young_images() {
     assert!(assets.has_data(unused.id()));
     assert_eq!(assets.stats().decoded_bytes, 600 * 600 * 4);
 }
+
+#[test]
+fn image_memory_counts_each_held_file_once_and_drops_retired_pixels() {
+    let _serial = TEST_SERIAL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let assets = ImageAssets::new(ImageAssetBudget::editor());
+    let shared = png(600);
+    let other = png(500);
+    let first = assets.decode_preview(Arc::clone(&shared)).unwrap();
+    let second = assets.decode_preview(Arc::clone(&shared)).unwrap();
+    let third = assets.decode_preview(Arc::clone(&other)).unwrap();
+    for handle in [&first, &second, &third] {
+        settle(&assets, handle.id(), true);
+    }
+    let pixels = |side: u64| side * side * 4;
+    let memory = assets.memory();
+    assert_eq!(memory.images, 3);
+    assert_eq!(memory.retired, 0);
+    assert_eq!(memory.pending_bytes, 0);
+    assert_eq!(memory.decoded_bytes, 2 * pixels(600) + pixels(500));
+    assert_eq!(
+        memory.encoded_bytes,
+        (shared.len() + other.len()) as u64,
+        "two images decoded from one file hold that file once"
+    );
+
+    assets.retire(first.id());
+    let memory = assets.memory();
+    assert_eq!(memory.retired, 1);
+    assert_eq!(memory.decoded_bytes, pixels(600) + pixels(500));
+    assert_eq!(memory.encoded_bytes, (shared.len() + other.len()) as u64);
+
+    drop(second);
+    drop(first);
+    let memory = assets.memory();
+    assert_eq!(memory.images, 1);
+    assert_eq!(memory.encoded_bytes, other.len() as u64);
+}

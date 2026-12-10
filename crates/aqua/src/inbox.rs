@@ -70,6 +70,8 @@ impl Inbox {
     }
 
     pub fn post_labeled(&self, event: AquaUserEvent, label: &'static str, origin: &str) {
+        #[cfg(feature = "tracy")]
+        crate::profile::message(|| format!("post {label}{origin}"));
         if self.shared.accounting.load(Ordering::Relaxed) {
             let thread = std::thread::current();
             let name = format!("{}{origin}", thread.name().unwrap_or("unnamed"));

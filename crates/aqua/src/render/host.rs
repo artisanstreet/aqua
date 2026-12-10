@@ -19,6 +19,7 @@ use super::link::ExternalUpdate;
 use super::lower::Lowering;
 
 const MAINTENANCE_FRAMES: u64 = 900;
+const MEMORY_PLOT_INTERVAL: Duration = Duration::from_secs(1);
 const PENDING_POLL: Duration = Duration::from_millis(33);
 const HEAVY_REPAINT_RATIO: f32 = 0.2;
 
@@ -171,6 +172,7 @@ type Maintenance<B> = Box<dyn FnMut(&mut B)>;
 type Release<B> = Box<dyn FnMut(&mut B)>;
 type Pressure<B> = Box<dyn FnMut(&mut B) -> bool>;
 type Visibility<B> = Box<dyn FnMut(&mut B, bool) -> bool>;
+type MemoryPlot<B> = Box<dyn FnMut(&B)>;
 
 struct DamageStage {
     planner: DamagePlanner,
@@ -188,6 +190,8 @@ pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static> {
     pressure: Option<Pressure<B>>,
     probe: Option<RepaintProbe<B>>,
     visibility: Option<Visibility<B>>,
+    memory_plot: Option<MemoryPlot<B>>,
+    memory_plotted: Option<WallInstant>,
     since_maintenance: u64,
     counted: HostCounters,
     damage: Option<DamageStage>,
@@ -222,6 +226,8 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
             pressure: None,
             probe: None,
             visibility: None,
+            memory_plot: None,
+            memory_plotted: None,
             since_maintenance: 0,
             counted: HostCounters::default(),
             damage: None,
@@ -283,6 +289,11 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
         self
     }
 
+    pub fn with_memory_plot(mut self, plot: impl FnMut(&B) + 'static) -> Self {
+        self.memory_plot = Some(Box::new(plot));
+        self
+    }
+
     pub fn backend(&self) -> &B {
         self.host.backend()
     }
@@ -310,10 +321,13 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
         let Some(stage) = self.damage.as_mut() else {
             return;
         };
-        let transitioning =
-            self.host.lowering().transition_active() || self.host.retains_solid_geometry(side);
         let mut plan = match side.viewport() {
-            _ if transitioning => Plan::Full,
+            _ if self.host.lowering().transition_active() => {
+                super::damage::full_because(|| "a transition is running".to_owned())
+            }
+            _ if self.host.retains_solid_geometry(side) => {
+                super::damage::full_because(|| "solid geometry is retained".to_owned())
+            }
             Some((size, scale)) => stage.planner.plan(
                 side.scene(),
                 &stage.runs,
@@ -321,7 +335,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
                 scale,
                 self.host.lowering().last_report().last_lowering(),
             ),
-            None => Plan::Full,
+            None => super::damage::full_because(|| "the window has no viewport yet".to_owned()),
         };
         let region = match (&plan, &self.probe) {
             (Plan::Regions(rects), Some(probe)) => probe(self.host.backend(), self.surface, rects),
@@ -395,6 +409,16 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
         {
             self.host.trim_handle().request();
             self.stats.trims.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn plot_memory(&mut self) {
+        let due = self
+            .memory_plotted
+            .is_none_or(|at| at.elapsed() >= MEMORY_PLOT_INTERVAL);
+        if let (Some(plot), true) = (&mut self.memory_plot, due && crate::profile::plotting()) {
+            self.memory_plotted = Some(WallInstant::now());
+            plot(self.host.backend());
         }
     }
 
@@ -493,6 +517,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> FrameTarget for GpuFrames<B> {
         }
         self.settle_damage(&feedback);
         self.account();
+        self.plot_memory();
         self.since_maintenance += 1;
         if self.since_maintenance >= MAINTENANCE_FRAMES {
             self.since_maintenance = 0;

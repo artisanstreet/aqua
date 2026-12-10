@@ -172,6 +172,7 @@ pub fn count(metric: Metric, value: u64) {
 pub struct Span {
     phase: Phase,
     sink: Option<Sink>,
+    _thread: std::marker::PhantomData<*const ()>,
 }
 
 pub fn span(phase: Phase) -> Span {
@@ -179,7 +180,11 @@ pub fn span(phase: Phase) -> Span {
     if let Some(sink) = sink {
         sink(Event::Enter(phase));
     }
-    Span { phase, sink }
+    Span {
+        phase,
+        sink,
+        _thread: std::marker::PhantomData,
+    }
 }
 
 impl Drop for Span {

@@ -1123,9 +1123,12 @@ impl Lowering {
                 .take(6)
                 .map(|(name, (count, spent))| format!("{name}:{count}:{}us", spent / 1000))
                 .collect();
+            let kinds = match profiled {
+                true => format!("walk_kinds=[{}] ", top.join(",")),
+                false => String::new(),
+            };
             format!(
-                "walk_kinds=[{}] walk_items={} walk_culled={} text_cached={} walk_us={} loop_us={loop_us} pre_us={} spans=replayed:{replayed},recorded:{recorded},cached:{},rejects:{:?},misses:{:?}",
-                top.join(","),
+                "{kinds}walk_items={} walk_culled={} text_cached={} walk_us={} loop_us={loop_us} pre_us={} spans=replayed:{replayed},recorded:{recorded},cached:{},rejects:{:?},misses:{:?}",
                 walk.report.items,
                 walk.report.culled,
                 walk.report.cached_text_runs,
@@ -1136,12 +1139,14 @@ impl Lowering {
                 self.span_misses
             )
         });
-        crate::profile::note(|| {
-            format!(
-                "span_trace={:?} emitted_ranges={emitted_ranges:?}",
-                self.span_trace
-            )
-        });
+        if profiled {
+            crate::profile::note(|| {
+                format!(
+                    "span_trace={:?} emitted_ranges={emitted_ranges:?}",
+                    self.span_trace
+                )
+            });
+        }
         walk.report.shimmering |= self.overlay_transition(&mut walk.out, walk.surface, now);
         walk.report.commands = walk.out.len() as u32;
         let inserts_before = self.glyph_inserts;

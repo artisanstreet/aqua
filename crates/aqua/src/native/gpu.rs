@@ -248,7 +248,7 @@ pub struct WindowHandle {
     capabilities: GpuCapabilities,
     damage: DamageSlot,
     presenting: Option<Vec<Rect>>,
-    profile_mark: Cell<(u32, u32, u64)>,
+    profile_mark: Cell<Option<(u32, u32, u64)>>,
 }
 
 impl WindowHandle {
@@ -273,7 +273,7 @@ impl WindowHandle {
             capabilities,
             damage,
             presenting: None,
-            profile_mark: Cell::new((0, 0, 0)),
+            profile_mark: Cell::new(None),
         })
     }
 
@@ -330,7 +330,8 @@ impl WindowHandle {
     }
 
     fn profile_backend(&self) {
-        if !crate::profile::enabled() {
+        if !crate::profile::sampling() {
+            self.profile_mark.set(None);
             return;
         }
         let backend = self.hub.backend.borrow();
@@ -347,19 +348,21 @@ impl WindowHandle {
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let resident = backend.persistent_stats().resident_bytes;
-        let (compiled, loaded, before) = self.profile_mark.get();
-        self.profile_mark
-            .set((pipelines.compiled, pipelines.loaded, resident));
-        use aqua_protocol::probe::{count, Metric};
-        count(
-            Metric::PsoCompiled,
-            u64::from(pipelines.compiled.saturating_sub(compiled)),
-        );
-        count(
-            Metric::PsoLoaded,
-            u64::from(pipelines.loaded.saturating_sub(loaded)),
-        );
-        count(Metric::AtlasGrowthBytes, resident.saturating_sub(before));
+        let since = self
+            .profile_mark
+            .replace(Some((pipelines.compiled, pipelines.loaded, resident)));
+        if let Some((compiled, loaded, before)) = since {
+            use aqua_protocol::probe::{count, Metric};
+            count(
+                Metric::PsoCompiled,
+                u64::from(pipelines.compiled.saturating_sub(compiled)),
+            );
+            count(
+                Metric::PsoLoaded,
+                u64::from(pipelines.loaded.saturating_sub(loaded)),
+            );
+            count(Metric::AtlasGrowthBytes, resident.saturating_sub(before));
+        }
         crate::profile::note(|| {
             #[cfg(not(target_os = "macos"))]
             let passes: Vec<String> = backend
@@ -542,6 +545,68 @@ impl WindowHandle {
                 eprintln!("aqua: swapchain settle failed: {error}");
                 true
             }
+        }
+    }
+
+    fn plot_memory(&self) {
+        let backend = self.hub.backend.borrow();
+        #[cfg(windows)]
+        match backend.memory_breakdown() {
+            Ok(memory) => plot_all(&[
+                ("gpu local usage", memory.local_usage),
+                ("gpu local budget", memory.local_budget),
+                ("gpu non-local usage", memory.non_local_usage),
+                ("gpu unattributed", memory.unattributed()),
+                ("gpu swapchains", memory.swapchain_bytes),
+                ("gpu transient heap", memory.transient_heap_bytes),
+                ("gpu frame uploads", memory.frame_upload_bytes),
+                ("gpu scene uploads", memory.scene_upload_bytes),
+                ("gpu atlas", memory.atlas_resident_bytes),
+                ("gpu surface mirrors", memory.surface_mirror_bytes),
+            ]),
+            Err(error) => crate::profile::note(|| format!("gpu memory unreadable: {error}")),
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let memory = backend.memory_breakdown();
+            plot_all(&[
+                ("gpu local usage", memory.local_usage),
+                ("gpu local budget", memory.local_budget),
+                ("gpu unattributed", memory.unattributed()),
+                ("gpu swapchains", memory.swapchain_bytes),
+                ("gpu transient heap", memory.transient_heap_bytes),
+                ("gpu frame uploads", memory.frame_upload_bytes),
+                ("gpu atlas", memory.atlas_resident_bytes),
+            ]);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let memory = backend.memory_breakdown();
+            plot_all(&[
+                ("gpu local usage", memory.local_usage),
+                ("gpu local budget", memory.local_budget),
+                ("gpu unattributed", memory.unattributed()),
+                ("gpu drawables", memory.drawable_bytes),
+                ("gpu transient heap", memory.transient_heap_bytes),
+                ("gpu frame uploads", memory.frame_upload_bytes),
+                ("gpu atlas", memory.atlas_resident_bytes),
+            ]);
+        }
+        for entry in backend.ledger().entries {
+            crate::profile::plot_bytes(&format!("gpu ledger {}", entry.label), entry.line.bytes);
+        }
+        match crate::mem_probe::process_memory() {
+            Ok(process) => plot_all(&[
+                ("process private", process.private),
+                ("process working set", process.working_set),
+            ]),
+            Err(error) => crate::profile::note(|| format!("process memory unreadable: {error}")),
+        }
+        if let Some(heap) = crate::mem_probe::process_heap() {
+            plot_all(&[
+                ("process heap allocated", heap.allocated),
+                ("process heap committed", heap.committed),
+            ]);
         }
     }
 
@@ -910,12 +975,19 @@ fn window_frames(
         .with_idle_release(|backend: &mut WindowHandle| backend.release_idle())
         .with_pressure(|backend: &mut WindowHandle| backend.service_budget())
         .with_visibility(|backend: &mut WindowHandle, hidden| backend.set_hidden(hidden))
+        .with_memory_plot(WindowHandle::plot_memory)
         .with_maintenance(move |backend: &mut WindowHandle| {
             backend.settle_surfaces();
             saver.save(backend.pipeline_cache());
             backend.report_memory();
             persist::save_fallback_index(&fonts);
         })
+}
+
+fn plot_all(parts: &[(&str, u64)]) {
+    for (name, bytes) in parts {
+        crate::profile::plot_bytes(name, *bytes);
+    }
 }
 
 #[cfg(windows)]

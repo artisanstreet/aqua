@@ -103,6 +103,7 @@ pub struct MemoryBreakdown {
     pub surface_mirror_bytes: u64,
     pub local_usage: u64,
     pub local_budget: u64,
+    pub non_local_usage: u64,
 }
 
 impl MemoryBreakdown {
@@ -443,6 +444,7 @@ impl WindowBackend {
             surface_mirror_bytes: gpu.map_or(0, |gpu| gpu.renderer.mirror_bytes()),
             local_usage: memory.local.usage,
             local_budget: memory.local.budget,
+            non_local_usage: memory.non_local.usage,
         })
     }
 

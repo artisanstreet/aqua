@@ -573,10 +573,13 @@ impl Walk {
     }
 
     fn visibility(&mut self, rect: Rect, reach: f32) -> Visibility {
+        self.visibility_padded(rect, reach + CULL_EDGE_PAD)
+    }
+
+    fn visibility_padded(&mut self, rect: Rect, pad: f32) -> Visibility {
         if self.lifted || self.open.contains(&Scope::Blur) {
             return Visibility::Shown;
         }
-        let pad = reach + CULL_EDGE_PAD;
         let outside =
             |region: Option<Rect>| region.is_some_and(|region| outside_region(rect, region, pad));
         let visibility = match (outside(self.clips.last().copied()), outside(self.cull)) {
@@ -598,6 +601,10 @@ impl Walk {
 
     fn hidden(&mut self, rect: Rect, reach: f32) -> bool {
         self.visibility(rect, reach) != Visibility::Shown
+    }
+
+    fn hidden_exact(&mut self, rect: Rect) -> bool {
+        self.visibility_padded(rect, 0.0) != Visibility::Shown
     }
 
     fn emit_box(
@@ -2340,7 +2347,7 @@ impl Lowering {
                 animated,
             } => {
                 let destination = snapped(at.rect(*bounds));
-                if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden(destination, 0.0) {
+                if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden_exact(destination) {
                     return;
                 }
                 let time = match animated {

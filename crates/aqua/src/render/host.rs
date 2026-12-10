@@ -354,9 +354,9 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
             return;
         };
         let mut plan = match side.viewport() {
-            _ if self.host.lowering().transition_active() => {
-                super::damage::full_because(|| "a transition is running".to_owned())
-            }
+            _ if self.host.lowering().needs_full_frame() => super::damage::full_because(|| {
+                "a transition is running or the shown frame is unknown".to_owned()
+            }),
             _ if self.host.retains_solid_geometry(side) => {
                 super::damage::full_because(|| "solid geometry is retained".to_owned())
             }

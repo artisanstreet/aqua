@@ -39,6 +39,7 @@ use super::link::ExternalUpdate;
 use super::mesh;
 use super::shape::{self, Border, Fidelity, Paint, Radii, ShadowSpec, Sides};
 use super::shape_motion::paints_motion;
+use super::shown::Shown;
 use super::span::{self, SpanCache};
 use super::text::{ShimmerClocks, TextScope, TextStack};
 use super::transition::{Phase, Settings, Transition};
@@ -745,7 +746,8 @@ pub struct Lowering {
     last_now: Instant,
     last_report: LowerReport,
     cull: Option<Rect>,
-    last_commands: Vec<PaintCommand>,
+    shown: Shown,
+    frame_region: Option<Rect>,
     spare_commands: Vec<PaintCommand>,
     begun: Option<Pending>,
     transition: Option<Transition>,
@@ -967,7 +969,8 @@ impl Lowering {
             last_now: Instant::ZERO,
             last_report: LowerReport::default(),
             cull: None,
-            last_commands: Vec::new(),
+            shown: Shown::Unknown,
+            frame_region: None,
             spare_commands: Vec::new(),
             begun: None,
             transition: None,
@@ -1164,7 +1167,7 @@ impl Lowering {
         self.last_now = now;
         self.span_trace.clear();
         self.span_frame += 1;
-        let mut previous = std::mem::take(&mut self.last_commands);
+        self.frame_region = self.cull;
         let mut buffer = std::mem::take(&mut self.spare_commands);
         buffer.clear();
         buffer.reserve(scene.len() * 2);
@@ -1326,12 +1329,11 @@ impl Lowering {
         self.shimmer.end_frame();
         self.pulse_cycles.end_frame();
         self.shapes.end_frame();
-        self.adopt_previous(&previous, &walk.out, now);
+        self.adopt_previous(&walk.out, now);
         if self.transition.is_some() {
-            self.last_commands.clone_from(&walk.out);
+            let replaced = self.shown.repaint(walk.out.clone());
+            self.recycle(replaced);
         }
-        previous.clear();
-        self.spare_commands = previous;
         if let Some(region) = self.cull {
             walk.report.culled += super::cull::cull(&mut walk.out, region);
             if let Some(stats) = &self.stats {
@@ -3291,24 +3293,50 @@ impl Lowering {
         self.transition.is_some() || self.begun.is_some()
     }
 
+    pub fn needs_full_frame(&self) -> bool {
+        self.transition_active() || !self.shown.is_known()
+    }
+
     pub fn retain_frame(&mut self, commands: Vec<PaintCommand>) {
-        if self.transition.is_none() {
-            self.last_commands = commands;
+        if self.transition.is_some() {
+            return;
+        }
+        let spent = match self.frame_region {
+            None => self.shown.repaint(commands),
+            Some(region) => {
+                self.shown.patch(region, &commands);
+                commands
+            }
+        };
+        self.recycle(spent);
+    }
+
+    fn recycle(&mut self, mut spent: Vec<PaintCommand>) {
+        spent.clear();
+        if spent.capacity() > 1024 {
+            spent.shrink_to(1024);
+        }
+        if spent.capacity() > self.spare_commands.capacity() {
+            self.spare_commands = spent;
         }
     }
 
-    fn adopt_previous(
-        &mut self,
-        previous: &[PaintCommand],
-        current: &[PaintCommand],
-        now: Instant,
-    ) {
+    fn adopt_previous(&mut self, current: &[PaintCommand], now: Instant) {
         let Some(pending) = self.begun.take() else {
             return;
         };
-        match pending.resolve(previous != current, now) {
+        let changed = self
+            .shown
+            .commands()
+            .is_some_and(|previous| previous != current);
+        match pending.resolve(changed, now) {
             Resolution::Start(settings) => {
-                self.transition = Some(Transition::begin(previous.to_vec(), settings));
+                let previous = self
+                    .shown
+                    .commands()
+                    .expect("invariant: a snapshot transition starts only from a shown frame")
+                    .to_vec();
+                self.transition = Some(Transition::begin(previous, settings));
             }
             Resolution::Wait(pending) => self.begun = Some(pending),
             Resolution::Expire => {}
@@ -3680,7 +3708,7 @@ impl aqua_transport::Lowering for Lowering {
                 self.run_cache.clear();
                 self.vectors.clear();
                 if self.transition.is_none() {
-                    self.last_commands.clear();
+                    self.shown.forget();
                 }
                 self.slug_generation += 1;
                 match self.transition.is_none() {

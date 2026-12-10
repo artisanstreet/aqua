@@ -113,6 +113,49 @@ fn a_snapshot_transition_starts_on_the_old_frame_sweeps_diagonally_and_ends_on_t
 }
 
 #[test]
+fn a_snapshot_after_a_partial_repaint_keeps_what_was_outside_the_damage() {
+    let mut marked = solid("#ff0000");
+    let mark = Oklch::from_hex("#00ff00").unwrap();
+    marked.insert(DisplayItem::Rect {
+        bounds: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 32.0,
+            h: 32.0,
+        },
+        radius: 0.0,
+        fill: mark,
+        border_width: 0.0,
+        border_color: mark,
+        shadow: None,
+    });
+    let blue = solid("#0000ff");
+    for mut painter in painters() {
+        let label = painter.label.clone();
+        painter.paint_at(&marked, SIZE, 1.0, at(8.0));
+        painter.set_cull(Some(Rect {
+            x: 100.0,
+            y: 100.0,
+            w: 20.0,
+            h: 20.0,
+        }));
+        painter.paint_at(&marked, SIZE, 1.0, at(9.0));
+        painter.set_cull(None);
+        painter.begin_transition(settings(Sweep::Soft, 0.0));
+
+        let first = painter.paint_at(&blue, SIZE, 1.0, at(10.0));
+        assert!(painter.report.shimmering, "{label}");
+        assert!(
+            is(first.pixel(16, 16), [0, 255, 0]),
+            "{label}: {:?}",
+            first.pixel(16, 16)
+        );
+        assert!(is(first.pixel(110, 110), [255, 0, 0]), "{label}");
+        assert!(is(first.pixel(64, 64), [255, 0, 0]), "{label}");
+    }
+}
+
+#[test]
 fn the_shimmer_tint_peaks_at_the_sweep_edge() {
     let red = solid("#ff0000");
     let blue = solid("#0000ff");

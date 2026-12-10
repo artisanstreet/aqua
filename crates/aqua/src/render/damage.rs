@@ -325,7 +325,7 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
                         .get(&run.id)
                         .copied()
                         .flatten()
-                        .map_or(map, |extent| space.place(extent.placed(*at)).union(map));
+                        .map_or(map, |extent| space.place(extent.placed(*at)));
                     traits.animated.push(swept);
                 }
             }

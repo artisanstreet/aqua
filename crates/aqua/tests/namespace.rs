@@ -26,6 +26,7 @@ fn curve_stores_are_distinct_between_windows_and_match_their_upload_namespace() 
         Oklch::BLACK,
         &[PaintCommand::Slug(SlugRun {
             store: STORE_HANDLE,
+            shimmer: None,
             glyphs: vec![SlugInstance {
                 origin: [0.0, 0.0],
                 linear: Linear2::scale(16.0, 16.0),

@@ -88,6 +88,17 @@ impl RetainedPlan {
         self.entry.as_ref().map(|entry| &entry.plan)
     }
 
+    pub fn get_mut(
+        &mut self,
+        extent: Extent,
+        clear: Oklch,
+        limits: PlanLimits,
+    ) -> Option<&mut FramePlan> {
+        let entry = self.entry.as_mut()?;
+        (entry.plan.extent == extent && entry.plan.clear == clear && entry.limits == limits)
+            .then_some(&mut entry.plan)
+    }
+
     pub fn clear(&mut self) {
         self.entry = None;
     }

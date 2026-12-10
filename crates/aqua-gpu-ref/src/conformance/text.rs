@@ -169,6 +169,7 @@ pub fn slug_glyph(
 fn slug_run(glyphs: Vec<SlugInstance>) -> PaintCommand {
     PaintCommand::Slug(SlugRun {
         store: SLUG_STORE,
+        shimmer: None,
         glyphs: glyphs.into(),
     })
 }

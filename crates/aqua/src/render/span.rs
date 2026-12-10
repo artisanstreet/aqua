@@ -291,6 +291,7 @@ pub fn replay(
             }
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
                 store: run.store,
+                shimmer: run.shimmer.map(|shimmer| shimmer.offset_x(dx)),
                 glyphs: run
                     .glyphs
                     .iter()

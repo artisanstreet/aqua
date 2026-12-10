@@ -62,6 +62,15 @@ pub trait Lowering: 'static {
 
     fn lower(&mut self, scene: &Scene, context: &LowerContext) -> Lowered;
 
+    fn advance_shimmer(
+        &mut self,
+        _scene: &Scene,
+        _context: &LowerContext,
+        _plan: &mut aqua_graph::FramePlan,
+    ) -> bool {
+        false
+    }
+
     fn sync(&mut self) {}
 
     fn device_recovered(&mut self) {}

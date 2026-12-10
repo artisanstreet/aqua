@@ -98,7 +98,13 @@ fn slug_store() -> RefTexture {
 
 fn render_slug(instance: SlugInstance) -> Layer {
     let mut layer = Layer::transparent(128, 128);
-    draw_slug(&mut layer, &slug_store(), &[instance], ToneCurve::EXACT);
+    draw_slug(
+        &mut layer,
+        &slug_store(),
+        &[instance],
+        None,
+        ToneCurve::EXACT,
+    );
     layer
 }
 

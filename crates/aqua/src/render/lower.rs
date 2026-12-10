@@ -12,7 +12,7 @@ use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transf
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
-    SlugInstance, SlugRun, ToneCurve,
+    SlugInstance, SlugRun, SlugShimmer, ToneCurve,
 };
 use aqua_media::atlas::{AtlasConfig, ImageKey, PageId, Placement, Slot, StreamBudget};
 use aqua_media::reduce::{reduce, reduction_level};
@@ -103,6 +103,7 @@ pub struct LowerReport {
     pub shape_animation: bool,
     pub moving_shapes: Vec<NodeId>,
     pub shimmering: bool,
+    pub cpu_shimmer: bool,
     pub still_micros: Option<u64>,
     pub skipped: BTreeMap<Unsupported, u32>,
 }
@@ -765,6 +766,7 @@ pub struct Lowering {
     liftable: HashMap<LayerKey, super::lift::Lifted>,
     lift_key: Option<Option<u64>>,
     layers: Vec<MotionLayer>,
+    shimmer_cache: Option<(u64, Size, f32, Option<Rect>, u64)>,
 }
 
 fn residency_config() -> ResidencyConfig {
@@ -988,6 +990,7 @@ impl Lowering {
             liftable: HashMap::new(),
             lift_key: None,
             layers: Vec::new(),
+            shimmer_cache: None,
         }
     }
 
@@ -1067,6 +1070,7 @@ impl Lowering {
     }
 
     pub fn reset(&mut self) {
+        self.shimmer_cache = None;
         self.residency = Residency::new(residency_config());
         self.resolver = GlyphResolver::native();
         #[cfg(windows)]
@@ -1402,6 +1406,19 @@ impl Lowering {
             }
         }
         uploads.textures.extend(slug_uploads.textures);
+        let can_cache_shimmer = walk.report.shimmering
+            && !walk.report.animated()
+            && !walk.report.cpu_shimmer
+            && walk.report.pending == 0
+            && !self.transition_active()
+            && uploads.textures.is_empty();
+        self.shimmer_cache = can_cache_shimmer.then_some((
+            scene.revision(),
+            size,
+            scale,
+            self.cull,
+            self.fonts.revision(),
+        ));
         if let Some(stats) = &self.stats {
             record_lowering(stats, &walk.report, started.elapsed());
             let resident = self.residency.stats();
@@ -2558,6 +2575,26 @@ impl Lowering {
             .text
             .top_map()
             .map_or(walk.surface, |map| map.bounds);
+        let gpu_shimmer = self
+            .text
+            .shimmer()
+            .filter(|shimmer| {
+                !self.text.has_legacy_map() && map_bounds.w > 0.0 && shimmer.map.spread > 0.0
+            })
+            .map(|shimmer| {
+                let target = color::text_color(shimmer.map.target);
+                SlugShimmer {
+                    key: shimmer.key,
+                    target: [target[0], target[1], target[2]],
+                    origin_x: map_bounds.x,
+                    inv_width: 1.0 / map_bounds.w,
+                    width: shimmer.map.spread.clamp(0.0, 100.0) / 100.0,
+                    phase,
+                    delay_secs: shimmer.delay.as_secs_f64(),
+                    duration_secs: shimmer.duration.as_secs_f64(),
+                }
+            });
+        let slug_plain = plain || (gpu_shimmer.is_some() && !self.text.has_base());
         let mut batches: Vec<(aqua_media::atlas::PageId, Vec<Glyph>, Vec<PenY>)> = Vec::new();
         let mut color_images: Vec<PaintCommand> = Vec::new();
         let mut color_pens: Vec<PenY> = Vec::new();
@@ -2637,14 +2674,26 @@ impl Lowering {
                     match looked {
                         StoreLookup::Stored(stored) => {
                             let factor = opacity * self.text.range_opacity(glyph);
-                            let center = base_x + (glyph.x + glyph.x_offset + glyph.w * 0.5) * s;
-                            let tinted = self.tint(
-                                glyph,
-                                scene_color,
-                                factor,
-                                (plain, phase, map_bounds, scene_scale, center),
-                                &mut last_color,
-                            );
+                            let tinted = match gpu_shimmer.is_some() {
+                                true => self.tint_unmapped(
+                                    glyph,
+                                    scene_color,
+                                    factor,
+                                    slug_plain,
+                                    &mut last_color,
+                                ),
+                                false => {
+                                    let center =
+                                        base_x + (glyph.x + glyph.x_offset + glyph.w * 0.5) * s;
+                                    self.tint(
+                                        glyph,
+                                        scene_color,
+                                        factor,
+                                        (plain, phase, map_bounds, scene_scale, center),
+                                        &mut last_color,
+                                    )
+                                }
+                            };
                             let pen = at.point(
                                 origin[0] + (glyph.x + glyph.x_offset) / run_scale,
                                 origin[1]
@@ -2706,6 +2755,9 @@ impl Lowering {
                 };
                 match slot {
                     GlyphSlot::Mask(_) | GlyphSlot::Subpixel(_) => {
+                        if self.text.shimmer().is_some() {
+                            walk.report.cpu_shimmer = true;
+                        }
                         let factor = opacity * self.text.range_opacity(glyph);
                         let center = x + glyph.w * s * 0.5;
                         let tinted = self.tint(
@@ -2765,6 +2817,7 @@ impl Lowering {
             walk.out.push(PaintCommand::Slug(SlugRun {
                 store: STORE_HANDLE,
                 glyphs: curves.into(),
+                shimmer: gpu_shimmer,
             }));
         }
         walk.out.extend(color_images);
@@ -2797,6 +2850,34 @@ impl Lowering {
                     curves: walk.report.curves - curves_before,
                 },
             );
+        }
+    }
+
+    fn tint_unmapped(
+        &self,
+        glyph: &aqua_text::layout::LaidGlyph,
+        scene_color: Oklch,
+        factor: f32,
+        plain: bool,
+        last_color: &mut Option<([f32; 4], Oklch)>,
+    ) -> Oklch {
+        if let Some(ink) = self.text.selection_ink(glyph) {
+            return color::oklch(color::with_alpha(ink, factor));
+        }
+        match plain && glyph_is_plain(glyph) {
+            true => with_factor(scene_color, factor),
+            false => {
+                let base = self.text.base(glyph, scene_color);
+                let finished = color::with_alpha(base, factor);
+                match *last_color {
+                    Some((previous, converted)) if previous == finished => converted,
+                    _ => {
+                        let converted = color::oklch(finished);
+                        *last_color = Some((finished, converted));
+                        converted
+                    }
+                }
+            }
         }
     }
 
@@ -3141,6 +3222,7 @@ impl Lowering {
                     };
                     walk.out.push(PaintCommand::Slug(SlugRun {
                         store: PATH_STORE_HANDLE,
+                        shimmer: None,
                         glyphs: vec![SlugInstance {
                             origin,
                             linear,
@@ -3181,6 +3263,7 @@ impl Lowering {
             StoreLookup::Stored(stored) => {
                 walk.out.push(PaintCommand::Slug(SlugRun {
                     store: PATH_STORE_HANDLE,
+                    shimmer: None,
                     glyphs: vec![SlugInstance {
                         origin: [raster.placement.x, raster.placement.y],
                         linear: Linear2::scale(unit, unit),
@@ -3262,6 +3345,9 @@ impl Lowering {
             .as_ref()
             .map(|receiver| receiver.try_iter().collect())
             .unwrap_or_default();
+        if !updates.is_empty() {
+            self.shimmer_cache = None;
+        }
         for update in updates {
             self.apply_external(update);
         }
@@ -3596,6 +3682,17 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
             }),
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
                 store: run.store,
+                shimmer: run.shimmer.map(|shimmer| {
+                    let start = lift.apply(Point::new(shimmer.origin_x, 0.0)).x;
+                    let end = lift
+                        .apply(Point::new(shimmer.origin_x + shimmer.inv_width.recip(), 0.0))
+                        .x;
+                    SlugShimmer {
+                        origin_x: start.min(end),
+                        inv_width: (end - start).abs().recip(),
+                        ..shimmer
+                    }
+                }),
                 glyphs: run
                     .glyphs
                     .iter()
@@ -3729,6 +3826,60 @@ impl aqua_transport::Lowering for Lowering {
             text_tone: self.text_tone(),
             layers: std::mem::take(&mut self.layers),
         }
+    }
+
+    fn advance_shimmer(
+        &mut self,
+        scene: &Scene,
+        context: &LowerContext,
+        plan: &mut FramePlan,
+    ) -> bool {
+        let key = (
+            scene.revision(),
+            context.size,
+            context.scale,
+            self.cull,
+            self.fonts.revision(),
+        );
+        if self.shimmer_cache != Some(key) || self.transition_active() {
+            return false;
+        }
+        let has_shimmer = plan.passes.iter().any(|pass| {
+            matches!(
+                pass.kind,
+                aqua_graph::PassKind::Slug {
+                    shimmer: Some(_),
+                    ..
+                }
+            )
+        });
+        if !has_shimmer {
+            return false;
+        }
+        let now_secs = context.now.as_secs_f64();
+        self.shimmer.begin_frame();
+        for pass in &mut plan.passes {
+            if let aqua_graph::PassKind::Slug {
+                shimmer: Some(shimmer),
+                ..
+            } = &mut pass.kind
+            {
+                shimmer.phase = self.shimmer.sample_key(
+                    shimmer.key,
+                    shimmer.delay_secs,
+                    shimmer.duration_secs,
+                    now_secs,
+                );
+            }
+        }
+        self.last_report.shimmering = self.shimmer.active();
+        self.last_report.still_micros = self
+            .shimmer
+            .hold()
+            .map(|seconds| (seconds * 1.0e6).ceil() as u64 + STILL_MARGIN_MICROS);
+        self.shimmer.end_frame();
+        self.last_now = context.now;
+        true
     }
 
     fn lift_pulses(&mut self, lift: bool) {

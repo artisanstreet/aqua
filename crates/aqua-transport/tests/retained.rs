@@ -169,6 +169,32 @@ fn resizing_theme_text_tone_and_backend_limits_invalidate_retained_plans() {
 }
 
 #[test]
+fn a_retained_plan_is_handed_out_for_in_place_updates_only_for_its_own_target() {
+    let mut cache = RetainedPlan::default();
+    let extent = Extent::new(64, 64);
+    let limits = PlanLimits::default();
+    assert!(cache.get_mut(extent, Oklch::BLACK, limits).is_none());
+    store(&mut cache, &[block(0.0)]);
+    assert!(cache
+        .get_mut(Extent::new(128, 64), Oklch::BLACK, limits)
+        .is_none());
+    assert!(cache
+        .get_mut(extent, Oklch::new(0.4, 0.0, 0.0), limits)
+        .is_none());
+    assert!(cache
+        .get_mut(
+            extent,
+            Oklch::BLACK,
+            PlanLimits {
+                bindless: !limits.bindless,
+                ..limits
+            },
+        )
+        .is_none());
+    assert!(cache.get_mut(extent, Oklch::BLACK, limits).is_some());
+}
+
+#[test]
 fn oversized_scenes_do_not_qualify_for_retention() {
     let commands: Vec<_> = (0..4097).map(|_| block(0.0)).collect();
     let mut cache = RetainedPlan::default();

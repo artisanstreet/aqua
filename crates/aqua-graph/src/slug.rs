@@ -15,6 +15,45 @@ const BAND_TARGET_CURVES: usize = 4;
 const MAX_BANDS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlugShimmer {
+    pub key: u64,
+    pub target: [f32; 3],
+    pub origin_x: f32,
+    pub inv_width: f32,
+    pub width: f32,
+    pub phase: f32,
+    pub delay_secs: f64,
+    pub duration_secs: f64,
+}
+
+impl SlugShimmer {
+    pub fn matrix_rows(&self) -> [f32; 20] {
+        let width = self.width.clamp(0.0, 1.0);
+        let phase = match self.phase.is_finite() {
+            true => self.phase.rem_euclid(1.0),
+            false => 0.0,
+        };
+        let start = (1.0 - width) * 3.5f32.mul_add(-phase, 2.5);
+        let mut rows = [0.0f32; 20];
+        rows[0] = self.target[0];
+        rows[1] = self.target[1];
+        rows[2] = self.target[2];
+        rows[4] = self.origin_x;
+        rows[5] = self.inv_width;
+        rows[6] = width;
+        rows[7] = start;
+        rows
+    }
+
+    pub fn offset_x(self, dx: f32) -> Self {
+        Self {
+            origin_x: self.origin_x + dx,
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlugInstance {
     pub origin: [f32; 2],
     pub linear: Linear2,

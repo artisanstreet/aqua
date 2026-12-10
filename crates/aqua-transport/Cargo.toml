@@ -6,6 +6,7 @@ license.workspace = true
 description = "Aqua transport: in-process SPSC ring and render thread driver"
 
 [dependencies]
+web-time = "1.1"
 aqua-core = { path = "../aqua-core" }
 aqua-graph = { path = "../aqua-graph" }
 aqua-motion = { path = "../aqua-motion" }

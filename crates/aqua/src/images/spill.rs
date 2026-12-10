@@ -431,6 +431,22 @@ fn create(dir: &std::path::Path) -> std::io::Result<File> {
     tempfile::tempfile_in(dir)
 }
 
+#[cfg(not(any(unix, windows)))]
+fn write_at(_file: &File, _bytes: &[u8], _offset: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn read_at(_file: &File, _bytes: &mut [u8], _offset: u64) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(super) fn default_dir() -> PathBuf {
+    PathBuf::new()
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(super) fn default_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     let dir = std::env::var_os("TMPDIR").map_or_else(|| PathBuf::from("/var/tmp"), PathBuf::from);

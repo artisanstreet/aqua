@@ -3,7 +3,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::{Duration, Instant as WallInstant};
+use std::time::Duration;
+use web_time::Instant as WallInstant;
 
 use aqua_core::Rect;
 use aqua_graph::Extent;

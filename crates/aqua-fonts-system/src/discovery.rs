@@ -34,6 +34,7 @@ pub(crate) struct Discovery {
     pub(crate) sorted: Vec<(Generic, Vec<FaceRef>)>,
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub(crate) fn is_font_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
@@ -44,12 +45,14 @@ pub(crate) fn is_font_file(path: &Path) -> bool {
         })
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn configured_directories() -> Vec<PathBuf> {
     std::env::var_os("AQUA_FONT_DIRS")
         .map(|value| std::env::split_paths(&value).collect::<Vec<_>>())
         .unwrap_or_default()
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn flat_files(directory: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
@@ -90,7 +93,20 @@ fn nested_files(roots: &[PathBuf]) -> Vec<PathBuf> {
     files
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn discover() -> Discovery {
+    Discovery {
+        directories: Vec::new(),
+        files: Vec::new(),
+        sorted: Vec::new(),
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 pub(crate) fn discover() -> Discovery {
     let windows = std::env::var_os("SystemRoot")
         .or_else(|| std::env::var_os("WINDIR"))

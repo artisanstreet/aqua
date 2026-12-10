@@ -23,12 +23,12 @@ pub trait Clock: 'static {
 
 #[derive(Clone, Copy, Debug)]
 pub struct MonotonicClock {
-    origin: std::time::Instant,
+    origin: web_time::Instant,
 }
 
 impl MonotonicClock {
     #[must_use]
-    pub fn from_origin(origin: std::time::Instant) -> Self {
+    pub fn from_origin(origin: web_time::Instant) -> Self {
         Self { origin }
     }
 }

@@ -15,6 +15,7 @@ pub struct CompiledShader {
     pub dxbc: &'static [u8],
     pub spirv: &'static [u8],
     pub msl: &'static str,
+    pub wgsl: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq)]

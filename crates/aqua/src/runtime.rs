@@ -33,6 +33,7 @@ use crate::render::link::{CompositionSink, ExternalUpdate, InitFactory, RenderLi
 use crate::render::pressure::MemoryPressure;
 use crate::render::service::RenderService;
 use crate::render::transition::{Invalid, Settings};
+use crate::zoom::{NativeChrome, Zoom};
 
 pub use aqua_ui::input::ExternalFileDragEvent as ExternalFileDrag;
 
@@ -139,6 +140,8 @@ pub(crate) struct WindowRecord {
     pub(crate) access_connected: bool,
     pub(crate) access_epoch: u64,
     pub(crate) access_published: Option<(u64, u64)>,
+    pub(crate) zoom: Zoom,
+    pub(crate) chrome: Option<NativeChrome>,
 }
 
 impl WindowRecord {
@@ -158,6 +161,8 @@ impl WindowRecord {
             access_connected: false,
             access_epoch: 0,
             access_published: None,
+            zoom: Zoom::ACTUAL,
+            chrome: None,
         }
     }
 }
@@ -841,8 +846,10 @@ impl Aqua {
                     }
                 }
                 ShellCommand::SetDragRegions { regions, .. } => {
-                    if let Some(native) = self.windows.get(&id).and_then(|r| r.native.as_ref()) {
-                        native.set_drag_regions(&regions);
+                    if let Some(record) = self.windows.get(&id)
+                        && let Some(native) = record.native.as_ref()
+                    {
+                        native.set_drag_regions(&record.zoom.regions(&regions));
                     }
                 }
                 ShellCommand::SetMaterial { .. } | ShellCommand::SetScheme { .. } => {}
@@ -884,11 +891,12 @@ impl Aqua {
             }
         }
         if let Some(record) = self.windows.get_mut(&id) {
+            let zoom = record.zoom;
             if let Some(sink) = record.ime.as_mut() {
                 output
                     .ime
                     .into_iter()
-                    .for_each(|command| sink.command(command));
+                    .for_each(|command| sink.command(zoom.ime(command)));
             }
             if let (Some(sink), Some(update)) = (record.access.as_mut(), output.access.as_ref()) {
                 sink.apply(update);
@@ -1013,7 +1021,8 @@ impl Aqua {
             | WindowRequest::BeginHslaSnapshotTransition(id, _)
             | WindowRequest::BeginHslSnapshotTransition(id, _)
             | WindowRequest::SetAppearance(id, _)
-            | WindowRequest::SetTextRasterMode(id, _) => *id,
+            | WindowRequest::SetTextRasterMode(id, _)
+            | WindowRequest::SetZoom(id, _) => *id,
         };
         let native = self
             .windows
@@ -1054,6 +1063,10 @@ impl Aqua {
             }
             WindowRequest::SetTextRasterMode(_, mode) => {
                 self.send_external(id, ExternalUpdate::TextRaster(*mode))?;
+            }
+            WindowRequest::SetZoom(_, factor) => {
+                let zoom = Zoom::new(*factor).ok_or(WindowError::InvalidZoom)?;
+                self.set_zoom(app, id, zoom);
             }
             WindowRequest::BeginSnapshotTransition(_, request) => {
                 let settings = Settings::plain(*request).map_err(invalid_transition)?;
@@ -1112,6 +1125,7 @@ impl Aqua {
             }
             WindowRequest::SetInnerSize(_, size) => {
                 if let Some(native) = native {
+                    let size = self.zoom_of(id).outward_size(*size);
                     native.set_logical_size(size.width, size.height);
                 }
             }
@@ -1205,10 +1219,12 @@ impl Aqua {
         &mut self,
         observed: ObservedWindowState,
         native: Rc<dyn NativeWindow>,
+        chrome: NativeChrome,
     ) -> AquaWindowId {
         let id = self.add_headless_window(observed);
         if let Some(record) = self.windows.get_mut(&id) {
             record.native = Some(native);
+            record.chrome = Some(chrome);
         }
         id
     }
@@ -1323,6 +1339,16 @@ impl Aqua {
         if !self.windows.contains_key(&id) {
             return;
         }
+        let zoomed = self.zoom_of(id).window_event(event);
+        self.dispatch_zoomed_window_event(app, id, &zoomed);
+    }
+
+    fn dispatch_zoomed_window_event(
+        &mut self,
+        app: &mut impl Application,
+        id: AquaWindowId,
+        event: &WindowEvent,
+    ) {
         self.apply_observed(id, event);
         if matches!(event, WindowEvent::ThemeChanged(..)) {
             self.apply_backdrop(app, id);
@@ -1370,7 +1396,8 @@ impl Aqua {
             return false;
         }
         self.scheduler.request_frame(id, FrameReason::INPUT);
-        self.dispatch_app_input(app, id, event)
+        let zoomed = self.zoom_of(id).input(event);
+        self.dispatch_app_input(app, id, &zoomed)
     }
 
     pub(crate) fn dispatch_app_input(
@@ -1465,6 +1492,8 @@ impl Aqua {
         if !self.windows.contains_key(&id) {
             return false;
         }
+        let zoom = self.zoom_of(id);
+        let at = at.map(|point| zoom.inward_point(point));
         self.scheduler.request_frame(id, FrameReason::INPUT);
         let owned = paths.to_vec();
         let invalidated = self.dispatch_attributed_input(app, id, true, |app, ctx| {
@@ -1517,6 +1546,35 @@ impl Aqua {
             | WindowEvent::Destroyed(_)
             | WindowEvent::RedrawRequested(_) => {}
         }
+    }
+
+    pub(crate) fn zoom_of(&self, id: AquaWindowId) -> Zoom {
+        self.windows
+            .get(&id)
+            .map_or(Zoom::ACTUAL, |record| record.zoom)
+    }
+
+    fn set_zoom(&mut self, app: &mut impl Application, id: AquaWindowId, zoom: Zoom) {
+        let record = self
+            .windows
+            .get_mut(&id)
+            .expect("invariant: a zoom request resolves its window before it is applied");
+        let previous = record.zoom;
+        if previous == zoom {
+            return;
+        }
+        let native_size = previous.outward_size(record.observed.inner_size);
+        let native_scale = record.observed.scale_factor / previous.factor();
+        record.zoom = zoom;
+        record.observed.inner_size = zoom.inward_size(native_size);
+        record.observed.scale_factor = native_scale * zoom.factor();
+        if let (Some(native), Some(chrome)) = (record.native.as_ref(), record.chrome) {
+            let zoomed = zoom.chrome(chrome);
+            native.set_min_logical_size(zoomed.min_size);
+            native.set_titlebar_height(zoomed.titlebar_height);
+        }
+        self.dispatch_window_event(app, id, &WindowEvent::Resized(id, native_size));
+        self.dispatch_window_event(app, id, &WindowEvent::ScaleChanged(id, native_scale));
     }
 
     pub(crate) fn remove_window(&mut self, id: AquaWindowId) {
@@ -1947,7 +2005,7 @@ impl Aqua {
             }
         };
         if let Some(native) = record.native.as_ref() {
-            native.set_drag_regions(payload);
+            native.set_drag_regions(&record.zoom.regions(payload));
         }
         record.last_regions = match plan {
             ChromePlan::Apply(regions) => Some((regions, scale)),
@@ -2706,6 +2764,12 @@ mod tests {
                 .borrow_mut()
                 .push(format!("size:{width}x{height}"));
         }
+        fn set_min_logical_size(&self, size: Option<LogicalSize>) {
+            self.0 .0.borrow_mut().push(format!("min:{size:?}"));
+        }
+        fn set_titlebar_height(&self, height: f64) {
+            self.0 .0.borrow_mut().push(format!("titlebar:{height}"));
+        }
         fn set_visible(&self, visible: bool) {
             self.0 .0.borrow_mut().push(format!("visible:{visible}"));
         }
@@ -2805,6 +2869,10 @@ mod tests {
                 maximized: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::Free)),
+            NativeChrome {
+                min_size: None,
+                titlebar_height: 0.0,
+            },
         );
         let window = aqua_protocol::WindowId::new(id.raw()).unwrap();
         let mut app = Scripted {
@@ -2848,6 +2916,59 @@ mod tests {
     }
 
     #[test]
+    fn zooming_a_window_keeps_its_layout_minimum_and_titlebar_on_screen_pixels() {
+        let mut aqua = Aqua::new(AquaConfig {
+            headless: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let id = aqua.alloc_id();
+        let calls = Rc::new(Calls::default());
+        aqua.add_native_window(
+            ObservedWindowState {
+                id,
+                title: "zoomed".into(),
+                inner_size: LogicalSize::new(1000.0, 800.0),
+                scale_factor: 1.5,
+                focused: true,
+                visible: true,
+                occluded: false,
+                maximized: false,
+            },
+            Rc::new(FakeWindow(calls.clone(), Placement::Free)),
+            NativeChrome {
+                min_size: Some(LogicalSize::new(720.0, 480.0)),
+                titlebar_height: 40.0,
+            },
+        );
+        let mut app = Scripted {
+            outputs: VecDeque::new(),
+            fed: Vec::new(),
+            errors: Vec::new(),
+        };
+        aqua.set_zoom(&mut app, id, Zoom::new(1.25).unwrap());
+        let observed = &aqua.windows[&id].observed;
+        assert_eq!(observed.inner_size, LogicalSize::new(800.0, 640.0));
+        assert!((observed.scale_factor - 1.875).abs() < 1e-9);
+        assert_eq!(
+            calls.0.borrow().as_slice(),
+            [
+                format!("min:{:?}", Some(LogicalSize::new(900.0, 600.0))),
+                "titlebar:50".to_owned(),
+            ]
+        );
+
+        aqua.set_zoom(&mut app, id, Zoom::ACTUAL);
+        assert_eq!(
+            calls.0.borrow()[2..],
+            [
+                format!("min:{:?}", Some(LogicalSize::new(720.0, 480.0))),
+                "titlebar:40".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn positioning_a_window_on_a_backend_that_cannot_reports_unsupported_to_the_app() {
         let mut aqua = Aqua::new(AquaConfig {
             headless: true,
@@ -2868,6 +2989,10 @@ mod tests {
                 maximized: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::ByCompositor)),
+            NativeChrome {
+                min_size: None,
+                titlebar_height: 0.0,
+            },
         );
         let mut app = Scripted {
             outputs: VecDeque::new(),

@@ -82,6 +82,11 @@ impl NativeWindow for WaylandWindow {
         report("resize", self.window.set_logical_size(width, height));
     }
 
+    fn set_min_logical_size(&self, size: Option<aqua_protocol::LogicalSize>) {
+        self.window
+            .set_min_logical_size(size.map(|size| (size.width, size.height)));
+    }
+
     fn set_visible(&self, visible: bool) {
         match visible {
             true => {

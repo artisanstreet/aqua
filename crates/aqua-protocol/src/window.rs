@@ -109,6 +109,7 @@ pub enum WindowError {
     UnknownWindow(AquaWindowId),
     Native(String),
     InvalidChromeHeight,
+    InvalidZoom,
     Unsupported(&'static str),
 }
 
@@ -142,6 +143,7 @@ pub enum WindowRequest {
     BeginHslaSnapshotTransition(AquaWindowId, aqua_core::scene::HslaSnapshotTransition),
     BeginHslSnapshotTransition(AquaWindowId, aqua_core::scene::HslSnapshotTransition),
     SetTextRasterMode(AquaWindowId, aqua_core::scene::TextRasterMode),
+    SetZoom(AquaWindowId, f64),
 }
 
 #[derive(Debug, Clone, PartialEq)]

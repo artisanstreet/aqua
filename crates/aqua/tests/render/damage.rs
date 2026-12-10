@@ -1057,7 +1057,7 @@ fn a_shape_whose_text_was_still_laying_out_repaints_once_the_text_is_ready() {
 #[test]
 fn a_shimmer_in_a_scrolled_view_repaints_only_the_text_it_sweeps() {
     let mut rig = rig();
-    let (run, _) = laid_run(&rig.runs, "Thinking", 1.0);
+    let (run, width) = laid_run(&rig.runs, "Thinking", 1.0);
     rig.scene
         .insert(DisplayItem::PushTransform(Transform2D::translate(
             0.0, -500.0,
@@ -1083,8 +1083,8 @@ fn a_shimmer_in_a_scrolled_view_repaints_only_the_text_it_sweeps() {
         Rect {
             x: 10.0,
             y: 20.0,
-            w: 80.0,
-            h: 24.0
+            w: width,
+            h: 16.0
         }
     ));
     assert!(untouched(regions(&plan), 50.0, 150.0), "{plan:?}");
@@ -1534,7 +1534,7 @@ fn moving_one_copy_of_a_text_run_damages_only_that_copy() {
 #[test]
 fn a_shimmering_label_repaints_only_its_own_text_when_its_run_is_shown_elsewhere() {
     let mut rig = rig();
-    let (run, _) = laid_run(&rig.runs, "Thinking", 1.0);
+    let (run, width) = laid_run(&rig.runs, "Thinking", 1.0);
     rig.scene.insert(text_at(&run, 10.0, 100.0));
     rig.scene.insert(shimmer_over(Rect {
         x: 300.0,
@@ -1551,8 +1551,8 @@ fn a_shimmering_label_repaints_only_its_own_text_when_its_run_is_shown_elsewhere
         Rect {
             x: 300.0,
             y: 260.0,
-            w: 80.0,
-            h: 24.0
+            w: width,
+            h: 16.0
         }
     ));
     assert!(untouched(regions(&plan), 20.0, 110.0), "{plan:?}");

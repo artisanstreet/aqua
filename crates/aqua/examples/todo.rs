@@ -1,23 +1,3 @@
-//! Reactive todo list on the canonical `App` builder: the builder-first path.
-//!
-//! - `aqua::App::new().config(aqua::Config::default().window(aqua::Window::new()...)).run_with_context(todo_app)`
-//!   with `fn todo_app(cx: &Context)` returning `cx.view(explicit deps, render)`;
-//!   `Context::scope()` owns signals, `Context::material().is_glass()` picks
-//!   the glass styling. No hidden subscriptions: the dep tuple is the whole
-//!   subscription set.
-//! - Builder-first authoring with a real structural seam: `mount_reactive`
-//!   rebuilds from explicit signal deps; keyed rows preserve node identity,
-//!   focus, and edits across Add/remove.
-//! - Two-way bound input (`bind`), targeted prop updates without rebuilds.
-//! - A styled, responsive window by default; --headless runs the deterministic pump.
-//!
-//! Styling is fully canonical (`aqua::Style` arrays via `.styles([...])`):
-//! no `LayoutStyle` literals, no separate paint props. Later entries win
-//! per field; see `docs/STYLING.md`.
-//!
-//! Run windowed (standard): `cargo run -p aqua --example todo`
-//! Run headless (CI, deterministic pump): `cargo run -p aqua --example todo -- --headless`
-
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use aqua::config::{Material, Theme, Titlebar};

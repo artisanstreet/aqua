@@ -880,3 +880,104 @@ fn a_spinner_drawn_in_the_frame_turns_a_quarter_in_a_quarter_period() {
         );
     }
 }
+
+fn outline(width: f32, inset: f32, element_transform: Transform2D) -> VectorPath {
+    let (right, bottom) = (40.0 - inset, 24.0 - inset);
+    VectorPath {
+        commands_local: vec![
+            PathCommand::Move(Point::new(inset, inset)),
+            PathCommand::Line(Point::new(right, inset)),
+            PathCommand::Line(Point::new(right, bottom)),
+            PathCommand::Line(Point::new(inset, bottom)),
+            PathCommand::Close,
+        ],
+        origin_window_logical: Point::new(10.0, 10.0),
+        element_transform,
+        style: PathPaint::Stroke {
+            width,
+            cap: aqua_core::vector::LineCap::Butt,
+            join: aqua_core::vector::LineJoin::Miter,
+            dash: Vec::new(),
+            dash_offset: 0.0,
+        },
+        background: BackgroundPaint::Solid(Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 1.0,
+            a: 1.0,
+        }),
+    }
+}
+
+fn painted_run(path: VectorPath, scale: f32) -> Vec<[u8; 4]> {
+    use aqua_core::{DisplayItem, Size};
+    use aqua_scene::Scene;
+    use aqua_text::{SharedFonts, SharedRuns};
+    let mut scene = Scene::new();
+    scene.insert(DisplayItem::VectorPath {
+        transformed_window_logical_bounds: Rect {
+            x: 10.0,
+            y: 10.0,
+            w: 40.0,
+            h: 24.0,
+        },
+        path: Arc::new(path),
+    });
+    let frame = super::support::reference(SharedFonts::new(), SharedRuns::new()).paint(
+        &scene,
+        Size { w: 60.0, h: 44.0 },
+        scale,
+    );
+    let row = (22.0 * scale) as usize;
+    (0..(30.0 * scale) as usize)
+        .map(|x| frame.pixel(x, row))
+        .collect()
+}
+
+#[test]
+fn thin_outlines_cover_whole_device_pixels_at_fractional_scales() {
+    for (scale, width, inset) in [
+        (1.0, 1.0, 0.5),
+        (1.25, 1.0, 0.5),
+        (1.25, 1.0, 1.5),
+        (1.5, 1.0, 0.5),
+        (1.5, 1.0, 1.5),
+        (1.75, 2.0, 1.0),
+        (2.0, 1.0, 0.5),
+    ] {
+        let run = painted_run(outline(width, inset, Transform2D::IDENTITY), scale);
+        let touched: Vec<_> = run.iter().filter(|pixel| pixel[3] > 0).collect();
+        let expected = (width * scale).round().max(1.0) as usize;
+        assert_eq!(
+            touched.len(),
+            expected,
+            "{scale}x, width {width}, inset {inset}: {run:?}"
+        );
+        assert!(
+            touched.iter().all(|pixel| pixel[3] >= 253),
+            "{scale}x, width {width}, inset {inset}: partly covered edge {touched:?}"
+        );
+    }
+}
+
+#[test]
+fn rotated_outlines_keep_their_exact_geometry() {
+    let turned = Transform2D {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        tx: 64.0,
+        ty: 0.0,
+    };
+    let mut cache = VectorCache::default();
+    let raster = cache
+        .path(&outline(1.0, 0.5, turned), Transform2D::scale(1.25, 1.25))
+        .unwrap();
+    let drawing = drawing_of(&raster);
+    let stroke = drawing.paths[0].stroke.as_ref().unwrap();
+    assert_eq!(
+        stroke.width, 1.25,
+        "a turning outline keeps its scaled width"
+    );
+}

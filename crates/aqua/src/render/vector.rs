@@ -270,6 +270,45 @@ fn map_command(command: &PathCommand, map: &impl Fn(Point) -> Point, scale: f32)
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum PixelGrid {
+    Free,
+    Stroke { width: f32 },
+}
+
+impl PixelGrid {
+    fn of(path: &VectorPath, device: Transform2D, scale: f32) -> Self {
+        match &path.style {
+            PathPaint::Stroke { width, .. }
+                if device.is_axis_aligned() && path.element_transform.is_axis_aligned() =>
+            {
+                Self::Stroke {
+                    width: (width * scale).round().max(1.0),
+                }
+            }
+            PathPaint::Stroke { .. } | PathPaint::Fill { .. } => Self::Free,
+        }
+    }
+
+    fn stroke_width(self, logical: f32, scale: f32) -> f32 {
+        match self {
+            Self::Free => logical * scale,
+            Self::Stroke { width } => width,
+        }
+    }
+
+    fn snap(self, point: Point) -> Point {
+        match self {
+            Self::Free => point,
+            Self::Stroke { width } => {
+                let centre = (width % 2.0) * 0.5;
+                let axis = |value: f32| (value - centre).round() + centre;
+                Point::new(axis(point.x), axis(point.y))
+            }
+        }
+    }
+}
+
 fn extent_points(command: &PathCommand) -> impl Iterator<Item = Point> {
     match command {
         PathCommand::Move(to) | PathCommand::Line(to) => [Some(*to), None, None],
@@ -539,13 +578,14 @@ impl VectorCache {
     }
 
     pub fn path(&mut self, path: &VectorPath, device: Transform2D) -> Option<PathRaster> {
+        let scale = (device.a * device.d - device.b * device.c).abs().sqrt();
+        let grid = PixelGrid::of(path, device, scale);
         let to_device = |local: Point| {
             let window = path.window_logical_position(local);
-            device.apply(window)
+            grid.snap(device.apply(window))
         };
-        let scale = (device.a * device.d - device.b * device.c).abs().sqrt();
         let stroke_width = match &path.style {
-            PathPaint::Stroke { width, .. } => width * scale,
+            PathPaint::Stroke { width, .. } => grid.stroke_width(*width, scale),
             PathPaint::Fill { .. } => 0.0,
         };
         let mut points = path
@@ -612,13 +652,13 @@ impl VectorCache {
                                 fill
                             }
                             PathPaint::Stroke {
-                                width,
                                 cap,
                                 join,
                                 dash,
                                 dash_offset,
+                                ..
                             } => {
-                                let mut stroke = Stroke::new(paint, width * scale);
+                                let mut stroke = Stroke::new(paint, stroke_width);
                                 stroke.cap = *cap;
                                 stroke.join = *join;
                                 stroke.dash = dash.iter().map(|part| part * scale).collect();

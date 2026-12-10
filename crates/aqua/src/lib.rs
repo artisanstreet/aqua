@@ -44,6 +44,7 @@ host_module!(paste);
 host_module!(profile);
 host_module!(render);
 host_module!(runtime);
+host_module!(zoom);
 mod services;
 #[cfg(feature = "testing")]
 pub mod testing;

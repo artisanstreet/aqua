@@ -317,6 +317,7 @@ impl<A: Application + 'static> Host<A> {
             }),
         };
         if let Some(event) = event {
+            let event = self.aqua.zoom_of(id).file_drag(&event);
             self.aqua
                 .dispatch_attributed_input(&mut self.app, id, true, |app, ctx| {
                     app.on_external_file_drag(ctx, id, &event)

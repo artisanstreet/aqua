@@ -659,29 +659,6 @@ fn leaf_name(leaf: &str) -> String {
         .to_string()
 }
 
-pub fn architecture_crate_roles(document: &str) -> Vec<(String, String)> {
-    let mut roles = Vec::new();
-    let mut role = String::new();
-    let mut inside = false;
-    for line in document.lines() {
-        match (inside, line.trim_end()) {
-            (false, "## 4. Crate structure") => inside = true,
-            (true, heading) if heading.starts_with("### Enforcement") => break,
-            (true, heading) => match heading.split_whitespace().next() {
-                Some(word) if !heading.starts_with(' ') && heading != "```" => {
-                    role = word.to_string()
-                }
-                Some(name) if name.starts_with("aqua") => {
-                    roles.push((role.clone(), name.to_string()))
-                }
-                _ => {}
-            },
-            (false, _) => {}
-        }
-    }
-    roles
-}
-
 pub const TEST_SESSION_DEAD_ENDS: &[(&str, &str)] = &[
     (
         "DBUS_SESSION_BUS_ADDRESS",

@@ -1,27 +1,3 @@
-//! Window-level overlay service: menus, tooltips, popovers, modal dialogs.
-//!
-//! Design contract (from `GUI_FRAMEWORK_DESIGN.md` §§ "Z-order, clipping and
-//! overlays"):
-//! - Logical ownership and rendered placement are separate. A menu owned by a
-//!   button inside a scroller is *owned* by that button's subtree for cleanup
-//!   and context, but *rendered* in a window-level host above the main scene.
-//!   This service is the lifecycle + placement machinery for that host; it is
-//!   NOT a second z-order system and it never mutates ancestor clips. There
-//!   are no giant-z or clip-escape hacks here: [`OverlayService::render_plan`]
-//!   emits ordered entries the host compositor draws above the main scene.
-//! - Placement is anchoring with fallback: preferred side, flip on overflow,
-//!   shift along the cross axis, then containment clamp to the viewport.
-//! - Dismissal is explicit: nested overlays close with their parent, Escape
-//!   closes the topmost Escape-dismissible overlay, outside presses
-//!   light-dismiss, modals block input beneath, and disposing an owner node
-//!   closes everything it owns. Focus is saved on open and restored on close.
-//!
-//! Integration (core/UI tree is owned by the core agent and has not landed
-//! yet): this service is deliberately tree-agnostic. Callers feed it
-//! *committed* anchor rects in window-local logical units (the same space as
-//! `aqua_core::scene` paint ops) and a [`FocusControl`] adapter over whatever
-//! focus scope the tree owns. No scene-tree types are duplicated here.
-
 use aqua_core::id::RawId;
 use aqua_core::{Arena, InputEvent, Key, KeyEvent, NamedKey, NodeId, Point, Rect, Size};
 

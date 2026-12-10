@@ -1,58 +1,193 @@
 use aqua_core::Oklch;
 use aqua_graph::{
-    CustomPassSpec, Extent, FramePlan, PaintCommand, PassKind, PlanLimits, ToneCurve,
+    CustomPassSpec, Extent, Fingerprint, FramePlan, Hasher128, PaintCommand, PassKind, PlanLimits,
+    ToneCurve,
 };
 
 const MAX_COMMANDS: usize = 4096;
 const MAX_INSTANCES: usize = 32_768;
 const MAX_SHADER_BYTES: usize = 1 << 20;
 
-struct Entry {
-    commands: Vec<PaintCommand>,
-    plan: FramePlan,
-    limits: PlanLimits,
-}
-
-#[derive(Default)]
-pub(crate) struct RetainedPlan {
-    entry: Option<Entry>,
-}
-
-fn same_program(a: &CustomPassSpec, b: &CustomPassSpec) -> bool {
-    a.reference == b.reference
-        && a.name == b.name
-        && a.entry == b.entry
-        && a.hlsl == b.hlsl
-        && a.bounds == b.bounds
-        && a.params.len() == b.params.len()
-}
-
-fn uniform_update(before: &[PaintCommand], after: &[PaintCommand]) -> Option<Option<usize>> {
-    if before.len() != after.len() {
-        return None;
+fn hash_params(params: &[f32]) -> Fingerprint {
+    let mut h = Hasher128::default();
+    h.write_u64(params.len() as u64);
+    for value in params {
+        h.write_f32(*value);
     }
-    let mut changed = None;
-    for (index, (before, after)) in before.iter().zip(after).enumerate() {
-        if before == after {
-            continue;
+    h.finish()
+}
+
+fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fingerprint>) {
+    match command {
+        PaintCommand::Quad(q) => {
+            h.write_u32(1);
+            h.write_rect(q.bounds);
+            h.write_f32(q.radius);
+            h.write_f32(q.border_width);
+            h.write_oklch(q.fill);
+            h.write_oklch(q.border_color);
         }
-        match (before, after) {
-            (
-                PaintCommand::PushCustomEffect {
-                    bounds: a,
-                    spec: before,
-                },
-                PaintCommand::PushCustomEffect {
-                    bounds: b,
-                    spec: after,
-                },
-            ) if a == b && same_program(before, after) && changed.is_none() => {
-                changed = Some(index);
+        PaintCommand::GradientQuad(gq) => {
+            h.write_u32(2);
+            h.write_rect(gq.quad.bounds);
+            h.write_f32(gq.quad.radius);
+            h.write_f32(gq.quad.border_width);
+            h.write_oklch(gq.quad.fill);
+            h.write_oklch(gq.quad.border_color);
+            h.write_f32(gq.gradient.start[0]);
+            h.write_f32(gq.gradient.start[1]);
+            h.write_f32(gq.gradient.end[0]);
+            h.write_f32(gq.gradient.end[1]);
+            for stop in &gq.gradient.stops {
+                h.write_f32(stop.offset);
+                h.write_oklch(stop.color);
             }
-            _ => return None,
         }
+        PaintCommand::Shadow(s) => {
+            h.write_u32(3);
+            h.write_rect(s.bounds);
+            h.write_f32(s.radius);
+            h.write_f32(s.offset[0]);
+            h.write_f32(s.offset[1]);
+            h.write_f32(s.sigma);
+            h.write_f32(s.spread);
+            h.write_oklch(s.color);
+            h.write_u32(s.cast as u32);
+        }
+        PaintCommand::Glyphs(run) => {
+            h.write_u32(4);
+            h.write_u32(run.atlas.0);
+            h.write_u32(run.coverage as u32);
+            h.write_u64(run.glyphs.len() as u64);
+            for g in run.glyphs.iter() {
+                h.write_rect(g.bounds);
+                h.write_rect(g.texels);
+                h.write_oklch(g.color);
+            }
+        }
+        PaintCommand::Image(img) => {
+            h.write_u32(5);
+            h.write_u32(img.source.0);
+            h.write_rect(img.bounds);
+            h.write_rect(img.texels);
+            h.write_f32(img.radius);
+        }
+        PaintCommand::Slug(run) => {
+            h.write_u32(6);
+            h.write_u32(run.store.0);
+            match run.shimmer {
+                Some(s) => {
+                    h.write_u32(1);
+                    h.write_u64(s.key);
+                    h.write_f32(s.target[0]);
+                    h.write_f32(s.target[1]);
+                    h.write_f32(s.target[2]);
+                    h.write_f32(s.origin_x);
+                    h.write_f32(s.inv_width);
+                    h.write_f32(s.width);
+                    h.write_f32(s.phase);
+                    h.write_f64(s.delay_secs);
+                    h.write_f64(s.duration_secs);
+                }
+                None => h.write_u32(0),
+            }
+            h.write_u64(run.glyphs.len() as u64);
+            for g in run.glyphs.iter() {
+                h.write_f32(g.origin[0]);
+                h.write_f32(g.origin[1]);
+                h.write_linear(g.linear);
+                h.write_u32(g.glyph);
+                for b in g.em_bounds {
+                    h.write_f32(b);
+                }
+                h.write_oklch(g.color);
+                h.write_opt_rect(g.clip);
+                h.write_f32(g.opacity);
+            }
+        }
+        PaintCommand::Linear { linear, leaf } => {
+            h.write_u32(7);
+            h.write_linear(*linear);
+            hash_command(leaf, h, shaders);
+        }
+        PaintCommand::BackdropBlur(blur) => {
+            h.write_u32(8);
+            h.write_rect(blur.bounds);
+            h.write_f32(blur.radius);
+            h.write_f32(blur.corner_radius);
+            match blur.mask {
+                Some(mask) => {
+                    h.write_u32(1);
+                    h.write_u32(mask.source.0);
+                    h.write_rect(mask.bounds);
+                    h.write_rect(mask.texels);
+                }
+                None => h.write_u32(0),
+            }
+        }
+        PaintCommand::PushClip(rect) => {
+            h.write_u32(9);
+            h.write_rect(*rect);
+        }
+        PaintCommand::PushRoundedClip { rect, radius } => {
+            h.write_u32(10);
+            h.write_rect(*rect);
+            h.write_f32(*radius);
+        }
+        PaintCommand::PopClip => h.write_u32(11),
+        PaintCommand::PushOpacity(opacity) => {
+            h.write_u32(12);
+            h.write_f32(*opacity);
+        }
+        PaintCommand::PopOpacity => h.write_u32(13),
+        PaintCommand::PushContentBlur { bounds, radius } => {
+            h.write_u32(14);
+            h.write_rect(*bounds);
+            h.write_f32(*radius);
+        }
+        PaintCommand::PopContentBlur => h.write_u32(15),
+        PaintCommand::PushColorMatrix { bounds, matrix } => {
+            h.write_u32(16);
+            h.write_rect(*bounds);
+            for value in matrix.0 {
+                h.write_f32(value);
+            }
+        }
+        PaintCommand::PopColorMatrix => h.write_u32(17),
+        PaintCommand::PushCustomEffect { bounds, spec } => {
+            h.write_u32(18);
+            h.write_rect(*bounds);
+            h.write_rect(spec.bounds);
+            h.write_bytes(spec.name.as_bytes());
+            h.write_bytes(spec.entry.as_bytes());
+            h.write_bytes(spec.hlsl.as_bytes());
+            h.write_bool(spec.isolate_backdrop);
+            h.write_usize(spec.reference.map_or(0, |reference| reference.0 as usize));
+            match &spec.compiled {
+                Some(compiled) => {
+                    h.write_u32(1);
+                    h.write_bytes(compiled.entry.as_bytes());
+                    h.write_usize(compiled.dxbc.as_ptr() as usize);
+                    h.write_usize(compiled.spirv.as_ptr() as usize);
+                    h.write_usize(compiled.msl.as_ptr() as usize);
+                }
+                None => h.write_u32(0),
+            }
+            h.write_u64(spec.params.len() as u64);
+            shaders.push(hash_params(&spec.params));
+        }
+        PaintCommand::PopCustomEffect => h.write_u32(19),
     }
-    Some(changed)
+}
+
+fn fingerprint_commands(commands: &[PaintCommand]) -> (Fingerprint, Vec<Fingerprint>) {
+    let mut h = Hasher128::default();
+    let mut shaders = Vec::new();
+    h.write_u64(commands.len() as u64);
+    for command in commands {
+        hash_command(command, &mut h, &mut shaders);
+    }
+    (h.finish(), shaders)
 }
 
 fn shader_bytes(commands: &[PaintCommand]) -> usize {
@@ -81,6 +216,21 @@ fn source_instances(commands: &[PaintCommand]) -> usize {
             _ => 1,
         })
         .sum()
+}
+
+struct Entry {
+    command_count: usize,
+    source_instances: usize,
+    shader_bytes: usize,
+    structure_hash: Fingerprint,
+    shader_params: Vec<Fingerprint>,
+    plan: FramePlan,
+    limits: PlanLimits,
+}
+
+#[derive(Default)]
+pub(crate) struct RetainedPlan {
+    entry: Option<Entry>,
 }
 
 impl RetainedPlan {
@@ -116,45 +266,55 @@ impl RetainedPlan {
             || entry.plan.clear != clear
             || entry.plan.text_tone != tone
             || entry.limits != limits
+            || entry.command_count != commands.len()
         {
             return None;
         }
-        if let Some(index) = uniform_update(&entry.commands, commands)? {
-            let PaintCommand::PushCustomEffect { spec, .. } = &commands[index] else {
-                return None;
-            };
-            if entry
-                .commands
+        let (structure_hash, shader_params) = fingerprint_commands(commands);
+        if entry.structure_hash != structure_hash
+            || entry.shader_params.len() != shader_params.len()
+        {
+            return None;
+        }
+        if entry.shader_params != shader_params {
+            let cmd_specs: Vec<&CustomPassSpec> = commands
                 .iter()
-                .filter(|command| matches!(command, PaintCommand::PushCustomEffect { .. }))
-                .count()
-                != 1
-            {
-                return None;
-            }
-            let mut passes = entry
+                .filter_map(|command| match command {
+                    PaintCommand::PushCustomEffect { spec, .. } => Some(spec),
+                    _ => None,
+                })
+                .collect();
+            let mut pass_specs: Vec<&mut CustomPassSpec> = entry
                 .plan
                 .passes
                 .iter_mut()
                 .filter_map(|pass| match &mut pass.kind {
                     PassKind::Custom(spec) => Some(spec),
                     _ => None,
-                });
-            let planned = passes.next()?;
-            if passes.next().is_some()
-                || planned.name != spec.name
-                || planned.entry != spec.entry
-                || planned.hlsl != spec.hlsl
-                || planned.reference != spec.reference
+                })
+                .collect();
+            if cmd_specs.len() != pass_specs.len() || cmd_specs.len() != shader_params.len() {
+                return None;
+            }
+            if cmd_specs.len() > 1
+                && cmd_specs.iter().enumerate().any(|(i, a)| {
+                    cmd_specs[i + 1..]
+                        .iter()
+                        .any(|b| a.bounds == b.bounds && a.name == b.name)
+                })
             {
                 return None;
             }
-            planned.params.clone_from(&spec.params);
-            let PaintCommand::PushCustomEffect { spec: previous, .. } = &mut entry.commands[index]
-            else {
-                return None;
-            };
-            previous.params.clone_from(&spec.params);
+            for ((spec, planned), (before, after)) in cmd_specs
+                .into_iter()
+                .zip(pass_specs.iter_mut())
+                .zip(entry.shader_params.iter_mut().zip(&shader_params))
+            {
+                if before != after {
+                    planned.params.clone_from(&spec.params);
+                    *before = *after;
+                }
+            }
         }
         Some(&entry.plan)
     }
@@ -165,8 +325,13 @@ impl RetainedPlan {
         plan: FramePlan,
         limits: PlanLimits,
     ) -> &FramePlan {
+        let (structure_hash, shader_params) = fingerprint_commands(commands);
         self.entry = Some(Entry {
-            commands: commands.to_vec(),
+            command_count: commands.len(),
+            source_instances: source_instances(commands),
+            shader_bytes: shader_bytes(commands),
+            structure_hash,
+            shader_params,
             plan,
             limits,
         });
@@ -179,10 +344,10 @@ impl RetainedPlan {
 
     pub fn bounded(&self) -> bool {
         self.entry.as_ref().is_none_or(|entry| {
-            entry.commands.len() <= MAX_COMMANDS
+            entry.command_count <= MAX_COMMANDS
                 && entry.plan.instance_count() <= MAX_INSTANCES
-                && source_instances(&entry.commands) <= MAX_INSTANCES
-                && shader_bytes(&entry.commands) <= MAX_SHADER_BYTES
+                && entry.source_instances <= MAX_INSTANCES
+                && entry.shader_bytes <= MAX_SHADER_BYTES
         })
     }
 }

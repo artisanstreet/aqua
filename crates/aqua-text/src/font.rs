@@ -188,6 +188,7 @@ pub struct FontEntry {
     shaper_data: harfrust::ShaperData,
     shaper_instance: Option<harfrust::ShaperInstance>,
     location: skrifa::instance::Location,
+    variations: Vec<aqua_fonts_system::raster::Variation>,
     units_per_em: f32,
     ascent: f32,
     descent: f32,
@@ -261,6 +262,13 @@ impl FontEntry {
             shaper_data,
             shaper_instance,
             location,
+            variations: settings
+                .iter()
+                .map(|(tag, value)| aqua_fonts_system::raster::Variation {
+                    tag: tag.to_be_bytes(),
+                    value: *value,
+                })
+                .collect(),
             units_per_em,
             ascent: metrics.ascent / units_per_em,
             descent: -metrics.descent / units_per_em,
@@ -344,6 +352,10 @@ impl FontEntry {
 
     pub fn location(&self) -> &skrifa::instance::Location {
         &self.location
+    }
+
+    pub fn variations(&self) -> &[aqua_fonts_system::raster::Variation] {
+        &self.variations
     }
 
     pub fn glyph_for(&self, character: char) -> u16 {

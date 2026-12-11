@@ -1031,7 +1031,6 @@ impl Aqua {
             | WindowRequest::BeginHslaSnapshotTransition(id, _)
             | WindowRequest::BeginHslSnapshotTransition(id, _)
             | WindowRequest::SetAppearance(id, _)
-            | WindowRequest::SetTextRasterMode(id, _)
             | WindowRequest::SetZoom(id, _) => *id,
         };
         let native = self
@@ -1070,9 +1069,6 @@ impl Aqua {
                     };
                     native.set_dark(dark);
                 }
-            }
-            WindowRequest::SetTextRasterMode(_, mode) => {
-                self.send_external(id, ExternalUpdate::TextRaster(*mode))?;
             }
             WindowRequest::SetZoom(_, factor) => {
                 let zoom = Zoom::new(*factor).ok_or(WindowError::InvalidZoom)?;

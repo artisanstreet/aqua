@@ -219,42 +219,6 @@ fn a_transition_with_a_bad_band_or_duration_is_rejected() {
     );
 }
 
-#[cfg(windows)]
-#[test]
-fn outline_text_mode_draws_every_glyph_from_curves_and_platform_default_uses_the_atlas() {
-    use aqua::{ui::Text, UiApp};
-    use aqua_core::scene::TextRasterMode;
-    let fonts = SharedFonts::new();
-    let runs = SharedRuns::new();
-    let mut app = UiApp::new(fonts.clone(), runs.clone());
-    app.mount(|_| {
-        Text::new("Outline Hamburgefonstiv")
-            .font_size(16.0)
-            .color(Oklch::from_hex("#ffffff").unwrap())
-            .build()
-    })
-    .unwrap();
-    app.set_viewport(SIZE.w, SIZE.h, 1.0);
-    app.build_frame().unwrap();
-    for mut painter in support::painters(&fonts, &runs) {
-        let label = painter.label.clone();
-        painter.paint(app.scene(), SIZE, 1.0);
-        assert_eq!(painter.report.curves, 0, "{label}");
-        let glyphs = painter.report.glyphs;
-        assert!(glyphs > 0, "{label}");
-
-        painter.set_text_raster(TextRasterMode::Outline);
-        let outlined = painter.paint(app.scene(), SIZE, 1.0);
-        assert_eq!(painter.report.curves, glyphs, "{label}");
-        let ink: f32 = outlined.pixels().map(|p| f32::from(p[3]) / 255.0).sum();
-        assert!(ink > 30.0, "{label}: {ink}");
-
-        painter.set_text_raster(TextRasterMode::PlatformDefault);
-        painter.paint(app.scene(), SIZE, 1.0);
-        assert_eq!(painter.report.curves, 0, "{label}");
-    }
-}
-
 #[test]
 fn a_snapshot_transition_waits_for_the_changed_frame_before_sweeping() {
     let red = solid("#ff0000");

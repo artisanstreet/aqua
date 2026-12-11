@@ -4,11 +4,10 @@ use aqua::render::lower::Lowering;
 use aqua::ui::Text;
 use aqua::UiApp;
 use aqua_core::geometry::{CornerRadii, Insets, Rect};
-use aqua_core::scene::{DisplayItem, HslaShadowLayer, ShadowLayer, TextRasterMode};
+use aqua_core::scene::{DisplayItem, HslaShadowLayer, ShadowLayer};
 use aqua_core::triangle_mesh::{MeshStyle, MeshVertex, TriangleMesh};
 use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath, VectorSource};
 use aqua_core::{BackgroundPaint, Hsla, Oklch, Point, Size, Transform2D};
-use aqua_graph::ToneCurve;
 use aqua_scene::Scene;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_transport::{LowerContext, Lowered};
@@ -704,19 +703,6 @@ fn constant_color_paths_reuse_curve_geometry_without_raster_uploads() {
 }
 
 #[test]
-fn outline_text_raster_mode_lowers_with_exact_glyph_coverage() {
-    let (app, fonts, runs) = text_app();
-    let scene = app.scene();
-    let mut lowering = Lowering::new(fonts, runs);
-    let native = lowered(&mut lowering, scene).text_tone;
-    assert_eq!(native == ToneCurve::EXACT, !cfg!(windows));
-    lowering.set_text_raster(TextRasterMode::Outline);
-    assert_eq!(lowered(&mut lowering, scene).text_tone, ToneCurve::EXACT);
-    lowering.set_text_raster(TextRasterMode::PlatformDefault);
-    assert_eq!(lowered(&mut lowering, scene).text_tone, native);
-}
-
-#[test]
 fn atlas_uploads_are_sent_once_and_again_after_a_device_that_lost_its_textures() {
     let (app, fonts, runs) = text_app();
     let scene = app.scene();
@@ -902,9 +888,14 @@ fn leaves_outside_the_active_clip_are_not_lowered() {
 
 #[test]
 fn stable_outline_text_reuses_commands_and_moving_text_keeps_its_position() {
-    let (app, fonts, runs) = text_app();
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let mut app = UiApp::new(fonts.clone(), runs.clone());
+    app.mount(|_| Text::new("Re").font_size(160.0).build())
+        .unwrap();
+    app.set_viewport(160.0, 64.0, 1.0);
+    app.build_frame().unwrap();
     let mut lowering = Lowering::new(fonts.clone(), runs.clone());
-    lowering.set_text_raster(TextRasterMode::Outline);
     let view = Size::new(160.0, 64.0);
     let mut covered = Scene::new();
     covered.insert(DisplayItem::PushTextOpacity(Arc::from([
@@ -938,13 +929,9 @@ fn stable_outline_text_reuses_commands_and_moving_text_keeps_its_position() {
     );
     let (moved, _, _) = lowering.commands(&shifted, view, 1.0, aqua_protocol::Instant::ZERO);
     let mut fresh = Lowering::new(fonts, runs);
-    fresh.set_text_raster(TextRasterMode::Outline);
     let (expected, _, _) = fresh.commands(&shifted, view, 1.0, aqua_protocol::Instant::ZERO);
     assert_eq!(moved, expected);
     assert_ne!(moved, reused);
-    lowering.set_text_raster(TextRasterMode::PlatformDefault);
-    let (_, _, raster) = lowering.commands(&shifted, view, 1.0, aqua_protocol::Instant::ZERO);
-    assert_eq!(raster.curves, 0);
 }
 
 #[test]

@@ -7,7 +7,7 @@ use web_time::Instant as WallInstant;
 
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke, CornerRadii, Rect};
 use aqua_core::image::ImagePlacement;
-use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer, TextRasterMode};
+use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer};
 use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transform2D};
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
@@ -179,7 +179,7 @@ impl PenY {
 }
 
 struct RunEntry {
-    signature: [u32; 12],
+    signature: [u32; 11],
     laid: Arc<LaidOut>,
     stamp: span::Stamp,
     base: (f32, f32),
@@ -754,7 +754,6 @@ pub struct Lowering {
     spare_commands: Vec<PaintCommand>,
     begun: Option<Pending>,
     transition: Option<Transition>,
-    outline_text: bool,
     spans: SpanCache,
     span_replays: u64,
     span_rejects: [u32; 8],
@@ -980,7 +979,6 @@ impl Lowering {
             spare_commands: Vec::new(),
             begun: None,
             transition: None,
-            outline_text: false,
             spans: SpanCache::default(),
             span_replays: 0,
             span_rejects: [0; 8],
@@ -2625,7 +2623,6 @@ impl Lowering {
                     text[2],
                     text[3],
                     text[4],
-                    u32::from(self.outline_text),
                 ]
             });
         let stamp = self.span_stamp();
@@ -2667,7 +2664,7 @@ impl Lowering {
         let fonts_revision = self.fonts.revision();
         for line in &laid.lines {
             for glyph in &line.glyphs {
-                if moving || self.outline_text || glyph.font_size_px * s >= SLUG_TEXT_PX {
+                if moving || glyph.font_size_px * s >= SLUG_TEXT_PX {
                     let key = raster_key(glyph, 0);
                     let looked = match self.slug_store.resident(&key, fonts_revision) {
                         Some(found) => found,
@@ -3387,7 +3384,6 @@ impl Lowering {
                 }
             }
             ExternalUpdate::Clear(color) => self.clear = color,
-            ExternalUpdate::TextRaster(mode) => self.set_text_raster(mode),
         }
     }
 
@@ -3417,15 +3413,10 @@ impl Lowering {
         });
     }
 
-    pub fn set_text_raster(&mut self, mode: TextRasterMode) {
-        self.spans.clear();
-        self.outline_text = mode == TextRasterMode::Outline;
-    }
-
     fn text_tone(&self) -> ToneCurve {
-        match (self.outline_text, self.resolver.blend()) {
-            (true, _) | (false, Some(TextBlend::InkMatched | TextBlend::Exact)) => ToneCurve::EXACT,
-            (false, Some(TextBlend::Corrected(p))) => ToneCurve::new(
+        match self.resolver.blend() {
+            Some(TextBlend::InkMatched | TextBlend::Exact) => ToneCurve::EXACT,
+            Some(TextBlend::Corrected(p)) => ToneCurve::new(
                 p.gamma,
                 if p.subpixel_rgb {
                     p.enhanced_contrast
@@ -3433,7 +3424,7 @@ impl Lowering {
                     p.grayscale_enhanced_contrast
                 },
             ),
-            (false, None) => ToneCurve::native(),
+            None => ToneCurve::native(),
         }
     }
 

@@ -98,13 +98,6 @@ pub fn decode_layer(layer: u64) -> Option<(LayerKind, RawId)> {
     Some((kind, RawId { index, generation }))
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum TextRasterMode {
-    Outline,
-    #[default]
-    PlatformDefault,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SnapshotTransition {
     pub duration: std::time::Duration,

@@ -44,6 +44,16 @@ pub fn opt_out_of_throttling() {}
 #[cfg(not(windows))]
 pub fn raise_thread_priority() {}
 
+#[cfg(target_os = "macos")]
+pub fn autorelease_scope<R>(body: impl FnOnce() -> R) -> R {
+    objc2::rc::autoreleasepool(|_| body())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn autorelease_scope<R>(body: impl FnOnce() -> R) -> R {
+    body()
+}
+
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub fn prewarm_gpu() {
     gpu::prewarm();

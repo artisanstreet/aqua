@@ -13,7 +13,7 @@ mod cases {
     use super::support::{self, case, inputs, script, stage, Case, Stage};
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_shell_appkit::testing::inject::{self, Keystroke};
-    use aqua_shell_appkit::testing::{self, post};
+    use aqua_shell_appkit::testing::{self, input_source, post};
     use aqua_shell_appkit::{ShellEvent, Window};
     use std::time::Duration;
 
@@ -235,6 +235,8 @@ mod cases {
         if !support::posting() {
             return;
         }
+        let _us = input_source::select(input_source::US)
+            .unwrap_or_else(|error| panic!("the US layout is selectable: {error}"));
         let _window = focused("dead key");
         let log = script(
             LIMIT,

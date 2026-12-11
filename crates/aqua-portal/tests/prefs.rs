@@ -8,7 +8,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aqua_portal::prefs::{Preferences, STARTUP_TIMEOUT};
-use aqua_protocol::prefs::{PrefState, PreferenceSource, TextScale};
+use aqua_protocol::prefs::{
+    DesktopText, FontHinting, FontSmoothing, PrefState, PreferenceSource, SubpixelOrder, TextScale,
+};
 use aqua_protocol::ColorScheme;
 use support::{desktop, Desktop, Setting, PORTAL_PATH, WAIT};
 
@@ -167,4 +169,73 @@ fn the_double_click_interval_follows_the_gnome_and_kde_settings() {
     );
     let kde = Preferences::start_on(&kde_bus.bus(), quiet()).click_settings();
     assert_eq!(kde.interval(), Duration::from_millis(600));
+}
+
+const KDE_GENERAL: &str = "org.kde.kdeglobals.General";
+
+fn desktop_text(settings: Vec<(&'static str, &'static str, Setting)>) -> Option<DesktopText> {
+    let bus = support::bus()?;
+    let (_portal, _) = desktop(
+        &bus,
+        Desktop {
+            settings: Some(settings),
+            ..Desktop::default()
+        },
+    );
+    Some(Preferences::start_on(&bus.bus(), quiet()).text())
+}
+
+#[test]
+fn gnome_subpixel_text_settings_reach_the_text_rasterizer() {
+    let Some(text) = desktop_text(vec![
+        (GNOME, "font-antialiasing", Setting::Text("rgba")),
+        (GNOME, "font-rgba-order", Setting::Text("bgr")),
+        (GNOME, "font-hinting", Setting::Text("slight")),
+    ]) else {
+        return;
+    };
+    assert_eq!(
+        text,
+        DesktopText {
+            smoothing: FontSmoothing::Subpixel(SubpixelOrder::Bgr),
+            hinting: FontHinting::Slight,
+        }
+    );
+}
+
+#[test]
+fn kde_text_settings_reach_the_text_rasterizer() {
+    let Some(text) = desktop_text(vec![
+        (KDE_GENERAL, "XftAntialias", Setting::Bool(true)),
+        (KDE_GENERAL, "XftSubPixel", Setting::Text("rgb")),
+        (KDE_GENERAL, "XftHintStyle", Setting::Text("hintfull")),
+    ]) else {
+        return;
+    };
+    assert_eq!(
+        text,
+        DesktopText {
+            smoothing: FontSmoothing::Subpixel(SubpixelOrder::Rgb),
+            hinting: FontHinting::Full,
+        }
+    );
+}
+
+#[test]
+fn kde_antialiasing_off_wins_over_its_subpixel_order() {
+    let Some(text) = desktop_text(vec![
+        (KDE_GENERAL, "XftSubPixel", Setting::Text("rgb")),
+        (KDE_GENERAL, "XftAntialias", Setting::Bool(false)),
+    ]) else {
+        return;
+    };
+    assert_eq!(text.smoothing, FontSmoothing::Off);
+}
+
+#[test]
+fn a_desktop_without_text_settings_leaves_them_to_fontconfig() {
+    let Some(text) = desktop_text(vec![(APPEARANCE, "color-scheme", Setting::Unsigned(1))]) else {
+        return;
+    };
+    assert_eq!(text, DesktopText::default());
 }

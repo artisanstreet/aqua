@@ -115,6 +115,10 @@ impl GlyphResolver {
         self.rasterizer.ink(luminance)
     }
 
+    pub fn follow_desktop(&mut self, desktop: aqua_protocol::prefs::DesktopText) -> bool {
+        self.rasterizer.follow_desktop(desktop)
+    }
+
     pub fn key(&mut self, key: &RasterKey) -> GlyphKey {
         let face = FaceKey {
             font_id: key.font_id,

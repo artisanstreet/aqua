@@ -6,7 +6,7 @@ use aqua_a11y_atspi::{AtspiAdapter, WakeFn};
 use aqua_core::{ClickSettings, Oklch};
 use aqua_graph::Extent;
 use aqua_ime_wayland::WaylandIme;
-use aqua_protocol::prefs::SystemPrefs;
+use aqua_protocol::prefs::{DesktopText, SystemPrefs};
 use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions};
 use aqua_shell::AppId;
 
@@ -21,19 +21,19 @@ use crate::runtime::Application;
 
 pub(super) struct Desktop {
     badge: Rc<Badge>,
-    seen: (SystemPrefs, ClickSettings),
+    seen: (SystemPrefs, ClickSettings, DesktopText),
 }
 
 impl Desktop {
     pub(super) fn new(app_id: Option<AppId>) -> Desktop {
         Desktop {
             badge: Badge::new(app_id),
-            seen: (prefs::query(), prefs::click_settings()),
+            seen: (prefs::query(), prefs::click_settings(), prefs::text()),
         }
     }
 
     pub(super) fn preferences_changed(&mut self) -> bool {
-        let now = (prefs::query(), prefs::click_settings());
+        let now = (prefs::query(), prefs::click_settings(), prefs::text());
         let changed = now != self.seen;
         self.seen = now;
         changed

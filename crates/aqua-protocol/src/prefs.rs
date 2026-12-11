@@ -23,6 +23,39 @@ impl PrefState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubpixelOrder {
+    Rgb,
+    Bgr,
+    VerticalRgb,
+    VerticalBgr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FontSmoothing {
+    #[default]
+    Unknown,
+    Off,
+    Grayscale,
+    Subpixel(SubpixelOrder),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FontHinting {
+    #[default]
+    Unknown,
+    None,
+    Slight,
+    Medium,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DesktopText {
+    pub smoothing: FontSmoothing,
+    pub hinting: FontHinting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreferenceSource {
     EnvOverride,
     WindowsSystem,

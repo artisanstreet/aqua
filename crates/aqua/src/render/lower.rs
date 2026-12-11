@@ -723,6 +723,8 @@ pub struct Lowering {
     resolver: GlyphResolver,
     #[cfg(windows)]
     text_window: Option<isize>,
+    #[cfg(target_os = "linux")]
+    desktop_text: aqua_protocol::prefs::DesktopText,
     slug_cache: SlugCache,
     slug_store: SlugStore,
     path_store: SlugStore<u64>,
@@ -947,6 +949,8 @@ impl Lowering {
             resolver: GlyphResolver::native(),
             #[cfg(windows)]
             text_window: None,
+            #[cfg(target_os = "linux")]
+            desktop_text: aqua_protocol::prefs::DesktopText::default(),
             slug_cache: SlugCache::new(),
             slug_store: SlugStore::new(),
             path_store: SlugStore::with_budget(8 << 20),
@@ -1077,6 +1081,8 @@ impl Lowering {
         if let Some(hwnd) = self.text_window {
             self.resolver.refresh_window(hwnd);
         }
+        #[cfg(target_os = "linux")]
+        self.resolver.follow_desktop(self.desktop_text);
         self.slug_cache.clear();
         self.slug_store.reset();
         self.path_store.reset();
@@ -3373,6 +3379,13 @@ impl Lowering {
                     self.reset();
                 }
             }
+            #[cfg(target_os = "linux")]
+            ExternalUpdate::DesktopText(text) => {
+                self.desktop_text = text;
+                if self.resolver.follow_desktop(text) {
+                    self.reset();
+                }
+            }
             ExternalUpdate::Clear(color) => self.clear = color,
             ExternalUpdate::TextRaster(mode) => self.set_text_raster(mode),
         }
@@ -3411,7 +3424,7 @@ impl Lowering {
 
     fn text_tone(&self) -> ToneCurve {
         match (self.outline_text, self.resolver.blend()) {
-            (true, _) | (false, Some(TextBlend::InkMatched)) => ToneCurve::EXACT,
+            (true, _) | (false, Some(TextBlend::InkMatched | TextBlend::Exact)) => ToneCurve::EXACT,
             (false, Some(TextBlend::Corrected(p))) => ToneCurve::new(
                 p.gamma,
                 if p.subpixel_rgb {
@@ -3430,7 +3443,7 @@ impl Lowering {
                 let [r, g, b, _] = color.to_srgba();
                 self.resolver.ink(aqua_graph::tone::luminance([r, g, b]))
             }
-            Some(TextBlend::Corrected(_)) | None => Ink::Any,
+            Some(TextBlend::Corrected(_) | TextBlend::Exact) | None => Ink::Any,
         }
     }
 

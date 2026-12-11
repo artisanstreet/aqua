@@ -436,11 +436,13 @@ fn closing_one_window_leaves_the_others_running() {
     let first = settled_link(&service, &a);
     let mut second = settled_link(&service, &b);
     drop(first);
+    let settled = b.presents.load(Relaxed);
     second.push_scene(&mut scene_with("#336699"));
-    wait_until("the survivor to present", || b.presents.load(Relaxed) >= 1);
-    let mut third_scene = scene_with("#996633");
-    second.push_scene(&mut third_scene);
+    wait_until("the survivor to present", || {
+        b.presents.load(Relaxed) > settled
+    });
     let after_close = b.presents.load(Relaxed);
+    second.push_scene(&mut scene_with("#996633"));
     wait_until("another frame", || b.presents.load(Relaxed) > after_close);
     let closed_at = a.presents.load(Relaxed);
     std::thread::sleep(Duration::from_millis(50));

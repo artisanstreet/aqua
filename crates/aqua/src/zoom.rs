@@ -11,7 +11,6 @@ pub struct Zoom(f64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NativeChrome {
     pub min_size: Option<LogicalSize>,
-    pub titlebar_height: f64,
 }
 
 impl Zoom {
@@ -50,7 +49,6 @@ impl Zoom {
     pub fn chrome(self, chrome: NativeChrome) -> NativeChrome {
         NativeChrome {
             min_size: chrome.min_size.map(|size| self.outward_size(size)),
-            titlebar_height: chrome.titlebar_height * self.0,
         }
     }
 

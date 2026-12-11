@@ -88,6 +88,7 @@ fn zooming_a_window_shrinks_its_logical_size_and_pointer_positions_but_keeps_whe
         title: String::new(),
         inner_size: LogicalSize::new(400.0, 300.0),
         scale_factor: 2.0,
+        zoom: 1.0,
         focused: true,
         visible: true,
         occluded: false,
@@ -97,6 +98,8 @@ fn zooming_a_window_shrinks_its_logical_size_and_pointer_positions_but_keeps_whe
 
     zoom(&mut aqua, &mut probe, id, 1.25);
     assert_observed(&probe, 320.0, 240.0, 2.5);
+    let observed = aqua.observed(id).expect("the window is still open");
+    assert!(close(observed.zoom, 1.25), "the window reports its zoom");
 
     aqua.dispatch_input(&mut probe, id, &pointer_at(100.0, 50.0));
     assert_eq!(probe.pointer, Some(Point::new(80.0, 40.0)));
@@ -136,6 +139,7 @@ fn a_zoom_that_is_not_a_positive_factor_is_refused_and_leaves_the_window_alone()
         title: String::new(),
         inner_size: LogicalSize::new(400.0, 300.0),
         scale_factor: 1.0,
+        zoom: 1.0,
         focused: true,
         visible: true,
         occluded: false,

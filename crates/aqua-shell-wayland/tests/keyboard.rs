@@ -31,7 +31,8 @@ fn script(
     let keyboard = Rc::new(RefCell::new(keyboard));
     let mut sent = false;
     drive(&[window], Duration::from_secs(5), move |context| {
-        match (done(context), sent, ready(&compositor, app_id).is_some()) {
+        let focused = ready(&compositor, app_id).is_some() && window.has_keyboard_focus();
+        match (done(context), sent, focused) {
             (true, _, _) => Flow::Done,
             (false, false, true) => {
                 sent = true;
@@ -135,7 +136,10 @@ fn holding_a_key_repeats_at_the_compositor_rate_after_the_delay() {
     let held = keyboard.clone();
     let probe = compositor.clone();
     let log = drive(&[window], Duration::from_secs(5), move |context| {
-        match (pressed_at, ready(&probe, APP).is_some()) {
+        match (
+            pressed_at,
+            ready(&probe, APP).is_some() && window.has_keyboard_focus(),
+        ) {
             (None, true) => {
                 held.borrow_mut().press(VirtualKeyboard::KEY_A).unwrap();
                 pressed_at = Some(context.now);

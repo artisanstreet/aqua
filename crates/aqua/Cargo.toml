@@ -7,6 +7,7 @@ description = "Aqua public facade: application runtime, event orchestration, sho
 rust-version.workspace = true
 
 [dependencies]
+web-time = "1.1"
 aqua-shaders = { path = "../aqua-shaders" }
 aqua-core = { workspace = true }
 aqua-protocol = { path = "../aqua-protocol" }
@@ -28,6 +29,12 @@ serde_json = "1"
 tempfile = "3.27"
 thiserror = "2"
 tracy-client = { version = "=0.19.1", default-features = false, features = ["enable", "ondemand", "only-localhost"], optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+aqua-gpu-webgpu = { path = "../aqua-gpu-webgpu" }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["AddEventListenerOptions", "CanvasRenderingContext2d", "Clipboard", "console", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event", "EventTarget", "HtmlCanvasElement", "HtmlCollection", "HtmlElement", "KeyboardEvent", "MouseEvent", "Navigator", "Node", "Performance", "PointerEvent", "TextMetrics", "WheelEvent", "Window"] }
 
 [target.'cfg(windows)'.dependencies]
 aqua-shell-win32 = { path = "../aqua-shell-win32" }

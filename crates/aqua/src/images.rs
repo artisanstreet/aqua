@@ -198,7 +198,7 @@ struct Slot {
     preview: bool,
     detail: Detail,
     retention: Option<Retention>,
-    ready_at: Option<std::time::Instant>,
+    ready_at: Option<web_time::Instant>,
 }
 struct Decoded {
     data: Data,
@@ -253,7 +253,7 @@ enum SpillerPhase {
     Idle,
     Running,
     Waiting(std::thread::Thread),
-    Backoff { until: std::time::Instant },
+    Backoff { until: web_time::Instant },
 }
 
 struct Spiller {
@@ -436,7 +436,7 @@ impl ImageAssets {
                 wake: Some(wake),
                 fonts: None,
                 spiller: Spiller {
-                    arena: spill::Arena::new(spill.dir, budget.spilled_bytes),
+                    arena: spill::Arena::new(spill.dir, spill_capacity(budget.spilled_bytes)),
                     retry_after: spill.retry_after,
                     queue: VecDeque::new(),
                     phase: SpillerPhase::Idle,
@@ -633,7 +633,7 @@ impl ImageAssets {
         let mut state = lock(&self.state);
         match state.spiller.phase {
             SpillerPhase::Waiting(_) => return,
-            SpillerPhase::Backoff { until } if std::time::Instant::now() < until => return,
+            SpillerPhase::Backoff { until } if web_time::Instant::now() < until => return,
             SpillerPhase::Backoff { .. } => state.spiller.phase = SpillerPhase::Idle,
             SpillerPhase::Idle | SpillerPhase::Running => {}
         }
@@ -824,92 +824,25 @@ impl ImageAssets {
     }
 }
 
+fn spill_capacity(budget: u64) -> u64 {
+    match cfg!(any(unix, windows)) {
+        true => budget,
+        false => 0,
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn spawn_worker(shared: &Arc<Mutex<State>>) {
+    let weak = Arc::downgrade(shared);
+    wasm_bindgen_futures::spawn_local(async move { decode_worker(weak) });
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn_worker(shared: &Arc<Mutex<State>>) {
     let weak = Arc::downgrade(shared);
     let worker = std::thread::Builder::new()
         .name("aqua-image-decode".into())
-        .spawn(move || loop {
-            let (job, budget, fonts) = {
-                let Some(shared) = weak.upgrade() else {
-                    return;
-                };
-                let mut state = lock(&shared);
-                let Some(job) = state.queue.pop_front() else {
-                    state.stats.workers -= 1;
-                    return;
-                };
-                (job, state.budget.decoded_bytes, state.fonts.clone())
-            };
-            let whole = |data| Decoded { data, source: None };
-            let loaded = match &job.load {
-                Load::Resident(bytes) => Ok(Arc::clone(bytes)),
-                Load::Disk => job.encoded.bytes(),
-            };
-            let encoded = match loaded {
-                Ok(encoded) => encoded,
-                Err(failure) => {
-                    if let Some(shared) = weak.upgrade() {
-                        lock(&shared).spiller.record(failure);
-                        complete(
-                            &shared,
-                            job.id,
-                            job.encoded,
-                            Err(ImageAssetError::Spill(failure)),
-                        );
-                    }
-                    continue;
-                }
-            };
-            #[cfg(test)]
-            let callback = DECODE_STARTED
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
-            #[cfg(test)]
-            if let Some(callback) = callback {
-                callback(job.id);
-            }
-            let result = if aqua_media::decode::is_svg(&encoded) {
-                let source = match &fonts {
-                    Some(fonts) => aqua_text::svg::outline_text(&encoded, &mut fonts.lock()),
-                    None => std::borrow::Cow::Borrowed(&encoded[..]),
-                };
-                aqua_media::decode::decode_svg(&source, budget)
-                    .map(|image| whole(Data::Still(Arc::new(image))))
-                    .map_err(|error| ImageAssetError::Decode(error.to_string()))
-            } else if job.preview && !aqua_media::decode::is_gif(&encoded) {
-                aqua_media::decode::decode_still(&encoded, job.detail, budget)
-                    .map(|still| Decoded {
-                        data: Data::Still(Arc::new(still.image)),
-                        source: Some(still.source),
-                    })
-                    .map_err(|error| ImageAssetError::Decode(error.to_string()))
-            } else {
-                let result = if job.preview {
-                    aqua_media::decode::animation::decode_preview_gif(&encoded, budget)
-                } else {
-                    decode_animation(
-                        &encoded,
-                        AnimationBudget {
-                            max_bytes: budget.min(64 * 1024 * 1024),
-                            ..Default::default()
-                        },
-                    )
-                };
-                result
-                    .map(|animation| {
-                        whole(if animation.frames().len() == 1 {
-                            Data::Still(Arc::new(animation.frames()[0].image.clone()))
-                        } else {
-                            Data::Animation(Arc::new(animation))
-                        })
-                    })
-                    .map_err(|error| ImageAssetError::Decode(error.to_string()))
-            };
-            if let Some(shared) = weak.upgrade() {
-                complete(&shared, job.id, job.encoded, result);
-            }
-        });
+        .spawn(move || decode_worker(weak));
     if let Err(error) = worker {
         let wake = {
             let mut state = lock(shared);
@@ -924,6 +857,91 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
         };
         if let Some(wake) = wake {
             wake();
+        }
+    }
+}
+
+fn decode_worker(weak: Weak<Mutex<State>>) {
+    loop {
+        let (job, budget, fonts) = {
+            let Some(shared) = weak.upgrade() else {
+                return;
+            };
+            let mut state = lock(&shared);
+            let Some(job) = state.queue.pop_front() else {
+                state.stats.workers -= 1;
+                return;
+            };
+            (job, state.budget.decoded_bytes, state.fonts.clone())
+        };
+        let whole = |data| Decoded { data, source: None };
+        let loaded = match &job.load {
+            Load::Resident(bytes) => Ok(Arc::clone(bytes)),
+            Load::Disk => job.encoded.bytes(),
+        };
+        let encoded = match loaded {
+            Ok(encoded) => encoded,
+            Err(failure) => {
+                if let Some(shared) = weak.upgrade() {
+                    lock(&shared).spiller.record(failure);
+                    complete(
+                        &shared,
+                        job.id,
+                        job.encoded,
+                        Err(ImageAssetError::Spill(failure)),
+                    );
+                }
+                continue;
+            }
+        };
+        #[cfg(test)]
+        let callback = DECODE_STARTED
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        #[cfg(test)]
+        if let Some(callback) = callback {
+            callback(job.id);
+        }
+        let result = if aqua_media::decode::is_svg(&encoded) {
+            let source = match &fonts {
+                Some(fonts) => aqua_text::svg::outline_text(&encoded, &mut fonts.lock()),
+                None => std::borrow::Cow::Borrowed(&encoded[..]),
+            };
+            aqua_media::decode::decode_svg(&source, budget)
+                .map(|image| whole(Data::Still(Arc::new(image))))
+                .map_err(|error| ImageAssetError::Decode(error.to_string()))
+        } else if job.preview && !aqua_media::decode::is_gif(&encoded) {
+            aqua_media::decode::decode_still(&encoded, job.detail, budget)
+                .map(|still| Decoded {
+                    data: Data::Still(Arc::new(still.image)),
+                    source: Some(still.source),
+                })
+                .map_err(|error| ImageAssetError::Decode(error.to_string()))
+        } else {
+            let result = if job.preview {
+                aqua_media::decode::animation::decode_preview_gif(&encoded, budget)
+            } else {
+                decode_animation(
+                    &encoded,
+                    AnimationBudget {
+                        max_bytes: budget.min(64 * 1024 * 1024),
+                        ..Default::default()
+                    },
+                )
+            };
+            result
+                .map(|animation| {
+                    whole(if animation.frames().len() == 1 {
+                        Data::Still(Arc::new(animation.frames()[0].image.clone()))
+                    } else {
+                        Data::Animation(Arc::new(animation))
+                    })
+                })
+                .map_err(|error| ImageAssetError::Decode(error.to_string()))
+        };
+        if let Some(shared) = weak.upgrade() {
+            complete(&shared, job.id, job.encoded, result);
         }
     }
 }
@@ -982,7 +1000,7 @@ fn spawn_spiller(shared: &Arc<Mutex<State>>) {
                 state.spiller.record(failure);
                 state.spiller.abandon_queue();
                 state.spiller.phase = SpillerPhase::Waiting(std::thread::current());
-                std::time::Instant::now() + state.spiller.retry_after
+                web_time::Instant::now() + state.spiller.retry_after
             };
             drop(shared);
             #[cfg(test)]
@@ -994,7 +1012,7 @@ fn spawn_spiller(shared: &Arc<Mutex<State>>) {
             if let Some(callback) = callback {
                 callback();
             }
-            while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+            while let Some(left) = until.checked_duration_since(web_time::Instant::now()) {
                 if weak.strong_count() == 0 {
                     return;
                 }
@@ -1019,7 +1037,7 @@ fn spawn_spiller(shared: &Arc<Mutex<State>>) {
             .spiller
             .record(SpillFailure::new(SpillStep::Thread, &error));
         state.spiller.phase = SpillerPhase::Backoff {
-            until: std::time::Instant::now() + state.spiller.retry_after,
+            until: web_time::Instant::now() + state.spiller.retry_after,
         };
     }
 }
@@ -1071,7 +1089,7 @@ fn complete(
             let slot = state.slot_mut(id).unwrap();
             slot.phase = Some(phase);
             slot.retention = retention;
-            slot.ready_at = Some(std::time::Instant::now());
+            slot.ready_at = Some(web_time::Instant::now());
             state.revision = state.revision.wrapping_add(1);
         }
         drop(encoded);

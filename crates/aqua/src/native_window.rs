@@ -1,7 +1,7 @@
 use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
-use aqua_protocol::{BadgeError, TaskbarBadge, WindowRequest};
+use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge, WindowRequest};
 
 pub trait NativeWindow {
     fn scale(&self) -> f64;
@@ -12,6 +12,8 @@ pub trait NativeWindow {
     fn set_dark(&self, _dark: bool) {}
     fn set_title(&self, title: &str);
     fn set_logical_size(&self, width: f64, height: f64);
+    fn set_min_logical_size(&self, size: Option<LogicalSize>);
+    fn set_titlebar_height(&self, _height: f64) {}
     fn set_visible(&self, visible: bool);
     fn set_minimized(&self, minimized: bool);
     fn set_maximized(&self, maximized: bool);

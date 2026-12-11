@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use aqua_protocol::{DialogKind, DialogOutcome, DialogSpec, RequestId, WindowMaterial};
 use aqua_reactive::{ReadSignal, Scope as ReactiveScope, Stored, WriteSignal};
-use aqua_shell::notifications::{AppIdentity, Notification, NotificationError};
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use aqua_shell::notifications::AppIdentity;
+use aqua_shell::notifications::{Notification, NotificationError};
 use aqua_shell::services::ClipboardError;
 
 #[cfg(target_os = "linux")]
@@ -167,19 +169,27 @@ impl Preferences {
 pub struct Platform {
     preferences: Preferences,
     set_appearance: WriteSignal<Appearance>,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     notifications: Stored<Notifications>,
     dialogs: Stored<Rc<RefCell<Dialogs>>>,
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub struct Notifications {
     identity: Result<AppIdentity, NotificationError>,
     center: Option<NotificationCenter>,
 }
 
 #[derive(Clone, Copy)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub struct NotificationService(Stored<Notifications>);
 
+#[derive(Clone, Copy)]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub struct NotificationService;
+
 impl NotificationService {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub fn send(self, notification: Notification) -> Result<(), NotificationError> {
         self.0.update(|state| {
             if state.center.is_none() {
@@ -195,6 +205,11 @@ impl NotificationService {
                 .expect("invariant: the notification center was initialized")
                 .show(notification)
         })
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    pub fn send(self, _notification: Notification) -> Result<(), NotificationError> {
+        Err(NotificationError::Unsupported)
     }
 }
 
@@ -285,8 +300,13 @@ impl Platform {
     pub fn clipboard(self) -> ClipboardService {
         ClipboardService
     }
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     pub fn notifications(self) -> NotificationService {
         NotificationService(self.notifications)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    pub fn notifications(self) -> NotificationService {
+        NotificationService
     }
     pub fn dialogs(self) -> DialogService {
         DialogService(self.dialogs)
@@ -340,6 +360,7 @@ pub(crate) fn install(
     prefs: &aqua_protocol::prefs::SystemPrefs,
 ) {
     let (appearance, set_appearance) = scope.signal(appearance(prefs.theme));
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let identity = config
         .runtime
         .app_id
@@ -349,6 +370,7 @@ pub(crate) fn install(
     let platform = Platform {
         preferences: Preferences { appearance },
         set_appearance,
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         notifications: scope.stored(Notifications {
             identity,
             center: None,

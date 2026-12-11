@@ -2,8 +2,12 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant as WallInstant};
+#[cfg(target_arch = "wasm32")]
+use std::{cell::RefCell, rc::Rc};
+use std::time::Duration;
+use web_time::Instant as WallInstant;
 
 use aqua_protocol::{
     Feedback, FrameId, Instant, RenderCommand, RenderEvent, RenderInput, RenderWake,
@@ -16,6 +20,7 @@ use super::wake::Signal;
 
 const DRAIN_LIMIT: usize = 4096;
 const MAX_PENDING_POLLS: u32 = 60;
+#[cfg(not(target_arch = "wasm32"))]
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -57,6 +62,8 @@ impl Shared {
 #[derive(Clone)]
 pub struct ServiceHandle {
     shared: Arc<Shared>,
+    #[cfg(target_arch = "wasm32")]
+    slots: Rc<RefCell<Vec<Slot>>>,
 }
 
 impl ServiceHandle {
@@ -69,7 +76,13 @@ impl ServiceHandle {
     pub fn remove(&self, slot: u64) -> Option<RenderSide> {
         let (reply, receiver) = sync_channel(1);
         self.shared.push(Control::Remove(slot, reply));
-        receiver.recv_timeout(REMOVE_TIMEOUT).ok().flatten()
+        #[cfg(target_arch = "wasm32")]
+        apply_controls(&self.shared, &mut self.slots.borrow_mut());
+        #[cfg(target_arch = "wasm32")]
+        let removed = receiver.try_recv();
+        #[cfg(not(target_arch = "wasm32"))]
+        let removed = receiver.recv_timeout(REMOVE_TIMEOUT);
+        removed.ok().flatten()
     }
 
     pub fn wake(&self) {
@@ -84,10 +97,14 @@ impl ServiceHandle {
 
 pub struct RenderService {
     shared: Arc<Shared>,
+    #[cfg(not(target_arch = "wasm32"))]
     thread: Option<JoinHandle<()>>,
+    #[cfg(target_arch = "wasm32")]
+    slots: Rc<RefCell<Vec<Slot>>>,
 }
 
 impl RenderService {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> std::io::Result<Self> {
         let shared = Arc::new(Shared::default());
         let serving = shared.clone();
@@ -100,9 +117,27 @@ impl RenderService {
         })
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub fn new() -> std::io::Result<Self> {
+        Ok(Self {
+            shared: Arc::default(),
+            slots: Rc::default(),
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn frame(&self) {
+        let mut slots = self.slots.borrow_mut();
+        if !apply_controls(&self.shared, &mut slots) {
+            tick_slots(&mut slots, WallInstant::now());
+        }
+    }
+
     pub fn handle(&self) -> ServiceHandle {
         ServiceHandle {
             shared: self.shared.clone(),
+            #[cfg(target_arch = "wasm32")]
+            slots: self.slots.clone(),
         }
     }
 }
@@ -110,6 +145,7 @@ impl RenderService {
 impl Drop for RenderService {
     fn drop(&mut self) {
         self.shared.push(Control::Shutdown);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -164,6 +200,12 @@ struct Slot {
     cause: super::runs::RunCause,
 }
 
+#[cfg(target_arch = "wasm32")]
+fn thread_token() -> u64 {
+    1
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn thread_token() -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -568,6 +610,44 @@ impl Slot {
     }
 }
 
+fn apply_controls(shared: &Shared, slots: &mut Vec<Slot>) -> bool {
+    let mut shutdown = false;
+    let controls: Vec<Control> = locked(&shared.control).drain(..).collect();
+    for control in controls {
+        match control {
+            Control::Add(id, new) => slots.push(Slot::new(id, *new)),
+            Control::Remove(id, reply) => {
+                let removed = slots
+                    .iter()
+                    .position(|slot| slot.id == id)
+                    .map(|index| slots.remove(index).finish());
+                if let Err(error) = reply.send(removed) {
+                    eprintln!("aqua: render slot {id} removal receiver closed: {error}");
+                }
+            }
+            Control::Shutdown => shutdown = true,
+        }
+    }
+    shutdown
+}
+
+fn tick_slots(slots: &mut Vec<Slot>, now: WallInstant) -> Option<WallInstant> {
+    let mut next: Option<WallInstant> = None;
+    slots.retain_mut(|slot| match slot.tick(now) {
+        Status::Closed => false,
+        Status::Ran => {
+            next = Some(now);
+            true
+        }
+        Status::Waiting(at) => {
+            next = [next, at].into_iter().flatten().min();
+            true
+        }
+    });
+    next
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 enum Turn {
     Shutdown,
     Wait {
@@ -576,6 +656,7 @@ enum Turn {
     },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn serve(shared: &Shared) {
     crate::native::raise_thread_priority();
     let mut slots: Vec<Slot> = Vec::new();
@@ -591,37 +672,14 @@ fn serve(shared: &Shared) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn turn(shared: &Shared, slots: &mut Vec<Slot>) -> Turn {
-    let controls: Vec<Control> = locked(&shared.control).drain(..).collect();
-    let mut shutdown = false;
-    for control in controls {
-        match control {
-            Control::Add(id, new) => slots.push(Slot::new(id, *new)),
-            Control::Remove(id, reply) => {
-                let removed = slots
-                    .iter()
-                    .position(|slot| slot.id == id)
-                    .map(|index| slots.remove(index).finish());
-                let _ = reply.send(removed);
-            }
-            Control::Shutdown => shutdown = true,
-        }
-    }
-    if shutdown {
+    if apply_controls(shared, slots) {
         return Turn::Shutdown;
     }
     let now = WallInstant::now();
-    let mut next: Option<WallInstant> = None;
-    slots.retain_mut(|slot| match slot.tick(now) {
-        Status::Closed => false,
-        Status::Ran => {
-            next = Some(now);
-            true
-        }
-        Status::Waiting(at) => {
-            next = [next, at].into_iter().flatten().min();
-            true
-        }
-    });
-    Turn::Wait { now, next }
+    Turn::Wait {
+        now,
+        next: tick_slots(slots, now),
+    }
 }

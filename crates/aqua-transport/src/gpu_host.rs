@@ -23,12 +23,12 @@ pub trait Clock: 'static {
 
 #[derive(Clone, Copy, Debug)]
 pub struct MonotonicClock {
-    origin: std::time::Instant,
+    origin: web_time::Instant,
 }
 
 impl MonotonicClock {
     #[must_use]
-    pub fn from_origin(origin: std::time::Instant) -> Self {
+    pub fn from_origin(origin: web_time::Instant) -> Self {
         Self { origin }
     }
 }
@@ -382,11 +382,19 @@ where
                 self.solids_rejected = solids.is_none().then_some(key);
             }
         }
-        let mut lowered = match solids {
-            Some(_) => crate::Lowered::default(),
-            None => self.lowering.lower(side.scene(), &context),
+        let limits = self.backend.capabilities().plan_limits();
+        let shimmer_reused = solids.is_none()
+            && self
+                .retained
+                .get_mut(extent, self.config.clear, limits)
+                .is_some_and(|plan| self.lowering.advance_shimmer(side.scene(), &context, plan));
+        let mut lowered = match (solids.is_some(), shimmer_reused) {
+            (true, _) | (_, true) => crate::Lowered::default(),
+            (false, false) => self.lowering.lower(side.scene(), &context),
         };
-        self.layers = Some(std::mem::take(&mut lowered.layers));
+        if !shimmer_reused {
+            self.layers = Some(std::mem::take(&mut lowered.layers));
+        }
         drop(lower_span);
         let uploaded = !lowered.uploads.textures.is_empty();
         if uploaded {
@@ -401,8 +409,9 @@ where
             self.backend.upload(lowered.uploads.clone())?;
         }
         let plan_span = probe::span(Phase::Plan);
-        if solids.is_none() {
-            let limits = self.backend.capabilities().plan_limits();
+        if shimmer_reused {
+            self.plans_reused += 1;
+        } else if solids.is_none() {
             let reused = self
                 .retained
                 .reuse(

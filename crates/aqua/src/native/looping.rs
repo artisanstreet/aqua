@@ -29,6 +29,7 @@ use super::wakes::{self, WakeLedger};
 use super::window::Win32Window;
 use crate::coalesce::{merge, Coalescible, Held, Merge};
 use crate::runtime::{Application, Aqua, ExternalFileDrag};
+use crate::zoom::NativeChrome;
 
 const FILE_DROP_IDLE: Duration = Duration::from_millis(30);
 
@@ -161,7 +162,14 @@ impl<A: Application + 'static> Host<A> {
         let native: Rc<dyn crate::native_window::NativeWindow> = Rc::new(Win32Window { window });
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let native = self.native_window(window);
-        self.aqua.add_native_window(observed.clone(), native);
+        self.aqua.add_native_window(
+            observed.clone(),
+            native,
+            NativeChrome {
+                min_size: options.min_size,
+                titlebar_height: options.titlebar_height,
+            },
+        );
         self.shell.insert(id, window);
         self.file_drop_pending.push(id);
         self.rebind_waker();
@@ -317,6 +325,7 @@ impl<A: Application + 'static> Host<A> {
             }),
         };
         if let Some(event) = event {
+            let event = self.aqua.zoom_of(id).file_drag(&event);
             self.aqua
                 .dispatch_attributed_input(&mut self.app, id, true, |app, ctx| {
                     app.on_external_file_drag(ctx, id, &event)

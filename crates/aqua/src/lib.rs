@@ -44,12 +44,15 @@ host_module!(paste);
 host_module!(profile);
 host_module!(render);
 host_module!(runtime);
+host_module!(zoom);
 mod services;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod theme;
 host_module!(ui_app);
 host_module!(worker);
+#[cfg(target_arch = "wasm32")]
+pub mod web;
 
 pub use app::App;
 host_export!(app::{Context, IntoView, Program, ReactiveView});
@@ -196,15 +199,20 @@ macro_rules! include_shader {
         let msl = include_str!(concat!(env!("OUT_DIR"), "/", $entry, ".metal"));
         #[cfg(not(target_vendor = "apple"))]
         let msl = "";
-        #[cfg(not(any(windows, target_vendor = "apple")))]
+        #[cfg(not(any(windows, target_vendor = "apple", target_arch = "wasm32")))]
         let spirv = include_bytes!(concat!(env!("OUT_DIR"), "/", $entry, ".spv"));
-        #[cfg(any(windows, target_vendor = "apple"))]
+        #[cfg(any(windows, target_vendor = "apple", target_arch = "wasm32"))]
         let spirv = &[];
+        #[cfg(target_arch = "wasm32")]
+        let wgsl = include_str!(concat!(env!("OUT_DIR"), "/", $entry, ".wgsl"));
+        #[cfg(not(target_arch = "wasm32"))]
+        let wgsl = "";
         $crate::gpu::CompiledShader {
             entry: include_str!(concat!(env!("OUT_DIR"), "/", $entry, ".entry")),
             dxbc,
             spirv,
             msl,
+            wgsl,
         }
     }};
 }

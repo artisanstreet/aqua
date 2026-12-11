@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-pub const POOL_TTL: Duration = Duration::from_secs(10);
+pub const POOL_TTL: Duration = Duration::from_secs(3);
 pub const POOL_LIMIT: usize = 6;
 
 pub struct Pool<K, T> {

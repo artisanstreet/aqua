@@ -13,3 +13,6 @@ aqua-core = { path = "../aqua-core" }
 
 [build-dependencies]
 aqua-shader-build = { path = "../aqua-shader-build" }
+
+[dev-dependencies]
+naga = { version = "29", features = ["wgsl-in"] }

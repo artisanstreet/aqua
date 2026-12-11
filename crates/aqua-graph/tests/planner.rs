@@ -1,7 +1,8 @@
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::{
-    depth_for, plan_paint, validate, BackdropBlur, Barrier, Blend, BlurDepth, ColorMatrix, Extent,
-    LoadOp, PaintCommand, PassKind, PlanError, Quad, ResourceState, ShaderId, TextureRef,
+    depth_for, plan_paint, validate, BackdropBlur, Barrier, Blend, BlurDepth, ColorMatrix,
+    Coverage, Extent, Glyph, GlyphRun, LoadOp, PaintCommand, PassKind, PlanError, Quad,
+    ResourceState, ShaderId, TextureHandle, TextureRef,
 };
 
 const EXTENT: Extent = Extent {
@@ -696,4 +697,65 @@ fn opaque_groups_draw_directly_without_a_layer() {
     assert!(plan.textures.is_empty());
     assert_eq!(plan.passes.len(), 1);
     assert_eq!(plan.instance_count(), 2);
+}
+
+fn fading_card(coverage: Coverage) -> Vec<PaintCommand> {
+    vec![
+        quad_at(0.0, 0.0),
+        PaintCommand::PushOpacity(0.5),
+        quad_at(0.0, 0.0),
+        PaintCommand::Glyphs(GlyphRun {
+            atlas: TextureHandle(7),
+            coverage,
+            glyphs: vec![Glyph {
+                bounds: rect(2.0, 2.0, 6.0, 6.0),
+                texels: rect(0.0, 0.0, 6.0, 6.0),
+                color: Oklch::BLACK,
+            }]
+            .into(),
+        }),
+        PaintCommand::PopOpacity,
+    ]
+}
+
+#[test]
+fn fading_subpixel_text_draws_over_a_copy_of_its_backdrop() {
+    let plan = plan(&fading_card(Coverage::Subpixel));
+    assert_eq!(validate(&plan), Ok(()));
+    let layer = plan.passes[1].writes[0];
+    assert!(matches!(
+        plan.passes[1].kind,
+        PassKind::Copy {
+            source_origin: [0, 0],
+            dest_origin: [0, 0],
+            ..
+        }
+    ));
+    assert_eq!(plan.passes[1].reads, vec![TextureRef::Surface]);
+    assert!(plan.passes[2..]
+        .iter()
+        .take_while(|pass| pass.writes.contains(&layer))
+        .any(|pass| matches!(
+            pass.kind,
+            PassKind::Glyphs {
+                coverage: Coverage::Subpixel,
+                ..
+            }
+        )));
+    let PassKind::Images { instances } = &plan.passes.last().unwrap().kind else {
+        panic!("composite expected");
+    };
+    assert_eq!(
+        (instances[0].opacity, instances[0].blend),
+        (0.5, Blend::Over)
+    );
+}
+
+#[test]
+fn fading_grayscale_text_keeps_a_transparent_layer() {
+    let plan = plan(&fading_card(Coverage::Text));
+    assert!(plan
+        .passes
+        .iter()
+        .all(|pass| !matches!(pass.kind, PassKind::Copy { .. })));
 }

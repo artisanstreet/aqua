@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::Instant as WallInstant;
+use web_time::Instant as WallInstant;
 
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke, CornerRadii, Rect};
 use aqua_core::image::ImagePlacement;
@@ -12,7 +12,7 @@ use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transf
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
-    SlugInstance, SlugRun, ToneCurve,
+    SlugInstance, SlugRun, SlugShimmer, ToneCurve,
 };
 use aqua_media::atlas::{AtlasConfig, ImageKey, PageId, Placement, Slot, StreamBudget};
 use aqua_media::reduce::{reduce, reduction_level};
@@ -39,6 +39,7 @@ use super::link::ExternalUpdate;
 use super::mesh;
 use super::shape::{self, Border, Fidelity, Paint, Radii, ShadowSpec, Sides};
 use super::shape_motion::paints_motion;
+use super::shown::Shown;
 use super::span::{self, SpanCache};
 use super::text::{ShimmerClocks, TextScope, TextStack};
 use super::transition::{Phase, Settings, Transition};
@@ -50,7 +51,7 @@ const CULL_EDGE_PAD: f32 = 2.0;
 const STILL_MARGIN_MICROS: u64 = 1_000;
 const TEXT_OVERHANG_PAD: f32 = 6.0;
 const TEXT_OVERHANG_RATIO: f32 = 0.15;
-const RUN_CACHE_BYTES: usize = 3 << 20;
+const RUN_CACHE_BYTES: usize = 512 << 10;
 const PATH_STORE_HANDLE: aqua_graph::TextureHandle = aqua_graph::TextureHandle(0x00ff_fffd);
 
 fn touch_curves(
@@ -102,6 +103,7 @@ pub struct LowerReport {
     pub shape_animation: bool,
     pub moving_shapes: Vec<NodeId>,
     pub shimmering: bool,
+    pub cpu_shimmer: bool,
     pub still_micros: Option<u64>,
     pub skipped: BTreeMap<Unsupported, u32>,
 }
@@ -573,10 +575,13 @@ impl Walk {
     }
 
     fn visibility(&mut self, rect: Rect, reach: f32) -> Visibility {
+        self.visibility_padded(rect, reach + CULL_EDGE_PAD)
+    }
+
+    fn visibility_padded(&mut self, rect: Rect, pad: f32) -> Visibility {
         if self.lifted || self.open.contains(&Scope::Blur) {
             return Visibility::Shown;
         }
-        let pad = reach + CULL_EDGE_PAD;
         let outside =
             |region: Option<Rect>| region.is_some_and(|region| outside_region(rect, region, pad));
         let visibility = match (outside(self.clips.last().copied()), outside(self.cull)) {
@@ -598,6 +603,10 @@ impl Walk {
 
     fn hidden(&mut self, rect: Rect, reach: f32) -> bool {
         self.visibility(rect, reach) != Visibility::Shown
+    }
+
+    fn hidden_exact(&mut self, rect: Rect) -> bool {
+        self.visibility_padded(rect, 0.0) != Visibility::Shown
     }
 
     fn emit_box(
@@ -738,7 +747,8 @@ pub struct Lowering {
     last_now: Instant,
     last_report: LowerReport,
     cull: Option<Rect>,
-    last_commands: Vec<PaintCommand>,
+    shown: Shown,
+    frame_region: Option<Rect>,
     spare_commands: Vec<PaintCommand>,
     begun: Option<Pending>,
     transition: Option<Transition>,
@@ -756,6 +766,7 @@ pub struct Lowering {
     liftable: HashMap<LayerKey, super::lift::Lifted>,
     lift_key: Option<Option<u64>>,
     layers: Vec<MotionLayer>,
+    shimmer_cache: Option<(u64, Size, f32, Option<Rect>, u64)>,
 }
 
 fn residency_config() -> ResidencyConfig {
@@ -960,7 +971,8 @@ impl Lowering {
             last_now: Instant::ZERO,
             last_report: LowerReport::default(),
             cull: None,
-            last_commands: Vec::new(),
+            shown: Shown::Unknown,
+            frame_region: None,
             spare_commands: Vec::new(),
             begun: None,
             transition: None,
@@ -978,6 +990,7 @@ impl Lowering {
             liftable: HashMap::new(),
             lift_key: None,
             layers: Vec::new(),
+            shimmer_cache: None,
         }
     }
 
@@ -1057,6 +1070,7 @@ impl Lowering {
     }
 
     pub fn reset(&mut self) {
+        self.shimmer_cache = None;
         self.residency = Residency::new(residency_config());
         self.resolver = GlyphResolver::native();
         #[cfg(windows)]
@@ -1157,7 +1171,7 @@ impl Lowering {
         self.last_now = now;
         self.span_trace.clear();
         self.span_frame += 1;
-        let mut previous = std::mem::take(&mut self.last_commands);
+        self.frame_region = self.cull;
         let mut buffer = std::mem::take(&mut self.spare_commands);
         buffer.clear();
         buffer.reserve(scene.len() * 2);
@@ -1319,12 +1333,11 @@ impl Lowering {
         self.shimmer.end_frame();
         self.pulse_cycles.end_frame();
         self.shapes.end_frame();
-        self.adopt_previous(&previous, &walk.out, now);
+        self.adopt_previous(&walk.out, now);
         if self.transition.is_some() {
-            self.last_commands.clone_from(&walk.out);
+            let replaced = self.shown.repaint(walk.out.clone());
+            self.recycle(replaced);
         }
-        previous.clear();
-        self.spare_commands = previous;
         if let Some(region) = self.cull {
             walk.report.culled += super::cull::cull(&mut walk.out, region);
             if let Some(stats) = &self.stats {
@@ -1393,6 +1406,19 @@ impl Lowering {
             }
         }
         uploads.textures.extend(slug_uploads.textures);
+        let can_cache_shimmer = walk.report.shimmering
+            && !walk.report.animated()
+            && !walk.report.cpu_shimmer
+            && walk.report.pending == 0
+            && !self.transition_active()
+            && uploads.textures.is_empty();
+        self.shimmer_cache = can_cache_shimmer.then_some((
+            scene.revision(),
+            size,
+            scale,
+            self.cull,
+            self.fonts.revision(),
+        ));
         if let Some(stats) = &self.stats {
             record_lowering(stats, &walk.report, started.elapsed());
             let resident = self.residency.stats();
@@ -2120,6 +2146,18 @@ impl Lowering {
                 let rect = at.rect(*bounds);
                 self.push_clip(walk, rect, Radii::scaled(*corners, s));
             }
+            DisplayItem::PushPathClip { bounds, path } => {
+                let rect = outward(at.rect(*bounds));
+                walk.open_clip(rect);
+                let command = match self.path_mask(path, at, walk) {
+                    Some(tiles) => PaintCommand::PushMask {
+                        bounds: rect,
+                        tiles,
+                    },
+                    None => PaintCommand::PushClip(rect),
+                };
+                walk.out.push(command);
+            }
             DisplayItem::PushContentMask { bounds } => {
                 let rect = outward(at.rect(*bounds));
                 walk.open_clip(rect);
@@ -2340,7 +2378,7 @@ impl Lowering {
                 animated,
             } => {
                 let destination = snapped(at.rect(*bounds));
-                if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden(destination, 0.0) {
+                if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden_exact(destination) {
                     return;
                 }
                 let time = match animated {
@@ -2537,6 +2575,26 @@ impl Lowering {
             .text
             .top_map()
             .map_or(walk.surface, |map| map.bounds);
+        let gpu_shimmer = self
+            .text
+            .shimmer()
+            .filter(|shimmer| {
+                !self.text.has_legacy_map() && map_bounds.w > 0.0 && shimmer.map.spread > 0.0
+            })
+            .map(|shimmer| {
+                let target = color::text_color(shimmer.map.target);
+                SlugShimmer {
+                    key: shimmer.key,
+                    target: [target[0], target[1], target[2]],
+                    origin_x: map_bounds.x,
+                    inv_width: 1.0 / map_bounds.w,
+                    width: shimmer.map.spread.clamp(0.0, 100.0) / 100.0,
+                    phase,
+                    delay_secs: shimmer.delay.as_secs_f64(),
+                    duration_secs: shimmer.duration.as_secs_f64(),
+                }
+            });
+        let slug_plain = plain || (gpu_shimmer.is_some() && !self.text.has_base());
         let mut batches: Vec<(aqua_media::atlas::PageId, Vec<Glyph>, Vec<PenY>)> = Vec::new();
         let mut color_images: Vec<PaintCommand> = Vec::new();
         let mut color_pens: Vec<PenY> = Vec::new();
@@ -2616,14 +2674,26 @@ impl Lowering {
                     match looked {
                         StoreLookup::Stored(stored) => {
                             let factor = opacity * self.text.range_opacity(glyph);
-                            let center = base_x + (glyph.x + glyph.x_offset + glyph.w * 0.5) * s;
-                            let tinted = self.tint(
-                                glyph,
-                                scene_color,
-                                factor,
-                                (plain, phase, map_bounds, scene_scale, center),
-                                &mut last_color,
-                            );
+                            let tinted = match gpu_shimmer.is_some() {
+                                true => self.tint_unmapped(
+                                    glyph,
+                                    scene_color,
+                                    factor,
+                                    slug_plain,
+                                    &mut last_color,
+                                ),
+                                false => {
+                                    let center =
+                                        base_x + (glyph.x + glyph.x_offset + glyph.w * 0.5) * s;
+                                    self.tint(
+                                        glyph,
+                                        scene_color,
+                                        factor,
+                                        (plain, phase, map_bounds, scene_scale, center),
+                                        &mut last_color,
+                                    )
+                                }
+                            };
                             let pen = at.point(
                                 origin[0] + (glyph.x + glyph.x_offset) / run_scale,
                                 origin[1]
@@ -2685,6 +2755,9 @@ impl Lowering {
                 };
                 match slot {
                     GlyphSlot::Mask(_) | GlyphSlot::Subpixel(_) => {
+                        if self.text.shimmer().is_some() {
+                            walk.report.cpu_shimmer = true;
+                        }
                         let factor = opacity * self.text.range_opacity(glyph);
                         let center = x + glyph.w * s * 0.5;
                         let tinted = self.tint(
@@ -2744,6 +2817,7 @@ impl Lowering {
             walk.out.push(PaintCommand::Slug(SlugRun {
                 store: STORE_HANDLE,
                 glyphs: curves.into(),
+                shimmer: gpu_shimmer,
             }));
         }
         walk.out.extend(color_images);
@@ -2776,6 +2850,34 @@ impl Lowering {
                     curves: walk.report.curves - curves_before,
                 },
             );
+        }
+    }
+
+    fn tint_unmapped(
+        &self,
+        glyph: &aqua_text::layout::LaidGlyph,
+        scene_color: Oklch,
+        factor: f32,
+        plain: bool,
+        last_color: &mut Option<([f32; 4], Oklch)>,
+    ) -> Oklch {
+        if let Some(ink) = self.text.selection_ink(glyph) {
+            return color::oklch(color::with_alpha(ink, factor));
+        }
+        match plain && glyph_is_plain(glyph) {
+            true => with_factor(scene_color, factor),
+            false => {
+                let base = self.text.base(glyph, scene_color);
+                let finished = color::with_alpha(base, factor);
+                match *last_color {
+                    Some((previous, converted)) if previous == finished => converted,
+                    _ => {
+                        let converted = color::oklch(finished);
+                        *last_color = Some((finished, converted));
+                        converted
+                    }
+                }
+            }
         }
     }
 
@@ -2922,6 +3024,46 @@ impl Lowering {
         }
     }
 
+    fn path_mask(
+        &mut self,
+        path: &aqua_core::vector::VectorPath,
+        at: Affine,
+        walk: &mut Walk,
+    ) -> Option<Vec<aqua_graph::BlurMask>> {
+        let Some(raster) = self.vectors.path(path, at.0) else {
+            walk.skip(Unsupported::PathFailed);
+            return None;
+        };
+        let mut tiles = Vec::new();
+        for raster in self.vectors.tiles(raster) {
+            match self.residency.vector(
+                &raster.source,
+                raster.width,
+                raster.height,
+                VectorMode::Mask,
+            ) {
+                Ok(Slot::Resident(placement)) => {
+                    self.path_keys_now.push(Residency::vector_key(
+                        &raster.source,
+                        raster.width,
+                        raster.height,
+                    ));
+                    tiles.push(aqua_graph::BlurMask {
+                        source: texture_handle(placement.page),
+                        bounds: raster.placement,
+                        texels: texel_rect(&placement, full_source()),
+                    });
+                }
+                Ok(Slot::Blank { .. }) => {}
+                Err(_) => {
+                    walk.skip(Unsupported::PathFailed);
+                    return None;
+                }
+            }
+        }
+        Some(tiles)
+    }
+
     fn emit_blur_path(
         &mut self,
         path: &aqua_core::vector::VectorPath,
@@ -2964,7 +3106,7 @@ impl Lowering {
     }
 
     fn emit_path(&mut self, path: &aqua_core::vector::VectorPath, at: Affine, walk: &mut Walk) {
-        let described = std::time::Instant::now();
+        let described = web_time::Instant::now();
         let Some(raster) = self.vectors.path(path, at.0) else {
             walk.skip(Unsupported::PathFailed);
             return;
@@ -2986,7 +3128,7 @@ impl Lowering {
             None => VectorMode::Color,
         };
         for raster in self.vectors.tiles(raster) {
-            let resident = std::time::Instant::now();
+            let resident = web_time::Instant::now();
             let slot = self
                 .residency
                 .vector(&raster.source, raster.width, raster.height, mode);
@@ -3080,6 +3222,7 @@ impl Lowering {
                     };
                     walk.out.push(PaintCommand::Slug(SlugRun {
                         store: PATH_STORE_HANDLE,
+                        shimmer: None,
                         glyphs: vec![SlugInstance {
                             origin,
                             linear,
@@ -3120,6 +3263,7 @@ impl Lowering {
             StoreLookup::Stored(stored) => {
                 walk.out.push(PaintCommand::Slug(SlugRun {
                     store: PATH_STORE_HANDLE,
+                    shimmer: None,
                     glyphs: vec![SlugInstance {
                         origin: [raster.placement.x, raster.placement.y],
                         linear: Linear2::scale(unit, unit),
@@ -3201,6 +3345,9 @@ impl Lowering {
             .as_ref()
             .map(|receiver| receiver.try_iter().collect())
             .unwrap_or_default();
+        if !updates.is_empty() {
+            self.shimmer_cache = None;
+        }
         for update in updates {
             self.apply_external(update);
         }
@@ -3284,24 +3431,50 @@ impl Lowering {
         self.transition.is_some() || self.begun.is_some()
     }
 
+    pub fn needs_full_frame(&self) -> bool {
+        self.transition_active() || !self.shown.is_known()
+    }
+
     pub fn retain_frame(&mut self, commands: Vec<PaintCommand>) {
-        if self.transition.is_none() {
-            self.last_commands = commands;
+        if self.transition.is_some() {
+            return;
+        }
+        let spent = match self.frame_region {
+            None => self.shown.repaint(commands),
+            Some(region) => {
+                self.shown.patch(region, &commands);
+                commands
+            }
+        };
+        self.recycle(spent);
+    }
+
+    fn recycle(&mut self, mut spent: Vec<PaintCommand>) {
+        spent.clear();
+        if spent.capacity() > 1024 {
+            spent.shrink_to(1024);
+        }
+        if spent.capacity() > self.spare_commands.capacity() {
+            self.spare_commands = spent;
         }
     }
 
-    fn adopt_previous(
-        &mut self,
-        previous: &[PaintCommand],
-        current: &[PaintCommand],
-        now: Instant,
-    ) {
+    fn adopt_previous(&mut self, current: &[PaintCommand], now: Instant) {
         let Some(pending) = self.begun.take() else {
             return;
         };
-        match pending.resolve(previous != current, now) {
+        let changed = self
+            .shown
+            .commands()
+            .is_some_and(|previous| previous != current);
+        match pending.resolve(changed, now) {
             Resolution::Start(settings) => {
-                self.transition = Some(Transition::begin(previous.to_vec(), settings));
+                let previous = self
+                    .shown
+                    .commands()
+                    .expect("invariant: a snapshot transition starts only from a shown frame")
+                    .to_vec();
+                self.transition = Some(Transition::begin(previous, settings));
             }
             Resolution::Wait(pending) => self.begun = Some(pending),
             Resolution::Expire => {}
@@ -3399,6 +3572,7 @@ fn scope_kind(item: &DisplayItem) -> ScopeKind {
         DisplayItem::PopTransform => ScopeKind::Close(Nesting::Transform),
         DisplayItem::PushClip { .. }
         | DisplayItem::PushRoundedClip { .. }
+        | DisplayItem::PushPathClip { .. }
         | DisplayItem::PushContentMask { .. } => ScopeKind::Open(Nesting::Clip),
         DisplayItem::PopClip => ScopeKind::Close(Nesting::Clip),
         DisplayItem::PushOpacity(_)
@@ -3508,6 +3682,17 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
             }),
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
                 store: run.store,
+                shimmer: run.shimmer.map(|shimmer| {
+                    let start = lift.apply(Point::new(shimmer.origin_x, 0.0)).x;
+                    let end = lift
+                        .apply(Point::new(shimmer.origin_x + shimmer.inv_width.recip(), 0.0))
+                        .x;
+                    SlugShimmer {
+                        origin_x: start.min(end),
+                        inv_width: (end - start).abs().recip(),
+                        ..shimmer
+                    }
+                }),
                 glyphs: run
                     .glyphs
                     .iter()
@@ -3547,6 +3732,19 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                 Some(PaintCommand::PushRoundedClip {
                     rect: Rect::transform(*rect, lift),
                     radius: *radius * scale,
+                })
+            }
+            PaintCommand::PushMask { bounds, tiles } => {
+                approximated += 1;
+                Some(PaintCommand::PushMask {
+                    bounds: Rect::transform(*bounds, lift),
+                    tiles: tiles
+                        .iter()
+                        .map(|tile| aqua_graph::BlurMask {
+                            bounds: Rect::transform(tile.bounds, lift),
+                            ..*tile
+                        })
+                        .collect(),
                 })
             }
             PaintCommand::PushContentBlur { bounds, radius } => {
@@ -3630,6 +3828,60 @@ impl aqua_transport::Lowering for Lowering {
         }
     }
 
+    fn advance_shimmer(
+        &mut self,
+        scene: &Scene,
+        context: &LowerContext,
+        plan: &mut FramePlan,
+    ) -> bool {
+        let key = (
+            scene.revision(),
+            context.size,
+            context.scale,
+            self.cull,
+            self.fonts.revision(),
+        );
+        if self.shimmer_cache != Some(key) || self.transition_active() {
+            return false;
+        }
+        let has_shimmer = plan.passes.iter().any(|pass| {
+            matches!(
+                pass.kind,
+                aqua_graph::PassKind::Slug {
+                    shimmer: Some(_),
+                    ..
+                }
+            )
+        });
+        if !has_shimmer {
+            return false;
+        }
+        let now_secs = context.now.as_secs_f64();
+        self.shimmer.begin_frame();
+        for pass in &mut plan.passes {
+            if let aqua_graph::PassKind::Slug {
+                shimmer: Some(shimmer),
+                ..
+            } = &mut pass.kind
+            {
+                shimmer.phase = self.shimmer.sample_key(
+                    shimmer.key,
+                    shimmer.delay_secs,
+                    shimmer.duration_secs,
+                    now_secs,
+                );
+            }
+        }
+        self.last_report.shimmering = self.shimmer.active();
+        self.last_report.still_micros = self
+            .shimmer
+            .hold()
+            .map(|seconds| (seconds * 1.0e6).ceil() as u64 + STILL_MARGIN_MICROS);
+        self.shimmer.end_frame();
+        self.last_now = context.now;
+        true
+    }
+
     fn lift_pulses(&mut self, lift: bool) {
         self.lift_pulses = lift;
     }
@@ -3663,6 +3915,8 @@ impl aqua_transport::Lowering for Lowering {
         match request {
             TrimRequest::IdleFrames(frames) => {
                 self.spans.clear();
+                self.run_cache.clear();
+                self.slug_cache.clear();
                 self.residency.trim_idle(frames)
             }
             TrimRequest::Everything => {
@@ -3671,7 +3925,7 @@ impl aqua_transport::Lowering for Lowering {
                 self.run_cache.clear();
                 self.vectors.clear();
                 if self.transition.is_none() {
-                    self.last_commands.clear();
+                    self.shown.forget();
                 }
                 self.slug_generation += 1;
                 match self.transition.is_none() {

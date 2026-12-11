@@ -18,7 +18,7 @@ use crate::memo::ColorMemo;
 use crate::pack::{pack_quad_with, pack_shadow_with, QUAD_STRIDE, SHADOW_STRIDE};
 use crate::sprite::{pack_glyph_with, pack_image, pack_slug_with, SPRITE_STRIDE};
 
-const INITIAL_INSTANCE_BYTES: u64 = 1 << 16;
+const INITIAL_INSTANCE_BYTES: u64 = 1 << 14;
 const PARAMETER_BYTES: u64 = 256;
 const COMPUTE_PARAMETER_BYTES: u64 = 16;
 
@@ -482,17 +482,26 @@ impl SceneRenderer {
             .map_or(0, |mirror| mirror.extent.texels() * 4)
     }
 
-    pub fn trim(&mut self, trim: &Trim) -> u64 {
+    pub fn trim(&mut self, trim: &Trim) -> Result<u64, Error> {
         if trim.shrink_upload_ring {
             self.shrink_instances = true;
             self.scratch = Scratch::default();
             self.instances_valid = false;
             self.mirror = None;
+            if self.instances.capacity > INITIAL_INSTANCE_BYTES {
+                self.instances = dynamic_buffer(
+                    &self.device,
+                    INITIAL_INSTANCE_BYTES,
+                    D3D11_BIND_VERTEX_BUFFER,
+                    "instance_buffer",
+                )?;
+                self.shrink_instances = false;
+            }
         }
-        match trim.free_transients {
+        Ok(match trim.free_transients {
             true => self.transients.trim(),
             false => 0,
-        }
+        })
     }
 
     pub fn reserve(&mut self, plan: &FramePlan, precision: Precision) -> Result<bool, Error> {
@@ -1139,6 +1148,13 @@ impl SceneRenderer {
                         PassKind::Glyphs { .. } => Kind::Glyph,
                         _ => Kind::Slug,
                     };
+                    let shimmer_matrix = match &pass.kind {
+                        PassKind::Slug {
+                            shimmer: Some(shimmer),
+                            ..
+                        } => Some(shimmer.matrix_rows()),
+                        _ => None,
+                    };
                     let program = self.pipelines.get(kind)?;
                     self.write_constants(
                         context,
@@ -1148,7 +1164,7 @@ impl SceneRenderer {
                             tone.ratios(),
                             [tone.contrast(), 0.0, 0.0, 0.0],
                             source_extent,
-                            None,
+                            shimmer_matrix.as_ref(),
                         ),
                     )?;
                     self.use_program(context, &program);

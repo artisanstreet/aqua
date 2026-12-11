@@ -291,6 +291,7 @@ pub fn replay(
             }
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
                 store: run.store,
+                shimmer: run.shimmer.map(|shimmer| shimmer.offset_x(dx)),
                 glyphs: run
                     .glyphs
                     .iter()
@@ -314,6 +315,16 @@ pub fn replay(
             PaintCommand::PushRoundedClip { rect, radius } => Some(PaintCommand::PushRoundedClip {
                 rect: moved(*rect, dx, dy),
                 radius: *radius,
+            }),
+            PaintCommand::PushMask { bounds, tiles } => Some(PaintCommand::PushMask {
+                bounds: moved(*bounds, dx, dy),
+                tiles: tiles
+                    .iter()
+                    .map(|tile| aqua_graph::BlurMask {
+                        bounds: moved(tile.bounds, dx, dy),
+                        ..*tile
+                    })
+                    .collect(),
             }),
             PaintCommand::PushContentBlur { bounds, radius } => {
                 Some(PaintCommand::PushContentBlur {

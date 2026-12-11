@@ -148,6 +148,7 @@ pub fn compile_dir(directory: impl AsRef<Path>) -> Result<(), BuildError> {
     let out = PathBuf::from(env::var_os("OUT_DIR").ok_or(BuildError::BuildEnvironment("OUT_DIR"))?);
     let target = env::var("CARGO_CFG_TARGET_OS")
         .map_err(|_| BuildError::BuildEnvironment("CARGO_CFG_TARGET_OS"))?;
+    let web = env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("wasm32");
     let mut entries = std::collections::BTreeSet::new();
     for file in fs::read_dir(directory).map_err(|source| BuildError::Io {
         path: directory.into(),
@@ -171,7 +172,14 @@ pub fn compile_dir(directory: impl AsRef<Path>) -> Result<(), BuildError> {
             if !entries.insert(ep.name.clone()) {
                 return Err(BuildError::DuplicateEntry(ep.name));
             }
-            let (_, _, symbol) = compile_asset(&path, &ep.name, &target, &out)?;
+            let symbol = if web {
+                let path = out.join(format!("{}.wgsl", ep.name));
+                fs::write(&path, &source).map_err(|source| BuildError::Io { path, source })?;
+                ep.name.clone()
+            } else {
+                let (_, _, symbol) = compile_asset(&path, &ep.name, &target, &out)?;
+                symbol
+            };
             let path = out.join(format!("{}.entry", ep.name));
             fs::write(&path, symbol).map_err(|source| BuildError::Io { path, source })?;
         }

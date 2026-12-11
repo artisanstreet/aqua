@@ -137,8 +137,10 @@ pub struct FaceFingerprint {
     pub modified: u64,
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 struct Mapped(memmap2::Mmap);
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 impl AsRef<[u8]> for Mapped {
     fn as_ref(&self) -> &[u8] {
         &self.0
@@ -170,7 +172,16 @@ pub fn write_cache_file(path: impl AsRef<Path>, bytes: &[u8]) -> std::io::Result
     std::fs::rename(&staging, path)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub fn default_fallback_index_path() -> Option<PathBuf> {
+    None
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "macos",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 pub fn default_fallback_index_path() -> Option<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)?;
     Some(base.join("aqua").join("font-fallback.index"))
@@ -393,6 +404,12 @@ impl FontDatabase {
         self.insert(Arc::new(data), Source::Memory);
     }
 
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn load_file(&mut self, _path: impl AsRef<Path>) -> Result<(), std::io::Error> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn load_file(&mut self, path: impl AsRef<Path>) -> Result<(), std::io::Error> {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;

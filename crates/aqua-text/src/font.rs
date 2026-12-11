@@ -8,6 +8,7 @@ use skrifa::MetadataProvider;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fallback::{Coverage, FallbackIndex};
+use crate::optical::{self, OpticalSize};
 use crate::shape_cache::{ShapeCache, ShapeCacheStats};
 use crate::style::{FontFamily, FontSlant, FontStretch, TextStyle};
 
@@ -102,6 +103,7 @@ pub struct EntryKey {
     weight: u16,
     stretch: FontStretch,
     fake_italic: bool,
+    optical: OpticalSize,
 }
 
 pub struct PrewarmJob {
@@ -125,15 +127,7 @@ impl PrewarmJob {
     }
 
     pub fn build(self) -> Option<PrewarmedEntry> {
-        let entry = FontEntry::build(
-            self.key.id,
-            self.bytes,
-            self.key.weight,
-            self.face_weight,
-            self.key.stretch,
-            self.key.fake_italic,
-            self.postscript_name,
-        )?;
+        let entry = FontEntry::build(self.key, self.bytes, self.face_weight, self.postscript_name)?;
         (0x20u8..0x7f).for_each(|byte| {
             entry.glyph_for(char::from(byte));
         });
@@ -184,6 +178,8 @@ pub struct FontEntry {
     synthetic_bold: bool,
     stretch: FontStretch,
     fake_italic: bool,
+    optical: OpticalSize,
+    tracking_em: f32,
     bytes: FaceBytes,
     shaper_data: harfrust::ShaperData,
     shaper_instance: Option<harfrust::ShaperInstance>,
@@ -201,14 +197,18 @@ pub struct FontEntry {
 
 impl FontEntry {
     fn build(
-        id: ID,
+        key: EntryKey,
         bytes: FaceBytes,
-        weight: u16,
         face_weight: u16,
-        stretch: FontStretch,
-        fake_italic: bool,
         postscript_name: String,
     ) -> Option<Self> {
+        let EntryKey {
+            id,
+            weight,
+            stretch,
+            fake_italic,
+            optical,
+        } = key;
         let font = skrifa::FontRef::from_index(bytes.bytes(), bytes.index()).ok()?;
         let axes = font.axes();
         let mut settings: Vec<(skrifa::Tag, f32)> = Vec::new();
@@ -222,6 +222,11 @@ impl FontEntry {
                 FontStretch::Expanded => 125.0,
             };
             settings.push((skrifa::Tag::new(b"wdth"), width));
+        }
+        if let Some(points) = optical.points()
+            && axes.get_by_tag(optical::OPSZ).is_some()
+        {
+            settings.push((optical::OPSZ, points));
         }
         let variable_weight = axes.get_by_tag(skrifa::Tag::new(b"wght")).is_some();
         let synthetic_bold =
@@ -251,6 +256,9 @@ impl FontEntry {
         let color = [b"COLR", b"CBDT", b"sbix"]
             .iter()
             .any(|tag| font.data_for_tag(skrifa::Tag::new(tag)).is_some());
+        let tracking_em = optical.points().map_or(0.0, |points| {
+            optical::tracking_em(&font, points, units_per_em)
+        });
         Some(Self {
             id,
             weight,
@@ -258,6 +266,8 @@ impl FontEntry {
             synthetic_bold,
             stretch,
             fake_italic,
+            optical,
+            tracking_em,
             shaper_data,
             shaper_instance,
             location,
@@ -296,6 +306,14 @@ impl FontEntry {
 
     pub fn fake_italic(&self) -> bool {
         self.fake_italic
+    }
+
+    pub fn optical_size(&self) -> OpticalSize {
+        self.optical
+    }
+
+    pub fn tracking_em(&self) -> f32 {
+        self.tracking_em
     }
 
     pub fn units_per_em(&self) -> f32 {
@@ -426,7 +444,7 @@ pub(crate) fn insert_bounded<K: std::hash::Hash + Eq, V>(
     map.insert(key, value);
 }
 
-type CandidateKey = (Vec<FontFamily>, u16, FontStretch, FontSlant);
+type CandidateKey = (Vec<FontFamily>, u16, FontStretch, FontSlant, u32);
 
 pub struct FontManager {
     database: FontDatabase,
@@ -436,6 +454,7 @@ pub struct FontManager {
     formation_cache: HashMap<(ID, String), bool>,
     scan_cache: HashMap<char, Option<ID>>,
     face_coverage: HashMap<(ID, char), bool>,
+    sized_faces: HashMap<ID, bool>,
     candidate_cache: HashMap<CandidateKey, Vec<Arc<FontEntry>>>,
     shape_buffer: Option<harfrust::UnicodeBuffer>,
     fallback_index: Option<FallbackIndex>,
@@ -461,6 +480,7 @@ impl FontManager {
             formation_cache: HashMap::new(),
             scan_cache: HashMap::new(),
             face_coverage: HashMap::new(),
+            sized_faces: HashMap::new(),
             candidate_cache: HashMap::new(),
             shape_buffer: None,
             fallback_index: None,
@@ -490,6 +510,7 @@ impl FontManager {
         self.formation_cache.clear();
         self.scan_cache.clear();
         self.face_coverage.clear();
+        self.sized_faces.clear();
         self.candidate_cache.clear();
     }
 
@@ -627,20 +648,16 @@ impl FontManager {
         found
     }
 
-    fn entry_job(
-        &mut self,
-        id: ID,
-        weight: u16,
-        stretch: FontStretch,
-        slant: FontSlant,
-    ) -> Option<PrewarmJob> {
+    fn entry_job(&mut self, id: ID, style: &TextStyle) -> Option<PrewarmJob> {
+        let optical = self.optical_size(id, style.size_px);
         let face = self.database.face(id)?;
-        let fake_italic = slant != FontSlant::Normal && face.style == Style::Normal;
+        let fake_italic = style.slant != FontSlant::Normal && face.style == Style::Normal;
         let key = EntryKey {
             id,
-            weight,
-            stretch,
+            weight: style.weight.0,
+            stretch: style.stretch,
             fake_italic,
+            optical,
         };
         if self.entries.contains_key(&key) {
             return None;
@@ -664,7 +681,7 @@ impl FontManager {
                 ids.extend(self.query_name(&name, style.weight.0, style.stretch, style.slant));
             }
             for id in ids {
-                let job = self.entry_job(id, style.weight.0, style.stretch, style.slant);
+                let job = self.entry_job(id, style);
                 let fresh = job.filter(|job| jobs.iter().all(|queued| queued.key != job.key));
                 jobs.extend(fresh);
             }
@@ -681,12 +698,31 @@ impl FontManager {
         current
     }
 
+    fn optical_size(&mut self, id: ID, size_px: f32) -> OpticalSize {
+        let sized = match self.sized_faces.get(&id) {
+            Some(sized) => *sized,
+            None => {
+                let sized = self.database.face_bytes(id).is_some_and(|bytes| {
+                    skrifa::FontRef::from_index(bytes.bytes(), bytes.index())
+                        .is_ok_and(|font| optical::varies_with_size(&font))
+                });
+                self.sized_faces.insert(id, sized);
+                sized
+            }
+        };
+        match sized {
+            true => OpticalSize::at(size_px),
+            false => OpticalSize::Independent,
+        }
+    }
+
     fn entry_for(
         &mut self,
         id: ID,
         weight: u16,
         stretch: FontStretch,
         slant: FontSlant,
+        optical: OpticalSize,
     ) -> Option<Arc<FontEntry>> {
         let face_style = self.database.face(id)?.style;
         let fake_italic = slant != FontSlant::Normal && face_style == Style::Normal;
@@ -695,23 +731,17 @@ impl FontManager {
             weight,
             stretch,
             fake_italic,
+            optical,
         };
         if let Some(found) = self.entries.get(&key) {
             return found.clone();
         }
         let postscript_name = self.database.face(id)?.post_script_name.clone();
         let face_weight = self.database.face(id)?.weight.0;
-        let built = self.database.face_bytes(id).and_then(|bytes| {
-            FontEntry::build(
-                id,
-                bytes,
-                weight,
-                face_weight,
-                stretch,
-                fake_italic,
-                postscript_name,
-            )
-        });
+        let built = self
+            .database
+            .face_bytes(id)
+            .and_then(|bytes| FontEntry::build(key, bytes, face_weight, postscript_name));
         let built = built.map(Arc::new);
         self.entries.insert(key, built.clone());
         built
@@ -723,17 +753,19 @@ impl FontManager {
         weight: u16,
         stretch: FontStretch,
         synthetic_italic: bool,
+        optical: OpticalSize,
     ) -> Option<Arc<FontEntry>> {
         let slant = if synthetic_italic {
             FontSlant::Italic
         } else {
             FontSlant::Normal
         };
-        self.entry_for(id, weight, stretch, slant)
+        self.entry_for(id, weight, stretch, slant, optical)
     }
 
     pub fn entry(&mut self, id: ID, style: &TextStyle) -> Option<Arc<FontEntry>> {
-        self.entry_for(id, style.weight.0, style.stretch, style.slant)
+        let optical = self.optical_size(id, style.size_px);
+        self.entry_for(id, style.weight.0, style.stretch, style.slant, optical)
     }
 
     pub fn primary(&mut self, style: &TextStyle) -> Option<Arc<FontEntry>> {
@@ -770,6 +802,7 @@ impl FontManager {
             style.weight.0,
             style.stretch,
             style.slant,
+            style.size_px.to_bits(),
         );
         if let Some(found) = self.candidate_cache.get(&key) {
             return found.clone();

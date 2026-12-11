@@ -21,6 +21,7 @@ pub struct RasterKey {
     pub weight: u16,
     pub stretch: FontStretch,
     pub synthetic_italic: bool,
+    pub optical: crate::optical::OpticalSize,
     pub glyph_id: u16,
     pub size_bits: u32,
     pub subpixel: u8,
@@ -95,6 +96,7 @@ pub fn raster_key(glyph: &LaidGlyph, subpixel: u8) -> RasterKey {
         weight: glyph.font_weight,
         stretch: glyph.font_stretch,
         synthetic_italic: glyph.synthetic_italic,
+        optical: glyph.font_optical_size,
         glyph_id: glyph.glyph_id,
         size_bits: quantize_size(glyph.font_size_px).to_bits(),
         subpixel,
@@ -271,7 +273,13 @@ impl Rasterizer {
     }
 
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {
-        let entry = fonts.entry_with(key.font_id, key.weight, key.stretch, key.synthetic_italic)?;
+        let entry = fonts.entry_with(
+            key.font_id,
+            key.weight,
+            key.stretch,
+            key.synthetic_italic,
+            key.optical,
+        )?;
         let size = key.size_px();
         if self.backend == RasterBackend::Native
             && !entry.has_color()

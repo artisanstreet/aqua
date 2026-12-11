@@ -96,7 +96,13 @@ fn measure(policy: Policy) -> Totals {
             let laid = layout.layout(&mut fonts);
             let glyph = laid.lines[0].glyphs[0].clone();
             let entry = fonts
-                .entry_with(glyph.font_id, glyph.font_weight, glyph.font_stretch, false)
+                .entry_with(
+                    glyph.font_id,
+                    glyph.font_weight,
+                    glyph.font_stretch,
+                    false,
+                    glyph.font_optical_size,
+                )
                 .expect("emoji face");
             assert!(
                 entry.postscript_name().starts_with("SegoeUIEmoji"),

@@ -218,6 +218,8 @@ dependencies = [
  "objc2-core-text",
  "skrifa",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "web-sys",
  "windows",
 ]
 

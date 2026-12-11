@@ -1,5 +1,7 @@
 #![cfg(windows)]
 
+#[path = "../../aqua-verify/tests/support/desktop.rs"]
+mod desktop;
 #[path = "../../aqua-gpu-d3d11/tests/hal/window.rs"]
 mod test_window;
 
@@ -102,6 +104,9 @@ fn field(json: &str, key: &str) -> u64 {
 
 #[test]
 fn render_thread_paces_on_the_waitable_animates_and_goes_idle() {
+    if !desktop::require_presents("render_thread_paces_on_the_waitable_animates_and_goes_idle") {
+        return;
+    }
     let window = TestWindow::open(340, 240);
     let (width, height) = window.client();
     let origin = StdInstant::now();

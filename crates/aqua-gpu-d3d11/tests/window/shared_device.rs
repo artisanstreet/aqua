@@ -6,6 +6,9 @@ use crate::backend::{backend, frame, matches_reference, open, scene};
 use crate::test_window::TestWindow;
 
 fn two_windows_share_one_device(preference: AdapterPreference, label: &str) {
+    if !crate::desktop::require_presents(label) {
+        return;
+    }
     let mut backend = backend(preference);
     let left = TestWindow::open(480, 320);
     let right = TestWindow::open(360, 240);

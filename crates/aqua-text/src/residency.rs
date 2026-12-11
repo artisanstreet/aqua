@@ -18,6 +18,7 @@ struct FaceKey {
     weight: u16,
     stretch: FontStretch,
     synthetic_italic: bool,
+    optical: crate::optical::OpticalSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +49,7 @@ fn raster_of(faces: &[FaceKey], key: &GlyphKey) -> Option<RasterKey> {
         weight: face.weight,
         stretch: face.stretch,
         synthetic_italic: face.synthetic_italic,
+        optical: face.optical,
         glyph_id: u16::try_from(key.glyph).ok()?,
         size_bits: quantize_size(key.size_sixty_fourths as f32 / SIZE_STEPS).to_bits(),
         subpixel: key.subpixel,
@@ -114,6 +116,7 @@ impl GlyphResolver {
             weight: key.weight,
             stretch: key.stretch,
             synthetic_italic: key.synthetic_italic,
+            optical: key.optical,
         };
         let faces = &mut self.faces;
         let font = *self.interned.entry(face).or_insert_with(|| {

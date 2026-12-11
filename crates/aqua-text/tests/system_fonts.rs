@@ -279,6 +279,24 @@ mod mac {
         );
     }
 
+    fn small_system_text_is_set_in_the_text_optical_size(system: &mut System) {
+        let width_per_em = |system: &mut System, size_px: f32| {
+            let style = TextStyle {
+                size_px,
+                ..TextStyle::default()
+            };
+            let mut layout = TextLayout::new();
+            layout.set_text("Text streaming", &style);
+            layout.layout(&mut system.fonts).lines[0].width / size_px
+        };
+        let label = width_per_em(system, 13.0);
+        let title = width_per_em(system, 48.0);
+        assert!(
+            label > title * 1.03,
+            "13 px text sets {label:.4} em, 48 px text {title:.4} em; small text should use the wider Text design"
+        );
+    }
+
     fn a_label_renders_from_core_text_fonts_without_font_directories(system: &mut System) {
         let style = TextStyle {
             size_px: 24.0,
@@ -334,7 +352,11 @@ mod mac {
             fonts: FontManager::new(),
             database,
         };
-        let cases: [Case; 5] = [
+        let cases: [Case; 6] = [
+            (
+                "small_system_text_is_set_in_the_text_optical_size",
+                small_system_text_is_set_in_the_text_optical_size,
+            ),
             (
                 "configured_sans_serif_is_the_system_ui_font",
                 configured_sans_serif_is_the_system_ui_font,

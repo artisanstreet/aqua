@@ -334,7 +334,13 @@ fn directwrite_reads_the_same_strike_with_matching_size_and_origin() {
     let laid = layout.layout(&mut fonts);
     let glyph = laid.lines[0].glyphs[0].clone();
     let entry = fonts
-        .entry_with(glyph.font_id, glyph.font_weight, glyph.font_stretch, false)
+        .entry_with(
+            glyph.font_id,
+            glyph.font_weight,
+            glyph.font_stretch,
+            false,
+            glyph.font_optical_size,
+        )
         .expect("face");
     let source = FontSource {
         data: entry.data(),

@@ -1,17 +1,7 @@
 <img src="assets/repo-banner/lwq50comgxqmien3t3345tdp.png" alt="Aqua" width="100%">
 
-**Aqua by Artisan Street.** A GPU-accelerated GUI framework in Rust. Aqua is a sans-IO state machine that aims to make developing applications faster and easier.
+**Aqua by Artisan Street.** A GPU-accelerated GUI framework in Rust. Aqua is a sans-IO state machine that aims to make developing applications faster, easier and more correct.
 Native where it counts (text, input, accessibility, windowing), and free to draw whatever you want everywhere else.
-
-**Explicit, signal-based reactivity.** Every reactivity model has its edge cases by trying to be clever. We made our very obtuse instead.
-
-**A better alternative to keyframes.** All motion is handled as a spring curve, and renders on a seperate render thread, so your app stays smooth under load.
-
-**Native text rendering.** Usually, your operating system knows how to render text better than us, so we simply just let them do it.
-
-**WGSL shaders, zero runtime compilers.** A WGSL based shader core, and of course Aqua handles the translation for each target aswell.
-
-**Deterministic all the way down.** The core has no clock, threads or I/O of its own, so any session can be recorded, replayed and compared pixel for pixel.
 
 ```rust
 use aqua::state::Scope;

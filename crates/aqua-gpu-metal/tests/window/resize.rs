@@ -129,7 +129,12 @@ pub fn resize_storm() {
         }
         let (left, top) = content(&image, extent);
         let corner = pixel(&image, left + 4, top + 4);
-        let far = pixel(&image, left + extent.width - 4, top + extent.height - 4);
+        let inset = support::window_corner(window) / 2;
+        let far = pixel(
+            &image,
+            left + extent.width - inset,
+            top + extent.height - inset,
+        );
         let middle = pixel(&image, left + extent.width / 2, top + extent.height / 2);
         match close(corner, CORNER, 3) && close(far, FAR, 3) && close(middle, GROUND, 3) {
             true => {
@@ -245,7 +250,12 @@ pub fn resize_during_a_present() {
             let caught_up = image.width() == extent.width && image.height() >= extent.height;
             let far = caught_up.then(|| {
                 let (left, top) = content(&image, extent);
-                pixel(&image, left + extent.width - 4, top + extent.height - 4)
+                let inset = support::window_corner(window) / 2;
+                pixel(
+                    &image,
+                    left + extent.width - inset,
+                    top + extent.height - inset,
+                )
             });
             match (
                 far.is_some_and(|far| close(far, FAR, 3)),

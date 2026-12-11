@@ -3,6 +3,7 @@
 pub mod analysis;
 pub mod blur;
 pub mod curve_paint;
+pub mod fingerprint;
 pub mod graph;
 pub mod linear;
 pub mod paint;
@@ -12,6 +13,7 @@ pub mod tone;
 pub mod validate;
 
 pub use blur::{blur_chain, depth_for, BlurDepth, BlurOutput, BlurRequest};
+pub use fingerprint::{Fingerprint, Hasher128};
 pub use graph::{PlanLimits, PlanStats, RenderGraph, ResourceDesc};
 pub use linear::Linear2;
 pub use paint::{
@@ -25,6 +27,6 @@ pub use plan::{
     SolidColor, SolidInstance, SpecConstant, TextureFormat, TextureHandle, TextureRef, TransientId,
     TransientTexture,
 };
-pub use slug::SlugInstance;
+pub use slug::{SlugInstance, SlugShimmer};
 pub use tone::ToneCurve;
 pub use validate::{validate, PlanError};

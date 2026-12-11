@@ -3,7 +3,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
-use std::time::{Duration, Instant as WallInstant};
+use std::time::Duration;
+use web_time::Instant as WallInstant;
 
 use aqua_core::Rect;
 use aqua_graph::Extent;
@@ -353,9 +354,9 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
             return;
         };
         let mut plan = match side.viewport() {
-            _ if self.host.lowering().transition_active() => {
-                super::damage::full_because(|| "a transition is running".to_owned())
-            }
+            _ if self.host.lowering().needs_full_frame() => super::damage::full_because(|| {
+                "a transition is running or the shown frame is unknown".to_owned()
+            }),
             _ if self.host.retains_solid_geometry(side) => {
                 super::damage::full_because(|| "solid geometry is retained".to_owned())
             }

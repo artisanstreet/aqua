@@ -3,11 +3,17 @@ use std::path::Path;
 
 use aqua_verify::metadata::workspace_root;
 use aqua_verify::policy::{
-    ADAPTER_CRATES, BANNED_EVERYWHERE, HOST_CRATES, PURE_CRATES, VERIFY_CRATES,
+    ADAPTER_CRATES, BANNED_EVERYWHERE, BROWSER_GPU_CRATE, BROWSER_GPU_PACKAGES, HOST_CRATES,
+    PURE_CRATES, VERIFY_CRATES,
 };
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+fn browser_gpu_may_use(path: &Path, package: &str) -> bool {
+    BROWSER_GPU_PACKAGES.contains(&package)
+        && path.starts_with(workspace_root().join("crates").join(BROWSER_GPU_CRATE))
 }
 
 fn manifests() -> Vec<std::path::PathBuf> {
@@ -42,6 +48,7 @@ fn no_manifest_declares_a_banned_crate() {
             let text = read(path);
             BANNED_EVERYWHERE
                 .iter()
+                .filter(|name| !browser_gpu_may_use(path, name))
                 .filter(|name| declares_dependency(&text, name))
                 .map(|name| format!("{} declares {name}", path.display()))
                 .collect::<Vec<_>>()
@@ -64,6 +71,7 @@ fn lockfile_contains_no_banned_package() {
         .collect();
     let found: Vec<&&str> = BANNED_EVERYWHERE
         .iter()
+        .filter(|name| !BROWSER_GPU_PACKAGES.contains(name))
         .filter(|name| packages.contains(*name))
         .collect();
     assert!(found.is_empty(), "banned packages in Cargo.lock: {found:?}");
@@ -115,6 +123,9 @@ fn no_source_names_a_banned_crate() {
                     found.extend(
                         tokens
                             .iter()
+                            .filter(|token| {
+                                !browser_gpu_may_use(&path, token.trim_end_matches("::"))
+                            })
                             .filter(|token| text.contains(**token))
                             .map(|token| format!("{} uses {token}", path.display())),
                     );

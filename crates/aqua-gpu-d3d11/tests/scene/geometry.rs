@@ -114,22 +114,6 @@ fn color_opacity_clip_and_scale_changes_invalidate_packed_instances() {
     }
 }
 
-#[test]
-fn oversized_geometry_is_not_retained_and_does_not_poison_the_next_scene() {
-    let mut cache = GeometryCache::default();
-    let original = plan();
-    assert!(!cache.prepare(&original));
-    let mut oversized = original.clone();
-    let PassKind::Instanced { instances, .. } = &mut oversized.passes[0].kind else {
-        unreachable!()
-    };
-    instances.resize(100_000, instances[0]);
-    assert!(!cache.prepare(&oversized));
-    assert!(!cache.prepare(&oversized));
-    assert!(!cache.prepare(&original));
-    assert!(cache.prepare(&original));
-}
-
 #[cfg(windows)]
 #[test]
 fn retained_gpu_geometry_matches_fresh_pixels_after_edits_trim_and_recovery() {

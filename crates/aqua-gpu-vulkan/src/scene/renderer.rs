@@ -1010,6 +1010,13 @@ fn draws<'a>(
                 ),
                 _ => (Kind::Slug, tone),
             };
+            let shimmer = match kind {
+                PassKind::Slug {
+                    shimmer: Some(shimmer),
+                    ..
+                } => Some(shimmer.matrix_rows()),
+                _ => None,
+            };
             let pipeline = pipelines.get(pipeline_kind, format, &shared.layouts)?;
             let uniform = shared.uniform(
                 frame,
@@ -1019,7 +1026,7 @@ fn draws<'a>(
                     tone.ratios(),
                     [tone.contrast(), 0.0, 0.0, 0.0],
                     source_extent,
-                    None,
+                    shimmer.as_ref(),
                 ),
             );
             vec![single(

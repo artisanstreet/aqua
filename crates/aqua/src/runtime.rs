@@ -2,7 +2,8 @@ use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant as WallInstant};
+use std::time::Duration;
+use web_time::Instant as WallInstant;
 
 use aqua_core::InputEvent as CoreInputEvent;
 use aqua_core::Modifiers as CoreModifiers;
@@ -554,8 +555,8 @@ impl FrameStats {
 
     fn record(&mut self, cpu: Duration, submit: Duration, build: Duration) {
         if self.per_frame {
-            let unix_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let unix_ms = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map_or(0, |elapsed| elapsed.as_millis());
             eprintln!(
                 "aqua-perf-frame: unix_ms={unix_ms} cpu_ms={:.2} build_ms={:.2} submit_ms={:.2}",
@@ -1219,7 +1220,13 @@ impl Aqua {
         id
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos", test))]
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        target_os = "macos",
+        target_arch = "wasm32",
+        test
+    ))]
     pub(crate) fn add_native_window(
         &mut self,
         observed: ObservedWindowState,
@@ -1417,8 +1424,8 @@ impl Aqua {
             crate::profile::note(|| {
                 format!(
                     "pointer_unix_us={} x={} y={}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
+                    web_time::SystemTime::now()
+                        .duration_since(web_time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_micros(),
                     pointer.position.x,
@@ -1616,6 +1623,17 @@ impl Aqua {
         self.prefs.reduce_motion.is_on() || self.config.reduced_motion
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn request_window_frame(&mut self, id: AquaWindowId, reason: FrameReason) {
+        self.scheduler.request_frame(id, reason);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn replace_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
+        self.clipboard = clipboard;
+        self.clipboard_backend = ClipboardBackend::System;
+    }
+
     pub fn clipboard_backend(&self) -> ClipboardBackend {
         self.clipboard_backend
     }
@@ -1806,6 +1824,13 @@ impl Aqua {
             }
         }
         self.flush_output(app, id);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn render_browser_frame(&self) {
+        if let Some(service) = &self.render_service {
+            service.frame();
+        }
     }
 
     pub fn draw_ready(&mut self, app: &mut impl Application, now: Instant) {
@@ -2368,11 +2393,11 @@ mod tests {
         let (mut aqua, _, _) = headless();
         let _ = aqua.clipboard_backend();
         fn contended<T, E: std::fmt::Debug>(mut operation: impl FnMut() -> Result<T, E>) -> T {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = web_time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
                 match operation() {
                     Ok(value) => return value,
-                    Err(error) if std::time::Instant::now() >= deadline => {
+                    Err(error) if web_time::Instant::now() >= deadline => {
                         panic!("clipboard stayed busy: {error:?}")
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),

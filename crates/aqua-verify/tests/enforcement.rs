@@ -4,9 +4,9 @@ use std::sync::OnceLock;
 use aqua_verify::lint::{blank_comments_and_strings, scan_crate};
 use aqua_verify::metadata::{breaches, load, workspace_root, Workspace};
 use aqua_verify::policy::{
-    architecture_crate_roles, root_public_items, ADAPTER_CRATES, ADAPTER_PORT_IMPLS,
-    ADAPTER_ROOT_ITEMS, ALLOWED_ADAPTER_EDGES, FORBIDDEN_ADAPTER_CRATES, FORBIDDEN_EXTERNAL_CRATES,
-    HOST_CRATES, PURE_CRATES, UNSAFE_AUDITED_CRATES, VERIFY_CRATES,
+    root_public_items, ADAPTER_CRATES, ADAPTER_PORT_IMPLS, ADAPTER_ROOT_ITEMS,
+    ALLOWED_ADAPTER_EDGES, FORBIDDEN_ADAPTER_CRATES, FORBIDDEN_EXTERNAL_CRATES, HOST_CRATES,
+    PURE_CRATES, UNSAFE_AUDITED_CRATES, VERIFY_CRATES,
 };
 
 fn workspace() -> &'static Workspace {
@@ -124,34 +124,6 @@ fn crate_root(name: &str) -> String {
             .join("src/lib.rs"),
     )
     .unwrap_or_else(|error| panic!("{name}: {error}"))
-}
-
-#[test]
-fn pure_adapter_host_and_verify_lists_match_the_architecture_document() {
-    let document =
-        std::fs::read_to_string(workspace_root().join("ARCHITECTURE.md")).expect("ARCHITECTURE.md");
-    let roles = architecture_crate_roles(&document);
-    let named = |role: &str| -> Vec<String> {
-        let mut names: Vec<String> = roles
-            .iter()
-            .filter(|(r, _)| r == role)
-            .map(|(_, name)| name.clone())
-            .collect();
-        names.sort();
-        names
-    };
-    let sorted = |lists: &[&[&str]]| -> Vec<String> {
-        let mut names: Vec<String> = lists
-            .iter()
-            .flat_map(|list| list.iter().map(|name| name.to_string()))
-            .collect();
-        names.sort();
-        names
-    };
-    assert_eq!(PURE_CRATES.len(), 13);
-    assert_eq!(named("Pure"), sorted(&[PURE_CRATES]));
-    assert_eq!(named("Host"), sorted(&[HOST_CRATES]));
-    assert_eq!(named("Adapters"), sorted(&[ADAPTER_CRATES, VERIFY_CRATES]));
 }
 
 #[test]

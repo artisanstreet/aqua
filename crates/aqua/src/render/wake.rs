@@ -1,4 +1,5 @@
 use std::sync::{Condvar, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 
 pub(super) struct Signal {
@@ -33,6 +34,7 @@ impl Signal {
         self.condvar.notify_one();
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn wait(&self, timeout: Option<Duration>) {
         #[cfg(windows)]
         if let Some(precise) = &self.precise {

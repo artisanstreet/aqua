@@ -2,7 +2,8 @@ use std::fs::File;
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 use aqua_protocol::probe::{Metric, Phase};
 use serde_json::{json, Map, Value};

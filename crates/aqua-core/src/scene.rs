@@ -330,6 +330,10 @@ pub enum DisplayItem {
         bounds: Rect,
         corners: crate::geometry::CornerRadii,
     },
+    PushPathClip {
+        bounds: Rect,
+        path: std::sync::Arc<crate::vector::VectorPath>,
+    },
     Shadow {
         bounds: Rect,
         corners: crate::geometry::CornerRadii,
@@ -542,6 +546,7 @@ impl DisplayItem {
             | DisplayItem::BackgroundPaint { bounds, .. }
             | DisplayItem::Quad { bounds, .. }
             | DisplayItem::PushRoundedClip { bounds, .. }
+            | DisplayItem::PushPathClip { bounds, .. }
             | DisplayItem::Image { bounds, .. }
             | DisplayItem::Vector { bounds, .. }
             | DisplayItem::PushContentBlur { bounds, .. }

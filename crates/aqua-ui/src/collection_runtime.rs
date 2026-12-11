@@ -1,38 +1,3 @@
-//! Collection runtime: virtualized List/Table realization (runtime owner).
-//!
-//! Canonical home of the frozen builder/runtime seam from
-//! `docs/COLLECTION_IMPLEMENTATION_CONTRACT.md`:
-//!
-//! ```rust,ignore
-//! pub struct CollectionLayout { pub content_width: f32, pub column_widths: Vec<f32> }
-//! pub enum CollectionRole { List, Table }
-//! pub trait CollectionSource { ... }
-//! pub struct CollectionDescriptor { ... }
-//! ```
-//!
-//! `collection.rs` (collection-API worker) re-exports these exact items
-//! (`pub use crate::collection_runtime::{...};`) so both owners share one
-//! definition; the trait signatures below ARE the frozen seam. `Element`
-//! and `Key` come from [`crate::element`]; `Style` from [`crate::style`].
-//!
-//! How it integrates (no new renderer primitive, no second graph):
-//!
-//! - [`crate::element::Element::collection`] lowers to ordinary retained
-//!   nodes: a `Scroll` viewport (virtualized) or a `Box` column
-//!   (non-virtualized), whose children the [`View`](crate::binding::View)
-//!   keeps in sync with the visible window on every
-//!   [`View::compute_layout`](crate::binding::View::compute_layout).
-//! - Unmounted head/tail rows are represented by plain spacer `Box`es with
-//!   explicit `Px` heights, so `Scroll` clamping, hit-testing, and Taffy
-//!   layout all observe the true total content height with only the window
-//!   mounted. No prebuild-all-then-hide, no fake flags.
-//! - Measured committed row heights feed back into indexed prefix sums
-//!   ([`crate::virtualization`]); layout settlement is bounded and errors
-//!   surface through `View::compute_layout`.
-//! - Keyed identity reuse, stable key + within-row reading anchors, focused /
-//!   editing row pinning (mounted in isolation, never the whole gap), and
-//!   per-row scope disposal all live here with the [`View`] driver.
-
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::rc::Rc;

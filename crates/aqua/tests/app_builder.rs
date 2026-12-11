@@ -1,34 +1,3 @@
-//! Verification: canonical `App` builder end-to-end (black-box).
-//!
-//! Covers the frozen `App`/`Config`/`Window`/`Theme`/`Material`/`Context`/
-//! `IntoView` seam against the public facade surface only:
-//! - headless single `run` executes setup signals/effects and disposes the
-//!   scope (cleanup runs), via the canonical one-frame lifecycle
-//!   (mount -> flush/layout/scene -> dispose), not a fake test helper;
-//! - static `run` (plain `Element`) and reactive `run`
-//!   (`cx.view(explicit deps, render)`) both succeed headless;
-//! - invalid builder values are stored until resolve: `run` returns
-//!   `Err(aqua::Error)` without invoking the factory;
-//! - pure `Config::resolve` fallback semantics: Glass stands under unknown
-//!   prefs, downgrades to solid under high-contrast / transparency-off;
-//! - no `App` (builder) vs `Application` (low-level trait) name collision.
-//!
-//! Assumptions (frozen names per `docs/APP_BUILDER_CONTRACT.md`; compile
-//! once the App/Config owners land):
-//! - `aqua::config::{Config, Window, Theme, Material}` builders;
-//!   `Config::default().window(...).headless(true)` mirrors the old
-//!   `AquaConfig.headless` flag in builder form.
-//! - `aqua::{App, Context, IntoView}` at the crate root;
-//!   `App::new().config(..).run(setup)` with
-//!   `setup: FnOnce(&Context) -> V, V: IntoView`.
-//! - `Context::scope() -> &Scope`, `material() -> &ResolvedMaterial`,
-//!   `view(deps, render) -> ReactiveView<D, F>`;
-//!   `ResolvedMaterial::is_glass() -> bool`.
-//! - `config.resolve(&prefs) -> Result<ResolvedConfig, ConfigError>` with
-//!   `ResolvedConfig { runtime: AquaConfig, material: ResolvedMaterial }`;
-//!   `aqua::Error` wraps `ConfigError` and `From<String>` holds for the CLI
-//!   `map_err(Into::into)` path.
-
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

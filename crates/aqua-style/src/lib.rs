@@ -155,6 +155,52 @@ pub struct HslaBorder {
     pub dashed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipPath {
+    pub size: aqua_core::Size,
+    pub commands: std::sync::Arc<[aqua_core::vector::PathCommand]>,
+}
+
+impl ClipPath {
+    #[must_use]
+    pub fn fitted(&self, size: aqua_core::Size) -> Vec<aqua_core::vector::PathCommand> {
+        use aqua_core::{vector::PathCommand, Point};
+        let sx = size.w / self.size.w.max(1.0e-4);
+        let sy = size.h / self.size.h.max(1.0e-4);
+        let at = |point: Point| Point::new(point.x * sx, point.y * sy);
+        self.commands
+            .iter()
+            .map(|command| match command {
+                PathCommand::Move(to) => PathCommand::Move(at(*to)),
+                PathCommand::Line(to) => PathCommand::Line(at(*to)),
+                PathCommand::Quadratic { control, to } => PathCommand::Quadratic {
+                    control: at(*control),
+                    to: at(*to),
+                },
+                PathCommand::Cubic { first, second, to } => PathCommand::Cubic {
+                    first: at(*first),
+                    second: at(*second),
+                    to: at(*to),
+                },
+                PathCommand::Arc {
+                    radii,
+                    rotation_radians,
+                    large,
+                    sweep,
+                    to,
+                } => PathCommand::Arc {
+                    radii: at(*radii),
+                    rotation_radians: *rotation_radians,
+                    large: *large,
+                    sweep: *sweep,
+                    to: at(*to),
+                },
+                PathCommand::Close => PathCommand::Close,
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Paint {
     pub motion: Option<std::rc::Rc<crate::motion::MotionSpec>>,
@@ -179,6 +225,7 @@ pub struct Paint {
     pub shadows: Vec<ShadowLayer>,
     pub hsla_shadows: Vec<HslaShadowLayer>,
     pub clip: bool,
+    pub clip_path: Option<ClipPath>,
     pub opacity: Option<f32>,
 }
 
@@ -291,6 +338,7 @@ pub struct Style {
     shadows: Option<Vec<ShadowLayer>>,
     hsla_shadows: Option<Vec<HslaShadowLayer>>,
     clip: Option<bool>,
+    clip_path: Option<Option<ClipPath>>,
     opacity: Option<Option<f32>>,
     transform: Option<Option<Transform2D>>,
     content_blur: Option<Option<f32>>,
@@ -346,6 +394,7 @@ impl Style {
             shadows: None,
             hsla_shadows: None,
             clip: None,
+            clip_path: None,
             opacity: None,
             transform: None,
             content_blur: None,
@@ -400,6 +449,7 @@ impl Style {
             && self.shadows.is_none()
             && self.hsla_shadows.is_none()
             && self.clip.is_none()
+            && self.clip_path.is_none()
             && self.opacity.is_none()
             && self.transform.is_none()
             && self.content_blur.is_none()
@@ -791,6 +841,13 @@ impl Style {
         self
     }
 
+    #[must_use]
+    pub fn clip_path(mut self, path: ClipPath) -> Self {
+        self.clip = Some(true);
+        self.clip_path = Some(Some(path));
+        self
+    }
+
     pub const fn transform(mut self, transform: Transform2D) -> Self {
         self.transform = Some(Some(transform));
         self
@@ -1014,6 +1071,7 @@ impl Style {
             self.hsla_shadows = Some(shadows.clone());
         }
         take!(clip);
+        take!(clip_path);
         take!(opacity);
         take!(transform);
         take!(content_blur);
@@ -1155,6 +1213,9 @@ impl Style {
         }
         if let Some(v) = self.clip {
             paint.clip = v;
+        }
+        if let Some(v) = &self.clip_path {
+            paint.clip_path = v.clone();
         }
         if let Some(v) = self.transform {
             paint.transform = v;

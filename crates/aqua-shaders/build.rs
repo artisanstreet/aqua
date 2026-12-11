@@ -8,6 +8,7 @@ use aqua_shader_build::{compile_asset, Stage};
 struct Entry {
     file: &'static str,
     entry: &'static str,
+    blend: Option<&'static str>,
 }
 
 const ENTRIES: &[Entry] = &[
@@ -15,102 +16,127 @@ const ENTRIES: &[Entry] = &[
     Entry {
         file: "bundle.wgsl",
         entry: "bundle_backdrop",
+        blend: None,
     },
     Entry {
         file: "transition.wgsl",
         entry: "transition",
+        blend: None,
     },
     Entry {
         file: "quad.wgsl",
         entry: "vs_srgba",
+        blend: None,
     },
     Entry {
         file: "quad.wgsl",
         entry: "vs_solid",
+        blend: None,
     },
     Entry {
         file: "quad.wgsl",
         entry: "ps_solid",
+        blend: None,
     },
     Entry {
         file: "quad.wgsl",
         entry: "vs_quad",
+        blend: None,
     },
     Entry {
         file: "quad.wgsl",
         entry: "ps_quad",
+        blend: None,
     },
     Entry {
         file: "layer.wgsl",
         entry: "ps_layer",
+        blend: None,
     },
     Entry {
         file: "layer.wgsl",
         entry: "vs_fullscreen",
+        blend: None,
     },
     Entry {
         file: "layer.wgsl",
         entry: "ps_copy",
+        blend: None,
     },
     Entry {
         file: "shadow.wgsl",
         entry: "vs_shadow",
+        blend: None,
     },
     Entry {
         file: "shadow.wgsl",
         entry: "ps_shadow",
+        blend: None,
     },
     Entry {
         file: "blur.wgsl",
         entry: "ps_blur_down",
+        blend: None,
     },
     Entry {
         file: "blur.wgsl",
         entry: "ps_blur_up",
+        blend: None,
     },
     Entry {
         file: "glyph.wgsl",
         entry: "vs_glyph",
+        blend: None,
     },
     Entry {
         file: "glyph.wgsl",
         entry: "ps_glyph",
+        blend: None,
     },
     Entry {
         file: "glyph.wgsl",
         entry: "ps_glyph_subpixel",
+        blend: Some("glyph_subpixel.wgsl"),
     },
     Entry {
         file: "slug.wgsl",
         entry: "vs_slug",
+        blend: None,
     },
     Entry {
         file: "slug.wgsl",
         entry: "ps_slug",
+        blend: None,
     },
     Entry {
         file: "image.wgsl",
         entry: "vs_image",
+        blend: None,
     },
     Entry {
         file: "image.wgsl",
         entry: "ps_image",
+        blend: None,
     },
     Entry {
         file: "image.wgsl",
         entry: "ps_image_replace",
+        blend: Some("image_replace.wgsl"),
     },
     Entry {
         file: "color_matrix.wgsl",
         entry: "ps_color_matrix",
+        blend: None,
     },
     Entry {
         file: "compute.wgsl",
         entry: "cs_row_box_blur",
+        blend: None,
     },
     Entry {
         file: "custom.wgsl",
         entry: "vs_custom",
+        blend: None,
     },
 ];
 
@@ -153,27 +179,47 @@ fn main() {
     let mut msl_rows = Vec::new();
 
     if skip {
-        println!(
-            "cargo:warning=AQUA_SHADERS_SKIP=1: shader tables are empty, the GPU backends will fail at runtime"
-        );
-    } else {
-        let rows = match target_os.as_str() {
-            "windows" => Some(&mut dxbc_rows),
-            "linux" => Some(&mut spirv_rows),
-            "macos" => Some(&mut msl_rows),
-            _ => None,
-        };
-        if let Some(rows) = rows {
-            for entry in ENTRIES {
-                let (stage, blob, symbol) =
-                    compile_asset(&wgsl_dir.join(entry.file), entry.entry, &target_os, &out)
-                        .unwrap_or_else(|error| panic!("{error}"));
-                rows.push((entry.entry.to_owned(), stage, blob, symbol));
+        println!("cargo:warning=AQUA_SHADERS_SKIP=1: native shader tables are empty");
+    }
+    let native = match (skip, target_os.as_str()) {
+        (false, "windows") => Some(&mut dxbc_rows),
+        (false, "linux") => Some(&mut spirv_rows),
+        (false, "macos") => Some(&mut msl_rows),
+        _ => None,
+    };
+    let mut native = native;
+    let mut generated = String::from("pub static WGSL: &[(&str, &str)] = &[\n");
+    for entry in ENTRIES {
+        let path = match entry.blend {
+            Some(blend) => {
+                let base = fs::read_to_string(wgsl_dir.join(entry.file))
+                    .expect("invariant: built-in base WGSL shader can be read");
+                let extension = fs::read_to_string(wgsl_dir.join("blend").join(blend))
+                    .expect("invariant: built-in blend WGSL shader can be read");
+                let path = out.join(blend);
+                fs::write(
+                    &path,
+                    format!("enable dual_source_blending;\n{base}\n{extension}"),
+                )
+                .expect("invariant: generated blend WGSL shader can be written");
+                path
             }
+            None => wgsl_dir.join(entry.file),
+        };
+        writeln!(
+            generated,
+            "    ({:?}, include_str!({:?})),",
+            entry.entry,
+            path.to_string_lossy(),
+        )
+        .expect("invariant: writing generated shader source table to a string");
+        if let Some(rows) = native.as_deref_mut() {
+            let (stage, blob, symbol) = compile_asset(&path, entry.entry, &target_os, &out)
+                .unwrap_or_else(|error| panic!("{error}"));
+            rows.push((entry.entry.to_owned(), stage, blob, symbol));
         }
     }
-
-    let mut generated = String::new();
+    generated.push_str("];\n");
     write_table(&mut generated, "DXBC", &dxbc_rows);
     write_table(&mut generated, "SPIRV", &spirv_rows);
     write_table(&mut generated, "MSL", &msl_rows);

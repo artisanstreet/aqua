@@ -74,7 +74,12 @@ fn texel_position(bounds: Rect, texels: Rect, px: f32, py: f32) -> (f32, f32) {
     )
 }
 
-pub fn draw_image(layer: &mut Layer, source: &Layer, image: &ImageInstance) {
+pub fn draw_image(
+    layer: &mut Layer,
+    source: &Layer,
+    image: &ImageInstance,
+    mask: Option<(&crate::sprites::RefTexture, aqua_graph::ImageMask)>,
+) {
     if image.bounds.w <= 0.0 || image.bounds.h <= 0.0 {
         return;
     }
@@ -96,8 +101,11 @@ pub fn draw_image(layer: &mut Layer, source: &Layer, image: &ImageInstance) {
         (x0..x1).for_each(|x| {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
             let (lx, ly) = placement.local(px, py);
-            let cover =
-                shape.coverage(lx, ly) * clip_shape.map_or(1.0, |clip| clip.coverage(px, py));
+            let cover = shape.coverage(lx, ly)
+                * clip_shape.map_or(1.0, |clip| clip.coverage(px, py))
+                * mask.map_or(1.0, |(texture, mask)| {
+                    crate::sprites::mask_cover(texture, mask, px, py)
+                });
             if cover <= 0.0 {
                 return;
             }

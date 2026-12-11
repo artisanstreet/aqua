@@ -2,7 +2,7 @@ use aqua_core::geometry::Rect;
 use aqua_core::Oklch;
 use aqua_graph::{
     plan_paint, validate, Extent, Linear2, PaintCommand, PassKind, PlanError, Quad, Shadow,
-    ShadowCast, SlugInstance, SlugRun, TextureHandle, TextureRef,
+    ShadowCast, SlugInstance, SlugRun, SlugShimmer, TextureHandle, TextureRef,
 };
 
 const STORE: TextureHandle = TextureHandle(9);
@@ -84,10 +84,12 @@ fn consecutive_slug_runs_merge_into_one_pass_reading_the_store() {
     let commands = [
         PaintCommand::Slug(SlugRun {
             store: STORE,
+            shimmer: None,
             glyphs: vec![glyph([10.0, 40.0]), glyph([40.0, 40.0])].into(),
         }),
         PaintCommand::Slug(SlugRun {
             store: STORE,
+            shimmer: None,
             glyphs: vec![glyph([70.0, 40.0])].into(),
         }),
     ];
@@ -120,6 +122,7 @@ fn disjoint_children_fold_the_group_opacity_into_the_glyphs() {
         PaintCommand::Quad(quad(rect(2.0, 2.0, 10.0, 10.0))),
         PaintCommand::Slug(SlugRun {
             store: STORE,
+            shimmer: None,
             glyphs: vec![glyph([60.0, 60.0])].into(),
         }),
         PaintCommand::PopOpacity,
@@ -139,6 +142,7 @@ fn overlapping_children_draw_into_a_layer_with_local_origins() {
         PaintCommand::Quad(quad(rect(30.0, 20.0, 20.0, 20.0))),
         PaintCommand::Slug(SlugRun {
             store: STORE,
+            shimmer: None,
             glyphs: vec![glyph([36.0, 36.0])].into(),
         }),
         PaintCommand::PopOpacity,
@@ -149,4 +153,68 @@ fn overlapping_children_draw_into_a_layer_with_local_origins() {
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].opacity, 1.0);
     assert_eq!(instances[0].origin, [6.0, 21.0]);
+}
+
+fn sweep(key: u64, origin_x: f32) -> SlugShimmer {
+    SlugShimmer {
+        key,
+        target: [1.0, 1.0, 1.0],
+        origin_x,
+        inv_width: 1.0 / 40.0,
+        width: 0.3,
+        phase: 0.25,
+        delay_secs: 0.0,
+        duration_secs: 2.0,
+    }
+}
+
+fn shimmers(plan: &aqua_graph::FramePlan) -> Vec<Option<SlugShimmer>> {
+    plan.passes
+        .iter()
+        .filter_map(|pass| match &pass.kind {
+            PassKind::Slug { shimmer, .. } => Some(*shimmer),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn slug_runs_with_different_shimmers_draw_in_separate_passes() {
+    let run = |origin: [f32; 2], shimmer| {
+        PaintCommand::Slug(SlugRun {
+            store: STORE,
+            shimmer,
+            glyphs: vec![glyph(origin)].into(),
+        })
+    };
+    let commands = [
+        run([10.0, 40.0], None),
+        run([40.0, 40.0], Some(sweep(1, 40.0))),
+        run([70.0, 40.0], Some(sweep(1, 40.0))),
+        run([90.0, 40.0], Some(sweep(2, 90.0))),
+    ];
+    let plan = plan_paint(EXTENT, Oklch::TRANSPARENT, &commands).unwrap();
+    validate(&plan).unwrap();
+    assert_eq!(
+        shimmers(&plan),
+        vec![None, Some(sweep(1, 40.0)), Some(sweep(2, 90.0))]
+    );
+}
+
+#[test]
+fn a_shimmer_drawn_into_a_layer_sweeps_from_the_layer_origin() {
+    let commands = [
+        PaintCommand::PushOpacity(0.5),
+        PaintCommand::Quad(quad(rect(30.0, 20.0, 20.0, 20.0))),
+        PaintCommand::Slug(SlugRun {
+            store: STORE,
+            shimmer: Some(sweep(1, 36.0)),
+            glyphs: vec![glyph([36.0, 36.0])].into(),
+        }),
+        PaintCommand::PopOpacity,
+    ];
+    let plan = plan_paint(EXTENT, Oklch::TRANSPARENT, &commands).unwrap();
+    validate(&plan).unwrap();
+    let origin = slug_instances(&plan)[0].origin[0];
+    assert_eq!(shimmers(&plan), vec![Some(sweep(1, origin))]);
 }

@@ -14,6 +14,7 @@ pub mod runs;
 pub mod service;
 pub mod shape;
 pub mod shape_motion;
+mod shown;
 pub mod span;
 pub mod text;
 pub mod transition;

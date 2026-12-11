@@ -9,7 +9,7 @@ use super::Error;
 use crate::ledger::{record, Kind, Token};
 use crate::lifetimes::{assign_with, shapes, Precision, Shape};
 
-const IDLE_FRAMES: u32 = 60;
+const IDLE_FRAMES: u32 = 15;
 
 pub struct Texture {
     pub texture: ID3D11Texture2D,

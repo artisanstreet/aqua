@@ -7,6 +7,8 @@ use zeno::{Command, Mask, Origin, Point, Stroke, Transform, Vector};
 
 pub use aqua_fonts_system::raster::{Ink, TextBlend};
 
+use aqua_protocol::prefs::{DesktopText, FontHinting, FontSmoothing, SubpixelOrder};
+
 use crate::font::{FontEntry, FontId, FontManager};
 use crate::layout::LaidGlyph;
 use crate::strike::{has_mask_strikes, rasterize_strike, StrikeKind};
@@ -80,6 +82,30 @@ pub struct GlyphPlacement {
     pub key: RasterKey,
     pub x: i32,
     pub y: i32,
+}
+
+fn native_desktop(desktop: DesktopText) -> aqua_fonts_system::raster::DesktopText {
+    use aqua_fonts_system::raster::{Hinting, Smoothing, SubpixelLayout};
+    aqua_fonts_system::raster::DesktopText {
+        smoothing: match desktop.smoothing {
+            FontSmoothing::Unknown => None,
+            FontSmoothing::Off => Some(Smoothing::Aliased),
+            FontSmoothing::Grayscale => Some(Smoothing::Grayscale),
+            FontSmoothing::Subpixel(order) => Some(Smoothing::Subpixel(match order {
+                SubpixelOrder::Rgb => SubpixelLayout::Rgb,
+                SubpixelOrder::Bgr => SubpixelLayout::Bgr,
+                SubpixelOrder::VerticalRgb => SubpixelLayout::VerticalRgb,
+                SubpixelOrder::VerticalBgr => SubpixelLayout::VerticalBgr,
+            })),
+        },
+        hinting: match desktop.hinting {
+            FontHinting::Unknown => None,
+            FontHinting::None => Some(Hinting::None),
+            FontHinting::Slight => Some(Hinting::Slight),
+            FontHinting::Medium => Some(Hinting::Medium),
+            FontHinting::Full => Some(Hinting::Full),
+        },
+    }
 }
 
 pub fn quantize_x(x: f32) -> (i32, u8) {
@@ -278,6 +304,12 @@ impl Rasterizer {
         self.native
             .as_ref()
             .map_or(Ink::Any, |native| native.ink(luminance))
+    }
+
+    pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
+        self.native
+            .as_mut()
+            .is_some_and(|native| native.follow_desktop(native_desktop(desktop)))
     }
 
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {

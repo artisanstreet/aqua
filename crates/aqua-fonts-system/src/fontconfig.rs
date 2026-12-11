@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
 
 use crate::discovery::FaceRef;
+use crate::raster::{Hinting, LcdFilter, Smoothing, SubpixelLayout, TextSettings};
 use crate::{Generic, Scope};
 
 const LIBRARY: &str = "libfontconfig.so.1";
@@ -14,6 +15,12 @@ const MATCH_PATTERN: c_int = 0;
 const FILE: &CStr = c"file";
 const INDEX: &CStr = c"index";
 const FAMILY: &CStr = c"family";
+const ANTIALIAS: &CStr = c"antialias";
+const HINTING: &CStr = c"hinting";
+const HINT_STYLE: &CStr = c"hintstyle";
+const RGBA: &CStr = c"rgba";
+const LCD_FILTER: &CStr = c"lcdfilter";
+const SANS_SERIF: &CStr = c"sans-serif";
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FontconfigError {
@@ -25,8 +32,8 @@ pub(crate) enum FontconfigError {
         #[source]
         source: libloading::Error,
     },
-    #[error("FcInitLoadConfigAndFonts returned no configuration")]
-    Configuration,
+    #[error("{call} returned no configuration")]
+    Configuration { call: &'static str },
     #[error("{call} returned nothing")]
     Empty { call: &'static str },
 }
@@ -48,6 +55,8 @@ type Handle = *mut c_void;
 
 struct Api {
     init: unsafe extern "C" fn() -> Handle,
+    init_config: unsafe extern "C" fn() -> Handle,
+    get_bool: unsafe extern "C" fn(Handle, *const c_char, c_int, *mut c_int) -> c_int,
     destroy_config: unsafe extern "C" fn(Handle),
     font_dirs: unsafe extern "C" fn(Handle) -> Handle,
     next_string: unsafe extern "C" fn(Handle) -> *const c_char,
@@ -86,6 +95,8 @@ impl Api {
                 .map_err(FontconfigError::Library)?;
         Ok(Api {
             init: symbol(&library, "FcInitLoadConfigAndFonts")?,
+            init_config: symbol(&library, "FcInitLoadConfig")?,
+            get_bool: symbol(&library, "FcPatternGetBool")?,
             destroy_config: symbol(&library, "FcConfigDestroy")?,
             font_dirs: symbol(&library, "FcConfigGetFontDirs")?,
             next_string: symbol(&library, "FcStrListNext")?,
@@ -310,11 +321,83 @@ impl Config<'_> {
     }
 }
 
+impl Config<'_> {
+    fn flag(&self, pattern: Handle, object: &CStr) -> Option<bool> {
+        let mut value: c_int = 0;
+        match unsafe { (self.api.get_bool)(pattern, object.as_ptr(), 0, &mut value) } {
+            MATCH => Some(value != 0),
+            _ => None,
+        }
+    }
+
+    fn integer(&self, pattern: Handle, object: &CStr) -> Option<c_int> {
+        let mut value: c_int = 0;
+        match unsafe { (self.api.get_integer)(pattern, object.as_ptr(), 0, &mut value) } {
+            MATCH => Some(value),
+            _ => None,
+        }
+    }
+
+    fn text_settings(&self) -> Result<TextSettings, FontconfigError> {
+        let pattern = self.pattern()?;
+        unsafe {
+            (self.api.add_string)(pattern.handle, FAMILY.as_ptr(), SANS_SERIF.as_ptr());
+            (self.api.substitute)(self.handle, pattern.handle, MATCH_PATTERN);
+            (self.api.default_substitute)(pattern.handle);
+        }
+        let smoothing = match (
+            self.flag(pattern.handle, ANTIALIAS),
+            self.integer(pattern.handle, RGBA),
+        ) {
+            (Some(false), _) => Smoothing::Aliased,
+            (_, Some(1)) => Smoothing::Subpixel(SubpixelLayout::Rgb),
+            (_, Some(2)) => Smoothing::Subpixel(SubpixelLayout::Bgr),
+            (_, Some(3)) => Smoothing::Subpixel(SubpixelLayout::VerticalRgb),
+            (_, Some(4)) => Smoothing::Subpixel(SubpixelLayout::VerticalBgr),
+            _ => Smoothing::Grayscale,
+        };
+        let hinting = match (
+            self.flag(pattern.handle, HINTING),
+            self.integer(pattern.handle, HINT_STYLE),
+        ) {
+            (Some(false), _) | (_, Some(0)) => Hinting::None,
+            (_, Some(1)) => Hinting::Slight,
+            (_, Some(2)) => Hinting::Medium,
+            (_, Some(3)) => Hinting::Full,
+            _ => TextSettings::default().hinting,
+        };
+        let lcd_filter = match self.integer(pattern.handle, LCD_FILTER) {
+            Some(0) => LcdFilter::None,
+            Some(2) => LcdFilter::Light,
+            Some(3) => LcdFilter::Legacy,
+            _ => LcdFilter::Default,
+        };
+        Ok(TextSettings {
+            smoothing,
+            hinting,
+            lcd_filter,
+        })
+    }
+}
+
+pub(crate) fn text_settings() -> Result<TextSettings, FontconfigError> {
+    let api = Api::load()?;
+    let handle = unsafe { (api.init_config)() };
+    if handle.is_null() {
+        return Err(FontconfigError::Configuration {
+            call: "FcInitLoadConfig",
+        });
+    }
+    Config { api: &api, handle }.text_settings()
+}
+
 pub(crate) fn snapshot() -> Result<Snapshot, FontconfigError> {
     let api = Api::load()?;
     let handle = unsafe { (api.init)() };
     if handle.is_null() {
-        return Err(FontconfigError::Configuration);
+        return Err(FontconfigError::Configuration {
+            call: "FcInitLoadConfigAndFonts",
+        });
     }
     let config = Config { api: &api, handle };
     let sorted = Generic::ALL

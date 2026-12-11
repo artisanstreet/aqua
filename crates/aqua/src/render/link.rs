@@ -33,6 +33,8 @@ pub enum ExternalUpdate {
     Clear(aqua_core::Oklch),
     #[cfg(windows)]
     MonitorChanged,
+    #[cfg(target_os = "linux")]
+    DesktopText(aqua_protocol::prefs::DesktopText),
 }
 
 pub type CompositionSink = Arc<dyn Fn(Box<dyn Any + Send>) + Send + Sync>;

@@ -40,6 +40,71 @@ impl Default for MonitorTextParams {
 pub enum TextBlend {
     Corrected(MonitorTextParams),
     InkMatched,
+    Exact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubpixelLayout {
+    Rgb,
+    Bgr,
+    VerticalRgb,
+    VerticalBgr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Smoothing {
+    Aliased,
+    Grayscale,
+    Subpixel(SubpixelLayout),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hinting {
+    None,
+    Slight,
+    Medium,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LcdFilter {
+    None,
+    Default,
+    Light,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSettings {
+    pub smoothing: Smoothing,
+    pub hinting: Hinting,
+    pub lcd_filter: LcdFilter,
+}
+
+impl Default for TextSettings {
+    fn default() -> Self {
+        Self {
+            smoothing: Smoothing::Grayscale,
+            hinting: Hinting::Slight,
+            lcd_filter: LcdFilter::Default,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopText {
+    pub smoothing: Option<Smoothing>,
+    pub hinting: Option<Hinting>,
+}
+
+impl TextSettings {
+    pub fn on_desktop(self, desktop: DesktopText) -> Self {
+        Self {
+            smoothing: desktop.smoothing.unwrap_or(self.smoothing),
+            hinting: desktop.hinting.unwrap_or(self.hinting),
+            lcd_filter: self.lcd_filter,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -127,6 +192,10 @@ mod platform {
 
         pub fn blend(&self) -> TextBlend {
             TextBlend::Corrected(self.params)
+        }
+
+        pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
+            false
         }
 
         pub fn ink(&self, _luminance: f32) -> Ink {
@@ -354,8 +423,8 @@ mod platform {
     use libloading::{Library, Symbol};
 
     use super::{
-        Ink, MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend,
-        Variation,
+        DesktopText, Hinting, Ink, LcdFilter, NativeBitmap, NativeGlyph, NativeRasterRequest,
+        Smoothing, SubpixelLayout, TextBlend, TextSettings, Variation,
     };
 
     type FtError = c_int;
@@ -363,10 +432,79 @@ mod platform {
     type FtFace = *mut c_void;
 
     const FT_LOAD_DEFAULT: i32 = 0;
+    const FT_LOAD_NO_HINTING: i32 = 1 << 1;
     const FT_LOAD_TARGET_LIGHT: i32 = 1 << 16;
+    const FT_LOAD_TARGET_MONO: i32 = 2 << 16;
     const FT_LOAD_TARGET_LCD: i32 = 3 << 16;
     const FT_RENDER_MODE_NORMAL: u32 = 0;
+    const FT_RENDER_MODE_MONO: u32 = 2;
     const FT_RENDER_MODE_LCD: u32 = 3;
+    const FT_PIXEL_MODE_MONO: c_uchar = 1;
+    const FT_PIXEL_MODE_LCD: c_uchar = 5;
+    const FT_ERR_UNIMPLEMENTED_FEATURE: FtError = 7;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Channels {
+        Rgb,
+        Bgr,
+    }
+
+    struct Mode {
+        load: i32,
+        render: u32,
+        channels: Channels,
+    }
+
+    fn hinted(hinting: Hinting, strong: i32) -> i32 {
+        match hinting {
+            Hinting::None => FT_LOAD_NO_HINTING,
+            Hinting::Slight => FT_LOAD_TARGET_LIGHT,
+            Hinting::Medium | Hinting::Full => strong,
+        }
+    }
+
+    fn mode(settings: TextSettings, prefer_subpixel: bool) -> Mode {
+        let smoothing = match (settings.smoothing, prefer_subpixel) {
+            (Smoothing::Subpixel(_), false)
+            | (
+                Smoothing::Subpixel(SubpixelLayout::VerticalRgb | SubpixelLayout::VerticalBgr),
+                true,
+            ) => Smoothing::Grayscale,
+            (smoothing, _) => smoothing,
+        };
+        match smoothing {
+            Smoothing::Aliased => Mode {
+                load: match settings.hinting {
+                    Hinting::None => FT_LOAD_NO_HINTING | FT_LOAD_TARGET_MONO,
+                    Hinting::Slight | Hinting::Medium | Hinting::Full => FT_LOAD_TARGET_MONO,
+                },
+                render: FT_RENDER_MODE_MONO,
+                channels: Channels::Rgb,
+            },
+            Smoothing::Grayscale => Mode {
+                load: FT_LOAD_DEFAULT | hinted(settings.hinting, FT_LOAD_DEFAULT),
+                render: FT_RENDER_MODE_NORMAL,
+                channels: Channels::Rgb,
+            },
+            Smoothing::Subpixel(layout) => Mode {
+                load: FT_LOAD_DEFAULT | hinted(settings.hinting, FT_LOAD_TARGET_LCD),
+                render: FT_RENDER_MODE_LCD,
+                channels: match layout {
+                    SubpixelLayout::Bgr | SubpixelLayout::VerticalBgr => Channels::Bgr,
+                    SubpixelLayout::Rgb | SubpixelLayout::VerticalRgb => Channels::Rgb,
+                },
+            },
+        }
+    }
+
+    fn lcd_filter(filter: LcdFilter) -> c_int {
+        match filter {
+            LcdFilter::None => 0,
+            LcdFilter::Default => 1,
+            LcdFilter::Light => 2,
+            LcdFilter::Legacy => 16,
+        }
+    }
 
     #[repr(C)]
     struct FtBitmap {
@@ -476,6 +614,7 @@ mod platform {
         get_mm_var: unsafe extern "C" fn(FtFace, *mut *mut FtMmVar) -> FtError,
         done_mm_var: unsafe extern "C" fn(FtLibrary, *mut FtMmVar) -> FtError,
         set_var_design_coordinates: unsafe extern "C" fn(FtFace, c_uint, *const c_long) -> FtError,
+        set_lcd_filter: unsafe extern "C" fn(FtLibrary, c_int) -> FtError,
     }
 
     impl FtApi {
@@ -527,7 +666,9 @@ mod platform {
                 let done_mm_var = *lib.get(b"FT_Done_MM_Var\0").ok()?;
                 let set_var_design_coordinates =
                     *lib.get(b"FT_Set_Var_Design_Coordinates\0").ok()?;
+                let set_lcd_filter = *lib.get(b"FT_Library_SetLcdFilter\0").ok()?;
                 Some(Self {
+                    set_lcd_filter,
                     set_transform,
                     get_mm_var,
                     done_mm_var,
@@ -555,6 +696,8 @@ mod platform {
         api: FtApi,
         library: FtLibrary,
         faces: HashMap<(usize, u32), LoadedFace>,
+        configured: TextSettings,
+        settings: TextSettings,
     }
 
     impl Impl {
@@ -564,18 +707,39 @@ mod platform {
             if unsafe { (api.init)(&mut library) } != 0 || library.is_null() {
                 return None;
             }
-            Some(Self {
+            let configured = crate::fontconfig::text_settings().unwrap_or_else(|error| {
+                eprintln!("aqua: text settings fall back to defaults: {error}");
+                TextSettings::default()
+            });
+            let rasterizer = Self {
                 api,
                 library,
                 faces: HashMap::new(),
-            })
+                configured,
+                settings: configured,
+            };
+            rasterizer.apply_lcd_filter();
+            Some(rasterizer)
         }
 
         pub fn blend(&self) -> TextBlend {
-            TextBlend::Corrected(MonitorTextParams {
-                subpixel_rgb: true,
-                ..MonitorTextParams::default()
-            })
+            TextBlend::Exact
+        }
+
+        pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
+            let settings = self.configured.on_desktop(desktop);
+            let changed = settings != self.settings;
+            self.settings = settings;
+            self.apply_lcd_filter();
+            changed
+        }
+
+        fn apply_lcd_filter(&self) {
+            let filter = lcd_filter(self.settings.lcd_filter);
+            match unsafe { (self.api.set_lcd_filter)(self.library, filter) } {
+                0 | FT_ERR_UNIMPLEMENTED_FEATURE => {}
+                error => eprintln!("aqua: FreeType refused LCD filter {filter}: error {error}"),
+            }
         }
 
         pub fn ink(&self, _luminance: f32) -> Ink {
@@ -677,24 +841,15 @@ mod platform {
             unsafe {
                 (self.api.set_transform)(face, std::ptr::null(), &offset);
             }
-            let load_flags = if req.prefer_subpixel {
-                FT_LOAD_DEFAULT | FT_LOAD_TARGET_LCD
-            } else {
-                FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT
-            };
-            if unsafe { (self.api.load_glyph)(face, c_uint::from(req.glyph_id), load_flags) } != 0 {
+            let mode = mode(self.settings, req.prefer_subpixel);
+            if unsafe { (self.api.load_glyph)(face, c_uint::from(req.glyph_id), mode.load) } != 0 {
                 return None;
             }
             let slot = unsafe { (*(face as *const FtFaceRecPrefix)).glyph };
             if slot.is_null() {
                 return None;
             }
-            let render_mode = if req.prefer_subpixel {
-                FT_RENDER_MODE_LCD
-            } else {
-                FT_RENDER_MODE_NORMAL
-            };
-            if unsafe { (self.api.render_glyph)(slot, render_mode) } != 0 {
+            if unsafe { (self.api.render_glyph)(slot, mode.render) } != 0 {
                 return None;
             }
             unsafe {
@@ -705,31 +860,47 @@ mod platform {
                 }
                 let pitch = bmp.pitch as isize;
                 let rows = bmp.rows as usize;
-                let row_bytes = bmp.width as usize;
-                let mut data = Vec::with_capacity(rows * row_bytes);
-                for y in 0..rows {
-                    let src_row = std::slice::from_raw_parts(
-                        bmp.buffer.offset(y as isize * pitch),
-                        row_bytes,
-                    );
-                    data.extend_from_slice(src_row);
-                }
-                if bmp.pixel_mode == 5 && bmp.width % 3 == 0 {
-                    Some(NativeGlyph::SubpixelRgb(NativeBitmap {
-                        left: slot_ref.bitmap_left,
-                        top: slot_ref.bitmap_top,
-                        width: bmp.width / 3,
-                        height: bmp.rows,
-                        data,
-                    }))
-                } else {
-                    Some(NativeGlyph::Gray(NativeBitmap {
-                        left: slot_ref.bitmap_left,
-                        top: slot_ref.bitmap_top,
-                        width: bmp.width,
-                        height: bmp.rows,
-                        data,
-                    }))
+                let row_bytes = match bmp.pixel_mode {
+                    FT_PIXEL_MODE_MONO => (bmp.width as usize).div_ceil(8),
+                    _ => bmp.width as usize,
+                };
+                let raw: Vec<&[u8]> = (0..rows)
+                    .map(|y| {
+                        std::slice::from_raw_parts(bmp.buffer.offset(y as isize * pitch), row_bytes)
+                    })
+                    .collect();
+                let bitmap = |width: u32, data: Vec<u8>| NativeBitmap {
+                    left: slot_ref.bitmap_left,
+                    top: slot_ref.bitmap_top,
+                    width,
+                    height: bmp.rows,
+                    data,
+                };
+                match bmp.pixel_mode {
+                    FT_PIXEL_MODE_MONO => Some(NativeGlyph::Gray(bitmap(
+                        bmp.width,
+                        raw.iter()
+                            .flat_map(|row| {
+                                (0..bmp.width as usize).map(move |x| {
+                                    match row[x / 8] & (0x80 >> (x % 8)) {
+                                        0 => 0,
+                                        _ => 255,
+                                    }
+                                })
+                            })
+                            .collect(),
+                    ))),
+                    FT_PIXEL_MODE_LCD => {
+                        let mut data: Vec<u8> = raw.concat();
+                        if mode.channels == Channels::Bgr {
+                            data.as_chunks_mut::<3>()
+                                .0
+                                .iter_mut()
+                                .for_each(|pixel| pixel.swap(0, 2));
+                        }
+                        Some(NativeGlyph::SubpixelRgb(bitmap(bmp.width / 3, data)))
+                    }
+                    _ => Some(NativeGlyph::Gray(bitmap(bmp.width, raw.concat()))),
                 }
             }
         }
@@ -769,6 +940,10 @@ mod platform {
 
         pub fn blend(&self) -> TextBlend {
             TextBlend::Corrected(MonitorTextParams::default())
+        }
+
+        pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
+            false
         }
 
         pub fn ink(&self, _luminance: f32) -> Ink {
@@ -815,6 +990,12 @@ impl NativeRasterizer {
         self.inner
             .as_ref()
             .map_or(Ink::Any, |inner| inner.ink(luminance))
+    }
+
+    pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
+        self.inner
+            .as_mut()
+            .is_some_and(|inner| inner.follow_desktop(desktop))
     }
 
     pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {

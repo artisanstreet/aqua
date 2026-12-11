@@ -1,7 +1,10 @@
 use std::time::Duration;
 
 use aqua_core::{ClickSettings, Point};
-use aqua_protocol::prefs::{PrefState, PreferenceSource, SystemPrefs, TextScale};
+use aqua_protocol::prefs::{
+    DesktopText, FontHinting, FontSmoothing, PrefState, PreferenceSource, SubpixelOrder,
+    SystemPrefs, TextScale,
+};
 use aqua_protocol::ColorScheme;
 
 pub(crate) const NAMESPACES: &[&str] = &[
@@ -10,6 +13,7 @@ pub(crate) const NAMESPACES: &[&str] = &[
     "org.gnome.desktop.a11y.interface",
     "org.gnome.desktop.peripherals.mouse",
     "org.kde.kdeglobals.KDE",
+    "org.kde.kdeglobals.General",
 ];
 
 const DEFAULT_DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -25,6 +29,12 @@ pub(crate) enum Key {
     TextScaling,
     GnomeDoubleClick,
     KdeDoubleClick,
+    GnomeAntialiasing,
+    GnomeHinting,
+    GnomeSubpixelOrder,
+    KdeAntialias,
+    KdeHintStyle,
+    KdeSubPixel,
 }
 
 impl Key {
@@ -38,6 +48,12 @@ impl Key {
             ("org.gnome.desktop.a11y.interface", "high-contrast") => Some(Key::HighContrast),
             ("org.gnome.desktop.peripherals.mouse", "double-click") => Some(Key::GnomeDoubleClick),
             ("org.kde.kdeglobals.KDE", "DoubleClickInterval") => Some(Key::KdeDoubleClick),
+            ("org.gnome.desktop.interface", "font-antialiasing") => Some(Key::GnomeAntialiasing),
+            ("org.gnome.desktop.interface", "font-hinting") => Some(Key::GnomeHinting),
+            ("org.gnome.desktop.interface", "font-rgba-order") => Some(Key::GnomeSubpixelOrder),
+            ("org.kde.kdeglobals.General", "XftAntialias") => Some(Key::KdeAntialias),
+            ("org.kde.kdeglobals.General", "XftHintStyle") => Some(Key::KdeHintStyle),
+            ("org.kde.kdeglobals.General", "XftSubPixel") => Some(Key::KdeSubPixel),
             _ => None,
         }
     }
@@ -82,6 +98,15 @@ impl Reading {
         }
     }
 
+    fn word(&self) -> Option<&str> {
+        match self {
+            Reading::Text(text) => Some(text.trim()),
+            Reading::Unsigned(_) | Reading::Signed(_) | Reading::Float(_) | Reading::Bool(_) => {
+                None
+            }
+        }
+    }
+
     fn preference(&self) -> Option<PrefState> {
         match self.unsigned() {
             Some(0) => Some(PrefState::Off),
@@ -100,6 +125,63 @@ pub(crate) struct Desktop {
     high_contrast: Option<bool>,
     text_scale: Option<TextScale>,
     double_click: Option<Duration>,
+    gnome_antialiasing: Option<Antialiasing>,
+    gnome_order: Option<SubpixelOrder>,
+    kde_antialias: Option<bool>,
+    kde_subpixel: Option<KdeSubpixel>,
+    hinting: Option<FontHinting>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KdeSubpixel {
+    Off,
+    On(SubpixelOrder),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Antialiasing {
+    Off,
+    Grayscale,
+    Subpixel,
+}
+
+fn subpixel_order(word: &str) -> Option<SubpixelOrder> {
+    match word {
+        "rgb" => Some(SubpixelOrder::Rgb),
+        "bgr" => Some(SubpixelOrder::Bgr),
+        "vrgb" => Some(SubpixelOrder::VerticalRgb),
+        "vbgr" => Some(SubpixelOrder::VerticalBgr),
+        _ => None,
+    }
+}
+
+fn smoothing(
+    gnome: Option<Antialiasing>,
+    gnome_order: Option<SubpixelOrder>,
+    kde_antialias: Option<bool>,
+    kde_subpixel: Option<KdeSubpixel>,
+) -> FontSmoothing {
+    match (gnome, kde_antialias, kde_subpixel) {
+        (Some(Antialiasing::Off), _, _) => FontSmoothing::Off,
+        (Some(Antialiasing::Grayscale), _, _) => FontSmoothing::Grayscale,
+        (Some(Antialiasing::Subpixel), _, _) => {
+            FontSmoothing::Subpixel(gnome_order.unwrap_or(SubpixelOrder::Rgb))
+        }
+        (None, Some(false), _) => FontSmoothing::Off,
+        (None, _, Some(KdeSubpixel::On(order))) => FontSmoothing::Subpixel(order),
+        (None, _, Some(KdeSubpixel::Off)) | (None, Some(true), None) => FontSmoothing::Grayscale,
+        (None, None, None) => FontSmoothing::Unknown,
+    }
+}
+
+fn hinting(word: &str) -> Option<FontHinting> {
+    match word.strip_prefix("hint").unwrap_or(word) {
+        "none" => Some(FontHinting::None),
+        "slight" => Some(FontHinting::Slight),
+        "medium" => Some(FontHinting::Medium),
+        "full" => Some(FontHinting::Full),
+        _ => None,
+    }
 }
 
 fn either(primary: Option<PrefState>, secondary: Option<bool>) -> PrefState {
@@ -134,6 +216,30 @@ impl Desktop {
                     .map(|factor| TextScale::from_percent((factor * 100.0).round() as u32))
                     .or(self.text_scale)
             }
+            Key::GnomeAntialiasing => {
+                self.gnome_antialiasing = match reading.word() {
+                    Some("none") => Some(Antialiasing::Off),
+                    Some("grayscale") => Some(Antialiasing::Grayscale),
+                    Some("rgba") => Some(Antialiasing::Subpixel),
+                    _ => self.gnome_antialiasing,
+                }
+            }
+            Key::GnomeSubpixelOrder => {
+                self.gnome_order = reading.word().and_then(subpixel_order).or(self.gnome_order)
+            }
+            Key::KdeAntialias => self.kde_antialias = reading.flag().or(self.kde_antialias),
+            Key::KdeSubPixel => {
+                self.kde_subpixel = match reading.word() {
+                    Some("none") => Some(KdeSubpixel::Off),
+                    Some(word) => subpixel_order(word)
+                        .map(KdeSubpixel::On)
+                        .or(self.kde_subpixel),
+                    None => self.kde_subpixel,
+                }
+            }
+            Key::GnomeHinting | Key::KdeHintStyle => {
+                self.hinting = reading.word().and_then(hinting).or(self.hinting)
+            }
             Key::GnomeDoubleClick | Key::KdeDoubleClick => {
                 self.double_click = reading
                     .unsigned()
@@ -157,6 +263,18 @@ impl Desktop {
 
     pub(crate) fn click_settings(&self) -> ClickSettings {
         click_settings(self.double_click.unwrap_or(DEFAULT_DOUBLE_CLICK))
+    }
+
+    pub(crate) fn text(&self) -> DesktopText {
+        DesktopText {
+            smoothing: smoothing(
+                self.gnome_antialiasing,
+                self.gnome_order,
+                self.kde_antialias,
+                self.kde_subpixel,
+            ),
+            hinting: self.hinting.unwrap_or(FontHinting::Unknown),
+        }
     }
 }
 

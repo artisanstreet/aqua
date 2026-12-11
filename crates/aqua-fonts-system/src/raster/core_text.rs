@@ -47,6 +47,10 @@ impl Impl {
         TextBlend::InkMatched
     }
 
+    pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
+        false
+    }
+
     pub fn ink(&self, luminance: f32) -> Ink {
         let level = (luminance.clamp(0.0, 1.0) * 255.0).round() as u8;
         let band = SMOOTHING_BANDS

@@ -165,3 +165,105 @@ fn variable_fonts_are_drawn_natively_at_the_requested_weight() {
         failures.join("\n")
     );
 }
+
+#[cfg(target_os = "linux")]
+fn drawn_on(desktop: aqua_fonts_system::raster::DesktopText, prefer_subpixel: bool) -> NativeGlyph {
+    let face = face();
+    let font = FontRef::from_index(face.bytes(), face.index()).expect("the fixture parses");
+    let glyph = font.charmap().map('g').expect("the fixture maps 'g'");
+    let mut rasterizer = NativeRasterizer::new();
+    rasterizer.follow_desktop(desktop);
+    let request = NativeRasterRequest {
+        face: &face,
+        glyph_id: u16::try_from(glyph.to_u32()).expect("fixture glyph ids fit u16"),
+        size_px: SIZE,
+        subpixel_x: 0.0,
+        prefer_subpixel,
+        ink: Ink::Any,
+        variations: &[],
+    };
+    rasterizer
+        .rasterize(&request)
+        .expect("FreeType draws 'g' from the fixture")
+}
+
+#[cfg(target_os = "linux")]
+fn smoothing(
+    smoothing: aqua_fonts_system::raster::Smoothing,
+) -> aqua_fonts_system::raster::DesktopText {
+    aqua_fonts_system::raster::DesktopText {
+        smoothing: Some(smoothing),
+        hinting: Some(aqua_fonts_system::raster::Hinting::Slight),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktops_without_antialiasing_get_hard_edged_text() {
+    use aqua_fonts_system::raster::Smoothing;
+    let NativeGlyph::Gray(aliased) = drawn_on(smoothing(Smoothing::Aliased), true) else {
+        panic!("aliased text is a coverage mask");
+    };
+    assert!(
+        aliased
+            .data
+            .iter()
+            .all(|&coverage| coverage == 0 || coverage == 255),
+        "aliased text has partially covered pixels"
+    );
+    let NativeGlyph::Gray(smooth) = drawn_on(smoothing(Smoothing::Grayscale), true) else {
+        panic!("greyscale text is a coverage mask");
+    };
+    assert!(
+        smooth
+            .data
+            .iter()
+            .any(|&coverage| coverage > 0 && coverage < 255),
+        "greyscale text has no smoothed edges"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bgr_screens_get_their_subpixels_in_bgr_order() {
+    use aqua_fonts_system::raster::{Smoothing, SubpixelLayout};
+    let NativeGlyph::SubpixelRgb(rgb) =
+        drawn_on(smoothing(Smoothing::Subpixel(SubpixelLayout::Rgb)), true)
+    else {
+        panic!("RGB subpixel text has per-channel coverage");
+    };
+    let NativeGlyph::SubpixelRgb(bgr) =
+        drawn_on(smoothing(Smoothing::Subpixel(SubpixelLayout::Bgr)), true)
+    else {
+        panic!("BGR subpixel text has per-channel coverage");
+    };
+    assert!(
+        rgb.data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|[red, _, blue]| red != blue),
+        "subpixel text has no colour fringes"
+    );
+    let swapped: Vec<[u8; 3]> = rgb
+        .data
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|[red, green, blue]| [*blue, *green, *red])
+        .collect();
+    assert_eq!(bgr.data.as_chunks::<3>().0, swapped.as_slice());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn vertical_subpixel_screens_get_greyscale_text_instead_of_horizontal_fringes() {
+    use aqua_fonts_system::raster::{Smoothing, SubpixelLayout};
+    assert!(matches!(
+        drawn_on(
+            smoothing(Smoothing::Subpixel(SubpixelLayout::VerticalRgb)),
+            true
+        ),
+        NativeGlyph::Gray(_)
+    ));
+}

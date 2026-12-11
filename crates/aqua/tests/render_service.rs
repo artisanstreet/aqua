@@ -582,3 +582,74 @@ fn expensive_background_repaints_remain_bounded_with_immediate_presentation() {
     });
     assert!(started.elapsed() >= Duration::from_millis(230));
 }
+
+#[cfg(target_os = "macos")]
+mod autorelease {
+    use super::*;
+    use objc2::rc::{Retained, Weak};
+    use objc2::runtime::NSObject;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static LAST: RefCell<Option<Weak<NSObject>>> = const { RefCell::new(None) };
+    }
+
+    struct Autoreleasing {
+        survivors: Arc<AtomicU32>,
+        checked: Arc<AtomicU32>,
+        _externals: std::sync::mpsc::Receiver<ExternalUpdate>,
+    }
+
+    impl FrameTarget for Autoreleasing {
+        fn wait_frame(&mut self) {}
+
+        fn present(&mut self, _side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
+            let object = NSObject::new();
+            let previous = LAST.replace(Some(Weak::from_retained(&object)));
+            let _ = Retained::autorelease_return(object);
+            if let Some(previous) = previous {
+                if previous.load().is_some() {
+                    self.survivors.fetch_add(1, Relaxed);
+                }
+                self.checked.fetch_add(1, Relaxed);
+            }
+            vec![Feedback::Presented(frame)]
+        }
+    }
+
+    #[test]
+    fn objects_autoreleased_while_presenting_are_freed_before_the_next_frame() {
+        let service = RenderService::new().unwrap();
+        let survivors = Arc::new(AtomicU32::new(0));
+        let checked = Arc::new(AtomicU32::new(0));
+        let target = (survivors.clone(), checked.clone());
+        let factory: InitFactory = Box::new(move |context| {
+            let externals = context.externals;
+            let init: TargetInit = Box::new(move || {
+                Ok(Box::new(Autoreleasing {
+                    survivors: target.0,
+                    checked: target.1,
+                    _externals: externals,
+                }) as Box<dyn FrameTarget>)
+            });
+            init
+        });
+        let composition: CompositionSink = Arc::new(|_| {});
+        let wake: aqua_transport::Notify = Arc::new(|| {});
+        let mut link = RenderLink::spawn(&service, factory, composition, clock(), INTERVAL, wake);
+        link.set_viewport(Size { w: 100.0, h: 100.0 }, 1.0);
+        wait_until("the first frame", || presented_events(&mut link) >= 1);
+        ["#336699", "#996633", "#669933"]
+            .into_iter()
+            .for_each(|color| {
+                link.push_scene(&mut scene_with(color));
+                wait_until("the next frame", || presented_events(&mut link) >= 1);
+            });
+        assert!(checked.load(Relaxed) >= 3);
+        assert_eq!(
+            survivors.load(Relaxed),
+            0,
+            "Metal drawables and command buffers autoreleased on the render thread would pile up for the whole session"
+        );
+    }
+}

@@ -3,6 +3,7 @@ pub mod document;
 pub mod editor;
 pub mod fallback;
 pub mod font;
+pub mod optical;
 pub mod input_service;
 pub mod layout;
 mod lines;

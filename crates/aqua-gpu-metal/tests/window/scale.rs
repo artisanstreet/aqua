@@ -43,8 +43,15 @@ pub fn backing_scale_change() {
     let window = support::window("metal scale", (200.0, 120.0), (40, 80));
     let surface = gpu.attach(window, Alpha::Opaque);
     let base = window.scale();
-    let doubled = (400, 240);
-    let restored = ((200.0 * base).round() as u32, (120.0 * base).round() as u32);
+    let reported = base * 2.0;
+    let physical = |scale: f64| {
+        (
+            (200.0 * scale).round() as u32,
+            (120.0 * scale).round() as u32,
+        )
+    };
+    let doubled = physical(reported);
+    let restored = physical(base);
     let mut phase = Phase::Settle;
     let mut seen = 0;
     drive(LIMIT, move |log, _| {
@@ -68,16 +75,16 @@ pub fn backing_scale_change() {
                     return Flow::Wait(Duration::from_millis(10));
                 }
                 seen = log.len();
-                testing::report_backing_scale(window, Some(2.0));
+                testing::report_backing_scale(window, Some(reported));
                 phase = Phase::Doubled;
                 Flow::Wait(Duration::from_millis(10))
             }
             Phase::Doubled => {
-                if !(scaled(2.0) && resized(doubled.0, doubled.1)) {
+                if !(scaled(reported) && resized(doubled.0, doubled.1)) {
                     return Flow::Wait(Duration::from_millis(10));
                 }
-                assert_eq!(window.scale(), 2.0);
-                assert_eq!(testing::contents_scale(window), Some(2.0));
+                assert_eq!(window.scale(), reported);
+                assert_eq!(testing::contents_scale(window), Some(reported));
                 let extent = extent_of(window);
                 assert_eq!((extent.width, extent.height), doubled);
                 assert_eq!(

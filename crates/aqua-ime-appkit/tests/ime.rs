@@ -87,9 +87,7 @@ mod cases {
     }
 
     fn activate() -> Stage {
-        stage("activate", testing::activate, |cx| {
-            cx.saw(|event| *event == ShellEvent::Focused(true))
-        })
+        stage("activate", testing::activate, |cx| cx.focused())
     }
 
     fn drained(ime: &Shared) -> Vec<ImeEvent> {

@@ -33,6 +33,17 @@ impl Context<'_> {
         self.recent().iter().any(|(_, event, _)| wanted(event))
     }
 
+    pub fn focused(&self) -> bool {
+        self.log
+            .iter()
+            .rev()
+            .find_map(|(_, event, _)| match event {
+                ShellEvent::Focused(focused) => Some(*focused),
+                _ => None,
+            })
+            .unwrap_or(false)
+    }
+
     pub fn saw_on(&self, id: WindowId, wanted: impl Fn(&ShellEvent) -> bool) -> bool {
         self.recent()
             .iter()

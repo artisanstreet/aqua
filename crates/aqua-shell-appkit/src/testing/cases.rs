@@ -5,6 +5,7 @@ use std::time::Duration;
 
 const CHILD: &str = "AQUA_APPKIT_CASE";
 const CASE_LIMIT: Duration = Duration::from_secs(40);
+const WITHOUT_WINDOW_ANIMATIONS: [&str; 2] = ["-NSAutomaticWindowAnimationsEnabled", "NO"];
 
 pub struct Case {
     pub name: &'static str,
@@ -57,6 +58,7 @@ fn spawn_case(case: &Case) -> Outcome {
     let exe = std::env::current_exe().expect("the test binary knows its path");
     let mut child = Command::new(exe)
         .args(case.args)
+        .args(WITHOUT_WINDOW_ANIMATIONS)
         .env(CHILD, case.name)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

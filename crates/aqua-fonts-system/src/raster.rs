@@ -36,6 +36,35 @@ impl Default for MonitorTextParams {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextBlend {
+    Corrected(MonitorTextParams),
+    InkMatched,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ink {
+    #[default]
+    Any,
+    Band(u8),
+}
+
+impl Ink {
+    pub fn variant(self) -> u8 {
+        match self {
+            Self::Any => 0,
+            Self::Band(band) => band + 1,
+        }
+    }
+
+    pub fn from_variant(variant: u8) -> Self {
+        match variant {
+            0 => Self::Any,
+            band => Self::Band(band - 1),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct NativeRasterRequest<'a> {
     pub face: &'a crate::FaceBytes,
@@ -43,6 +72,7 @@ pub struct NativeRasterRequest<'a> {
     pub size_px: f32,
     pub subpixel_x: f32,
     pub prefer_subpixel: bool,
+    pub ink: Ink,
 }
 
 #[cfg(windows)]
@@ -55,7 +85,9 @@ mod platform {
     use windows::Win32::Graphics::DirectWrite::*;
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 
-    use super::{MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest};
+    use super::{
+        Ink, MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend,
+    };
 
     pub struct Impl {
         factory: IDWriteFactory5,
@@ -81,8 +113,12 @@ mod platform {
             }
         }
 
-        pub fn monitor_params(&self) -> MonitorTextParams {
-            self.params
+        pub fn blend(&self) -> TextBlend {
+            TextBlend::Corrected(self.params)
+        }
+
+        pub fn ink(&self, _luminance: f32) -> Ink {
+            Ink::Any
         }
 
         pub fn refresh_window(&mut self, hwnd: isize) -> bool {
@@ -263,7 +299,9 @@ mod platform {
 
     use libloading::{Library, Symbol};
 
-    use super::{MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest};
+    use super::{
+        Ink, MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend,
+    };
 
     type FtError = c_int;
     type FtLibrary = *mut c_void;
@@ -443,11 +481,15 @@ mod platform {
             })
         }
 
-        pub fn monitor_params(&self) -> MonitorTextParams {
-            MonitorTextParams {
+        pub fn blend(&self) -> TextBlend {
+            TextBlend::Corrected(MonitorTextParams {
                 subpixel_rgb: true,
                 ..MonitorTextParams::default()
-            }
+            })
+        }
+
+        pub fn ink(&self, _luminance: f32) -> Ink {
+            Ink::Any
         }
 
         fn face(&mut self, bytes: &crate::FaceBytes) -> Option<FtFace> {
@@ -568,7 +610,7 @@ mod platform;
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod platform {
-    use super::{MonitorTextParams, NativeGlyph, NativeRasterRequest};
+    use super::{Ink, MonitorTextParams, NativeGlyph, NativeRasterRequest, TextBlend};
 
     pub struct Impl;
 
@@ -577,8 +619,12 @@ mod platform {
             None
         }
 
-        pub fn monitor_params(&self) -> MonitorTextParams {
-            MonitorTextParams::default()
+        pub fn blend(&self) -> TextBlend {
+            TextBlend::Corrected(MonitorTextParams::default())
+        }
+
+        pub fn ink(&self, _luminance: f32) -> Ink {
+            Ink::Any
         }
 
         pub fn rasterize(&mut self, _req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
@@ -610,10 +656,17 @@ impl NativeRasterizer {
         }
     }
 
-    pub fn monitor_params(&self) -> MonitorTextParams {
+    pub fn blend(&self) -> TextBlend {
+        self.inner.as_ref().map_or_else(
+            || TextBlend::Corrected(MonitorTextParams::default()),
+            platform::Impl::blend,
+        )
+    }
+
+    pub fn ink(&self, luminance: f32) -> Ink {
         self.inner
             .as_ref()
-            .map_or_else(MonitorTextParams::default, platform::Impl::monitor_params)
+            .map_or(Ink::Any, |inner| inner.ink(luminance))
     }
 
     pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {

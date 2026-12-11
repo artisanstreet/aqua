@@ -51,6 +51,7 @@ fn raster_of(faces: &[FaceKey], key: &GlyphKey) -> Option<RasterKey> {
         glyph_id: u16::try_from(key.glyph).ok()?,
         size_bits: quantize_size(key.size_sixty_fourths as f32 / SIZE_STEPS).to_bits(),
         subpixel: key.subpixel,
+        ink: crate::raster::Ink::from_variant(key.variant),
     })
 }
 
@@ -104,8 +105,12 @@ impl GlyphResolver {
         }
     }
 
-    pub fn monitor_params(&self) -> Option<aqua_fonts_system::raster::MonitorTextParams> {
-        self.rasterizer.monitor_params()
+    pub fn blend(&self) -> Option<crate::raster::TextBlend> {
+        self.rasterizer.blend()
+    }
+
+    pub fn ink(&self, luminance: f32) -> crate::raster::Ink {
+        self.rasterizer.ink(luminance)
     }
 
     pub fn key(&mut self, key: &RasterKey) -> GlyphKey {
@@ -125,7 +130,7 @@ impl GlyphResolver {
             glyph: u32::from(key.glyph_id),
             size_sixty_fourths: (key.size_px() * SIZE_STEPS).round() as u32,
             subpixel: key.subpixel,
-            variant: 0,
+            variant: key.ink.variant(),
         }
     }
 

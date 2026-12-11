@@ -1,6 +1,6 @@
 use aqua::render::lower::Lowering;
 use aqua::{ui::Text, UiApp};
-use aqua_core::scene::{DisplayItem, TextRasterMode, TextRun};
+use aqua_core::scene::{DisplayItem, TextRun};
 use aqua_core::{ColorProfile, Oklch, Point, Rect, Size, Transform2D};
 use aqua_graph::{PaintCommand, SlugInstance};
 use aqua_protocol::Instant;
@@ -62,6 +62,8 @@ fn raster_bounds(commands: &[PaintCommand]) -> Vec<Rect> {
         .collect()
 }
 
+const SHAPING_TOLERANCE: f32 = 0.001;
+
 fn near(actual: f32, expected: f32) {
     assert!(
         (actual - expected).abs() < 0.002,
@@ -82,7 +84,7 @@ fn painted_text_fits_encoded_measured_bounds_at_each_device_scale() {
         app.set_viewport(VIEWPORT.w, VIEWPORT.h, scale);
         app.mount(|_| {
             aqua_ui::element::Container::row()
-                .child(Text::new("MMMMMMMM").font_size(16.0).build())
+                .child(Text::new("MMMMMMMM").font_size(160.0).build())
                 .build()
         })
         .unwrap();
@@ -103,29 +105,27 @@ fn painted_text_fits_encoded_measured_bounds_at_each_device_scale() {
             .expect("the measured text must emit a paint run");
         let measured = app.tree().visual_rect(node).unwrap();
         let mut lowering = Lowering::new(fonts.clone(), runs.clone());
-        lowering.set_text_raster(TextRasterMode::Outline);
         let (commands, _, report) = lowering.commands(app.scene(), VIEWPORT, scale, Instant::ZERO);
         let painted = curves(&commands);
         assert_eq!(painted.len(), 8, "all measured glyphs must be painted");
-        assert_eq!(
-            report.curves, 8,
-            "outline mode must exercise curve geometry"
-        );
+        assert_eq!(report.curves, 8, "large text must exercise curve geometry");
         let guard = runs.lock();
         let layout = guard
             .resolve(aqua_text::runs::RunId(text_run.id))
             .unwrap()
             .layout;
         let laid = layout.laid_out().unwrap();
+        let shaped = laid.size.0 / scale;
         assert!(
-            (laid.size.0 / scale - measured.w).abs() <= 1.0,
-            "shaped logical width must agree with the layout measurement"
+            (shaped - measured.w).abs() <= 1.0 / scale + shaped * SHAPING_TOLERANCE,
+            "the layout measurement differs from the shaped width by more than its device pixel snap at scale {scale}: shaped {shaped}, measured {}",
+            measured.w
         );
         for (painted, glyph) in painted
             .iter()
             .zip(laid.lines.iter().flat_map(|line| &line.glyphs))
         {
-            near(painted.pixels_per_em(), 16.0 * scale);
+            near(painted.pixels_per_em(), 160.0 * scale);
             near(
                 painted.origin[0],
                 origin[0] * scale + glyph.x + glyph.x_offset,

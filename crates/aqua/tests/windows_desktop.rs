@@ -7,7 +7,7 @@ mod native {
 
     use aqua::mailbox::Mailbox;
     use aqua::{AppCtx, Application, Aqua, AquaConfig, Instant};
-    use aqua_core::scene::{SnapshotTransition, TextRasterMode};
+    use aqua_core::scene::SnapshotTransition;
     use aqua_core::{DisplayItem, InputEvent, Oklch, Rect};
     use aqua_protocol::geometry::LogicalSize;
     use aqua_protocol::window::{WindowError, WindowOptions};
@@ -165,16 +165,6 @@ mod native {
                                 band: 0.18,
                                 shimmer: Oklch::from_hex("#ffffff").unwrap(),
                             },
-                        ))
-                        .unwrap();
-                        ctx.request_window(WindowRequest::SetTextRasterMode(
-                            self.main.unwrap(),
-                            TextRasterMode::Outline,
-                        ))
-                        .unwrap();
-                        ctx.request_window(WindowRequest::SetTextRasterMode(
-                            self.main.unwrap(),
-                            TextRasterMode::PlatformDefault,
                         ))
                         .unwrap();
                         self.phase = Phase::Transitioning {

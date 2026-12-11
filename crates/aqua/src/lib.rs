@@ -250,7 +250,7 @@ pub mod prelude {
         Window, WindowsBackdrop, WriteSignal,
     };
     pub use aqua_core::image::*;
-    pub use aqua_core::scene::{SnapshotTransition, TextColorMap, TextRasterMode};
+    pub use aqua_core::scene::{SnapshotTransition, TextColorMap};
     pub use aqua_core::vector::*;
     pub use aqua_core::{
         CursorIcon, DisplayItem, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId,

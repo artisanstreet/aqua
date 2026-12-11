@@ -142,7 +142,6 @@ pub enum WindowRequest {
     BeginSnapshotTransition(AquaWindowId, aqua_core::scene::SnapshotTransition),
     BeginHslaSnapshotTransition(AquaWindowId, aqua_core::scene::HslaSnapshotTransition),
     BeginHslSnapshotTransition(AquaWindowId, aqua_core::scene::HslSnapshotTransition),
-    SetTextRasterMode(AquaWindowId, aqua_core::scene::TextRasterMode),
     SetZoom(AquaWindowId, f64),
 }
 

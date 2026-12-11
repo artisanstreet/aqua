@@ -41,7 +41,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || matrix.os == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER || '"macos-15"') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Keep the build in the runner's warm target directory
@@ -84,7 +84,7 @@ jobs:
         run: scripts/linux-env.sh
       - &lunarg-cache
         name: restore the pinned LunarG SDK
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && runner.environment != 'self-hosted'
         id: lunarg
         uses: actions/cache/restore@v4
         with:
@@ -92,7 +92,7 @@ jobs:
           key: lunarg-macos-${{ env.LUNARG_SDK }}
       - &lunarg-install
         name: install the pinned LunarG SDK (dxc, libdxcompiler, SPIRV-Cross)
-        if: runner.os == 'macOS' && steps.lunarg.outputs.cache-hit != 'true'
+        if: runner.os == 'macOS' && runner.environment != 'self-hosted' && steps.lunarg.outputs.cache-hit != 'true'
         run: |
           curl -sSL -o "$RUNNER_TEMP/vulkansdk.zip" "https://sdk.lunarg.com/sdk/download/$LUNARG_SDK/mac/vulkansdk-macos-$LUNARG_SDK.zip"
           echo "$LUNARG_SDK_SHA256  $RUNNER_TEMP/vulkansdk.zip" | shasum -a 256 --check
@@ -102,7 +102,7 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" "$HOME/VulkanSDK"
       - &lunarg-save
         name: save the pinned LunarG SDK
-        if: runner.os == 'macOS' && steps.lunarg.outputs.cache-hit != 'true'
+        if: runner.os == 'macOS' && runner.environment != 'self-hosted' && steps.lunarg.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/VulkanSDK/${{ env.LUNARG_SDK }}
@@ -249,7 +249,7 @@ jobs:
         run: '"$SCCACHE_PATH" --show-stats'
   macos-debug:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER || '"macos-15"') || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

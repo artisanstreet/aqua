@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use aqua_gpu_vulkan::window::pacing::Slot;
+use aqua_gpu_vulkan::window::pacing::{starvation_bound, Slot};
 use aqua_gpu_vulkan::window::Alpha;
 use aqua_protocol::PresentHint;
 
@@ -33,7 +33,14 @@ fn vsync_presents_follow_the_output_refresh() {
             });
             backend.pacing(surface).expect("a live surface")
         });
-        assert!(report.frames >= 110, "{report:?}");
+        assert!(
+            report.frames + report.discarded >= 110,
+            "every present gets presentation feedback: {report:?}"
+        );
+        assert!(
+            report.discarded == 0 || report.worst > starvation_bound(report.interval),
+            "presents are only discarded after the compositor stalled past the starvation bound: {report:?}"
+        );
         assert!(
             report.mean.abs_diff(REFRESH) < REFRESH / 10,
             "presentation feedback follows 60 Hz: {report:?}"

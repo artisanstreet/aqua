@@ -3,7 +3,7 @@ use std::cell::RefCell;
 use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
-use aqua_protocol::{BadgeError, TaskbarBadge};
+use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge};
 use web_sys::{HtmlCanvasElement, Window};
 
 use crate::native_window::NativeWindow;
@@ -85,6 +85,8 @@ impl NativeWindow for BrowserWindow {
     }
 
     fn set_logical_size(&self, _width: f64, _height: f64) {}
+
+    fn set_min_logical_size(&self, _size: Option<LogicalSize>) {}
 
     fn set_visible(&self, _visible: bool) {}
 

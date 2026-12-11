@@ -16,6 +16,7 @@ use web_sys::{
 };
 
 use crate::render::{host::GpuFrames, lower::Lowering};
+use crate::zoom::NativeChrome;
 use crate::{Application, Aqua};
 
 mod access;
@@ -199,6 +200,7 @@ impl PreparedCanvas {
                 canvas.clone(),
                 title,
             )),
+            NativeChrome { min_size: None },
         );
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));

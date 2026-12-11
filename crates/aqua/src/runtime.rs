@@ -1571,7 +1571,6 @@ impl Aqua {
         if let (Some(native), Some(chrome)) = (record.native.as_ref(), record.chrome) {
             let zoomed = zoom.chrome(chrome);
             native.set_min_logical_size(zoomed.min_size);
-            native.set_titlebar_height(zoomed.titlebar_height);
         }
         self.dispatch_window_event(app, id, &WindowEvent::Resized(id, native_size));
         self.dispatch_window_event(app, id, &WindowEvent::ScaleChanged(id, native_scale));
@@ -2767,9 +2766,6 @@ mod tests {
         fn set_min_logical_size(&self, size: Option<LogicalSize>) {
             self.0 .0.borrow_mut().push(format!("min:{size:?}"));
         }
-        fn set_titlebar_height(&self, height: f64) {
-            self.0 .0.borrow_mut().push(format!("titlebar:{height}"));
-        }
         fn set_visible(&self, visible: bool) {
             self.0 .0.borrow_mut().push(format!("visible:{visible}"));
         }
@@ -2871,7 +2867,6 @@ mod tests {
             Rc::new(FakeWindow(calls.clone(), Placement::Free)),
             NativeChrome {
                 min_size: None,
-                titlebar_height: 0.0,
             },
         );
         let window = aqua_protocol::WindowId::new(id.raw()).unwrap();
@@ -2916,7 +2911,7 @@ mod tests {
     }
 
     #[test]
-    fn zooming_a_window_keeps_its_layout_minimum_and_titlebar_on_screen_pixels() {
+    fn zooming_a_window_keeps_its_layout_minimum_on_screen_pixels() {
         let mut aqua = Aqua::new(AquaConfig {
             headless: true,
             ..Default::default()
@@ -2938,7 +2933,6 @@ mod tests {
             Rc::new(FakeWindow(calls.clone(), Placement::Free)),
             NativeChrome {
                 min_size: Some(LogicalSize::new(720.0, 480.0)),
-                titlebar_height: 40.0,
             },
         );
         let mut app = Scripted {
@@ -2954,16 +2948,14 @@ mod tests {
             calls.0.borrow().as_slice(),
             [
                 format!("min:{:?}", Some(LogicalSize::new(900.0, 600.0))),
-                "titlebar:50".to_owned(),
             ]
         );
 
         aqua.set_zoom(&mut app, id, Zoom::ACTUAL);
         assert_eq!(
-            calls.0.borrow()[2..],
+            calls.0.borrow()[1..],
             [
                 format!("min:{:?}", Some(LogicalSize::new(720.0, 480.0))),
-                "titlebar:40".to_owned(),
             ]
         );
     }
@@ -2991,7 +2983,6 @@ mod tests {
             Rc::new(FakeWindow(calls.clone(), Placement::ByCompositor)),
             NativeChrome {
                 min_size: None,
-                titlebar_height: 0.0,
             },
         );
         let mut app = Scripted {

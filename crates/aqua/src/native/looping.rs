@@ -167,7 +167,6 @@ impl<A: Application + 'static> Host<A> {
             native,
             NativeChrome {
                 min_size: options.min_size,
-                titlebar_height: options.titlebar_height,
             },
         );
         self.shell.insert(id, window);

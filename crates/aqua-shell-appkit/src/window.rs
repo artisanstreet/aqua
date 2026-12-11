@@ -482,11 +482,6 @@ impl Window {
         }
     }
 
-    pub fn set_titlebar_height(self, height: f64) {
-        state::window(self.id, |window| window.spec.titlebar_height = height);
-        crate::chrome::place_buttons(self.id);
-    }
-
     pub fn set_logical_size(self, width: f64, height: f64) -> Result<(), Unsupported> {
         let Some(native) = state::native(self.id) else {
             return Ok(());

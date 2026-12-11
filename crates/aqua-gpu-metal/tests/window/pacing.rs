@@ -8,6 +8,7 @@ use super::support::{
 };
 
 const VM_TIMER_SLACK: Duration = Duration::from_millis(40);
+const PRESENTS: u64 = 120;
 
 pub fn display_interval() {
     if !support::appkit() {
@@ -19,21 +20,28 @@ pub fn display_interval() {
     let window = support::window("metal vsync", (200.0, 120.0), (40, 80));
     let plan = solid(extent_of(window), srgb(90, 90, 120));
     let surface = gpu.attach(window, Alpha::Opaque);
+    let mut presented = false;
     drive(LIMIT, move |_, _| {
-        gpu.frame(surface, plan.clone());
-        if shown(&gpu, surface) < 3 {
-            return Flow::Wait(Duration::from_millis(10));
+        if !presented {
+            gpu.frame(surface, plan.clone());
+            if shown(&gpu, surface) < 3 {
+                return Flow::Wait(Duration::from_millis(10));
+            }
+            let plan = plan.clone();
+            gpu.run(move |backend| {
+                (0..PRESENTS).for_each(|_| {
+                    frame(backend, surface, &plan, PresentHint::Vsync);
+                });
+            });
+            presented = true;
         }
         let interval = window
             .refresh_interval()
             .expect("the screen reports its refresh interval");
-        let plan = plan.clone();
-        let report = gpu.run(move |backend| {
-            (0..120).for_each(|_| {
-                frame(backend, surface, &plan, PresentHint::Vsync);
-            });
-            backend.pacing(surface).expect("a live surface")
-        });
+        let report = gpu.run(move |backend| backend.pacing(surface).expect("a live surface"));
+        if report.frames + report.discarded < PRESENTS {
+            return Flow::Wait(Duration::from_millis(10));
+        }
         println!("refresh {interval:?}, {report:?}");
         assert!(
             report.interval.abs_diff(interval) <= Duration::from_micros(1),

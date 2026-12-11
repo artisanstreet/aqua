@@ -261,11 +261,19 @@ pub fn close(left: [u8; 3], right: [u8; 3], tolerance: u8) -> bool {
         .all(|(left, right)| left.abs_diff(right) <= tolerance)
 }
 
-const WINDOW_CORNER: u32 = 12;
+const WINDOW_CORNER_POINTS: f64 = 16.0;
 
-fn under_window_chrome(x: u32, y: u32, extent: Extent) -> bool {
-    let bottom_corner = y + WINDOW_CORNER >= extent.height
-        && (x < WINDOW_CORNER || x + WINDOW_CORNER >= extent.width);
+pub fn window_corner(window: Window) -> u32 {
+    let scale = window
+        .layer_lease()
+        .expect("a live window")
+        .geometry()
+        .scale;
+    (WINDOW_CORNER_POINTS * scale).ceil() as u32
+}
+
+fn under_window_chrome(x: u32, y: u32, extent: Extent, corner: u32) -> bool {
+    let bottom_corner = y + corner >= extent.height && (x < corner || x + corner >= extent.width);
     y == 0 || bottom_corner
 }
 
@@ -273,12 +281,13 @@ pub fn mismatches(
     capture: &RgbaImage,
     expected: &[u8],
     extent: Extent,
+    corner: u32,
     tolerance: u8,
 ) -> Vec<(u32, u32)> {
     let (left, top) = content(capture, extent);
     (0..extent.height)
         .flat_map(|y| (0..extent.width).map(move |x| (x, y)))
-        .filter(|(x, y)| !under_window_chrome(*x, *y, extent))
+        .filter(|(x, y)| !under_window_chrome(*x, *y, extent, corner))
         .filter(|(x, y)| {
             let offset = ((y * extent.width + x) * 4) as usize;
             let wanted = [expected[offset], expected[offset + 1], expected[offset + 2]];

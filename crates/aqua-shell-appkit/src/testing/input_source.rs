@@ -20,6 +20,7 @@ unsafe extern "C" {
 }
 
 pub const KOTOERI_HIRAGANA: &str = "com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese";
+pub const US: &str = "com.apple.keylayout.US";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum InputSourceError {

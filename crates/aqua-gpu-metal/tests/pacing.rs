@@ -1,8 +1,8 @@
 use std::time::{Duration, Instant};
 
 use aqua_gpu_metal::window::pacing::{
-    presentation, FrameSlot, FrameWait, InFlight, Pacer, Presentation, Screen, Slot, SurfacePacer,
-    Wait,
+    presentation, FrameSlot, FrameWait, InFlight, Pacer, Presentation, Queue, Screen, Slot,
+    SurfacePacer, Wait, PRESENTS_IN_FLIGHT,
 };
 use aqua_graph::Extent;
 use aqua_protocol::PresentHint;
@@ -144,27 +144,33 @@ fn a_frame_dropped_behind_an_in_flight_present_is_due_when_its_drawable_returns(
     let start = Instant::now();
     let mut slot = FrameSlot::default();
     slot.presented(start);
-    let owed = |slot: &FrameSlot, in_flight, now| {
-        slot.owed_frame_in(Screen::Behind, in_flight, false, now, INTERVAL)
+    let owed = |slot: &FrameSlot, presents_in_flight, now| {
+        slot.owed_frame_in(
+            Screen::Behind,
+            Queue::of(presents_in_flight),
+            false,
+            now,
+            INTERVAL,
+        )
     };
     assert_eq!(
-        owed(&slot, InFlight::Matching, start),
+        owed(&slot, PRESENTS_IN_FLIGHT, start),
         Some(INTERVAL * 2),
-        "with the present still in flight the owed frame waits at most for starvation"
+        "with every present slot in flight the owed frame waits at most for starvation"
     );
     assert_eq!(
-        owed(&slot, InFlight::Matching, start + INTERVAL),
+        owed(&slot, PRESENTS_IN_FLIGHT, start + INTERVAL),
         Some(INTERVAL)
     );
     assert_eq!(
-        owed(&slot, InFlight::Nothing, start + INTERVAL),
+        owed(&slot, PRESENTS_IN_FLIGHT - 1, start + INTERVAL),
         Some(Duration::ZERO),
         "the returned drawable makes it due at once"
     );
     slot.resolve(start + INTERVAL * 2, FrameWait::TimedOut, INTERVAL);
     assert_eq!(slot.slot(), Slot::Starved);
     assert_eq!(
-        owed(&slot, InFlight::Matching, start + INTERVAL * 2),
+        owed(&slot, PRESENTS_IN_FLIGHT, start + INTERVAL * 2),
         Some(Duration::ZERO),
         "a starved slot may draw the owed frame without the drawable"
     );
@@ -200,23 +206,18 @@ fn a_present_behind_a_drawable_of_another_size_is_drawn_again_once_it_settles() 
         Screen::Unsettled { since: presented },
         "a new-size drawable presented behind an old-size one can leave the old image on screen"
     );
-    let owed =
-        |in_flight, now, covered| slot.owed_frame_in(screen, in_flight, covered, now, INTERVAL);
+    let owed = |queue, now, covered| slot.owed_frame_in(screen, queue, covered, now, INTERVAL);
     assert_eq!(
-        owed(InFlight::of([old, new], new), presented, false),
+        owed(Queue::Full, presented, false),
         Some(INTERVAL * 2),
         "the unsettled screen is drawn again one starvation bound later, not at once"
     );
     assert_eq!(
-        owed(InFlight::of([new], new), presented + INTERVAL * 2, false),
+        owed(Queue::Room, presented + INTERVAL * 2, false),
         Some(Duration::ZERO)
     );
     assert_eq!(
-        owed(
-            InFlight::of([old, new], new),
-            presented + INTERVAL * 2,
-            true
-        ),
+        owed(Queue::Full, presented + INTERVAL * 2, true),
         None,
         "a covered window redraws when it is uncovered"
     );
@@ -233,11 +234,11 @@ fn a_screen_showing_the_latest_frame_or_covered_owes_no_redraw() {
     let mut slot = FrameSlot::default();
     slot.presented(start);
     assert_eq!(
-        slot.owed_frame_in(Screen::Current, InFlight::Nothing, false, start, INTERVAL),
+        slot.owed_frame_in(Screen::Current, Queue::Room, false, start, INTERVAL),
         None
     );
     assert_eq!(
-        slot.owed_frame_in(Screen::Behind, InFlight::Nothing, true, start, INTERVAL),
+        slot.owed_frame_in(Screen::Behind, Queue::Room, true, start, INTERVAL),
         None,
         "a covered window redraws when it is uncovered, not before"
     );

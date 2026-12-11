@@ -15,7 +15,7 @@ use objc2_quartz_core::CAMetalLayer;
 
 use super::layer::{Alpha, Drawable, Layer, PresentedWake};
 use super::pacing::{
-    presentation, FrameSlot, InFlight, PaceReport, Pacer, Screen, Slot, SurfacePacer, Wait,
+    presentation, FrameSlot, InFlight, PaceReport, Pacer, Queue, Screen, Slot, SurfacePacer, Wait,
 };
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Pressure, Trim, Visibility};
 use crate::hal::{Device, DeviceOptions};
@@ -204,7 +204,7 @@ impl WindowSurface {
     }
 
     fn drawable_free(&self) -> bool {
-        self.layer.feedback().outstanding() == 0
+        self.layer.feedback().queue() == Queue::Room
             || (self.slot.slot() == Slot::Starved && !self.pacer.covered())
     }
 
@@ -295,7 +295,7 @@ impl WindowBackend {
             .ok_or(GpuError::UnknownSurface(surface))?;
         Ok(entry.slot.owed_frame_in(
             entry.layer.feedback().screen(),
-            entry.in_flight(),
+            entry.layer.feedback().queue(),
             entry.pacer.covered(),
             Instant::now(),
             entry.interval(),

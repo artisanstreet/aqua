@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_core::geometry::Rect;
+use aqua_gpu_metal::window::pacing::PRESENTS_IN_FLIGHT;
 use aqua_gpu_metal::window::Alpha;
 use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::{FrameInputs, GpuBackend, GpuReadback, PresentHint};
@@ -128,7 +129,12 @@ pub fn resize_storm() {
         }
         let (left, top) = content(&image, extent);
         let corner = pixel(&image, left + 4, top + 4);
-        let far = pixel(&image, left + extent.width - 4, top + extent.height - 4);
+        let inset = support::window_corner(window) / 2;
+        let far = pixel(
+            &image,
+            left + extent.width - inset,
+            top + extent.height - inset,
+        );
         let middle = pixel(&image, left + extent.width / 2, top + extent.height / 2);
         match close(corner, CORNER, 3) && close(far, FAR, 3) && close(middle, GROUND, 3) {
             true => {
@@ -188,7 +194,9 @@ pub fn resize_during_a_present() {
             let grown = extent_of(window);
             let new = pinned(grown);
             let (dropped, owed) = gpu.run(move |backend| {
-                frame(backend, surface, &old, PresentHint::Vsync);
+                (0..PRESENTS_IN_FLIGHT).for_each(|_| {
+                    frame(backend, surface, &old, PresentHint::Vsync);
+                });
                 let before = backend.stats().unavailable;
                 backend.resize_surface(surface, grown).expect("resize");
                 backend
@@ -205,7 +213,7 @@ pub fn resize_during_a_present() {
             });
             assert_eq!(
                 dropped, 1,
-                "the resized frame finds no drawable while the previous present is in flight"
+                "the resized frame finds no drawable while the previous presents are in flight"
             );
             assert!(
                 owed.is_some(),
@@ -242,7 +250,12 @@ pub fn resize_during_a_present() {
             let caught_up = image.width() == extent.width && image.height() >= extent.height;
             let far = caught_up.then(|| {
                 let (left, top) = content(&image, extent);
-                pixel(&image, left + extent.width - 4, top + extent.height - 4)
+                let inset = support::window_corner(window) / 2;
+                pixel(
+                    &image,
+                    left + extent.width - inset,
+                    top + extent.height - inset,
+                )
             });
             match (
                 far.is_some_and(|far| close(far, FAR, 3)),

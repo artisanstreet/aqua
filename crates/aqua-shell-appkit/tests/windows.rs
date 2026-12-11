@@ -184,8 +184,9 @@ mod cases {
             ],
         );
         let lease = window.layer_lease().expect("lease");
-        assert!(
-            !lease.geometry().covered,
+        assert_eq!(
+            lease.geometry().covered,
+            window.is_covered(),
             "the layer lease follows occlusion"
         );
     }

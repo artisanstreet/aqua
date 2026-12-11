@@ -110,6 +110,13 @@ mod cases {
             .collect()
     }
 
+    fn last_marked(events: &[ImeEvent]) -> Option<String> {
+        events.iter().rev().find_map(|event| match event {
+            ImeEvent::Composition(Composition::Update { marked, .. }) => Some(marked.clone()),
+            _ => None,
+        })
+    }
+
     fn typed(log: &[support::Entry]) -> String {
         inputs(log)
             .into_iter()
@@ -334,7 +341,8 @@ mod cases {
         });
         println!("input source: {:?}", input_source::current());
         let (_window, ime) = field("kotoeri", "", (0, 0));
-        let composing = ime.clone();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let (composing, watching) = (ime.clone(), seen.clone());
         let settled = ime.clone();
         let log = script(
             LIMIT,
@@ -347,7 +355,8 @@ mod cases {
                         post::tap(KEY_A, Modifiers::NONE);
                     },
                     move |cx| {
-                        composing.borrow().is_composing()
+                        watching.borrow_mut().extend(drained(&composing));
+                        last_marked(&watching.borrow()).is_some_and(|marked| !marked.is_ascii())
                             || cx.saw(|event| {
                                 matches!(event, ShellEvent::Input(InputEvent::TextInput { .. }))
                             })
@@ -361,20 +370,15 @@ mod cases {
             ],
         );
         drop(selected);
-        let events = drained(&ime);
+        let mut events = seen.take();
+        events.extend(drained(&ime));
         println!("kotoeri events: {events:?}");
         assert_eq!(
             typed(&log),
             "",
             "no Latin text reaches the app: {events:#?}"
         );
-        let last_marked = events
-            .iter()
-            .rev()
-            .find_map(|event| match event {
-                ImeEvent::Composition(Composition::Update { marked, .. }) => Some(marked.clone()),
-                _ => None,
-            })
+        let last_marked = last_marked(&events)
             .unwrap_or_else(|| panic!("Kotoeri marked text while typing: {events:#?}"));
         assert!(
             !last_marked.is_ascii(),

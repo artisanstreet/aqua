@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::ptr::{self, NonNull};
 
-use objc2_core_foundation::{CFArray, CFData, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CFArray, CFData, CFNumber, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     kCGColorSpaceSRGB, CGBitmapContextCreate, CGColor, CGColorSpace, CGContext, CGImageAlphaInfo,
 };
@@ -9,7 +9,7 @@ use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromData, CTFontOrientation,
 };
 
-use super::{Ink, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend};
+use super::{Ink, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend, Variation};
 use crate::FaceBytes;
 
 const SMOOTHING_BANDS: [(u8, u8); 5] = [(0, 99), (100, 164), (165, 207), (208, 240), (241, 255)];
@@ -24,8 +24,13 @@ fn ink_grey(ink: Ink) -> f64 {
     (f64::from(first) + f64::from(last)) / 2.0 / 255.0
 }
 
+type FaceKey = (usize, u32);
+
+type VariedKey = (FaceKey, Vec<([u8; 4], u32)>);
+
 pub struct Impl {
-    faces: HashMap<(usize, u32), (FaceBytes, CFRetained<CTFontDescriptor>)>,
+    faces: HashMap<FaceKey, (FaceBytes, CFRetained<CTFontDescriptor>)>,
+    varied: HashMap<VariedKey, CFRetained<CTFontDescriptor>>,
     srgb: CFRetained<CGColorSpace>,
 }
 
@@ -33,6 +38,7 @@ impl Impl {
     pub fn new() -> Option<Self> {
         Some(Self {
             faces: HashMap::new(),
+            varied: HashMap::new(),
             srgb: CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?,
         })
     }
@@ -64,8 +70,16 @@ impl Impl {
                     .1
             }
         };
+        let desc = match req.variations {
+            [] => desc.clone(),
+            variations => self
+                .varied
+                .entry((key, variation_key(variations)))
+                .or_insert_with(|| vary(desc, variations))
+                .clone(),
+        };
         let font =
-            unsafe { CTFont::with_font_descriptor(desc, f64::from(req.size_px), ptr::null()) };
+            unsafe { CTFont::with_font_descriptor(&desc, f64::from(req.size_px), ptr::null()) };
         let glyph = NonNull::from(&req.glyph_id);
         let bounds = unsafe {
             font.bounding_rects_for_glyphs(CTFontOrientation::Horizontal, glyph, ptr::null_mut(), 1)
@@ -120,6 +134,27 @@ impl Impl {
             data,
         }))
     }
+}
+
+fn variation_key(variations: &[Variation]) -> Vec<([u8; 4], u32)> {
+    variations
+        .iter()
+        .map(|variation| (variation.tag, variation.value.to_bits()))
+        .collect()
+}
+
+fn vary(
+    desc: &CFRetained<CTFontDescriptor>,
+    variations: &[Variation],
+) -> CFRetained<CTFontDescriptor> {
+    variations
+        .iter()
+        .fold(desc.clone(), |varied, variation| unsafe {
+            varied.copy_with_variation(
+                &CFNumber::new_i64(i64::from(u32::from_be_bytes(variation.tag))),
+                f64::from(variation.value),
+            )
+        })
 }
 
 fn coverage_in_ink(pixels: &[u8], ink: f64, paper: f64) -> Vec<u8> {

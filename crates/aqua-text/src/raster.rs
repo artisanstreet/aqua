@@ -295,11 +295,6 @@ impl Rasterizer {
             && !entry.has_color()
             && !key.synthetic_italic
             && !entry.synthetic_bold()
-            && entry
-                .location()
-                .coords()
-                .iter()
-                .all(|coord| coord.to_bits() == 0)
             && let Some(native) = self.native.as_mut()
         {
             let req = aqua_fonts_system::raster::NativeRasterRequest {
@@ -309,6 +304,7 @@ impl Rasterizer {
                 subpixel_x: f32::from(key.subpixel) / f32::from(SUBPIXEL_STEPS),
                 prefer_subpixel: true,
                 ink: key.ink,
+                variations: entry.variations(),
             };
             if let Some(glyph) = native.rasterize(&req) {
                 return Some(match glyph {

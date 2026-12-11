@@ -65,6 +65,12 @@ impl Ink {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Variation {
+    pub tag: [u8; 4],
+    pub value: f32,
+}
+
 #[derive(Clone, Copy)]
 pub struct NativeRasterRequest<'a> {
     pub face: &'a crate::FaceBytes,
@@ -73,6 +79,7 @@ pub struct NativeRasterRequest<'a> {
     pub subpixel_x: f32,
     pub prefer_subpixel: bool,
     pub ink: Ink,
+    pub variations: &'a [Variation],
 }
 
 #[cfg(windows)]
@@ -87,12 +94,16 @@ mod platform {
 
     use super::{
         Ink, MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend,
+        Variation,
     };
+
+    type VariedKey = ((usize, u32), Vec<([u8; 4], u32)>);
 
     pub struct Impl {
         factory: IDWriteFactory5,
         loader: IDWriteInMemoryFontFileLoader,
         faces: HashMap<(usize, u32), (IDWriteFontFace, IDWriteFontFile, crate::FaceBytes)>,
+        varied: HashMap<VariedKey, IDWriteFontFace>,
         params: MonitorTextParams,
     }
 
@@ -108,6 +119,7 @@ mod platform {
                     factory,
                     loader,
                     faces: HashMap::new(),
+                    varied: HashMap::new(),
                     params,
                 })
             }
@@ -175,8 +187,49 @@ mod platform {
             }
         }
 
+        fn varied_face(
+            &mut self,
+            bytes: &crate::FaceBytes,
+            variations: &[Variation],
+        ) -> Option<IDWriteFontFace> {
+            let base = self.face(bytes)?;
+            let face_key = (bytes.bytes().as_ptr() as usize, bytes.index());
+            let key = match variations {
+                [] => return Some(base),
+                variations => (
+                    face_key,
+                    variations
+                        .iter()
+                        .map(|variation| (variation.tag, variation.value.to_bits()))
+                        .collect(),
+                ),
+            };
+            if let Some(face) = self.varied.get(&key) {
+                return Some(face.clone());
+            }
+            let (_, file, _) = self.faces.get(&face_key)?;
+            let axes: Vec<DWRITE_FONT_AXIS_VALUE> = variations
+                .iter()
+                .map(|variation| DWRITE_FONT_AXIS_VALUE {
+                    axisTag: DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(variation.tag)),
+                    value: variation.value,
+                })
+                .collect();
+            let face: IDWriteFontFace = unsafe {
+                let factory: IDWriteFactory6 = self.factory.cast().ok()?;
+                let resource = factory.CreateFontResource(file, bytes.index()).ok()?;
+                resource
+                    .CreateFontFace(DWRITE_FONT_SIMULATIONS_NONE, &axes)
+                    .ok()?
+                    .cast()
+                    .ok()?
+            };
+            self.varied.insert(key, face.clone());
+            Some(face)
+        }
+
         pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
-            let face = self.face(req.face)?;
+            let face = self.varied_face(req.face, req.variations)?;
             let use_subpixel = req.prefer_subpixel
                 && self.params.subpixel_rgb
                 && self.params.clear_type_level > 0.0;
@@ -258,6 +311,7 @@ mod platform {
 
     impl Drop for Impl {
         fn drop(&mut self) {
+            self.varied.clear();
             self.faces.clear();
             unsafe {
                 let _ = self.factory.UnregisterFontFileLoader(&self.loader);
@@ -301,6 +355,7 @@ mod platform {
 
     use super::{
         Ink, MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend,
+        Variation,
     };
 
     type FtError = c_int;
@@ -388,6 +443,25 @@ mod platform {
         glyph: *mut FtGlyphSlotRec,
     }
 
+    #[repr(C)]
+    struct FtVarAxis {
+        name: *const c_char,
+        minimum: c_long,
+        default: c_long,
+        maximum: c_long,
+        tag: c_ulong,
+        strid: c_uint,
+    }
+
+    #[repr(C)]
+    struct FtMmVar {
+        num_axis: c_uint,
+        num_designs: c_uint,
+        num_namedstyles: c_uint,
+        axis: *const FtVarAxis,
+        namedstyle: *const c_void,
+    }
+
     struct FtApi {
         _lib: Library,
         init: unsafe extern "C" fn(*mut FtLibrary) -> FtError,
@@ -399,6 +473,9 @@ mod platform {
         set_transform: unsafe extern "C" fn(FtFace, *const c_void, *const FtVector),
         load_glyph: unsafe extern "C" fn(FtFace, c_uint, i32) -> FtError,
         render_glyph: unsafe extern "C" fn(*mut FtGlyphSlotRec, u32) -> FtError,
+        get_mm_var: unsafe extern "C" fn(FtFace, *mut *mut FtMmVar) -> FtError,
+        done_mm_var: unsafe extern "C" fn(FtLibrary, *mut FtMmVar) -> FtError,
+        set_var_design_coordinates: unsafe extern "C" fn(FtFace, c_uint, *const c_long) -> FtError,
     }
 
     impl FtApi {
@@ -446,8 +523,15 @@ mod platform {
                     *render_glyph,
                 );
                 let set_transform = *lib.get(b"FT_Set_Transform\0").ok()?;
+                let get_mm_var = *lib.get(b"FT_Get_MM_Var\0").ok()?;
+                let done_mm_var = *lib.get(b"FT_Done_MM_Var\0").ok()?;
+                let set_var_design_coordinates =
+                    *lib.get(b"FT_Set_Var_Design_Coordinates\0").ok()?;
                 Some(Self {
                     set_transform,
+                    get_mm_var,
+                    done_mm_var,
+                    set_var_design_coordinates,
                     _lib: lib,
                     init,
                     done,
@@ -461,10 +545,16 @@ mod platform {
         }
     }
 
+    struct LoadedFace {
+        face: FtFace,
+        axes: Vec<([u8; 4], c_long)>,
+        _owner: crate::FaceBytes,
+    }
+
     pub struct Impl {
         api: FtApi,
         library: FtLibrary,
-        faces: HashMap<(usize, u32), (FtFace, crate::FaceBytes)>,
+        faces: HashMap<(usize, u32), LoadedFace>,
     }
 
     impl Impl {
@@ -496,8 +586,8 @@ mod platform {
             let data = bytes.bytes();
             let face_index = bytes.index();
             let key = (data.as_ptr() as usize, face_index);
-            if let Some((face, _)) = self.faces.get(&key) {
-                return Some(*face);
+            if let Some(loaded) = self.faces.get(&key) {
+                return Some(loaded.face);
             }
             let mut face: FtFace = std::ptr::null_mut();
             let err = unsafe {
@@ -512,12 +602,70 @@ mod platform {
             if err != 0 || face.is_null() {
                 return None;
             }
-            self.faces.insert(key, (face, bytes.clone()));
+            let axes = self.axes(face);
+            self.faces.insert(
+                key,
+                LoadedFace {
+                    face,
+                    axes,
+                    _owner: bytes.clone(),
+                },
+            );
             Some(face)
+        }
+
+        fn axes(&self, face: FtFace) -> Vec<([u8; 4], c_long)> {
+            let mut master: *mut FtMmVar = std::ptr::null_mut();
+            if unsafe { (self.api.get_mm_var)(face, &mut master) } != 0 || master.is_null() {
+                return Vec::new();
+            }
+            let axes = unsafe {
+                let record = &*master;
+                std::slice::from_raw_parts(record.axis, record.num_axis as usize)
+                    .iter()
+                    .map(|axis| {
+                        let tag = u32::try_from(axis.tag)
+                            .expect("invariant: OpenType axis tags are 32-bit");
+                        (tag.to_be_bytes(), axis.default)
+                    })
+                    .collect()
+            };
+            unsafe {
+                (self.api.done_mm_var)(self.library, master);
+            }
+            axes
+        }
+
+        fn vary(&self, bytes: &crate::FaceBytes, variations: &[Variation]) -> Option<()> {
+            let key = (bytes.bytes().as_ptr() as usize, bytes.index());
+            let loaded = self.faces.get(&key)?;
+            if loaded.axes.is_empty() {
+                return Some(());
+            }
+            let coords: Vec<c_long> = loaded
+                .axes
+                .iter()
+                .map(|(tag, default)| {
+                    variations
+                        .iter()
+                        .find(|variation| variation.tag == *tag)
+                        .map_or(*default, |variation| {
+                            (variation.value * 65536.0).round() as c_long
+                        })
+                })
+                .collect();
+            let count = c_uint::try_from(coords.len()).ok()?;
+            match unsafe {
+                (self.api.set_var_design_coordinates)(loaded.face, count, coords.as_ptr())
+            } {
+                0 => Some(()),
+                _ => None,
+            }
         }
 
         pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
             let face = self.face(req.face)?;
+            self.vary(req.face, req.variations)?;
             let size_26_6 = (req.size_px * 64.0).round() as c_long;
             if unsafe { (self.api.set_char_size)(face, 0, size_26_6, 72, 72) } != 0 {
                 return None;
@@ -589,9 +737,9 @@ mod platform {
 
     impl Drop for Impl {
         fn drop(&mut self) {
-            for (_, (face, _owner)) in self.faces.drain() {
+            for (_, loaded) in self.faces.drain() {
                 unsafe {
-                    let _ = (self.api.done_face)(face);
+                    let _ = (self.api.done_face)(loaded.face);
                 }
             }
             unsafe {

@@ -156,6 +156,7 @@ fn text_in_any_grey_on_any_background_matches_core_text() {
                         size_px: size,
                         subpixel_x: 0.0,
                         prefer_subpixel: true,
+                        variations: &[],
                         ink: rasterizer.ink(pair.text as f32),
                     };
                     let Some(NativeGlyph::Gray(bitmap)) = rasterizer.rasterize(&request) else {

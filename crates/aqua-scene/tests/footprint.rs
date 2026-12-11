@@ -212,3 +212,47 @@ fn every_copy_of_a_text_run_is_placed_at_its_own_origin() {
     assert_eq!((near.x, near.y, near.w, near.h), (13.0, 24.0, 50.0, 20.0));
     assert_eq!((far.x, far.y, far.w, far.h), (303.0, 204.0, 50.0, 20.0));
 }
+
+fn faded(content: DisplayItem) -> (Scene, NodeId) {
+    let mut scene = Scene::new();
+    let fade = scene.insert(DisplayItem::PushOpacity(0.0));
+    scene.insert(content);
+    scene.insert(DisplayItem::PopOpacity);
+    (scene, fade)
+}
+
+#[test]
+fn fading_in_an_svg_repaints_all_of_it() {
+    let face = Rect {
+        x: 120.0,
+        y: 60.0,
+        w: 84.0,
+        h: 34.0,
+    };
+    let (mut scene, fade) = faded(DisplayItem::SvgMask {
+        bounds: face,
+        source: std::sync::Arc::from("<svg/>"),
+        tint: None,
+        opacity: 1.0,
+    });
+    let before = Footprints::of_scene(&scene, &no_ink);
+    scene.update(fade, DisplayItem::PushOpacity(1.0));
+    let after = Footprints::of_scene(&scene, &no_ink);
+    let set = damage(&before, &after);
+    assert!(!set.full, "{set:?}");
+    assert!(covers(&set, face), "{:?}", set.damage);
+}
+
+#[test]
+fn fading_unmeasured_text_redraws_the_frame() {
+    let (mut scene, fade) = faded(DisplayItem::Text {
+        at: [10.0, 10.0],
+        run: TextRun { id: 3, revision: 1 },
+        color: Oklch::WHITE,
+        opacity: 1.0,
+    });
+    let before = Footprints::of_scene(&scene, &no_ink);
+    scene.update(fade, DisplayItem::PushOpacity(1.0));
+    let after = Footprints::of_scene(&scene, &no_ink);
+    assert!(damage(&before, &after).full);
+}

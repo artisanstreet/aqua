@@ -692,7 +692,7 @@ impl Container {
         let children = std::mem::take(&mut self.children);
         let bindings = std::mem::take(&mut self.bindings);
         Element {
-            kind: ElementKind::Box(self.into()),
+            kind: ElementKind::Box(std::boxed::Box::new(self.into())),
             key: None,
             role: None,
             collection_semantics: None,
@@ -3217,7 +3217,7 @@ impl std::fmt::Debug for Element {
 
 /// Retained content of an [`Element`] (the builder structs double as props).
 enum ElementKind {
-    Box(BoxProperties),
+    Box(std::boxed::Box<BoxProperties>),
     Text(std::boxed::Box<Text>),
     Media(std::boxed::Box<Media>),
     Scroll(std::boxed::Box<Scroll>),

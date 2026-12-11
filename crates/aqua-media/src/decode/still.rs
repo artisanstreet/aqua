@@ -12,7 +12,10 @@ pub const MAX_SOURCE_PIXELS: u64 = 128 * 1024 * 1024;
 pub const MAX_DETAIL_PIXELS: u64 = 32 * 1024 * 1024;
 
 const SERIAL_PIXELS: u64 = 32 * 1024 * 1024;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 const DECODER_THREADS: usize = 8;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+const DECODER_THREADS: usize = 1;
 const DETAIL_STEPS: u32 = 10;
 const AVIF_BRANDS: [&[u8; 4]; 2] = [b"avif", b"avis"];
 const HEIC_BRANDS: [&[u8; 4]; 10] = [
@@ -159,9 +162,12 @@ fn extent(bytes: &[u8], format: StillFormat) -> Result<(u32, u32), MediaError> {
         (_, Some(container)) => ImageReader::with_format(Cursor::new(bytes), container)
             .into_dimensions()
             .map_err(failed),
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         (StillFormat::Avif, _) => {
             aqua_avif::dimensions(bytes).map_err(|error| MediaError::Decode(error.to_string()))
         }
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        (StillFormat::Avif, _) => Err(MediaError::UnsupportedFormat),
         _ => heic_rs::probe(bytes)
             .map(|info| (info.width, info.height))
             .map_err(|error| MediaError::Decode(truncate(error.to_string()))),
@@ -193,9 +199,12 @@ fn load(bytes: &[u8], format: StillFormat) -> Result<DynamicImage, MediaError> {
             image.apply_orientation(orientation);
             Ok(image)
         }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         (StillFormat::Avif, _) => aqua_avif::decode(bytes, MAX_SOURCE_PIXELS)
             .map_err(|error| MediaError::Decode(error.to_string()))
             .and_then(|image| rgba(image.width, image.height, image.pixels)),
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        (StillFormat::Avif, _) => Err(MediaError::UnsupportedFormat),
         _ => heic_rs::decode(bytes, &heic_options())
             .map_err(|error| MediaError::Decode(truncate(error.to_string())))
             .and_then(|image| rgba(image.width, image.height, image.data)),

@@ -4,8 +4,8 @@ use aqua_core::geometry::Rect;
 use aqua_graph::slug::{self, texel_position};
 use aqua_graph::tone::{premultiplied_luminance, ToneCurve};
 use aqua_graph::{
-    Extent, GlyphInstance, ImageInstance, ImageMask, SlugInstance, TextureFormat, TextureHandle,
-    TextureRef,
+    Extent, GlyphInstance, ImageInstance, ImageMask, SlugInstance, SlugShimmer, TextureFormat,
+    TextureHandle, TextureRef,
 };
 
 use crate::raster::{over, Layer, Pixel, Placement};
@@ -270,7 +270,7 @@ fn mask_texel(texture: &RefTexture, x: f32, y: f32) -> f32 {
     }
 }
 
-fn mask_cover(texture: &RefTexture, mask: ImageMask, px: f32, py: f32) -> f32 {
+pub fn mask_cover(texture: &RefTexture, mask: ImageMask, px: f32, py: f32) -> f32 {
     let shifted = (
         px * mask.scale[0] + mask.offset[0] - 0.5,
         py * mask.scale[1] + mask.offset[1] - 0.5,
@@ -343,12 +343,38 @@ pub fn draw_images(layer: &mut Layer, textures: &Textures, instances: &[ImageIns
     }
 }
 
+fn shimmered(color: [f32; 4], rows: &[f32; 20], px: f32) -> [f32; 4] {
+    let (target, origin, inv_width, width, start) = (
+        [rows[0], rows[1], rows[2]],
+        rows[4],
+        rows[5],
+        rows[6],
+        rows[7],
+    );
+    if width <= 0.0 {
+        return color;
+    }
+    let offset = ((px - origin) * inv_width - start) / width;
+    let strength = (offset / 0.4).min((1.0 - offset) / 0.4).clamp(0.0, 1.0) * 0.55;
+    let alpha = color[3];
+    let mixed: [f32; 3] = std::array::from_fn(|i| {
+        let straight = match alpha > 0.0 {
+            true => color[i] / alpha,
+            false => 0.0,
+        };
+        (straight + (target[i] - straight) * strength) * alpha
+    });
+    [mixed[0], mixed[1], mixed[2], alpha]
+}
+
 pub fn draw_slug(
     layer: &mut Layer,
     store: &RefTexture,
     instances: &[SlugInstance],
+    shimmer: Option<SlugShimmer>,
     tone: ToneCurve,
 ) {
+    let rows = shimmer.map(|shimmer| shimmer.matrix_rows());
     let fetch = |index: u32| store.float_texel(index);
     for glyph in instances {
         let Some(inverse) = glyph.linear.inverse() else {
@@ -376,7 +402,13 @@ pub fn draw_slug(
                 }
                 let coverage = slug::coverage(fetch, glyph.glyph, em, pixels_per_em);
                 let (sampled, cover) = match paint {
-                    0 => (color, tone.alpha(coverage, luminance)),
+                    0 => match &rows {
+                        Some(rows) => {
+                            let swept = shimmered(color, rows, px);
+                            (swept, tone.alpha(coverage, premultiplied_luminance(swept)))
+                        }
+                        None => (color, tone.alpha(coverage, luminance)),
+                    },
                     _ => {
                         let sampled = aqua_graph::curve_paint::sample(fetch, paint, em);
                         (std::array::from_fn(|i| sampled[i] * color[i]), coverage)

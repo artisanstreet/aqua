@@ -1,5 +1,3 @@
-enable dual_source_blending;
-
 struct Frame {
     viewport: vec2<f32>,
     opacity: f32,
@@ -162,18 +160,4 @@ fn shade_image(i: ImageOut) -> ShadedImage {
 fn ps_image(i: ImageOut) -> @location(0) vec4<f32> {
     let s = shade_image(i);
     return s.color * s.weight;
-}
-
-struct ReplaceOut {
-    @location(0) @blend_src(0) color: vec4<f32>,
-    @location(0) @blend_src(1) weight: vec4<f32>,
-}
-
-@fragment
-fn ps_image_replace(i: ImageOut) -> ReplaceOut {
-    let s = shade_image(i);
-    var o: ReplaceOut;
-    o.color = s.color * s.weight;
-    o.weight = vec4<f32>(s.weight);
-    return o;
 }

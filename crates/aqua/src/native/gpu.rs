@@ -304,6 +304,20 @@ impl WindowHandle {
         }
     }
 
+    fn trim_driver(&mut self) {
+        let trim = gpu::hal::budget::Trim {
+            shrink_upload_ring: true,
+            free_transients: false,
+            evict_idle_resources: true,
+        };
+        #[cfg(windows)]
+        if let Err(error) = self.hub.backend.borrow_mut().trim(trim) {
+            eprintln!("aqua: driver trim failed: {error}");
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.hub.backend.borrow_mut().trim(trim);
+    }
+
     fn print_ledger(&self, label: &str) {
         let backend = self.hub.backend.borrow();
         #[cfg(windows)]
@@ -852,6 +866,7 @@ struct WindowTarget {
     announced: bool,
     viewport: Option<(aqua_core::Size, f32)>,
     settle_at: Option<WallInstant>,
+    startup_trim_at: Option<WallInstant>,
 }
 
 impl WindowTarget {
@@ -947,16 +962,26 @@ impl FrameTarget for WindowTarget {
     }
 
     fn maintenance_in(&self) -> Option<Duration> {
-        let settle = self
-            .settle_at
-            .map(|at| at.saturating_duration_since(WallInstant::now()));
+        let now = WallInstant::now();
+        let settle = self.settle_at.map(|at| at.saturating_duration_since(now));
+        let trim = self
+            .startup_trim_at
+            .map(|at| at.saturating_duration_since(now));
         let owed = self.frames.backend().owed_frame_in(self.surface);
-        [settle, owed].into_iter().flatten().min()
+        [settle, trim, owed].into_iter().flatten().min()
     }
 
     fn maintenance(&mut self) -> bool {
-        self.settle_at = None;
-        self.frames.backend_mut().settle_surface(self.surface)
+        let now = WallInstant::now();
+        if self.startup_trim_at.is_some_and(|at| at <= now) {
+            self.startup_trim_at = None;
+            self.frames.backend_mut().trim_driver();
+        }
+        if self.settle_at.is_some_and(|at| at <= now) {
+            self.settle_at = None;
+            return self.frames.backend_mut().settle_surface(self.surface);
+        }
+        false
     }
 
     fn animation_interval(&self, fallback: Duration) -> Duration {
@@ -1028,6 +1053,7 @@ fn window_frames(
         .with_memory_plot(WindowHandle::plot_memory)
         .with_maintenance(move |backend: &mut WindowHandle| {
             backend.settle_surfaces();
+            backend.trim_driver();
             saver.save(backend.pipeline_cache());
             backend.report_memory();
             persist::save_fallback_index(&fonts);
@@ -1102,6 +1128,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
+                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
             };
             target.deliver_composition();
             Ok(Box::new(target) as Box<dyn FrameTarget>)
@@ -1165,6 +1192,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
+                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
             };
             Ok(Box::new(target) as Box<dyn FrameTarget>)
         })
@@ -1245,6 +1273,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
+                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
             };
             Ok(Box::new(target) as Box<dyn FrameTarget>)
         })

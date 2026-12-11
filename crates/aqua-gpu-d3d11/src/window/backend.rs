@@ -523,8 +523,8 @@ impl WindowBackend {
         let (Some(core), Some(gpu)) = (self.core.as_ref(), self.gpu.as_mut()) else {
             return Err(no_device());
         };
-        let freed = gpu.renderer.trim(trim);
-        if trim.free_transients {
+        let freed = gpu.renderer.trim(trim)?;
+        if trim.free_transients || trim.evict_idle_resources {
             gpu.textures.drain_pool();
         }
         if trim.evict_idle_resources {

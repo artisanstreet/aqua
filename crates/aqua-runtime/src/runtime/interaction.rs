@@ -117,6 +117,7 @@ struct RangePress {
     node: NodeId,
     range: aqua_text::TextInteractionRange,
     pointer: aqua_core::PointerEvent,
+    button: PointerButton,
     dragged: bool,
 }
 
@@ -349,7 +350,11 @@ impl Runtime {
 
     pub(super) fn handle_inline_input(&mut self, event: &InputEvent) -> bool {
         match event {
-            InputEvent::PointerDown(pointer, PointerButton::Primary) => {
+            InputEvent::PointerDown(
+                pointer,
+                button @ (PointerButton::Primary | PointerButton::Middle),
+            ) => {
+                let button = *button;
                 self.interaction.range_press =
                     hit_test(&self.tree, pointer.position).and_then(|node| {
                         let repeated = self.interaction.click.is_some_and(|click| {
@@ -369,9 +374,11 @@ impl Runtime {
                                 node,
                                 range,
                                 pointer: *pointer,
+                                button,
                                 dragged: false,
                             })
                     });
+                return button == PointerButton::Middle && self.interaction.range_press.is_some();
             }
             InputEvent::PointerMove(pointer) => {
                 if let Some(press) = &mut self.interaction.range_press
@@ -383,13 +390,13 @@ impl Runtime {
                         >= 3.0;
                 }
             }
-            InputEvent::PointerUp(pointer, PointerButton::Primary) => {
-                let Some(press) = self
-                    .interaction
-                    .range_press
-                    .take()
-                    .filter(|press| press.pointer.contact == pointer.contact)
-                else {
+            InputEvent::PointerUp(
+                pointer,
+                button @ (PointerButton::Primary | PointerButton::Middle),
+            ) => {
+                let Some(press) = self.interaction.range_press.take().filter(|press| {
+                    press.pointer.contact == pointer.contact && press.button == *button
+                }) else {
                     return false;
                 };
                 if press.dragged

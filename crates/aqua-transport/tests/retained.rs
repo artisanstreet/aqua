@@ -129,6 +129,14 @@ fn ambiguous_duplicate_programs_and_changed_shader_contracts_are_replanned() {
     };
     spec.hlsl.push('\n');
     assert!(reuse(&mut cache, &changed).is_none());
+
+    store(&mut cache, &shader(0.0));
+    let mut isolated = shader(0.0);
+    let PaintCommand::PushCustomEffect { spec, .. } = &mut isolated[0] else {
+        unreachable!()
+    };
+    spec.isolate_backdrop = true;
+    assert!(reuse(&mut cache, &isolated).is_none());
 }
 
 #[test]
@@ -166,6 +174,32 @@ fn resizing_theme_text_tone_and_backend_limits_invalidate_retained_plans() {
             .reuse(extent, clear, tone, limits, &commands)
             .is_none());
     }
+}
+
+#[test]
+fn a_retained_plan_is_handed_out_for_in_place_updates_only_for_its_own_target() {
+    let mut cache = RetainedPlan::default();
+    let extent = Extent::new(64, 64);
+    let limits = PlanLimits::default();
+    assert!(cache.get_mut(extent, Oklch::BLACK, limits).is_none());
+    store(&mut cache, &[block(0.0)]);
+    assert!(cache
+        .get_mut(Extent::new(128, 64), Oklch::BLACK, limits)
+        .is_none());
+    assert!(cache
+        .get_mut(extent, Oklch::new(0.4, 0.0, 0.0), limits)
+        .is_none());
+    assert!(cache
+        .get_mut(
+            extent,
+            Oklch::BLACK,
+            PlanLimits {
+                bindless: !limits.bindless,
+                ..limits
+            },
+        )
+        .is_none());
+    assert!(cache.get_mut(extent, Oklch::BLACK, limits).is_some());
 }
 
 #[test]

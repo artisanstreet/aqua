@@ -27,9 +27,19 @@ pub fn find_msl(name: &str) -> Option<&'static Blob> {
     MSL.iter().find(|blob| blob.name == name)
 }
 
+pub fn find_wgsl(name: &str) -> Option<&'static str> {
+    WGSL.iter()
+        .find(|(entry, _)| *entry == name)
+        .map(|(_, source)| *source)
+}
+
 pub fn compiled(entry: &'static str) -> aqua_core::shader::CompiledShader {
     aqua_core::shader::CompiledShader {
         entry: find_msl(entry).map_or(entry, |blob| blob.symbol),
+        #[cfg(target_arch = "wasm32")]
+        wgsl: find_wgsl(entry).unwrap_or(""),
+        #[cfg(not(target_arch = "wasm32"))]
+        wgsl: "",
         dxbc: find_dxbc(entry).map_or(&[][..], |blob| blob.bytes),
         spirv: find_spirv(entry).map_or(&[][..], |blob| blob.bytes),
         msl: find_msl(entry).map_or("", |blob| {

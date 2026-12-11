@@ -1,23 +1,3 @@
-//! Independent black-box conformance for Aqua collections (`List`/`Table`).
-//!
-//! Ownership: this file is owned by the collections-conformance worker. It
-//! exercises ONLY the public `Aqua` factory APIs (`Aqua::List`, `Aqua::Table`,
-//! `Aqua::Column`, `fr`, `px`) through the real `UiApp` frame pipeline
-//! (`mount` / `refresh` / `sync` / `build_frame` / `handle_input`).
-//! No production code or peer tests are touched here.
-//!
-//! API basis: `aqua_ui::collection` (builders + sources, single source) as
-//! re-exported by the `aqua` facade. Header factories are closures
-//! (`Fn() -> Element`); tracks are `px(..)` / `pct(..)` / `fr(..)`; exact
-//! `CollectionError` variants are NOT matched (the seam dedup is still owned
-//! by the API worker) — invalid inputs are asserted to *surface loudly*
-//! (mount/layout/frame `Err` or `build_error`), never to vanish or panic.
-//!
-//! Status: runtime realization (`View::compute_layout` collection support)
-//! is still mid-edit, so virtualized-behavior tests are expected to fail
-//! until the parent freeze. Findings are recorded honestly in
-//! `docs/COLLECTION_VALIDATION.md`.
-
 use std::cell::Cell;
 use std::rc::Rc;
 

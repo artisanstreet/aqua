@@ -1,11 +1,3 @@
-//! Verification: explicit reactive updates, disposal, and coherent batching.
-//!
-//! Black-box tests against the public `aqua-reactive` API (`Runtime`,
-//! `Scope`, signals). They assert the design contract from
-//! `GUI_FRAMEWORK_DESIGN.md`: explicit declared inputs only (no implicit
-//! subscription), glitch-free propagation, coarse coherent batches, and
-//! cascade disposal that returns live counters to baseline.
-
 use std::cell::RefCell;
 use std::rc::Rc;
 

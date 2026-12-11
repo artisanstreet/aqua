@@ -183,12 +183,16 @@ impl<'a> Frame<'a> {
                 );
                 Ok(())
             }
-            PassKind::Slug { store, instances } => {
+            PassKind::Slug {
+                store,
+                instances,
+                shimmer,
+            } => {
                 let store = self
                     .persistent
                     .get(*store)
                     .ok_or_else(|| failure(format!("unknown slug store {}", store.0)))?;
-                draw_slug(target, store, instances, self.plan.text_tone);
+                draw_slug(target, store, instances, *shimmer, self.plan.text_tone);
                 Ok(())
             }
             PassKind::Images { instances } => {
@@ -200,7 +204,26 @@ impl<'a> Frame<'a> {
                             })?;
                             draw_images(target, self.persistent, std::slice::from_ref(image));
                         }
-                        source => draw_image(target, self.read(source)?, image),
+                        source => {
+                            let mask = match image.mask {
+                                Some(
+                                    mask @ aqua_graph::ImageMask {
+                                        source: TextureRef::Persistent(handle),
+                                        ..
+                                    },
+                                ) => Some((
+                                    self.persistent.get(handle).ok_or_else(|| {
+                                        failure(format!("unknown mask texture {}", handle.0))
+                                    })?,
+                                    mask,
+                                )),
+                                Some(_) => {
+                                    return Err(failure("image masks must be persistent textures"))
+                                }
+                                None => None,
+                            };
+                            draw_image(target, self.read(source)?, image, mask)
+                        }
                     }
                 }
                 Ok(())

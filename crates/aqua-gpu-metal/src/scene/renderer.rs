@@ -998,6 +998,13 @@ fn draws<'a>(
                 ),
                 _ => (Kind::Slug, tone),
             };
+            let shimmer = match kind {
+                PassKind::Slug {
+                    shimmer: Some(shimmer),
+                    ..
+                } => Some(shimmer.matrix_rows()),
+                _ => None,
+            };
             vec![single(
                 pipelines.get(pipeline_kind, format)?,
                 constants(
@@ -1006,7 +1013,7 @@ fn draws<'a>(
                     tone.ratios(),
                     [tone.contrast(), 0.0, 0.0, 0.0],
                     source_extent,
-                    None,
+                    shimmer.as_ref(),
                 ),
                 Vertices::One(base + offset),
                 count,

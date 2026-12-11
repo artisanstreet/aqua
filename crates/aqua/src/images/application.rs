@@ -33,7 +33,7 @@ pub struct ManagedUiApp {
     _subscription: super::ImageSubscription,
     chrome: Option<crate::app::ChromeAppearance>,
     states: HashMap<Option<AquaWindowId>, ImageState>,
-    images_plotted: Option<std::time::Instant>,
+    images_plotted: Option<web_time::Instant>,
 }
 
 const IMAGE_PLOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -246,7 +246,8 @@ impl ImageState {
                     }
                 }
                 DisplayItem::PushClip { bounds, .. }
-                | DisplayItem::PushRoundedClip { bounds, .. } => {
+                | DisplayItem::PushRoundedClip { bounds, .. }
+                | DisplayItem::PushPathClip { bounds, .. } => {
                     clips.push(clips.last().unwrap().intersect(world(*bounds)))
                 }
                 DisplayItem::PopClip => {
@@ -606,7 +607,7 @@ impl ManagedUiApp {
         if !(due && crate::profile::plotting()) {
             return;
         }
-        self.images_plotted = Some(std::time::Instant::now());
+        self.images_plotted = Some(web_time::Instant::now());
         let memory = self.images.memory();
         let resident = self
             .states

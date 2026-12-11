@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::io::Write as _;
 use std::sync::Mutex;
-use std::time::Instant;
+use web_time::Instant;
 
 use aqua_protocol::probe::{Metric, Phase};
 
@@ -59,8 +59,8 @@ fn millis(nanos: u64) -> f64 {
 
 pub fn spike_line(config: &Config, frame: &Finished, sequence: u64) -> String {
     let elapsed = config.origin.elapsed().as_secs_f64() * 1000.0;
-    let unix_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let unix_ms = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     let heap = frame.total_heap();
     let mut line = String::with_capacity(512);

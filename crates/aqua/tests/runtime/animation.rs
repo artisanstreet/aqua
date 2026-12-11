@@ -59,6 +59,7 @@ fn unchanged_scenes_do_not_stop_application_animation() {
         title: String::new(),
         inner_size: LogicalSize::new(100.0, 100.0),
         scale_factor: 1.0,
+        zoom: 1.0,
         focused: true,
         visible: true,
         occluded: false,

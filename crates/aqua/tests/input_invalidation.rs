@@ -56,6 +56,7 @@ fn input_reports_new_invalidations_even_when_tree_is_already_dirty() {
             title: String::new(),
             inner_size: LogicalSize::new(100.0, 100.0),
             scale_factor: 1.0,
+            zoom: 1.0,
             focused: false,
             visible: true,
             occluded: false,

@@ -153,6 +153,7 @@ impl<A: Application + 'static> Host<A> {
             title: options.title.clone(),
             inner_size: inner,
             scale_factor: scale,
+            zoom: 1.0,
             focused: false,
             visible: true,
             occluded: false,

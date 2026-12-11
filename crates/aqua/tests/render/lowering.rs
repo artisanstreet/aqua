@@ -709,7 +709,7 @@ fn outline_text_raster_mode_lowers_with_exact_glyph_coverage() {
     let scene = app.scene();
     let mut lowering = Lowering::new(fonts, runs);
     let native = lowered(&mut lowering, scene).text_tone;
-    assert_ne!(native, ToneCurve::EXACT);
+    assert_eq!(native == ToneCurve::EXACT, cfg!(target_os = "macos"));
     lowering.set_text_raster(TextRasterMode::Outline);
     assert_eq!(lowered(&mut lowering, scene).text_tone, ToneCurve::EXACT);
     lowering.set_text_raster(TextRasterMode::PlatformDefault);

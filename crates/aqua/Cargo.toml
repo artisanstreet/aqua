@@ -53,6 +53,7 @@ aqua-a11y-atspi = { path = "../aqua-a11y-atspi" }
 aqua-portal = { path = "../aqua-portal" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.5"
 aqua-ime-appkit = { path = "../aqua-ime-appkit" }
 aqua-shell-appkit = { path = "../aqua-shell-appkit" }
 aqua-a11y-ax = { path = "../aqua-a11y-ax" }

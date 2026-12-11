@@ -648,15 +648,38 @@ fn tick_slots(slots: &mut Vec<Slot>, now: WallInstant) -> Option<WallInstant> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+enum Turn {
+    Shutdown,
+    Wait {
+        now: WallInstant,
+        next: Option<WallInstant>,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn serve(shared: &Shared) {
     crate::native::raise_thread_priority();
     let mut slots: Vec<Slot> = Vec::new();
-    while !apply_controls(shared, &mut slots) {
-        let now = WallInstant::now();
-        match tick_slots(&mut slots, now) {
-            Some(at) if at <= now => {}
-            Some(at) => shared.signal.wait(Some(at - now)),
-            None => shared.signal.wait(None),
+    loop {
+        match crate::native::autorelease_scope(|| turn(shared, &mut slots)) {
+            Turn::Shutdown => break,
+            Turn::Wait { now, next } => match next {
+                Some(at) if at <= now => {}
+                Some(at) => shared.signal.wait(Some(at - now)),
+                None => shared.signal.wait(None),
+            },
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn turn(shared: &Shared, slots: &mut Vec<Slot>) -> Turn {
+    if apply_controls(shared, slots) {
+        return Turn::Shutdown;
+    }
+    let now = WallInstant::now();
+    Turn::Wait {
+        now,
+        next: tick_slots(slots, now),
     }
 }

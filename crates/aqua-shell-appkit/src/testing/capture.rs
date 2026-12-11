@@ -3,6 +3,8 @@ use crate::window::Window;
 use image::RgbaImage;
 use std::process::Command;
 
+const SRGB_PROFILE: &str = "/System/Library/ColorSync/Profiles/sRGB Profile.icc";
+
 fn screencapture(label: &str, args: &[String]) -> RgbaImage {
     let path = std::env::temp_dir().join(format!(
         "aqua-appkit-capture-{}-{label}.png",
@@ -17,6 +19,18 @@ fn screencapture(label: &str, args: &[String]) -> RgbaImage {
     assert!(
         status.success(),
         "screencapture {args:?} failed with {status}"
+    );
+    let matched = Command::new("sips")
+        .args(["--matchTo", SRGB_PROFILE])
+        .arg(&path)
+        .output()
+        .expect("sips runs on macOS");
+    assert!(
+        matched.status.success(),
+        "sips --matchTo sRGB on {} failed with {}: {}",
+        path.display(),
+        matched.status,
+        String::from_utf8_lossy(&matched.stderr)
     );
     let image = image::open(&path)
         .expect("screencapture writes a PNG")

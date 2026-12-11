@@ -26,6 +26,7 @@ fn observed(id: u64) -> ObservedWindowState {
         title: format!("test-{id}"),
         inner_size: LogicalSize::new(800.0, 600.0),
         scale_factor: 1.0,
+        zoom: 1.0,
         focused: false,
         visible: true,
         occluded: false,

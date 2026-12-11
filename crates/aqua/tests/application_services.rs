@@ -65,6 +65,7 @@ fn setup(request: Option<WindowRequest>) -> (Aqua, Consumer, AquaWindowId) {
         title: "Editor".into(),
         inner_size: LogicalSize::new(1000.0, 700.0),
         scale_factor: 1.0,
+        zoom: 1.0,
         focused: false,
         visible: false,
         occluded: false,

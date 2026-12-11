@@ -122,6 +122,9 @@ pub(crate) fn matches_reference(
 }
 
 fn presents_and_matches(preference: AdapterPreference, label: &str) {
+    if !crate::desktop::require_presents(label) {
+        return;
+    }
     let mut backend = backend(preference);
     let window = TestWindow::open(520, 340);
     let (id, extent) = open(&mut backend, &window);
@@ -204,6 +207,9 @@ fn warp_window_survives_repeated_resizes() {
 
 #[test]
 fn damage_ages_follow_the_two_buffer_swapchain() {
+    if !crate::desktop::require_presents("damage_ages_follow_the_two_buffer_swapchain") {
+        return;
+    }
     let mut backend = backend(AdapterPreference::Warp);
     let window = TestWindow::open(400, 300);
     let (id, extent) = open(&mut backend, &window);

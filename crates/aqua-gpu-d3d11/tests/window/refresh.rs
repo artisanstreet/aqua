@@ -12,6 +12,9 @@ const FRAMES: usize = 180;
 const ATTEMPTS: usize = 3;
 
 fn paced(preference: AdapterPreference, label: &str) {
+    if !crate::desktop::require_presents(label) {
+        return;
+    }
     let mut failure = String::new();
     for attempt in 0..ATTEMPTS {
         match paced_once(preference, label) {

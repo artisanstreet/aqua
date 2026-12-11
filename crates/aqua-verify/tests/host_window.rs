@@ -24,6 +24,8 @@ use windows::Win32::Foundation::{HWND, LUID};
 use windows::Win32::Graphics::Dxgi::{IDXGIAdapter1, IDXGIOutput};
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTOPRIMARY};
 
+#[path = "support/desktop.rs"]
+mod desktop;
 #[path = "support/exclusive.rs"]
 mod exclusive;
 #[path = "support/ui.rs"]
@@ -295,6 +297,11 @@ fn gate(label: &str, outcome: &Outcome, budget: MemoryBudget) {
 
 #[test]
 fn the_editor_workload_through_the_full_host_stays_inside_the_windowed_budget() {
+    if !desktop::require_presents(
+        "the_editor_workload_through_the_full_host_stays_inside_the_windowed_budget",
+    ) {
+        return;
+    }
     if let Some(outcome) = run(AdapterPreference::HighPerformance, true) {
         gate("high performance", &outcome, HOST_WINDOWED);
     }
@@ -302,6 +309,10 @@ fn the_editor_workload_through_the_full_host_stays_inside_the_windowed_budget() 
 
 #[test]
 fn the_editor_workload_through_the_full_host_does_not_grow_on_warp() {
+    if !desktop::require_presents("the_editor_workload_through_the_full_host_does_not_grow_on_warp")
+    {
+        return;
+    }
     let outcome = run(AdapterPreference::Warp, false).expect("WARP must present");
     report("warp", &outcome);
     steady("warp", &outcome, SOFTWARE_STEADY_GROWTH);

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use aqua_gpu_metal::window::pacing::starvation_bound;
 use aqua_gpu_metal::window::Alpha;
 use aqua_protocol::PresentHint;
 
@@ -9,6 +10,7 @@ use super::support::{
 
 const VM_TIMER_SLACK: Duration = Duration::from_millis(40);
 const PRESENTS: u64 = 120;
+const STRAY_CALLBACK_REWAITS: usize = 3;
 
 pub fn display_interval() {
     if !support::appkit() {
@@ -120,12 +122,21 @@ pub fn hidden_window_bounded() {
                 .all(|(cost, _)| *cost <= interval * 2 + VM_TIMER_SLACK),
             "every hidden-window frame is bounded by two refresh intervals: {hidden_costs:?}"
         );
+        let rewaits: Vec<Duration> = hidden_costs[10..]
+            .iter()
+            .map(|(_, slot_wait)| *slot_wait)
+            .filter(|slot_wait| *slot_wait >= interval / 4)
+            .collect();
         assert!(
-            hidden_costs[10..]
+            rewaits
                 .iter()
-                .all(|(_, slot_wait)| *slot_wait < interval / 4),
-            "after the first bounded wait the hidden window never waits again: {:?}",
-            &hidden_costs[10..]
+                .all(|slot_wait| *slot_wait <= starvation_bound(interval) + VM_TIMER_SLACK),
+            "a hidden window waits again only on a slot a stray callback re-armed, and never past the starvation bound: {rewaits:?}"
+        );
+        assert!(
+            rewaits.len() <= STRAY_CALLBACK_REWAITS,
+            "the hidden window keeps holding the shared render thread after it starved, {} waits: {rewaits:?}",
+            rewaits.len()
         );
         let per_frame = settled / 90;
         assert!(

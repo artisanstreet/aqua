@@ -41,20 +41,24 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Keep the build in the runner's warm target directory
+        if: runner.environment == 'self-hosted'
+        run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment != 'self-hosted'
         with:
           targets: ${{ runner.os == 'Linux' && 'x86_64-pc-windows-gnu,aarch64-apple-darwin' || runner.os == 'Windows' && 'x86_64-pc-windows-gnu' || '' }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.19.0
       - name: Compile through sccache
-        if: env.AWS_ACCESS_KEY_ID != ''
+        if: env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
         run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
       - name: Linux desktop dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && runner.environment != 'self-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwayland-dev libxkbcommon-dev pkg-config mesa-vulkan-drivers libvulkan-dev \
@@ -254,7 +258,7 @@ jobs:
         with:
           version: v0.19.0
       - name: Compile through sccache
-        if: env.AWS_ACCESS_KEY_ID != ''
+        if: env.AWS_ACCESS_KEY_ID != '' && runner.environment != 'self-hosted'
         run: echo "RUSTC_WRAPPER=$SCCACHE_PATH" >> "$GITHUB_ENV"
       - *lunarg-cache
       - *lunarg-install

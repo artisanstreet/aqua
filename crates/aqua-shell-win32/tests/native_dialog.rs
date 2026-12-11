@@ -8,8 +8,8 @@ mod scripted {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumChildWindows, FindWindowW, GetClassNameW, GetDlgCtrlID, PostMessageW, BM_CLICK,
-        WM_COMMAND,
+        EnumChildWindows, FindWindowW, GetClassNameW, GetDlgCtrlID, IsWindow, PostMessageW,
+        BM_CLICK, WM_COMMAND,
     };
 
     const IDOK: usize = 1;
@@ -63,22 +63,32 @@ mod scripted {
         search.found
     }
 
+    fn press(dialog: HWND, button: usize) -> windows::core::Result<()> {
+        match find_button(dialog, button) {
+            Some(control) => unsafe { PostMessageW(Some(control), BM_CLICK, WPARAM(0), LPARAM(0)) },
+            None => unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(button), LPARAM(0)) },
+        }
+    }
+
+    fn open(dialog: HWND) -> bool {
+        unsafe { IsWindow(Some(dialog)) }.as_bool()
+    }
+
+    fn press_until_closed(dialog: HWND, button: usize, within: Duration) -> bool {
+        let started = Instant::now();
+        while started.elapsed() < within && open(dialog) {
+            if let Err(error) = press(dialog, button) {
+                assert!(!open(dialog), "pressing the open dialog failed: {error}");
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        !open(dialog)
+    }
+
     fn script(title: &str, button: usize) -> std::thread::JoinHandle<bool> {
         let title = title.to_owned();
         std::thread::spawn(move || match find_dialog(&title, Duration::from_secs(20)) {
-            Some(dialog) => {
-                std::thread::sleep(Duration::from_millis(400));
-                match find_button(dialog, button) {
-                    Some(control) => {
-                        unsafe { PostMessageW(Some(control), BM_CLICK, WPARAM(0), LPARAM(0)) }
-                            .is_ok()
-                    }
-                    None => {
-                        unsafe { PostMessageW(Some(dialog), WM_COMMAND, WPARAM(button), LPARAM(0)) }
-                            .is_ok()
-                    }
-                }
-            }
+            Some(dialog) => press_until_closed(dialog, button, Duration::from_secs(20)),
             None => false,
         })
     }
@@ -111,7 +121,10 @@ mod scripted {
             pump();
             std::thread::sleep(Duration::from_millis(10));
         };
-        assert!(driver.join().expect("driver"), "dialog never appeared");
+        assert!(
+            driver.join().expect("driver"),
+            "the dialog never appeared or never closed"
+        );
         owner.destroy();
         result.expect("dialog result")
     }

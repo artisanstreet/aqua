@@ -33,6 +33,7 @@ fn scene(run: &TextRun, origin: [f32; 2], transform: Transform2D) -> Scene {
     let mut scene = Scene::new();
     scene.insert(DisplayItem::PushTransform(transform));
     scene.insert(DisplayItem::Text {
+        gradient: None,
         at: origin,
         run: run.clone(),
         color: Oklch::from_srgb8(255, 255, 255, 1.0),

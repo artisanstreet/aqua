@@ -1034,6 +1034,7 @@ fn swept_label(fonts: &SharedFonts, runs: &SharedRuns) -> impl Fn(f32) -> Displa
     layout.layout(&mut fonts.lock());
     let (id, revision) = runs.lock().insert(layout);
     move |x| DisplayItem::Text {
+        gradient: None,
         at: [x, 0.0],
         run: aqua_core::scene::TextRun { id: id.0, revision },
         color: Oklch::WHITE,

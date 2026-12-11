@@ -401,6 +401,7 @@ impl Showcase {
 
     fn text_item(&self, at: [f32; 2], run: (RunId, u64)) -> DisplayItem {
         DisplayItem::Text {
+            gradient: None,
             at,
             run: TextRun {
                 id: run.0 .0,

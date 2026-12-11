@@ -122,6 +122,7 @@ pub fn shadow(
 
 pub fn glyph_run(glyphs: &[(Rect, Rect, &str, f32)]) -> PaintCommand {
     PaintCommand::Glyphs(GlyphRun {
+        ink: None,
         atlas: ATLAS,
         coverage: aqua_graph::Coverage::Text,
         glyphs: glyphs
@@ -258,6 +259,7 @@ fn deep_commands() -> Vec<PaintCommand> {
 pub fn cases() -> Vec<Case> {
     let mut nested = nested_commands();
     let exact_mask = PaintCommand::Glyphs(GlyphRun {
+        ink: None,
         atlas: ATLAS,
         coverage: aqua_graph::Coverage::Exact,
         glyphs: vec![Glyph {

@@ -8,7 +8,7 @@ use crate::kernels::{ComputeCall, Kernels};
 use crate::raster::{composite_layer, draw_quad, premultiplied, Layer};
 use crate::sample::draw_image;
 use crate::shadow::draw_shadow;
-use crate::sprites::{draw_images, draw_slug, Textures};
+use crate::sprites::{draw_images, draw_ink_slug, Textures};
 
 pub struct Frame<'a> {
     plan: &'a FramePlan,
@@ -166,6 +166,7 @@ impl<'a> Frame<'a> {
                 Ok(())
             }
             PassKind::Glyphs {
+                ink,
                 atlas,
                 coverage,
                 instances,
@@ -180,10 +181,12 @@ impl<'a> Frame<'a> {
                     instances,
                     coverage.tone(self.plan.text_tone),
                     *coverage == aqua_graph::Coverage::Subpixel,
+                    ink.as_ref(),
                 );
                 Ok(())
             }
             PassKind::Slug {
+                ink,
                 store,
                 instances,
                 shimmer,
@@ -192,7 +195,14 @@ impl<'a> Frame<'a> {
                     .persistent
                     .get(*store)
                     .ok_or_else(|| failure(format!("unknown slug store {}", store.0)))?;
-                draw_slug(target, store, instances, *shimmer, self.plan.text_tone);
+                draw_ink_slug(
+                    target,
+                    store,
+                    instances,
+                    *shimmer,
+                    self.plan.text_tone,
+                    ink.as_ref(),
+                );
                 Ok(())
             }
             PassKind::Images { instances } => {

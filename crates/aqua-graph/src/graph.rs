@@ -137,7 +137,7 @@ impl RenderGraph {
         atlas: TextureHandle,
         glyphs: impl Iterator<Item = GlyphInstance> + Clone,
     ) {
-        self.draw_coverage(target, atlas, glyphs, Coverage::Text);
+        self.draw_coverage(target, atlas, glyphs, Coverage::Text, None);
     }
 
     pub fn draw_coverage(
@@ -146,9 +146,10 @@ impl RenderGraph {
         atlas: TextureHandle,
         glyphs: impl Iterator<Item = GlyphInstance> + Clone,
         coverage: Coverage,
+        ink: Option<crate::TextInk>,
     ) {
         let extent = fold_extent(glyphs.clone().map(|g| clip_to(g.bounds, g.clip))).flatten();
-        let found = self.find_batch(target, Tag::Glyphs(atlas, coverage), extent);
+        let found = self.find_batch(target, Tag::Glyphs(atlas, coverage, ink), extent);
         match found {
             Some(index) => {
                 if let PassKind::Glyphs { instances, .. } = &mut self.passes[index].kind {
@@ -159,6 +160,7 @@ impl RenderGraph {
             }
             None => self.start_batch(
                 PassKind::Glyphs {
+                    ink,
                     atlas,
                     coverage,
                     instances: glyphs.collect(),
@@ -174,6 +176,7 @@ impl RenderGraph {
         &mut self,
         target: TextureRef,
         store: TextureHandle,
+        ink: Option<crate::TextInk>,
         shimmer: Option<crate::slug::SlugShimmer>,
         glyphs: impl Iterator<Item = SlugInstance>,
     ) {
@@ -181,7 +184,7 @@ impl RenderGraph {
         scratch.clear();
         scratch.extend(glyphs);
         let extent = fold_extent(scratch.iter().map(|g| clip_to(g.covered(), g.clip))).flatten();
-        let found = self.find_batch(target, Tag::Slug(store, shimmer), extent);
+        let found = self.find_batch(target, Tag::Slug(store, shimmer, ink), extent);
         match found {
             Some(index) => {
                 if let PassKind::Slug { instances, .. } = &mut self.passes[index].kind {
@@ -192,6 +195,7 @@ impl RenderGraph {
             }
             None => self.start_batch(
                 PassKind::Slug {
+                    ink,
                     store,
                     instances: scratch.clone(),
                     shimmer,
@@ -420,28 +424,32 @@ fn same_batch(a: &Pass, b: &Pass) -> bool {
             (
                 PassKind::Glyphs {
                     atlas: x,
+                    ink: ink_x,
                     coverage: a,
                     ..
                 },
                 PassKind::Glyphs {
                     atlas: y,
+                    ink: ink_y,
                     coverage: b,
                     ..
                 },
-            ) => x == y && a == b,
+            ) => x == y && a == b && ink_x == ink_y,
             (PassKind::Images { .. }, PassKind::Images { .. }) => true,
             (
                 PassKind::Slug {
                     store: x,
+                    ink: ink_x,
                     shimmer: sx,
                     ..
                 },
                 PassKind::Slug {
                     store: y,
+                    ink: ink_y,
                     shimmer: sy,
                     ..
                 },
-            ) => x == y && sx == sy,
+            ) => x == y && sx == sy && ink_x == ink_y,
             _ => false,
         }
     }
@@ -486,8 +494,12 @@ fn absorb(target: &mut Pass, source: Pass) {
 enum Tag {
     Quad,
     Shadow,
-    Glyphs(TextureHandle, Coverage),
-    Slug(TextureHandle, Option<crate::slug::SlugShimmer>),
+    Glyphs(TextureHandle, Coverage, Option<crate::TextInk>),
+    Slug(
+        TextureHandle,
+        Option<crate::slug::SlugShimmer>,
+        Option<crate::TextInk>,
+    ),
 }
 
 impl Tag {
@@ -502,14 +514,23 @@ impl Tag {
             ) => true,
             (Tag::Shadow, PassKind::Shadows { .. }) => true,
             (
-                Tag::Glyphs(a, tone),
+                Tag::Glyphs(a, tone, ink),
                 PassKind::Glyphs {
-                    atlas, coverage, ..
+                    atlas,
+                    coverage,
+                    ink: other,
+                    ..
                 },
-            ) => a == *atlas && tone == *coverage,
-            (Tag::Slug(a, sa), PassKind::Slug { store, shimmer, .. }) => {
-                a == *store && sa == *shimmer
-            }
+            ) => a == *atlas && tone == *coverage && ink == *other,
+            (
+                Tag::Slug(a, sa, ink),
+                PassKind::Slug {
+                    store,
+                    shimmer,
+                    ink: other,
+                    ..
+                },
+            ) => a == *store && sa == *shimmer && ink == *other,
             _ => false,
         }
     }

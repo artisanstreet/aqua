@@ -53,6 +53,8 @@ mod cases {
 
     const LIMIT: Duration = Duration::from_secs(25);
     const BAND: f64 = 40.0;
+    const DRAG: f64 = 80.0;
+    const DRAG_STEPS: u32 = 8;
 
     fn overlay(title: &str) -> WindowOptions {
         WindowOptions {
@@ -143,9 +145,28 @@ mod cases {
         let before = Rc::new(Cell::new(0.0));
         let start = before.clone();
         let edge = (401.0, 150.0);
+        let drags = (1..=DRAG_STEPS).map(|step| {
+            let at = (
+                edge.0 + DRAG * f64::from(step) / f64::from(DRAG_STEPS),
+                edge.1,
+            );
+            stage(
+                "drag edge",
+                move || post::mouse(window, Button::Left, Motion::Dragged, at, 1),
+                |_| true,
+            )
+        });
+        let release = stage(
+            "release edge",
+            move || post::mouse(window, Button::Left, Motion::Up, (edge.0 + DRAG, edge.1), 1),
+            |cx| {
+                cx.log.iter().any(|(_, event, _)| matches!(event, ShellEvent::Resized { width, .. } if *width > 400))
+                    && cx.elapsed() >= Duration::from_millis(300)
+            },
+        );
         script(
             LIMIT,
-            vec![
+            [
                 shown(),
                 stage(
                     "no buttons",
@@ -169,30 +190,11 @@ mod cases {
                     move || post::mouse(window, Button::Left, Motion::Down, edge, 1),
                     |_| true,
                 ),
-                stage(
-                    "drag edge",
-                    move || {
-                        post::mouse(
-                            window,
-                            Button::Left,
-                            Motion::Dragged,
-                            (edge.0 + 80.0, edge.1),
-                            1,
-                        )
-                    },
-                    |_| true,
-                ),
-                stage(
-                    "release edge",
-                    move || {
-                        post::mouse(window, Button::Left, Motion::Up, (edge.0 + 80.0, edge.1), 1)
-                    },
-                    |cx| {
-                        cx.log.iter().any(|(_, event, _)| matches!(event, ShellEvent::Resized { width, .. } if *width > 400))
-                            && cx.elapsed() >= Duration::from_millis(300)
-                    },
-                ),
-            ],
+            ]
+            .into_iter()
+            .chain(drags)
+            .chain([release])
+            .collect(),
         );
         let after = testing::frame(window).expect("frame").width;
         assert!(

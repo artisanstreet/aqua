@@ -5,6 +5,8 @@ use skrifa::raw::types::BoundingBox;
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Command, Mask, Origin, Point, Stroke, Transform, Vector};
 
+pub use aqua_fonts_system::raster::{Ink, TextBlend};
+
 use crate::font::{FontEntry, FontId, FontManager};
 use crate::layout::LaidGlyph;
 use crate::strike::{has_mask_strikes, rasterize_strike, StrikeKind};
@@ -25,6 +27,7 @@ pub struct RasterKey {
     pub glyph_id: u16,
     pub size_bits: u32,
     pub subpixel: u8,
+    pub ink: Ink,
 }
 
 impl RasterKey {
@@ -100,6 +103,7 @@ pub fn raster_key(glyph: &LaidGlyph, subpixel: u8) -> RasterKey {
         glyph_id: glyph.glyph_id,
         size_bits: quantize_size(glyph.font_size_px).to_bits(),
         subpixel,
+        ink: Ink::Any,
     }
 }
 
@@ -266,10 +270,16 @@ impl Rasterizer {
         }
     }
 
-    pub fn monitor_params(&self) -> Option<aqua_fonts_system::raster::MonitorTextParams> {
+    pub fn blend(&self) -> Option<TextBlend> {
         self.native
             .as_ref()
-            .map(aqua_fonts_system::raster::NativeRasterizer::monitor_params)
+            .map(aqua_fonts_system::raster::NativeRasterizer::blend)
+    }
+
+    pub fn ink(&self, luminance: f32) -> Ink {
+        self.native
+            .as_ref()
+            .map_or(Ink::Any, |native| native.ink(luminance))
     }
 
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {
@@ -298,6 +308,7 @@ impl Rasterizer {
                 size_px: size,
                 subpixel_x: f32::from(key.subpixel) / f32::from(SUBPIXEL_STEPS),
                 prefer_subpixel: true,
+                ink: key.ink,
             };
             if let Some(glyph) = native.rasterize(&req) {
                 return Some(match glyph {

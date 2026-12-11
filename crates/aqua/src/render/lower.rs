@@ -22,7 +22,7 @@ use aqua_motion::{Cycle, CycleSet};
 use aqua_protocol::{Instant, UploadBatch};
 use aqua_scene::Scene;
 use aqua_text::layout::LaidOut;
-use aqua_text::raster::{quantize_size, quantize_x, raster_key, SUBPIXEL_STEPS};
+use aqua_text::raster::{quantize_size, quantize_x, raster_key, Ink, TextBlend, SUBPIXEL_STEPS};
 use aqua_text::residency::GlyphResolver;
 use aqua_text::runs::RunId;
 use aqua_text::slug::{SlugCache, SlugStore, StoreLookup, STORE_HANDLE};
@@ -2721,8 +2721,18 @@ impl Lowering {
                 let (pixel_x, subpixel) = quantize_x(x);
                 let relative_y = (line.baseline_y + glyph.y - glyph.y_offset) * s;
                 let pen_y = (base_y + relative_y).round() as i32;
+                let factor = opacity * self.text.range_opacity(glyph);
+                let center = x + glyph.w * s * 0.5;
+                let tinted = self.tint(
+                    glyph,
+                    scene_color,
+                    factor,
+                    (plain, phase, map_bounds, scene_scale, center),
+                    &mut last_color,
+                );
                 let mut key = raster_key(glyph, subpixel);
                 key.size_bits = quantize_size(glyph.font_size_px * s).to_bits();
+                key.ink = self.ink(tinted);
                 let resolved = self
                     .resolver
                     .resolve_shared(&mut self.residency, &self.fonts, &key);
@@ -2758,15 +2768,6 @@ impl Lowering {
                         if self.text.shimmer().is_some() {
                             walk.report.cpu_shimmer = true;
                         }
-                        let factor = opacity * self.text.range_opacity(glyph);
-                        let center = x + glyph.w * s * 0.5;
-                        let tinted = self.tint(
-                            glyph,
-                            scene_color,
-                            factor,
-                            (plain, phase, map_bounds, scene_scale, center),
-                            &mut last_color,
-                        );
                         let entry = Glyph {
                             bounds,
                             texels: texel_rect(&placement, full_source()),
@@ -3409,21 +3410,27 @@ impl Lowering {
     }
 
     fn text_tone(&self) -> ToneCurve {
-        match self.outline_text {
-            true => ToneCurve::EXACT,
-            false => self
-                .resolver
-                .monitor_params()
-                .map_or_else(ToneCurve::native, |p| {
-                    ToneCurve::new(
-                        p.gamma,
-                        if p.subpixel_rgb {
-                            p.enhanced_contrast
-                        } else {
-                            p.grayscale_enhanced_contrast
-                        },
-                    )
-                }),
+        match (self.outline_text, self.resolver.blend()) {
+            (true, _) | (false, Some(TextBlend::InkMatched)) => ToneCurve::EXACT,
+            (false, Some(TextBlend::Corrected(p))) => ToneCurve::new(
+                p.gamma,
+                if p.subpixel_rgb {
+                    p.enhanced_contrast
+                } else {
+                    p.grayscale_enhanced_contrast
+                },
+            ),
+            (false, None) => ToneCurve::native(),
+        }
+    }
+
+    fn ink(&self, color: Oklch) -> Ink {
+        match self.resolver.blend() {
+            Some(TextBlend::InkMatched) => {
+                let [r, g, b, _] = color.to_srgba();
+                self.resolver.ink(aqua_graph::tone::luminance([r, g, b]))
+            }
+            Some(TextBlend::Corrected(_)) | None => Ink::Any,
         }
     }
 

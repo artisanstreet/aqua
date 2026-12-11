@@ -60,10 +60,6 @@ impl NativeWindow for AppKitWindow {
             .set_min_logical_size(size.map(|size| (size.width, size.height)));
     }
 
-    fn set_titlebar_height(&self, height: f64) {
-        self.window.set_titlebar_height(height);
-    }
-
     fn set_visible(&self, visible: bool) {
         match visible {
             true => {

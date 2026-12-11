@@ -16,6 +16,7 @@ pub fn observed(width: f32, height: f32) -> ObservedWindowState {
         title: "aqua-verify".into(),
         inner_size: LogicalSize::new(f64::from(width), f64::from(height)),
         scale_factor: 1.0,
+        zoom: 1.0,
         focused: true,
         visible: true,
         occluded: false,

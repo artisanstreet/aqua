@@ -153,6 +153,7 @@ impl<A: Application + 'static> Host<A> {
             title: options.title.clone(),
             inner_size: inner,
             scale_factor: scale,
+            zoom: 1.0,
             focused: false,
             visible: true,
             occluded: false,
@@ -167,7 +168,6 @@ impl<A: Application + 'static> Host<A> {
             native,
             NativeChrome {
                 min_size: options.min_size,
-                titlebar_height: options.titlebar_height,
             },
         );
         self.shell.insert(id, window);

@@ -13,7 +13,6 @@ pub trait NativeWindow {
     fn set_title(&self, title: &str);
     fn set_logical_size(&self, width: f64, height: f64);
     fn set_min_logical_size(&self, size: Option<LogicalSize>);
-    fn set_titlebar_height(&self, _height: f64) {}
     fn set_visible(&self, visible: bool);
     fn set_minimized(&self, minimized: bool);
     fn set_maximized(&self, maximized: bool);

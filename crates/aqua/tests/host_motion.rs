@@ -195,6 +195,7 @@ fn observed() -> ObservedWindowState {
         title: "host-motion".into(),
         inner_size: LogicalSize::new(f64::from(WIDTH), f64::from(HEIGHT)),
         scale_factor: 1.0,
+        zoom: 1.0,
         focused: true,
         visible: true,
         occluded: false,

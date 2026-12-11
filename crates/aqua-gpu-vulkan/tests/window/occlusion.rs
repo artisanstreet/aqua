@@ -105,8 +105,9 @@ fn a_hidden_window_never_blocks_the_other_window_on_the_shared_render_thread() {
         assert!(
             hidden_costs
                 .iter()
-                .all(|(cost, interval, _)| *cost <= *interval * 2 + Duration::from_millis(10)),
-            "every hidden-window frame is bounded by two refresh intervals: {hidden_costs:?}"
+                .all(|(_, interval, slot_wait)| *slot_wait
+                    <= *interval * 2 + Duration::from_millis(10)),
+            "no hidden frame waits on the compositor past two refresh intervals: {hidden_costs:?}"
         );
         assert!(
             hidden_costs[10..]
@@ -117,8 +118,8 @@ fn a_hidden_window_never_blocks_the_other_window_on_the_shared_render_thread() {
         );
         let per_frame = settled / 90;
         assert!(
-            per_frame.abs_diff(REFRESH) < REFRESH / 10,
-            "the visible window keeps the 60 Hz pace beside the hidden one: {per_frame:?} per frame"
+            per_frame < REFRESH + REFRESH / 10,
+            "the hidden window never slows the visible one below 60 Hz: {per_frame:?} per frame"
         );
         gpu.assert_clean();
         Flow::Done

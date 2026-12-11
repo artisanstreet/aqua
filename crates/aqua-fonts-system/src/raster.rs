@@ -1,3 +1,5 @@
+pub mod canvas;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeBitmap {
     pub left: i32,
@@ -927,7 +929,16 @@ mod platform {
 #[path = "raster/core_text.rs"]
 mod platform;
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[path = "raster/browser.rs"]
+mod platform;
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "macos",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 mod platform {
     use super::{Ink, MonitorTextParams, NativeGlyph, NativeRasterRequest, TextBlend};
 

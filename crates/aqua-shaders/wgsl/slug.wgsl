@@ -58,6 +58,18 @@ fn xform_inverse(xform: vec4<f32>) -> vec4<f32> {
     );
 }
 
+fn text_ink(p: vec2<f32>, base: vec4<f32>) -> vec4<f32> {
+    let params = frame.matrix_rows[3];
+    if params.z == 0.0 {
+        return base;
+    }
+    let delta = p - params.xy;
+    let axes = frame.matrix_rows[2];
+    let uv = vec2<f32>(dot(delta, axes.xy), dot(delta, axes.zw));
+    let t = select(uv.x, length(uv), params.z == 2.0);
+    return mix(frame.matrix_rows[0], frame.matrix_rows[1], clamp(t, 0.0, 1.0)) * base.a;
+}
+
 fn text_luminance(premultiplied: vec4<f32>) -> f32 {
     let straight = select(vec3<f32>(0.0), premultiplied.rgb / premultiplied.a, premultiplied.a > 0.0);
     return dot(straight, vec3<f32>(0.30, 0.59, 0.11));
@@ -266,7 +278,9 @@ fn ps_slug(i: SlugOut) -> @location(0) vec4<f32> {
     var color = i.color;
     var toned: f32;
     if paint == 0u {
-        if frame.matrix_rows[1].z > 0.0 {
+        if frame.matrix_rows[3].z != 0.0 {
+            color = text_ink(p, i.color);
+        } else if frame.matrix_rows[1].z > 0.0 {
             let position = (p.x - frame.matrix_rows[1].x) * frame.matrix_rows[1].y;
             let offset = (position - frame.matrix_rows[1].w) / frame.matrix_rows[1].z;
             let strength = clamp(min(offset / 0.4, (1.0 - offset) / 0.4), 0.0, 1.0);

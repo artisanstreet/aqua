@@ -188,7 +188,7 @@ pub fn draw_glyphs(
     instances: &[GlyphInstance],
     tone: ToneCurve,
 ) {
-    draw_mask_glyphs(layer, atlas, instances, tone, false);
+    draw_mask_glyphs(layer, atlas, instances, tone, false, None);
 }
 
 pub(crate) fn draw_mask_glyphs(
@@ -197,6 +197,7 @@ pub(crate) fn draw_mask_glyphs(
     instances: &[GlyphInstance],
     tone: ToneCurve,
     subpixel: bool,
+    ink: Option<&aqua_graph::TextInk>,
 ) {
     for glyph in instances {
         let clip = glyph.clip.unwrap_or(NO_CLIP);
@@ -222,6 +223,10 @@ pub(crate) fn draw_mask_glyphs(
                 );
                 let clip = clip_cover(clip, px, py);
                 let index = y * layer.width + x;
+                let (color, luminance) = ink.map_or((color, luminance), |ink| {
+                    let sampled = ink.sample(px, py, color[3]);
+                    (sampled, premultiplied_luminance(sampled))
+                });
                 if subpixel {
                     let mask = [0, 1, 2].map(|c| tone.alpha(coverage[c], luminance) * clip);
                     let strongest = mask[0].max(mask[1]).max(mask[2]);
@@ -374,6 +379,17 @@ pub fn draw_slug(
     shimmer: Option<SlugShimmer>,
     tone: ToneCurve,
 ) {
+    draw_ink_slug(layer, store, instances, shimmer, tone, None);
+}
+
+pub(crate) fn draw_ink_slug(
+    layer: &mut Layer,
+    store: &RefTexture,
+    instances: &[SlugInstance],
+    shimmer: Option<SlugShimmer>,
+    tone: ToneCurve,
+    ink: Option<&aqua_graph::TextInk>,
+) {
     let rows = shimmer.map(|shimmer| shimmer.matrix_rows());
     let fetch = |index: u32| store.float_texel(index);
     for glyph in instances {
@@ -402,12 +418,19 @@ pub fn draw_slug(
                 }
                 let coverage = slug::coverage(fetch, glyph.glyph, em, pixels_per_em);
                 let (sampled, cover) = match paint {
-                    0 => match &rows {
-                        Some(rows) => {
+                    0 => match (ink, &rows) {
+                        (Some(ink), _) => {
+                            let sampled = ink.sample(px, py, color[3]);
+                            (
+                                sampled,
+                                tone.alpha(coverage, premultiplied_luminance(sampled)),
+                            )
+                        }
+                        (None, Some(rows)) => {
                             let swept = shimmered(color, rows, px);
                             (swept, tone.alpha(coverage, premultiplied_luminance(swept)))
                         }
-                        None => (color, tone.alpha(coverage, luminance)),
+                        (None, None) => (color, tone.alpha(coverage, luminance)),
                     },
                     _ => {
                         let sampled = aqua_graph::curve_paint::sample(fetch, paint, em);

@@ -1148,13 +1148,7 @@ impl SceneRenderer {
                         PassKind::Glyphs { .. } => Kind::Glyph,
                         _ => Kind::Slug,
                     };
-                    let shimmer_matrix = match &pass.kind {
-                        PassKind::Slug {
-                            shimmer: Some(shimmer),
-                            ..
-                        } => Some(shimmer.matrix_rows()),
-                        _ => None,
-                    };
+                    let text_uniforms = pass.kind.text_uniforms();
                     let program = self.pipelines.get(kind)?;
                     self.write_constants(
                         context,
@@ -1164,7 +1158,7 @@ impl SceneRenderer {
                             tone.ratios(),
                             [tone.contrast(), 0.0, 0.0, 0.0],
                             source_extent,
-                            shimmer_matrix.as_ref(),
+                            text_uniforms.as_ref(),
                         ),
                     )?;
                     self.use_program(context, &program);

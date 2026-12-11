@@ -141,7 +141,7 @@ pub fn encode(
                     1.0,
                     tone.ratios(),
                     [tone.contrast(), 0.0, 0.0, 0.0],
-                    None,
+                    pass.kind.text_uniforms().as_ref(),
                 );
                 draw_builtin(
                     &mut commands,
@@ -163,7 +163,7 @@ pub fn encode(
                     1.0,
                     tone.ratios(),
                     [tone.contrast(), 0.0, 0.0, 0.0],
-                    None,
+                    pass.kind.text_uniforms().as_ref(),
                 );
                 draw_builtin(
                     &mut commands,

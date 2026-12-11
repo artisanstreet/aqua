@@ -208,6 +208,7 @@ pub struct Paint {
     pub quad_pulse: Option<aqua_core::scene::QuadPulse>,
     pub transform: Option<Transform2D>,
     pub content_blur: Option<f32>,
+    pub text_gradient: Option<aqua_core::scene::TextGradient>,
     pub text_color_map: Option<aqua_core::scene::TextColorMap>,
     pub hsl_text_color_map: Option<aqua_core::scene::HslTextColorMap>,
     pub hsl_text_shimmer: Option<aqua_core::scene::HslTextShimmer>,

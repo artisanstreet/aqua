@@ -139,6 +139,7 @@ fn glyph_passes_bind_the_atlas_and_survive_validation() {
     let atlas = TextureHandle(7);
     graph.push(Pass::new(
         PassKind::Glyphs {
+            ink: None,
             atlas,
             coverage: aqua_graph::Coverage::Text,
             instances: vec![GlyphInstance {
@@ -302,6 +303,7 @@ fn glyph_at(x: f32) -> Pass {
     };
     Pass::new(
         PassKind::Glyphs {
+            ink: None,
             atlas,
             coverage: aqua_graph::Coverage::Text,
             instances: vec![GlyphInstance {

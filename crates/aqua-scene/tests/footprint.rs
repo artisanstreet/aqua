@@ -165,6 +165,7 @@ fn unchanged_scene_is_clean() {
 fn unmeasured_text_change_falls_back_to_full() {
     let mut scene = Scene::new();
     let text = scene.insert(DisplayItem::Text {
+        gradient: None,
         at: [0.0, 0.0],
         run: TextRun { id: 1, revision: 1 },
         color: Oklch::from_hex("#ff0000").unwrap(),
@@ -174,6 +175,7 @@ fn unmeasured_text_change_falls_back_to_full() {
     scene.update(
         text,
         DisplayItem::Text {
+            gradient: None,
             at: [4.0, 0.0],
             run: TextRun { id: 1, revision: 2 },
             color: Oklch::from_hex("#ff0000").unwrap(),
@@ -188,6 +190,7 @@ fn unmeasured_text_change_falls_back_to_full() {
 fn every_copy_of_a_text_run_is_placed_at_its_own_origin() {
     let run = TextRun { id: 7, revision: 1 };
     let text = |x: f32, y: f32| DisplayItem::Text {
+        gradient: None,
         at: [x, y],
         run: run.clone(),
         color: Oklch::WHITE,
@@ -246,6 +249,7 @@ fn fading_in_an_svg_repaints_all_of_it() {
 #[test]
 fn fading_unmeasured_text_redraws_the_frame() {
     let (mut scene, fade) = faded(DisplayItem::Text {
+        gradient: None,
         at: [10.0, 10.0],
         run: TextRun { id: 3, revision: 1 },
         color: Oklch::WHITE,

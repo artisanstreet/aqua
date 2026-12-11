@@ -123,6 +123,7 @@ pub fn glyph_passes(
             let atlas = texture_handle(page);
             Pass::new(
                 PassKind::Glyphs {
+                    ink: None,
                     atlas,
                     coverage: match page.format {
                         crate::atlas::PageFormat::Color8 => aqua_graph::Coverage::Subpixel,

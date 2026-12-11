@@ -257,6 +257,7 @@ fn prose_with_cleartype_text(opacity: f32) -> Vec<PaintCommand> {
         PaintCommand::PushOpacity(opacity),
         quad(4.0, 4.0, 6.0, 6.0, "#ffffff", 1.0, 0.0, 0.0),
         PaintCommand::Glyphs(GlyphRun {
+            ink: None,
             atlas: FRINGED_ATLAS,
             coverage: Coverage::Subpixel,
             glyphs: vec![Glyph {
@@ -271,19 +272,18 @@ fn prose_with_cleartype_text(opacity: f32) -> Vec<PaintCommand> {
 }
 
 fn render_cleartype(backend: &mut RefBackend, opacity: f32) -> SurfacePixels {
+    render_atlas(backend, &prose_with_cleartype_text(opacity))
+}
+
+fn render_atlas(backend: &mut RefBackend, commands: &[PaintCommand]) -> SurfacePixels {
     let region = TextureRegion {
         x: 0,
         y: 0,
         extent: Extent::new(1, 1),
     };
     let case = aqua_gpu_ref::conformance::cases::Case {
-        name: "cleartype fade".into(),
-        plan: plan_paint(
-            EXTENT,
-            Oklch::TRANSPARENT,
-            &prose_with_cleartype_text(opacity),
-        )
-        .expect("plans"),
+        name: "glyph atlas".into(),
+        plan: plan_paint(EXTENT, Oklch::TRANSPARENT, commands).expect("plans"),
         uploads: UploadBatch {
             textures: vec![
                 TextureUpload {
@@ -320,4 +320,61 @@ fn half_faded_cleartype_text_sits_halfway_between_backdrop_and_crisp_text() {
             "channel {channel}: backdrop {backdrop:?}, crisp {crisp:?}, faded {faded:?}"
         );
     }
+}
+
+#[test]
+fn gradients_span_glyphs_and_change_between_runs_on_the_same_atlas() {
+    use aqua_core::{scene::TextGradient, Transform2D};
+    use aqua_graph::TextInk;
+    let colors = [hex("#ff0000", 1.0), hex("#0000ff", 1.0)];
+    let run = |y: f32, gradient| {
+        PaintCommand::Glyphs(GlyphRun {
+            atlas: FRINGED_ATLAS,
+            coverage: Coverage::Text,
+            ink: TextInk::new(
+                gradient,
+                rect(0.0, 0.0, 32.0, 12.0),
+                Transform2D::translate(8.0, y),
+            ),
+            glyphs: [8.0, 24.0]
+                .map(|x| Glyph {
+                    bounds: rect(x, y, 16.0, 12.0),
+                    texels: rect(0.0, 0.0, 1.0, 1.0),
+                    color: hex("#ffffff", 0.5),
+                })
+                .to_vec()
+                .into(),
+        })
+    };
+    let pixels = render_atlas(
+        &mut RefBackend::new(),
+        &[
+            run(
+                2.0,
+                TextGradient::Linear {
+                    start: [0.0, 0.5],
+                    end: [1.0, 0.5],
+                    colors,
+                },
+            ),
+            run(
+                16.0,
+                TextGradient::Radial {
+                    center: [0.5, 0.5],
+                    radii: [0.5, 0.5],
+                    colors,
+                },
+            ),
+        ],
+    );
+    let mut previous = 0;
+    for x in 8..40 {
+        let [red, _, blue, alpha] = at(&pixels, x, 8);
+        assert!(blue > previous && (127..=128).contains(&alpha));
+        assert!(red.abs_diff(alpha - blue) <= 1);
+        previous = blue;
+    }
+    assert!(at(&pixels, 24, 22)[0] > 110);
+    assert!(at(&pixels, 8, 22)[2] > 120);
+    assert!(at(&pixels, 24, 16)[2] > 110);
 }

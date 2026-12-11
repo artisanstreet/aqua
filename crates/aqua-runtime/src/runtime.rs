@@ -1900,6 +1900,7 @@ impl Runtime {
             };
             let item = match item {
                 DisplayItem::Text {
+                    gradient,
                     mut at,
                     run,
                     color,
@@ -1924,6 +1925,7 @@ impl Runtime {
                         at[0] -= entry.scroll_x;
                     }
                     DisplayItem::Text {
+                        gradient,
                         at,
                         run: TextRun {
                             id: run_id.0,

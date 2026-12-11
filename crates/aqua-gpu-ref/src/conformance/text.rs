@@ -168,6 +168,7 @@ pub fn slug_glyph(
 
 fn slug_run(glyphs: Vec<SlugInstance>) -> PaintCommand {
     PaintCommand::Slug(SlugRun {
+        ink: None,
         store: SLUG_STORE,
         shimmer: None,
         glyphs: glyphs.into(),
@@ -176,6 +177,7 @@ fn slug_run(glyphs: Vec<SlugInstance>) -> PaintCommand {
 
 fn atlas_run(glyphs: &[(Rect, Rect, &str, f32)]) -> PaintCommand {
     PaintCommand::Glyphs(GlyphRun {
+        ink: None,
         atlas: ATLAS,
         coverage: aqua_graph::Coverage::Text,
         glyphs: glyphs

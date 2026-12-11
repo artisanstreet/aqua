@@ -253,6 +253,7 @@ fn kind_name(item: &DisplayItem) -> &'static str {
 fn replaced(command: &PaintCommand, pens: &[PenY], dx: f32, base_y: f32) -> PaintCommand {
     match (command, pens) {
         (PaintCommand::Glyphs(run), pens) => PaintCommand::Glyphs(GlyphRun {
+            ink: None,
             atlas: run.atlas,
             coverage: run.coverage,
             glyphs: run
@@ -2250,7 +2251,22 @@ impl Lowering {
                 run,
                 color,
                 opacity,
-            } => self.emit_text(*origin, run.id, *color, *opacity, walk),
+                gradient,
+            } => {
+                let first = walk.out.len();
+                self.emit_text(*origin, run.id, *color, *opacity, walk);
+                if let Some((fill, bounds)) = gradient
+                    && let Some(ink) = aqua_graph::TextInk::new(*fill, *bounds, at.0)
+                {
+                    for command in &mut walk.out[first..] {
+                        match command {
+                            PaintCommand::Glyphs(run) => run.ink = Some(ink),
+                            PaintCommand::Slug(run) => run.ink = Some(ink),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             DisplayItem::Image {
                 bounds,
                 layer,
@@ -2575,10 +2591,7 @@ impl Lowering {
             Some(shimmer) => self.shimmer.phase(&shimmer, walk.now_secs),
             None => 0.0,
         };
-        let map_bounds = self
-            .text
-            .top_map()
-            .map_or(walk.surface, |map| map.bounds);
+        let map_bounds = self.text.top_map().map_or(walk.surface, |map| map.bounds);
         let gpu_shimmer = self
             .text
             .shimmer()
@@ -2808,6 +2821,7 @@ impl Lowering {
         let mut run_pens: Vec<Vec<PenY>> = Vec::new();
         for (page, glyphs, pens) in batches {
             walk.out.push(PaintCommand::Glyphs(GlyphRun {
+                ink: None,
                 atlas: texture_handle(page),
                 coverage: match page.format {
                     aqua_media::atlas::PageFormat::Color8 => Coverage::Subpixel,
@@ -2819,6 +2833,7 @@ impl Lowering {
         }
         if !curves.is_empty() {
             walk.out.push(PaintCommand::Slug(SlugRun {
+                ink: None,
                 store: STORE_HANDLE,
                 glyphs: curves.into(),
                 shimmer: gpu_shimmer,
@@ -3155,6 +3170,7 @@ impl Lowering {
                     ));
                     match tint {
                         Some(color) => walk.out.push(PaintCommand::Glyphs(GlyphRun {
+                            ink: None,
                             atlas: texture_handle(placement.page),
                             coverage: Coverage::Exact,
                             glyphs: vec![Glyph {
@@ -3225,6 +3241,7 @@ impl Lowering {
                         unreachable!()
                     };
                     walk.out.push(PaintCommand::Slug(SlugRun {
+                        ink: None,
                         store: PATH_STORE_HANDLE,
                         shimmer: None,
                         glyphs: vec![SlugInstance {
@@ -3266,6 +3283,7 @@ impl Lowering {
         match stored {
             StoreLookup::Stored(stored) => {
                 walk.out.push(PaintCommand::Slug(SlugRun {
+                    ink: None,
                     store: PATH_STORE_HANDLE,
                     shimmer: None,
                     glyphs: vec![SlugInstance {
@@ -3692,11 +3710,15 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                 })),
             }),
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
+                ink: run.ink.and_then(|ink| ink.transformed(lift)),
                 store: run.store,
                 shimmer: run.shimmer.map(|shimmer| {
                     let start = lift.apply(Point::new(shimmer.origin_x, 0.0)).x;
                     let end = lift
-                        .apply(Point::new(shimmer.origin_x + shimmer.inv_width.recip(), 0.0))
+                        .apply(Point::new(
+                            shimmer.origin_x + shimmer.inv_width.recip(),
+                            0.0,
+                        ))
                         .x;
                     SlugShimmer {
                         origin_x: start.min(end),

@@ -519,6 +519,7 @@ mod tests {
         t.set_frame_size(400.0, 300.0);
         t.record_change(
             &DisplayItem::Text {
+                gradient: None,
                 at: [0.0, 0.0],
                 run: crate::scene::TextRun { id: 1, revision: 1 },
                 color: red(),

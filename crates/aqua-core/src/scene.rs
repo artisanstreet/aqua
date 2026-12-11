@@ -248,6 +248,20 @@ pub struct TextOpacityRange {
     pub opacity: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextGradient {
+    Linear {
+        start: [f32; 2],
+        end: [f32; 2],
+        colors: [Oklch; 2],
+    },
+    Radial {
+        center: [f32; 2],
+        radii: [f32; 2],
+        colors: [Oklch; 2],
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DisplayItem {
     SrgbaRect {
@@ -421,6 +435,7 @@ pub enum DisplayItem {
         at: [f32; 2],
         /// Opaque run key resolved by the text provider.
         run: TextRun,
+        gradient: Option<(TextGradient, Rect)>,
         /// Text color.
         color: Oklch,
         /// Additional opacity multiplier.

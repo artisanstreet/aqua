@@ -472,6 +472,7 @@ impl Panel {
                 .iter()
                 .zip(runs)
                 .map(|(label, run)| DisplayItem::Text {
+                    gradient: None,
                     at: label.at,
                     run,
                     color: label.color,

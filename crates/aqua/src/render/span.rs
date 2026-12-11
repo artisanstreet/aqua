@@ -271,6 +271,7 @@ pub fn replay(
                 }
             }
             PaintCommand::Glyphs(run) => Some(PaintCommand::Glyphs(GlyphRun {
+                ink: run.ink.map(|ink| ink.translated(dx, dy)),
                 atlas: run.atlas,
                 coverage: run.coverage,
                 glyphs: run
@@ -290,6 +291,7 @@ pub fn replay(
                 }
             }
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
+                ink: run.ink.map(|ink| ink.translated(dx, dy)),
                 store: run.store,
                 shimmer: run.shimmer.map(|shimmer| shimmer.offset_x(dx)),
                 glyphs: run

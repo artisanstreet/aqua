@@ -947,8 +947,11 @@ impl Text {
         self
     }
 
-    /// Text color. Explicit: wins over inherited styles, and is itself
-    /// inherited by descendant text.
+    pub fn text_gradient(mut self, gradient: aqua_core::scene::TextGradient) -> Self {
+        self.paint.text_gradient = Some(gradient);
+        self
+    }
+
     pub fn color(mut self, color: Oklch) -> Self {
         self.color = color;
         self.typo.color = Some(color);

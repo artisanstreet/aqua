@@ -1019,6 +1019,7 @@ fn worked_layout() -> aqua_text::TextLayout {
 
 fn labelled_paint(_: Rect, target: Rect, parameters: &[f32]) -> Vec<DisplayItem> {
     vec![DisplayItem::Text {
+        gradient: None,
         at: [target.x, target.y],
         run: aqua_core::scene::TextRun {
             id: parameters[0] as u64,
@@ -1470,6 +1471,7 @@ fn laid_run(runs: &SharedRuns, text: &str, scale: f32) -> (aqua_core::scene::Tex
 
 fn text_at(run: &aqua_core::scene::TextRun, x: f32, y: f32) -> DisplayItem {
     DisplayItem::Text {
+        gradient: None,
         at: [x, y],
         run: run.clone(),
         color: Oklch::from_hex("#ffffff").unwrap(),

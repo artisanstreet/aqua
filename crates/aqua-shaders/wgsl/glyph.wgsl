@@ -36,6 +36,18 @@ fn clip_cover(p: vec2<f32>, clip: vec4<f32>) -> f32 {
     return clamp(0.5 - box_distance(p, clip, 0.0), 0.0, 1.0);
 }
 
+fn text_ink(p: vec2<f32>, base: vec4<f32>) -> vec4<f32> {
+    let params = frame.matrix_rows[3];
+    if params.z == 0.0 {
+        return base;
+    }
+    let delta = p - params.xy;
+    let axes = frame.matrix_rows[2];
+    let uv = vec2<f32>(dot(delta, axes.xy), dot(delta, axes.zw));
+    let t = select(uv.x, length(uv), params.z == 2.0);
+    return mix(frame.matrix_rows[0], frame.matrix_rows[1], clamp(t, 0.0, 1.0)) * base.a;
+}
+
 fn text_luminance(premultiplied: vec4<f32>) -> f32 {
     let straight = select(vec3<f32>(0.0), premultiplied.rgb / premultiplied.a, premultiplied.a > 0.0);
     return dot(straight, vec3<f32>(0.30, 0.59, 0.11));
@@ -84,6 +96,7 @@ fn ps_glyph(i: GlyphOut) -> @location(0) vec4<f32> {
     let scale = i.texels.zw / max(i.bounds.zw, vec2<f32>(1.0e-4, 1.0e-4));
     let local = clamp(floor((p - i.bounds.xy) * scale), vec2<f32>(0.0), i.texels.zw - 1.0);
     let coverage = textureLoad(atlas, vec2<i32>(i.texels.xy + local), 0).r;
-    let toned = tone_alpha(coverage, text_luminance(i.color));
-    return i.color * (toned * clip_cover(p, i.clip));
+    let color = text_ink(p, i.color);
+    let toned = tone_alpha(coverage, text_luminance(color));
+    return color * (toned * clip_cover(p, i.clip));
 }

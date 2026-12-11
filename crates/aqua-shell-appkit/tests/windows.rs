@@ -254,9 +254,7 @@ mod cases {
         let log = script(
             LIMIT,
             vec![
-                stage("activate", testing::activate, |cx| {
-                    cx.saw(|event| *event == ShellEvent::Focused(true))
-                }),
+                stage("activate", testing::activate, |cx| cx.focused()),
                 stage(
                     "command q",
                     move || inject::key_down(second, stroke),

@@ -28,9 +28,7 @@ mod cases {
         script(
             Duration::from_secs(20),
             vec![
-                stage("activate", testing::activate, |cx| {
-                    cx.saw(|event| *event == ShellEvent::Focused(true))
-                }),
+                stage("activate", testing::activate, |cx| cx.focused()),
                 stage(
                     "outside",
                     move || post::mouse(window, Button::Left, Motion::Moved, (-80.0, 100.0), 0),

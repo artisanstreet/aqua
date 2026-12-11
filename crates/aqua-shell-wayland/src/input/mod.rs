@@ -27,11 +27,12 @@ impl Seat {
         self.touch = None;
     }
 
+    pub(crate) fn keyboard_focus(&self) -> Option<WindowId> {
+        self.keyboard.as_ref().and_then(keyboard::Keyboard::focus)
+    }
+
     pub(crate) fn engaged(&self) -> Option<WindowId> {
-        self.keyboard
-            .as_ref()
-            .and_then(keyboard::Keyboard::focus)
-            .or(self.interacted)
+        self.keyboard_focus().or(self.interacted)
     }
 
     pub(crate) fn forget(&mut self, window: WindowId) {

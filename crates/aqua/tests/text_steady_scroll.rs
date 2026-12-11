@@ -3,7 +3,6 @@
 use aqua::render::lower::Lowering;
 use aqua::ui::Text;
 use aqua::UiApp;
-use aqua_core::scene::TextRasterMode;
 use aqua_core::Size;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_transport::LowerContext;
@@ -61,18 +60,17 @@ fn context() -> LowerContext {
 }
 
 #[test]
-fn scrolling_through_ascii_text_never_grows_the_slug_store_or_rasterizes() {
+fn scrolling_through_large_ascii_text_never_grows_the_slug_store_or_rasterizes() {
     let fonts = SharedFonts::new();
     let runs = SharedRuns::new();
     let mut lowering = Lowering::new(fonts.clone(), runs.clone());
-    lowering.set_text_raster(TextRasterMode::Outline);
     let mut grew = Vec::new();
     for first in 0..60 {
         let mut app = UiApp::new(fonts.clone(), runs.clone());
         let text = window(first);
         app.mount(move |_| {
             Text::new(text.clone())
-                .font_size(14.0)
+                .font_size(160.0)
                 .multiline(true)
                 .wrap(true)
                 .build()

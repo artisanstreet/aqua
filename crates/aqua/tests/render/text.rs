@@ -94,6 +94,7 @@ fn glyph_at(byte: usize) -> aqua_text::layout::LaidGlyph {
         font_weight: 400,
         font_stretch: Default::default(),
         synthetic_italic: false,
+        font_optical_size: aqua_text::optical::OpticalSize::Independent,
         glyph_id: 0,
         font_size_px: 16.0,
         x: 0.0,

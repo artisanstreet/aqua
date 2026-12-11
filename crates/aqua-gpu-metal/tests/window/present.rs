@@ -137,7 +137,7 @@ pub fn screen_shows_presented() {
             return Flow::Done;
         };
         captures += 1;
-        let last = mismatches(&image, &expected, extent, 3);
+        let last = mismatches(&image, &expected, extent, support::window_corner(window), 3);
         match last.is_empty() {
             true => {
                 gpu.assert_clean();

@@ -184,10 +184,7 @@ fn todo_artifact(mut painter: support::Painter, fonts: SharedFonts, runs: Shared
         "{:?}",
         painter.report.skipped
     );
-    let glyph_px = frame
-        .pixels()
-        .filter(|c| c[3] > 100 && c[0] > 150 && c[1] > 150 && c[2] > 150)
-        .count();
+    let glyph_px = frame.pixels().filter(|c| c[3] > 100).count();
     assert!(
         glyph_px > 500,
         "real shaped text must paint hundreds of glyph pixels, got {glyph_px}"

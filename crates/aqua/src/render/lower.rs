@@ -7,7 +7,7 @@ use web_time::Instant as WallInstant;
 
 use aqua_core::geometry::{snap_device_pixel, snap_device_stroke, CornerRadii, Rect};
 use aqua_core::image::ImagePlacement;
-use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer, TextRasterMode};
+use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer};
 use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transform2D};
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
@@ -22,7 +22,7 @@ use aqua_motion::{Cycle, CycleSet};
 use aqua_protocol::{Instant, UploadBatch};
 use aqua_scene::Scene;
 use aqua_text::layout::LaidOut;
-use aqua_text::raster::{quantize_size, quantize_x, raster_key, SUBPIXEL_STEPS};
+use aqua_text::raster::{quantize_size, quantize_x, raster_key, Ink, TextBlend, SUBPIXEL_STEPS};
 use aqua_text::residency::GlyphResolver;
 use aqua_text::runs::RunId;
 use aqua_text::slug::{SlugCache, SlugStore, StoreLookup, STORE_HANDLE};
@@ -179,7 +179,7 @@ impl PenY {
 }
 
 struct RunEntry {
-    signature: [u32; 12],
+    signature: [u32; 11],
     laid: Arc<LaidOut>,
     stamp: span::Stamp,
     base: (f32, f32),
@@ -723,6 +723,8 @@ pub struct Lowering {
     resolver: GlyphResolver,
     #[cfg(windows)]
     text_window: Option<isize>,
+    #[cfg(target_os = "linux")]
+    desktop_text: aqua_protocol::prefs::DesktopText,
     slug_cache: SlugCache,
     slug_store: SlugStore,
     path_store: SlugStore<u64>,
@@ -752,7 +754,6 @@ pub struct Lowering {
     spare_commands: Vec<PaintCommand>,
     begun: Option<Pending>,
     transition: Option<Transition>,
-    outline_text: bool,
     spans: SpanCache,
     span_replays: u64,
     span_rejects: [u32; 8],
@@ -947,6 +948,8 @@ impl Lowering {
             resolver: GlyphResolver::native(),
             #[cfg(windows)]
             text_window: None,
+            #[cfg(target_os = "linux")]
+            desktop_text: aqua_protocol::prefs::DesktopText::default(),
             slug_cache: SlugCache::new(),
             slug_store: SlugStore::new(),
             path_store: SlugStore::with_budget(8 << 20),
@@ -976,7 +979,6 @@ impl Lowering {
             spare_commands: Vec::new(),
             begun: None,
             transition: None,
-            outline_text: false,
             spans: SpanCache::default(),
             span_replays: 0,
             span_rejects: [0; 8],
@@ -1077,6 +1079,8 @@ impl Lowering {
         if let Some(hwnd) = self.text_window {
             self.resolver.refresh_window(hwnd);
         }
+        #[cfg(target_os = "linux")]
+        self.resolver.follow_desktop(self.desktop_text);
         self.slug_cache.clear();
         self.slug_store.reset();
         self.path_store.reset();
@@ -2619,7 +2623,6 @@ impl Lowering {
                     text[2],
                     text[3],
                     text[4],
-                    u32::from(self.outline_text),
                 ]
             });
         let stamp = self.span_stamp();
@@ -2661,7 +2664,7 @@ impl Lowering {
         let fonts_revision = self.fonts.revision();
         for line in &laid.lines {
             for glyph in &line.glyphs {
-                if moving || self.outline_text || glyph.font_size_px * s >= SLUG_TEXT_PX {
+                if moving || glyph.font_size_px * s >= SLUG_TEXT_PX {
                     let key = raster_key(glyph, 0);
                     let looked = match self.slug_store.resident(&key, fonts_revision) {
                         Some(found) => found,
@@ -2721,8 +2724,18 @@ impl Lowering {
                 let (pixel_x, subpixel) = quantize_x(x);
                 let relative_y = (line.baseline_y + glyph.y - glyph.y_offset) * s;
                 let pen_y = (base_y + relative_y).round() as i32;
+                let factor = opacity * self.text.range_opacity(glyph);
+                let center = x + glyph.w * s * 0.5;
+                let tinted = self.tint(
+                    glyph,
+                    scene_color,
+                    factor,
+                    (plain, phase, map_bounds, scene_scale, center),
+                    &mut last_color,
+                );
                 let mut key = raster_key(glyph, subpixel);
                 key.size_bits = quantize_size(glyph.font_size_px * s).to_bits();
+                key.ink = self.ink(tinted);
                 let resolved = self
                     .resolver
                     .resolve_shared(&mut self.residency, &self.fonts, &key);
@@ -2758,15 +2771,6 @@ impl Lowering {
                         if self.text.shimmer().is_some() {
                             walk.report.cpu_shimmer = true;
                         }
-                        let factor = opacity * self.text.range_opacity(glyph);
-                        let center = x + glyph.w * s * 0.5;
-                        let tinted = self.tint(
-                            glyph,
-                            scene_color,
-                            factor,
-                            (plain, phase, map_bounds, scene_scale, center),
-                            &mut last_color,
-                        );
                         let entry = Glyph {
                             bounds,
                             texels: texel_rect(&placement, full_source()),
@@ -3372,8 +3376,14 @@ impl Lowering {
                     self.reset();
                 }
             }
+            #[cfg(target_os = "linux")]
+            ExternalUpdate::DesktopText(text) => {
+                self.desktop_text = text;
+                if self.resolver.follow_desktop(text) {
+                    self.reset();
+                }
+            }
             ExternalUpdate::Clear(color) => self.clear = color,
-            ExternalUpdate::TextRaster(mode) => self.set_text_raster(mode),
         }
     }
 
@@ -3403,27 +3413,28 @@ impl Lowering {
         });
     }
 
-    pub fn set_text_raster(&mut self, mode: TextRasterMode) {
-        self.spans.clear();
-        self.outline_text = mode == TextRasterMode::Outline;
+    fn text_tone(&self) -> ToneCurve {
+        match self.resolver.blend() {
+            Some(TextBlend::InkMatched | TextBlend::Exact) => ToneCurve::EXACT,
+            Some(TextBlend::Corrected(p)) => ToneCurve::new(
+                p.gamma,
+                if p.subpixel_rgb {
+                    p.enhanced_contrast
+                } else {
+                    p.grayscale_enhanced_contrast
+                },
+            ),
+            None => ToneCurve::native(),
+        }
     }
 
-    fn text_tone(&self) -> ToneCurve {
-        match self.outline_text {
-            true => ToneCurve::EXACT,
-            false => self
-                .resolver
-                .monitor_params()
-                .map_or_else(ToneCurve::native, |p| {
-                    ToneCurve::new(
-                        p.gamma,
-                        if p.subpixel_rgb {
-                            p.enhanced_contrast
-                        } else {
-                            p.grayscale_enhanced_contrast
-                        },
-                    )
-                }),
+    fn ink(&self, color: Oklch) -> Ink {
+        match self.resolver.blend() {
+            Some(TextBlend::InkMatched) => {
+                let [r, g, b, _] = color.to_srgba();
+                self.resolver.ink(aqua_graph::tone::luminance([r, g, b]))
+            }
+            Some(TextBlend::Corrected(_) | TextBlend::Exact) | None => Ink::Any,
         }
     }
 

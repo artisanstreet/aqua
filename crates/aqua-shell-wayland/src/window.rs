@@ -389,6 +389,10 @@ impl Window {
         state::window(self.id, |window| matches!(window.role, Role::Mapped(_))).unwrap_or(false)
     }
 
+    pub fn has_keyboard_focus(self) -> bool {
+        state::try_with(|shell| shell.seat.keyboard_focus() == Some(self.id)).unwrap_or(false)
+    }
+
     pub fn is_covered(self) -> bool {
         state::window(self.id, |window| window.covered).unwrap_or(false)
     }

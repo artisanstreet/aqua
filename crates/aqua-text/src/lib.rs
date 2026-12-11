@@ -8,6 +8,7 @@ pub mod layout;
 mod lines;
 pub mod model;
 pub mod navigation;
+pub mod optical;
 pub mod overflow;
 pub mod raster;
 pub mod residency;

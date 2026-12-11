@@ -613,6 +613,8 @@ pub struct Aqua {
     fonts: aqua_text::SharedFonts,
     runs: aqua_text::SharedRuns,
     pub(crate) prefs: OsPreferences,
+    #[cfg(target_os = "linux")]
+    desktop_text: aqua_protocol::prefs::DesktopText,
     clipboard: Box<dyn Clipboard>,
     primary: crate::paste::PrimarySelection,
     pub(crate) window_requests: VecDeque<WindowRequest>,
@@ -700,6 +702,8 @@ impl Aqua {
             fonts: aqua_text::SharedFonts::new(),
             runs: aqua_text::SharedRuns::new(),
             prefs,
+            #[cfg(target_os = "linux")]
+            desktop_text: crate::native::platform::shell::prefs::text(),
             clipboard,
             primary,
             clipboard_backend,
@@ -1027,7 +1031,6 @@ impl Aqua {
             | WindowRequest::BeginHslaSnapshotTransition(id, _)
             | WindowRequest::BeginHslSnapshotTransition(id, _)
             | WindowRequest::SetAppearance(id, _)
-            | WindowRequest::SetTextRasterMode(id, _)
             | WindowRequest::SetZoom(id, _) => *id,
         };
         let native = self
@@ -1066,9 +1069,6 @@ impl Aqua {
                     };
                     native.set_dark(dark);
                 }
-            }
-            WindowRequest::SetTextRasterMode(_, mode) => {
-                self.send_external(id, ExternalUpdate::TextRaster(*mode))?;
             }
             WindowRequest::SetZoom(_, factor) => {
                 let zoom = Zoom::new(*factor).ok_or(WindowError::InvalidZoom)?;
@@ -1279,12 +1279,29 @@ impl Aqua {
         };
         let link = RenderLink::spawn(service, factory, composition, clock, interval, wake);
         link.set_immediate(immediate);
+        #[cfg(target_os = "linux")]
+        link.external(ExternalUpdate::DesktopText(self.desktop_text));
         match self.windows.get_mut(&id) {
             Some(record) => {
                 record.link = Some(link);
                 true
             }
             None => false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn follow_desktop_text(&mut self, text: aqua_protocol::prefs::DesktopText) {
+        if text == self.desktop_text {
+            return;
+        }
+        self.desktop_text = text;
+        let ids: Vec<AquaWindowId> = self.windows.keys().copied().collect();
+        for id in ids {
+            if let Some(link) = self.windows[&id].link.as_ref() {
+                link.external(ExternalUpdate::DesktopText(text));
+                self.scheduler.request_frame(id, FrameReason::EXPLICIT);
+            }
         }
     }
 

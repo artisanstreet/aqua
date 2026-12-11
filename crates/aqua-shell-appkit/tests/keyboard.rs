@@ -13,7 +13,7 @@ mod cases {
     use super::support::{self, case, inputs, script, stage, Case, Stage};
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
     use aqua_shell_appkit::testing::inject::{self, Keystroke};
-    use aqua_shell_appkit::testing::{self, post};
+    use aqua_shell_appkit::testing::{self, input_source, post};
     use aqua_shell_appkit::{ShellEvent, Window};
     use std::time::Duration;
 
@@ -52,9 +52,7 @@ mod cases {
     }
 
     fn activate() -> Stage {
-        stage("activate", testing::activate, |cx| {
-            cx.saw(|event| *event == ShellEvent::Focused(true))
-        })
+        stage("activate", testing::activate, |cx| cx.focused())
     }
 
     fn stroke(code: u16, characters: &'static str, modifiers: Modifiers) -> Keystroke<'static> {
@@ -237,6 +235,8 @@ mod cases {
         if !support::posting() {
             return;
         }
+        let _us = input_source::select(input_source::US)
+            .unwrap_or_else(|error| panic!("the US layout is selectable: {error}"));
         let _window = focused("dead key");
         let log = script(
             LIMIT,

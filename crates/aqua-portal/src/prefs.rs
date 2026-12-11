@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use aqua_core::ClickSettings;
-use aqua_protocol::prefs::SystemPrefs;
+use aqua_protocol::prefs::{DesktopText, SystemPrefs};
 use zbus::zvariant::{OwnedValue, Value};
 
 use crate::bus::{Listener, Signal};
@@ -36,12 +36,18 @@ enum Phase {
 }
 
 impl Phase {
-    fn view(&self) -> (SystemPrefs, ClickSettings) {
+    fn view(&self) -> (SystemPrefs, ClickSettings, DesktopText) {
         match self {
-            Phase::Reading { desktop, .. } | Phase::Portal(desktop) => {
-                (desktop.system_prefs(), desktop.click_settings())
-            }
-            Phase::Fallback => (SystemPrefs::fallback(), desktop::default_click_settings()),
+            Phase::Reading { desktop, .. } | Phase::Portal(desktop) => (
+                desktop.system_prefs(),
+                desktop.click_settings(),
+                desktop.text(),
+            ),
+            Phase::Fallback => (
+                SystemPrefs::fallback(),
+                desktop::default_click_settings(),
+                DesktopText::default(),
+            ),
         }
     }
 
@@ -191,5 +197,9 @@ impl Preferences {
 
     pub fn click_settings(&self) -> ClickSettings {
         lock(&self.phase).view().1
+    }
+
+    pub fn text(&self) -> DesktopText {
+        lock(&self.phase).view().2
     }
 }

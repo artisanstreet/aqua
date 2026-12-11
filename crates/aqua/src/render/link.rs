@@ -4,7 +4,6 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aqua_core::scene::TextRasterMode;
 use aqua_core::Size;
 use aqua_protocol::{RenderCommand, RenderEvent, SceneDiff};
 use aqua_runtime::{emit_scene_diff, RenderSide};
@@ -29,10 +28,11 @@ pub enum ExternalUpdate {
         layer: u64,
     },
     Transition(Settings),
-    TextRaster(TextRasterMode),
     Clear(aqua_core::Oklch),
     #[cfg(windows)]
     MonitorChanged,
+    #[cfg(target_os = "linux")]
+    DesktopText(aqua_protocol::prefs::DesktopText),
 }
 
 pub type CompositionSink = Arc<dyn Fn(Box<dyn Any + Send>) + Send + Sync>;

@@ -1,30 +1,63 @@
 use std::collections::HashMap;
 use std::ptr::{self, NonNull};
 
-use objc2_core_foundation::{CFArray, CFData, CFRetained, CGPoint};
-use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext};
+use objc2_core_foundation::{CFArray, CFData, CFNumber, CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{
+    kCGColorSpaceSRGB, CGBitmapContextCreate, CGColor, CGColorSpace, CGContext, CGImageAlphaInfo,
+};
 use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromData, CTFontOrientation,
 };
 
-use super::{MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest};
+use super::{Ink, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend, Variation};
 use crate::FaceBytes;
 
+const SMOOTHING_BANDS: [(u8, u8); 5] = [(0, 99), (100, 164), (165, 207), (208, 240), (241, 255)];
+
+fn ink_grey(ink: Ink) -> f64 {
+    let (first, last) = match ink {
+        Ink::Any => SMOOTHING_BANDS[SMOOTHING_BANDS.len() - 1],
+        Ink::Band(band) => *SMOOTHING_BANDS
+            .get(usize::from(band))
+            .expect("invariant: ink bands come from Impl::ink"),
+    };
+    (f64::from(first) + f64::from(last)) / 2.0 / 255.0
+}
+
+type FaceKey = (usize, u32);
+
+type VariedKey = (FaceKey, Vec<([u8; 4], u32)>);
+
 pub struct Impl {
-    faces: HashMap<(usize, u32), (FaceBytes, CFRetained<CTFontDescriptor>)>,
-    gray: CFRetained<CGColorSpace>,
+    faces: HashMap<FaceKey, (FaceBytes, CFRetained<CTFontDescriptor>)>,
+    varied: HashMap<VariedKey, CFRetained<CTFontDescriptor>>,
+    srgb: CFRetained<CGColorSpace>,
 }
 
 impl Impl {
     pub fn new() -> Option<Self> {
         Some(Self {
             faces: HashMap::new(),
-            gray: CGColorSpace::new_device_gray()?,
+            varied: HashMap::new(),
+            srgb: CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?,
         })
     }
 
-    pub fn monitor_params(&self) -> MonitorTextParams {
-        MonitorTextParams::default()
+    pub fn blend(&self) -> TextBlend {
+        TextBlend::InkMatched
+    }
+
+    pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
+        false
+    }
+
+    pub fn ink(&self, luminance: f32) -> Ink {
+        let level = (luminance.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let band = SMOOTHING_BANDS
+            .iter()
+            .take_while(|(_, last)| level > *last)
+            .count();
+        Ink::Band(u8::try_from(band).expect("invariant: five smoothing bands"))
     }
 
     pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
@@ -41,8 +74,16 @@ impl Impl {
                     .1
             }
         };
+        let desc = match req.variations {
+            [] => desc.clone(),
+            variations => self
+                .varied
+                .entry((key, variation_key(variations)))
+                .or_insert_with(|| vary(desc, variations))
+                .clone(),
+        };
         let font =
-            unsafe { CTFont::with_font_descriptor(desc, f64::from(req.size_px), ptr::null()) };
+            unsafe { CTFont::with_font_descriptor(&desc, f64::from(req.size_px), ptr::null()) };
         let glyph = NonNull::from(&req.glyph_id);
         let bounds = unsafe {
             font.bounding_rects_for_glyphs(CTFontOrientation::Horizontal, glyph, ptr::null_mut(), 1)
@@ -57,24 +98,38 @@ impl Impl {
         let top = (bounds.origin.y + bounds.size.height).ceil() as i32 + 1;
         let width = usize::try_from(right.checked_sub(left)?).ok()?;
         let height = usize::try_from(top.checked_sub(bottom)?).ok()?;
-        let mut data = vec![0; width.checked_mul(height)?];
+        let ink = ink_grey(req.ink);
+        let paper = match ink > 0.5 {
+            true => 0.0,
+            false => 1.0,
+        };
+        let mut pixels = vec![0u8; width.checked_mul(height)?.checked_mul(4)?];
         let context = unsafe {
             CGBitmapContextCreate(
-                data.as_mut_ptr().cast(),
+                pixels.as_mut_ptr().cast(),
                 width,
                 height,
                 8,
-                width,
-                Some(&self.gray),
-                0,
+                width * 4,
+                Some(&self.srgb),
+                CGImageAlphaInfo::NoneSkipLast.0,
             )
         }?;
-        CGContext::set_gray_fill_color(Some(&context), 1.0, 1.0);
+        let gray = |level: f64| CGColor::new_srgb(level, level, level, 1.0);
+        CGContext::set_fill_color_with_color(Some(&context), Some(&gray(paper)));
+        CGContext::fill_rect(
+            Some(&context),
+            CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
+        );
+        CGContext::set_allows_font_smoothing(Some(&context), true);
+        CGContext::set_should_smooth_fonts(Some(&context), true);
+        CGContext::set_fill_color_with_color(Some(&context), Some(&gray(ink)));
         let position = CGPoint::new(x - f64::from(left), -f64::from(bottom));
         unsafe {
             font.draw_glyphs(glyph, NonNull::from(&position), 1, &context);
         }
         drop(context);
+        let data = coverage_in_ink(&pixels, ink, paper);
         Some(NativeGlyph::Gray(NativeBitmap {
             left,
             top,
@@ -83,4 +138,37 @@ impl Impl {
             data,
         }))
     }
+}
+
+fn variation_key(variations: &[Variation]) -> Vec<([u8; 4], u32)> {
+    variations
+        .iter()
+        .map(|variation| (variation.tag, variation.value.to_bits()))
+        .collect()
+}
+
+fn vary(
+    desc: &CFRetained<CTFontDescriptor>,
+    variations: &[Variation],
+) -> CFRetained<CTFontDescriptor> {
+    variations
+        .iter()
+        .fold(desc.clone(), |varied, variation| unsafe {
+            varied.copy_with_variation(
+                &CFNumber::new_i64(i64::from(u32::from_be_bytes(variation.tag))),
+                f64::from(variation.value),
+            )
+        })
+}
+
+fn coverage_in_ink(pixels: &[u8], ink: f64, paper: f64) -> Vec<u8> {
+    pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| {
+            let level = f64::from(pixel[1]) / 255.0;
+            (((level - paper) / (ink - paper)).clamp(0.0, 1.0) * 255.0).round() as u8
+        })
+        .collect()
 }

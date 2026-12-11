@@ -105,7 +105,7 @@ fn bold_requests_never_lose_ink_and_fake_bold_widens_stems() {
     let (bold_ink, bold_width) = ink(&mut fonts, &bold);
     assert!(bold_ink >= regular_ink);
     let synthetic = fonts
-        .entry_with(bold.font_id, 700, bold.stretch, false)
+        .entry_with(bold.font_id, 700, bold.stretch, false, bold.optical)
         .expect("entry")
         .synthetic_bold();
     if synthetic {

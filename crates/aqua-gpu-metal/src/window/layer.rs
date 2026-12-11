@@ -12,11 +12,11 @@ use objc2_core_graphics::{kCGColorSpaceSRGB, CGColorSpace};
 use objc2_metal::{MTLDevice, MTLDrawable, MTLPixelFormat, MTLTexture};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 
-use super::pacing::{FrameWait, InFlight, Screen};
+use super::pacing::{FrameWait, InFlight, Queue, Screen, PRESENTS_IN_FLIGHT};
 use crate::hal::View;
 
 pub const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
-const DRAWABLES: usize = 2;
+const DRAWABLES: usize = PRESENTS_IN_FLIGHT + 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alpha {
@@ -82,19 +82,21 @@ impl Feedback {
         self.wake.set(wake).is_ok()
     }
 
-    pub fn outstanding(&self) -> u32 {
-        self.lock().in_flight.len() as u32
+    pub fn queue(&self) -> Queue {
+        Queue::of(self.lock().in_flight.len())
     }
 
     pub fn wait(&self, timeout: Duration) -> FrameWait {
         let pending = self.lock();
         let (pending, _) = self
             .changed
-            .wait_timeout_while(pending, timeout, |pending| !pending.in_flight.is_empty())
+            .wait_timeout_while(pending, timeout, |pending| {
+                Queue::of(pending.in_flight.len()) == Queue::Full
+            })
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match pending.in_flight.is_empty() {
-            true => FrameWait::Ready,
-            false => FrameWait::TimedOut,
+        match Queue::of(pending.in_flight.len()) {
+            Queue::Room => FrameWait::Ready,
+            Queue::Full => FrameWait::TimedOut,
         }
     }
 

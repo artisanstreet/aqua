@@ -89,10 +89,6 @@ impl Painter {
         self.lowering.set_cull(region);
     }
 
-    pub fn set_text_raster(&mut self, mode: aqua_core::scene::TextRasterMode) {
-        self.lowering.set_text_raster(mode);
-    }
-
     pub fn paint(&mut self, scene: &Scene, size: Size, scale: f32) -> Frame {
         self.paint_at(scene, size, scale, Instant::ZERO)
     }

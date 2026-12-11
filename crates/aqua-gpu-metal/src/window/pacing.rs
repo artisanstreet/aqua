@@ -6,6 +6,7 @@ use aqua_protocol::PresentHint;
 
 const WINDOW: usize = 240;
 const FALLBACK_INTERVAL: Duration = Duration::from_nanos(16_666_667);
+pub const PRESENTS_IN_FLIGHT: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameWait {
@@ -60,6 +61,21 @@ pub enum Screen {
     Unsettled {
         since: std::time::Instant,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Queue {
+    Room,
+    Full,
+}
+
+impl Queue {
+    pub fn of(presents_in_flight: usize) -> Self {
+        match presents_in_flight < PRESENTS_IN_FLIGHT {
+            true => Queue::Room,
+            false => Queue::Full,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,18 +150,19 @@ impl FrameSlot {
     pub fn owed_frame_in(
         &self,
         screen: Screen,
-        in_flight: InFlight,
+        queue: Queue,
         covered: bool,
         now: std::time::Instant,
         interval: Duration,
     ) -> Option<Duration> {
-        match (screen, covered, in_flight, self.slot) {
+        match (screen, covered, queue, self.slot) {
             (Screen::Current, ..) | (_, true, ..) => None,
             (Screen::Unsettled { since }, false, ..) => {
                 Some((since + starvation_bound(interval)).saturating_duration_since(now))
             }
-            (Screen::Behind, false, InFlight::Nothing, _)
-            | (Screen::Behind, false, _, Slot::Starved) => Some(Duration::ZERO),
+            (Screen::Behind, false, Queue::Room, _) | (Screen::Behind, false, _, Slot::Starved) => {
+                Some(Duration::ZERO)
+            }
             (Screen::Behind, false, _, Slot::Pending { since }) => {
                 Some((since + starvation_bound(interval)).saturating_duration_since(now))
             }

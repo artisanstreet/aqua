@@ -41,16 +41,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-15]
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || matrix.os == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER || '"macos-15"') || matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.LINUX_RUNNER || '"ubuntu-latest"') || matrix.os == 'macos-15' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.MAC_RUNNER || '"macos-15"') || matrix.os == 'windows-latest' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.WINDOWS_RUNNER || '"windows-latest"') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Keep the build in the runner's warm target directory
         if: runner.environment == 'self-hosted'
         run: ln -sfn "$CARGO_TARGET_DIR" target
       - uses: dtolnay/rust-toolchain@stable
-        if: runner.environment != 'self-hosted'
+        if: runner.environment != 'self-hosted' || runner.os == 'Windows'
         with:
-          targets: ${{ runner.os == 'Linux' && 'x86_64-pc-windows-gnu,aarch64-apple-darwin' || runner.os == 'Windows' && 'x86_64-pc-windows-gnu' || '' }}
+          targets: ${{ runner.os == 'Linux' && 'x86_64-pc-windows-gnu,aarch64-apple-darwin,wasm32-unknown-unknown' || runner.os == 'Windows' && 'x86_64-pc-windows-gnu' || '' }}
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba
         with:
           version: v0.19.0
@@ -239,11 +239,16 @@ jobs:
           AR_aarch64_apple_darwin: llvm-ar
         run: cargo clippy --workspace --all-targets --locked --target aarch64-apple-darwin -- -D warnings
       - name: windows cross-check (whole workspace, all targets)
-        if: runner.os != 'macOS'
+        if: runner.os == 'Linux'
         env:
           CXXFLAGS_x86_64_pc_windows_gnu: -Wa,-mbig-obj
-          AQUA_SHADERS_SKIP: ${{ runner.os == 'Linux' && '1' || '0' }}
+          AQUA_SHADERS_SKIP: '1'
         run: cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
+      - name: browser check (aqua on wasm32)
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+        run: cargo check -p aqua --features host --target wasm32-unknown-unknown
       - name: sccache stats
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$SCCACHE_PATH" --show-stats'

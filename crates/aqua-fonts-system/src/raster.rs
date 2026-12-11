@@ -1,3 +1,5 @@
+pub mod canvas;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeBitmap {
     pub left: i32,
@@ -36,6 +38,106 @@ impl Default for MonitorTextParams {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TextBlend {
+    Corrected(MonitorTextParams),
+    InkMatched,
+    Exact,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubpixelLayout {
+    Rgb,
+    Bgr,
+    VerticalRgb,
+    VerticalBgr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Smoothing {
+    Aliased,
+    Grayscale,
+    Subpixel(SubpixelLayout),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hinting {
+    None,
+    Slight,
+    Medium,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LcdFilter {
+    None,
+    Default,
+    Light,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextSettings {
+    pub smoothing: Smoothing,
+    pub hinting: Hinting,
+    pub lcd_filter: LcdFilter,
+}
+
+impl Default for TextSettings {
+    fn default() -> Self {
+        Self {
+            smoothing: Smoothing::Grayscale,
+            hinting: Hinting::Slight,
+            lcd_filter: LcdFilter::Default,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopText {
+    pub smoothing: Option<Smoothing>,
+    pub hinting: Option<Hinting>,
+}
+
+impl TextSettings {
+    pub fn on_desktop(self, desktop: DesktopText) -> Self {
+        Self {
+            smoothing: desktop.smoothing.unwrap_or(self.smoothing),
+            hinting: desktop.hinting.unwrap_or(self.hinting),
+            lcd_filter: self.lcd_filter,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ink {
+    #[default]
+    Any,
+    Band(u8),
+}
+
+impl Ink {
+    pub fn variant(self) -> u8 {
+        match self {
+            Self::Any => 0,
+            Self::Band(band) => band + 1,
+        }
+    }
+
+    pub fn from_variant(variant: u8) -> Self {
+        match variant {
+            0 => Self::Any,
+            band => Self::Band(band - 1),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Variation {
+    pub tag: [u8; 4],
+    pub value: f32,
+}
+
 #[derive(Clone, Copy)]
 pub struct NativeRasterRequest<'a> {
     pub face: &'a crate::FaceBytes,
@@ -43,6 +145,8 @@ pub struct NativeRasterRequest<'a> {
     pub size_px: f32,
     pub subpixel_x: f32,
     pub prefer_subpixel: bool,
+    pub ink: Ink,
+    pub variations: &'a [Variation],
 }
 
 #[cfg(windows)]
@@ -55,12 +159,18 @@ mod platform {
     use windows::Win32::Graphics::DirectWrite::*;
     use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 
-    use super::{MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest};
+    use super::{
+        Ink, MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend,
+        Variation,
+    };
+
+    type VariedKey = ((usize, u32), Vec<([u8; 4], u32)>);
 
     pub struct Impl {
         factory: IDWriteFactory5,
         loader: IDWriteInMemoryFontFileLoader,
         faces: HashMap<(usize, u32), (IDWriteFontFace, IDWriteFontFile, crate::FaceBytes)>,
+        varied: HashMap<VariedKey, IDWriteFontFace>,
         params: MonitorTextParams,
     }
 
@@ -76,13 +186,22 @@ mod platform {
                     factory,
                     loader,
                     faces: HashMap::new(),
+                    varied: HashMap::new(),
                     params,
                 })
             }
         }
 
-        pub fn monitor_params(&self) -> MonitorTextParams {
-            self.params
+        pub fn blend(&self) -> TextBlend {
+            TextBlend::Corrected(self.params)
+        }
+
+        pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
+            false
+        }
+
+        pub fn ink(&self, _luminance: f32) -> Ink {
+            Ink::Any
         }
 
         pub fn refresh_window(&mut self, hwnd: isize) -> bool {
@@ -139,8 +258,49 @@ mod platform {
             }
         }
 
+        fn varied_face(
+            &mut self,
+            bytes: &crate::FaceBytes,
+            variations: &[Variation],
+        ) -> Option<IDWriteFontFace> {
+            let base = self.face(bytes)?;
+            let face_key = (bytes.bytes().as_ptr() as usize, bytes.index());
+            let key = match variations {
+                [] => return Some(base),
+                variations => (
+                    face_key,
+                    variations
+                        .iter()
+                        .map(|variation| (variation.tag, variation.value.to_bits()))
+                        .collect(),
+                ),
+            };
+            if let Some(face) = self.varied.get(&key) {
+                return Some(face.clone());
+            }
+            let (_, file, _) = self.faces.get(&face_key)?;
+            let axes: Vec<DWRITE_FONT_AXIS_VALUE> = variations
+                .iter()
+                .map(|variation| DWRITE_FONT_AXIS_VALUE {
+                    axisTag: DWRITE_FONT_AXIS_TAG(u32::from_le_bytes(variation.tag)),
+                    value: variation.value,
+                })
+                .collect();
+            let face: IDWriteFontFace = unsafe {
+                let factory: IDWriteFactory6 = self.factory.cast().ok()?;
+                let resource = factory.CreateFontResource(file, bytes.index()).ok()?;
+                resource
+                    .CreateFontFace(DWRITE_FONT_SIMULATIONS_NONE, &axes)
+                    .ok()?
+                    .cast()
+                    .ok()?
+            };
+            self.varied.insert(key, face.clone());
+            Some(face)
+        }
+
         pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
-            let face = self.face(req.face)?;
+            let face = self.varied_face(req.face, req.variations)?;
             let use_subpixel = req.prefer_subpixel
                 && self.params.subpixel_rgb
                 && self.params.clear_type_level > 0.0;
@@ -222,6 +382,7 @@ mod platform {
 
     impl Drop for Impl {
         fn drop(&mut self) {
+            self.varied.clear();
             self.faces.clear();
             unsafe {
                 let _ = self.factory.UnregisterFontFileLoader(&self.loader);
@@ -263,17 +424,89 @@ mod platform {
 
     use libloading::{Library, Symbol};
 
-    use super::{MonitorTextParams, NativeBitmap, NativeGlyph, NativeRasterRequest};
+    use super::{
+        DesktopText, Hinting, Ink, LcdFilter, NativeBitmap, NativeGlyph, NativeRasterRequest,
+        Smoothing, SubpixelLayout, TextBlend, TextSettings, Variation,
+    };
 
     type FtError = c_int;
     type FtLibrary = *mut c_void;
     type FtFace = *mut c_void;
 
     const FT_LOAD_DEFAULT: i32 = 0;
+    const FT_LOAD_NO_HINTING: i32 = 1 << 1;
     const FT_LOAD_TARGET_LIGHT: i32 = 1 << 16;
+    const FT_LOAD_TARGET_MONO: i32 = 2 << 16;
     const FT_LOAD_TARGET_LCD: i32 = 3 << 16;
     const FT_RENDER_MODE_NORMAL: u32 = 0;
+    const FT_RENDER_MODE_MONO: u32 = 2;
     const FT_RENDER_MODE_LCD: u32 = 3;
+    const FT_PIXEL_MODE_MONO: c_uchar = 1;
+    const FT_PIXEL_MODE_LCD: c_uchar = 5;
+    const FT_ERR_UNIMPLEMENTED_FEATURE: FtError = 7;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Channels {
+        Rgb,
+        Bgr,
+    }
+
+    struct Mode {
+        load: i32,
+        render: u32,
+        channels: Channels,
+    }
+
+    fn hinted(hinting: Hinting, strong: i32) -> i32 {
+        match hinting {
+            Hinting::None => FT_LOAD_NO_HINTING,
+            Hinting::Slight => FT_LOAD_TARGET_LIGHT,
+            Hinting::Medium | Hinting::Full => strong,
+        }
+    }
+
+    fn mode(settings: TextSettings, prefer_subpixel: bool) -> Mode {
+        let smoothing = match (settings.smoothing, prefer_subpixel) {
+            (Smoothing::Subpixel(_), false)
+            | (
+                Smoothing::Subpixel(SubpixelLayout::VerticalRgb | SubpixelLayout::VerticalBgr),
+                true,
+            ) => Smoothing::Grayscale,
+            (smoothing, _) => smoothing,
+        };
+        match smoothing {
+            Smoothing::Aliased => Mode {
+                load: match settings.hinting {
+                    Hinting::None => FT_LOAD_NO_HINTING | FT_LOAD_TARGET_MONO,
+                    Hinting::Slight | Hinting::Medium | Hinting::Full => FT_LOAD_TARGET_MONO,
+                },
+                render: FT_RENDER_MODE_MONO,
+                channels: Channels::Rgb,
+            },
+            Smoothing::Grayscale => Mode {
+                load: FT_LOAD_DEFAULT | hinted(settings.hinting, FT_LOAD_DEFAULT),
+                render: FT_RENDER_MODE_NORMAL,
+                channels: Channels::Rgb,
+            },
+            Smoothing::Subpixel(layout) => Mode {
+                load: FT_LOAD_DEFAULT | hinted(settings.hinting, FT_LOAD_TARGET_LCD),
+                render: FT_RENDER_MODE_LCD,
+                channels: match layout {
+                    SubpixelLayout::Bgr | SubpixelLayout::VerticalBgr => Channels::Bgr,
+                    SubpixelLayout::Rgb | SubpixelLayout::VerticalRgb => Channels::Rgb,
+                },
+            },
+        }
+    }
+
+    fn lcd_filter(filter: LcdFilter) -> c_int {
+        match filter {
+            LcdFilter::None => 0,
+            LcdFilter::Default => 1,
+            LcdFilter::Light => 2,
+            LcdFilter::Legacy => 16,
+        }
+    }
 
     #[repr(C)]
     struct FtBitmap {
@@ -350,6 +583,25 @@ mod platform {
         glyph: *mut FtGlyphSlotRec,
     }
 
+    #[repr(C)]
+    struct FtVarAxis {
+        name: *const c_char,
+        minimum: c_long,
+        default: c_long,
+        maximum: c_long,
+        tag: c_ulong,
+        strid: c_uint,
+    }
+
+    #[repr(C)]
+    struct FtMmVar {
+        num_axis: c_uint,
+        num_designs: c_uint,
+        num_namedstyles: c_uint,
+        axis: *const FtVarAxis,
+        namedstyle: *const c_void,
+    }
+
     struct FtApi {
         _lib: Library,
         init: unsafe extern "C" fn(*mut FtLibrary) -> FtError,
@@ -361,6 +613,10 @@ mod platform {
         set_transform: unsafe extern "C" fn(FtFace, *const c_void, *const FtVector),
         load_glyph: unsafe extern "C" fn(FtFace, c_uint, i32) -> FtError,
         render_glyph: unsafe extern "C" fn(*mut FtGlyphSlotRec, u32) -> FtError,
+        get_mm_var: unsafe extern "C" fn(FtFace, *mut *mut FtMmVar) -> FtError,
+        done_mm_var: unsafe extern "C" fn(FtLibrary, *mut FtMmVar) -> FtError,
+        set_var_design_coordinates: unsafe extern "C" fn(FtFace, c_uint, *const c_long) -> FtError,
+        set_lcd_filter: unsafe extern "C" fn(FtLibrary, c_int) -> FtError,
     }
 
     impl FtApi {
@@ -408,8 +664,17 @@ mod platform {
                     *render_glyph,
                 );
                 let set_transform = *lib.get(b"FT_Set_Transform\0").ok()?;
+                let get_mm_var = *lib.get(b"FT_Get_MM_Var\0").ok()?;
+                let done_mm_var = *lib.get(b"FT_Done_MM_Var\0").ok()?;
+                let set_var_design_coordinates =
+                    *lib.get(b"FT_Set_Var_Design_Coordinates\0").ok()?;
+                let set_lcd_filter = *lib.get(b"FT_Library_SetLcdFilter\0").ok()?;
                 Some(Self {
+                    set_lcd_filter,
                     set_transform,
+                    get_mm_var,
+                    done_mm_var,
+                    set_var_design_coordinates,
                     _lib: lib,
                     init,
                     done,
@@ -423,10 +688,18 @@ mod platform {
         }
     }
 
+    struct LoadedFace {
+        face: FtFace,
+        axes: Vec<([u8; 4], c_long)>,
+        _owner: crate::FaceBytes,
+    }
+
     pub struct Impl {
         api: FtApi,
         library: FtLibrary,
-        faces: HashMap<(usize, u32), (FtFace, crate::FaceBytes)>,
+        faces: HashMap<(usize, u32), LoadedFace>,
+        configured: TextSettings,
+        settings: TextSettings,
     }
 
     impl Impl {
@@ -436,26 +709,51 @@ mod platform {
             if unsafe { (api.init)(&mut library) } != 0 || library.is_null() {
                 return None;
             }
-            Some(Self {
+            let configured = crate::fontconfig::text_settings().unwrap_or_else(|error| {
+                eprintln!("aqua: text settings fall back to defaults: {error}");
+                TextSettings::default()
+            });
+            let rasterizer = Self {
                 api,
                 library,
                 faces: HashMap::new(),
-            })
+                configured,
+                settings: configured,
+            };
+            rasterizer.apply_lcd_filter();
+            Some(rasterizer)
         }
 
-        pub fn monitor_params(&self) -> MonitorTextParams {
-            MonitorTextParams {
-                subpixel_rgb: true,
-                ..MonitorTextParams::default()
+        pub fn blend(&self) -> TextBlend {
+            TextBlend::Exact
+        }
+
+        pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
+            let settings = self.configured.on_desktop(desktop);
+            let changed = settings != self.settings;
+            self.settings = settings;
+            self.apply_lcd_filter();
+            changed
+        }
+
+        fn apply_lcd_filter(&self) {
+            let filter = lcd_filter(self.settings.lcd_filter);
+            match unsafe { (self.api.set_lcd_filter)(self.library, filter) } {
+                0 | FT_ERR_UNIMPLEMENTED_FEATURE => {}
+                error => eprintln!("aqua: FreeType refused LCD filter {filter}: error {error}"),
             }
+        }
+
+        pub fn ink(&self, _luminance: f32) -> Ink {
+            Ink::Any
         }
 
         fn face(&mut self, bytes: &crate::FaceBytes) -> Option<FtFace> {
             let data = bytes.bytes();
             let face_index = bytes.index();
             let key = (data.as_ptr() as usize, face_index);
-            if let Some((face, _)) = self.faces.get(&key) {
-                return Some(*face);
+            if let Some(loaded) = self.faces.get(&key) {
+                return Some(loaded.face);
             }
             let mut face: FtFace = std::ptr::null_mut();
             let err = unsafe {
@@ -470,12 +768,70 @@ mod platform {
             if err != 0 || face.is_null() {
                 return None;
             }
-            self.faces.insert(key, (face, bytes.clone()));
+            let axes = self.axes(face);
+            self.faces.insert(
+                key,
+                LoadedFace {
+                    face,
+                    axes,
+                    _owner: bytes.clone(),
+                },
+            );
             Some(face)
+        }
+
+        fn axes(&self, face: FtFace) -> Vec<([u8; 4], c_long)> {
+            let mut master: *mut FtMmVar = std::ptr::null_mut();
+            if unsafe { (self.api.get_mm_var)(face, &mut master) } != 0 || master.is_null() {
+                return Vec::new();
+            }
+            let axes = unsafe {
+                let record = &*master;
+                std::slice::from_raw_parts(record.axis, record.num_axis as usize)
+                    .iter()
+                    .map(|axis| {
+                        let tag = u32::try_from(axis.tag)
+                            .expect("invariant: OpenType axis tags are 32-bit");
+                        (tag.to_be_bytes(), axis.default)
+                    })
+                    .collect()
+            };
+            unsafe {
+                (self.api.done_mm_var)(self.library, master);
+            }
+            axes
+        }
+
+        fn vary(&self, bytes: &crate::FaceBytes, variations: &[Variation]) -> Option<()> {
+            let key = (bytes.bytes().as_ptr() as usize, bytes.index());
+            let loaded = self.faces.get(&key)?;
+            if loaded.axes.is_empty() {
+                return Some(());
+            }
+            let coords: Vec<c_long> = loaded
+                .axes
+                .iter()
+                .map(|(tag, default)| {
+                    variations
+                        .iter()
+                        .find(|variation| variation.tag == *tag)
+                        .map_or(*default, |variation| {
+                            (variation.value * 65536.0).round() as c_long
+                        })
+                })
+                .collect();
+            let count = c_uint::try_from(coords.len()).ok()?;
+            match unsafe {
+                (self.api.set_var_design_coordinates)(loaded.face, count, coords.as_ptr())
+            } {
+                0 => Some(()),
+                _ => None,
+            }
         }
 
         pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
             let face = self.face(req.face)?;
+            self.vary(req.face, req.variations)?;
             let size_26_6 = (req.size_px * 64.0).round() as c_long;
             if unsafe { (self.api.set_char_size)(face, 0, size_26_6, 72, 72) } != 0 {
                 return None;
@@ -487,24 +843,15 @@ mod platform {
             unsafe {
                 (self.api.set_transform)(face, std::ptr::null(), &offset);
             }
-            let load_flags = if req.prefer_subpixel {
-                FT_LOAD_DEFAULT | FT_LOAD_TARGET_LCD
-            } else {
-                FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT
-            };
-            if unsafe { (self.api.load_glyph)(face, c_uint::from(req.glyph_id), load_flags) } != 0 {
+            let mode = mode(self.settings, req.prefer_subpixel);
+            if unsafe { (self.api.load_glyph)(face, c_uint::from(req.glyph_id), mode.load) } != 0 {
                 return None;
             }
             let slot = unsafe { (*(face as *const FtFaceRecPrefix)).glyph };
             if slot.is_null() {
                 return None;
             }
-            let render_mode = if req.prefer_subpixel {
-                FT_RENDER_MODE_LCD
-            } else {
-                FT_RENDER_MODE_NORMAL
-            };
-            if unsafe { (self.api.render_glyph)(slot, render_mode) } != 0 {
+            if unsafe { (self.api.render_glyph)(slot, mode.render) } != 0 {
                 return None;
             }
             unsafe {
@@ -515,31 +862,47 @@ mod platform {
                 }
                 let pitch = bmp.pitch as isize;
                 let rows = bmp.rows as usize;
-                let row_bytes = bmp.width as usize;
-                let mut data = Vec::with_capacity(rows * row_bytes);
-                for y in 0..rows {
-                    let src_row = std::slice::from_raw_parts(
-                        bmp.buffer.offset(y as isize * pitch),
-                        row_bytes,
-                    );
-                    data.extend_from_slice(src_row);
-                }
-                if bmp.pixel_mode == 5 && bmp.width % 3 == 0 {
-                    Some(NativeGlyph::SubpixelRgb(NativeBitmap {
-                        left: slot_ref.bitmap_left,
-                        top: slot_ref.bitmap_top,
-                        width: bmp.width / 3,
-                        height: bmp.rows,
-                        data,
-                    }))
-                } else {
-                    Some(NativeGlyph::Gray(NativeBitmap {
-                        left: slot_ref.bitmap_left,
-                        top: slot_ref.bitmap_top,
-                        width: bmp.width,
-                        height: bmp.rows,
-                        data,
-                    }))
+                let row_bytes = match bmp.pixel_mode {
+                    FT_PIXEL_MODE_MONO => (bmp.width as usize).div_ceil(8),
+                    _ => bmp.width as usize,
+                };
+                let raw: Vec<&[u8]> = (0..rows)
+                    .map(|y| {
+                        std::slice::from_raw_parts(bmp.buffer.offset(y as isize * pitch), row_bytes)
+                    })
+                    .collect();
+                let bitmap = |width: u32, data: Vec<u8>| NativeBitmap {
+                    left: slot_ref.bitmap_left,
+                    top: slot_ref.bitmap_top,
+                    width,
+                    height: bmp.rows,
+                    data,
+                };
+                match bmp.pixel_mode {
+                    FT_PIXEL_MODE_MONO => Some(NativeGlyph::Gray(bitmap(
+                        bmp.width,
+                        raw.iter()
+                            .flat_map(|row| {
+                                (0..bmp.width as usize).map(move |x| {
+                                    match row[x / 8] & (0x80 >> (x % 8)) {
+                                        0 => 0,
+                                        _ => 255,
+                                    }
+                                })
+                            })
+                            .collect(),
+                    ))),
+                    FT_PIXEL_MODE_LCD => {
+                        let mut data: Vec<u8> = raw.concat();
+                        if mode.channels == Channels::Bgr {
+                            data.as_chunks_mut::<3>()
+                                .0
+                                .iter_mut()
+                                .for_each(|pixel| pixel.swap(0, 2));
+                        }
+                        Some(NativeGlyph::SubpixelRgb(bitmap(bmp.width / 3, data)))
+                    }
+                    _ => Some(NativeGlyph::Gray(bitmap(bmp.width, raw.concat()))),
                 }
             }
         }
@@ -547,9 +910,9 @@ mod platform {
 
     impl Drop for Impl {
         fn drop(&mut self) {
-            for (_, (face, _owner)) in self.faces.drain() {
+            for (_, loaded) in self.faces.drain() {
                 unsafe {
-                    let _ = (self.api.done_face)(face);
+                    let _ = (self.api.done_face)(loaded.face);
                 }
             }
             unsafe {
@@ -566,9 +929,18 @@ mod platform {
 #[path = "raster/core_text.rs"]
 mod platform;
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#[path = "raster/browser.rs"]
+mod platform;
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_os = "macos",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 mod platform {
-    use super::{MonitorTextParams, NativeGlyph, NativeRasterRequest};
+    use super::{Ink, MonitorTextParams, NativeGlyph, NativeRasterRequest, TextBlend};
 
     pub struct Impl;
 
@@ -577,8 +949,16 @@ mod platform {
             None
         }
 
-        pub fn monitor_params(&self) -> MonitorTextParams {
-            MonitorTextParams::default()
+        pub fn blend(&self) -> TextBlend {
+            TextBlend::Corrected(MonitorTextParams::default())
+        }
+
+        pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
+            false
+        }
+
+        pub fn ink(&self, _luminance: f32) -> Ink {
+            Ink::Any
         }
 
         pub fn rasterize(&mut self, _req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
@@ -610,10 +990,23 @@ impl NativeRasterizer {
         }
     }
 
-    pub fn monitor_params(&self) -> MonitorTextParams {
+    pub fn blend(&self) -> TextBlend {
+        self.inner.as_ref().map_or_else(
+            || TextBlend::Corrected(MonitorTextParams::default()),
+            platform::Impl::blend,
+        )
+    }
+
+    pub fn ink(&self, luminance: f32) -> Ink {
         self.inner
             .as_ref()
-            .map_or_else(MonitorTextParams::default, platform::Impl::monitor_params)
+            .map_or(Ink::Any, |inner| inner.ink(luminance))
+    }
+
+    pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
+        self.inner
+            .as_mut()
+            .is_some_and(|inner| inner.follow_desktop(desktop))
     }
 
     pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {

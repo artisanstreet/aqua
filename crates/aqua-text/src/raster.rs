@@ -5,6 +5,10 @@ use skrifa::raw::types::BoundingBox;
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Command, Mask, Origin, Point, Stroke, Transform, Vector};
 
+pub use aqua_fonts_system::raster::{Ink, TextBlend};
+
+use aqua_protocol::prefs::{DesktopText, FontHinting, FontSmoothing, SubpixelOrder};
+
 use crate::font::{FontEntry, FontId, FontManager};
 use crate::layout::LaidGlyph;
 use crate::strike::{has_mask_strikes, rasterize_strike, StrikeKind};
@@ -21,9 +25,11 @@ pub struct RasterKey {
     pub weight: u16,
     pub stretch: FontStretch,
     pub synthetic_italic: bool,
+    pub optical: crate::optical::OpticalSize,
     pub glyph_id: u16,
     pub size_bits: u32,
     pub subpixel: u8,
+    pub ink: Ink,
 }
 
 impl RasterKey {
@@ -79,6 +85,30 @@ pub struct GlyphPlacement {
     pub y: i32,
 }
 
+fn native_desktop(desktop: DesktopText) -> aqua_fonts_system::raster::DesktopText {
+    use aqua_fonts_system::raster::{Hinting, Smoothing, SubpixelLayout};
+    aqua_fonts_system::raster::DesktopText {
+        smoothing: match desktop.smoothing {
+            FontSmoothing::Unknown => None,
+            FontSmoothing::Off => Some(Smoothing::Aliased),
+            FontSmoothing::Grayscale => Some(Smoothing::Grayscale),
+            FontSmoothing::Subpixel(order) => Some(Smoothing::Subpixel(match order {
+                SubpixelOrder::Rgb => SubpixelLayout::Rgb,
+                SubpixelOrder::Bgr => SubpixelLayout::Bgr,
+                SubpixelOrder::VerticalRgb => SubpixelLayout::VerticalRgb,
+                SubpixelOrder::VerticalBgr => SubpixelLayout::VerticalBgr,
+            })),
+        },
+        hinting: match desktop.hinting {
+            FontHinting::Unknown => None,
+            FontHinting::None => Some(Hinting::None),
+            FontHinting::Slight => Some(Hinting::Slight),
+            FontHinting::Medium => Some(Hinting::Medium),
+            FontHinting::Full => Some(Hinting::Full),
+        },
+    }
+}
+
 pub fn quantize_x(x: f32) -> (i32, u8) {
     let quarters = (x * f32::from(SUBPIXEL_STEPS)).round() as i32;
     let steps = i32::from(SUBPIXEL_STEPS);
@@ -95,9 +125,11 @@ pub fn raster_key(glyph: &LaidGlyph, subpixel: u8) -> RasterKey {
         weight: glyph.font_weight,
         stretch: glyph.font_stretch,
         synthetic_italic: glyph.synthetic_italic,
+        optical: glyph.font_optical_size,
         glyph_id: glyph.glyph_id,
         size_bits: quantize_size(glyph.font_size_px).to_bits(),
         subpixel,
+        ink: Ink::Any,
     }
 }
 
@@ -264,24 +296,37 @@ impl Rasterizer {
         }
     }
 
-    pub fn monitor_params(&self) -> Option<aqua_fonts_system::raster::MonitorTextParams> {
+    pub fn blend(&self) -> Option<TextBlend> {
         self.native
             .as_ref()
-            .map(aqua_fonts_system::raster::NativeRasterizer::monitor_params)
+            .map(aqua_fonts_system::raster::NativeRasterizer::blend)
+    }
+
+    pub fn ink(&self, luminance: f32) -> Ink {
+        self.native
+            .as_ref()
+            .map_or(Ink::Any, |native| native.ink(luminance))
+    }
+
+    pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
+        self.native
+            .as_mut()
+            .is_some_and(|native| native.follow_desktop(native_desktop(desktop)))
     }
 
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {
-        let entry = fonts.entry_with(key.font_id, key.weight, key.stretch, key.synthetic_italic)?;
+        let entry = fonts.entry_with(
+            key.font_id,
+            key.weight,
+            key.stretch,
+            key.synthetic_italic,
+            key.optical,
+        )?;
         let size = key.size_px();
         if self.backend == RasterBackend::Native
             && !entry.has_color()
             && !key.synthetic_italic
             && !entry.synthetic_bold()
-            && entry
-                .location()
-                .coords()
-                .iter()
-                .all(|coord| coord.to_bits() == 0)
             && let Some(native) = self.native.as_mut()
         {
             let req = aqua_fonts_system::raster::NativeRasterRequest {
@@ -290,6 +335,8 @@ impl Rasterizer {
                 size_px: size,
                 subpixel_x: f32::from(key.subpixel) / f32::from(SUBPIXEL_STEPS),
                 prefer_subpixel: true,
+                ink: key.ink,
+                variations: entry.variations(),
             };
             if let Some(glyph) = native.rasterize(&req) {
                 return Some(match glyph {

@@ -29,7 +29,7 @@ mod macos {
     use aqua_shell_appkit::testing::capture::window_number_image;
     use aqua_shell_appkit::testing::cases::{case, Case};
     use aqua_shell_appkit::testing::inject::{Button, Motion};
-    use aqua_shell_appkit::testing::input_source::{self, KOTOERI_HIRAGANA};
+    use aqua_shell_appkit::testing::input_source::{self, KOTOERI_HIRAGANA, US};
     use aqua_shell_appkit::testing::post::{self, END, TAB};
     use aqua_shell_appkit::testing::screen::{windows_of, OnScreen};
     use aqua_shell_appkit::testing::{available, Facility};
@@ -918,6 +918,8 @@ mod macos {
         if !available(Facility::InputMethod) {
             return;
         }
+        let _latin = input_source::select(US)
+            .unwrap_or_else(|error| panic!("the US layout is selectable: {error}"));
         let selected = input_source::select(KOTOERI_HIRAGANA)
             .unwrap_or_else(|error| panic!("Kotoeri is selectable: {error}"));
         let (mut app, inspector) = inspected("field", &[]);

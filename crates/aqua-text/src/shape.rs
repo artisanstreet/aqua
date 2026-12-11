@@ -371,7 +371,7 @@ pub(crate) fn shape_paragraph(
         let rtl = piece.level % 2 == 1;
         let tracking = span.style.letter_spacing_em.unwrap_or(0.0) * size_px;
         let features = style_features(&span.style, piece.fallback, tracking != 0.0);
-        let mut spacing = tracking;
+        let mut spacing = entry.tracking_em().mul_add(size_px, tracking);
         if let Some(width) = span.inline_cell_width().filter(|_| context.inline_cells) {
             let natural = shape_run(
                 fonts,

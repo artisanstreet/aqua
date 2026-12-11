@@ -67,6 +67,7 @@ pub struct SlugKey {
     pub weight: u16,
     pub stretch: FontStretch,
     pub synthetic_italic: bool,
+    pub optical: crate::optical::OpticalSize,
     pub glyph_id: u16,
 }
 
@@ -77,6 +78,7 @@ impl SlugKey {
             weight: key.weight,
             stretch: key.stretch,
             synthetic_italic: key.synthetic_italic,
+            optical: key.optical,
             glyph_id: key.glyph_id,
         }
     }
@@ -166,7 +168,13 @@ impl SlugCache {
 }
 
 pub fn em_outline(fonts: &mut FontManager, key: &RasterKey) -> Option<Vec<PathCommand>> {
-    let entry = fonts.entry_with(key.font_id, key.weight, key.stretch, key.synthetic_italic)?;
+    let entry = fonts.entry_with(
+        key.font_id,
+        key.weight,
+        key.stretch,
+        key.synthetic_italic,
+        key.optical,
+    )?;
     let scale = 1.0 / entry.units_per_em();
     entry
         .with_font(|font| {
@@ -194,8 +202,13 @@ pub fn em_outline(fonts: &mut FontManager, key: &RasterKey) -> Option<Vec<PathCo
 }
 
 fn build(fonts: &mut FontManager, key: &RasterKey) -> SlugLookup {
-    let Some(entry) = fonts.entry_with(key.font_id, key.weight, key.stretch, key.synthetic_italic)
-    else {
+    let Some(entry) = fonts.entry_with(
+        key.font_id,
+        key.weight,
+        key.stretch,
+        key.synthetic_italic,
+        key.optical,
+    ) else {
         return SlugLookup::Unsupported;
     };
     if entry.synthetic_bold() || entry.has_color() {
@@ -614,9 +627,13 @@ impl SlugStore<SlugKey> {
             return;
         }
         self.warmed.push(face);
-        let Some(entry) =
-            fonts.entry_with(key.font_id, key.weight, key.stretch, key.synthetic_italic)
-        else {
+        let Some(entry) = fonts.entry_with(
+            key.font_id,
+            key.weight,
+            key.stretch,
+            key.synthetic_italic,
+            key.optical,
+        ) else {
             return;
         };
         for character in WARM_FIRST..=WARM_LAST {

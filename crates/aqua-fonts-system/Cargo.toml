@@ -14,6 +14,23 @@ skrifa = "0.46.2"
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
 memmap2 = "0.9"
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = [
+  "CanvasRenderingContext2d",
+  "ContextAttributes2d",
+  "Document",
+  "Element",
+  "FontFace",
+  "FontFaceDescriptors",
+  "FontFaceLoadStatus",
+  "FontFaceSet",
+  "HtmlCanvasElement",
+  "ImageData",
+  "TextMetrics",
+  "Window",
+] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
@@ -29,4 +46,12 @@ thiserror = "2"
 thiserror = "2"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFData", "CFDictionary", "CFLocale", "CFString", "CFURL"] }
 objc2-core-text = { version = "0.3.2", default-features = false, features = ["std", "CTFont", "CTFontDescriptor", "CTFontManager", "objc2-core-graphics"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGFont", "CGImage"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGBitmapContext", "CGColor", "CGColorSpace", "CGContext", "CGFont", "CGImage"] }
+
+[[test]]
+name = "core_text"
+path = "tests/raster/core_text.rs"
+
+[[test]]
+name = "canvas"
+path = "tests/raster/canvas.rs"

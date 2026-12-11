@@ -11,7 +11,7 @@ aqua-core = { path = "../aqua-core" }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-shell = { path = "../aqua-shell" }
 raw-window-handle = "0.6"
-rfd = "0.17"
+rfd = "0.18"
 arboard = "3"
 
 [target.'cfg(windows)'.dependencies]

@@ -205,6 +205,9 @@ fn render(backend: &mut WindowBackend, id: SurfaceId, plan: &FramePlan) {
 }
 
 fn composes(preference: AdapterPreference, material: WindowMaterial, label: &str) {
+    if !crate::desktop::require_presents(label) {
+        return;
+    }
     crate::support::hold_software();
     let mut backend = WindowBackend::new(options(preference))
         .unwrap_or_else(|error| panic!("no adapter {preference:?}: {error}"));

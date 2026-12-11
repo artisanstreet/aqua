@@ -9,6 +9,9 @@ mod composition;
 #[cfg(windows)]
 mod cross_adapter;
 #[cfg(windows)]
+#[path = "../../../aqua-verify/tests/support/desktop.rs"]
+mod desktop;
+#[cfg(windows)]
 mod idle;
 #[cfg(windows)]
 mod memory;

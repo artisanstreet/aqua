@@ -19,6 +19,7 @@ use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuReadback, SurfaceTarget};
 use aqua_reactive::WriteSignal;
 use aqua_runtime::{PopupOptions, RenderSide};
 use aqua_text::{SharedFonts, SharedRuns};
+use aqua_transport::SharedClock;
 use aqua_ui::element::ui::Container;
 use aqua_ui::motion::{Animate, Motion, Presence};
 use aqua_ui::style::{px, Axis, Style};
@@ -33,6 +34,7 @@ const ROW_Y: usize = 140;
 const WIDE_Y: usize = 220;
 const POPUP_X: usize = 340;
 const MOTION: Motion = Motion::tween(1.0, Easing::Linear);
+const FRAME_STEP: Duration = Duration::from_nanos(16_666_667);
 
 const SHAPE_POINTS: [(usize, usize); 20] = [
     (20, 312),
@@ -85,7 +87,8 @@ impl Probes {
 }
 
 struct Tap {
-    inner: GpuFrames<OffscreenBackend>,
+    inner: GpuFrames<OffscreenBackend, SharedClock>,
+    clock: SharedClock,
     sink: Arc<Mutex<Vec<Probes>>>,
 }
 
@@ -99,6 +102,7 @@ impl FrameTarget for Tap {
     }
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
+        self.clock.advance(FRAME_STEP);
         let feedback = self.inner.present(side, frame);
         if self.inner.backend_mut().debug_layer() {
             let messages = self.inner.backend_mut().debug_errors();
@@ -156,15 +160,18 @@ fn factory(
             let surface = backend
                 .create_surface(SurfaceTarget::Offscreen(extent))
                 .map_err(|e| e.to_string())?;
+            let clock = SharedClock::default();
             Ok(Box::new(Tap {
-                inner: GpuFrames::new(
+                inner: GpuFrames::with_clock(
                     backend,
                     surface,
                     extent,
                     Lowering::new(fonts, runs),
                     context.externals,
                     context.stats,
+                    clock.clone(),
                 ),
+                clock,
                 sink,
             }) as Box<dyn FrameTarget>)
         })

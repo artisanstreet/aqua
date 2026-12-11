@@ -12,7 +12,8 @@ use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuError, Instant, PresentHin
 use aqua_runtime::RenderSide;
 use aqua_text::SharedRuns;
 use aqua_transport::{
-    GpuRenderHost, HostConfig, HostCounters, Inspector, MonotonicClock, RenderHost,
+    Clock as HostClock, GpuRenderHost, HostConfig, HostCounters, Inspector, MonotonicClock,
+    RenderHost,
 };
 
 use super::damage::{DamagePlanner, LastLowering, Plan};
@@ -183,8 +184,8 @@ struct DamageStage {
     runs: SharedRuns,
 }
 
-pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static> {
-    host: GpuRenderHost<B, Lowering, MonotonicClock>,
+pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static, C: HostClock = MonotonicClock> {
+    host: GpuRenderHost<B, Lowering, C>,
     surface: SurfaceId,
     stats: Arc<RenderStats>,
     hint: PresentHint,
@@ -212,15 +213,32 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
         externals: Receiver<ExternalUpdate>,
         stats: Arc<RenderStats>,
     ) -> Self {
+        Self::with_clock(
+            backend,
+            surface,
+            extent,
+            lowering,
+            externals,
+            stats,
+            MonotonicClock::from_origin(WallInstant::now()),
+        )
+    }
+}
+
+impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
+    pub fn with_clock(
+        backend: B,
+        surface: SurfaceId,
+        extent: Extent,
+        lowering: Lowering,
+        externals: Receiver<ExternalUpdate>,
+        stats: Arc<RenderStats>,
+        clock: C,
+    ) -> Self {
         let clear = lowering.clear_color();
         let lowering = lowering.with_externals(externals).with_stats(stats.clone());
-        let host = GpuRenderHost::new(
-            backend,
-            lowering,
-            MonotonicClock::from_origin(WallInstant::now()),
-            HostConfig::offscreen(clear),
-        )
-        .adopting(surface, extent);
+        let host = GpuRenderHost::new(backend, lowering, clock, HostConfig::offscreen(clear))
+            .adopting(surface, extent);
         Self {
             host,
             surface,
@@ -338,7 +356,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
         self.surface
     }
 
-    pub fn host(&self) -> &GpuRenderHost<B, Lowering, MonotonicClock> {
+    pub fn host(&self) -> &GpuRenderHost<B, Lowering, C> {
         &self.host
     }
 
@@ -500,7 +518,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
     }
 }
 
-impl<B: GpuBackend<Error = GpuError> + 'static> Drop for GpuFrames<B> {
+impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> Drop for GpuFrames<B, C> {
     fn drop(&mut self) {
         if let Some(mut maintenance) = self.maintenance.take() {
             maintenance(self.host.backend_mut());
@@ -508,7 +526,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static> Drop for GpuFrames<B> {
     }
 }
 
-impl<B: GpuBackend<Error = GpuError> + 'static> FrameTarget for GpuFrames<B> {
+impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for GpuFrames<B, C> {
     fn paced(&self) -> bool {
         !self.host.backend().capabilities().features.window_surfaces
     }

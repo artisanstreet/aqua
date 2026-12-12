@@ -184,13 +184,9 @@ impl ShadowLayer {
         if self.inset {
             return bounds;
         }
-        Rect::from_edges(
-            bounds.x + self.dx - self.spread,
-            bounds.y + self.dy - self.spread,
-            bounds.right() + self.dx + self.spread,
-            bounds.bottom() + self.dy + self.spread,
-        )
-        .inflate(1.5 * self.blur.max(0.0))
+        bounds
+            .translate(self.dx, self.dy)
+            .inflate(self.spread.max(0.0) + 1.5 * self.blur.max(0.0))
     }
 }
 
@@ -226,13 +222,9 @@ impl HslaShadowLayer {
         if self.inset {
             return bounds;
         }
-        Rect::from_edges(
-            bounds.x + self.dx - self.spread,
-            bounds.y + self.dy - self.spread,
-            bounds.right() + self.dx + self.spread,
-            bounds.bottom() + self.dy + self.spread,
-        )
-        .inflate(1.5 * self.blur.max(0.0))
+        bounds
+            .translate(self.dx, self.dy)
+            .inflate(self.spread.max(0.0) + 1.5 * self.blur.max(0.0))
     }
 }
 

@@ -180,12 +180,16 @@ impl TextStack {
         legacy_scale: f32,
     ) -> Srgba {
         let shimmered = match self.maps.last() {
-            Some((map, _)) => {
+            Some((map, animation)) => {
                 let position = match map_bounds.w <= 0.0 {
                     true => f32::NAN,
                     false => (center_x - map_bounds.x) / map_bounds.w,
                 };
-                color::shimmer(
+                let shade = match animation {
+                    Some(_) => color::shimmer,
+                    None => color::static_map,
+                };
+                shade(
                     color,
                     color::text_color(map.target),
                     position,

@@ -283,10 +283,10 @@ fn ps_slug(i: SlugOut) -> @location(0) vec4<f32> {
         } else if frame.matrix_rows[1].z > 0.0 {
             let position = (p.x - frame.matrix_rows[1].x) * frame.matrix_rows[1].y;
             let offset = (position - frame.matrix_rows[1].w) / frame.matrix_rows[1].z;
-            let strength = clamp(min(offset / 0.4, (1.0 - offset) / 0.4), 0.0, 1.0);
+            let strength = smoothstep(0.0, 1.0, 1.0 - abs(2.0 * offset - 1.0));
             let a = color.a;
             let straight = select(vec3<f32>(0.0), color.rgb / a, a > 0.0);
-            let mixed = mix(straight, frame.matrix_rows[0].rgb, strength * 0.55);
+            let mixed = mix(straight, frame.matrix_rows[0].rgb, strength);
             color = vec4<f32>(mixed * a, a);
         }
         toned = tone_alpha(coverage, text_luminance(color));

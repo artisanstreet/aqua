@@ -32,6 +32,7 @@ fn retired_image_keeps_status_and_frees_decoded_bytes_until_revived() {
     settle(&assets, handle.id(), true);
     let decoded = 600 * 600 * 4;
     assert_eq!(assets.stats().decoded_bytes, decoded);
+    assert_eq!(handle.is_opaque(), Some(true));
 
     assets.retire(handle.id());
     assert_eq!(assets.stats().decoded_bytes, 0);
@@ -45,8 +46,10 @@ fn retired_image_keeps_status_and_frees_decoded_bytes_until_revived() {
         }
     );
     assert_eq!(handle.decoded_bytes(), Some(decoded));
+    assert_eq!(handle.is_opaque(), Some(true));
 
     assets.revive(handle.id(), aqua_media::decode::Detail::STANDARD);
+    assert_eq!(handle.is_opaque(), Some(true));
     assert_eq!(
         handle.status(),
         ImageStatus::Ready {
@@ -56,6 +59,7 @@ fn retired_image_keeps_status_and_frees_decoded_bytes_until_revived() {
     );
     settle(&assets, handle.id(), true);
     assert_eq!(assets.stats().decoded_bytes, decoded);
+    assert_eq!(handle.is_opaque(), Some(true));
 }
 
 #[test]

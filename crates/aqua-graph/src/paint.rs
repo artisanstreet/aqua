@@ -833,6 +833,21 @@ impl Emitter {
         );
     }
 
+    fn clip_layer(
+        &mut self,
+        children: &[Node],
+        region: PixelRegion,
+        context: Context,
+        needs_backdrop: bool,
+    ) -> (Context, Blend) {
+        let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
+        if context.behind.is_none() && (needs_backdrop || draws_subpixel_text(children)) {
+            (self.seeded(layer, region, context), Blend::Replace)
+        } else {
+            (context.layer(layer, region), Blend::Over)
+        }
+    }
+
     fn masked(&mut self, bounds: Rect, tiles: &[BlurMask], children: &[Node], context: Context) {
         let Some(clip) = clipped(bounds, context.clip) else {
             return;
@@ -840,12 +855,13 @@ impl Emitter {
         let Some(region) = children_region(children, Some(clip), &context) else {
             return;
         };
-        let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
+        let (inner, blend) = self.clip_layer(children, region, context, false);
+        let layer = inner.target;
         self.emit(
             children,
             Context {
                 clip: Some(clip),
-                ..context.layer(layer, region)
+                ..inner
             },
         );
         if !self.written(layer) {
@@ -863,7 +879,7 @@ impl Emitter {
                     opacity: context.opacity,
                     clip: Some(context.local(shown)),
                     clip_radius: 0.0,
-                    blend: Blend::Over,
+                    blend,
                     linear: Linear2::IDENTITY,
                     mask: Some(context.image_mask(*tile)),
                 })
@@ -928,12 +944,13 @@ impl Emitter {
         let Some(region) = children_region(children, Some(bounded), &context) else {
             return;
         };
-        let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
-        let seeded = context.behind.is_none() && reads_backdrop(children, Some(bounded));
-        let inner = match seeded {
-            true => self.seeded(layer, region, context),
-            false => context.layer(layer, region),
-        };
+        let (inner, blend) = self.clip_layer(
+            children,
+            region,
+            context,
+            reads_backdrop(children, Some(bounded)),
+        );
+        let layer = inner.target;
         self.emit(children, inner);
         if !self.written(layer) {
             return;
@@ -948,10 +965,7 @@ impl Emitter {
                     opacity: context.opacity,
                     clip: Some(context.local(rect)),
                     clip_radius: radius,
-                    blend: match seeded {
-                        true => Blend::Replace,
-                        false => Blend::Over,
-                    },
+                    blend,
                     linear: Linear2::IDENTITY,
                     mask: None,
                 }],

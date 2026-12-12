@@ -271,3 +271,34 @@ fn a_resize_or_an_occluded_history_forces_a_full_repaint() {
     let expected = reference(&scene(next, 220.0, 0));
     assert!(compare(&expected, &actual, |_, _| true, width as usize).agrees());
 }
+
+#[test]
+fn present_covers_the_repaint_without_carrying_old_damage_forward() {
+    if !crate::desktop::require_presents("present_covers_the_repaint") {
+        return;
+    }
+    let mut backend = backend(AdapterPreference::Warp);
+    let window = TestWindow::open(420, 300);
+    let (id, extent) = open(&mut backend, &window);
+    warmed(&mut backend, &window, id, extent);
+    let footer = Rect {
+        x: 220.0,
+        y: extent.height as f32 - 40.0,
+        w: 100.0,
+        h: 24.0,
+    };
+    for patch in [footer, PATCH, PATCH] {
+        backend.wait_for_frame_slot(id).unwrap();
+        backend
+            .execute_damaged(&scene(extent, 230.0, 5), &FrameInputs::new(id), &[patch])
+            .unwrap();
+        backend.present(id, PresentHint::Vsync).unwrap();
+        let stats = backend.stats();
+        assert_eq!(stats.last_present_area, stats.last_repaint_area);
+        window.pump();
+    }
+    assert_eq!(
+        backend.stats().last_repaint_area,
+        (PATCH.w * PATCH.h) as i64
+    );
+}

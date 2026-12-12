@@ -77,6 +77,7 @@ pub struct WindowStats {
     pub occluded: u64,
     pub recoveries: u32,
     pub last_repaint_area: i64,
+    pub last_present_area: i64,
     pub scissored_frames: u64,
     pub skipped_pixels: u64,
 }
@@ -125,14 +126,18 @@ impl MemoryBreakdown {
     }
 }
 
+struct PendingFrame {
+    buffer: usize,
+    repaint: Option<RECT>,
+    changes: Option<Damage>,
+}
+
 struct WindowSurface {
     swapchain: Swapchain,
     kind: SurfaceKind,
     window: aqua_protocol::WindowId,
     damage: DamageTracker,
-    rendered: Option<usize>,
-    pending: bool,
-    frame_damage: Option<Damage>,
+    pending: Option<PendingFrame>,
     pacer: Pacer,
     last_present: Option<Instant>,
     monitor: isize,
@@ -260,9 +265,7 @@ fn new_surface(
         kind,
         window,
         damage: DamageTracker::new(2),
-        rendered: None,
-        pending: false,
-        frame_damage: None,
+        pending: None,
         pacer: Pacer::new(timing::monitor_interval(monitor)),
         last_present: None,
         monitor,
@@ -498,8 +501,7 @@ impl WindowBackend {
             Ok(changed) => {
                 if changed {
                     entry.damage.reset();
-                    entry.rendered = None;
-                    entry.pending = false;
+                    entry.pending = None;
                 }
                 Ok(changed)
             }
@@ -793,9 +795,11 @@ impl WindowBackend {
             resize: self.phases.resize,
             reserve_created: created,
         };
-        entry.rendered = Some(index);
-        entry.pending = true;
-        entry.frame_damage = current;
+        entry.pending = Some(PendingFrame {
+            buffer: index,
+            repaint,
+            changes: current,
+        });
         self.stats.frames += 1;
         match repaint {
             Some(rect) => {
@@ -832,9 +836,9 @@ impl WindowBackend {
             .surfaces
             .get_mut(&surface)
             .ok_or(GpuError::UnknownSurface(surface))?;
-        let buffer = match (entry.pending, entry.rendered) {
-            (true, Some(buffer)) => buffer,
-            _ => {
+        let frame = match &entry.pending {
+            Some(frame) => frame,
+            None => {
                 return Err(GpuError::DeviceFailure(
                     "surface has no executed frame".into(),
                 ));
@@ -847,32 +851,33 @@ impl WindowBackend {
             PresentHint::Vsync if clocked => PresentMode::Latest,
             PresentHint::Vsync => PresentMode::Vsync,
         };
+        let buffer = frame.buffer;
         let damage = match entry.damage.has_presented() {
-            true => entry.frame_damage.take().unwrap_or(damage),
-            false => {
-                entry.frame_damage = None;
-                Damage::Full
-            }
+            true => frame.changes.unwrap_or(damage),
+            false => Damage::Full,
         };
-        let mut dirty = [RECT::default(); 16];
-        let rects = damage.present_rects();
-        let count = rects.len().min(dirty.len());
-        rects
-            .iter()
-            .take(count)
-            .zip(dirty.iter_mut())
-            .for_each(|(rect, slot)| *slot = to_rect(*rect));
+        let dirty = frame.repaint.as_slice();
         let present_started = Instant::now();
         let stages = crate::stages::StageClock::from_env();
         if self.stats.presents < 3 {
             stages.mark("present_enter");
         }
-        let status = entry.swapchain.present(mode, &dirty[..count])?;
+        let status = entry.swapchain.present(mode, dirty)?;
+        self.stats.last_present_area = match dirty {
+            [] => {
+                let (width, height) = entry.swapchain.extent();
+                i64::from(width) * i64::from(height)
+            }
+            rects => rects
+                .iter()
+                .map(|r| i64::from(r.right - r.left) * i64::from(r.bottom - r.top))
+                .sum(),
+        };
         if self.stats.presents < 3 {
             stages.mark("present_returned");
         }
         self.phases.present = present_started.elapsed();
-        entry.pending = false;
+        entry.pending = None;
         let now = Instant::now();
         match status {
             PresentStatus::Presented => {
@@ -965,7 +970,7 @@ impl WindowBackend {
             .surfaces
             .get(&surface)
             .ok_or(GpuError::UnknownSurface(surface))?;
-        if !entry.pending {
+        if entry.pending.is_none() {
             return Err(GpuError::DeviceFailure(
                 "surface has no unpresented frame".into(),
             ));
@@ -1102,8 +1107,7 @@ impl GpuBackend for WindowBackend {
             Ok(changed) => {
                 if changed {
                     entry.damage.reset();
-                    entry.rendered = None;
-                    entry.pending = false;
+                    entry.pending = None;
                 }
                 Ok(())
             }

@@ -1,4 +1,5 @@
-use aqua::images::DecodedImage;
+use aqua::images::{DecodedImage, MonochromeImage};
+use aqua::render::link::ExternalUpdate;
 use aqua::{px, ui, Application, ImageAssets, Instant, ManagedUiApp, Style, UiApp};
 use aqua_protocol::geometry::{AquaWindowId, LogicalSize};
 use aqua_protocol::window::ObservedWindowState;
@@ -27,6 +28,37 @@ fn media(
             .style(Style::new().width(px(32.0)).height(px(32.0)))
             .build()
     }
+}
+
+#[test]
+fn windows_share_the_packed_source_until_each_renderer_releases_it() {
+    let assets = ImageAssets::default();
+    let mask = MonochromeImage::from_fn(19, 9, [120; 4], |x, y| x == y).unwrap();
+    let handle = assets.insert_monochrome(mask).unwrap();
+    let make_app = || {
+        let mut ui = UiApp::new(SharedFonts::new(), SharedRuns::new());
+        ui.mount(media(handle.clone())).unwrap();
+        ui.set_viewport(64.0, 64.0, 1.0);
+        ManagedUiApp::new(ui, assets.clone())
+    };
+    let update = |app: &mut ManagedUiApp, id| {
+        let mut updates = aqua::run_headless_externals(app, &observed(id), Instant::ZERO);
+        let Some(ExternalUpdate::Monochrome { image, .. }) = updates.pop() else {
+            panic!("a monochrome layer must reach the renderer still packed")
+        };
+        image
+    };
+    let mut first = make_app();
+    let mut second = make_app();
+    let one = update(&mut first, 1);
+    let two = update(&mut second, 2);
+    assert!(std::sync::Arc::ptr_eq(&one, &two));
+    assert!(
+        aqua::run_headless_externals(&mut first, &observed(1), Instant::from_nanos(1)).is_empty()
+    );
+    drop((first, second, handle));
+    assert_eq!(assets.stats().decoded_bytes, 0);
+    assert_eq!(two.pixel_at(8, 8), Some([120; 4]));
 }
 
 #[test]

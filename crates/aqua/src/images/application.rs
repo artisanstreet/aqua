@@ -26,6 +26,33 @@ pub struct ImageFrame {
     pub rgba: Arc<[u8]>,
 }
 
+struct Upload {
+    layer: u64,
+    data: Data,
+    frame: usize,
+}
+
+impl Upload {
+    fn rgba(self) -> ImageFrame {
+        let (width, height) = self.data.dimensions(self.frame);
+        ImageFrame {
+            layer: self.layer,
+            width,
+            height,
+            rgba: self.data.rgba(self.frame),
+        }
+    }
+
+    fn register(self, frame: &mut ExternalFrame<'_>) {
+        if let Data::Monochrome(image) = self.data {
+            frame.register_monochrome(self.layer, image);
+        } else {
+            let image = self.rgba();
+            frame.register_image(image.layer, image.width, image.height, image.rgba);
+        }
+    }
+}
+
 pub struct ManagedUiApp {
     ui: UiApp,
     images: ImageAssets,
@@ -315,7 +342,7 @@ impl ImageState {
         now: Instant,
     ) -> (usize, Option<Instant>) {
         match data {
-            Data::Still(_) => (0, None),
+            Data::Still(_) | Data::Monochrome(_) => (0, None),
             Data::Animation(animation) => {
                 if let Some(node) = self.preview_layers.get(&id) {
                     let instance = self.preview_instances.get_mut(node).unwrap();
@@ -360,7 +387,7 @@ impl ImageState {
         other_bytes: u64,
         now: Instant,
         keep: &mut HashSet<ImageId>,
-    ) -> Result<Vec<ImageFrame>, ImageAssetError> {
+    ) -> Result<Vec<Upload>, ImageAssetError> {
         self.collect_visible(rt);
         let budget = images.budget();
         let released: Vec<_> = self
@@ -395,14 +422,11 @@ impl ImageState {
                 continue;
             };
             let (index, _) = self.selected_frame(id, &data, now);
-            let image = match &data {
-                Data::Still(image) => image.as_ref(),
-                Data::Animation(animation) => &animation.frames()[index].image,
-            };
+            let (width, height) = data.dimensions(index);
             let shown = Resident {
                 frame: index,
-                width: image.width(),
-                height: image.height(),
+                width,
+                height,
             };
             if self.resident.get(&id) == Some(&shown) {
                 if let Some(wanted) = wanted {
@@ -444,11 +468,10 @@ impl ImageState {
                 }
                 continue;
             }
-            frames.push(ImageFrame {
+            frames.push(Upload {
                 layer: aqua_core::scene::media_layer(id),
-                width: image.width(),
-                height: image.height(),
-                rgba: Arc::from(image.pixels()),
+                data,
+                frame: index,
             });
             self.resident.insert(id, shown);
             match wanted.filter(|wanted| {
@@ -559,7 +582,7 @@ impl ManagedUiApp {
     }
 
     pub fn synchronize_images(&mut self, now: Instant) -> Result<Vec<ImageFrame>, ImageAssetError> {
-        self.synchronize_key(None, now)
+        self.rgba_frames(None, now)
     }
 
     pub fn synchronize_images_for(
@@ -568,14 +591,23 @@ impl ManagedUiApp {
         now: Instant,
     ) -> Result<Vec<ImageFrame>, ImageAssetError> {
         let key = self.key_of(id);
+        self.rgba_frames(key, now)
+    }
+
+    fn rgba_frames(
+        &mut self,
+        key: WindowKey,
+        now: Instant,
+    ) -> Result<Vec<ImageFrame>, ImageAssetError> {
         self.synchronize_key(key, now)
+            .map(|uploads| uploads.into_iter().map(Upload::rgba).collect())
     }
 
     fn synchronize_key(
         &mut self,
         key: WindowKey,
         now: Instant,
-    ) -> Result<Vec<ImageFrame>, ImageAssetError> {
+    ) -> Result<Vec<Upload>, ImageAssetError> {
         let other = self.other_bytes(key);
         let Self {
             ui, images, states, ..
@@ -797,7 +829,7 @@ impl Application for ManagedUiApp {
         match images {
             Ok(images) => {
                 for image in images {
-                    frame.register_image(image.layer, image.width, image.height, image.rgba);
+                    image.register(frame);
                 }
             }
             Err(error) => eprintln!("aqua: {error}"),

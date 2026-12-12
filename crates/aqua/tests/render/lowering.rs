@@ -788,6 +788,46 @@ fn image_item(bounds: Rect) -> DisplayItem {
 }
 
 #[test]
+fn monochrome_uploads_match_rgba_across_reduction_recovery_and_replacement() {
+    use aqua::images::MonochromeImage;
+    use aqua::render::link::ExternalUpdate;
+
+    let ink = [249, 33, 101, 37];
+    let pattern = |x: u32, y: u32| (x + 3 * y) % 5 < 2;
+    let rgba: Vec<_> = (0..37)
+        .flat_map(|y| (0..65).map(move |x| if pattern(x, y) { ink } else { [0; 4] }))
+        .flatten()
+        .collect();
+    let mask = Arc::new(MonochromeImage::from_fn(65, 37, ink, pattern).unwrap());
+    let retained = Arc::downgrade(&mask);
+    let mut packed = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    let mut plain = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    packed.apply_external(ExternalUpdate::Monochrome {
+        layer: 7,
+        image: mask,
+    });
+    plain.register_image(7, 65, 37, &rgba);
+
+    for (width, height) in [(16.0, 9.0), (65.0, 37.0)] {
+        let scene = scene_of(vec![image_item(rect(0.0, 0.0, width, height))]);
+        for _ in 0..2 {
+            let reference = lowered(&mut plain, &scene).uploads;
+            assert!(reference.upload_bytes() > 0);
+            assert_eq!(
+                lowered(&mut packed, &scene).uploads.textures,
+                reference.textures
+            );
+            assert!(lowered(&mut packed, &scene).uploads.textures.is_empty());
+            aqua_transport::Lowering::device_recovered(&mut plain);
+            aqua_transport::Lowering::device_recovered(&mut packed);
+        }
+    }
+    packed.register_image(7, 1, 1, &[255; 4]);
+    assert!(retained.upgrade().is_none());
+    assert!(resident_images(&packed).is_empty());
+}
+
+#[test]
 fn images_drawn_small_upload_a_reduced_copy_and_release_every_level() {
     let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
     lowering.register_image(7, 128, 128, &vec![200; 128 * 128 * 4]);

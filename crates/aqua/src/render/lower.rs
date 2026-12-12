@@ -2000,6 +2000,7 @@ impl Lowering {
             item,
             DisplayItem::PushTransform(_)
                 | DisplayItem::PopTransform
+                | DisplayItem::PushPathClip { .. }
                 | DisplayItem::PushSpin(_)
                 | DisplayItem::PopSpin
                 | DisplayItem::Text { .. }

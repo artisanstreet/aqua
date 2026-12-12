@@ -996,6 +996,7 @@ fn path_clips_show_their_children_only_inside_the_path() {
         PathCommand::Close,
     ];
     let mut scene = Scene::new();
+    let transform = scene.insert(DisplayItem::PushTransform(Transform2D::IDENTITY));
     scene.insert(DisplayItem::PushPathClip {
         bounds,
         path: Arc::new(path),
@@ -1009,25 +1010,33 @@ fn path_clips_show_their_children_only_inside_the_path() {
         dashed: false,
     });
     scene.insert(DisplayItem::PopClip);
+    scene.insert(DisplayItem::PopTransform);
     let fonts = SharedFonts::new();
     let runs = SharedRuns::new();
     #[cfg(windows)]
     let painters = crate::support::hardware(fonts, runs);
     #[cfg(not(windows))]
     let painters = crate::support::painters(&fonts, &runs);
+    let turn = Transform2D::rotate_about(bounds.center(), std::f32::consts::FRAC_PI_4);
     for mut painter in painters {
-        let frame = painter.paint(&scene, aqua_core::Size::new(400.0, 400.0), 1.0);
-        let inside = frame.pixel(140, 140);
-        let cut = frame.pixel(260, 260);
-        assert!(
-            inside[0] > 250 && inside[1] > 250 && inside[2] > 250,
-            "{} must paint inside the path, got {inside:?}",
-            painter.label
-        );
-        assert!(
-            cut[0] < 5 && cut[1] < 5 && cut[2] < 5,
-            "{} must cut the box outside the path, got {cut:?}",
-            painter.label
-        );
+        for (rotation, visible, hidden) in [
+            (Transform2D::IDENTITY, (140, 140), (260, 260)),
+            (turn, (260, 160), (140, 240)),
+        ] {
+            assert!(scene.update(transform, DisplayItem::PushTransform(rotation)));
+            let frame = painter.paint(&scene, aqua_core::Size::new(400.0, 400.0), 1.0);
+            let inside = frame.pixel(visible.0, visible.1);
+            let cut = frame.pixel(hidden.0, hidden.1);
+            assert!(
+                inside[0] > 250 && inside[1] > 250 && inside[2] > 250,
+                "{} must paint inside the path at {visible:?} under {rotation:?}, got {inside:?}",
+                painter.label
+            );
+            assert!(
+                cut[0] < 5 && cut[1] < 5 && cut[2] < 5,
+                "{} must cut the box at {hidden:?} under {rotation:?}, got {cut:?}",
+                painter.label
+            );
+        }
     }
 }

@@ -83,11 +83,13 @@ fn rotated_quads_are_culled_by_their_rotated_footprint() {
 fn consecutive_slug_runs_merge_into_one_pass_reading_the_store() {
     let commands = [
         PaintCommand::Slug(SlugRun {
+            ink: None,
             store: STORE,
             shimmer: None,
             glyphs: vec![glyph([10.0, 40.0]), glyph([40.0, 40.0])].into(),
         }),
         PaintCommand::Slug(SlugRun {
+            ink: None,
             store: STORE,
             shimmer: None,
             glyphs: vec![glyph([70.0, 40.0])].into(),
@@ -121,6 +123,7 @@ fn disjoint_children_fold_the_group_opacity_into_the_glyphs() {
         PaintCommand::PushOpacity(0.5),
         PaintCommand::Quad(quad(rect(2.0, 2.0, 10.0, 10.0))),
         PaintCommand::Slug(SlugRun {
+            ink: None,
             store: STORE,
             shimmer: None,
             glyphs: vec![glyph([60.0, 60.0])].into(),
@@ -141,6 +144,15 @@ fn overlapping_children_draw_into_a_layer_with_local_origins() {
         PaintCommand::PushOpacity(0.5),
         PaintCommand::Quad(quad(rect(30.0, 20.0, 20.0, 20.0))),
         PaintCommand::Slug(SlugRun {
+            ink: aqua_graph::TextInk::new(
+                aqua_core::scene::TextGradient::Linear {
+                    start: [0.0, 0.0],
+                    end: [1.0, 0.0],
+                    colors: [Oklch::TRANSPARENT, Oklch::from_hex("#ffffff").unwrap()],
+                },
+                rect(15.0, 10.0, 6.0, 10.0),
+                aqua_core::Transform2D::scale(2.0, 2.0),
+            ),
             store: STORE,
             shimmer: None,
             glyphs: vec![glyph([36.0, 36.0])].into(),
@@ -153,6 +165,16 @@ fn overlapping_children_draw_into_a_layer_with_local_origins() {
     assert_eq!(instances.len(), 1);
     assert_eq!(instances[0].opacity, 1.0);
     assert_eq!(instances[0].origin, [6.0, 21.0]);
+    let ink = plan
+        .passes
+        .iter()
+        .find_map(|pass| match &pass.kind {
+            PassKind::Slug { ink, .. } => *ink,
+            _ => None,
+        })
+        .unwrap();
+    let [x, y] = instances[0].origin;
+    assert_eq!(ink.sample(x, y, 1.0)[3], 0.5);
 }
 
 fn sweep(key: u64, origin_x: f32) -> SlugShimmer {
@@ -182,6 +204,7 @@ fn shimmers(plan: &aqua_graph::FramePlan) -> Vec<Option<SlugShimmer>> {
 fn slug_runs_with_different_shimmers_draw_in_separate_passes() {
     let run = |origin: [f32; 2], shimmer| {
         PaintCommand::Slug(SlugRun {
+            ink: None,
             store: STORE,
             shimmer,
             glyphs: vec![glyph(origin)].into(),
@@ -207,6 +230,7 @@ fn a_shimmer_drawn_into_a_layer_sweeps_from_the_layer_origin() {
         PaintCommand::PushOpacity(0.5),
         PaintCommand::Quad(quad(rect(30.0, 20.0, 20.0, 20.0))),
         PaintCommand::Slug(SlugRun {
+            ink: None,
             store: STORE,
             shimmer: Some(sweep(1, 36.0)),
             glyphs: vec![glyph([36.0, 36.0])].into(),

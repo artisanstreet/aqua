@@ -381,6 +381,7 @@ pub enum PassKind {
         instances: Vec<ShadowInstance>,
     },
     Glyphs {
+        ink: Option<crate::TextInk>,
         atlas: TextureHandle,
         coverage: Coverage,
         instances: Vec<GlyphInstance>,
@@ -389,6 +390,7 @@ pub enum PassKind {
         instances: Vec<ImageInstance>,
     },
     Slug {
+        ink: Option<crate::TextInk>,
         store: TextureHandle,
         instances: Vec<SlugInstance>,
         shimmer: Option<crate::slug::SlugShimmer>,

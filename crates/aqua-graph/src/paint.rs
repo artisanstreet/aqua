@@ -90,6 +90,7 @@ impl PartialEq<Vec<Glyph>> for GlyphList {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphRun {
+    pub ink: Option<crate::TextInk>,
     pub atlas: TextureHandle,
     pub coverage: Coverage,
     pub glyphs: GlyphList,
@@ -120,6 +121,7 @@ impl FromIterator<SlugInstance> for SlugList {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlugRun {
+    pub ink: Option<crate::TextInk>,
     pub store: TextureHandle,
     pub glyphs: SlugList,
     pub shimmer: Option<crate::slug::SlugShimmer>,
@@ -1139,10 +1141,14 @@ impl Emitter {
                     opacity,
                 }),
                 run.coverage,
+                run.ink
+                    .map(|ink| ink.translated(-context.origin[0], -context.origin[1])),
             ),
             Leaf::Slug(run) => self.graph.draw_slug(
                 target,
                 run.store,
+                run.ink
+                    .map(|ink| ink.translated(-context.origin[0], -context.origin[1])),
                 run.shimmer.map(|s| s.offset_x(-context.origin[0])),
                 run.glyphs.iter().map(|glyph| SlugInstance {
                     origin: [

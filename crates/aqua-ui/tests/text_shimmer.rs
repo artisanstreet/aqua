@@ -108,6 +108,7 @@ fn painted_label(shimmer: Option<TextShimmer>) -> Element {
         .style(style)
         .on_paint(|rect| {
             vec![DisplayItem::Text {
+                gradient: None,
                 at: [rect.x, rect.y],
                 run: TextRun { id: 1, revision: 1 },
                 color: Oklch::WHITE,

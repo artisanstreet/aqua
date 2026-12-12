@@ -25,6 +25,7 @@ fn curve_stores_are_distinct_between_windows_and_match_their_upload_namespace() 
         Extent::new(32, 32),
         Oklch::BLACK,
         &[PaintCommand::Slug(SlugRun {
+            ink: None,
             store: STORE_HANDLE,
             shimmer: None,
             glyphs: vec![SlugInstance {
@@ -86,6 +87,7 @@ fn persistent_handles(plan: &aqua_graph::FramePlan) -> Vec<u32> {
 fn plan() -> aqua_graph::FramePlan {
     let commands = vec![
         PaintCommand::Glyphs(GlyphRun {
+            ink: None,
             atlas: TextureHandle(2),
             coverage: aqua_graph::Coverage::Text,
             glyphs: vec![Glyph {

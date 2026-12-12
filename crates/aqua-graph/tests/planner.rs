@@ -705,6 +705,7 @@ fn fading_card(coverage: Coverage) -> Vec<PaintCommand> {
         PaintCommand::PushOpacity(0.5),
         quad_at(0.0, 0.0),
         PaintCommand::Glyphs(GlyphRun {
+            ink: None,
             atlas: TextureHandle(7),
             coverage,
             glyphs: vec![Glyph {

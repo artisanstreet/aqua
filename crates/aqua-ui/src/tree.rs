@@ -5320,6 +5320,7 @@ impl UiTree {
                             rect.x + rec.style.padding.left,
                             rect.y + rec.style.padding.top,
                         ],
+                        gradient: paint.text_gradient.map(|gradient| (gradient, rect)),
                         run: TextRun {
                             id: self.run_id_for(id),
                             revision: t.revision(),

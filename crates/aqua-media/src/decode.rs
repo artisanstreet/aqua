@@ -65,19 +65,23 @@ pub struct DecodedImage {
     pixels: Vec<u8>,
 }
 
+pub fn pixel_count(width: u32, height: u32) -> Result<usize, MediaError> {
+    if width == 0 || height == 0 {
+        return Err(MediaError::Decode("zero-sized image".into()));
+    }
+    if width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
+        return Err(MediaError::DimensionsTooLarge(width, height));
+    }
+    let count = u64::from(width) * u64::from(height);
+    if count > MAX_IMAGE_PIXELS {
+        return Err(MediaError::TooManyPixels(count));
+    }
+    Ok(count as usize)
+}
+
 impl DecodedImage {
     pub fn from_rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self, MediaError> {
-        if width == 0 || height == 0 {
-            return Err(MediaError::Decode("zero-sized image".into()));
-        }
-        if width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
-            return Err(MediaError::DimensionsTooLarge(width, height));
-        }
-        let count = u64::from(width) * u64::from(height);
-        if count > MAX_IMAGE_PIXELS {
-            return Err(MediaError::TooManyPixels(count));
-        }
-        if count * 4 != pixels.len() as u64 {
+        if pixel_count(width, height)? * 4 != pixels.len() {
             return Err(MediaError::Decode(
                 "RGBA byte length does not match image dimensions".into(),
             ));

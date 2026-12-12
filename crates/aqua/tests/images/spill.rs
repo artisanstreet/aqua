@@ -203,7 +203,7 @@ fn a_spilled_image_comes_back_from_disk_pixel_for_pixel() {
     let assets = ImageAssets::spilling_to(ImageAssetBudget::editor(), config(&dir));
     let encoded = noise(400, 7);
     let handle = shown(&assets, &encoded);
-    let pixels = assets.ready(handle.id()).unwrap().first().pixels().to_vec();
+    let pixels = assets.ready(handle.id()).unwrap().rgba(0);
     let len = encoded.len() as u64;
     drop(encoded);
 
@@ -219,8 +219,8 @@ fn a_spilled_image_comes_back_from_disk_pixel_for_pixel() {
         ImageStatus::Ready { .. }
     ));
     assert_eq!(
-        assets.ready(handle.id()).unwrap().first().pixels(),
-        &pixels[..],
+        assets.ready(handle.id()).unwrap().rgba(0),
+        pixels,
         "the image decoded from disk differs from the original"
     );
     assert_eq!(assets.memory().encoded_bytes, 0);

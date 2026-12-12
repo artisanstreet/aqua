@@ -1,4 +1,5 @@
 use aqua_core::hash::FastMap;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -163,7 +164,29 @@ impl RecoverySignal {
 struct RetainedImage {
     width: u32,
     height: u32,
-    premultiplied: Arc<[u8]>,
+    pixels: ImagePixels,
+}
+
+#[derive(Clone)]
+enum ImagePixels {
+    Premultiplied(Arc<[u8]>),
+    Monochrome(Arc<crate::images::MonochromeImage>),
+}
+
+impl ImagePixels {
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Premultiplied(pixels) => pixels.len(),
+            Self::Monochrome(image) => image.bytes(),
+        }
+    }
+
+    fn premultiplied(&self) -> Cow<'_, [u8]> {
+        match self {
+            Self::Premultiplied(pixels) => Cow::Borrowed(pixels),
+            Self::Monochrome(image) => Cow::Owned(image.expand(premultiply_pixel(&image.ink))),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -782,15 +805,17 @@ fn residency_config() -> ResidencyConfig {
     }
 }
 
+fn premultiply_pixel(pixel: &[u8; 4]) -> [u8; 4] {
+    let alpha = u16::from(pixel[3]);
+    let scale = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
+    [scale(pixel[0]), scale(pixel[1]), scale(pixel[2]), pixel[3]]
+}
+
 fn premultiply(rgba: &[u8]) -> Arc<[u8]> {
     rgba.as_chunks::<4>()
         .0
         .iter()
-        .flat_map(|pixel| {
-            let alpha = u16::from(pixel[3]);
-            let scale = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
-            [scale(pixel[0]), scale(pixel[1]), scale(pixel[2]), pixel[3]]
-        })
+        .flat_map(premultiply_pixel)
         .collect::<Vec<u8>>()
         .into()
 }
@@ -1040,15 +1065,16 @@ impl Lowering {
         if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
             return;
         }
+        self.retain_image(layer, || RetainedImage {
+            width,
+            height,
+            pixels: ImagePixels::Premultiplied(premultiply(rgba)),
+        });
+    }
+
+    fn retain_image(&mut self, layer: u64, image: impl FnOnce() -> RetainedImage) {
         self.release_image(layer);
-        self.retained.insert(
-            layer,
-            RetainedImage {
-                width,
-                height,
-                premultiplied: premultiply(rgba),
-            },
-        );
+        self.retained.insert(layer, image());
     }
 
     pub fn release_image(&mut self, layer: u64) {
@@ -1443,7 +1469,7 @@ impl Lowering {
                     resident.retained_source_bytes,
                     self.retained
                         .values()
-                        .map(|image| image.premultiplied.len())
+                        .map(|image| image.pixels.bytes())
                         .sum::<usize>(),
                     resident.streaming_bytes,
                 );
@@ -2973,20 +2999,17 @@ impl Lowering {
                 height: image.height >> level,
             },
         };
-        let slot = match self.residency.image_resident(&key) {
-            Some(slot) => Ok(slot),
-            None => match level {
-                0 => self.residency.image(key, &image.premultiplied),
-                level => {
-                    let reduced = reduce(&image.premultiplied, image.width, image.height, level);
-                    let levels = self.reduced.entry(layer).or_default();
-                    if !levels.contains(&key) {
-                        levels.push(key);
-                    }
-                    self.residency.image(key, &reduced.pixels)
-                }
-            },
-        };
+        let slot = self.residency.image_with(key, || {
+            let pixels = image.pixels.premultiplied();
+            if level == 0 {
+                return pixels.into_owned();
+            }
+            let levels = self.reduced.entry(layer).or_default();
+            if !levels.contains(&key) {
+                levels.push(key);
+            }
+            reduce(&pixels, image.width, image.height, level).pixels
+        });
         let Ok(Slot::Resident(placement)) = slot else {
             walk.report.pending += 1;
             return;
@@ -3383,6 +3406,14 @@ impl Lowering {
                 height,
                 rgba,
             } => self.register_image(layer, width, height, &rgba),
+            ExternalUpdate::Monochrome { layer, image } => self.retain_image(layer, || {
+                let (width, height) = image.dimensions();
+                RetainedImage {
+                    width,
+                    height,
+                    pixels: ImagePixels::Monochrome(image),
+                }
+            }),
             ExternalUpdate::Release { layer } => self.release_image(layer),
             ExternalUpdate::Transition(settings) => self.begin_transition(settings),
             #[cfg(windows)]

@@ -6,6 +6,8 @@ mod composition;
 mod detail;
 #[path = "images/lifecycle.rs"]
 mod lifecycle;
+#[path = "images/monochrome.rs"]
+mod monochrome;
 #[path = "images/visibility.rs"]
 mod visibility;
 #[path = "images/windows.rs"]

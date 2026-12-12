@@ -11,16 +11,16 @@ fn shimmer_leaves_pixels_outside_the_band_untouched() {
 }
 
 #[test]
-fn shimmer_peaks_at_the_middle_of_the_band_and_moves_with_phase() {
-    let base = [0.0, 0.0, 0.0, 1.0];
-    let target = [1.0, 1.0, 1.0, 1.0];
-    let spread = 40.0;
-    let width = spread / 100.0;
-    let centre = |phase: f32| (1.0 - width) * 3.5f32.mul_add(-phase, 2.5) + width * 0.5;
-    let at_centre = shimmer(base, target, centre(0.5), 0.5, spread);
-    assert!((at_centre[0] - 0.55).abs() < 1e-4);
-    let later = shimmer(base, target, centre(0.5), 0.6, spread);
-    assert!(later[0] < at_centre[0]);
+fn shimmer_crosses_the_label_from_left_to_right_and_resets_offscreen() {
+    let brightness = |x, phase| shimmer([0.0; 4], [1.0; 4], x, phase, 36.0)[0];
+    assert!(brightness(0.15, 0.2) > 0.99);
+    assert!(brightness(0.85, 0.2) < 0.01);
+    assert!(brightness(0.15, 0.6) < 0.01);
+    assert!(brightness(0.85, 0.6) > 0.99);
+    for x in [0.0, 0.5, 1.0] {
+        assert!(brightness(x, 0.99) < 0.01);
+        assert!(brightness(x, 0.0) < 0.01);
+    }
 }
 
 #[test]

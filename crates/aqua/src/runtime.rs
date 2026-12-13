@@ -91,6 +91,14 @@ impl ExternalFrame<'_> {
         });
     }
 
+    pub(crate) fn register_monochrome(
+        &mut self,
+        layer: u64,
+        image: Arc<crate::images::MonochromeImage>,
+    ) {
+        (self.register)(ExternalUpdate::Monochrome { layer, image });
+    }
+
     pub fn unregister_external(&mut self, layer: u64) {
         (self.register)(ExternalUpdate::Release { layer });
     }

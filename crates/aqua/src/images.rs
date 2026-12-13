@@ -10,7 +10,9 @@ use aqua_media::decode::animation::{decode_animation, AnimationBudget, DecodedAn
 static NEXT_IMAGE_INDEX: AtomicU32 = AtomicU32::new(0x8000_0000);
 
 mod application;
+mod monochrome;
 mod spill;
+pub use monochrome::MonochromeImage;
 pub use spill::{SpillConfig, SpillFailure, SpillStep};
 pub use application::ManagedUiApp;
 use aqua_media::decode::Detail;
@@ -158,6 +160,7 @@ struct Lease {
 #[derive(Clone)]
 enum Data {
     Still(Arc<DecodedImage>),
+    Monochrome(Arc<MonochromeImage>),
     Animation(Arc<DecodedAnimation>),
 }
 
@@ -165,6 +168,7 @@ impl Data {
     fn bytes(&self) -> u64 {
         match self {
             Self::Still(image) => image.pixels().len() as u64,
+            Self::Monochrome(image) => image.bytes() as u64,
             Self::Animation(animation) => animation
                 .frames()
                 .iter()
@@ -172,10 +176,19 @@ impl Data {
                 .sum(),
         }
     }
-    fn first(&self) -> &DecodedImage {
+    fn dimensions(&self, frame: usize) -> (u32, u32) {
+        let image = match self {
+            Self::Still(image) => image.as_ref(),
+            Self::Monochrome(image) => return image.dimensions(),
+            Self::Animation(animation) => &animation.frames()[frame].image,
+        };
+        (image.width(), image.height())
+    }
+    fn rgba(&self, frame: usize) -> Arc<[u8]> {
         match self {
-            Self::Still(image) => image,
-            Self::Animation(animation) => &animation.frames()[0].image,
+            Self::Still(image) => Arc::from(image.pixels()),
+            Self::Monochrome(image) => image.expand(image.ink).into(),
+            Self::Animation(animation) => Arc::from(animation.frames()[frame].image.pixels()),
         }
     }
 }
@@ -520,7 +533,15 @@ impl ImageAssets {
         }
     }
     pub fn insert(&self, image: DecodedImage) -> Result<ImageHandle, ImageAssetError> {
-        let data = Data::Still(Arc::new(image));
+        self.insert_ready(Data::Still(Arc::new(image)))
+    }
+    pub fn insert_monochrome(
+        &self,
+        image: MonochromeImage,
+    ) -> Result<ImageHandle, ImageAssetError> {
+        self.insert_ready(Data::Monochrome(Arc::new(image)))
+    }
+    fn insert_ready(&self, data: Data) -> Result<ImageHandle, ImageAssetError> {
         let bytes = data.bytes();
         let (id, wake) = {
             let mut state = lock(&self.state);
@@ -1158,11 +1179,8 @@ impl ImageHandle {
             Some(Phase::Ready(data)) => match retention {
                 Some(retention) => extent(Some(retention)),
                 None => {
-                    let first = data.first();
-                    ImageStatus::Ready {
-                        width: first.width(),
-                        height: first.height(),
-                    }
+                    let (width, height) = data.dimensions(0);
+                    ImageStatus::Ready { width, height }
                 }
             },
             Some(Phase::Failed(error)) => ImageStatus::Failed(error.clone()),

@@ -406,7 +406,7 @@ where
                 );
                 probe::count(Metric::UploadBytes, lowered.uploads.upload_bytes());
             }
-            self.backend.upload(lowered.uploads.clone())?;
+            self.backend.upload(lowered.uploads)?;
         }
         let plan_span = probe::span(Phase::Plan);
         if shimmer_reused {

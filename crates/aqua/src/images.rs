@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use aqua_core::{ImageId, ImageRef, RawId};
 use aqua_media::decode::animation::{decode_animation, AnimationBudget, DecodedAnimation};
@@ -162,6 +162,23 @@ enum Data {
 }
 
 impl Data {
+    fn is_opaque(&self) -> bool {
+        let opaque = |image: &DecodedImage| {
+            image
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        };
+        match self {
+            Self::Still(image) => opaque(image),
+            Self::Animation(animation) => {
+                animation.frames().iter().all(|frame| opaque(&frame.image))
+            }
+        }
+    }
+
     fn bytes(&self) -> u64 {
         match self {
             Self::Still(image) => image.pixels().len() as u64,
@@ -182,7 +199,7 @@ impl Data {
 
 enum Phase {
     Pending,
-    Ready(Data),
+    Ready { data: Data, opaque: OnceLock<bool> },
     Retired,
     Failed(ImageAssetError),
 }
@@ -190,6 +207,7 @@ struct Retention {
     encoded: Arc<spill::Encoded>,
     width: u32,
     height: u32,
+    opaque: bool,
     source: Option<(u32, u32)>,
 }
 struct Slot {
@@ -378,7 +396,7 @@ impl State {
             self.stats.pending_bytes -= job.encoded.len();
         }
 
-        if let Phase::Ready(data) = phase {
+        if let Phase::Ready { data, .. } = phase {
             self.stats.decoded_bytes -= data.bytes();
         }
         self.stats.images -= 1;
@@ -527,7 +545,13 @@ impl ImageAssets {
             if state.stats.decoded_bytes.saturating_add(bytes) > state.budget.decoded_bytes {
                 return Err(ImageAssetError::OverBudget);
             }
-            let id = state.allocate(Phase::Ready(data), false)?;
+            let id = state.allocate(
+                Phase::Ready {
+                    data,
+                    opaque: OnceLock::new(),
+                },
+                false,
+            )?;
             state.stats.decoded_bytes += bytes;
             (id, state.wake.clone())
         };
@@ -601,13 +625,13 @@ impl ImageAssets {
     }
     fn ready(&self, id: ImageId) -> Option<Data> {
         match &lock(&self.state).slot(id)?.phase {
-            Some(Phase::Ready(data)) => Some(data.clone()),
+            Some(Phase::Ready { data, .. }) => Some(data.clone()),
             _ => None,
         }
     }
     fn has_data(&self, id: ImageId) -> bool {
         lock(&self.state).slot(id).is_some_and(|slot| {
-            matches!(slot.phase, Some(Phase::Ready(_) | Phase::Retired))
+            matches!(slot.phase, Some(Phase::Ready { .. } | Phase::Retired))
                 || (matches!(slot.phase, Some(Phase::Pending)) && slot.retention.is_some())
         })
     }
@@ -617,11 +641,13 @@ impl ImageAssets {
             return;
         };
         let retired = match (&slot.phase, &slot.retention) {
-            (Some(Phase::Ready(data @ Data::Still(_))), Some(_))
-                if data.bytes() >= RETIRE_MIN_BYTES =>
-            {
-                Some(data.bytes())
-            }
+            (
+                Some(Phase::Ready {
+                    data: data @ Data::Still(_),
+                    ..
+                }),
+                Some(_),
+            ) if data.bytes() >= RETIRE_MIN_BYTES => Some(data.bytes()),
             _ => None,
         };
         if let Some(bytes) = retired {
@@ -696,8 +722,13 @@ impl ImageAssets {
                 .slots
                 .iter()
                 .filter(|(_, slot)| {
-                    matches!(slot.phase, Some(Phase::Ready(Data::Still(_))))
-                        && slot.retention.is_some()
+                    matches!(
+                        slot.phase,
+                        Some(Phase::Ready {
+                            data: Data::Still(_),
+                            ..
+                        })
+                    ) && slot.retention.is_some()
                         && slot.ready_at.is_some_and(|at| at.elapsed() >= idle)
                 })
                 .map(|(index, slot)| {
@@ -736,7 +767,7 @@ impl ImageAssets {
                 .is_none_or(|source| detail.fit(source) == (retention.width, retention.height));
             let released = match &slot.phase {
                 Some(Phase::Retired) if !(replace_ready && unchanged) => 0,
-                Some(Phase::Ready(data)) if replace_ready && slot.preview && !unchanged => {
+                Some(Phase::Ready { data, .. }) if replace_ready && slot.preview && !unchanged => {
                     data.bytes()
                 }
                 _ => return,
@@ -809,7 +840,7 @@ impl ImageAssets {
         let wake = {
             let mut state = lock(&self.state);
             if let Some(slot) = state.slot_mut(id)
-                && let Some(Phase::Ready(data)) = slot
+                && let Some(Phase::Ready { data, .. }) = slot
                     .phase
                     .replace(Phase::Failed(ImageAssetError::Upload(error)))
             {
@@ -1050,6 +1081,9 @@ fn complete(
 ) {
     let len = encoded.len();
     let mut encoded = Some(encoded);
+    let opaque = result
+        .as_ref()
+        .is_ok_and(|decoded| decoded.data.is_opaque());
     let wake = {
         let mut state = lock(shared);
         state.stats.pending_bytes -= len;
@@ -1072,9 +1106,12 @@ fn complete(
                     data: Data::Still(image),
                     source,
                 }) => Some(Retention {
-                    encoded: encoded.take().expect("invariant: a finished decode owns its source once"),
+                    encoded: encoded
+                        .take()
+                        .expect("invariant: a finished decode owns its source once"),
                     width: image.width(),
                     height: image.height(),
+                    opaque,
                     source: *source,
                 }),
                 _ => None,
@@ -1082,7 +1119,10 @@ fn complete(
             let phase = match result {
                 Ok(decoded) => {
                     state.stats.decoded_bytes += decoded.data.bytes();
-                    Phase::Ready(decoded.data)
+                    Phase::Ready {
+                        data: decoded.data,
+                        opaque: OnceLock::from(opaque),
+                    }
                 }
                 Err(error) => Phase::Failed(error),
             };
@@ -1118,13 +1158,25 @@ impl ImageHandle {
         let shared = self.lease.state.upgrade()?;
         let state = lock(&shared);
         match state.slot(self.id())?.phase.as_ref()? {
-            Phase::Ready(data) => Some(data.bytes()),
+            Phase::Ready { data, .. } => Some(data.bytes()),
             Phase::Retired => state
                 .slot(self.id())?
                 .retention
                 .as_ref()
                 .map(|retention| u64::from(retention.width) * u64::from(retention.height) * 4),
             Phase::Pending | Phase::Failed(_) => None,
+        }
+    }
+    pub fn is_opaque(&self) -> Option<bool> {
+        let shared = self.lease.state.upgrade()?;
+        let state = lock(&shared);
+        let slot = state.slot(self.id())?;
+        match slot.phase.as_ref()? {
+            Phase::Ready { data, opaque } => Some(*opaque.get_or_init(|| data.is_opaque())),
+            Phase::Pending | Phase::Retired => {
+                slot.retention.as_ref().map(|retention| retention.opaque)
+            }
+            Phase::Failed(_) => None,
         }
     }
     pub fn cancel(&self) {
@@ -1155,7 +1207,7 @@ impl ImageHandle {
         };
         match state.slot(self.id()).and_then(|slot| slot.phase.as_ref()) {
             Some(Phase::Pending | Phase::Retired) => extent(retention),
-            Some(Phase::Ready(data)) => match retention {
+            Some(Phase::Ready { data, .. }) => match retention {
                 Some(retention) => extent(Some(retention)),
                 None => {
                     let first = data.first();

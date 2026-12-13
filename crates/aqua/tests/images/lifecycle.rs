@@ -17,6 +17,7 @@ fn leases_retain_decoded_data_until_last_reference_and_generations_reject_stale_
         ..Default::default()
     });
     let first = assets.insert(image()).unwrap();
+    assert_eq!(first.is_opaque(), Some(true));
     let previous = first.id();
     let lease: ImageRef = first.clone().into();
     drop(first);
@@ -27,14 +28,49 @@ fn leases_retain_decoded_data_until_last_reference_and_generations_reject_stale_
     ));
     drop(lease);
     assert_eq!(assets.stats().decoded_bytes, 0);
-    let next = assets.insert(image()).unwrap();
+    let next = assets
+        .insert(DecodedImage::from_rgba(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 254]).unwrap())
+        .unwrap();
+    assert_eq!(next.is_opaque(), Some(false));
     assert_eq!(next.id().raw().index, previous.raw().index);
     assert_ne!(next.id().raw().generation, previous.raw().generation);
     let other = ImageAssets::default().insert(image()).unwrap();
     assert_ne!(other.id(), next.id());
     next.cancel();
     assert_eq!(next.status(), ImageStatus::Cancelled);
+    assert_eq!(next.is_opaque(), None);
     assert_eq!(assets.stats().images, 0);
+}
+
+#[test]
+fn opacity_includes_transparency_after_the_first_frame() {
+    for last_alpha in [0, 255] {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+            for color in [[255, 0, 0, 255], [0, 255, 0, last_alpha]] {
+                encoder
+                    .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
+                        2,
+                        2,
+                        image::Rgba(color),
+                    )))
+                    .unwrap();
+            }
+        }
+        let assets = ImageAssets::default();
+        let (ready, done) = std::sync::mpsc::channel();
+        let _subscription = assets.subscribe(Arc::new(move || {
+            ready.send(()).unwrap();
+        }));
+        let handle = assets.decode_preview(bytes).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while handle.status() == ImageStatus::Pending {
+            done.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+        }
+        assert_eq!(handle.is_opaque(), Some(last_alpha == 255));
+    }
 }
 
 #[test]

@@ -458,8 +458,16 @@ pub(crate) fn insert_bounded<K: std::hash::Hash + Eq, V>(
 
 type CandidateKey = (Vec<FontFamily>, u16, FontStretch, FontSlant, u32);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SystemFonts {
+    Disabled,
+    Deferred,
+    Loaded,
+}
+
 pub struct FontManager {
     database: FontDatabase,
+    system_fonts: SystemFonts,
     revision: u64,
     entries: HashMap<EntryKey, Option<Arc<FontEntry>>>,
     family_cache: HashMap<(FontFamily, u16, FontStretch, FontSlant), Option<ID>>,
@@ -476,16 +484,21 @@ pub struct FontManager {
 
 impl FontManager {
     pub fn new() -> Self {
-        Self::with_database(FontDatabase::system())
+        Self::with_database(FontDatabase::system(), SystemFonts::Loaded)
+    }
+
+    pub fn new_lazy() -> Self {
+        Self::with_database(FontDatabase::empty(), SystemFonts::Deferred)
     }
 
     pub fn new_without_system_fonts() -> Self {
-        Self::with_database(FontDatabase::empty())
+        Self::with_database(FontDatabase::empty(), SystemFonts::Disabled)
     }
 
-    fn with_database(database: FontDatabase) -> Self {
+    fn with_database(database: FontDatabase, system_fonts: SystemFonts) -> Self {
         Self {
             database,
+            system_fonts,
             revision: 0,
             entries: HashMap::new(),
             family_cache: HashMap::new(),
@@ -523,6 +536,22 @@ impl FontManager {
         self.scan_cache.clear();
         self.face_coverage.clear();
         self.sized_faces.clear();
+        self.candidate_cache.clear();
+    }
+
+    pub fn trim_caches(&mut self) {
+        self.shapes.clear();
+        self.shape_buffer = None;
+    }
+
+    fn ensure_system_fonts(&mut self) {
+        if self.system_fonts != SystemFonts::Deferred {
+            return;
+        }
+        self.system_fonts = SystemFonts::Loaded;
+        self.database.load_system();
+        self.family_cache.retain(|_, found| found.is_some());
+        self.scan_cache.retain(|_, found| found.is_some());
         self.candidate_cache.clear();
     }
 
@@ -656,6 +685,26 @@ impl FontManager {
         let found = names
             .into_iter()
             .find_map(|name| self.query_name(name, weight, stretch, slant));
+        let found = match found {
+            Some(id) => Some(id),
+            None if self.system_fonts == SystemFonts::Deferred => {
+                self.ensure_system_fonts();
+                let retry: Vec<&str> = match family {
+                    FontFamily::Named(name) => vec![name.as_str()],
+                    generic => self
+                        .database
+                        .configured_families(generic_of(generic))
+                        .iter()
+                        .map(String::as_str)
+                        .chain(built_in.iter().copied())
+                        .collect(),
+                };
+                retry
+                    .into_iter()
+                    .find_map(|name| self.query_name(name, weight, stretch, slant))
+            }
+            None => None,
+        };
         self.family_cache.insert(key, found);
         found
     }
@@ -686,6 +735,9 @@ impl FontManager {
     }
 
     pub fn prewarm_jobs(&mut self, styles: &[TextStyle]) -> Vec<PrewarmJob> {
+        if self.system_fonts == SystemFonts::Deferred {
+            return Vec::new();
+        }
         let mut jobs: Vec<PrewarmJob> = Vec::new();
         for style in styles {
             let mut ids: Vec<ID> = self.primary_id(style).into_iter().collect();
@@ -862,6 +914,7 @@ impl FontManager {
     }
 
     fn build_fallback_candidates(&mut self, style: &TextStyle) -> Vec<Arc<FontEntry>> {
+        self.ensure_system_fonts();
         let names = self.fallback_names(style);
         let mut candidates: Vec<Arc<FontEntry>> = Vec::new();
         for name in names {
@@ -944,6 +997,7 @@ impl FontManager {
         if let Some(found) = self.scan_cache.get(&character).copied() {
             return found.and_then(|id| self.entry(id, style));
         }
+        self.ensure_system_fonts();
         let mut ranked: Vec<(ID, u16, bool, String)> = self
             .database
             .faces()
@@ -1102,6 +1156,10 @@ impl Default for SharedFonts {
 impl SharedFonts {
     pub fn new() -> Self {
         Self::wrap(FontManager::new())
+    }
+
+    pub fn new_lazy() -> Self {
+        Self::wrap(FontManager::new_lazy())
     }
 
     pub fn without_system_fonts() -> Self {

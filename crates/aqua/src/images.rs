@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use aqua_core::{ImageId, ImageRef, RawId};
-use aqua_media::decode::animation::{decode_animation, AnimationBudget, DecodedAnimation};
+use aqua_media::decode::animation::{decode_animation, stored::Animation, AnimationBudget};
 
 static NEXT_IMAGE_INDEX: AtomicU32 = AtomicU32::new(0x8000_0000);
 
@@ -161,7 +161,7 @@ struct Lease {
 enum Data {
     Still(Arc<DecodedImage>),
     Monochrome(Arc<MonochromeImage>),
-    Animation(Arc<DecodedAnimation>),
+    Animation(Arc<Animation>),
 }
 
 impl Data {
@@ -182,9 +182,7 @@ impl Data {
                     (0..width).all(|x| image.pixel_at(x, y).is_some_and(|pixel| pixel[3] == 255))
                 })
             }
-            Self::Animation(animation) => {
-                animation.frames().iter().all(|frame| opaque(&frame.image))
-            }
+            Self::Animation(animation) => animation.frames().iter().all(|frame| frame.is_opaque()),
         }
     }
 
@@ -192,18 +190,14 @@ impl Data {
         match self {
             Self::Still(image) => image.pixels().len() as u64,
             Self::Monochrome(image) => image.bytes() as u64,
-            Self::Animation(animation) => animation
-                .frames()
-                .iter()
-                .map(|frame| frame.image.pixels().len() as u64)
-                .sum(),
+            Self::Animation(animation) => animation.bytes(),
         }
     }
     fn dimensions(&self, frame: usize) -> (u32, u32) {
         let image = match self {
             Self::Still(image) => image.as_ref(),
             Self::Monochrome(image) => return image.dimensions(),
-            Self::Animation(animation) => &animation.frames()[frame].image,
+            Self::Animation(animation) => return animation.frames()[frame].dimensions(),
         };
         (image.width(), image.height())
     }
@@ -211,7 +205,7 @@ impl Data {
         match self {
             Self::Still(image) => Arc::from(image.pixels()),
             Self::Monochrome(image) => image.expand(image.ink).into(),
-            Self::Animation(animation) => Arc::from(animation.frames()[frame].image.pixels()),
+            Self::Animation(animation) => animation.frames()[frame].rgba(),
         }
     }
 }
@@ -978,7 +972,7 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
                 .map_err(|error| ImageAssetError::Decode(error.to_string()))
         } else {
             let result = if job.preview {
-                aqua_media::decode::animation::decode_preview_gif(&encoded, budget)
+                Animation::preview(&encoded, budget)
             } else {
                 decode_animation(
                     &encoded,
@@ -987,11 +981,12 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
                         ..Default::default()
                     },
                 )
+                .map(Animation::from)
             };
             result
                 .map(|animation| {
                     whole(if animation.frames().len() == 1 {
-                        Data::Still(Arc::new(animation.frames()[0].image.clone()))
+                        Data::Still(Arc::new(animation.first().clone()))
                     } else {
                         Data::Animation(Arc::new(animation))
                     })

@@ -149,3 +149,41 @@ fn preview_gif_keeps_authored_delay_and_loops_forever() {
     assert_eq!(animation.frames()[0].delay, Duration::ZERO);
     assert_eq!(animation.frames()[1].delay, Duration::from_millis(20));
 }
+
+#[test]
+fn animated_previews_share_unchanged_pixels_within_the_image_budget() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for x in 0..12 {
+            let mut frame = image::RgbaImage::from_pixel(257, 129, image::Rgba([20, 30, 40, 255]));
+            frame.put_pixel(x, 128, image::Rgba([100, 200, 10, 255]));
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    frame,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(30, 1),
+                ))
+                .unwrap();
+        }
+    }
+    let budget = ImageAssetBudget {
+        decoded_bytes: 512 * 1024,
+        ..ImageAssetBudget::editor()
+    };
+    let assets = ImageAssets::new(budget);
+    let preview = assets.decode_preview(Arc::<[u8]>::from(gif)).unwrap();
+    assert_eq!(
+        wait(&preview),
+        ImageStatus::Ready {
+            width: 257,
+            height: 129
+        }
+    );
+    let retained = preview.decoded_bytes().unwrap();
+    assert!(retained > 0 && retained < budget.decoded_bytes);
+    assert_eq!(assets.stats().decoded_bytes, retained);
+    drop(preview);
+    assert_eq!(assets.stats().decoded_bytes, 0);
+}

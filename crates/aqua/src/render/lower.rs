@@ -12,7 +12,7 @@ use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transf
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
-    SlugInstance, SlugRun, SlugShimmer, ToneCurve,
+    SlugInstance, SlugRun, SlugShimmer, TextInk, ToneCurve,
 };
 use aqua_media::atlas::{AtlasConfig, ImageKey, PageId, Placement, Slot, StreamBudget};
 use aqua_media::reduce::{reduce, reduction_level};
@@ -176,6 +176,13 @@ impl PenY {
     fn top(self, base_y: f32) -> f32 {
         ((base_y + self.relative).round() as i32 - self.bearing) as f32
     }
+}
+
+struct GlyphBatch {
+    page: PageId,
+    ink: Option<TextInk>,
+    glyphs: Vec<Glyph>,
+    pens: Vec<PenY>,
 }
 
 struct RunEntry {
@@ -2612,13 +2619,13 @@ impl Lowering {
                 }
             });
         let slug_plain = plain || (gpu_shimmer.is_some() && !self.text.has_base());
-        let mut batches: Vec<(aqua_media::atlas::PageId, Vec<Glyph>, Vec<PenY>)> = Vec::new();
+        let mut batches: Vec<GlyphBatch> = Vec::new();
         let mut color_images: Vec<PaintCommand> = Vec::new();
         let mut color_pens: Vec<PenY> = Vec::new();
         let mut last_color: Option<([f32; 4], Oklch)> = None;
         let moving = !walk.transforms.is_empty()
             && (!at.is_exact() || (scene_scale / walk.base.scale() - 1.0).abs() > 1.0e-3);
-        let mut curves: Vec<SlugInstance> = Vec::new();
+        let mut curves: Vec<(Option<TextInk>, Vec<SlugInstance>)> = Vec::new();
         let signature = self
             .text
             .cache_signature()
@@ -2643,7 +2650,8 @@ impl Lowering {
             && let Some(entry) = self.run_cache.entries.get(&run_id).filter(|entry| {
                 entry.signature == signature
                     && entry.stamp == stamp
-                    && (entry.curves == 0 || entry.base == (base_x, base_y))
+                    && ((entry.curves == 0 && laid.gradients.is_empty())
+                        || entry.base == (base_x, base_y))
                     && Arc::ptr_eq(&entry.laid, &laid)
                     && touch_curves(&entry.commands, &mut self.slug_store, &mut self.path_store)
             })
@@ -2676,7 +2684,38 @@ impl Lowering {
         let mut pages: Vec<PageId> = Vec::new();
         let fonts_revision = self.fonts.revision();
         for line in &laid.lines {
+            let mut active = None;
+            let mut line_ink = None;
             for glyph in &line.glyphs {
+                let ink = if laid.gradients.is_empty() || self.text.selection_ink(glyph).is_some() {
+                    None
+                } else {
+                    let byte = glyph.src_byte_start;
+                    let index = laid
+                        .gradients
+                        .partition_point(|(range, _)| range.end <= byte);
+                    let gradient = laid
+                        .gradients
+                        .get(index)
+                        .filter(|(range, _)| range.contains(&byte))
+                        .map(|(_, gradient)| *gradient);
+                    if gradient != active {
+                        active = gradient;
+                        line_ink = gradient.and_then(|fill| {
+                            TextInk::new(
+                                fill,
+                                Rect {
+                                    x: origin[0],
+                                    y: origin[1] + line.y_top / run_scale,
+                                    w: line.width / run_scale,
+                                    h: line.height / run_scale,
+                                },
+                                at.0,
+                            )
+                        });
+                    }
+                    line_ink
+                };
                 if moving || glyph.font_size_px * s >= SLUG_TEXT_PX {
                     let key = raster_key(glyph, 0);
                     let looked = match self.slug_store.resident(&key, fonts_revision) {
@@ -2716,7 +2755,7 @@ impl Lowering {
                                     + (line.baseline_y + glyph.y - glyph.y_offset) / run_scale,
                             );
                             let size = glyph.font_size_px / run_scale;
-                            curves.push(SlugInstance {
+                            let instance = SlugInstance {
                                 origin: [pen.0, pen.1],
                                 linear: Linear2::scale(size, -size).then(Linear2::of(at.0)),
                                 glyph: stored.index,
@@ -2724,7 +2763,11 @@ impl Lowering {
                                 color: tinted,
                                 clip: None,
                                 opacity: 1.0,
-                            });
+                            };
+                            match curves.last_mut() {
+                                Some((prior, glyphs)) if *prior == ink => glyphs.push(instance),
+                                _ => curves.push((ink, vec![instance])),
+                            }
                             walk.report.glyphs += 1;
                             walk.report.curves += 1;
                             continue;
@@ -2794,11 +2837,16 @@ impl Lowering {
                             bearing: placement.bearing[1],
                         };
                         match batches.last_mut() {
-                            Some((page, glyphs, pens)) if *page == placement.page => {
-                                glyphs.push(entry);
-                                pens.push(pen);
+                            Some(batch) if batch.page == placement.page && batch.ink == ink => {
+                                batch.glyphs.push(entry);
+                                batch.pens.push(pen);
                             }
-                            _ => batches.push((placement.page, vec![entry], vec![pen])),
+                            _ => batches.push(GlyphBatch {
+                                page: placement.page,
+                                ink,
+                                glyphs: vec![entry],
+                                pens: vec![pen],
+                            }),
                         }
                     }
                     GlyphSlot::Color(_) => {
@@ -2819,9 +2867,15 @@ impl Lowering {
             }
         }
         let mut run_pens: Vec<Vec<PenY>> = Vec::new();
-        for (page, glyphs, pens) in batches {
+        for GlyphBatch {
+            page,
+            ink,
+            glyphs,
+            pens,
+        } in batches
+        {
             walk.out.push(PaintCommand::Glyphs(GlyphRun {
-                ink: None,
+                ink,
                 atlas: texture_handle(page),
                 coverage: match page.format {
                     aqua_media::atlas::PageFormat::Color8 => Coverage::Subpixel,
@@ -2831,9 +2885,9 @@ impl Lowering {
             }));
             run_pens.push(pens);
         }
-        if !curves.is_empty() {
+        for (ink, curves) in curves {
             walk.out.push(PaintCommand::Slug(SlugRun {
-                ink: None,
+                ink,
                 store: STORE_HANDLE,
                 glyphs: curves.into(),
                 shimmer: gpu_shimmer,

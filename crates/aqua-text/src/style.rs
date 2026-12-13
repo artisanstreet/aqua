@@ -166,6 +166,7 @@ pub struct StyledSpan {
     pub color_srgb: Option<[u8; 4]>,
     pub color_hsla: Option<[f32; 4]>,
     pub source_color_hsla: Option<[f32; 4]>,
+    pub gradient: Option<aqua_core::scene::TextGradient>,
     pub background: Option<SpanBackground>,
     pub text: String,
     pub style: TextStyle,
@@ -215,6 +216,10 @@ impl StyledSpan {
         self.source_color_hsla = Some(hsla);
         self
     }
+    pub fn text_gradient(mut self, gradient: aqua_core::scene::TextGradient) -> Self {
+        self.gradient = Some(gradient);
+        self
+    }
     pub fn background_paint(mut self, hsla: [f32; 4]) -> Self {
         self.background = Some(SpanBackground::Solid(hsla));
         self
@@ -230,6 +235,7 @@ impl StyledSpan {
             color_srgb: None,
             color_hsla: None,
             source_color_hsla: None,
+            gradient: None,
             background: None,
             text: text.into(),
             style,
@@ -243,6 +249,7 @@ impl StyledSpan {
             color_srgb: None,
             color_hsla: None,
             source_color_hsla: None,
+            gradient: None,
             background: None,
             text: text.into(),
             style: TextStyle::default(),

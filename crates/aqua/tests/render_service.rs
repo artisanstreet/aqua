@@ -384,6 +384,29 @@ fn an_animating_scene_uses_the_display_interval_without_waking_the_app_or_the_da
 }
 
 #[test]
+fn hidden_window_pauses_animation_repaints_until_shown() {
+    let service = RenderService::new().unwrap();
+    let probe = Arc::new(Probe::default());
+    let mut link = settled_link(&service, &probe);
+    *probe.script.lock().unwrap() = vec![Repaint::Animating; 200];
+    link.push_scene(&mut scene_with("#336699"));
+    wait_until("animation to start", || probe.presents.load(Relaxed) >= 4);
+    link.set_hidden(true);
+    std::thread::sleep(Duration::from_millis(60));
+    let paused = probe.presents.load(Relaxed);
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(
+        probe.presents.load(Relaxed),
+        paused,
+        "hidden window kept presenting animation frames"
+    );
+    link.set_hidden(false);
+    wait_until("animation to resume when shown", || {
+        probe.presents.load(Relaxed) > paused
+    });
+}
+
+#[test]
 fn an_arriving_image_forces_one_full_repaint() {
     let service = RenderService::new().unwrap();
     let probe = Arc::new(Probe::default());

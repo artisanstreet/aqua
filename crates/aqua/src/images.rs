@@ -12,11 +12,11 @@ static NEXT_IMAGE_INDEX: AtomicU32 = AtomicU32::new(0x8000_0000);
 mod application;
 mod monochrome;
 mod spill;
-pub use monochrome::MonochromeImage;
-pub use spill::{SpillConfig, SpillFailure, SpillStep};
 pub use application::ManagedUiApp;
 use aqua_media::decode::Detail;
 pub use aqua_media::decode::{DecodedImage, MediaError};
+pub use monochrome::MonochromeImage;
+pub use spill::{SpillConfig, SpillFailure, SpillStep};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImageAssetError {
@@ -60,13 +60,13 @@ impl Default for ImageAssetBudget {
 impl ImageAssetBudget {
     pub fn editor() -> Self {
         Self {
-            decoded_bytes: 256 * 1024 * 1024,
-            pending_bytes: 256 * 1024 * 1024,
-            images: 256,
+            decoded_bytes: 16 * 1024 * 1024,
+            pending_bytes: 16 * 1024 * 1024,
+            images: 96,
             workers: 4,
-            gpu_bytes: 256 * 1024 * 1024,
-            gpu_images: 64,
-            spilled_bytes: 1024 * 1024 * 1024,
+            gpu_bytes: 32 * 1024 * 1024,
+            gpu_images: 32,
+            spilled_bytes: 128 * 1024 * 1024,
         }
     }
 }

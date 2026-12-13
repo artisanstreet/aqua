@@ -497,6 +497,14 @@ impl SceneRenderer {
                 )?;
                 self.shrink_instances = false;
             }
+            if self.parameters.capacity > PARAMETER_BYTES {
+                self.parameters = dynamic_buffer(
+                    &self.device,
+                    PARAMETER_BYTES,
+                    D3D11_BIND_CONSTANT_BUFFER,
+                    "constant_buffer",
+                )?;
+            }
         }
         Ok(match trim.free_transients {
             true => self.transients.trim(),

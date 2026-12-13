@@ -33,7 +33,7 @@ impl AtlasConfig {
             base_edge: 256,
             max_edge: 4096,
             max_shared_pages: 8,
-            budget_bytes: 24 * 1024 * 1024,
+            budget_bytes: 12 * 1024 * 1024,
         }
     }
 }

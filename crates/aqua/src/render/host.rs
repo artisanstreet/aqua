@@ -237,8 +237,11 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
     ) -> Self {
         let clear = lowering.clear_color();
         let lowering = lowering.with_externals(externals).with_stats(stats.clone());
-        let host = GpuRenderHost::new(backend, lowering, clock, HostConfig::offscreen(clear))
-            .adopting(surface, extent);
+        let config = HostConfig {
+            frame_interval: Duration::from_nanos(16_666_667),
+            ..HostConfig::offscreen(clear)
+        };
+        let host = GpuRenderHost::new(backend, lowering, clock, config).adopting(surface, extent);
         Self {
             host,
             surface,
@@ -547,11 +550,11 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
     }
 
     fn idle_trim_in(&mut self) -> Option<Duration> {
-        self.stats
-            .hidden
-            .load(Ordering::Acquire)
-            .then(|| self.host.idle_trim_in())
-            .flatten()
+        let after = match self.stats.hidden.load(Ordering::Acquire) {
+            true => aqua_transport::IDLE_TRIM_AFTER,
+            false => aqua_transport::VISIBLE_IDLE_TRIM_AFTER,
+        };
+        self.host.idle_trim_in_after(after)
     }
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
@@ -572,6 +575,10 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
         self.compose_layers();
         if idle && let Some(release) = self.idle_release.as_mut() {
             release(self.host.backend_mut());
+            match self.stats.hidden.load(Ordering::Acquire) {
+                true => crate::mem_probe::return_memory_to_os(),
+                false => crate::mem_probe::compact_heap(),
+            }
         }
         self.settle_damage(&feedback);
         self.account();

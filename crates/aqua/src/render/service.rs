@@ -4,9 +4,9 @@ use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 #[cfg(not(target_arch = "wasm32"))]
 use std::thread::JoinHandle;
+use std::time::Duration;
 #[cfg(target_arch = "wasm32")]
 use std::{cell::RefCell, rc::Rc};
-use std::time::Duration;
 use web_time::Instant as WallInstant;
 
 use aqua_protocol::{
@@ -313,11 +313,12 @@ impl Slot {
         let arrivals = self.stats.arrivals.load(Ordering::Acquire);
         let arrived = arrivals != self.seen_arrivals;
         let trim = self.stats.trim.load(Ordering::Acquire);
-        let visibility = self.stats.hidden.load(Ordering::Acquire) != self.hidden_seen;
-        let repaint_at = match self.pending {
-            Pending::Settled => None,
-            Pending::Continuous => Some(now),
-            Pending::At(at) => Some(at),
+        let hidden = self.stats.hidden.load(Ordering::Acquire);
+        let visibility = hidden != self.hidden_seen;
+        let repaint_at = match (hidden, self.pending) {
+            (true, _) | (_, Pending::Settled) => None,
+            (false, Pending::Continuous) => Some(now),
+            (false, Pending::At(at)) => Some(at),
         };
         let wake_at = self.wake_deadline(now);
         let idle_at = self.idle_trim_deadline(now);

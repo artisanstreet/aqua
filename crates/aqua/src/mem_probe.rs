@@ -169,10 +169,33 @@ pub fn return_memory_to_os() {
     compact_heap();
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn compact_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn return_memory_to_os() {
+    compact_heap();
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", target_env = "gnu")
+)))]
 pub fn compact_heap() {}
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", target_env = "gnu")
+)))]
 pub fn return_memory_to_os() {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

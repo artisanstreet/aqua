@@ -8,3 +8,4 @@ description = "Aqua AVIF: still AVIF images decoded to straight RGBA8 with rav1d
 [dependencies]
 avif-parse = "2.1"
 rav1d = { version = "1.1", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+oxideav-heif = { version = "0.0.15", default-features = false }

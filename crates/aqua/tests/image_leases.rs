@@ -84,7 +84,7 @@ fn svg_decode_uses_supersampled_dimensions_and_enforces_budget() {
 }
 
 #[test]
-fn preview_keeps_stills_wider_than_1920_and_rejects_more_than_120_gif_frames() {
+fn preview_keeps_stills_wider_than_1920_and_plays_long_gifs_within_budget() {
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
         1921,
@@ -109,7 +109,7 @@ fn preview_keeps_stills_wider_than_1920_and_rejects_more_than_120_gif_frames() {
     let mut gif = Vec::new();
     {
         let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
-        for _ in 0..121 {
+        for _ in 0..188 {
             encoder
                 .encode_frame(image::Frame::new(image::RgbaImage::from_pixel(
                     1,
@@ -119,9 +119,10 @@ fn preview_keeps_stills_wider_than_1920_and_rejects_more_than_120_gif_frames() {
                 .unwrap();
         }
     }
+    let clip = aqua_media::decode::animation::stored::Animation::preview(&gif, 1024).unwrap();
+    assert_eq!(clip.sample(Duration::from_millis(100)).frame, 1);
     let image = assets.decode_preview(Arc::<[u8]>::from(gif)).unwrap();
-    assert!(matches!(wait(&image), ImageStatus::Failed(_)));
-    assert_eq!(image.decoded_bytes(), None);
+    assert!(matches!(wait(&image), ImageStatus::Ready { .. }));
 }
 
 #[test]
@@ -185,5 +186,30 @@ fn animated_previews_share_unchanged_pixels_within_the_image_budget() {
     assert!(retained > 0 && retained < budget.decoded_bytes);
     assert_eq!(assets.stats().decoded_bytes, retained);
     drop(preview);
+    assert_eq!(assets.stats().decoded_bytes, 0);
+}
+
+#[test]
+fn animation_reserve_cannot_be_consumed_by_stills_and_returns_on_release() {
+    let assets = ImageAssets::new(ImageAssetBudget {
+        decoded_bytes: 4,
+        animation_reserve: 64 * 1024,
+        ..Default::default()
+    });
+    let still = || DecodedImage::from_rgba(1, 1, vec![255; 4]).unwrap();
+    let first = assets.insert(still()).unwrap();
+    assert!(assets.insert(still()).is_err());
+    let bytes = include_bytes!("../../aqua-media/tests/fixtures/motion.webp");
+    let clip = assets
+        .decode_preview(Arc::<[u8]>::from(bytes.as_slice()))
+        .unwrap();
+    assert!(matches!(wait(&clip), ImageStatus::Ready { .. }));
+    assert!(clip.is_animated());
+    assert!(assets.insert(still()).is_err());
+    drop(first);
+    let next = assets.insert(still()).unwrap();
+    drop(clip);
+    assert_eq!(assets.stats().decoded_bytes, 4);
+    drop(next);
     assert_eq!(assets.stats().decoded_bytes, 0);
 }

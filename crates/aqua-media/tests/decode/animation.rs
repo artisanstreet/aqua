@@ -161,3 +161,20 @@ fn still_webp_decodes_as_a_single_frame() {
         Some([17, 33, 65, 255])
     );
 }
+
+#[test]
+fn preview_sequences_play_each_format_at_its_authored_cadence() {
+    for bytes in [
+        include_bytes!("../fixtures/motion.webp").as_slice(),
+        include_bytes!("../fixtures/motion.apng"),
+        include_bytes!("../fixtures/motion.avif"),
+    ] {
+        assert!(aqua_media::decode::animation::is_animated(bytes));
+        let animation = Animation::preview(bytes, 1024 * 1024).unwrap();
+        assert_eq!(animation.frames().len(), 3);
+        assert_eq!(animation.sample(Duration::from_millis(199)).frame, 0);
+        assert_eq!(animation.sample(Duration::from_millis(200)).frame, 1);
+        assert_ne!(animation.frames()[0].rgba(), animation.frames()[1].rgba());
+        assert_eq!(animation.sample(Duration::from_millis(600)).frame, 0);
+    }
+}

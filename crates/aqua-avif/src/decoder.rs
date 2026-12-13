@@ -18,7 +18,7 @@ use crate::AvifError;
 
 const MAX_THREADS: usize = 8;
 
-struct Context(Option<Dav1dContext>);
+pub(crate) struct Context(Option<Dav1dContext>);
 
 impl Drop for Context {
     fn drop(&mut self) {
@@ -49,7 +49,7 @@ fn checked(result: Dav1dResult) -> Result<(), AvifError> {
     }
 }
 
-fn open(max_pixels: u64) -> Result<Context, AvifError> {
+pub(crate) fn open(max_pixels: u64) -> Result<Context, AvifError> {
     let mut settings = MaybeUninit::<Dav1dSettings>::uninit();
     let settings = unsafe {
         dav1d_default_settings(NonNull::from(&mut settings).cast());
@@ -210,11 +210,16 @@ pub fn with_picture<R>(
     max_pixels: u64,
     read: impl FnOnce(&Picture<'_>) -> R,
 ) -> Result<R, AvifError> {
-    let context = open(max_pixels)?;
-    let handle = context.0.ok_or(AvifError::Decoder(0))?;
-    let owned = last_picture(handle, av1)?;
-    let result = read(&Picture { picture: &owned.0 });
-    drop(owned);
-    drop(context);
-    Ok(result)
+    open(max_pixels)?.read(av1, read)
+}
+
+impl Context {
+    pub(crate) fn read<R>(
+        &mut self,
+        av1: &[u8],
+        read: impl FnOnce(&Picture<'_>) -> R,
+    ) -> Result<R, AvifError> {
+        let owned = last_picture(self.0.ok_or(AvifError::Decoder(0))?, av1)?;
+        Ok(read(&Picture { picture: &owned.0 }))
+    }
 }

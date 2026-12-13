@@ -36,6 +36,7 @@ impl std::error::Error for ImageAssetError {}
 
 #[derive(Clone, Copy, Debug)]
 pub struct ImageAssetBudget {
+    pub animation_reserve: u64,
     pub decoded_bytes: u64,
     pub pending_bytes: usize,
     pub images: usize,
@@ -47,6 +48,7 @@ pub struct ImageAssetBudget {
 impl Default for ImageAssetBudget {
     fn default() -> Self {
         Self {
+            animation_reserve: 0,
             decoded_bytes: 128 * 1024 * 1024,
             pending_bytes: 64 * 1024 * 1024,
             images: 512,
@@ -60,6 +62,7 @@ impl Default for ImageAssetBudget {
 impl ImageAssetBudget {
     pub fn editor() -> Self {
         Self {
+            animation_reserve: 128 * 1024 * 1024,
             decoded_bytes: 16 * 1024 * 1024,
             pending_bytes: 16 * 1024 * 1024,
             images: 96,
@@ -165,6 +168,13 @@ enum Data {
 }
 
 impl Data {
+    fn animation_bytes(&self) -> u64 {
+        match self {
+            Self::Animation(animation) => animation.bytes(),
+            Self::Still(_) | Self::Monochrome(_) => 0,
+        }
+    }
+
     fn is_opaque(&self) -> bool {
         let opaque = |image: &DecodedImage| {
             image
@@ -272,6 +282,7 @@ struct State {
     free: Vec<u32>,
     budget: ImageAssetBudget,
     stats: ImageAssetStats,
+    animation_bytes: u64,
     revision: u64,
     wake: Option<crate::mailbox::Wake>,
     fonts: Option<aqua_text::SharedFonts>,
@@ -329,6 +340,17 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 }
 
 impl State {
+    fn fits(&self, data: &Data) -> bool {
+        let total = self.stats.decoded_bytes.saturating_add(data.bytes());
+        let animated = self.animation_bytes.saturating_add(data.animation_bytes());
+        total.saturating_sub(animated.min(self.budget.animation_reserve)) <= self.budget.decoded_bytes
+    }
+
+    fn remove_data(&mut self, data: &Data) {
+        self.stats.decoded_bytes -= data.bytes();
+        self.animation_bytes -= data.animation_bytes();
+    }
+
     fn encoded_retained(&self) -> impl Iterator<Item = &Arc<spill::Encoded>> {
         let mut seen = std::collections::HashSet::new();
         self.slots
@@ -410,7 +432,7 @@ impl State {
         }
 
         if let Phase::Ready { data, .. } = phase {
-            self.stats.decoded_bytes -= data.bytes();
+            self.remove_data(&data);
         }
         self.stats.images -= 1;
         let slot = self.slots.get_mut(&id.raw().index).unwrap();
@@ -463,6 +485,7 @@ impl ImageAssets {
                 free: Vec::new(),
                 budget,
                 stats: ImageAssetStats::default(),
+                animation_bytes: 0,
                 revision: 0,
                 wake: Some(wake),
                 fonts: None,
@@ -563,7 +586,7 @@ impl ImageAssets {
         let bytes = data.bytes();
         let (id, wake) = {
             let mut state = lock(&self.state);
-            if state.stats.decoded_bytes.saturating_add(bytes) > state.budget.decoded_bytes {
+            if !state.fits(&data) {
                 return Err(ImageAssetError::OverBudget);
             }
             let id = state.allocate(
@@ -865,7 +888,7 @@ impl ImageAssets {
                     .phase
                     .replace(Phase::Failed(ImageAssetError::Upload(error)))
             {
-                state.stats.decoded_bytes -= data.bytes();
+                state.remove_data(&data);
                 state.revision = state.revision.wrapping_add(1);
             }
             state.wake.clone()
@@ -915,7 +938,7 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
 
 fn decode_worker(weak: Weak<Mutex<State>>) {
     loop {
-        let (job, budget, fonts) = {
+        let (job, limits, fonts) = {
             let Some(shared) = weak.upgrade() else {
                 return;
             };
@@ -924,8 +947,9 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
                 state.stats.workers -= 1;
                 return;
             };
-            (job, state.budget.decoded_bytes, state.fonts.clone())
+            (job, state.budget, state.fonts.clone())
         };
+        let budget = limits.decoded_bytes;
         let whole = |data| Decoded { data, source: None };
         let loaded = match &job.load {
             Load::Resident(bytes) => Ok(Arc::clone(bytes)),
@@ -963,7 +987,7 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
             aqua_media::decode::decode_svg(&source, budget)
                 .map(|image| whole(Data::Still(Arc::new(image))))
                 .map_err(|error| ImageAssetError::Decode(error.to_string()))
-        } else if job.preview && !aqua_media::decode::is_gif(&encoded) {
+        } else if job.preview && !aqua_media::decode::animation::is_animated(&encoded) {
             aqua_media::decode::decode_still(&encoded, job.detail, budget)
                 .map(|still| Decoded {
                     data: Data::Still(Arc::new(still.image)),
@@ -972,7 +996,7 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
                 .map_err(|error| ImageAssetError::Decode(error.to_string()))
         } else {
             let result = if job.preview {
-                Animation::preview(&encoded, budget)
+                Animation::preview(&encoded, budget.saturating_add(limits.animation_reserve))
             } else {
                 decode_animation(
                     &encoded,
@@ -1111,11 +1135,7 @@ fn complete(
         state.stats.pending_bytes -= len;
         let revive = std::mem::take(&mut state.revive_deferred);
         let result = result.and_then(|decoded| {
-            if state
-                .stats
-                .decoded_bytes
-                .saturating_add(decoded.data.bytes())
-                <= state.budget.decoded_bytes
+            if state.fits(&decoded.data)
             {
                 Ok(decoded)
             } else {
@@ -1141,6 +1161,7 @@ fn complete(
             let phase = match result {
                 Ok(decoded) => {
                     state.stats.decoded_bytes += decoded.data.bytes();
+                    state.animation_bytes += decoded.data.animation_bytes();
                     Phase::Ready {
                         data: decoded.data,
                         opaque: OnceLock::from(opaque),
@@ -1174,6 +1195,12 @@ impl ImageHandle {
         WeakImageHandle {
             lease: Arc::downgrade(&self.lease),
         }
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.lease.state.upgrade().is_some_and(|shared| {
+            matches!(lock(&shared).slot(self.id()).and_then(|slot| slot.phase.as_ref()), Some(Phase::Ready { data: Data::Animation(_), .. }))
+        })
     }
 
     pub fn decoded_bytes(&self) -> Option<u64> {

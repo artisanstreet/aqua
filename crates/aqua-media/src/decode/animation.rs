@@ -8,6 +8,9 @@ use super::{DecodedImage, MediaError, MAX_IMAGE_DIM};
 
 pub mod stored;
 
+const MAX_PREVIEW_FRAMES: usize = 512;
+type FrameStream<'a> = Box<dyn Iterator<Item = Result<AnimationFrame, MediaError>> + 'a>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimationLoops {
     Infinite,
@@ -128,42 +131,127 @@ pub fn decode_preview_gif(bytes: &[u8], max_bytes: u64) -> Result<DecodedAnimati
     preview_frames(bytes, max_bytes, max_bytes, Ok)
 }
 
+pub fn is_animated(bytes: &[u8]) -> bool {
+    match super::still::sniff(bytes) {
+        Some(super::StillFormat::Gif) => true,
+        Some(super::StillFormat::WebP) => {
+            bytes.get(12..16) == Some(b"VP8X") && bytes.get(20).is_some_and(|flags| flags & 2 != 0)
+        }
+        Some(super::StillFormat::Png) => {
+            let mut chunks = &bytes[8..];
+            while let Some(header) = chunks.first_chunk::<8>() {
+                match &header[4..] {
+                    b"acTL" => return true,
+                    b"IDAT" | b"IEND" => break,
+                    _ => {}
+                }
+                let length =
+                    u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+                let Some(rest) = chunks.get(length.saturating_add(12)..) else {
+                    break;
+                };
+                chunks = rest;
+            }
+            false
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        Some(super::StillFormat::Avif) => super::still::brands(bytes).any(|brand| brand == b"avis"),
+        _ => false,
+    }
+}
+
+fn image_frames<'a>(decoder: impl AnimationDecoder<'a>) -> (AnimationLoops, FrameStream<'a>) {
+    let loops = match decoder.loop_count() {
+        image::metadata::LoopCount::Infinite => AnimationLoops::Infinite,
+        image::metadata::LoopCount::Finite(count) => AnimationLoops::Count(count),
+    };
+    let frames = decoder.into_frames().map(|frame| {
+        let frame = frame.map_err(decode_error)?;
+        let delay = Duration::from(frame.delay());
+        let buffer = frame.into_buffer();
+        Ok(AnimationFrame {
+            image: DecodedImage::from_rgba(buffer.width(), buffer.height(), buffer.into_raw())?,
+            delay,
+        })
+    });
+    (loops, Box::new(frames))
+}
+
+fn frame_stream(
+    bytes: &[u8],
+    max_bytes: u64,
+) -> Result<(AnimationLoops, FrameStream<'_>), MediaError> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIM);
+    limits.max_image_height = Some(MAX_IMAGE_DIM);
+    limits.max_alloc = Some(max_bytes);
+    let input = Cursor::new(bytes);
+    let frames = match super::still::sniff(bytes) {
+        Some(super::StillFormat::Gif) => {
+            let mut decoder = image::codecs::gif::GifDecoder::new(input).map_err(decode_error)?;
+            decoder.set_limits(limits).map_err(decode_error)?;
+            image_frames(decoder)
+        }
+        Some(super::StillFormat::WebP) => {
+            let mut decoder = image::codecs::webp::WebPDecoder::new(input).map_err(decode_error)?;
+            decoder.set_limits(limits).map_err(decode_error)?;
+            image_frames(decoder)
+        }
+        Some(super::StillFormat::Png) => {
+            let mut decoder = image::codecs::png::PngDecoder::new(input).map_err(decode_error)?;
+            decoder.set_limits(limits).map_err(decode_error)?;
+            image_frames(decoder.apng().map_err(decode_error)?)
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        Some(super::StillFormat::Avif) => {
+            let error = |error: aqua_avif::AvifError| MediaError::Decode(error.to_string());
+            let sequence = aqua_avif::sequence(
+                bytes,
+                max_bytes.min(64 * 1024 * 1024) / 4,
+                MAX_PREVIEW_FRAMES,
+            )
+            .map_err(error)?;
+            let frames: FrameStream<'_> = Box::new(sequence.map(move |sample| {
+                let (image, delay) = sample.map_err(error)?;
+                Ok(AnimationFrame {
+                    image: DecodedImage::from_rgba(image.width, image.height, image.pixels)?,
+                    delay,
+                })
+            }));
+            (AnimationLoops::Infinite, frames)
+        }
+        _ => return Err(MediaError::UnsupportedFormat),
+    };
+    Ok(frames)
+}
+
 fn preview_frames<Frame>(
     bytes: &[u8],
     max_bytes: u64,
     max_expanded: u64,
     mut store: impl FnMut(AnimationFrame) -> Result<Frame, MediaError>,
 ) -> Result<DecodedAnimation<Frame>, MediaError> {
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_DIM);
-    limits.max_image_height = Some(MAX_IMAGE_DIM);
-    limits.max_alloc = Some(max_bytes.min(64 * 1024 * 1024));
-    let mut decoder =
-        image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
-    decoder.set_limits(limits).map_err(decode_error)?;
     let mut frames = Vec::new();
     let mut ends = Vec::new();
     let mut expanded = 0u64;
     let mut elapsed = Duration::ZERO;
-    for frame in decoder.into_frames() {
-        if frames.len() == 120 {
+    let (_, source) = frame_stream(bytes, max_bytes.min(64 * 1024 * 1024))?;
+    for frame in source {
+        if frames.len() >= MAX_PREVIEW_FRAMES {
             return Err(MediaError::OverBudget);
         }
-        let frame = frame.map_err(decode_error)?;
-        let delay = Duration::from(frame.delay());
-        let buffer = frame.into_buffer();
+        let frame = frame?;
         expanded = expanded
-            .checked_add(buffer.as_raw().len() as u64)
+            .checked_add(frame.image.pixels().len() as u64)
             .ok_or(MediaError::OverBudget)?;
-        if expanded > max_expanded.min(64 * 1024 * 1024) {
+        if expanded > max_expanded {
             return Err(MediaError::OverBudget);
         }
-        elapsed = elapsed.checked_add(delay).ok_or(MediaError::OverBudget)?;
+        elapsed = elapsed
+            .checked_add(frame.delay)
+            .ok_or(MediaError::OverBudget)?;
         ends.push(elapsed.as_nanos());
-        frames.push(store(AnimationFrame {
-            image: DecodedImage::from_rgba(buffer.width(), buffer.height(), buffer.into_raw())?,
-            delay,
-        })?);
+        frames.push(store(frame)?);
     }
     if frames.is_empty() {
         return Err(MediaError::Decode("animation has no frames".into()));
@@ -182,38 +270,24 @@ pub fn decode_animation(
     if budget.max_frames == 0 || budget.max_bytes == 0 || budget.minimum_delay.is_zero() {
         return Err(MediaError::OverBudget);
     }
-    let format = super::still::sniff(bytes).ok_or(MediaError::UnsupportedFormat)?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_IMAGE_DIM);
-    limits.max_image_height = Some(MAX_IMAGE_DIM);
-    limits.max_alloc = Some(budget.max_bytes);
-    match format {
-        super::StillFormat::Gif => {
-            let mut decoder =
-                image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
-            decoder.set_limits(limits).map_err(decode_error)?;
-            collect_frames(decoder, budget)
-        }
-        super::StillFormat::WebP => {
-            let mut decoder =
-                image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
-            decoder.set_limits(limits).map_err(decode_error)?;
-            match decoder.has_animation() {
-                true => collect_frames(decoder, budget),
-                false => still(bytes, budget),
-            }
-        }
-        super::StillFormat::Png => {
-            let mut decoder =
-                image::codecs::png::PngDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
-            decoder.set_limits(limits).map_err(decode_error)?;
-            match decoder.is_apng().map_err(decode_error)? {
-                true => collect_frames(decoder.apng().map_err(decode_error)?, budget),
-                false => still(bytes, budget),
-            }
-        }
-        _ => still(bytes, budget),
+    if !is_animated(bytes) {
+        return still(bytes, budget);
     }
+    let (loops, source) = frame_stream(bytes, budget.max_bytes)?;
+    let mut frames = Vec::new();
+    let mut remaining = budget.max_bytes;
+    for frame in source {
+        if frames.len() >= budget.max_frames {
+            return Err(MediaError::OverBudget);
+        }
+        let mut frame = frame?;
+        remaining = remaining
+            .checked_sub(frame.image.pixels().len() as u64)
+            .ok_or(MediaError::OverBudget)?;
+        frame.delay = frame.delay.max(budget.minimum_delay);
+        frames.push(frame);
+    }
+    DecodedAnimation::new(frames, loops)
 }
 
 fn still(bytes: &[u8], budget: AnimationBudget) -> Result<DecodedAnimation, MediaError> {
@@ -232,38 +306,6 @@ fn still(bytes: &[u8], budget: AnimationBudget) -> Result<DecodedAnimation, Medi
         }],
         AnimationLoops::Count(NonZeroU32::MIN),
     )
-}
-
-fn collect_frames<'a>(
-    decoder: impl AnimationDecoder<'a>,
-    budget: AnimationBudget,
-) -> Result<DecodedAnimation, MediaError> {
-    let loops = match decoder.loop_count() {
-        image::metadata::LoopCount::Infinite => AnimationLoops::Infinite,
-        image::metadata::LoopCount::Finite(count) => AnimationLoops::Count(count),
-    };
-    let mut bytes = 0u64;
-    let mut frames = Vec::new();
-    for frame in decoder.into_frames() {
-        if frames.len() >= budget.max_frames {
-            return Err(MediaError::OverBudget);
-        }
-        let frame = frame.map_err(decode_error)?;
-        let (numerator, denominator) = frame.delay().numer_denom_ms();
-        let delay =
-            Duration::from_nanos(u64::from(numerator) * 1_000_000 / u64::from(denominator.max(1)))
-                .max(budget.minimum_delay);
-        let buffer = frame.into_buffer();
-        bytes = bytes
-            .checked_add(buffer.as_raw().len() as u64)
-            .ok_or(MediaError::OverBudget)?;
-        if bytes > budget.max_bytes {
-            return Err(MediaError::OverBudget);
-        }
-        let image = DecodedImage::from_rgba(buffer.width(), buffer.height(), buffer.into_raw())?;
-        frames.push(AnimationFrame { image, delay });
-    }
-    DecodedAnimation::new(frames, loops)
 }
 
 fn decode_error(error: image::ImageError) -> MediaError {

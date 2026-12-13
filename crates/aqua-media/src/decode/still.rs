@@ -52,7 +52,7 @@ impl StillFormat {
     }
 }
 
-fn brands(bytes: &[u8]) -> impl Iterator<Item = &[u8; 4]> {
+pub(super) fn brands(bytes: &[u8]) -> impl Iterator<Item = &[u8; 4]> {
     let declared = bytes
         .first_chunk::<4>()
         .map_or(0, |size| u32::from_be_bytes(*size)) as usize;

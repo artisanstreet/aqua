@@ -200,6 +200,7 @@ name = "aqua-avif"
 version = "0.1.0"
 dependencies = [
  "avif-parse",
+ "oxideav-heif",
  "rav1d",
 ]
 
@@ -2138,6 +2139,12 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
 ]
+
+[[package]]
+name = "oxideav-heif"
+version = "0.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71512adf3a5d85ecf09e3af36c3ee5c012178e26753bbfd77a2f2cd9e38bd2c9"
 
 [[package]]
 name = "parking"

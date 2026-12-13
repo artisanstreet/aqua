@@ -63,3 +63,17 @@ fn truncated_files_fail_without_panicking() {
         assert!(decode(&QUAD[..length], u64::MAX).is_err());
     }
 }
+
+#[test]
+fn sequence_pairs_each_color_sample_with_its_alpha_track() {
+    let bytes = include_bytes!("fixtures/motion-alpha.avif");
+    let frames = aqua_avif::sequence(bytes, 1024, 3)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(frames.len(), 3);
+    for (image, delay) in frames {
+        assert_eq!(delay, std::time::Duration::from_millis(200));
+        assert!((120..=135).contains(&pixel(&image, 4, 4)[3]));
+    }
+}

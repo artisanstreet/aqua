@@ -52,7 +52,7 @@ impl Animation {
     pub fn preview(bytes: &[u8], budget: u64) -> Result<Self, MediaError> {
         let mut dictionary = HashSet::<Arc<Block>>::new();
         let mut remaining = budget;
-        let timeline = preview_frames(bytes, budget, 64 * 1024 * 1024, |frame| {
+        let mut timeline = preview_frames(bytes, budget, 512 * 1024 * 1024, |frame| {
             let image = &frame.image;
             let (source, tail) = image.pixels().as_chunks::<256>();
             if remaining == budget || source.is_empty() {
@@ -86,6 +86,18 @@ impl Animation {
                 },
             })
         })?;
+        if timeline.ends.last() == Some(&0) {
+            let delay = Duration::from_millis(100);
+            for (index, (frame, end)) in timeline
+                .frames
+                .iter_mut()
+                .zip(&mut timeline.ends)
+                .enumerate()
+            {
+                frame.delay = delay;
+                *end = (index + 1) as u128 * delay.as_nanos();
+            }
+        }
         Ok(Self {
             timeline,
             bytes: budget - remaining,

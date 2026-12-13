@@ -154,10 +154,25 @@ fn trim_working_set() {
     };
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn compact_heap() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn return_memory_to_os() {
+    compact_heap();
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn compact_heap() {}
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn return_memory_to_os() {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -568,6 +568,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "TrimInput",
             "TrimPolicy",
             "TrimRequest",
+            "VISIBLE_IDLE_TRIM_AFTER",
             "channel",
             "channel_with_notify",
             "gpu_host",

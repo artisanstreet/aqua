@@ -26,14 +26,22 @@ pub struct SlugShimmer {
     pub duration_secs: f64,
 }
 
+pub fn shimmer_start(phase: f32, width: f32) -> f32 {
+    let phase = match phase.is_finite() {
+        true => phase.rem_euclid(1.0),
+        false => 0.0,
+    };
+    phase.mul_add(1.39 + width, -width - 0.02)
+}
+
+pub fn shimmer_strength(offset: f32) -> f32 {
+    let t = (1.0 - (2.0 * offset - 1.0).abs()).max(0.0);
+    t * t * 2.0f32.mul_add(-t, 3.0)
+}
+
 impl SlugShimmer {
     pub fn matrix_rows(&self) -> [f32; 20] {
         let width = self.width.clamp(0.0, 1.0);
-        let phase = match self.phase.is_finite() {
-            true => self.phase.rem_euclid(1.0),
-            false => 0.0,
-        };
-        let start = (1.0 - width) * 3.5f32.mul_add(-phase, 2.5);
         let mut rows = [0.0f32; 20];
         rows[0] = self.target[0];
         rows[1] = self.target[1];
@@ -41,7 +49,7 @@ impl SlugShimmer {
         rows[4] = self.origin_x;
         rows[5] = self.inv_width;
         rows[6] = width;
-        rows[7] = start;
+        rows[7] = shimmer_start(self.phase, width);
         rows
     }
 

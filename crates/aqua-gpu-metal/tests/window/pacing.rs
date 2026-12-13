@@ -84,34 +84,64 @@ pub fn hidden_window_bounded() {
     let hidden_plan = solid(extent_of(hidden), srgb(140, 40, 90));
     let seen_surface = gpu.attach(seen, Alpha::Opaque);
     let hidden_surface = gpu.attach(hidden, Alpha::Opaque);
-    let mut ordered_out = false;
+    enum Stage {
+        Warmup,
+        Hidden(u64),
+        Restored(u64),
+    }
+    let mut stage = Stage::Warmup;
     drive(LIMIT, move |_, _| {
         gpu.frame(seen_surface, seen_plan.clone());
-        if !ordered_out {
-            gpu.frame(hidden_surface, hidden_plan.clone());
-            if shown(&gpu, seen_surface) < 2 || shown(&gpu, hidden_surface) < 2 {
-                return Flow::Wait(Duration::from_millis(10));
+        let drawable_bytes = || gpu.run(|backend| backend.memory_breakdown().drawable_bytes);
+        let both_visible = match stage {
+            Stage::Warmup => {
+                gpu.frame(hidden_surface, hidden_plan.clone());
+                if shown(&gpu, seen_surface) < 2 || shown(&gpu, hidden_surface) < 2 {
+                    return Flow::Wait(Duration::from_millis(10));
+                }
+                stage = Stage::Hidden(drawable_bytes());
+                hidden.hide();
+                return Flow::Wait(Duration::from_millis(50));
             }
-            hidden.hide();
-            ordered_out = true;
-            return Flow::Wait(Duration::from_millis(50));
-        }
+            Stage::Hidden(bytes) => bytes,
+            Stage::Restored(bytes) => {
+                if hidden.is_covered() {
+                    return Flow::Wait(Duration::from_millis(10));
+                }
+                let before = gpu.run(|backend| backend.stats().presents);
+                gpu.frame(hidden_surface, hidden_plan.clone());
+                assert_eq!(gpu.run(|backend| backend.stats().presents), before + 1);
+                assert_eq!(drawable_bytes(), bytes);
+                gpu.assert_clean();
+                return Flow::Done;
+            }
+        };
         let interval = seen.refresh_interval().expect("a screen");
         let (seen_plan, hidden_plan) = (seen_plan.clone(), hidden_plan.clone());
-        let (hidden_costs, settled, slot) = gpu.run(move |backend| {
+        let (hidden_costs, settled, slot, hidden_presents) = gpu.run(move |backend| {
             let mut hidden_costs = Vec::new();
+            let mut hidden_presents = 0;
             let mut settled = None;
             for iteration in 0..120 {
                 if iteration == 30 {
                     settled = Some(Instant::now());
                 }
                 frame(backend, seen_surface, &seen_plan, PresentHint::Vsync);
+                let before = backend.stats().presents;
                 let cost = frame(backend, hidden_surface, &hidden_plan, PresentHint::Vsync);
+                hidden_presents += backend.stats().presents - before;
                 hidden_costs.push((cost, backend.phases().slot_wait));
             }
             let settled = settled.expect("thirty iterations ran").elapsed();
-            (hidden_costs, settled, backend.frame_slot(hidden_surface))
+            (
+                hidden_costs,
+                settled,
+                backend.frame_slot(hidden_surface),
+                hidden_presents,
+            )
         });
+        assert_eq!(hidden_presents, 0, "an ordered-out window submitted frames");
+        assert!(drawable_bytes() < both_visible);
         println!(
             "hidden slot {slot:?}, first costs {:?}",
             &hidden_costs[..12]
@@ -143,7 +173,8 @@ pub fn hidden_window_bounded() {
             per_frame.abs_diff(interval) < interval / 10,
             "the visible window keeps the display pace beside the hidden one: {per_frame:?} per frame"
         );
-        gpu.assert_clean();
-        Flow::Done
+        hidden.show().expect("the hidden window can be shown again");
+        stage = Stage::Restored(both_visible);
+        Flow::Wait(Duration::ZERO)
     });
 }

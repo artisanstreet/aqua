@@ -6,7 +6,7 @@ use aqua_protocol::PresentHint;
 
 const WINDOW: usize = 240;
 const FALLBACK_INTERVAL: Duration = Duration::from_nanos(16_666_667);
-pub const PRESENTS_IN_FLIGHT: usize = 1;
+pub const PRESENTS_IN_FLIGHT: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameWait {
@@ -262,6 +262,10 @@ impl Pacer {
     pub fn restart(&mut self) {
         self.recent.clear();
         self.last_shown = None;
+    }
+
+    pub(super) fn has_feedback(&self) -> bool {
+        self.frames > 0 || self.discarded > 0
     }
 
     pub fn report(&self) -> PaceReport {

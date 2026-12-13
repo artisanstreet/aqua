@@ -760,6 +760,15 @@ impl GpuBackend for WindowBackend {
             .get_mut(&surface)
             .ok_or(GpuError::UnknownSurface(surface))?;
         entry.observe_presentations();
+        if entry.pacing.has_feedback()
+            && entry.pacer.covered()
+            && matches!(entry.frame, FrameState::Idle)
+        {
+            entry.layer.release_drawables();
+            entry.frame = FrameState::Unavailable;
+            self.phases.slot_wait = started.elapsed();
+            return Ok(());
+        }
         let interval = entry.interval();
         let waited = match entry.slot.plan(Instant::now(), hint, interval) {
             Wait::None => None,

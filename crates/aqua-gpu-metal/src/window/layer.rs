@@ -16,7 +16,7 @@ use super::pacing::{FrameWait, InFlight, Queue, Screen, PRESENTS_IN_FLIGHT};
 use crate::hal::View;
 
 pub const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
-const DRAWABLES: usize = PRESENTS_IN_FLIGHT + 1;
+const DRAWABLES: usize = PRESENTS_IN_FLIGHT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alpha {

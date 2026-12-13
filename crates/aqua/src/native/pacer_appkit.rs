@@ -11,7 +11,7 @@ impl SurfacePacer for LayerPacer {
     }
 
     fn covered(&self) -> bool {
-        self.0.geometry().covered
+        self.0.geometry().covered && !super::looping::render_when_covered()
     }
 
     fn presented_at(&self, media_seconds: f64) -> aqua_protocol::Instant {

@@ -1264,3 +1264,41 @@ fn inline_gradients_restart_on_each_line_and_yield_to_selection() {
         assert_ne!(inks[1], inks[3]);
     }
 }
+
+#[test]
+fn retained_uploads_share_opaque_pixels_and_recover_translucent_masks() {
+    use aqua::render::link::ExternalUpdate;
+
+    let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    let scene = scene_of(vec![image_item(rect(0.0, 0.0, 2.0, 1.0))]);
+    let original: Arc<[u8]> = Arc::from([255, 0, 0, 255, 0, 255, 0, 255]);
+    let retained = Arc::downgrade(&original);
+    let upload = |lowering: &mut Lowering, expected: &[u8]| {
+        let batch = lowered(lowering, &scene).uploads;
+        assert!(batch.textures.iter().any(|texture| {
+            matches!(&texture.op, aqua_protocol::TextureOp::Write { data, .. }
+                if data.windows(expected.len()).any(|pixels| pixels == expected))
+        }));
+    };
+    lowering.apply_external(ExternalUpdate::Image {
+        layer: 7,
+        width: 2,
+        height: 1,
+        rgba: original,
+    });
+    assert!(retained.upgrade().is_some());
+    upload(&mut lowering, &[255, 0, 0, 255, 0, 255, 0, 255]);
+    let mask: Arc<[u8]> = Arc::from([90, 50, 20, 0, 240, 80, 10, 128]);
+    let released = Arc::downgrade(&mask);
+    lowering.apply_external(ExternalUpdate::Image {
+        layer: 7,
+        width: 2,
+        height: 1,
+        rgba: mask,
+    });
+    assert!(retained.upgrade().is_none());
+    assert!(released.upgrade().is_none());
+    upload(&mut lowering, &[0, 0, 0, 0, 120, 40, 5, 128]);
+    aqua_transport::Lowering::device_recovered(&mut lowering);
+    upload(&mut lowering, &[0, 0, 0, 0, 120, 40, 5, 128]);
+}

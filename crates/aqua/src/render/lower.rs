@@ -174,6 +174,37 @@ enum ImagePixels {
 }
 
 impl ImagePixels {
+    fn retain_rgba(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        share: impl FnOnce() -> Arc<[u8]>,
+    ) -> Self {
+        let pixels = rgba.as_chunks::<4>().0;
+        let ink = pixels.iter().find(|p| p[3] != 0).copied().unwrap_or([0; 4]);
+        let color = premultiply_pixel(&ink);
+        let mut monochrome = width.max(height) <= aqua_media::decode::MAX_IMAGE_DIM;
+        let mut unchanged = true;
+        for pixel in pixels {
+            let premultiplied = premultiply_pixel(pixel);
+            unchanged &= *pixel == premultiplied;
+            monochrome &= pixel[3] == 0 || premultiplied == color;
+            if !monochrome && !unchanged {
+                return Self::Premultiplied(premultiply(rgba));
+            }
+        }
+        if !monochrome {
+            return Self::Premultiplied(share());
+        }
+        let mask = crate::images::MonochromeImage::from_fn(width, height, ink, |x, y| {
+            pixels[(y * width + x) as usize][3] != 0
+        })
+        .expect(
+            "invariant: a nonempty RGBA layer within the image dimensions fits a monochrome mask",
+        );
+        Self::Monochrome(Arc::new(mask))
+    }
+
     fn bytes(&self) -> usize {
         match self {
             Self::Premultiplied(pixels) => pixels.len(),
@@ -1069,13 +1100,24 @@ impl Lowering {
     }
 
     pub fn register_image(&mut self, layer: u64, width: u32, height: u32, rgba: &[u8]) {
+        self.register_rgba(layer, width, height, rgba, || Arc::from(rgba));
+    }
+
+    fn register_rgba(
+        &mut self,
+        layer: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        share: impl FnOnce() -> Arc<[u8]>,
+    ) {
         if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
             return;
         }
         self.retain_image(layer, || RetainedImage {
             width,
             height,
-            pixels: ImagePixels::Premultiplied(premultiply(rgba)),
+            pixels: ImagePixels::retain_rgba(width, height, rgba, share),
         });
     }
 
@@ -3460,7 +3502,7 @@ impl Lowering {
                 width,
                 height,
                 rgba,
-            } => self.register_image(layer, width, height, &rgba),
+            } => self.register_rgba(layer, width, height, &rgba, || Arc::clone(&rgba)),
             ExternalUpdate::Monochrome { layer, image } => self.retain_image(layer, || {
                 let (width, height) = image.dimensions();
                 RetainedImage {

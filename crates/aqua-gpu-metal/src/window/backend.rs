@@ -431,6 +431,12 @@ impl WindowBackend {
 
     pub fn set_visibility(&mut self, visibility: Visibility) -> Trim {
         self.visibility = visibility;
+        if visibility == Visibility::Hidden {
+            for entry in self.surfaces.values_mut() {
+                entry.frame = FrameState::Idle;
+                entry.layer.release_drawables();
+            }
+        }
         let trim = trim_for(self.pressure(), visibility);
         self.trim(trim);
         trim

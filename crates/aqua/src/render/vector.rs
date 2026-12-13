@@ -12,10 +12,10 @@ use aqua_core::{BackgroundPaint, Oklch, Point, Transform2D};
 
 use super::color;
 
-const CACHE_LIMIT: usize = 256;
-const TILE_CACHE_BYTES: u64 = 8 << 20;
-const DRAWING_CACHE_BYTES: u64 = 16 << 20;
-const SVG_CACHE_BYTES: u64 = 8 << 20;
+const CACHE_LIMIT: usize = 128;
+const TILE_CACHE_BYTES: u64 = 2 << 20;
+const DRAWING_CACHE_BYTES: u64 = 4 << 20;
+const SVG_CACHE_BYTES: u64 = 2 << 20;
 const TILE_CACHE_ENTRIES: usize = 32;
 const ROTATION_STEPS_PER_TURN: f32 = 120.0;
 const SOURCE_FALLBACK_EDGE: f32 = 24.0;

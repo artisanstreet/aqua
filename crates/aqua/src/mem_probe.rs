@@ -94,7 +94,7 @@ pub fn memory_report_enabled() -> bool {
 }
 
 #[cfg(windows)]
-pub fn return_memory_to_os() {
+pub fn compact_heap() {
     use windows::Win32::System::Memory::{
         GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation, HEAP_FLAGS,
     };
@@ -123,7 +123,6 @@ pub fn return_memory_to_os() {
             eprintln!("aqua-trim: HeapOptimizeResources {result:?}");
         }
     }
-    trim_working_set();
     if memory_report_enabled() {
         eprintln!(
             "aqua-trim: heap compact {:.2} ms before={before:?} after={:?}",
@@ -131,6 +130,12 @@ pub fn return_memory_to_os() {
             process_heap()
         );
     }
+}
+
+#[cfg(windows)]
+pub fn return_memory_to_os() {
+    compact_heap();
+    trim_working_set();
 }
 
 #[cfg(windows)]
@@ -148,6 +153,9 @@ fn trim_working_set() {
         )
     };
 }
+
+#[cfg(not(windows))]
+pub fn compact_heap() {}
 
 #[cfg(not(windows))]
 pub fn return_memory_to_os() {}

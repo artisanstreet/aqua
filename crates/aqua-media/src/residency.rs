@@ -248,12 +248,20 @@ impl Residency {
         key: ImageKey,
         premultiplied_rgba: &[u8],
     ) -> Result<Slot, ResidencyError> {
+        self.image_with(key, || premultiplied_rgba.to_vec())
+    }
+
+    pub fn image_with(
+        &mut self,
+        key: ImageKey,
+        premultiplied_rgba: impl FnOnce() -> Vec<u8>,
+    ) -> Result<Slot, ResidencyError> {
         let produce = |_: &ColorKey| {
             Some(Raster {
                 width: key.width,
                 height: key.height,
                 bearing: [0, 0],
-                data: premultiplied_rgba.to_vec(),
+                data: premultiplied_rgba(),
             })
         };
         Ok(self.colors.resolve(ColorKey::Image(key), produce)?)

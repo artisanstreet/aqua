@@ -264,6 +264,10 @@ impl Pacer {
         self.last_shown = None;
     }
 
+    pub(super) fn has_feedback(&self) -> bool {
+        self.frames > 0 || self.discarded > 0
+    }
+
     pub fn report(&self) -> PaceReport {
         let mean = match self.recent.len() {
             0 => Duration::ZERO,

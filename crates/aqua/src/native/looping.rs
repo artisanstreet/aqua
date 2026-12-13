@@ -61,7 +61,7 @@ impl Occlusion {
     }
 }
 
-fn render_when_covered() -> bool {
+pub(super) fn render_when_covered() -> bool {
     std::env::var_os("AQUA_RENDER_WHEN_COVERED").is_some_and(|value| value == "1")
 }
 

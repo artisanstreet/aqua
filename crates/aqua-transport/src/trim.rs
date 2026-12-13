@@ -5,6 +5,7 @@ use aqua_protocol::Instant;
 const TRIM_INTERVAL_FRAMES: u64 = 300;
 const UNUSED_FRAMES: u64 = 600;
 pub const IDLE_TRIM_AFTER: Duration = Duration::from_secs(2);
+pub const VISIBLE_IDLE_TRIM_AFTER: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrimInput {
@@ -38,9 +39,14 @@ impl TrimPolicy {
 
     #[must_use]
     pub fn idle_deadline(&self) -> Option<Instant> {
+        self.idle_deadline_after(IDLE_TRIM_AFTER)
+    }
+
+    #[must_use]
+    pub fn idle_deadline_after(&self, after: Duration) -> Option<Instant> {
         self.last_active
             .filter(|_| !self.idle_trimmed)
-            .map(|at| at + IDLE_TRIM_AFTER)
+            .map(|at| at + after)
     }
 
     pub fn observe(&mut self, input: TrimInput) -> TrimAction {

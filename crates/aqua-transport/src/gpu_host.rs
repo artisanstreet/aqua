@@ -406,7 +406,7 @@ where
                 );
                 probe::count(Metric::UploadBytes, lowered.uploads.upload_bytes());
             }
-            self.backend.upload(lowered.uploads.clone())?;
+            self.backend.upload(lowered.uploads)?;
         }
         let plan_span = probe::span(Phase::Plan);
         if shimmer_reused {
@@ -493,9 +493,14 @@ where
 
     #[must_use]
     pub fn idle_trim_in(&mut self) -> Option<Duration> {
+        self.idle_trim_in_after(crate::IDLE_TRIM_AFTER)
+    }
+
+    #[must_use]
+    pub fn idle_trim_in_after(&mut self, after: Duration) -> Option<Duration> {
         let now = self.clock.now();
         self.trim
-            .idle_deadline()
+            .idle_deadline_after(after)
             .map(|due| due.saturating_duration_since(now))
     }
 

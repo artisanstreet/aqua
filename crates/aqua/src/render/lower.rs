@@ -1,4 +1,5 @@
 use aqua_core::hash::FastMap;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
@@ -12,7 +13,7 @@ use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transf
 use aqua_graph::{
     plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
-    SlugInstance, SlugRun, SlugShimmer, ToneCurve,
+    SlugInstance, SlugRun, SlugShimmer, TextInk, ToneCurve,
 };
 use aqua_media::atlas::{AtlasConfig, ImageKey, PageId, Placement, Slot, StreamBudget};
 use aqua_media::reduce::{reduce, reduction_level};
@@ -163,7 +164,60 @@ impl RecoverySignal {
 struct RetainedImage {
     width: u32,
     height: u32,
-    premultiplied: Arc<[u8]>,
+    pixels: ImagePixels,
+}
+
+#[derive(Clone)]
+enum ImagePixels {
+    Premultiplied(Arc<[u8]>),
+    Monochrome(Arc<crate::images::MonochromeImage>),
+}
+
+impl ImagePixels {
+    fn retain_rgba(
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        share: impl FnOnce() -> Arc<[u8]>,
+    ) -> Self {
+        let pixels = rgba.as_chunks::<4>().0;
+        let ink = pixels.iter().find(|p| p[3] != 0).copied().unwrap_or([0; 4]);
+        let color = premultiply_pixel(&ink);
+        let mut monochrome = width.max(height) <= aqua_media::decode::MAX_IMAGE_DIM;
+        let mut unchanged = true;
+        for pixel in pixels {
+            let premultiplied = premultiply_pixel(pixel);
+            unchanged &= *pixel == premultiplied;
+            monochrome &= pixel[3] == 0 || premultiplied == color;
+            if !monochrome && !unchanged {
+                return Self::Premultiplied(premultiply(rgba));
+            }
+        }
+        if !monochrome {
+            return Self::Premultiplied(share());
+        }
+        let mask = crate::images::MonochromeImage::from_fn(width, height, ink, |x, y| {
+            pixels[(y * width + x) as usize][3] != 0
+        })
+        .expect(
+            "invariant: a nonempty RGBA layer within the image dimensions fits a monochrome mask",
+        );
+        Self::Monochrome(Arc::new(mask))
+    }
+
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Premultiplied(pixels) => pixels.len(),
+            Self::Monochrome(image) => image.bytes(),
+        }
+    }
+
+    fn premultiplied(&self) -> Cow<'_, [u8]> {
+        match self {
+            Self::Premultiplied(pixels) => Cow::Borrowed(pixels),
+            Self::Monochrome(image) => Cow::Owned(image.expand(premultiply_pixel(&image.ink))),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -176,6 +230,13 @@ impl PenY {
     fn top(self, base_y: f32) -> f32 {
         ((base_y + self.relative).round() as i32 - self.bearing) as f32
     }
+}
+
+struct GlyphBatch {
+    page: PageId,
+    ink: Option<TextInk>,
+    glyphs: Vec<Glyph>,
+    pens: Vec<PenY>,
 }
 
 struct RunEntry {
@@ -782,15 +843,17 @@ fn residency_config() -> ResidencyConfig {
     }
 }
 
+fn premultiply_pixel(pixel: &[u8; 4]) -> [u8; 4] {
+    let alpha = u16::from(pixel[3]);
+    let scale = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
+    [scale(pixel[0]), scale(pixel[1]), scale(pixel[2]), pixel[3]]
+}
+
 fn premultiply(rgba: &[u8]) -> Arc<[u8]> {
     rgba.as_chunks::<4>()
         .0
         .iter()
-        .flat_map(|pixel| {
-            let alpha = u16::from(pixel[3]);
-            let scale = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
-            [scale(pixel[0]), scale(pixel[1]), scale(pixel[2]), pixel[3]]
-        })
+        .flat_map(premultiply_pixel)
         .collect::<Vec<u8>>()
         .into()
 }
@@ -1037,18 +1100,30 @@ impl Lowering {
     }
 
     pub fn register_image(&mut self, layer: u64, width: u32, height: u32, rgba: &[u8]) {
+        self.register_rgba(layer, width, height, rgba, || Arc::from(rgba));
+    }
+
+    fn register_rgba(
+        &mut self,
+        layer: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        share: impl FnOnce() -> Arc<[u8]>,
+    ) {
         if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
             return;
         }
+        self.retain_image(layer, || RetainedImage {
+            width,
+            height,
+            pixels: ImagePixels::retain_rgba(width, height, rgba, share),
+        });
+    }
+
+    fn retain_image(&mut self, layer: u64, image: impl FnOnce() -> RetainedImage) {
         self.release_image(layer);
-        self.retained.insert(
-            layer,
-            RetainedImage {
-                width,
-                height,
-                premultiplied: premultiply(rgba),
-            },
-        );
+        self.retained.insert(layer, image());
     }
 
     pub fn release_image(&mut self, layer: u64) {
@@ -1443,7 +1518,7 @@ impl Lowering {
                     resident.retained_source_bytes,
                     self.retained
                         .values()
-                        .map(|image| image.premultiplied.len())
+                        .map(|image| image.pixels.bytes())
                         .sum::<usize>(),
                     resident.streaming_bytes,
                 );
@@ -2000,6 +2075,7 @@ impl Lowering {
             item,
             DisplayItem::PushTransform(_)
                 | DisplayItem::PopTransform
+                | DisplayItem::PushPathClip { .. }
                 | DisplayItem::PushSpin(_)
                 | DisplayItem::PopSpin
                 | DisplayItem::Text { .. }
@@ -2612,13 +2688,13 @@ impl Lowering {
                 }
             });
         let slug_plain = plain || (gpu_shimmer.is_some() && !self.text.has_base());
-        let mut batches: Vec<(aqua_media::atlas::PageId, Vec<Glyph>, Vec<PenY>)> = Vec::new();
+        let mut batches: Vec<GlyphBatch> = Vec::new();
         let mut color_images: Vec<PaintCommand> = Vec::new();
         let mut color_pens: Vec<PenY> = Vec::new();
         let mut last_color: Option<([f32; 4], Oklch)> = None;
         let moving = !walk.transforms.is_empty()
             && (!at.is_exact() || (scene_scale / walk.base.scale() - 1.0).abs() > 1.0e-3);
-        let mut curves: Vec<SlugInstance> = Vec::new();
+        let mut curves: Vec<(Option<TextInk>, Vec<SlugInstance>)> = Vec::new();
         let signature = self
             .text
             .cache_signature()
@@ -2643,7 +2719,8 @@ impl Lowering {
             && let Some(entry) = self.run_cache.entries.get(&run_id).filter(|entry| {
                 entry.signature == signature
                     && entry.stamp == stamp
-                    && (entry.curves == 0 || entry.base == (base_x, base_y))
+                    && ((entry.curves == 0 && laid.gradients.is_empty())
+                        || entry.base == (base_x, base_y))
                     && Arc::ptr_eq(&entry.laid, &laid)
                     && touch_curves(&entry.commands, &mut self.slug_store, &mut self.path_store)
             })
@@ -2676,7 +2753,38 @@ impl Lowering {
         let mut pages: Vec<PageId> = Vec::new();
         let fonts_revision = self.fonts.revision();
         for line in &laid.lines {
+            let mut active = None;
+            let mut line_ink = None;
             for glyph in &line.glyphs {
+                let ink = if laid.gradients.is_empty() || self.text.selection_ink(glyph).is_some() {
+                    None
+                } else {
+                    let byte = glyph.src_byte_start;
+                    let index = laid
+                        .gradients
+                        .partition_point(|(range, _)| range.end <= byte);
+                    let gradient = laid
+                        .gradients
+                        .get(index)
+                        .filter(|(range, _)| range.contains(&byte))
+                        .map(|(_, gradient)| *gradient);
+                    if gradient != active {
+                        active = gradient;
+                        line_ink = gradient.and_then(|fill| {
+                            TextInk::new(
+                                fill,
+                                Rect {
+                                    x: origin[0],
+                                    y: origin[1] + line.y_top / run_scale,
+                                    w: line.width / run_scale,
+                                    h: line.height / run_scale,
+                                },
+                                at.0,
+                            )
+                        });
+                    }
+                    line_ink
+                };
                 if moving || glyph.font_size_px * s >= SLUG_TEXT_PX {
                     let key = raster_key(glyph, 0);
                     let looked = match self.slug_store.resident(&key, fonts_revision) {
@@ -2716,7 +2824,7 @@ impl Lowering {
                                     + (line.baseline_y + glyph.y - glyph.y_offset) / run_scale,
                             );
                             let size = glyph.font_size_px / run_scale;
-                            curves.push(SlugInstance {
+                            let instance = SlugInstance {
                                 origin: [pen.0, pen.1],
                                 linear: Linear2::scale(size, -size).then(Linear2::of(at.0)),
                                 glyph: stored.index,
@@ -2724,7 +2832,11 @@ impl Lowering {
                                 color: tinted,
                                 clip: None,
                                 opacity: 1.0,
-                            });
+                            };
+                            match curves.last_mut() {
+                                Some((prior, glyphs)) if *prior == ink => glyphs.push(instance),
+                                _ => curves.push((ink, vec![instance])),
+                            }
                             walk.report.glyphs += 1;
                             walk.report.curves += 1;
                             continue;
@@ -2794,11 +2906,16 @@ impl Lowering {
                             bearing: placement.bearing[1],
                         };
                         match batches.last_mut() {
-                            Some((page, glyphs, pens)) if *page == placement.page => {
-                                glyphs.push(entry);
-                                pens.push(pen);
+                            Some(batch) if batch.page == placement.page && batch.ink == ink => {
+                                batch.glyphs.push(entry);
+                                batch.pens.push(pen);
                             }
-                            _ => batches.push((placement.page, vec![entry], vec![pen])),
+                            _ => batches.push(GlyphBatch {
+                                page: placement.page,
+                                ink,
+                                glyphs: vec![entry],
+                                pens: vec![pen],
+                            }),
                         }
                     }
                     GlyphSlot::Color(_) => {
@@ -2819,9 +2936,15 @@ impl Lowering {
             }
         }
         let mut run_pens: Vec<Vec<PenY>> = Vec::new();
-        for (page, glyphs, pens) in batches {
+        for GlyphBatch {
+            page,
+            ink,
+            glyphs,
+            pens,
+        } in batches
+        {
             walk.out.push(PaintCommand::Glyphs(GlyphRun {
-                ink: None,
+                ink,
                 atlas: texture_handle(page),
                 coverage: match page.format {
                     aqua_media::atlas::PageFormat::Color8 => Coverage::Subpixel,
@@ -2831,9 +2954,9 @@ impl Lowering {
             }));
             run_pens.push(pens);
         }
-        if !curves.is_empty() {
+        for (ink, curves) in curves {
             walk.out.push(PaintCommand::Slug(SlugRun {
-                ink: None,
+                ink,
                 store: STORE_HANDLE,
                 glyphs: curves.into(),
                 shimmer: gpu_shimmer,
@@ -2973,20 +3096,17 @@ impl Lowering {
                 height: image.height >> level,
             },
         };
-        let slot = match self.residency.image_resident(&key) {
-            Some(slot) => Ok(slot),
-            None => match level {
-                0 => self.residency.image(key, &image.premultiplied),
-                level => {
-                    let reduced = reduce(&image.premultiplied, image.width, image.height, level);
-                    let levels = self.reduced.entry(layer).or_default();
-                    if !levels.contains(&key) {
-                        levels.push(key);
-                    }
-                    self.residency.image(key, &reduced.pixels)
-                }
-            },
-        };
+        let slot = self.residency.image_with(key, || {
+            let pixels = image.pixels.premultiplied();
+            if level == 0 {
+                return pixels.into_owned();
+            }
+            let levels = self.reduced.entry(layer).or_default();
+            if !levels.contains(&key) {
+                levels.push(key);
+            }
+            reduce(&pixels, image.width, image.height, level).pixels
+        });
         let Ok(Slot::Resident(placement)) = slot else {
             walk.report.pending += 1;
             return;
@@ -3382,7 +3502,15 @@ impl Lowering {
                 width,
                 height,
                 rgba,
-            } => self.register_image(layer, width, height, &rgba),
+            } => self.register_rgba(layer, width, height, &rgba, || Arc::clone(&rgba)),
+            ExternalUpdate::Monochrome { layer, image } => self.retain_image(layer, || {
+                let (width, height) = image.dimensions();
+                RetainedImage {
+                    width,
+                    height,
+                    pixels: ImagePixels::Monochrome(image),
+                }
+            }),
             ExternalUpdate::Release { layer } => self.release_image(layer),
             ExternalUpdate::Transition(settings) => self.begin_transition(settings),
             #[cfg(windows)]
@@ -3972,6 +4100,7 @@ impl aqua_transport::Lowering for Lowering {
                     }
                 }
                 self.slug_cache.clear();
+                self.fonts.lock().trim_caches();
                 if let Some(stats) = &self.stats {
                     stats.slug_bytes.store(
                         self.slug_store.resident_bytes() + self.path_store.resident_bytes(),

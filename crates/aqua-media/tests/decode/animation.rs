@@ -2,7 +2,8 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use aqua_media::decode::animation::{
-    decode_animation, AnimationBudget, AnimationFrame, AnimationLoops, DecodedAnimation,
+    decode_animation, decode_preview_gif, stored::Animation, AnimationBudget, AnimationFrame,
+    AnimationLoops, DecodedAnimation,
 };
 use aqua_media::decode::{DecodedImage, MediaError};
 
@@ -95,6 +96,56 @@ fn gif_and_webp_decoding_preserve_pixels_delays_and_enforce_retention_limits() {
         .unwrap();
     let decoded = aqua_media::decode::decode_bytes(&encoded).unwrap();
     assert_eq!(decoded.pixel_at(0, 0), Some([17, 33, 65, 128]));
+}
+
+#[test]
+fn shared_preview_frames_restore_every_pixel_and_deadline_inside_a_tight_budget() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+        for index in 0..16 {
+            let mut pixels = image::RgbaImage::from_pixel(67, 35, image::Rgba([18, 49, 83, 255]));
+            pixels.put_pixel(index, index, image::Rgba([11, 99, 33, 255]));
+            pixels.put_pixel(66, 34, image::Rgba([0, 0, 0, 0]));
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    pixels,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(10 * index, 1),
+                ))
+                .unwrap();
+        }
+    }
+    let original = decode_preview_gif(&gif, 256 * 1024).unwrap();
+    let packed = Animation::preview(&gif, 48 * 1024).unwrap();
+    assert_eq!(packed.frames().len(), original.frames().len());
+    for (frame, expected) in packed.frames().iter().zip(original.frames()) {
+        assert_eq!(
+            frame.dimensions(),
+            (expected.image.width(), expected.image.height())
+        );
+        assert_eq!(frame.delay, expected.delay);
+        assert_eq!(frame.rgba().as_ref(), expected.image.pixels());
+        assert_eq!(
+            frame.is_opaque(),
+            expected
+                .image
+                .pixels()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[3] == 255)
+        );
+    }
+    for ms in [0, 9, 10, 30, 375, 1199, 1200, 2401] {
+        let time = Duration::from_millis(ms);
+        assert_eq!(packed.sample(time), original.sample(time));
+    }
+    assert!(matches!(
+        Animation::preview(&gif, packed.bytes() - 1),
+        Err(MediaError::OverBudget)
+    ));
 }
 
 #[test]

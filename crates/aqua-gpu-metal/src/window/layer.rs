@@ -16,7 +16,7 @@ use super::pacing::{FrameWait, InFlight, Queue, Screen, PRESENTS_IN_FLIGHT};
 use crate::hal::View;
 
 pub const FORMAT: MTLPixelFormat = MTLPixelFormat::BGRA8Unorm;
-const DRAWABLES: usize = PRESENTS_IN_FLIGHT + 1;
+const DRAWABLES: usize = PRESENTS_IN_FLIGHT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alpha {
@@ -194,7 +194,22 @@ impl Layer {
     }
 
     pub fn bytes(&self) -> u64 {
-        self.extent.texels() * 4 * DRAWABLES as u64
+        match self.sized {
+            Some(extent) => extent.texels() * 4 * DRAWABLES as u64,
+            None => 0,
+        }
+    }
+
+    pub fn release_drawables(&mut self) {
+        if self.sized.is_some() {
+            transaction(|| {
+                self.raw.setDrawableSize(CGSize {
+                    width: 1.0,
+                    height: 1.0,
+                });
+            });
+            self.sized = None;
+        }
     }
 
     pub fn next_drawable(&mut self) -> Option<Drawable> {

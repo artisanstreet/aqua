@@ -788,6 +788,46 @@ fn image_item(bounds: Rect) -> DisplayItem {
 }
 
 #[test]
+fn monochrome_uploads_match_rgba_across_reduction_recovery_and_replacement() {
+    use aqua::images::MonochromeImage;
+    use aqua::render::link::ExternalUpdate;
+
+    let ink = [249, 33, 101, 37];
+    let pattern = |x: u32, y: u32| (x + 3 * y) % 5 < 2;
+    let rgba: Vec<_> = (0..37)
+        .flat_map(|y| (0..65).map(move |x| if pattern(x, y) { ink } else { [0; 4] }))
+        .flatten()
+        .collect();
+    let mask = Arc::new(MonochromeImage::from_fn(65, 37, ink, pattern).unwrap());
+    let retained = Arc::downgrade(&mask);
+    let mut packed = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    let mut plain = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    packed.apply_external(ExternalUpdate::Monochrome {
+        layer: 7,
+        image: mask,
+    });
+    plain.register_image(7, 65, 37, &rgba);
+
+    for (width, height) in [(16.0, 9.0), (65.0, 37.0)] {
+        let scene = scene_of(vec![image_item(rect(0.0, 0.0, width, height))]);
+        for _ in 0..2 {
+            let reference = lowered(&mut plain, &scene).uploads;
+            assert!(reference.upload_bytes() > 0);
+            assert_eq!(
+                lowered(&mut packed, &scene).uploads.textures,
+                reference.textures
+            );
+            assert!(lowered(&mut packed, &scene).uploads.textures.is_empty());
+            aqua_transport::Lowering::device_recovered(&mut plain);
+            aqua_transport::Lowering::device_recovered(&mut packed);
+        }
+    }
+    packed.register_image(7, 1, 1, &[255; 4]);
+    assert!(retained.upgrade().is_none());
+    assert!(resident_images(&packed).is_empty());
+}
+
+#[test]
 fn images_drawn_small_upload_a_reduced_copy_and_release_every_level() {
     let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
     lowering.register_image(7, 128, 128, &vec![200; 128 * 128 * 4]);
@@ -1154,4 +1194,111 @@ fn a_shimmer_pushed_under_a_rotation_sweeps_the_rotated_box() {
             DisplayItem::PopTransform,
         ],
     );
+}
+
+#[test]
+fn inline_gradients_restart_on_each_line_and_yield_to_selection() {
+    use aqua_core::scene::{HslaTextSelection, TextGradient};
+    use aqua_graph::PaintCommand;
+    use aqua_text::{StyledSpan, TextStyle};
+
+    for size_px in [16.0, 160.0] {
+        let fonts = SharedFonts::new();
+        let runs = SharedRuns::new();
+        let mut app = UiApp::new(fonts.clone(), runs.clone());
+        let gradient = TextGradient::Linear {
+            start: [0.5, 0.0],
+            end: [0.5, 1.0],
+            colors: [red(), Oklch::BLACK],
+        };
+        app.mount(move |_| {
+            let style = TextStyle {
+                size_px,
+                line_height_px: size_px * 1.4,
+                ..TextStyle::default()
+            };
+            Text::new("")
+                .spans(vec![
+                    StyledSpan::new("A", style.clone()),
+                    StyledSpan::new("BC\nD", style.clone()).text_gradient(gradient),
+                    StyledSpan::new("E", style),
+                ])
+                .wrap(true)
+                .build()
+        })
+        .unwrap();
+        let view = Size::new(900.0, 700.0);
+        app.set_viewport(view.w, view.h, 1.0);
+        app.build_frame().unwrap();
+        let mut scene = Scene::new();
+        scene.insert(DisplayItem::PushHslaTextSelection(HslaTextSelection {
+            bytes: 2..3,
+            ink: Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 1.0,
+                a: 1.0,
+            },
+        }));
+        for (_, item) in app.scene().ordered() {
+            scene.insert(item.clone());
+        }
+        scene.insert(DisplayItem::PopHslaTextSelection);
+        let mut lowering = Lowering::new(fonts, runs);
+        let (commands, _, _) = lowering.commands(&scene, view, 1.0, aqua_protocol::Instant::ZERO);
+        let inks: Vec<_> = commands
+            .iter()
+            .flat_map(|command| {
+                let (ink, count) = match command {
+                    PaintCommand::Glyphs(run) => (run.ink, run.glyphs.len()),
+                    PaintCommand::Slug(run) => (run.ink, run.glyphs.len()),
+                    _ => (None, 0),
+                };
+                std::iter::repeat_n(ink, count)
+            })
+            .collect();
+        assert_eq!(
+            inks.iter().map(Option::is_some).collect::<Vec<_>>(),
+            [false, true, false, true, false]
+        );
+        assert_ne!(inks[1], inks[3]);
+    }
+}
+
+#[test]
+fn retained_uploads_share_opaque_pixels_and_recover_translucent_masks() {
+    use aqua::render::link::ExternalUpdate;
+
+    let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    let scene = scene_of(vec![image_item(rect(0.0, 0.0, 2.0, 1.0))]);
+    let original: Arc<[u8]> = Arc::from([255, 0, 0, 255, 0, 255, 0, 255]);
+    let retained = Arc::downgrade(&original);
+    let upload = |lowering: &mut Lowering, expected: &[u8]| {
+        let batch = lowered(lowering, &scene).uploads;
+        assert!(batch.textures.iter().any(|texture| {
+            matches!(&texture.op, aqua_protocol::TextureOp::Write { data, .. }
+                if data.windows(expected.len()).any(|pixels| pixels == expected))
+        }));
+    };
+    lowering.apply_external(ExternalUpdate::Image {
+        layer: 7,
+        width: 2,
+        height: 1,
+        rgba: original,
+    });
+    assert!(retained.upgrade().is_some());
+    upload(&mut lowering, &[255, 0, 0, 255, 0, 255, 0, 255]);
+    let mask: Arc<[u8]> = Arc::from([90, 50, 20, 0, 240, 80, 10, 128]);
+    let released = Arc::downgrade(&mask);
+    lowering.apply_external(ExternalUpdate::Image {
+        layer: 7,
+        width: 2,
+        height: 1,
+        rgba: mask,
+    });
+    assert!(retained.upgrade().is_none());
+    assert!(released.upgrade().is_none());
+    upload(&mut lowering, &[0, 0, 0, 0, 120, 40, 5, 128]);
+    aqua_transport::Lowering::device_recovered(&mut lowering);
+    upload(&mut lowering, &[0, 0, 0, 0, 120, 40, 5, 128]);
 }

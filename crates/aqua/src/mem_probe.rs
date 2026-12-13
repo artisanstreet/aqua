@@ -94,7 +94,7 @@ pub fn memory_report_enabled() -> bool {
 }
 
 #[cfg(windows)]
-pub fn return_memory_to_os() {
+pub fn compact_heap() {
     use windows::Win32::System::Memory::{
         GetProcessHeap, HeapCompact, HeapOptimizeResources, HeapSetInformation, HEAP_FLAGS,
     };
@@ -123,7 +123,6 @@ pub fn return_memory_to_os() {
             eprintln!("aqua-trim: HeapOptimizeResources {result:?}");
         }
     }
-    trim_working_set();
     if memory_report_enabled() {
         eprintln!(
             "aqua-trim: heap compact {:.2} ms before={before:?} after={:?}",
@@ -131,6 +130,12 @@ pub fn return_memory_to_os() {
             process_heap()
         );
     }
+}
+
+#[cfg(windows)]
+pub fn return_memory_to_os() {
+    compact_heap();
+    trim_working_set();
 }
 
 #[cfg(windows)]
@@ -149,7 +154,48 @@ fn trim_working_set() {
     };
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn compact_heap() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn return_memory_to_os() {
+    compact_heap();
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn compact_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> std::ffi::c_int;
+    }
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn return_memory_to_os() {
+    compact_heap();
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", target_env = "gnu")
+)))]
+pub fn compact_heap() {}
+
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", target_env = "gnu")
+)))]
 pub fn return_memory_to_os() {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

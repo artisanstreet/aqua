@@ -147,9 +147,15 @@ impl AsRef<[u8]> for Mapped {
     }
 }
 
+enum RecordData {
+    Loaded(Arc<dyn AsRef<[u8]> + Send + Sync>),
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    LazyFile(PathBuf),
+}
+
 struct Record {
     info: FaceInfo,
-    data: Arc<dyn AsRef<[u8]> + Send + Sync>,
+    data: RecordData,
 }
 
 pub struct FontDatabase {
@@ -329,16 +335,21 @@ impl FontDatabase {
 
     pub fn system() -> Self {
         let mut database = Self::empty();
+        database.load_system();
+        database
+    }
+
+    pub fn load_system(&mut self) {
         let found = discovery::discover();
         for path in &found.files {
-            let _ = database.load_file(path);
+            let _ = self.load_file(path);
         }
-        database.configured = found
+        self.configured = found
             .sorted
             .iter()
-            .map(|(generic, faces)| (*generic, database.families_of(faces)))
+            .map(|(generic, faces)| (*generic, self.families_of(faces)))
             .collect();
-        database
+        self.records.shrink_to_fit();
     }
 
     fn families_of(&self, faces: &[discovery::FaceRef]) -> Vec<String> {
@@ -368,32 +379,42 @@ impl FontDatabase {
             .map_or(&[], |(_, names)| names.as_slice())
     }
 
-    fn insert(&mut self, data: Arc<dyn AsRef<[u8]> + Send + Sync>, source: Source) -> usize {
+    fn insert_bytes(
+        &mut self,
+        bytes: &[u8],
+        source: Source,
+        mut make_data: impl FnMut() -> RecordData,
+    ) -> usize {
         let before = self.records.len();
-        let faces: Vec<(u32, FaceInfo)> = {
-            let bytes: &[u8] = (*data).as_ref();
-            match FileRef::new(bytes) {
-                Ok(FileRef::Font(font)) => describe(&font, 0, source.clone())
-                    .map(|info| (0, info))
-                    .into_iter()
-                    .collect(),
-                Ok(FileRef::Collection(collection)) => (0..collection.len())
-                    .filter_map(|index| {
-                        let font = collection.get(index).ok()?;
-                        describe(&font, index, source.clone()).map(|info| (index, info))
-                    })
-                    .collect(),
-                Err(_) => Vec::new(),
-            }
+        let faces: Vec<(u32, FaceInfo)> = match FileRef::new(bytes) {
+            Ok(FileRef::Font(font)) => describe(&font, 0, source.clone())
+                .map(|info| (0, info))
+                .into_iter()
+                .collect(),
+            Ok(FileRef::Collection(collection)) => (0..collection.len())
+                .filter_map(|index| {
+                    let font = collection.get(index).ok()?;
+                    describe(&font, index, source.clone()).map(|info| (index, info))
+                })
+                .collect(),
+            Err(_) => Vec::new(),
         };
         for (_, mut info) in faces {
             info.id = ID(self.records.len() as u32);
             self.records.push(Record {
                 info,
-                data: data.clone(),
+                data: make_data(),
             });
         }
         self.records.len() - before
+    }
+
+    fn insert(&mut self, data: Arc<dyn AsRef<[u8]> + Send + Sync>, source: Source) -> usize {
+        let bytes: &[u8] = (*data).as_ref();
+        let shared = Arc::clone(&data);
+        self.insert_bytes(bytes, source, move || {
+            RecordData::Loaded(Arc::clone(&shared))
+        })
     }
 
     pub fn load_bytes(&mut self, data: Vec<u8>) {
@@ -414,7 +435,11 @@ impl FontDatabase {
         let path = path.as_ref();
         let file = std::fs::File::open(path)?;
         let mapped = unsafe { memmap2::Mmap::map(&file) }?;
-        let added = self.insert(Arc::new(Mapped(mapped)), Source::File(path.to_path_buf()));
+        let owned = path.to_path_buf();
+        let added = self.insert_bytes(&mapped, Source::File(owned.clone()), || {
+            RecordData::LazyFile(owned.clone())
+        });
+        drop(mapped);
         match added {
             0 => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -490,11 +515,24 @@ impl FontDatabase {
     }
 
     pub fn face_bytes(&mut self, id: ID) -> Option<FaceBytes> {
-        let record = self.records.get(id.0 as usize)?;
-        Some(FaceBytes {
-            data: record.data.clone(),
-            index: record.info.index,
-        })
+        let index = self.records.get(id.0 as usize)?.info.index;
+        let data = match &self.records[id.0 as usize].data {
+            RecordData::Loaded(data) => Arc::clone(data),
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            RecordData::LazyFile(path) => {
+                let path = path.clone();
+                let file = std::fs::File::open(&path).ok()?;
+                let mapped = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+                let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(Mapped(mapped));
+                for record in &mut self.records {
+                    if matches!(&record.data, RecordData::LazyFile(other) if *other == path) {
+                        record.data = RecordData::Loaded(Arc::clone(&shared));
+                    }
+                }
+                shared
+            }
+        };
+        Some(FaceBytes { data, index })
     }
 }
 

@@ -1626,3 +1626,40 @@ fn a_spinner_the_compositor_turns_stops_repainting_once_it_has_moved_there() {
     let steady = plan_lifting(&mut rig, &[spinner]);
     assert!(untouched(regions(&steady), 315.0, 215.0), "{steady:?}");
 }
+
+#[test]
+fn opening_and_closing_a_popup_repaints_the_entire_shadow_quad() {
+    let mut rig = rig();
+    let scale = 1.25;
+    settle(&mut rig, scale);
+    let bounds = Rect::from_edges(100.0, 80.0, 220.0, 150.0);
+    let popup = rig.scene.insert(DisplayItem::Shadow {
+        bounds,
+        corners: aqua_core::geometry::CornerRadii::uniform(10.0),
+        layer: aqua_core::scene::ShadowLayer {
+            dx: 0.0,
+            dy: 14.0,
+            blur: 32.0,
+            spread: -6.0,
+            inset: false,
+            color: Oklch::BLACK,
+        },
+    });
+    let mut lowering =
+        aqua::render::lower::Lowering::new(aqua_text::SharedFonts::new(), rig.runs.clone());
+    let frame = lowering
+        .lower(&rig.scene, SIZE, scale, aqua_graph::PlanLimits::default())
+        .unwrap();
+    let quad = frame
+        .plan
+        .passes
+        .iter()
+        .find_map(|pass| match &pass.kind {
+            aqua_graph::PassKind::Shadows { instances } => instances.first(),
+            _ => None,
+        })
+        .expect("the popup casts a shadow");
+    assert!(covers(&settle(&mut rig, scale), quad.covered()));
+    rig.scene.remove(popup);
+    assert!(covers(&settle(&mut rig, scale), quad.covered()));
+}

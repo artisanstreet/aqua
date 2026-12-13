@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use aqua_protocol::Instant;
 
-use aqua_transport::{TrimAction, TrimInput, TrimPolicy, IDLE_TRIM_AFTER};
+use aqua_transport::{TrimAction, TrimInput, TrimPolicy, IDLE_TRIM_AFTER, VISIBLE_IDLE_TRIM_AFTER};
 
 fn quiet() -> TrimInput {
     TrimInput {
@@ -130,4 +130,24 @@ fn a_trim_requested_before_the_deadline_does_not_consume_it() {
     };
     assert_eq!(policy.observe(early), TrimAction::Everything);
     assert_eq!(policy.idle_deadline(), Some(at(10.0) + IDLE_TRIM_AFTER));
+}
+
+#[test]
+fn visible_idle_deadline_uses_longer_window_and_is_consumed_by_one_trim() {
+    let mut policy = TrimPolicy::new();
+    policy.observe(TrimInput {
+        now: at(10.0),
+        ..quiet()
+    });
+    assert_eq!(
+        policy.idle_deadline_after(VISIBLE_IDLE_TRIM_AFTER),
+        Some(at(10.0) + VISIBLE_IDLE_TRIM_AFTER)
+    );
+    let due = TrimInput {
+        now: at(20.1),
+        requested: true,
+        ..quiet()
+    };
+    assert_eq!(policy.observe(due), TrimAction::Everything);
+    assert_eq!(policy.idle_deadline_after(VISIBLE_IDLE_TRIM_AFTER), None);
 }

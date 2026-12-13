@@ -6,6 +6,8 @@ use image::{AnimationDecoder, ImageDecoder};
 
 use super::{DecodedImage, MediaError, MAX_IMAGE_DIM};
 
+pub mod stored;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimationLoops {
     Infinite,
@@ -19,8 +21,8 @@ pub struct AnimationFrame {
 }
 
 #[derive(Debug, Clone)]
-pub struct DecodedAnimation {
-    frames: Vec<AnimationFrame>,
+pub struct DecodedAnimation<Frame = AnimationFrame> {
+    frames: Vec<Frame>,
     ends: Vec<u128>,
     loops: AnimationLoops,
 }
@@ -71,8 +73,10 @@ impl DecodedAnimation {
             loops,
         })
     }
+}
 
-    pub fn frames(&self) -> &[AnimationFrame] {
+impl<Frame> DecodedAnimation<Frame> {
+    pub fn frames(&self) -> &[Frame] {
         &self.frames
     }
 
@@ -121,6 +125,15 @@ impl DecodedAnimation {
 }
 
 pub fn decode_preview_gif(bytes: &[u8], max_bytes: u64) -> Result<DecodedAnimation, MediaError> {
+    preview_frames(bytes, max_bytes, max_bytes, Ok)
+}
+
+fn preview_frames<Frame>(
+    bytes: &[u8],
+    max_bytes: u64,
+    max_expanded: u64,
+    mut store: impl FnMut(AnimationFrame) -> Result<Frame, MediaError>,
+) -> Result<DecodedAnimation<Frame>, MediaError> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIM);
     limits.max_image_height = Some(MAX_IMAGE_DIM);
@@ -130,7 +143,7 @@ pub fn decode_preview_gif(bytes: &[u8], max_bytes: u64) -> Result<DecodedAnimati
     decoder.set_limits(limits).map_err(decode_error)?;
     let mut frames = Vec::new();
     let mut ends = Vec::new();
-    let mut retained = 0u64;
+    let mut expanded = 0u64;
     let mut elapsed = Duration::ZERO;
     for frame in decoder.into_frames() {
         if frames.len() == 120 {
@@ -139,18 +152,18 @@ pub fn decode_preview_gif(bytes: &[u8], max_bytes: u64) -> Result<DecodedAnimati
         let frame = frame.map_err(decode_error)?;
         let delay = Duration::from(frame.delay());
         let buffer = frame.into_buffer();
-        retained = retained
+        expanded = expanded
             .checked_add(buffer.as_raw().len() as u64)
             .ok_or(MediaError::OverBudget)?;
-        if retained > max_bytes.min(64 * 1024 * 1024) {
+        if expanded > max_expanded.min(64 * 1024 * 1024) {
             return Err(MediaError::OverBudget);
         }
         elapsed = elapsed.checked_add(delay).ok_or(MediaError::OverBudget)?;
         ends.push(elapsed.as_nanos());
-        frames.push(AnimationFrame {
+        frames.push(store(AnimationFrame {
             image: DecodedImage::from_rgba(buffer.width(), buffer.height(), buffer.into_raw())?,
             delay,
-        });
+        })?);
     }
     if frames.is_empty() {
         return Err(MediaError::Decode("animation has no frames".into()));

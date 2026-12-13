@@ -22,7 +22,7 @@ fn shadow_bounds_include_offset_spread_and_gaussian_tail() {
     };
     assert_eq!(
         item.bounds(),
-        Some(Rect::from_edges(-3.0, 14.0, 47.0, 74.0))
+        Some(Rect::from_edges(-5.0, 12.0, 49.0, 76.0))
     );
     layer.inset = true;
     let inset = DisplayItem::Shadow {

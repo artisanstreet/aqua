@@ -160,10 +160,41 @@ impl RecoverySignal {
 }
 
 #[derive(Clone)]
+enum RetainedPixels {
+    Rgba(Arc<[u8]>),
+    Monochrome { ink: [u8; 4], bits: Arc<[u8]> },
+}
+
+impl RetainedPixels {
+    fn resident_bytes(&self) -> usize {
+        match self {
+            Self::Rgba(bytes) => bytes.len(),
+            Self::Monochrome { bits, .. } => bits.len(),
+        }
+    }
+
+    fn expand(&self, width: u32, height: u32) -> std::borrow::Cow<'_, [u8]> {
+        match self {
+            Self::Rgba(bytes) => std::borrow::Cow::Borrowed(bytes),
+            Self::Monochrome { ink, bits } => {
+                let count = (width as usize) * (height as usize);
+                let mut out = vec![0u8; count * 4];
+                for (index, chunk) in out.chunks_exact_mut(4).enumerate() {
+                    if (bits[index >> 3] >> (index & 7)) & 1 != 0 {
+                        chunk.copy_from_slice(ink);
+                    }
+                }
+                std::borrow::Cow::Owned(out)
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct RetainedImage {
     width: u32,
     height: u32,
-    premultiplied: Arc<[u8]>,
+    pixels: RetainedPixels,
 }
 
 #[derive(Clone, Copy)]
@@ -782,17 +813,87 @@ fn residency_config() -> ResidencyConfig {
     }
 }
 
+fn premultiply_pixel(pixel: [u8; 4]) -> [u8; 4] {
+    let alpha = u16::from(pixel[3]);
+    let scale = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
+    [scale(pixel[0]), scale(pixel[1]), scale(pixel[2]), pixel[3]]
+}
+
 fn premultiply(rgba: &[u8]) -> Arc<[u8]> {
     rgba.as_chunks::<4>()
         .0
         .iter()
-        .flat_map(|pixel| {
-            let alpha = u16::from(pixel[3]);
-            let scale = |channel: u8| ((u16::from(channel) * alpha + 127) / 255) as u8;
-            [scale(pixel[0]), scale(pixel[1]), scale(pixel[2]), pixel[3]]
-        })
+        .flat_map(|pixel| premultiply_pixel(*pixel))
         .collect::<Vec<u8>>()
         .into()
+}
+
+fn pack_retained_slice(rgba: &[u8]) -> RetainedPixels {
+    let chunks = rgba.as_chunks::<4>().0;
+    let mut ink: Option<[u8; 4]> = None;
+    let mut monochrome = true;
+    for &pixel in chunks {
+        let premul = premultiply_pixel(pixel);
+        if premul != [0, 0, 0, 0] {
+            match ink {
+                None => ink = Some(premul),
+                Some(first) if first == premul => {}
+                Some(_) => {
+                    monochrome = false;
+                    break;
+                }
+            }
+        }
+    }
+    if monochrome {
+        let mut bits = vec![0u8; chunks.len().div_ceil(8)];
+        for (index, &pixel) in chunks.iter().enumerate() {
+            if pixel[3] != 0 {
+                bits[index >> 3] |= 1u8 << (index & 7);
+            }
+        }
+        return RetainedPixels::Monochrome {
+            ink: ink.unwrap_or([0, 0, 0, 0]),
+            bits: bits.into(),
+        };
+    }
+    RetainedPixels::Rgba(premultiply(rgba))
+}
+
+fn pack_retained_arc(rgba: Arc<[u8]>) -> RetainedPixels {
+    let chunks = rgba.as_chunks::<4>().0;
+    let mut ink: Option<[u8; 4]> = None;
+    let mut monochrome = true;
+    let mut already_premultiplied = true;
+    for &pixel in chunks {
+        let premul = premultiply_pixel(pixel);
+        if premul != pixel {
+            already_premultiplied = false;
+        }
+        if monochrome && premul != [0, 0, 0, 0] {
+            match ink {
+                None => ink = Some(premul),
+                Some(first) if first == premul => {}
+                Some(_) => monochrome = false,
+            }
+        }
+    }
+    if monochrome {
+        let mut bits = vec![0u8; chunks.len().div_ceil(8)];
+        for (index, &pixel) in chunks.iter().enumerate() {
+            if pixel[3] != 0 {
+                bits[index >> 3] |= 1u8 << (index & 7);
+            }
+        }
+        return RetainedPixels::Monochrome {
+            ink: ink.unwrap_or([0, 0, 0, 0]),
+            bits: bits.into(),
+        };
+    }
+    if already_premultiplied {
+        return RetainedPixels::Rgba(rgba);
+    }
+    RetainedPixels::Rgba(premultiply(&rgba))
 }
 
 fn texel_rect(placement: &Placement, source: Rect) -> Rect {
@@ -1046,7 +1147,22 @@ impl Lowering {
             RetainedImage {
                 width,
                 height,
-                premultiplied: premultiply(rgba),
+                pixels: pack_retained_slice(rgba),
+            },
+        );
+    }
+
+    fn register_image_arc(&mut self, layer: u64, width: u32, height: u32, rgba: Arc<[u8]>) {
+        if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+            return;
+        }
+        self.release_image(layer);
+        self.retained.insert(
+            layer,
+            RetainedImage {
+                width,
+                height,
+                pixels: pack_retained_arc(rgba),
             },
         );
     }
@@ -1443,7 +1559,7 @@ impl Lowering {
                     resident.retained_source_bytes,
                     self.retained
                         .values()
-                        .map(|image| image.premultiplied.len())
+                        .map(|image| image.pixels.resident_bytes())
                         .sum::<usize>(),
                     resident.streaming_bytes,
                 );
@@ -2975,17 +3091,20 @@ impl Lowering {
         };
         let slot = match self.residency.image_resident(&key) {
             Some(slot) => Ok(slot),
-            None => match level {
-                0 => self.residency.image(key, &image.premultiplied),
-                level => {
-                    let reduced = reduce(&image.premultiplied, image.width, image.height, level);
-                    let levels = self.reduced.entry(layer).or_default();
-                    if !levels.contains(&key) {
-                        levels.push(key);
+            None => {
+                let expanded = image.pixels.expand(image.width, image.height);
+                match level {
+                    0 => self.residency.image(key, &expanded),
+                    level => {
+                        let reduced = reduce(&expanded, image.width, image.height, level);
+                        let levels = self.reduced.entry(layer).or_default();
+                        if !levels.contains(&key) {
+                            levels.push(key);
+                        }
+                        self.residency.image(key, &reduced.pixels)
                     }
-                    self.residency.image(key, &reduced.pixels)
                 }
-            },
+            }
         };
         let Ok(Slot::Resident(placement)) = slot else {
             walk.report.pending += 1;
@@ -3382,7 +3501,7 @@ impl Lowering {
                 width,
                 height,
                 rgba,
-            } => self.register_image(layer, width, height, &rgba),
+            } => self.register_image_arc(layer, width, height, rgba),
             ExternalUpdate::Release { layer } => self.release_image(layer),
             ExternalUpdate::Transition(settings) => self.begin_transition(settings),
             #[cfg(windows)]

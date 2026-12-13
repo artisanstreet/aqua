@@ -302,7 +302,7 @@ impl Swapchain {
             count => count,
         };
         let count = clamp(
-            capabilities.min_image_count.max(3),
+            capabilities.min_image_count.max(2),
             capabilities.min_image_count,
             high,
         );

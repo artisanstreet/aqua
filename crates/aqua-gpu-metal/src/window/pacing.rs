@@ -6,7 +6,7 @@ use aqua_protocol::PresentHint;
 
 const WINDOW: usize = 240;
 const FALLBACK_INTERVAL: Duration = Duration::from_nanos(16_666_667);
-pub const PRESENTS_IN_FLIGHT: usize = 2;
+pub const PRESENTS_IN_FLIGHT: usize = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameWait {

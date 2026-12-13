@@ -165,7 +165,10 @@ pub const ADAPTER_PORT_IMPLS: &[(&str, &str)] = &[
 
 pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     ("aqua-gpu-webgpu", &["WebGpu"]),
-    ("aqua-avif", &["decode", "dimensions", "AvifError", "Rgba"]),
+    (
+        "aqua-avif",
+        &["decode", "dimensions", "sequence", "AvifError", "Rgba"],
+    ),
     (
         "aqua-gpu-d3d11",
         &[

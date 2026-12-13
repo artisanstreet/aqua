@@ -1,5 +1,7 @@
 mod color;
 mod decoder;
+mod sequence;
+pub use sequence::sequence;
 
 use std::fmt;
 

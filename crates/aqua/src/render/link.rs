@@ -24,6 +24,10 @@ pub enum ExternalUpdate {
         height: u32,
         rgba: Arc<[u8]>,
     },
+    Monochrome {
+        layer: u64,
+        image: Arc<crate::images::MonochromeImage>,
+    },
     Release {
         layer: u64,
     },

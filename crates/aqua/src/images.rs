@@ -176,6 +176,12 @@ impl Data {
         };
         match self {
             Self::Still(image) => opaque(image),
+            Self::Monochrome(image) => {
+                let (width, height) = image.dimensions();
+                (0..height).all(|y| {
+                    (0..width).all(|x| image.pixel_at(x, y).is_some_and(|pixel| pixel[3] == 255))
+                })
+            }
             Self::Animation(animation) => {
                 animation.frames().iter().all(|frame| opaque(&frame.image))
             }

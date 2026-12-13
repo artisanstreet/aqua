@@ -360,7 +360,7 @@ fn shimmered(color: [f32; 4], rows: &[f32; 20], px: f32) -> [f32; 4] {
         return color;
     }
     let offset = ((px - origin) * inv_width - start) / width;
-    let strength = (offset / 0.4).min((1.0 - offset) / 0.4).clamp(0.0, 1.0) * 0.55;
+    let strength = slug::shimmer_strength(offset);
     let alpha = color[3];
     let mixed: [f32; 3] = std::array::from_fn(|i| {
         let straight = match alpha > 0.0 {

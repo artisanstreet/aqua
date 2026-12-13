@@ -73,24 +73,22 @@ fn mix(base: Srgba, target: Srgba, amount: f32) -> Srgba {
     ]
 }
 
+fn band_width(spread: f32) -> f32 {
+    match spread.is_finite() {
+        true => spread.clamp(0.0, 100.0) / 100.0,
+        false => 0.0,
+    }
+}
+
 #[must_use]
 pub fn shimmer(base: Srgba, target: Srgba, position: f32, phase: f32, spread: f32) -> Srgba {
-    let phase = match phase.is_finite() {
-        true => phase.rem_euclid(1.0),
-        false => 0.0,
-    };
-    let spread = match spread.is_finite() {
-        true => spread.clamp(0.0, 100.0),
-        false => 0.0,
-    };
-    let width = spread / 100.0;
+    let width = band_width(spread);
     match width <= 0.0 || !position.is_finite() {
         true => base,
         false => {
-            let start = (1.0 - width) * 3.5f32.mul_add(-phase, 2.5);
+            let start = aqua_graph::slug::shimmer_start(phase, width);
             let offset = (position - start) / width;
-            let strength = (offset / 0.4).min((1.0 - offset) / 0.4).clamp(0.0, 1.0);
-            mix(base, target, strength * 0.55)
+            mix(base, target, aqua_graph::slug::shimmer_strength(offset))
         }
     }
 }
@@ -99,4 +97,27 @@ pub fn shimmer(base: Srgba, target: Srgba, position: f32, phase: f32, spread: f3
 pub fn legacy_map(base: Srgba, target: Srgba, offset: f32, strength: f32) -> Srgba {
     let bell = (offset / 0.4).min((1.0 - offset) / 0.4).clamp(0.0, 1.0);
     mix(base, target, bell * strength.clamp(0.0, 1.0))
+}
+
+#[must_use]
+pub(super) fn static_map(
+    base: Srgba,
+    target: Srgba,
+    position: f32,
+    phase: f32,
+    spread: f32,
+) -> Srgba {
+    let phase = match phase.is_finite() {
+        true => phase.rem_euclid(1.0),
+        false => 0.0,
+    };
+    let width = band_width(spread);
+    match width <= 0.0 || !position.is_finite() {
+        true => base,
+        false => {
+            let start = (1.0 - width) * 3.5f32.mul_add(-phase, 2.5);
+            let offset = (position - start) / width;
+            legacy_map(base, target, offset, 0.55)
+        }
+    }
 }

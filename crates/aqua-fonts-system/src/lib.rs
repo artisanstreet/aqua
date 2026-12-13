@@ -329,16 +329,20 @@ impl FontDatabase {
 
     pub fn system() -> Self {
         let mut database = Self::empty();
+        database.load_system();
+        database
+    }
+
+    pub fn load_system(&mut self) {
         let found = discovery::discover();
         for path in &found.files {
-            let _ = database.load_file(path);
+            let _ = self.load_file(path);
         }
-        database.configured = found
+        self.configured = found
             .sorted
             .iter()
-            .map(|(generic, faces)| (*generic, database.families_of(faces)))
+            .map(|(generic, faces)| (*generic, self.families_of(faces)))
             .collect();
-        database
     }
 
     fn families_of(&self, faces: &[discovery::FaceRef]) -> Vec<String> {

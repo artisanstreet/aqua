@@ -4100,6 +4100,7 @@ impl aqua_transport::Lowering for Lowering {
                     }
                 }
                 self.slug_cache.clear();
+                self.fonts.lock().trim_caches();
                 if let Some(stats) = &self.stats {
                     stats.slug_bytes.store(
                         self.slug_store.resident_bytes() + self.path_store.resident_bytes(),

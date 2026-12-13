@@ -707,7 +707,7 @@ impl Aqua {
             inbox_scratch: Vec::new(),
             window_scratch: Vec::new(),
             flushers: HashMap::new(),
-            fonts: aqua_text::SharedFonts::new(),
+            fonts: aqua_text::SharedFonts::new_lazy(),
             runs: aqua_text::SharedRuns::new(),
             prefs,
             #[cfg(target_os = "linux")]
@@ -2923,9 +2923,7 @@ mod tests {
                 maximized: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::Free)),
-            NativeChrome {
-                min_size: None,
-            },
+            NativeChrome { min_size: None },
         );
         let window = aqua_protocol::WindowId::new(id.raw()).unwrap();
         let mut app = Scripted {
@@ -3006,17 +3004,13 @@ mod tests {
         assert!((observed.zoom - 1.25).abs() < 1e-9);
         assert_eq!(
             calls.0.borrow().as_slice(),
-            [
-                format!("min:{:?}", Some(LogicalSize::new(900.0, 600.0))),
-            ]
+            [format!("min:{:?}", Some(LogicalSize::new(900.0, 600.0))),]
         );
 
         aqua.set_zoom(&mut app, id, Zoom::ACTUAL);
         assert_eq!(
             calls.0.borrow()[1..],
-            [
-                format!("min:{:?}", Some(LogicalSize::new(720.0, 480.0))),
-            ]
+            [format!("min:{:?}", Some(LogicalSize::new(720.0, 480.0))),]
         );
     }
 
@@ -3042,9 +3036,7 @@ mod tests {
                 maximized: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::ByCompositor)),
-            NativeChrome {
-                min_size: None,
-            },
+            NativeChrome { min_size: None },
         );
         let mut app = Scripted {
             outputs: VecDeque::new(),

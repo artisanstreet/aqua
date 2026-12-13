@@ -57,6 +57,7 @@ pub struct LineCaretStops {
 
 #[derive(Clone, Debug, Default)]
 pub struct LaidOut {
+    pub gradients: Vec<(std::ops::Range<usize>, aqua_core::scene::TextGradient)>,
     pub size: (f32, f32),
     pub constrained_width: Option<f32>,
     pub lines: Vec<LaidLine>,
@@ -786,6 +787,23 @@ impl TextLayout {
                     s.source_color_hsla
                         .map(|v| v.map(f32::to_bits))
                         .hash(hasher);
+                    if let Some(gradient) = s.gradient {
+                        use aqua_core::scene::TextGradient;
+                        std::mem::discriminant(&gradient).hash(hasher);
+                        let (a, b, colors) = match gradient {
+                            TextGradient::Linear { start, end, colors } => (start, end, colors),
+                            TextGradient::Radial {
+                                center,
+                                radii,
+                                colors,
+                            } => (center, radii, colors),
+                        };
+                        a.map(f32::to_bits).hash(hasher);
+                        b.map(f32::to_bits).hash(hasher);
+                        for c in colors {
+                            [c.l, c.c, c.h, c.alpha].map(f32::to_bits).hash(hasher);
+                        }
+                    }
                     s.background.hash(hasher);
                     s.inline_cell_width().map(f32::to_bits).hash(hasher);
                     s.style.identity_hash(hasher);
@@ -971,7 +989,18 @@ impl TextLayout {
         }
         let mut para_starts: Vec<usize> = paragraphs.iter().map(|p| p.start).collect();
         para_starts.push(display.len());
+        let mut offset = 0;
+        let gradients = self
+            .spans
+            .iter()
+            .filter_map(|span| {
+                let range = offset..offset + span.text.len();
+                offset = range.end;
+                span.gradient.map(|gradient| (range, gradient))
+            })
+            .collect();
         let laid = Arc::new(LaidOut {
+            gradients,
             size: (max_w, total_h),
             constrained_width: width_px,
             lines,

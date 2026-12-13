@@ -1195,3 +1195,72 @@ fn a_shimmer_pushed_under_a_rotation_sweeps_the_rotated_box() {
         ],
     );
 }
+
+#[test]
+fn inline_gradients_restart_on_each_line_and_yield_to_selection() {
+    use aqua_core::scene::{HslaTextSelection, TextGradient};
+    use aqua_graph::PaintCommand;
+    use aqua_text::{StyledSpan, TextStyle};
+
+    for size_px in [16.0, 160.0] {
+        let fonts = SharedFonts::new();
+        let runs = SharedRuns::new();
+        let mut app = UiApp::new(fonts.clone(), runs.clone());
+        let gradient = TextGradient::Linear {
+            start: [0.5, 0.0],
+            end: [0.5, 1.0],
+            colors: [red(), Oklch::BLACK],
+        };
+        app.mount(move |_| {
+            let style = TextStyle {
+                size_px,
+                line_height_px: size_px * 1.4,
+                ..TextStyle::default()
+            };
+            Text::new("")
+                .spans(vec![
+                    StyledSpan::new("A", style.clone()),
+                    StyledSpan::new("BC\nD", style.clone()).text_gradient(gradient),
+                    StyledSpan::new("E", style),
+                ])
+                .wrap(true)
+                .build()
+        })
+        .unwrap();
+        let view = Size::new(900.0, 700.0);
+        app.set_viewport(view.w, view.h, 1.0);
+        app.build_frame().unwrap();
+        let mut scene = Scene::new();
+        scene.insert(DisplayItem::PushHslaTextSelection(HslaTextSelection {
+            bytes: 2..3,
+            ink: Hsla {
+                h: 0.0,
+                s: 0.0,
+                l: 1.0,
+                a: 1.0,
+            },
+        }));
+        for (_, item) in app.scene().ordered() {
+            scene.insert(item.clone());
+        }
+        scene.insert(DisplayItem::PopHslaTextSelection);
+        let mut lowering = Lowering::new(fonts, runs);
+        let (commands, _, _) = lowering.commands(&scene, view, 1.0, aqua_protocol::Instant::ZERO);
+        let inks: Vec<_> = commands
+            .iter()
+            .flat_map(|command| {
+                let (ink, count) = match command {
+                    PaintCommand::Glyphs(run) => (run.ink, run.glyphs.len()),
+                    PaintCommand::Slug(run) => (run.ink, run.glyphs.len()),
+                    _ => (None, 0),
+                };
+                std::iter::repeat_n(ink, count)
+            })
+            .collect();
+        assert_eq!(
+            inks.iter().map(Option::is_some).collect::<Vec<_>>(),
+            [false, true, false, true, false]
+        );
+        assert_ne!(inks[1], inks[3]);
+    }
+}

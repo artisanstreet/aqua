@@ -4,8 +4,8 @@ use aqua_gpu_ref::conformance::{requirements, Requirement, Session};
 use aqua_gpu_ref::kernels::INVERT;
 use aqua_gpu_ref::RefBackend;
 use aqua_graph::{
-    plan_paint, ColorMatrix, Coverage, CustomPassSpec, Extent, Glyph, GlyphRun, PaintCommand,
-    PassKind, ShaderId, TextureFormat, TextureHandle,
+    plan_paint, BlurMask, ColorMatrix, Coverage, CustomPassSpec, Extent, Glyph, GlyphRun,
+    PaintCommand, PassKind, ShaderId, TextureFormat, TextureHandle,
 };
 use aqua_protocol::{
     GpuBackend, SurfacePixels, TextureOp, TextureRegion, TextureUpload, UploadBatch,
@@ -319,6 +319,67 @@ fn half_faded_cleartype_text_sits_halfway_between_backdrop_and_crisp_text() {
             (i32::from(faded[channel]) - halfway).abs() <= 2,
             "channel {channel}: backdrop {backdrop:?}, crisp {crisp:?}, faded {faded:?}"
         );
+    }
+}
+
+#[test]
+fn clipped_cleartype_matches_direct_text_on_light_and_dark_surfaces() {
+    let mut backend = RefBackend::new();
+    let bounds = rect(8.0, 8.0, 32.0, 16.0);
+    let rounded = PaintCommand::PushRoundedClip {
+        rect: bounds,
+        radius: 6.0,
+    };
+    let mask = PaintCommand::PushMask {
+        bounds,
+        tiles: vec![BlurMask {
+            source: FRINGED_ATLAS,
+            bounds: rect(23.0, 15.0, 3.0, 3.0),
+            texels: rect(0.0, 0.0, 1.0, 1.0),
+        }],
+    };
+    for (paper, ink) in [("#fafbfe", "#000000"), ("#111111", "#ffffff")] {
+        let background = quad(0.0, 0.0, 48.0, 32.0, paper, 1.0, 0.0, 0.0);
+        let text = PaintCommand::Glyphs(GlyphRun {
+            ink: None,
+            atlas: FRINGED_ATLAS,
+            coverage: Coverage::Subpixel,
+            glyphs: vec![Glyph {
+                bounds,
+                texels: rect(0.0, 0.0, 1.0, 1.0),
+                color: hex(ink, 1.0),
+            }]
+            .into(),
+        });
+        let direct = render_atlas(&mut backend, &[background.clone(), text.clone()]);
+        let crisp = at(&direct, 24, 16);
+        let blank = at(&direct, 0, 0);
+        for clips in [
+            vec![mask.clone()],
+            vec![rounded.clone()],
+            vec![mask.clone(), rounded.clone()],
+        ] {
+            let mut commands = vec![background.clone(), PaintCommand::PushOpacity(1.0)];
+            commands.extend_from_slice(&clips);
+            commands.push(text.clone());
+            commands.extend(clips.iter().map(|_| PaintCommand::PopClip));
+            commands.push(PaintCommand::PopOpacity);
+            let pixels = render_atlas(&mut backend, &commands);
+            assert_eq!(at(&pixels, 24, 16), crisp, "{paper} {clips:?}");
+            assert_eq!(at(&pixels, 8, 8), blank);
+            commands[1] = PaintCommand::PushOpacity(0.5);
+            let faded = at(&render_atlas(&mut backend, &commands), 24, 16);
+            for channel in 0..4 {
+                assert!(faded[channel].abs_diff(crisp[channel].midpoint(blank[channel])) <= 1);
+            }
+            if matches!(clips[0], PaintCommand::PushMask { .. }) {
+                let edge = at(&pixels, 23, 16);
+                for channel in 0..4 {
+                    let expected = (2 * u16::from(crisp[channel]) + u16::from(blank[channel])) / 3;
+                    assert!(u16::from(edge[channel]).abs_diff(expected) <= 1);
+                }
+            }
+        }
     }
 }
 

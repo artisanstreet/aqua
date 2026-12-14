@@ -7,6 +7,42 @@ use std::collections::HashMap;
 
 use crate::pixels;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StreamEnd {
+    InputEdges(u32),
+    FinalSample,
+    Readback(u64),
+    Complete,
+}
+
+impl StreamEnd {
+    pub fn observe(self, event: &Event, visible: impl FnOnce() -> bool) -> Self {
+        match (self, event) {
+            (
+                Self::InputEdges(n),
+                Event::InputSent {
+                    kind: InputKind::PointerButton,
+                    surface: Some(_),
+                    ..
+                },
+            ) => match n {
+                0 | 1 => Self::FinalSample,
+                _ => Self::InputEdges(n - 1),
+            },
+            (Self::FinalSample, Event::Presented { seq, .. }) if visible() => Self::Readback(*seq),
+            (
+                Self::Readback(last),
+                Event::Vblank {
+                    seq,
+                    dropped: false,
+                    ..
+                },
+            ) if *seq > last => Self::Complete,
+            _ => self,
+        }
+    }
+}
+
 pub fn percentile(values: impl IntoIterator<Item = f64>, p: f64) -> f64 {
     let mut values: Vec<_> = values.into_iter().collect();
     values.sort_by(f64::total_cmp);

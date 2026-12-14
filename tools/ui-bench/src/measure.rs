@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
-use ui_bench::metrics::{frames, usage, Frames, Usage};
+use ui_bench::metrics::{frames, usage, Frames, StreamEnd, Usage};
 use ui_bench::pixels;
 
 #[derive(Serialize)]
@@ -173,7 +173,7 @@ fn drive(
         Phase::Stream => (args.seconds, args.clicks + args.hz * args.seconds),
     };
     let trace = session.blocking_begin_capture()?;
-    let drain = Duration::from_secs(u64::from((2 * seconds).max(5)));
+    let drain = Duration::from_secs(u64::from((3 * seconds).max(10)));
     let region = Rect::new(
         scene::GRID_X as i32,
         scene::cell_rect(0, 0).center().1 as i32,
@@ -194,15 +194,28 @@ fn drive(
     match phase {
         Phase::Isolated => isolated(session, args.clicks, strip)?,
         Phase::Stream => {
-            deliver(session, sequence(args.seconds * args.hz, args.hz.into())?)?;
-            let deadline = Instant::now() + drain;
-            loop {
-                sleep(Duration::from_millis(80));
-                let shot = session.blocking_screenshot(strip.clone(), CaptureOptions::default())?;
-                if pixels::identify(&shot.image, last, last).is_ok() || Instant::now() >= deadline {
-                    break;
+            let count = args.seconds * args.hz;
+            let mut end = StreamEnd::InputEdges(count * 2);
+            let ready = session.blocking_install_reactor(reactor_fn(move |record, cx| {
+                let next = end.observe(&record.event, || {
+                    cx.capture(&strip)
+                        .is_ok_and(|shot| pixels::identify(&shot.image, last, last).is_ok())
+                });
+                if next == StreamEnd::Complete && next != end {
+                    cx.emit(());
                 }
+                end = next;
+            }))?;
+            deliver(session, sequence(count, args.hz.into())?)?;
+            let deadline = Instant::now() + drain;
+            while ready.try_recv().is_none() {
+                if Instant::now() >= deadline {
+                    fs::write(out.join("failed.png"), screenshot(session)?.encode_png()?)?;
+                    bail!("timed out waiting for presentation of sample {last}");
+                }
+                sleep(Duration::from_millis(5));
             }
+            ready.blocking_remove()?;
         }
     }
     let captured = session.blocking_end_frame_capture(capture)?;

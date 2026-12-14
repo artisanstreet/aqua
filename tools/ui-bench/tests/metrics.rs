@@ -1,7 +1,7 @@
 use fakeland::{Environment, Event, Trace};
 use fakeland_trace::TraceHeader;
 use fakeland_types::{ProcessId, Timestamp};
-use ui_bench::metrics::{percentile, usage};
+use ui_bench::metrics::{percentile, usage, StreamEnd};
 
 fn trace(samples: &[(u64, u64, u64)]) -> Trace {
     let mut trace = Trace::new(TraceHeader::new(
@@ -157,6 +157,41 @@ fn updates(samples: &[u32]) -> (Trace, fakeland::FrameCapture) {
     }
     trace.records.sort_by_key(|record| record.t);
     (trace, capture)
+}
+
+#[test]
+fn finishes_after_the_final_sample_is_presented_and_its_readback_can_run() {
+    let (trace, _) = updates(&[1, 2, 3]);
+    let mut end = StreamEnd::InputEdges(6);
+    let mut checked = 0;
+    for record in &trace.records {
+        end = end.observe(&record.event, || {
+            checked += 1;
+            false
+        });
+    }
+    assert_eq!(checked, 1);
+    assert_eq!(end, StreamEnd::FinalSample);
+    let vblank = |seq, dropped| Event::Vblank {
+        seq,
+        output: fakeland_types::OutputId(1),
+        ideal: Timestamp::ZERO,
+        woke: Timestamp::ZERO,
+        dropped,
+    };
+    assert_eq!(
+        end.observe(&vblank(2, false), || true),
+        StreamEnd::FinalSample
+    );
+    let last = &trace.records.last().unwrap().event;
+    let readback = end.observe(last, || true);
+    assert_eq!(readback, StreamEnd::Readback(2));
+    assert_eq!(readback.observe(&vblank(2, false), || true), readback);
+    assert_eq!(readback.observe(&vblank(3, true), || true), readback);
+    assert_eq!(
+        readback.observe(&vblank(4, false), || false),
+        StreamEnd::Complete
+    );
 }
 
 #[test]

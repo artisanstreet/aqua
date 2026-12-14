@@ -96,6 +96,7 @@ pub struct Frames {
     pub elapsed_ms: f64,
     pub captured: usize,
     pub capture_ms: f64,
+    pub pressed_us: Vec<u64>,
     pub released_us: Vec<u64>,
     pub samples: Vec<u32>,
     pub presented_us: Vec<u64>,
@@ -104,6 +105,15 @@ pub struct Frames {
 }
 
 impl Frames {
+    pub fn is_isolated(&self) -> bool {
+        self.samples.len() == self.requested as usize
+            && self
+                .presented_us
+                .iter()
+                .zip(self.pressed_us.iter().skip(1))
+                .all(|(presented, next)| presented <= next)
+    }
+
     pub fn fps(&self) -> f64 {
         self.samples.len() as f64 * 1000.0 / self.elapsed_ms
     }
@@ -160,6 +170,14 @@ pub fn frames(
         edges.len()
     );
     ensure!(edges.is_sorted(), "button timestamps are out of order");
+    let relative_times = |offset| {
+        edges
+            .iter()
+            .skip(offset)
+            .step_by(2)
+            .map(|t| (t.0 - edges[0].0) / 1000)
+            .collect()
+    };
     let mut result = Frames {
         first_input: edges[0],
         last_display: edges[0],
@@ -167,12 +185,8 @@ pub fn frames(
         elapsed_ms: duration_ms,
         captured: capture.frames.len(),
         capture_ms: capture.cost.as_millis_f64(),
-        released_us: edges
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .map(|t| (t.0 - edges[0].0) / 1000)
-            .collect(),
+        pressed_us: relative_times(0),
+        released_us: relative_times(1),
         samples: Vec::new(),
         presented_us: Vec::new(),
         input_to_commit_us: Vec::new(),

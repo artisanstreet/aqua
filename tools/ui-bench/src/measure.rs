@@ -110,13 +110,12 @@ fn idle(session: &Session, duration: Duration) -> Result<Usage> {
     usage(&trace, process_count(session)?, start, end)
 }
 
-fn drive(
-    session: &Session,
-    count: u32,
-    rate: f64,
-    last: u32,
-    out: &Path,
-) -> Result<(Trace, FrameCapture)> {
+enum Phase {
+    Isolated,
+    Stream,
+}
+
+fn sequence(count: u32, rate: f64) -> Result<Scenario> {
     let mut plan = Scenario::builder("advance");
     for index in 0..count {
         let at = f64::from(index) / rate;
@@ -126,10 +125,55 @@ fn drive(
             .at(secs(at + 0.001))
             .button(Button::Left, false);
     }
-    let scenario = plan.build()?;
+    Ok(plan.build()?)
+}
+
+fn deliver(session: &Session, scenario: Scenario) -> Result<()> {
+    let run = session.blocking_run(scenario)?.blocking_wait()?;
+    ensure!(run.ok, "click sequence failed: {:?}", run.error);
+    Ok(())
+}
+
+fn isolated(session: &Session, count: u32, strip: CaptureTarget) -> Result<()> {
+    let click = sequence(1, 1.0)?;
+    let mut expected = 1;
+    let displayed = session.blocking_install_reactor(reactor_fn(move |record, cx| {
+        if matches!(record.event, Event::Presented { .. })
+            && let Ok(shot) = cx.capture(&strip)
+            && pixels::identify(&shot.image, expected, expected).is_ok()
+        {
+            cx.emit(expected);
+            expected += 1;
+        }
+    }))?;
+    for sample in 1..=count {
+        deliver(session, click.clone())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        sleep(Duration::from_secs_f64(1.0 / 7.0));
+        while displayed.try_recv() != Some(sample) {
+            ensure!(
+                Instant::now() < deadline,
+                "no response to isolated click {sample}"
+            );
+            sleep(Duration::from_millis(5));
+        }
+    }
+    displayed.blocking_remove()?;
+    Ok(())
+}
+
+fn drive(
+    session: &Session,
+    args: &Args,
+    phase: Phase,
+    out: &Path,
+) -> Result<(Trace, FrameCapture)> {
+    let (seconds, last) = match phase {
+        Phase::Isolated => (args.clicks.div_ceil(7), args.clicks),
+        Phase::Stream => (args.seconds, args.clicks + args.hz * args.seconds),
+    };
     let trace = session.blocking_begin_capture()?;
-    let seconds = (f64::from(count) / rate).ceil() as u64;
-    let drain = Duration::from_secs((2 * seconds).max(5));
+    let drain = Duration::from_secs(u64::from((2 * seconds).max(5)));
     let region = Rect::new(
         scene::GRID_X as i32,
         scene::cell_rect(0, 0).center().1 as i32,
@@ -139,22 +183,26 @@ fn drive(
     let capture = session.blocking_begin_frame_capture(
         CaptureSpec::every_presented(WindowRef::Focused)
             .with_roi(region)
-            .with_max_frames((seconds + drain.as_secs() + 1) as usize * 240),
+            .with_max_frames((u64::from(seconds) + drain.as_secs() + 1) as usize * 240),
     )?;
-    let run = session.blocking_run(scenario)?.blocking_wait()?;
-    ensure!(run.ok, "click sequence failed: {:?}", run.error);
-    let deadline = Instant::now() + drain;
     let strip = CaptureTarget::Roi {
         roi: Roi::Window {
             window: WindowRef::Focused,
             rect: Some(region),
         },
     };
-    loop {
-        sleep(Duration::from_millis(80));
-        let shot = session.blocking_screenshot(strip.clone(), CaptureOptions::default())?;
-        if pixels::identify(&shot.image, last, last).is_ok() || Instant::now() >= deadline {
-            break;
+    match phase {
+        Phase::Isolated => isolated(session, args.clicks, strip)?,
+        Phase::Stream => {
+            deliver(session, sequence(args.seconds * args.hz, args.hz.into())?)?;
+            let deadline = Instant::now() + drain;
+            loop {
+                sleep(Duration::from_millis(80));
+                let shot = session.blocking_screenshot(strip.clone(), CaptureOptions::default())?;
+                if pixels::identify(&shot.image, last, last).is_ok() || Instant::now() >= deadline {
+                    break;
+                }
+            }
         }
     }
     let captured = session.blocking_end_frame_capture(capture)?;
@@ -233,15 +281,15 @@ pub fn run(
         let (x, y) = scene::BUTTON.center();
         session.blocking_pointer_move(Position::output(x.into(), y.into()))?;
         sleep(Duration::from_millis(100));
-        let (trace, capture) = drive(&session, args.clicks, 7.0, args.clicks, out)?;
+        let (trace, capture) = drive(&session, args, Phase::Isolated, out)?;
         let clicks = frames(&trace, capture, 0, args.clicks, 0.0)?;
         ensure!(
-            clicks.samples.len() == args.clicks as usize,
-            "isolated clicks were coalesced"
+            clicks.is_isolated(),
+            "isolated clicks were merged or overlapped"
         );
         sleep(Duration::from_millis(200));
         let count = args.seconds * args.hz;
-        let (trace, capture) = drive(&session, count, args.hz.into(), args.clicks + count, out)?;
+        let (trace, capture) = drive(&session, args, Phase::Stream, out)?;
         let stream = frames(
             &trace,
             capture,

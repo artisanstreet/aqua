@@ -164,6 +164,7 @@ fn counts_distinct_presentations_and_times_the_correct_release_when_frames_merge
     let (trace, capture) = updates(&[51, 51, 53]);
     let result = ui_bench::metrics::frames(&trace, capture, 50, 3, 25.0).unwrap();
     assert_eq!(result.samples, [51, 53]);
+    assert!(!result.is_isolated());
     assert_eq!(result.released_us, [1000, 11000, 21000]);
     assert_eq!(result.input_to_commit_us, [4000, 4000]);
     assert_eq!(result.input_to_present_us, [6000, 6000]);
@@ -177,6 +178,7 @@ fn counts_the_whole_input_interval_even_when_the_last_display_lands_early() {
     let (trace, capture) = updates(&[1, 2, 3]);
     let result = ui_bench::metrics::frames(&trace, capture, 0, 3, 30.0).unwrap();
     assert_eq!(result.fps(), 100.0);
+    assert!(result.is_isolated());
     assert_eq!(
         result
             .last_display
@@ -184,6 +186,20 @@ fn counts_the_whole_input_interval_even_when_the_last_display_lands_early() {
             .as_millis_f64(),
         27.0
     );
+}
+
+#[test]
+fn detects_a_new_press_before_the_previous_response_even_when_both_are_shown() {
+    let (mut trace, capture) = updates(&[1, 2, 3]);
+    let press = trace
+        .records
+        .iter_mut()
+        .find(|r| r.t == Timestamp(10_000_000))
+        .unwrap();
+    press.t = Timestamp(6_000_000);
+    trace.records.sort_by_key(|record| record.t);
+    let result = ui_bench::metrics::frames(&trace, capture, 0, 3, 30.0).unwrap();
+    assert!(!result.is_isolated());
 }
 
 #[test]

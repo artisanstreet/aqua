@@ -226,7 +226,7 @@ pub mod gpu {
 pub mod assets {
     pub use crate::images::{
         ImageAssetBudget, ImageAssetError, ImageAssetStats, ImageAssets, ImageHandle, ImageStatus,
-        ImageSubscription,
+        ImageSubscription, ReplaceFrameError, VideoSurface,
     };
 }
 
@@ -235,7 +235,7 @@ pub mod prelude {
     pub use crate::config::{Theme, Titlebar};
     pub use crate::images::{
         ImageAssetBudget, ImageAssetError, ImageAssets, ImageHandle, ImageStatus,
-        ImageSubscription, ManagedUiApp,
+        ImageSubscription, ManagedUiApp, ReplaceFrameError, VideoSurface,
     };
     pub use crate::mailbox::{Mailbox, SendError, Sender};
     pub use crate::native::platform::shell::icon::{file_icon, FileIcon};
@@ -305,5 +305,5 @@ pub mod prelude {
 
 host_export!(images::{
     ImageAssetBudget, ImageAssetError, ImageAssetStats, ImageAssets, ImageHandle, ImageStatus,
-    ImageSubscription, ManagedUiApp,
+    ImageSubscription, ManagedUiApp, ReplaceFrameError, VideoSurface,
 });

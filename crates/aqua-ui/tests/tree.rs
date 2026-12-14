@@ -394,9 +394,10 @@ fn encoded_paint_profile_emits_uniform_quads_and_invalidates_cached_content() {
         .iter()
         .any(|(_, item)| matches!(item, DisplayItem::Quad { fill, .. } if *fill == Oklch::WHITE)));
     assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::Quad { border_widths, .. } if border_widths.top == 0.4)));
-    assert!(items
-        .iter()
-        .any(|(_, item)| matches!(item, DisplayItem::PushContentMask { .. })));
+    assert!(items.iter().any(|(_, item)| matches!(
+        item, DisplayItem::PushRoundedClip { corners, .. }
+            if *corners == aqua_core::CornerRadii::uniform(3.6)
+    )));
     tree.set_encoded_paint(false);
     assert!(tree
         .emit_scene()
@@ -492,12 +493,12 @@ fn encoded_overflow_mask_insets_only_visible_source_borders() {
     tree.compute_layout(Size::new(100.0, 100.0), &NaiveMeasurer)
         .unwrap();
     let items = tree.emit_scene();
-    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushContentMask { bounds } if *bounds == Rect::from_edges(4.0, 1.0, 38.0, 37.0))));
+    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushRoundedClip { bounds, .. } if *bounds == Rect::from_edges(4.0, 1.0, 38.0, 37.0))));
     let mut paint = tree.paint(root).unwrap();
     paint.hsla_border.as_mut().unwrap().color.a = 0.0;
     assert!(tree.set_paint(root, paint));
     let items = tree.emit_scene();
-    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushContentMask { bounds } if *bounds == Rect::from_edges(0.0, 0.0, 40.0, 40.0))));
+    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushRoundedClip { bounds, corners } if *bounds == Rect::from_edges(0.0, 0.0, 40.0, 40.0) && *corners == aqua_core::CornerRadii::uniform(9.0))));
 }
 
 #[test]

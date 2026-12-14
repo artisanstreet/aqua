@@ -134,6 +134,14 @@ fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fin
             h.write_rect(*rect);
             h.write_f32(*radius);
         }
+        PaintCommand::PushCornerClip { rect, radii } => {
+            h.write_u32(21);
+            h.write_rect(*rect);
+            h.write_f32(radii.top_left);
+            h.write_f32(radii.top_right);
+            h.write_f32(radii.bottom_right);
+            h.write_f32(radii.bottom_left);
+        }
         PaintCommand::PushMask { bounds, tiles } => {
             h.write_u32(20);
             h.write_rect(*bounds);

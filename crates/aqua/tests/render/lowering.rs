@@ -416,6 +416,71 @@ fn svg_vectors_paths_and_meshes_reach_the_surface() {
 }
 
 #[test]
+fn encoded_overflow_matches_the_painted_corners_at_every_scale() {
+    use aqua_ui::element::{Container, Scroll};
+    use aqua_ui::style::Style;
+
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    for mut painter in support::painters(&fonts, &runs) {
+        for size in [SIZE, Size::new(380.0, 264.0)] {
+            for scale in [1.0, 1.25, 2.0] {
+                for corners in [
+                    CornerRadii::uniform(12.0),
+                    CornerRadii {
+                        top_left: 0.0,
+                        top_right: 16.0,
+                        bottom_right: 12.0,
+                        bottom_left: 8.0,
+                    },
+                ] {
+                    let mut app = UiApp::new(fonts.clone(), runs.clone());
+                    app.tree_mut().set_encoded_paint(true);
+                    app.set_viewport(size.w, size.h, scale);
+                    app.mount(move |_| {
+                        Container::column()
+                            .width(size.w)
+                            .height(size.h)
+                            .style(Style::new().corners(corners).clip(true))
+                            .child(
+                                Scroll::new()
+                                    .width(size.w)
+                                    .height(size.h)
+                                    .child(
+                                        Container::new()
+                                            .width(size.w)
+                                            .height(2.0 * size.h)
+                                            .style(Style::new().background(red()).flex_shrink(0.0))
+                                            .build(),
+                                    )
+                                    .build(),
+                            )
+                            .build()
+                    })
+                    .unwrap();
+                    app.build_frame().unwrap();
+                    let clipped = painter.paint(app.scene(), size, scale);
+                    let expected = painter.paint(
+                        &scene_of(vec![quad(rect(0.0, 0.0, size.w, size.h), corners)]),
+                        size,
+                        scale,
+                    );
+                    for (index, (actual, reference)) in
+                        clipped.pixels().zip(expected.pixels()).enumerate()
+                    {
+                        assert!(
+                            actual[3].abs_diff(reference[3]) <= 2,
+                            "{}: child at ({}, {}) has coverage {} vs {} for {corners:?} at {scale}x, {size:?}",
+                            painter.label, index % clipped.width, index / clipped.width, actual[3], reference[3]
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn rounded_clips_cut_the_corners_of_what_they_contain() {
     for mut painter in painters() {
         let frame = paint(

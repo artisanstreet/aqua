@@ -1247,6 +1247,37 @@ struct ScrollSlot {
 const SCROLL_OVERSCAN_MIN: f32 = 160.0;
 const SCROLL_OVERSCAN_MAX: f32 = 480.0;
 
+fn encoded_clip(rect: Rect, corners: aqua_core::CornerRadii, paint: &Paint) -> DisplayItem {
+    let widths = paint
+        .hsla_border
+        .filter(|border| border.color.a > 0.0)
+        .map(|border| border.widths)
+        .or_else(|| {
+            paint
+                .border
+                .filter(|border| border.color.alpha > 0.0)
+                .map(|border| {
+                    paint
+                        .border_widths
+                        .unwrap_or_else(|| aqua_core::Insets::uniform(border.width))
+                })
+        })
+        .unwrap_or_else(|| aqua_core::Insets::uniform(0.0));
+    let bounds = rect.inset(widths);
+    let inner = |radius: f32, a: f32, b: f32| (radius - a.min(b)).max(0.0);
+    let corners = aqua_core::CornerRadii {
+        top_left: inner(corners.top_left, widths.top, widths.left),
+        top_right: inner(corners.top_right, widths.top, widths.right),
+        bottom_right: inner(corners.bottom_right, widths.bottom, widths.right),
+        bottom_left: inner(corners.bottom_left, widths.bottom, widths.left),
+    };
+    if corners == aqua_core::CornerRadii::default() {
+        DisplayItem::PushContentMask { bounds }
+    } else {
+        DisplayItem::PushRoundedClip { bounds, corners }
+    }
+}
+
 fn rect_contains_rect(outer: Rect, inner: Rect) -> bool {
     outer.x <= inner.x
         && outer.y <= inner.y
@@ -5209,29 +5240,7 @@ impl UiTree {
                         }),
                     }
                 } else if self.encoded_paint {
-                    let widths = paint
-                        .hsla_border
-                        .filter(|border| border.color.a > 0.0)
-                        .map(|border| border.widths)
-                        .or_else(|| {
-                            paint
-                                .border
-                                .filter(|border| border.color.alpha > 0.0)
-                                .map(|border| {
-                                    paint
-                                        .border_widths
-                                        .unwrap_or_else(|| aqua_core::Insets::uniform(border.width))
-                                })
-                        })
-                        .unwrap_or_default();
-                    DisplayItem::PushContentMask {
-                        bounds: Rect::from_edges(
-                            rect.x + widths.left,
-                            rect.y + widths.top,
-                            rect.right() - widths.right,
-                            rect.bottom() - widths.bottom,
-                        ),
-                    }
+                    encoded_clip(rect, corners, &paint)
                 } else if shaped {
                     DisplayItem::PushRoundedClip {
                         bounds: rect,

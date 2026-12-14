@@ -72,6 +72,7 @@ fn closes_empty(open: &PaintCommand, close: &PaintCommand) -> bool {
         (
             PaintCommand::PushClip(_)
                 | PaintCommand::PushRoundedClip { .. }
+                | PaintCommand::PushCornerClip { .. }
                 | PaintCommand::PushMask { .. },
             PaintCommand::PopClip
         ) | (PaintCommand::PushOpacity(_), PaintCommand::PopOpacity)

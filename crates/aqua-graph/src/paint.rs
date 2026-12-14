@@ -538,6 +538,28 @@ fn corner_split(rect: Rect, radii: Radii, bounded: Rect) -> Option<CornerSplit> 
     })
 }
 
+fn reaches_corners(children: &[Node], bounded: Rect, rect: Rect, radii: Radii) -> bool {
+    let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
+    let corners = [
+        Rect::from_edges(left, top, left + radii.top_left, top + radii.top_left),
+        Rect::from_edges(right - radii.top_right, top, right, top + radii.top_right),
+        Rect::from_edges(
+            right - radii.bottom_right,
+            bottom - radii.bottom_right,
+            right,
+            bottom,
+        ),
+        Rect::from_edges(left, bottom - radii.bottom_left, left + radii.bottom_left, bottom),
+    ];
+    let mut content = Vec::new();
+    units(children, Some(bounded), &mut content);
+    content.into_iter().any(|unit| {
+        corners
+            .iter()
+            .any(|corner| intersect(unit, *corner).is_some())
+    })
+}
+
 fn backdrops(nodes: &[Node], clip: Option<Rect>, out: &mut Vec<Rect>) {
     for node in nodes {
         match node {
@@ -932,6 +954,7 @@ impl Emitter {
         if radius <= BLUR_EPSILON
             || (bounded.x >= rect.x + radius && bounded.right() <= rect.right() - radius)
             || (bounded.y >= rect.y + radius && bounded.bottom() <= rect.bottom() - radius)
+            || !reaches_corners(children, bounded, rect, radii)
         {
             return self.emit(
                 children,

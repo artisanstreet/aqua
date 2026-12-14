@@ -153,6 +153,51 @@ fn rounded_clips_isolate_their_children_and_clip_the_composite() {
 }
 
 #[test]
+fn rounded_clips_draw_content_clear_of_their_corners_directly() {
+    let rows = |left: f32| {
+        [
+            PaintCommand::PushCornerClip {
+                rect: rect(4.0, 4.0, 56.0, 56.0),
+                radii: aqua_graph::paint::rounded::Radii {
+                    top_left: 12.0,
+                    top_right: 12.0,
+                    bottom_right: 0.0,
+                    bottom_left: 12.0,
+                },
+            },
+            quad_at(left, 20.0),
+            quad_at(20.0, 30.0),
+            PaintCommand::PopClip,
+        ]
+    };
+    let clear = plan(&rows(16.0));
+    assert_eq!(validate(&clear), Ok(()));
+    assert!(clear.textures.is_empty());
+    let PassKind::Instanced { instances, .. } = &clear.passes[0].kind else {
+        panic!("direct draw expected");
+    };
+    assert_eq!(instances.len(), 2);
+    assert!(instances
+        .iter()
+        .all(|instance| instance.clip == Some(rect(4.0, 4.0, 56.0, 56.0))));
+    let reaching = plan(&[
+        PaintCommand::PushCornerClip {
+            rect: rect(4.0, 4.0, 56.0, 56.0),
+            radii: aqua_graph::paint::rounded::Radii {
+                top_left: 12.0,
+                top_right: 12.0,
+                bottom_right: 0.0,
+                bottom_left: 12.0,
+            },
+        },
+        quad_at(0.0, 0.0),
+        PaintCommand::PopClip,
+    ]);
+    assert_eq!(validate(&reaching), Ok(()));
+    assert_eq!(reaching.textures.len(), 1);
+}
+
+#[test]
 fn rounded_clip_with_no_radius_is_a_plain_clip() {
     let plan = plan(&[
         PaintCommand::PushRoundedClip {

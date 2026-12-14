@@ -300,3 +300,16 @@ pub fn to_rgba8(layer: &Layer) -> Vec<u8> {
         .flat_map(|pixel| pixel.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8))
         .collect()
 }
+
+pub fn to_straight_rgba8(layer: &Layer) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(layer.pixels.len() * 4);
+    for &[r, g, b, a] in &layer.pixels {
+        let color = match a {
+            0.0 => TRANSPARENT,
+            1.0 => [r, g, b, a],
+            _ => [r / a, g / a, b / a, a],
+        };
+        bytes.extend(color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8));
+    }
+    bytes
+}

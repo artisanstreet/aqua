@@ -6,8 +6,6 @@ use aqua_core::{
     InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
     PointerKind, ScrollDelta,
 };
-use aqua_gpu_webgpu::WebGpu;
-use aqua_graph::Extent;
 use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
@@ -15,15 +13,19 @@ use web_sys::{
     Window,
 };
 
-use crate::render::{host::GpuFrames, lower::Lowering};
+use crate::render::lower::Lowering;
 use crate::zoom::NativeChrome;
 use crate::{Application, Aqua};
 
 mod access;
 mod clipboard;
+mod renderer;
+mod viewport;
 mod window;
 
 use access::{DomMirror, MirrorHandle};
+use renderer::Renderer;
+use viewport::{Density, Viewport};
 
 pub struct BrowserApp<A: Application> {
     state: Rc<RefCell<State<A>>>,
@@ -44,29 +46,13 @@ struct State<A> {
     mirror: MirrorHandle,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Viewport {
-    logical: LogicalSize,
-    scale: f64,
-    physical: Extent,
-}
-
 impl Viewport {
-    fn measure(browser: &Window, canvas: &HtmlCanvasElement) -> Self {
+    fn measure(browser: &Window, canvas: &HtmlCanvasElement, density: Density) -> Self {
         let logical = LogicalSize::new(
             canvas.client_width().max(1) as f64,
             canvas.client_height().max(1) as f64,
         );
-        let scale = browser.device_pixel_ratio().max(1.0);
-        let physical = Extent::new(
-            (logical.width * scale).round() as u32,
-            (logical.height * scale).round() as u32,
-        );
-        Self {
-            logical,
-            physical,
-            scale,
-        }
+        Self::new(logical, browser.device_pixel_ratio(), density)
     }
 
     fn apply(self, canvas: &HtmlCanvasElement) {
@@ -77,7 +63,7 @@ impl Viewport {
 
 impl<A: Application> State<A> {
     fn tick(&mut self) {
-        let next = Viewport::measure(&self.browser, &self.canvas);
+        let next = Viewport::measure(&self.browser, &self.canvas, self.viewport.density);
         if next != self.viewport {
             next.apply(&self.canvas);
             if self.viewport.scale != next.scale {
@@ -145,24 +131,19 @@ pub struct PreparedCanvas {
     browser: Window,
     canvas: HtmlCanvasElement,
     viewport: Viewport,
-    gpu: WebGpu,
-    surface: aqua_protocol::SurfaceId,
+    renderer: Renderer,
 }
 
 pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValue> {
     let browser =
         web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
-    let viewport = Viewport::measure(&browser, &canvas);
-    viewport.apply(&canvas);
     canvas.set_tab_index(0);
-    let mut gpu = WebGpu::new(canvas.clone()).await.map_err(js_error)?;
-    let surface = gpu.attach_canvas(viewport.physical).map_err(js_error)?;
+    let (viewport, renderer) = Renderer::prepare(&browser, &canvas).await?;
     Ok(PreparedCanvas {
         browser,
         canvas,
         viewport,
-        gpu,
-        surface,
+        renderer,
     })
 }
 
@@ -186,8 +167,7 @@ impl PreparedCanvas {
             browser,
             canvas,
             viewport,
-            gpu,
-            surface,
+            renderer,
         } = self;
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
@@ -210,22 +190,13 @@ impl PreparedCanvas {
         let attached = aqua.attach_render(
             id,
             Box::new(move |context| {
-                Box::new(move || {
-                    Ok(Box::new(GpuFrames::new(
-                        gpu,
-                        surface,
-                        extent,
-                        Lowering::new(fonts, runs),
-                        context.externals,
-                        context.stats,
-                    )))
-                })
+                Box::new(move || Ok(renderer.frames(extent, Lowering::new(fonts, runs), context)))
             }),
             Duration::from_nanos(16_666_667),
         );
         if !attached {
             return Err(JsValue::from_str(
-                "Aqua could not attach the WebGPU renderer",
+                "Aqua could not attach the browser renderer",
             ));
         }
         aqua.dispatch_start(&mut app, id);

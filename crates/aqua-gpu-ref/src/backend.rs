@@ -13,9 +13,12 @@ use crate::kernels::Kernels;
 use crate::raster::{to_rgba8, Layer};
 use crate::sprites::{TextureError, Textures};
 
+type Presenter = Box<dyn FnMut(&Layer) -> Result<(), GpuError> + Send + Sync>;
+
 struct Surface {
     extent: Extent,
     pixels: Option<Layer>,
+    presenter: Option<Presenter>,
 }
 
 pub struct RefBackend {
@@ -58,6 +61,19 @@ impl RefBackend {
         }
     }
 
+    pub fn create_presented_surface(
+        &mut self,
+        extent: Extent,
+        present: impl FnMut(&Layer) -> Result<(), GpuError> + Send + Sync + 'static,
+    ) -> Result<SurfaceId, GpuError> {
+        let id = self.create_surface(SurfaceTarget::Offscreen(extent))?;
+        self.surfaces
+            .get_mut(&id)
+            .expect("invariant: a new reference surface is registered")
+            .presenter = Some(Box::new(present));
+        Ok(id)
+    }
+
     pub fn kernels_mut(&mut self) -> &mut Kernels {
         &mut self.kernels
     }
@@ -91,6 +107,7 @@ impl GpuBackend for RefBackend {
                     Surface {
                         extent,
                         pixels: None,
+                        presenter: None,
                     },
                 );
                 Ok(id)
@@ -146,10 +163,18 @@ impl GpuBackend for RefBackend {
         surface: SurfaceId,
         _hint: PresentHint,
     ) -> Result<PresentTimes, GpuError> {
-        match self.surfaces.contains_key(&surface) {
-            true => Ok(PresentTimes::default()),
-            false => Err(GpuError::UnknownSurface(surface)),
+        let entry = self
+            .surfaces
+            .get_mut(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        if let Some(present) = entry.presenter.as_mut() {
+            let pixels = entry
+                .pixels
+                .as_ref()
+                .ok_or_else(|| GpuError::DeviceFailure("surface has no executed frame".into()))?;
+            present(pixels)?;
         }
+        Ok(PresentTimes::default())
     }
 
     fn recover(&mut self) -> Result<RecoveryReport, GpuError> {

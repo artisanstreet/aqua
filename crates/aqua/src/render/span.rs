@@ -318,6 +318,10 @@ pub fn replay(
                 rect: moved(*rect, dx, dy),
                 radius: *radius,
             }),
+            PaintCommand::PushCornerClip { rect, radii } => Some(PaintCommand::PushCornerClip {
+                rect: moved(*rect, dx, dy),
+                radii: *radii,
+            }),
             PaintCommand::PushMask { bounds, tiles } => Some(PaintCommand::PushMask {
                 bounds: moved(*bounds, dx, dy),
                 tiles: tiles

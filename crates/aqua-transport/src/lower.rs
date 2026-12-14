@@ -1,4 +1,5 @@
 use aqua_core::{DisplayItem, Oklch, Rect, Size};
+use aqua_graph::paint::rounded::Radii;
 use aqua_graph::{PaintCommand, Quad, Shadow, ShadowCast, ToneCurve};
 use aqua_protocol::{FrameReport, Instant, UploadBatch};
 use aqua_scene::Scene;
@@ -220,10 +221,13 @@ impl State {
                     layer.color,
                 ),
             },
-            DisplayItem::PushClip { bounds, .. }
-            | DisplayItem::PushRoundedClip { bounds, .. }
-            | DisplayItem::PushPathClip { bounds, .. }
-            | DisplayItem::PushContentMask { bounds } => {
+            DisplayItem::PushClip { bounds, radius } => {
+                self.push(Radii::uniform(radius * self.scale).clip(self.device(*bounds)));
+            }
+            DisplayItem::PushRoundedClip { bounds, corners } => {
+                self.push(Radii::scaled(*corners, self.scale).clip(self.device(*bounds)));
+            }
+            DisplayItem::PushPathClip { bounds, .. } | DisplayItem::PushContentMask { bounds } => {
                 let rect = self.device(*bounds);
                 self.push(PaintCommand::PushClip(rect));
             }

@@ -1,8 +1,11 @@
+pub mod rounded;
+
 use std::ops::Deref;
 use std::sync::Arc;
 
 use aqua_core::{geometry::Rect, Oklch};
 
+use self::rounded::{pieces, Radii};
 use crate::analysis::{intersect, union};
 use crate::blur::{blur_chain, BlurRequest};
 use crate::graph::{PlanLimits, RenderGraph};
@@ -168,6 +171,10 @@ pub enum PaintCommand {
         rect: Rect,
         radius: f32,
     },
+    PushCornerClip {
+        rect: Rect,
+        radii: Radii,
+    },
     PushMask {
         bounds: Rect,
         tiles: Vec<BlurMask>,
@@ -232,7 +239,7 @@ enum Node {
     Clip(Rect, Vec<Node>),
     RoundedClip {
         rect: Rect,
-        radius: f32,
+        radii: Radii,
         children: Vec<Node>,
     },
     Masked {
@@ -250,7 +257,7 @@ enum Node {
 
 enum Frame {
     Clip(Rect),
-    RoundedClip { rect: Rect, radius: f32 },
+    RoundedClip { rect: Rect, radii: Radii },
     Masked { bounds: Rect, tiles: Vec<BlurMask> },
     Group(f32),
     Effect { bounds: Rect, effect: Effect },
@@ -319,7 +326,14 @@ fn parse(commands: &[PaintCommand]) -> Result<Vec<Node>, PlanError> {
             PaintCommand::PushRoundedClip { rect, radius } => stack.push((
                 Some(Frame::RoundedClip {
                     rect: *rect,
-                    radius: *radius,
+                    radii: Radii::uniform(*radius),
+                }),
+                Vec::new(),
+            )),
+            PaintCommand::PushCornerClip { rect, radii } => stack.push((
+                Some(Frame::RoundedClip {
+                    rect: *rect,
+                    radii: *radii,
                 }),
                 Vec::new(),
             )),
@@ -358,11 +372,11 @@ fn parse(commands: &[PaintCommand]) -> Result<Vec<Node>, PlanError> {
                 let (frame, children) = stack.pop().ok_or(PlanError::UnbalancedPop)?;
                 match frame {
                     Some(Frame::Clip(rect)) => push(&mut stack, Node::Clip(rect, children)),
-                    Some(Frame::RoundedClip { rect, radius }) => push(
+                    Some(Frame::RoundedClip { rect, radii }) => push(
                         &mut stack,
                         Node::RoundedClip {
                             rect,
-                            radius,
+                            radii,
                             children,
                         },
                     ),
@@ -484,13 +498,14 @@ const CORNER_SPLIT_MIN_PIXELS: f32 = 65536.0;
 
 struct CornerSplit {
     bands: [Rect; 3],
-    corners: [Rect; 4],
+    corners: [(Rect, f32); 4],
 }
 
-fn corner_split(rect: Rect, radius: f32, bounded: Rect) -> Option<CornerSplit> {
+fn corner_split(rect: Rect, radii: Radii, bounded: Rect) -> Option<CornerSplit> {
     if bounded.w * bounded.h < CORNER_SPLIT_MIN_PIXELS {
         return None;
     }
+    let radius = radii.max();
     let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
     let inner_left = (left + radius).ceil();
     let inner_top = (top + radius).ceil();
@@ -503,12 +518,114 @@ fn corner_split(rect: Rect, radius: f32, bounded: Rect) -> Option<CornerSplit> {
             Rect::from_edges(inner_left, inner_bottom, inner_right, bottom),
         ],
         corners: [
-            Rect::from_edges(left, top, inner_left, inner_top),
-            Rect::from_edges(inner_right, top, right, inner_top),
-            Rect::from_edges(left, inner_bottom, inner_left, bottom),
-            Rect::from_edges(inner_right, inner_bottom, right, bottom),
+            (
+                Rect::from_edges(left, top, inner_left, inner_top),
+                radii.top_left,
+            ),
+            (
+                Rect::from_edges(inner_right, top, right, inner_top),
+                radii.top_right,
+            ),
+            (
+                Rect::from_edges(left, inner_bottom, inner_left, bottom),
+                radii.bottom_left,
+            ),
+            (
+                Rect::from_edges(inner_right, inner_bottom, right, bottom),
+                radii.bottom_right,
+            ),
         ],
     })
+}
+
+const CURVE_COVERAGE: f32 = 0.5;
+const NESTING_SLACK: f32 = 0.01;
+
+fn reaches_corners(children: &[Node], bounded: Rect, rect: Rect, radii: Radii) -> bool {
+    spills(children, Some(bounded), rect, radii)
+}
+
+fn spills(nodes: &[Node], clip: Option<Rect>, rect: Rect, radii: Radii) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Leaf(leaf) => leaf_spills(leaf, clip, rect, radii),
+        Node::Clip(inner, children)
+        | Node::Masked {
+            bounds: inner,
+            children,
+            ..
+        } => clipped(*inner, clip).is_some_and(|next| spills(children, Some(next), rect, radii)),
+        Node::RoundedClip {
+            rect: inner,
+            radii: inner_radii,
+            children,
+        } => {
+            let smallest = inner_radii
+                .top_left
+                .min(inner_radii.top_right)
+                .min(inner_radii.bottom_right)
+                .min(inner_radii.bottom_left);
+            !nests_inside(*inner, smallest, rect, radii)
+                && clipped(*inner, clip)
+                    .is_some_and(|next| spills(children, Some(next), rect, radii))
+        }
+        Node::Group(_, children) => spills(children, clip, rect, radii),
+        Node::Effect { bounds, .. } => {
+            clipped(*bounds, clip).is_some_and(|area| outside_curve(area, rect, radii))
+        }
+    })
+}
+
+fn leaf_spills(leaf: &Leaf, clip: Option<Rect>, rect: Rect, radii: Radii) -> bool {
+    let shaped = match leaf {
+        Leaf::Quad(quad, _, linear) if linear.is_identity() => Some((quad.bounds, quad.radius)),
+        Leaf::Image(image, linear) if linear.is_identity() => Some((image.bounds, image.radius)),
+        _ => None,
+    };
+    if shaped.is_some_and(|(bounds, radius)| nests_inside(bounds, radius, rect, radii)) {
+        return false;
+    }
+    leaf_bounds(leaf)
+        .and_then(|bounds| clipped(bounds, clip))
+        .is_some_and(|unit| outside_curve(unit, rect, radii))
+}
+
+fn nests_inside(bounds: Rect, radius: f32, rect: Rect, radii: Radii) -> bool {
+    let effective = radius.min(bounds.w * 0.5).min(bounds.h * 0.5);
+    bounds.x >= rect.x - NESTING_SLACK
+        && bounds.y >= rect.y - NESTING_SLACK
+        && bounds.right() <= rect.right() + NESTING_SLACK
+        && bounds.bottom() <= rect.bottom() + NESTING_SLACK
+        && effective + NESTING_SLACK >= radii.max()
+}
+
+fn outside_curve(unit: Rect, rect: Rect, radii: Radii) -> bool {
+    let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
+    let beyond = |point: [f32; 2], center: [f32; 2], toward: [f32; 2], radius: f32| {
+        let dx = (point[0] - center[0]) * toward[0];
+        let dy = (point[1] - center[1]) * toward[1];
+        dx > 0.0 && dy > 0.0 && dx.hypot(dy) > radius - CURVE_COVERAGE
+    };
+    beyond(
+        [unit.x, unit.y],
+        [left + radii.top_left, top + radii.top_left],
+        [-1.0, -1.0],
+        radii.top_left,
+    ) || beyond(
+        [unit.right(), unit.y],
+        [right - radii.top_right, top + radii.top_right],
+        [1.0, -1.0],
+        radii.top_right,
+    ) || beyond(
+        [unit.right(), unit.bottom()],
+        [right - radii.bottom_right, bottom - radii.bottom_right],
+        [1.0, 1.0],
+        radii.bottom_right,
+    ) || beyond(
+        [unit.x, unit.bottom()],
+        [left + radii.bottom_left, bottom - radii.bottom_left],
+        [-1.0, 1.0],
+        radii.bottom_left,
+    )
 }
 
 fn backdrops(nodes: &[Node], clip: Option<Rect>, out: &mut Vec<Rect>) {
@@ -745,9 +862,9 @@ impl Emitter {
             }
             Node::RoundedClip {
                 rect,
-                radius,
+                radii,
                 children,
-            } => self.rounded_clip(*rect, *radius, children, context),
+            } => self.rounded_clip(*rect, *radii, children, context),
             Node::Masked {
                 bounds,
                 tiles,
@@ -897,14 +1014,25 @@ impl Emitter {
         );
     }
 
-    fn rounded_clip(&mut self, rect: Rect, radius: f32, children: &[Node], context: Context) {
-        if radius <= BLUR_EPSILON {
-            return self.node(&Node::Clip(rect, children.to_vec()), context);
-        }
+    fn rounded_clip(&mut self, rect: Rect, radii: Radii, children: &[Node], context: Context) {
         let Some(bounded) = clipped(rect, context.clip) else {
             return;
         };
-        let split = corner_split(rect, radius, bounded)
+        let radius = radii.max();
+        if radius <= BLUR_EPSILON
+            || (bounded.x >= rect.x + radius && bounded.right() <= rect.right() - radius)
+            || (bounded.y >= rect.y + radius && bounded.bottom() <= rect.bottom() - radius)
+            || !reaches_corners(children, bounded, rect, radii)
+        {
+            return self.emit(
+                children,
+                Context {
+                    clip: Some(bounded),
+                    ..context
+                },
+            );
+        }
+        let split = corner_split(rect, radii, bounded)
             .filter(|split| backdrops_inside(children, Some(bounded), split.bands[1]));
         match split {
             Some(split) => {
@@ -919,25 +1047,25 @@ impl Emitter {
                         );
                     }
                 });
-                split.corners.into_iter().for_each(|corner| {
+                for (corner, radius) in split.corners {
                     if let Some(clip) = clipped(corner, context.clip) {
-                        self.rounded_layer(
-                            rect,
-                            radius,
-                            children,
-                            Context {
-                                clip: Some(clip),
-                                ..context
-                            },
-                        );
+                        let part = Context {
+                            clip: Some(clip),
+                            ..context
+                        };
+                        if radius <= BLUR_EPSILON || !spills(children, Some(clip), rect, radii) {
+                            self.emit(children, part);
+                        } else {
+                            self.rounded_layer(rect, Radii::uniform(radius), children, part);
+                        }
                     }
-                });
+                }
             }
-            None => self.rounded_layer(rect, radius, children, context),
+            None => self.rounded_layer(rect, radii, children, context),
         }
     }
 
-    fn rounded_layer(&mut self, rect: Rect, radius: f32, children: &[Node], context: Context) {
+    fn rounded_layer(&mut self, rect: Rect, radii: Radii, children: &[Node], context: Context) {
         let Some(bounded) = clipped(rect, context.clip) else {
             return;
         };
@@ -955,24 +1083,25 @@ impl Emitter {
         if !self.written(layer) {
             return;
         }
-        self.draw(
-            PassKind::Images {
-                instances: vec![ImageInstance {
+        let instances = pieces(rect, radii, 1.0)
+            .into_iter()
+            .filter_map(|piece| {
+                let shown = clipped(region.rect, piece.clip)?;
+                Some(ImageInstance {
                     source: layer,
-                    bounds: context.local(region.rect),
-                    texels: region.extent.bounds(),
+                    bounds: context.local(shown),
+                    texels: inner.local(shown),
                     radius: 0.0,
                     opacity: context.opacity,
                     clip: Some(context.local(rect)),
-                    clip_radius: radius,
+                    clip_radius: piece.radius,
                     blend,
                     linear: Linear2::IDENTITY,
                     mask: None,
-                }],
-            },
-            vec![layer],
-            context.target,
-        );
+                })
+            })
+            .collect();
+        self.draw(PassKind::Images { instances }, vec![layer], context.target);
     }
 
     fn seeded(&mut self, layer: TextureRef, region: PixelRegion, context: Context) -> Context {

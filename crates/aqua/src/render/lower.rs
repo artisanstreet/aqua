@@ -2600,20 +2600,13 @@ impl Lowering {
     }
 
     fn push_clip(&mut self, walk: &mut Walk, rect: Rect, radii: Radii) {
-        let fitted = radii.fitted(rect);
-        let radius = fitted.max();
+        let rect = if radii.max() > 0.0 {
+            snapped(rect)
+        } else {
+            rect
+        };
         walk.open_clip(rect);
-        match radius >= 0.75 {
-            true => {
-                walk.note(match fitted.is_uniform() {
-                    true => Fidelity::Exact,
-                    false => Fidelity::Approximated,
-                });
-                walk.out
-                    .push(PaintCommand::PushRoundedClip { rect, radius });
-            }
-            false => walk.out.push(PaintCommand::PushClip(rect)),
-        }
+        walk.out.push(radii.clip(rect));
     }
 
     fn emit_text(
@@ -3894,6 +3887,10 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                     rect: Rect::transform(*rect, lift),
                     radius: *radius * scale,
                 })
+            }
+            PaintCommand::PushCornerClip { rect, radii } => {
+                approximated += 1;
+                Some(radii.scale(scale).clip(Rect::transform(*rect, lift)))
             }
             PaintCommand::PushMask { bounds, tiles } => {
                 approximated += 1;

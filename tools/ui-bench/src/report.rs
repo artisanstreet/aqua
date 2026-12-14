@@ -1,5 +1,6 @@
-use crate::{measure::Trial, Args};
+use crate::{measure::Trial, Args, Framework, Run};
 use anyhow::{ensure, Context, Result};
+use serde::Serialize;
 use serde_json::json;
 use std::fmt::Write;
 use std::fs;
@@ -54,28 +55,102 @@ fn output(command: &mut Command) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-pub fn save(args: &Args, trials: &[Trial]) -> Result<()> {
-    let launches = match args.trials {
+#[derive(Serialize)]
+struct Size {
+    framework: Framework,
+    bytes: u64,
+    tar_gzip_bytes: u64,
+}
+
+fn launches(count: u32) -> String {
+    match count {
         1 => "one measured launch".to_owned(),
         n => format!("{n} measured launches"),
+    }
+}
+
+fn distribution(run: &Run, framework: Framework, metric: fn(&Trial) -> f64) -> String {
+    let values = run
+        .trials
+        .iter()
+        .filter(|t| t.framework == framework)
+        .map(metric);
+    format!(
+        "{:.1} ({:.1}–{:.1})",
+        percentile(values.clone(), 0.5),
+        percentile(values.clone(), 0.25),
+        percentile(values, 0.75),
+    )
+}
+
+pub fn save(args: &Args, runs: &[Run]) -> Result<()> {
+    let mut sizes = Vec::new();
+    for &framework in &args.frameworks {
+        sizes.push(Size {
+            framework,
+            bytes: bytes(framework.payload())?,
+            tar_gzip_bytes: compressed(framework.payload())?,
+        });
+    }
+    for run in runs {
+        save_run(&run.config, &run.trials, &sizes)?;
+    }
+    let [warm, high, fresh] = runs else {
+        return Ok(());
     };
+    let mut report = format!(
+        "# Desktop UI comparison\n\nEach program gets {} per condition. The three conditions run consecutively for each program. The order of programs and conditions rotates. Values show the median and the middle 50% of trials. Startup uses a 60 Hz display. Updates/s counts distinct displayed samples and includes time to finish queued work.\n\n",
+        launches(args.trials)
+    );
+    writeln!(report, "| Program | New profile ms | Warm profile ms | 60 Hz updates/s | 120 Hz updates/s | Shipped MiB |")?;
+    writeln!(report, "|---|---:|---:|---:|---:|---:|")?;
+    for size in &sizes {
+        let framework = size.framework;
+        writeln!(
+            report,
+            "| {} | {} | {} | {} | {} | {:.2} |",
+            framework.name(),
+            distribution(fresh, framework, |t| t.startup_ms),
+            distribution(warm, framework, |t| t.startup_ms),
+            distribution(warm, framework, |t| t.stream.fps()),
+            distribution(high, framework, |t| t.stream.fps()),
+            size.bytes as f64 / 1048576.0,
+        )?;
+    }
+    writeln!(report, "\nShipped size includes Electron’s runtime and excludes system libraries such as WebKitGTK. Each detailed report includes input latency, frame pacing, CPU, proportional memory and compressed sizes.\n")?;
+    for run in runs {
+        let folder = run.config.out.strip_prefix(&args.out)?.display();
+        let profile = if run.config.fresh_profile {
+            "new"
+        } else {
+            "warm"
+        };
+        writeln!(report, "- [{} Hz, {profile} profile]({folder}/report.md) · [Raw JSON]({folder}/measurements.json)", run.config.hz)?;
+    }
+    fs::write(args.out.join("report.md"), &report)?;
+    print!("{report}");
+    Ok(())
+}
+
+fn save_run(args: &Args, trials: &[Trial], sizes: &[Size]) -> Result<()> {
+    let launches = launches(args.trials);
     let mut report = format!(
         "# Desktop UI benchmark\n\nEach framework gets one warmup and {launches}. Each run renders a {} × {} service monitor on a {} Hz virtual display. A click advances {} rows of {} cells and updates their request rates, latencies and the sample counter.\n\n",
         scene::WIDTH, scene::HEIGHT, args.hz, scene::SERVICES.len(), scene::COLUMNS
     );
-    let mut sizes = Vec::new();
+    if args.suite {
+        writeln!(report, "Each program runs all three conditions in succession. Every round rotates the program order and the order of conditions. The JSON launch numbers give the overall sequence across all three reports.\n")?;
+    }
     writeln!(report, "| Framework | Startup ms | Idle PSS MiB | Active PSS MiB | Idle CPU % | Active CPU % | Updates/s | Shipped MiB | .tar.gz MiB |")?;
     writeln!(report, "|---|---:|---:|---:|---:|---:|---:|---:|---:|")?;
     let mut timing = String::from("| Framework | P95 startup ms | Click to commit ms | Click to display ms | P95 click ms | P95 frame gap ms | Final update ms | Skipped % | Late wakes % |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
-    for &framework in &args.frameworks {
+    for size in sizes {
+        let framework = size.framework;
         let rows = trials
             .iter()
             .filter(|row| row.framework == framework)
             .collect::<Vec<_>>();
         let median = |metric: fn(&Trial) -> f64| percentile(rows.iter().copied().map(metric), 0.5);
-        let size = bytes(framework.payload())?;
-        let gzip = compressed(framework.payload())?;
-        sizes.push(json!({ "framework": framework, "bytes": size, "tar_gzip_bytes": gzip }));
         writeln!(
             report,
             "| {} | {:.1} | {:.1} | {:.1} | {:.2} | {:.1} | {:.1} | {:.2} | {:.2} |",
@@ -86,8 +161,8 @@ pub fn save(args: &Args, trials: &[Trial]) -> Result<()> {
             median(|t| t.idle.cpu_percent),
             median(|t| t.active.cpu_percent),
             median(|t| t.stream.fps()),
-            size as f64 / 1048576.0,
-            gzip as f64 / 1048576.0,
+            size.bytes as f64 / 1048576.0,
+            size.tar_gzip_bytes as f64 / 1048576.0,
         )?;
         let commit = rows
             .iter()

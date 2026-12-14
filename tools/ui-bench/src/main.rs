@@ -7,6 +7,7 @@ use fakeland::LaunchSpec;
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
+use ui_bench::schedule::schedule;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize)]
 enum Framework {
@@ -49,7 +50,7 @@ impl Framework {
     }
 }
 
-#[derive(Parser, Serialize)]
+#[derive(Clone, Parser, Serialize)]
 #[command(about = "Measure service monitor performance on an isolated Wayland display")]
 struct Args {
     #[arg(
@@ -73,6 +74,12 @@ struct Args {
     software: bool,
     #[arg(
         long,
+        conflicts_with_all = ["hz", "fresh_profile"],
+        help = "Interleave 60 Hz and 120 Hz warm profiles with 60 Hz new profiles"
+    )]
+    suite: bool,
+    #[arg(
+        long,
         help = "Start each launch with new XDG config, data and cache directories"
     )]
     fresh_profile: bool,
@@ -89,9 +96,35 @@ struct Args {
     out: PathBuf,
 }
 
+impl Args {
+    fn conditions(&self) -> Vec<Self> {
+        if !self.suite {
+            return vec![self.clone()];
+        }
+        [
+            (60, false, "warm-60"),
+            (120, false, "warm-120"),
+            (60, true, "fresh-60"),
+        ]
+        .into_iter()
+        .map(|(hz, fresh_profile, folder)| Self {
+            hz,
+            fresh_profile,
+            out: self.out.join(folder),
+            ..self.clone()
+        })
+        .collect()
+    }
+}
+
+struct Run {
+    config: Args,
+    trials: Vec<measure::Trial>,
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
-    let mut order = args.frameworks.clone();
+    let order = &args.frameworks;
     ensure!(!order.is_empty(), "choose at least one framework");
     for (index, framework) in order.iter().enumerate() {
         ensure!(!order[..index].contains(framework), "duplicate framework");
@@ -101,37 +134,52 @@ fn main() -> Result<()> {
             framework.name()
         );
     }
-    let mut profiles = tempfile::tempdir()?;
-    let mut trials = Vec::new();
-    fs::create_dir_all(&args.out)?;
-    for round in 0..=args.trials {
-        if args.fresh_profile && round > 0 {
-            profiles = tempfile::tempdir()?;
-        }
-        for &framework in &order {
-            let name = framework.name();
-            let out = args.out.join(name.to_lowercase()).join(round.to_string());
-            let profile = profiles.path().join(name);
-            fs::create_dir_all(&profile)?;
-            eprintln!("{name}  {round}/{}", args.trials);
-            let trial = measure::run(framework, round, &args, &profile, &out)
-                .with_context(|| format!("{name} trial {round}"))?;
-            eprintln!(
-                "  {:.1} ms startup, {:.1} MiB idle, {:.1} fps, {}/{} late wakes",
-                trial.startup_ms,
-                trial.idle.pss_mib,
-                trial.stream.fps(),
-                trial.late_wakes,
-                trial.wakes
-            );
-            fs::write(out.join("trial.json"), serde_json::to_vec(&trial)?)?;
-            if round > 0 {
-                trials.push(trial);
-            }
-        }
+    let profiles = tempfile::tempdir()?;
+    let mut runs: Vec<_> = args
+        .conditions()
+        .into_iter()
+        .map(|config| Run {
+            config,
+            trials: Vec::new(),
+        })
+        .collect();
+    for slot in schedule(order.len(), runs.len(), args.trials) {
+        let Run { config, trials } = &mut runs[slot.condition];
+        let framework = order[slot.program];
+        let name = framework.name();
+        let round = slot.round;
+        let out = config.out.join(name.to_lowercase()).join(round.to_string());
+        let fresh = config.fresh_profile.then(tempfile::tempdir).transpose()?;
+        let profile = fresh
+            .as_ref()
+            .unwrap_or(&profiles)
+            .path()
+            .join(slot.condition.to_string())
+            .join(name);
+        fs::create_dir_all(&profile)?;
+        let mode = if config.fresh_profile {
+            "new"
+        } else {
+            "reused"
+        };
+        eprintln!(
+            "{name} {} Hz {mode} profile  {round}/{}",
+            config.hz, args.trials
+        );
+        let trial = measure::run(framework, slot, config, &profile, &out)
+            .with_context(|| format!("{name} {mode} profile at {} Hz, trial {round}", config.hz))?;
+        eprintln!(
+            "  {:.1} ms startup, {:.1} MiB idle, {:.1} updates/s, {}/{} late wakes",
+            trial.startup_ms,
+            trial.idle.pss_mib,
+            trial.stream.fps(),
+            trial.late_wakes,
+            trial.wakes
+        );
+        fs::write(out.join("trial.json"), serde_json::to_vec(&trial)?)?;
         if round > 0 {
-            order.rotate_left(1);
+            trials.push(trial);
         }
     }
-    report::save(&args, &trials)
+    report::save(&args, &runs)
 }

@@ -15,10 +15,12 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 use ui_bench::metrics::{frames, usage, Frames, StreamEnd, Usage};
 use ui_bench::pixels;
+use ui_bench::schedule::Slot;
 
 #[derive(Serialize)]
 pub struct Trial {
     pub framework: Framework,
+    pub launch: usize,
     pub round: u32,
     pub startup_ms: f64,
     pub idle: Usage,
@@ -230,11 +232,12 @@ fn drive(
 
 pub fn run(
     framework: Framework,
-    round: u32,
+    slot: Slot,
     args: &Args,
     profile: &Path,
     out: &Path,
 ) -> Result<Trial> {
+    let round = slot.round;
     fs::create_dir_all(out)?;
     let portals = profile.join("config/xdg-desktop-portal");
     fs::create_dir_all(&portals)?;
@@ -331,6 +334,7 @@ pub fn run(
         fs::write(out.join("final.png"), image.encode_png()?)?;
         Ok(Trial {
             framework,
+            launch: slot.launch,
             round,
             startup_ms,
             idle,

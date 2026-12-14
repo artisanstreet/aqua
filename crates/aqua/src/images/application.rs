@@ -342,7 +342,7 @@ impl ImageState {
         now: Instant,
     ) -> (usize, Option<Instant>) {
         match data {
-            Data::Still(_) | Data::Monochrome(_) => (0, None),
+            Data::Still(_) | Data::VideoFrame(_) | Data::Monochrome(_) => (0, None),
             Data::Animation(animation) => {
                 if let Some(node) = self.preview_layers.get(&id) {
                     let instance = self.preview_instances.get_mut(node).unwrap();

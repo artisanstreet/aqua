@@ -163,6 +163,7 @@ struct Lease {
 #[derive(Clone)]
 enum Data {
     Still(Arc<DecodedImage>),
+    VideoFrame(Arc<DecodedImage>),
     Monochrome(Arc<MonochromeImage>),
     Animation(Arc<Animation>),
 }
@@ -170,6 +171,7 @@ enum Data {
 impl Data {
     fn animation_bytes(&self) -> u64 {
         match self {
+            Self::VideoFrame(_) => self.bytes(),
             Self::Animation(animation) => animation.bytes(),
             Self::Still(_) | Self::Monochrome(_) => 0,
         }
@@ -185,7 +187,7 @@ impl Data {
                 .all(|pixel| pixel[3] == 255)
         };
         match self {
-            Self::Still(image) => opaque(image),
+            Self::Still(image) | Self::VideoFrame(image) => opaque(image),
             Self::Monochrome(image) => {
                 let (width, height) = image.dimensions();
                 (0..height).all(|y| {
@@ -198,14 +200,14 @@ impl Data {
 
     fn bytes(&self) -> u64 {
         match self {
-            Self::Still(image) => image.pixels().len() as u64,
+            Self::Still(image) | Self::VideoFrame(image) => image.pixels().len() as u64,
             Self::Monochrome(image) => image.bytes() as u64,
             Self::Animation(animation) => animation.bytes(),
         }
     }
     fn dimensions(&self, frame: usize) -> (u32, u32) {
         let image = match self {
-            Self::Still(image) => image.as_ref(),
+            Self::Still(image) | Self::VideoFrame(image) => image.as_ref(),
             Self::Monochrome(image) => return image.dimensions(),
             Self::Animation(animation) => return animation.frames()[frame].dimensions(),
         };
@@ -213,7 +215,7 @@ impl Data {
     }
     fn rgba(&self, frame: usize) -> Arc<[u8]> {
         match self {
-            Self::Still(image) => Arc::from(image.pixels()),
+            Self::Still(image) | Self::VideoFrame(image) => Arc::from(image.pixels()),
             Self::Monochrome(image) => image.expand(image.ink).into(),
             Self::Animation(animation) => animation.frames()[frame].rgba(),
         }
@@ -576,6 +578,9 @@ impl ImageAssets {
     pub fn insert(&self, image: DecodedImage) -> Result<ImageHandle, ImageAssetError> {
         self.insert_ready(Data::Still(Arc::new(image)))
     }
+    pub fn insert_video_frame(&self, image: DecodedImage) -> Result<ImageHandle, ImageAssetError> {
+        self.insert_ready(Data::VideoFrame(Arc::new(image)))
+    }
     pub fn insert_monochrome(
         &self,
         image: MonochromeImage,
@@ -584,6 +589,7 @@ impl ImageAssets {
     }
     fn insert_ready(&self, data: Data) -> Result<ImageHandle, ImageAssetError> {
         let bytes = data.bytes();
+        let animation_bytes = data.animation_bytes();
         let (id, wake) = {
             let mut state = lock(&self.state);
             if !state.fits(&data) {
@@ -597,6 +603,7 @@ impl ImageAssets {
                 false,
             )?;
             state.stats.decoded_bytes += bytes;
+            state.animation_bytes += animation_bytes;
             (id, state.wake.clone())
         };
         if let Some(wake) = wake {

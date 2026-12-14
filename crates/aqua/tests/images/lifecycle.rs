@@ -225,3 +225,32 @@ fn shared_assets_notify_each_live_subscriber_and_remove_closed_hosts() {
     assert_eq!(first.load(Ordering::Relaxed), 1);
     assert_eq!(second.load(Ordering::Relaxed), 2);
 }
+
+#[test]
+fn video_frames_share_the_animation_reserve_without_lending_it_to_stills() {
+    let assets = ImageAssets::new(ImageAssetBudget {
+        decoded_bytes: 8,
+        animation_reserve: 16,
+        ..Default::default()
+    });
+    let still = assets.insert(image()).unwrap();
+    let poster = assets.insert_video_frame(image()).unwrap();
+    let next = assets.insert_video_frame(image()).unwrap();
+    assert!(matches!(
+        assets.insert_video_frame(image()),
+        Err(ImageAssetError::OverBudget)
+    ));
+    drop(poster);
+    assert!(matches!(
+        assets.insert(image()),
+        Err(ImageAssetError::OverBudget)
+    ));
+    let replacement = assets.insert_video_frame(image()).unwrap();
+    drop((next, replacement));
+    assert!(matches!(
+        assets.insert(image()),
+        Err(ImageAssetError::OverBudget)
+    ));
+    drop(still);
+    assert_eq!(assets.stats().decoded_bytes, 0);
+}

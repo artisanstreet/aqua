@@ -1,0 +1,31 @@
+export CARGO_TARGET_DIR := justfile_directory() / "target"
+
+default:
+    just --list
+
+build: web
+    cargo build --release --locked -p aqua-bench
+    cargo build --release --locked -p gpui-bench
+    cargo build --release --locked -p tauri-bench
+    cargo build --release --locked --manifest-path rune/Cargo.toml --target-dir rune/target
+    cargo build --release --locked -p ui-bench
+
+web:
+    mkdir -p target
+    cd web && pnpm install --frozen-lockfile
+    cargo run --quiet --locked -p scene > target/layout.json
+    cd web && pnpm exec tsrs
+    cd web && pnpm exec vp build --base ./ --outDir ../target/web --emptyOutDir
+    cd web && pnpm exec install-electron
+    cd web && pnpm exec vp pack src/electron.ts --format cjs --deps.never-bundle electron --deps.always-bundle effect --out-dir ../target/host --minify
+    mkdir -p target/electron
+    rsync -a --delete --exclude=default_app.asar web/node_modules/electron/dist/ target/electron/
+    cp -a target/web target/electron/resources/app
+    cp target/host/electron.cjs target/electron/resources/app
+    printf '%s\n' '{"name":"service-activity","version":"0.1.0","main":"electron.cjs"}' > target/electron/resources/app/package.json
+
+bench *args: build
+    target/release/ui-bench {{args}}
+
+test:
+    cargo test --locked -p ui-bench -p scene

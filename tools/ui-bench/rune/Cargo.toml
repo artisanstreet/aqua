@@ -1,0 +1,22 @@
+[package]
+name = "rune-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "757067e9de7f1f176fe6e4bb83c684444b0f804d" }
+scene = { path = "../scene" }
+
+[workspace]
+
+[profile.release]
+strip = true
+
+[patch.crates-io]
+wgpu = { git = "https://github.com/anomalyco/rune", rev = "757067e9de7f1f176fe6e4bb83c684444b0f804d" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "757067e9de7f1f176fe6e4bb83c684444b0f804d" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "757067e9de7f1f176fe6e4bb83c684444b0f804d" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "757067e9de7f1f176fe6e4bb83c684444b0f804d" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "757067e9de7f1f176fe6e4bb83c684444b0f804d" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "757067e9de7f1f176fe6e4bb83c684444b0f804d" }

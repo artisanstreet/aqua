@@ -1,0 +1,12 @@
+{
+  "productName": "Service activity",
+  "version": "0.1.0",
+  "identifier": "com.artisanstreet.activity",
+  "build": { "frontendDist": "../target/web" },
+  "bundle": { "icon": ["../../../crates/aqua/examples/assets/sample_rgba.png"] },
+  "app": {
+    "windows": [
+      { "title": "Service activity", "width": 1024, "height": 720, "decorations": false }
+    ]
+  }
+}

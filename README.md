@@ -1,6 +1,6 @@
 <img src="assets/repo-banner/lwq50comgxqmien3t3345tdp.png" alt="Aqua" width="100%">
 
-**Aqua** *by Artisan Street* is a GPU-accelerated GUI framework in Rust built as a sans-IO state machine, using native platform support for text, input, accessibility, and windowing while letting you draw whatever you want everywhere else.
+**Aqua by Artisan Street** is a GPU-accelerated GUI framework in Rust built as a sans-IO state machine, using native platform support for text, input, accessibility, and windowing while letting you draw whatever you want everywhere else.
 
 ```rust
 use aqua::state::Scope;

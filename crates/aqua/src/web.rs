@@ -6,7 +6,6 @@ use aqua_core::{
     InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
     PointerKind, ScrollDelta,
 };
-use aqua_graph::Extent;
 use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
@@ -21,10 +20,12 @@ use crate::{Application, Aqua};
 mod access;
 mod clipboard;
 mod renderer;
+mod viewport;
 mod window;
 
 use access::{DomMirror, MirrorHandle};
-use renderer::{Density, Renderer};
+use renderer::Renderer;
+use viewport::{Density, Viewport};
 
 pub struct BrowserApp<A: Application> {
     state: Rc<RefCell<State<A>>>,
@@ -45,31 +46,13 @@ struct State<A> {
     mirror: MirrorHandle,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Viewport {
-    logical: LogicalSize,
-    scale: f64,
-    physical: Extent,
-    density: Density,
-}
-
 impl Viewport {
     fn measure(browser: &Window, canvas: &HtmlCanvasElement, density: Density) -> Self {
         let logical = LogicalSize::new(
             canvas.client_width().max(1) as f64,
             canvas.client_height().max(1) as f64,
         );
-        let scale = density.scale(browser);
-        let physical = Extent::new(
-            (logical.width * scale).round() as u32,
-            (logical.height * scale).round() as u32,
-        );
-        Self {
-            logical,
-            physical,
-            density,
-            scale,
-        }
+        Self::new(logical, browser.device_pixel_ratio(), density)
     }
 
     fn apply(self, canvas: &HtmlCanvasElement) {

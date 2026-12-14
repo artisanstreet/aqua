@@ -5,27 +5,12 @@ use aqua_protocol::{GpuError, SurfaceId};
 use wasm_bindgen::{Clamped, JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData, Window};
 
-use super::{js_error, Viewport};
+use super::{js_error, Density, Viewport};
 use crate::render::{
     host::{FrameTarget, GpuFrames},
     link::RenderContext,
     lower::Lowering,
 };
-
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Density {
-    Device,
-    Logical,
-}
-
-impl Density {
-    pub(super) fn scale(self, browser: &Window) -> f64 {
-        match self {
-            Self::Device => browser.device_pixel_ratio().max(1.0),
-            Self::Logical => 1.0,
-        }
-    }
-}
 
 pub(super) enum Renderer {
     WebGpu(Box<WebGpu>, SurfaceId),

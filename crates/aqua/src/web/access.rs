@@ -3,10 +3,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aqua_core::{NodeId, Rect, Role, SemanticNode};
-use aqua_protocol::{A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate};
+use aqua_graph::Extent;
+use aqua_protocol::{
+    A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate, LogicalSize,
+};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Document, Element, Event, HtmlCanvasElement, HtmlElement};
 
+use super::viewport::client_scale;
 use crate::runtime::AccessSink;
 
 const REFRESH_SECONDS: f64 = 0.25;
@@ -154,8 +158,13 @@ impl Mirror {
         let style = self.layer.style();
         style.set_property("left", &px(canvas.left()))?;
         style.set_property("top", &px(canvas.top()))?;
-        style.set_property("width", &px(canvas.width()))?;
-        style.set_property("height", &px(canvas.height()))?;
+        let pixels = Extent::new(self.canvas.width(), self.canvas.height());
+        let display = LogicalSize::new(canvas.width(), canvas.height());
+        let (x, y) = client_scale(display, pixels);
+        style.set_property("width", &px(f64::from(pixels.width)))?;
+        style.set_property("height", &px(f64::from(pixels.height)))?;
+        style.set_property("transform-origin", "0 0")?;
+        style.set_property("transform", &format!("scale({x}, {y})"))?;
         let nodes: HashMap<NodeId, &A11yNode> = update
             .nodes
             .iter()

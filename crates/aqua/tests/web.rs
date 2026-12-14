@@ -1,0 +1,25 @@
+#[path = "../src/web/viewport.rs"]
+mod viewport;
+
+use aqua_protocol::LogicalSize;
+use viewport::{client_scale, Density, Viewport};
+
+#[test]
+fn a_screen_reader_targets_the_same_button_on_retina_and_software_canvases() {
+    let portrait = LogicalSize::new(390.0, 844.0);
+    let landscape = LogicalSize::new(816.0, 280.0);
+    for density in [Density::Device, Density::Logical] {
+        for (size, ratio, x, y) in [
+            (portrait, 2.0, 298.5, 396.0),
+            (portrait, 3.0, 298.5, 396.0),
+            (landscape, 1.3125, 625.0, 235.0),
+        ] {
+            let viewport = Viewport::new(size, ratio, density);
+            let (sx, sy) = client_scale(size, viewport.physical);
+            let physical_x = (x * viewport.scale).round();
+            let physical_y = (y * viewport.scale).round();
+            assert!((physical_x * sx - x).abs() < 1.0);
+            assert!((physical_y * sy - y).abs() < 1.0);
+        }
+    }
+}

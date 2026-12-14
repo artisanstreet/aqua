@@ -73,6 +73,11 @@ struct Args {
     software: bool,
     #[arg(
         long,
+        help = "Start each launch with new XDG config, data and cache directories"
+    )]
+    fresh_profile: bool,
+    #[arg(
+        long,
         help = "Record the unscored warmup of each program to MP4 with FFmpeg"
     )]
     record: bool,
@@ -96,10 +101,13 @@ fn main() -> Result<()> {
             framework.name()
         );
     }
-    let profiles = tempfile::tempdir()?;
+    let mut profiles = tempfile::tempdir()?;
     let mut trials = Vec::new();
     fs::create_dir_all(&args.out)?;
     for round in 0..=args.trials {
+        if args.fresh_profile && round > 0 {
+            profiles = tempfile::tempdir()?;
+        }
         for &framework in &order {
             let name = framework.name();
             let out = args.out.join(name.to_lowercase()).join(round.to_string());

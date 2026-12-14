@@ -139,7 +139,12 @@ pub fn save(args: &Args, trials: &[Trial]) -> Result<()> {
     if args.software {
         writeln!(report, "The compositor uses Pixman. Clients request software rendering for OpenGL and Vulkan.\n")?;
     }
-    writeln!(report, "After the desktop settings portal responds, startup runs from process launch to the first presentation with verified content. Each round starts a new process with the same warmed profile per framework. The first framework rotates each round.\n")?;
+    let profile = if args.fresh_profile {
+        "Every launch gets new XDG config, data and cache directories. The system file cache stays warm."
+    } else {
+        "Each framework reuses its own XDG config, data and cache directories after warmup."
+    };
+    writeln!(report, "After the desktop settings portal responds, startup runs from process launch to the first presentation with verified content. {profile} Each round starts new processes and rotates which framework starts first.\n")?;
     writeln!(report, "Each trial idles for {} ms, measures {} separate clicks, then sends {} clicks per second for {} seconds. Latency begins at button release. Updates/s counts distinct displayed samples and includes time to drain queued work. Final update measures the delay from the last release to its displayed result. Skipped updates never appeared as distinct frames. Late wakes measure how often the compositor missed a deadline by over 2 ms.\n", args.idle_ms, args.clicks, args.hz, args.seconds)?;
     writeln!(report, "The tables show trial medians, pooled click and frame percentiles, and the fraction of all late wakes. Every 100 ms the runner samples the program and its descendants. Proportional set size (PSS) divides each shared page among processes using it. CPU uses 100% per logical core. Sizes cover files shipped with the program, including Electron’s runtime and excluding system libraries such as WebKitGTK. The JSON includes per-frame timings, summed RSS, peak memory, swap and process counts.")?;
     let data = json!({ "args": args, "cpu": cpu, "kernel": kernel, "rust": rust, "revision": revision, "vulkan": devices, "sizes": sizes, "trials": trials });

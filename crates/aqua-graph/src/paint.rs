@@ -538,26 +538,94 @@ fn corner_split(rect: Rect, radii: Radii, bounded: Rect) -> Option<CornerSplit> 
     })
 }
 
+const CURVE_COVERAGE: f32 = 0.5;
+const NESTING_SLACK: f32 = 0.01;
+
 fn reaches_corners(children: &[Node], bounded: Rect, rect: Rect, radii: Radii) -> bool {
-    let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
-    let corners = [
-        Rect::from_edges(left, top, left + radii.top_left, top + radii.top_left),
-        Rect::from_edges(right - radii.top_right, top, right, top + radii.top_right),
-        Rect::from_edges(
-            right - radii.bottom_right,
-            bottom - radii.bottom_right,
-            right,
-            bottom,
-        ),
-        Rect::from_edges(left, bottom - radii.bottom_left, left + radii.bottom_left, bottom),
-    ];
-    let mut content = Vec::new();
-    units(children, Some(bounded), &mut content);
-    content.into_iter().any(|unit| {
-        corners
-            .iter()
-            .any(|corner| intersect(unit, *corner).is_some())
+    spills(children, Some(bounded), rect, radii)
+}
+
+fn spills(nodes: &[Node], clip: Option<Rect>, rect: Rect, radii: Radii) -> bool {
+    nodes.iter().any(|node| match node {
+        Node::Leaf(leaf) => leaf_spills(leaf, clip, rect, radii),
+        Node::Clip(inner, children)
+        | Node::Masked {
+            bounds: inner,
+            children,
+            ..
+        } => clipped(*inner, clip).is_some_and(|next| spills(children, Some(next), rect, radii)),
+        Node::RoundedClip {
+            rect: inner,
+            radii: inner_radii,
+            children,
+        } => {
+            let smallest = inner_radii
+                .top_left
+                .min(inner_radii.top_right)
+                .min(inner_radii.bottom_right)
+                .min(inner_radii.bottom_left);
+            !nests_inside(*inner, smallest, rect, radii)
+                && clipped(*inner, clip)
+                    .is_some_and(|next| spills(children, Some(next), rect, radii))
+        }
+        Node::Group(_, children) => spills(children, clip, rect, radii),
+        Node::Effect { bounds, .. } => {
+            clipped(*bounds, clip).is_some_and(|area| outside_curve(area, rect, radii))
+        }
     })
+}
+
+fn leaf_spills(leaf: &Leaf, clip: Option<Rect>, rect: Rect, radii: Radii) -> bool {
+    let shaped = match leaf {
+        Leaf::Quad(quad, _, linear) if linear.is_identity() => Some((quad.bounds, quad.radius)),
+        Leaf::Image(image, linear) if linear.is_identity() => Some((image.bounds, image.radius)),
+        _ => None,
+    };
+    if shaped.is_some_and(|(bounds, radius)| nests_inside(bounds, radius, rect, radii)) {
+        return false;
+    }
+    leaf_bounds(leaf)
+        .and_then(|bounds| clipped(bounds, clip))
+        .is_some_and(|unit| outside_curve(unit, rect, radii))
+}
+
+fn nests_inside(bounds: Rect, radius: f32, rect: Rect, radii: Radii) -> bool {
+    let effective = radius.min(bounds.w * 0.5).min(bounds.h * 0.5);
+    bounds.x >= rect.x - NESTING_SLACK
+        && bounds.y >= rect.y - NESTING_SLACK
+        && bounds.right() <= rect.right() + NESTING_SLACK
+        && bounds.bottom() <= rect.bottom() + NESTING_SLACK
+        && effective + NESTING_SLACK >= radii.max()
+}
+
+fn outside_curve(unit: Rect, rect: Rect, radii: Radii) -> bool {
+    let (left, top, right, bottom) = (rect.x, rect.y, rect.right(), rect.bottom());
+    let beyond = |point: [f32; 2], center: [f32; 2], toward: [f32; 2], radius: f32| {
+        let dx = (point[0] - center[0]) * toward[0];
+        let dy = (point[1] - center[1]) * toward[1];
+        dx > 0.0 && dy > 0.0 && dx.hypot(dy) > radius - CURVE_COVERAGE
+    };
+    beyond(
+        [unit.x, unit.y],
+        [left + radii.top_left, top + radii.top_left],
+        [-1.0, -1.0],
+        radii.top_left,
+    ) || beyond(
+        [unit.right(), unit.y],
+        [right - radii.top_right, top + radii.top_right],
+        [1.0, -1.0],
+        radii.top_right,
+    ) || beyond(
+        [unit.right(), unit.bottom()],
+        [right - radii.bottom_right, bottom - radii.bottom_right],
+        [1.0, 1.0],
+        radii.bottom_right,
+    ) || beyond(
+        [unit.x, unit.bottom()],
+        [left + radii.bottom_left, bottom - radii.bottom_left],
+        [-1.0, 1.0],
+        radii.bottom_left,
+    )
 }
 
 fn backdrops(nodes: &[Node], clip: Option<Rect>, out: &mut Vec<Rect>) {
@@ -985,7 +1053,7 @@ impl Emitter {
                             clip: Some(clip),
                             ..context
                         };
-                        if radius <= BLUR_EPSILON {
+                        if radius <= BLUR_EPSILON || !spills(children, Some(clip), rect, radii) {
                             self.emit(children, part);
                         } else {
                             self.rounded_layer(rect, Radii::uniform(radius), children, part);

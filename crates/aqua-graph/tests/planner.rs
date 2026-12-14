@@ -152,37 +152,20 @@ fn rounded_clips_isolate_their_children_and_clip_the_composite() {
     assert_eq!(instances[0].blend, Blend::Over);
 }
 
-#[test]
-fn rounded_clips_draw_content_clear_of_their_corners_directly() {
-    let rows = |left: f32| {
-        [
-            PaintCommand::PushCornerClip {
-                rect: rect(4.0, 4.0, 56.0, 56.0),
-                radii: aqua_graph::paint::rounded::Radii {
-                    top_left: 12.0,
-                    top_right: 12.0,
-                    bottom_right: 0.0,
-                    bottom_left: 12.0,
-                },
-            },
-            quad_at(left, 20.0),
-            quad_at(20.0, 30.0),
-            PaintCommand::PopClip,
-        ]
-    };
-    let clear = plan(&rows(16.0));
-    assert_eq!(validate(&clear), Ok(()));
-    assert!(clear.textures.is_empty());
-    let PassKind::Instanced { instances, .. } = &clear.passes[0].kind else {
-        panic!("direct draw expected");
-    };
-    assert_eq!(instances.len(), 2);
-    assert!(instances
-        .iter()
-        .all(|instance| instance.clip == Some(rect(4.0, 4.0, 56.0, 56.0))));
-    let reaching = plan(&[
+fn quad_with(bounds: Rect, radius: f32) -> PaintCommand {
+    PaintCommand::Quad(Quad {
+        bounds,
+        radius,
+        border_width: 0.0,
+        fill: Oklch::WHITE,
+        border_color: Oklch::WHITE,
+    })
+}
+
+fn clipped_layers(content: PaintCommand) -> usize {
+    let plan = plan(&[
         PaintCommand::PushCornerClip {
-            rect: rect(4.0, 4.0, 56.0, 56.0),
+            rect: rect(4.0, 4.0, 56.0, 40.0),
             radii: aqua_graph::paint::rounded::Radii {
                 top_left: 12.0,
                 top_right: 12.0,
@@ -190,11 +173,22 @@ fn rounded_clips_draw_content_clear_of_their_corners_directly() {
                 bottom_left: 12.0,
             },
         },
-        quad_at(0.0, 0.0),
+        content,
         PaintCommand::PopClip,
     ]);
-    assert_eq!(validate(&reaching), Ok(()));
-    assert_eq!(reaching.textures.len(), 1);
+    assert_eq!(validate(&plan), Ok(()));
+    plan.textures.len()
+}
+
+#[test]
+fn rounded_clips_layer_only_content_that_crosses_their_curves() {
+    assert_eq!(clipped_layers(quad_with(rect(20.0, 16.0, 10.0, 10.0), 0.0)), 0);
+    assert_eq!(clipped_layers(quad_with(rect(9.0, 9.0, 10.0, 10.0), 0.0)), 0);
+    assert_eq!(clipped_layers(quad_with(rect(4.0, 4.0, 56.0, 40.0), 12.0)), 0);
+    assert_eq!(clipped_layers(quad_with(rect(50.0, 34.0, 10.0, 10.0), 0.0)), 0);
+    assert_eq!(clipped_layers(quad_with(rect(5.0, 5.0, 10.0, 10.0), 0.0)), 1);
+    assert_eq!(clipped_layers(quad_with(rect(4.0, 4.0, 56.0, 40.0), 8.0)), 1);
+    assert_eq!(clipped_layers(quad_with(rect(0.0, 0.0, 64.0, 64.0), 12.0)), 1);
 }
 
 #[test]
@@ -729,6 +723,22 @@ fn large_rounded_clips_layer_only_their_corners() {
     assert!(direct
         .iter()
         .all(|clip| clip.x >= 10.5 && clip.right() <= 910.5));
+}
+
+#[test]
+fn large_rounded_clips_layer_only_the_corners_their_content_crosses() {
+    let commands = [
+        PaintCommand::PushRoundedClip {
+            rect: rect(10.0, 20.0, 900.0, 700.0),
+            radius: 12.0,
+        },
+        quad_with(rect(10.0, 20.0, 900.0, 40.0), 0.0),
+        quad_with(rect(16.0, 690.0, 100.0, 26.0), 0.0),
+        PaintCommand::PopClip,
+    ];
+    let plan = plan_paint(Extent::new(1024, 768), Oklch::TRANSPARENT, &commands).unwrap();
+    assert_eq!(validate(&plan), Ok(()));
+    assert_eq!(plan.textures.len(), 2);
 }
 
 #[test]

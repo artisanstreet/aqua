@@ -423,7 +423,7 @@ fn encoded_overflow_matches_the_painted_corners_at_every_scale() {
     let fonts = SharedFonts::new();
     let runs = SharedRuns::new();
     for mut painter in support::painters(&fonts, &runs) {
-        for size in [SIZE, Size::new(380.0, 264.0)] {
+        for size in [SIZE, Size::new(65.0, 47.0), Size::new(381.0, 263.0)] {
             for scale in [1.0, 1.25, 2.0] {
                 for corners in [
                     CornerRadii::uniform(12.0),

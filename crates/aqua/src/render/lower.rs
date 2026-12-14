@@ -2600,6 +2600,11 @@ impl Lowering {
     }
 
     fn push_clip(&mut self, walk: &mut Walk, rect: Rect, radii: Radii) {
+        let rect = if radii.max() > 0.0 {
+            snapped(rect)
+        } else {
+            rect
+        };
         walk.open_clip(rect);
         walk.out.push(radii.clip(rect));
     }

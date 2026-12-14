@@ -462,7 +462,7 @@ fn source_shadow_and_border_colors_preserve_layer_order_in_scene() {
 
 #[test]
 fn encoded_overflow_mask_insets_only_visible_source_borders() {
-    use aqua_core::{DisplayItem, Hsla, Insets, Rect};
+    use aqua_core::{CornerRadii, DisplayItem, Hsla, Insets, Rect};
     use aqua_ui::element::{lower_specs, ui};
     use aqua_ui::style::{px, Style};
     let widths = Insets {
@@ -492,13 +492,51 @@ fn encoded_overflow_mask_insets_only_visible_source_borders() {
     tree.set_encoded_paint(true);
     tree.compute_layout(Size::new(100.0, 100.0), &NaiveMeasurer)
         .unwrap();
-    let items = tree.emit_scene();
-    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushRoundedClip { bounds, .. } if *bounds == Rect::from_edges(4.0, 1.0, 38.0, 37.0))));
+    let clip = |tree: &mut UiTree| {
+        tree.emit_scene()
+            .into_iter()
+            .find_map(|(_, item)| match item {
+                DisplayItem::PushRoundedClip { bounds, corners } => Some((bounds, corners)),
+                _ => None,
+            })
+    };
+    assert_eq!(
+        clip(&mut tree),
+        Some((
+            Rect::from_edges(4.0, 1.0, 38.0, 37.0),
+            CornerRadii {
+                top_left: 8.0,
+                top_right: 8.0,
+                bottom_right: 7.0,
+                bottom_left: 6.0,
+            },
+        )),
+    );
+    tree.set_layout_pixel_scale(Some(1.25));
+    tree.compute_layout(Size::new(100.0, 100.0), &NaiveMeasurer)
+        .unwrap();
+    assert_eq!(
+        clip(&mut tree),
+        Some((
+            Rect::from_edges(4.0, 0.8, 38.4, 36.8),
+            CornerRadii {
+                top_left: 8.2,
+                top_right: 8.2,
+                bottom_right: 7.4,
+                bottom_left: 5.8,
+            },
+        )),
+    );
     let mut paint = tree.paint(root).unwrap();
     paint.hsla_border.as_mut().unwrap().color.a = 0.0;
     assert!(tree.set_paint(root, paint));
-    let items = tree.emit_scene();
-    assert!(items.iter().any(|(_, item)| matches!(item, DisplayItem::PushRoundedClip { bounds, corners } if *bounds == Rect::from_edges(0.0, 0.0, 40.0, 40.0) && *corners == aqua_core::CornerRadii::uniform(9.0))));
+    assert_eq!(
+        clip(&mut tree),
+        Some((
+            Rect::from_edges(0.0, 0.0, 40.0, 40.0),
+            CornerRadii::uniform(9.0)
+        )),
+    );
 }
 
 #[test]

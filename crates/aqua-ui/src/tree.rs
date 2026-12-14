@@ -1247,7 +1247,12 @@ struct ScrollSlot {
 const SCROLL_OVERSCAN_MIN: f32 = 160.0;
 const SCROLL_OVERSCAN_MAX: f32 = 480.0;
 
-fn encoded_clip(rect: Rect, corners: aqua_core::CornerRadii, paint: &Paint) -> DisplayItem {
+fn encoded_clip(
+    rect: Rect,
+    corners: aqua_core::CornerRadii,
+    paint: &Paint,
+    scale: Option<f32>,
+) -> DisplayItem {
     let widths = paint
         .hsla_border
         .filter(|border| border.color.a > 0.0)
@@ -1261,6 +1266,18 @@ fn encoded_clip(rect: Rect, corners: aqua_core::CornerRadii, paint: &Paint) -> D
                         .border_widths
                         .unwrap_or_else(|| aqua_core::Insets::uniform(border.width))
                 })
+        })
+        .map(|widths| match scale {
+            Some(scale) => {
+                let stroke = |width| aqua_core::geometry::snap_device_stroke(width, scale) / scale;
+                aqua_core::Insets {
+                    top: stroke(widths.top),
+                    right: stroke(widths.right),
+                    bottom: stroke(widths.bottom),
+                    left: stroke(widths.left),
+                }
+            }
+            None => widths,
         })
         .unwrap_or_else(|| aqua_core::Insets::uniform(0.0));
     let bounds = rect.inset(widths);
@@ -5240,7 +5257,7 @@ impl UiTree {
                         }),
                     }
                 } else if self.encoded_paint {
-                    encoded_clip(rect, corners, &paint)
+                    encoded_clip(rect, corners, &paint, self.layout_pixel_scale)
                 } else if shaped {
                     DisplayItem::PushRoundedClip {
                         bounds: rect,

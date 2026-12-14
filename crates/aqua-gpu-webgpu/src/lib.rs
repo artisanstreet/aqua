@@ -100,14 +100,8 @@ impl WebGpu {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let canvas = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(failure)?;
         let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                compatible_surface: Some(&canvas),
-                ..Default::default()
-            })
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
             .map_err(failure)?;
         let required_features = adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING;
@@ -120,6 +114,9 @@ impl WebGpu {
                 ..Default::default()
             })
             .await
+            .map_err(failure)?;
+        let canvas = instance
+            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(failure)?;
         let lost = Arc::new(AtomicBool::new(false));
         device.set_device_lost_callback({

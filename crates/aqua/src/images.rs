@@ -116,6 +116,29 @@ pub struct ImageHandle {
     lease: Arc<Lease>,
 }
 
+#[derive(Debug)]
+pub struct VideoSurface {
+    image: ImageHandle,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReplaceFrameError {
+    #[error("video surface {id:?} is no longer available")]
+    Unavailable { id: ImageId },
+    #[error("video surface {id:?} failed to upload")]
+    Upload {
+        id: ImageId,
+        #[source]
+        source: ImageAssetError,
+    },
+    #[error("video surface {id:?} needs {expected:?} pixels, received {actual:?}")]
+    Dimensions {
+        id: ImageId,
+        expected: (u32, u32),
+        actual: (u32, u32),
+    },
+}
+
 #[derive(Clone)]
 pub struct WeakImageHandle {
     lease: Weak<Lease>,
@@ -163,7 +186,10 @@ struct Lease {
 #[derive(Clone)]
 enum Data {
     Still(Arc<DecodedImage>),
-    VideoFrame(Arc<DecodedImage>),
+    VideoFrame {
+        image: Arc<DecodedImage>,
+        sequence: usize,
+    },
     Monochrome(Arc<MonochromeImage>),
     Animation(Arc<Animation>),
 }
@@ -171,7 +197,7 @@ enum Data {
 impl Data {
     fn animation_bytes(&self) -> u64 {
         match self {
-            Self::VideoFrame(_) => self.bytes(),
+            Self::VideoFrame { .. } => self.bytes(),
             Self::Animation(animation) => animation.bytes(),
             Self::Still(_) | Self::Monochrome(_) => 0,
         }
@@ -187,7 +213,7 @@ impl Data {
                 .all(|pixel| pixel[3] == 255)
         };
         match self {
-            Self::Still(image) | Self::VideoFrame(image) => opaque(image),
+            Self::Still(image) | Self::VideoFrame { image, .. } => opaque(image),
             Self::Monochrome(image) => {
                 let (width, height) = image.dimensions();
                 (0..height).all(|y| {
@@ -200,14 +226,14 @@ impl Data {
 
     fn bytes(&self) -> u64 {
         match self {
-            Self::Still(image) | Self::VideoFrame(image) => image.pixels().len() as u64,
+            Self::Still(image) | Self::VideoFrame { image, .. } => image.pixels().len() as u64,
             Self::Monochrome(image) => image.bytes() as u64,
             Self::Animation(animation) => animation.bytes(),
         }
     }
     fn dimensions(&self, frame: usize) -> (u32, u32) {
         let image = match self {
-            Self::Still(image) | Self::VideoFrame(image) => image.as_ref(),
+            Self::Still(image) | Self::VideoFrame { image, .. } => image.as_ref(),
             Self::Monochrome(image) => return image.dimensions(),
             Self::Animation(animation) => return animation.frames()[frame].dimensions(),
         };
@@ -215,7 +241,7 @@ impl Data {
     }
     fn rgba(&self, frame: usize) -> Arc<[u8]> {
         match self {
-            Self::Still(image) | Self::VideoFrame(image) => Arc::from(image.pixels()),
+            Self::Still(image) | Self::VideoFrame { image, .. } => Arc::from(image.pixels()),
             Self::Monochrome(image) => image.expand(image.ink).into(),
             Self::Animation(animation) => animation.frames()[frame].rgba(),
         }
@@ -345,7 +371,8 @@ impl State {
     fn fits(&self, data: &Data) -> bool {
         let total = self.stats.decoded_bytes.saturating_add(data.bytes());
         let animated = self.animation_bytes.saturating_add(data.animation_bytes());
-        total.saturating_sub(animated.min(self.budget.animation_reserve)) <= self.budget.decoded_bytes
+        total.saturating_sub(animated.min(self.budget.animation_reserve))
+            <= self.budget.decoded_bytes
     }
 
     fn remove_data(&mut self, data: &Data) {
@@ -579,7 +606,14 @@ impl ImageAssets {
         self.insert_ready(Data::Still(Arc::new(image)))
     }
     pub fn insert_video_frame(&self, image: DecodedImage) -> Result<ImageHandle, ImageAssetError> {
-        self.insert_ready(Data::VideoFrame(Arc::new(image)))
+        self.insert_ready(Data::VideoFrame {
+            image: Arc::new(image),
+            sequence: 0,
+        })
+    }
+    pub fn video_surface(&self, poster: DecodedImage) -> Result<VideoSurface, ImageAssetError> {
+        self.insert_video_frame(poster)
+            .map(|image| VideoSurface { image })
     }
     pub fn insert_monochrome(
         &self,
@@ -1142,8 +1176,7 @@ fn complete(
         state.stats.pending_bytes -= len;
         let revive = std::mem::take(&mut state.revive_deferred);
         let result = result.and_then(|decoded| {
-            if state.fits(&decoded.data)
-            {
+            if state.fits(&decoded.data) {
                 Ok(decoded)
             } else {
                 Err(ImageAssetError::OverBudget)
@@ -1193,6 +1226,62 @@ fn complete(
     }
 }
 
+impl VideoSurface {
+    pub fn image(&self) -> ImageHandle {
+        self.image.clone()
+    }
+
+    pub fn replace(&mut self, frame: DecodedImage) -> Result<(), ReplaceFrameError> {
+        let id = self.image.id();
+        let shared = self
+            .image
+            .lease
+            .state
+            .upgrade()
+            .ok_or(ReplaceFrameError::Unavailable { id })?;
+        let wake = {
+            let mut state = lock(&shared);
+            match state.slot_mut(id).and_then(|slot| slot.phase.as_mut()) {
+                Some(Phase::Ready {
+                    data: Data::VideoFrame { image, sequence },
+                    opaque,
+                }) => {
+                    let expected = (image.width(), image.height());
+                    let actual = (frame.width(), frame.height());
+                    if actual != expected {
+                        return Err(ReplaceFrameError::Dimensions {
+                            id,
+                            expected,
+                            actual,
+                        });
+                    }
+                    *image = Arc::new(frame);
+                    *sequence = sequence.wrapping_add(1);
+                    *opaque = OnceLock::new();
+                }
+                Some(Phase::Failed(source)) => {
+                    return Err(ReplaceFrameError::Upload {
+                        id,
+                        source: source.clone(),
+                    });
+                }
+                None => return Err(ReplaceFrameError::Unavailable { id }),
+                Some(Phase::Pending | Phase::Retired | Phase::Ready { .. }) => {
+                    unreachable!(
+                        "invariant: video surface {id:?} always holds decoded video frames"
+                    )
+                }
+            }
+            state.revision = state.revision.wrapping_add(1);
+            state.wake.clone()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+        Ok(())
+    }
+}
+
 impl ImageHandle {
     pub fn id(&self) -> ImageId {
         self.lease.id
@@ -1206,7 +1295,15 @@ impl ImageHandle {
 
     pub fn is_animated(&self) -> bool {
         self.lease.state.upgrade().is_some_and(|shared| {
-            matches!(lock(&shared).slot(self.id()).and_then(|slot| slot.phase.as_ref()), Some(Phase::Ready { data: Data::Animation(_), .. }))
+            matches!(
+                lock(&shared)
+                    .slot(self.id())
+                    .and_then(|slot| slot.phase.as_ref()),
+                Some(Phase::Ready {
+                    data: Data::Animation(_),
+                    ..
+                })
+            )
         })
     }
 

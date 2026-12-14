@@ -6,6 +6,57 @@ use aqua_text::{SharedFonts, SharedRuns};
 use crate::support;
 
 #[test]
+fn video_repaints_the_current_scene_without_releasing_its_layer() {
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let mut painter = support::reference(fonts.clone(), runs.clone());
+    let assets = ImageAssets::new(aqua::ImageAssetBudget {
+        images: 1,
+        gpu_images: 1,
+        decoded_bytes: 0,
+        animation_reserve: 4,
+        gpu_bytes: 4,
+        ..Default::default()
+    });
+    let pixel = |rgba: [u8; 4]| DecodedImage::from_rgba(1, 1, rgba.to_vec()).unwrap();
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let mut video = assets.video_surface(pixel(red)).unwrap();
+    let mut ui = UiApp::new(fonts, runs);
+    ui.mount(|_| {
+        ui::Media::new(video.image())
+            .width(32.0)
+            .height(32.0)
+            .build()
+    })
+    .unwrap();
+    ui.set_viewport(32.0, 32.0, 1.0);
+    support::frame(&mut ui, Instant::ZERO);
+    let mut app = ManagedUiApp::new(ui, assets.clone());
+    let mut repaint = |expected| {
+        let uploads = app.synchronize_images(Instant::ZERO).unwrap();
+        assert!(app.take_released_images().is_empty());
+        assert_eq!(uploads.len(), 1);
+        for image in uploads {
+            painter.register_image(image.layer, image.width, image.height, &image.rgba);
+        }
+        let rendered = painter.paint(app.ui_mut().scene_mut(), Size::new(32.0, 32.0), 1.0);
+        assert_eq!(rendered.pixel(16, 16), expected);
+        assert!(app.synchronize_images(Instant::ZERO).unwrap().is_empty());
+    };
+    repaint(red);
+    assert_eq!(video.image().is_opaque(), Some(true));
+    video.replace(pixel([0, 0, 0, 0])).unwrap();
+    assert_eq!(video.image().is_opaque(), Some(false));
+    video.replace(pixel(green)).unwrap();
+    repaint(green);
+    video.replace(pixel(red)).unwrap();
+    repaint(red);
+    drop((video, app));
+    assert_eq!(assets.stats().decoded_bytes, 0);
+}
+
+#[test]
 fn public_managed_media_uploads_once_crops_renders_and_releases_removed_layers() {
     let (fonts, runs) = (SharedFonts::new(), SharedRuns::new());
     let painters = support::painters(&fonts, &runs);

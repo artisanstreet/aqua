@@ -227,6 +227,29 @@ fn shared_assets_notify_each_live_subscriber_and_remove_closed_hosts() {
 }
 
 #[test]
+fn a_rejected_video_frame_preserves_the_last_frame_and_cannot_overwrite_a_reused_slot() {
+    let assets = ImageAssets::new(ImageAssetBudget {
+        images: 1,
+        ..Default::default()
+    });
+    let mut video = assets.video_surface(image()).unwrap();
+    let handle = video.image();
+    let smaller = DecodedImage::from_rgba(1, 1, vec![0; 4]).unwrap();
+    assert!(matches!(
+        video.replace(smaller),
+        Err(aqua::ReplaceFrameError::Dimensions { .. })
+    ));
+    assert_eq!(handle.is_opaque(), Some(true));
+    handle.cancel();
+    let still = assets.insert(image()).unwrap();
+    assert!(matches!(
+        video.replace(DecodedImage::from_rgba(2, 1, vec![0; 8]).unwrap()),
+        Err(aqua::ReplaceFrameError::Unavailable { .. })
+    ));
+    assert_eq!(still.is_opaque(), Some(true));
+}
+
+#[test]
 fn video_frames_share_the_animation_reserve_without_lending_it_to_stills() {
     let assets = ImageAssets::new(ImageAssetBudget {
         decoded_bytes: 8,

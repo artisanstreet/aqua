@@ -4,9 +4,13 @@ Across 225 measured launches on a shared WSL2 host with software rendering, Aqua
 
 At 120 Hz, Electron showed the most updates at 99.8/s. Tauri had the smallest shipped payload at 6.63 MiB and depended on system WebKitGTK. These results describe one service monitor with frequent grid and text updates.
 
+[View all five charts as a PDF](https://github.com/artisanstreet/aqua/blob/9f9d5baf1f8b48537c4f7f31a5780543434270c7/suite/charts/desktop-ui-performance.pdf)
+
 ## Startup at 60 Hz
 
 Startup ends when the display first shows the complete monitor. Both modes start new processes. The new-profile trials reset each program’s XDG configuration, data and cache directories for every launch. The OS page cache stays warm.
+
+![Median startup for warm and new profiles at 60 Hz and total shipped MiB](https://raw.githubusercontent.com/artisanstreet/aqua/9f9d5baf1f8b48537c4f7f31a5780543434270c7/suite/charts/startup.png)
 
 | Program | New profile ms | Warm profile ms | New minus warm ms | Warm faster in 15 pairs |
 |---|---:|---:|---:|---:|
@@ -20,7 +24,11 @@ Parentheses show the middle 50% of launches. For each program in each round, the
 
 Startup checks for text in every label region. Text spacing can still change later. Rune’s first presentations in warm 60 Hz rounds 7 and 15 had different text spacing. Both showed all expected fields and matched each other byte for byte. Compare the [first presentation](https://raw.githubusercontent.com/artisanstreet/aqua/913eaa4e4f23f9f861da8c476afa746e4326f555/suite/observations/rune-60-7-initial.png) with the [final sample](https://raw.githubusercontent.com/artisanstreet/aqua/913eaa4e4f23f9f861da8c476afa746e4326f555/suite/observations/rune-60-7-final.png). Both trials count. Omitting the two would leave the median warm startup at 139.0 ms.
 
-## Idle resources and shipped size
+## Memory, CPU and shipped size
+
+![Idle and active proportional memory, active CPU as a percentage of one core and estimated CPU time per visible update](https://raw.githubusercontent.com/artisanstreet/aqua/9f9d5baf1f8b48537c4f7f31a5780543434270c7/suite/charts/resources.png)
+
+With warm profiles at 60 Hz, Aqua used less idle memory than Rune in all 15 rounds. Under sustained input, Aqua used less in 10 rounds, and the difference between their medians narrowed from 12.6 MiB to 3.8 MiB. Aqua’s median CPU time per visible update was 4.4 times Rune’s. This estimate includes work on samples that never reached the display individually.
 
 | Program | Idle PSS MiB | Idle CPU % | Shipped MiB | tar.gz MiB |
 |---|---:|---:|---:|---:|
@@ -36,6 +44,10 @@ Sizes exclude system libraries, including Tauri’s WebKitGTK. Electron ships Ch
 
 The runner waits for each response before sending the next click. Commit measures how long it takes the program to submit an updated surface. Display includes the wait for presentation. Both start at button release. Each column pools 240 clicks per program at that display rate with a warm profile.
 
+![Time from button release to frame submission and to display at 60 Hz, with the 95th percentile of display time](https://raw.githubusercontent.com/artisanstreet/aqua/9f9d5baf1f8b48537c4f7f31a5780543434270c7/suite/charts/response.png)
+
+At 60 Hz, Aqua took a median 21.8 ms to submit the frame and Rune took 5.9 ms. After submission, the median waits for display were similar at 9.4 ms and 9.6 ms. Those waits come from subtracting the two timestamps for each click before taking the median. Profiling Aqua from input handling through frame submission would help identify which operations account for the gap.
+
 | Program | 60 Hz commit | 60 Hz display | 60 Hz P95 display | 120 Hz commit | 120 Hz display | 120 Hz P95 display |
 |---|---:|---:|---:|---:|---:|---:|
 | Aqua | 21.8 | 30.9 | 60.2 | 24.4 | 30.4 | 57.6 |
@@ -47,6 +59,10 @@ The runner waits for each response before sending the next click. Commit measure
 ## Sustained updates
 
 Each click advances all 16 services by one sample. Updates/s counts distinct samples that reached the display, including time spent finishing queued work. Skipped % counts samples that never appeared individually. The last update measures the delay between the final release and its visible result.
+
+![Distinct updates shown per second at 60 and 120 Hz, with all 15 trials and their middle 50%](https://raw.githubusercontent.com/artisanstreet/aqua/9f9d5baf1f8b48537c4f7f31a5780543434270c7/suite/charts/throughput.png)
+
+With warm profiles, Rune displayed more distinct updates than Aqua in every 60 Hz round. Electron and Rune had similar medians at 60 Hz, with Electron ahead in seven of 15 rounds. At 120 Hz, Electron led all five programs in 12 of 15 rounds.
 
 ### 60 Hz with 180 clicks and a warm profile
 
@@ -69,6 +85,8 @@ Each click advances all 16 services by one sample. Updates/s counts distinct sam
 | Tauri | 58.1 | 47.4–61.0 | 48.3 | 44.6 / 2571.4 | 329.6 | 154.4 |
 
 Tauri’s last update took over a second in five of its 15 runs at 120 Hz. Its median of 44.6 ms hides those delays. The slowest response took 2.57 seconds.
+
+![Time to show the final update after 360 clicks. Five Tauri runs exceeded one second.](https://raw.githubusercontent.com/artisanstreet/aqua/9f9d5baf1f8b48537c4f7f31a5780543434270c7/suite/charts/last-update.png)
 
 ### Process and memory costs
 

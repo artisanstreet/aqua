@@ -18,7 +18,6 @@ pub enum MediaError {
     Decode(String),
     DimensionsTooLarge(u32, u32),
     TooManyPixels(u64),
-    SourceTooLarge(usize),
     OverBudget,
     UnknownImage,
     StaleHandle,
@@ -41,13 +40,6 @@ impl std::fmt::Display for MediaError {
                 write!(f, "media: dimensions {w}x{h} exceed the cap")
             }
             MediaError::TooManyPixels(n) => write!(f, "media: {n} pixels exceed the cap"),
-            MediaError::SourceTooLarge(n) => {
-                write!(
-                    f,
-                    "media: {n} source bytes exceed {}",
-                    still::MAX_SOURCE_BYTES
-                )
-            }
             MediaError::OverBudget => write!(f, "media: cache budget exceeded"),
             MediaError::UnknownImage => write!(f, "media: unknown image handle"),
             MediaError::StaleHandle => write!(f, "media: stale image handle"),

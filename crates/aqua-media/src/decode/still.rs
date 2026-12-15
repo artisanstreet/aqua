@@ -1,12 +1,11 @@
-use std::io::Cursor;
+use std::io::{BufRead, Cursor, Seek};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 
 use super::{truncate, DecodedImage, MediaError, MAX_IMAGE_DIM};
 
-pub const MAX_SOURCE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_SOURCE_DIM: u32 = 65_535;
 pub const MAX_SOURCE_PIXELS: u64 = 128 * 1024 * 1024;
 pub const MAX_DETAIL_PIXELS: u64 = 32 * 1024 * 1024;
@@ -186,23 +185,29 @@ fn rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<DynamicImage, MediaE
         })
 }
 
+fn decoder<'a>(
+    source: impl BufRead + Seek + 'a,
+    format: ImageFormat,
+) -> Result<impl ImageDecoder + 'a, MediaError> {
+    let mut reader = ImageReader::with_format(source, format);
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SOURCE_DIM);
+    limits.max_image_height = Some(MAX_SOURCE_DIM);
+    limits.max_alloc = Some(MAX_SOURCE_PIXELS * 8);
+    reader.limits(limits);
+    reader.into_decoder().map_err(failed)
+}
+
+fn read_image(mut decoder: impl ImageDecoder) -> Result<DynamicImage, MediaError> {
+    let orientation = decoder.orientation().map_err(failed)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    image.apply_orientation(orientation);
+    Ok(image)
+}
+
 fn load(bytes: &[u8], format: StillFormat) -> Result<DynamicImage, MediaError> {
     match (format, format.container()) {
-        (_, Some(container)) => {
-            let mut reader = ImageReader::with_format(Cursor::new(bytes), container);
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(MAX_SOURCE_DIM);
-            limits.max_image_height = Some(MAX_SOURCE_DIM);
-            limits.max_alloc = Some(MAX_SOURCE_PIXELS * 8);
-            reader.limits(limits);
-            let mut decoder = reader.into_decoder().map_err(failed)?;
-            let orientation = decoder
-                .orientation()
-                .unwrap_or(image::metadata::Orientation::NoTransforms);
-            let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
-            image.apply_orientation(orientation);
-            Ok(image)
-        }
+        (_, Some(container)) => read_image(decoder(Cursor::new(bytes), container)?),
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         (StillFormat::Avif, _) => aqua_avif::decode(bytes, MAX_SOURCE_PIXELS)
             .map_err(|error| MediaError::Decode(error.to_string()))
@@ -219,12 +224,14 @@ fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
     if bytes.is_empty() {
         return Err(MediaError::Empty);
     }
-    if bytes.len() > MAX_SOURCE_BYTES {
-        return Err(MediaError::SourceTooLarge(bytes.len()));
-    }
     let format = sniff(bytes).ok_or(MediaError::UnsupportedFormat)?;
-    let (width, height) = catch_unwind(|| extent(bytes, format))
+    let dimensions = catch_unwind(|| extent(bytes, format))
         .map_err(|_| MediaError::Decode("image header is malformed".into()))??;
+    validate_dimensions(dimensions)?;
+    Ok((format, dimensions))
+}
+
+fn validate_dimensions((width, height): (u32, u32)) -> Result<(), MediaError> {
     if width == 0 || height == 0 {
         return Err(MediaError::Decode("zero-sized image".into()));
     }
@@ -235,19 +242,18 @@ fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
     if pixels > MAX_SOURCE_PIXELS {
         return Err(MediaError::TooManyPixels(pixels));
     }
-    Ok((format, (width, height)))
+    Ok(())
 }
 
-fn oriented(
-    bytes: &[u8],
-    format: StillFormat,
-    extent: (u32, u32),
-) -> Result<DynamicImage, MediaError> {
-    let _serial = (u64::from(extent.0) * u64::from(extent.1) > SERIAL_PIXELS).then(|| {
+fn serialize_large_decode(extent: (u32, u32)) -> Option<MutexGuard<'static, ()>> {
+    (u64::from(extent.0) * u64::from(extent.1) > SERIAL_PIXELS).then(|| {
         LARGE_DECODE
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-    });
+    })
+}
+
+fn oriented(bytes: &[u8], format: StillFormat) -> Result<DynamicImage, MediaError> {
     catch_unwind(AssertUnwindSafe(|| load(bytes, format)))
         .map_err(|_| MediaError::Decode("image data is malformed".into()))?
 }
@@ -258,7 +264,28 @@ pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), MediaError> {
 
 pub fn decode_still(bytes: &[u8], detail: Detail, max_bytes: u64) -> Result<Still, MediaError> {
     let (format, extent) = admitted(bytes)?;
-    let image = oriented(bytes, format, extent)?;
+    let _serial = serialize_large_decode(extent);
+    resize(oriented(bytes, format)?, detail, max_bytes)
+}
+
+pub fn decode_still_reader(
+    reader: impl BufRead + Seek,
+    format: StillFormat,
+    detail: Detail,
+    max_bytes: u64,
+) -> Result<Still, MediaError> {
+    let container = format.container().ok_or(MediaError::UnsupportedFormat)?;
+    catch_unwind(AssertUnwindSafe(|| {
+        let decoder = decoder(reader, container)?;
+        let dimensions = decoder.dimensions();
+        validate_dimensions(dimensions)?;
+        let _serial = serialize_large_decode(dimensions);
+        resize(read_image(decoder)?, detail, max_bytes)
+    }))
+    .map_err(|_| MediaError::Decode("image data is malformed".into()))?
+}
+
+fn resize(image: DynamicImage, detail: Detail, max_bytes: u64) -> Result<Still, MediaError> {
     let source = (image.width(), image.height());
     let (width, height) = detail.fit(source);
     if u64::from(width) * u64::from(height) * 4 > max_bytes {
@@ -287,6 +314,7 @@ pub fn decode_whole(bytes: &[u8]) -> Result<DecodedImage, MediaError> {
     if pixels > super::MAX_IMAGE_PIXELS {
         return Err(MediaError::TooManyPixels(pixels));
     }
-    let image = oriented(bytes, format, (width, height))?.into_rgba8();
+    let _serial = serialize_large_decode((width, height));
+    let image = oriented(bytes, format)?.into_rgba8();
     DecodedImage::from_rgba(image.width(), image.height(), image.into_raw())
 }

@@ -1464,7 +1464,6 @@ impl UiTree {
         let dirty = tree.collect_dirty_layout(root);
         tree.sync_layout_styles(&dirty)?;
         let troot = tree.tmap[&root.raw()];
-        let epoch = measurer.memo_epoch();
         tree.taffy
             .compute_layout_with_measure(
                 troot,
@@ -1472,19 +1471,7 @@ impl UiTree {
                     width: AvailableSpace::MaxContent,
                     height: AvailableSpace::MaxContent,
                 },
-                |input: LayoutInput, _, ctx, style| {
-                    taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known, available| match scale {
-                            Some(scale) => {
-                                measure_leaf_encoded(known, available, ctx, measurer, scale, epoch)
-                            }
-                            None => measure_leaf(known, available, ctx, measurer, epoch),
-                        },
-                    )
-                },
+                leaf_measure(measurer, scale, &mut 0),
             )
             .map_err(|error| format!("taffy layout failed: {error:?}"))?;
         let width = tree
@@ -4536,10 +4523,9 @@ impl UiTree {
         self.drain_commands();
         let dirty = self.collect_dirty_layout(root);
         self.sync_layout_styles(&dirty)?;
-        let measured = std::cell::Cell::new(0usize);
+        let mut nodes_measured = 0;
         let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
-        let epoch = measurer.memo_epoch();
         self.taffy
             .compute_layout_with_measure(
                 troot,
@@ -4547,36 +4533,10 @@ impl UiTree {
                     width: AvailableSpace::Definite(viewport.w * device_scale),
                     height: AvailableSpace::Definite(viewport.h * device_scale),
                 },
-                |input: LayoutInput, _node, ctx, style| {
-                    measured.set(measured.get() + 1);
-                    aqua_core::checkpoint::reach();
-                    taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known_dimensions, available_space| match scale {
-                            Some(scale) => measure_leaf_encoded(
-                                known_dimensions,
-                                available_space,
-                                ctx,
-                                measurer,
-                                scale,
-                                epoch,
-                            ),
-                            None => measure_leaf(
-                                known_dimensions,
-                                available_space,
-                                ctx,
-                                measurer,
-                                epoch,
-                            ),
-                        },
-                    )
-                },
+                leaf_measure(measurer, scale, &mut nodes_measured),
             )
             .map_err(|e| format!("taffy layout failed: {e:?}"))?;
         self.release_hoist_guards();
-        let nodes_measured = measured.get();
         let (committed, commit_visited) =
             self.commit_layout(root, &dirty, scale, device_scale, Point::ZERO);
         self.layout_visited
@@ -4612,7 +4572,6 @@ impl UiTree {
         let before = self.layout_visited.get();
         let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
-        let epoch = measurer.memo_epoch();
         let roots_count = roots.len();
         for root in roots {
             let node = self.tmap[&root.raw()];
@@ -4631,20 +4590,10 @@ impl UiTree {
             let dirty = self.collect_dirty_layout(root);
             self.sync_layout_styles(&dirty)?;
             self.taffy
-                .compute_contained_layout_with_measure(node, |input: LayoutInput, _, ctx, style| {
-                    measured += 1;
-                    taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known, available| match scale {
-                            Some(scale) => {
-                                measure_leaf_encoded(known, available, ctx, measurer, scale, epoch)
-                            }
-                            None => measure_leaf(known, available, ctx, measurer, epoch),
-                        },
-                    )
-                })
+                .compute_contained_layout_with_measure(
+                    node,
+                    leaf_measure(measurer, scale, &mut measured),
+                )
                 .map_err(|error| error.to_string())?;
             let (count, visited) = self.commit_layout(root, &dirty, scale, device_scale, origin);
             committed += count;
@@ -5710,6 +5659,33 @@ impl UiTree {
         }
         self.visited.set(self.visited.get() + out.len());
         out
+    }
+}
+
+fn leaf_measure<'a>(
+    measurer: &'a dyn TextMeasurer,
+    scale: Option<f32>,
+    measured: &'a mut usize,
+) -> impl FnMut(
+    LayoutInput,
+    taffy::NodeId,
+    Option<&mut LeafCtx>,
+    &taffy::Style,
+) -> taffy::tree::LayoutOutput
+       + 'a {
+    let epoch = measurer.memo_epoch();
+    move |input, _, ctx, style| {
+        *measured += 1;
+        aqua_core::checkpoint::reach();
+        taffy::compute_leaf_layout(
+            input,
+            style,
+            |_, _| 0.0,
+            |known, available| match scale {
+                Some(scale) => measure_leaf_encoded(known, available, ctx, measurer, scale, epoch),
+                None => measure_leaf(known, available, ctx, measurer, epoch),
+            },
+        )
     }
 }
 

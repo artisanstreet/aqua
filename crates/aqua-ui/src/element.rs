@@ -13,7 +13,9 @@ use crate::controls::{
     Control, SelectControl, SelectOption, SliderControl, SliderRange, TabsControl,
 };
 use crate::input::{EventPhase, InputCallback, InputKind, InputResponse, RoutedEvent, Shortcut};
-use crate::style::{Axis, LayoutStyle, Length, Paint, PaintValue, Style, Typography};
+use crate::style::{
+    Align, Axis, Border, Justify, LayoutStyle, Length, Paint, PaintValue, Style, Typography,
+};
 use crate::tree::{
     hash_key, ActionCallback, ActionEvent, ActionKind, BoxContent, CanvasContent,
     CanvasPaintCallback, MediaContent, NodeKind, NodeSpec, ScrollContent, TextAppearance,
@@ -1580,6 +1582,43 @@ impl Button {
     }
 }
 
+const CONTROL_SURFACE: Oklch = Oklch::new(0.24, 0.008, 255.0);
+const CONTROL_BORDER: Oklch = Oklch::new(0.58, 0.025, 255.0);
+const CONTROL_CHECKED_ACCENT: Oklch = Oklch::new(0.55, 0.18, 255.0);
+const SLIDER_ACTIVE_ACCENT: Oklch = Oklch::new(0.62, 0.16, 255.0);
+
+fn checkbox_checkmark() -> Element {
+    Canvas::builder()
+        .width(12)
+        .height(12)
+        .on_paint(|bounds| {
+            let drawing = aqua_core::vector::Drawing {
+                view_box: Rect::from_edges(0.0, 0.0, 12.0, 12.0),
+                paths: vec![aqua_core::vector::PaintedPath::stroke(
+                    vec![
+                        aqua_core::vector::PathCommand::Move(Point::new(2.0, 6.5)),
+                        aqua_core::vector::PathCommand::Line(Point::new(4.8, 9.2)),
+                        aqua_core::vector::PathCommand::Line(Point::new(10.0, 3.0)),
+                    ],
+                    aqua_core::vector::Stroke {
+                        brush: aqua_core::vector::Brush::Solid(Oklch::WHITE),
+                        width: 2.0,
+                        cap: aqua_core::vector::LineCap::Round,
+                        join: aqua_core::vector::LineJoin::Round,
+                        dash: Vec::new(),
+                        dash_offset: 0.0,
+                    },
+                )],
+            };
+            vec![DisplayItem::Vector {
+                bounds,
+                source: aqua_core::vector::VectorSource::Drawing(std::sync::Arc::new(drawing)),
+                opacity: 1.0,
+            }]
+        })
+        .build()
+}
+
 /// Checkbox builder: stateless control. `checked` is a *prop* reflecting app
 /// state; `on_toggle` notifies the host, which owns the state and re-syncs.
 /// No hidden retained value lives in the tree.
@@ -1678,10 +1717,14 @@ impl Checkbox {
             .width(18)
             .height(18)
             .radius(5)
+            .align(Align::Center)
+            .justify(Justify::Center)
             .fill(Oklch::TRANSPARENT)
-            .border((1.5, Oklch::oklch(0.58, 0.025, 255.0, 1.0)));
+            .border((1.5, CONTROL_BORDER));
         if self.checked {
-            indicator = indicator.fill(Oklch::WHITE);
+            indicator = indicator
+                .fill(CONTROL_CHECKED_ACCENT)
+                .child(checkbox_checkmark());
         }
         let synth = vec![
             indicator.build(),
@@ -1717,7 +1760,15 @@ impl Slider {
                 height: Length::Px(24.0),
                 ..LayoutStyle::default()
             },
-            paint: Paint::default(),
+            paint: Paint {
+                fill: Some(CONTROL_SURFACE),
+                radius: 4.0,
+                border: Some(Border {
+                    width: 1.0,
+                    color: CONTROL_BORDER,
+                }),
+                ..Default::default()
+            },
             typo: TypoChain::default(),
             value: 0.0,
             range: SliderRange::default(),
@@ -1775,7 +1826,7 @@ impl Slider {
             .width(Length::Pct(value * 100.0))
             .height(Length::Pct(100.0))
             .radius(4)
-            .fill(Oklch::WHITE)
+            .fill(SLIDER_ACTIVE_ACCENT)
             .build();
         Element {
             kind: ElementKind::Slider(std::boxed::Box::new(self)),
@@ -1806,8 +1857,12 @@ impl Dropdown {
         Self {
             style: LayoutStyle::default(),
             paint: Paint {
-                fill: Some(Oklch::WHITE),
+                fill: Some(CONTROL_SURFACE),
                 radius: 4.0,
+                border: Some(Border {
+                    width: 1.0,
+                    color: CONTROL_BORDER,
+                }),
                 ..Default::default()
             },
             typo: TypoChain::default(),
@@ -4065,16 +4120,118 @@ mod tests {
         let specs = lower_specs(&el).unwrap();
         assert_eq!(box_paint_of(&specs[0]).fill, Some(Oklch::BLACK));
 
-        // Dropdown keeps its historical WHITE activator until styled.
+        // Dropdown uses the accessible default neutral surface until styled.
         let el = Dropdown::builder().label("open").build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(box_paint_of(&specs[0]).fill, Some(Oklch::WHITE));
+        assert_eq!(box_paint_of(&specs[0]).fill, Some(CONTROL_SURFACE));
+        assert_eq!(
+            box_paint_of(&specs[0]).border,
+            Some(Border {
+                width: 1.0,
+                color: CONTROL_BORDER,
+            })
+        );
         let el = Dropdown::builder()
             .label("open")
             .styles([Style::new().background(Oklch::BLACK)])
             .build();
         let specs = lower_specs(&el).unwrap();
         assert_eq!(box_paint_of(&specs[0]).fill, Some(Oklch::BLACK));
+    }
+
+    fn relative_luminance(color: Oklch) -> f32 {
+        let [r, g, b, _] = color.to_srgb8();
+        let [rl, gl, bl] = aqua_core::color::srgb8_to_linear([r, g, b]);
+        0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+    }
+
+    fn contrast_ratio(a: Oklch, b: Oklch) -> f32 {
+        let la = relative_luminance(a);
+        let lb = relative_luminance(b);
+        let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn default_form_control_paints_meet_wcag_contrast() {
+        // Dropdown: text >= 4.5:1 against fill; border >= 3:1 against light and dark surfaces.
+        let dropdown = Dropdown::builder().label("Engine").build();
+        let specs = lower_specs(&dropdown).unwrap();
+        let dropdown_paint = box_paint_of(&specs[0]);
+        let dropdown_fill = dropdown_paint.fill.expect("dropdown default fill");
+        let dropdown_border = dropdown_paint.border.expect("dropdown default border");
+        let NodeKind::Text(label) = &specs[0].children[0].kind else {
+            panic!("expected synthetic text child on dropdown");
+        };
+        assert!(
+            contrast_ratio(label.color, dropdown_fill) >= 4.5,
+            "dropdown label contrast was {}",
+            contrast_ratio(label.color, dropdown_fill)
+        );
+        assert!(contrast_ratio(dropdown_border.color, Oklch::WHITE) >= 3.0);
+        assert!(contrast_ratio(dropdown_border.color, Oklch::BLACK) >= 3.0);
+
+        // Checkbox: unchecked border >= 3:1 on light and dark; checked fill >= 3:1 on light,
+        // dark, and against its centered white checkmark stroke.
+        let unchecked = Checkbox::builder().label("Enable").checked(false).build();
+        let unchecked_specs = lower_specs(&unchecked).unwrap();
+        let unchecked_indicator = &unchecked_specs[0].children[0];
+        let unchecked_border = box_paint_of(unchecked_indicator)
+            .border
+            .expect("checkbox border");
+        assert!(unchecked_indicator.children.is_empty());
+        assert!(contrast_ratio(unchecked_border.color, Oklch::WHITE) >= 3.0);
+        assert!(contrast_ratio(unchecked_border.color, Oklch::BLACK) >= 3.0);
+
+        let checked = Checkbox::builder().label("Enable").checked(true).build();
+        let checked_specs = lower_specs(&checked).unwrap();
+        let checked_indicator = &checked_specs[0].children[0];
+        let checked_fill = box_paint_of(checked_indicator)
+            .fill
+            .expect("checked indicator fill");
+        assert!(contrast_ratio(checked_fill, Oklch::WHITE) >= 3.0);
+        assert!(contrast_ratio(checked_fill, Oklch::BLACK) >= 3.0);
+        assert_eq!(checked_indicator.children.len(), 1);
+        assert!(matches!(
+            checked_indicator.children[0].kind,
+            NodeKind::Canvas(_)
+        ));
+        let painter = checked.synth[0].children[0]
+            .bindings
+            .iter()
+            .find_map(|binding| match binding {
+                ElementBinding::Painter(painter) => Some(painter),
+                _ => None,
+            })
+            .expect("checkmark painter");
+        let items = painter(Rect::from_edges(0.0, 0.0, 12.0, 12.0));
+        let DisplayItem::Vector {
+            source: aqua_core::vector::VectorSource::Drawing(drawing),
+            ..
+        } = &items[0]
+        else {
+            panic!("expected vector drawing checkmark");
+        };
+        let stroke = drawing.paths[0].stroke.as_ref().expect("checkmark stroke");
+        let aqua_core::vector::Brush::Solid(mark_color) = stroke.brush else {
+            panic!("expected solid checkmark brush");
+        };
+        assert_eq!(mark_color, Oklch::WHITE);
+        assert!(contrast_ratio(mark_color, checked_fill) >= 3.0);
+
+        // Slider: track fill + border and active bar >= 3:1 contrast.
+        let slider = Slider::builder().value(0.5).build();
+        let slider_specs = lower_specs(&slider).unwrap();
+        let track_paint = box_paint_of(&slider_specs[0]);
+        let track_fill = track_paint.fill.expect("slider track fill");
+        let track_border = track_paint.border.expect("slider track border");
+        let bar_fill = box_paint_of(&slider_specs[0].children[0])
+            .fill
+            .expect("slider active fill");
+        assert!(contrast_ratio(track_border.color, Oklch::WHITE) >= 3.0);
+        assert!(contrast_ratio(track_border.color, Oklch::BLACK) >= 3.0);
+        assert!(contrast_ratio(bar_fill, track_fill) >= 3.0);
+        assert!(contrast_ratio(bar_fill, Oklch::WHITE) >= 3.0);
     }
 
     #[test]

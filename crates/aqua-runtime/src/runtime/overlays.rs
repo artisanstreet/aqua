@@ -391,8 +391,9 @@ impl Runtime {
                         .tree
                         .get(owner)
                         .and_then(|record| record.paint().fill)
-                        .unwrap_or(aqua_core::Oklch::new(0.24, 0.008, 255.0));
-                    let foreground = self
+                        .filter(|fill| fill.alpha >= 1.0)
+                        .unwrap_or(SELECT_FALLBACK_SURFACE);
+                    let inherited_foreground = self
                         .tree
                         .get(owner)
                         .and_then(|record| record.children.first())
@@ -402,6 +403,7 @@ impl Runtime {
                             _ => None,
                         })
                         .unwrap_or(aqua_core::Oklch::WHITE);
+                    let foreground = accessible_select_foreground(inherited_foreground, background);
                     let items = options
                         .iter()
                         .enumerate()
@@ -562,5 +564,35 @@ impl Runtime {
                 self.tree.scroll_to(root, offset);
             }
         }
+    }
+}
+
+const SELECT_FALLBACK_SURFACE: aqua_core::Oklch = aqua_core::Oklch::new(0.24, 0.008, 255.0);
+
+fn relative_luminance(color: aqua_core::Oklch) -> f32 {
+    let [r, g, b, _] = color.to_srgb8();
+    let [rl, gl, bl] = aqua_core::color::srgb8_to_linear([r, g, b]);
+    0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+}
+
+fn contrast_ratio(a: aqua_core::Oklch, b: aqua_core::Oklch) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+fn accessible_select_foreground(
+    foreground: aqua_core::Oklch,
+    background: aqua_core::Oklch,
+) -> aqua_core::Oklch {
+    if foreground.alpha >= 1.0 && contrast_ratio(foreground, background) >= 4.5 {
+        foreground
+    } else if contrast_ratio(aqua_core::Oklch::BLACK, background)
+        >= contrast_ratio(aqua_core::Oklch::WHITE, background)
+    {
+        aqua_core::Oklch::BLACK
+    } else {
+        aqua_core::Oklch::WHITE
     }
 }

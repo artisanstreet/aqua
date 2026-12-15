@@ -2,11 +2,13 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use aqua_core::{NodeId, Rect, Role, SemanticNode};
-use aqua_graph::Extent;
-use aqua_protocol::{
-    A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate, LogicalSize,
+use aqua_a11y::{
+    dom_action_for_click, dom_inline_child_count, dom_node_key, dom_tag, project_dom_node,
+    DOM_LINK_ATTRIBUTE, DOM_NODE_ATTRIBUTE,
 };
+use aqua_core::{NodeId, Rect};
+use aqua_graph::Extent;
+use aqua_protocol::{A11yActionRequest, A11yNode, AccessTreeUpdate, LogicalSize};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, Document, Element, Event, HtmlCanvasElement, HtmlElement};
 
@@ -14,7 +16,6 @@ use super::viewport::client_scale;
 use crate::runtime::AccessSink;
 
 const REFRESH_SECONDS: f64 = 0.25;
-const NODE_ATTRIBUTE: &str = "data-aqua-node";
 
 pub(super) struct DomMirror {
     shared: Rc<RefCell<Mirror>>,
@@ -71,24 +72,33 @@ impl DomMirror {
         let activate = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
             move |event: Event| {
-                let node = event
+                let target = event
                     .target()
-                    .and_then(|target| target.dyn_into::<Element>().ok())
+                    .and_then(|target| target.dyn_into::<Element>().ok());
+                let link = target
+                    .as_ref()
                     .and_then(|element| {
                         element
-                            .closest(&format!("[{NODE_ATTRIBUTE}]"))
+                            .closest(&format!("[{DOM_LINK_ATTRIBUTE}]"))
                             .ok()
                             .flatten()
                     })
-                    .and_then(|element| element.get_attribute(NODE_ATTRIBUTE))
-                    .and_then(|key| parse_node(&key));
-                if let Some(node) = node {
+                    .and_then(|element| element.get_attribute(DOM_LINK_ATTRIBUTE));
+                let node = target
+                    .as_ref()
+                    .and_then(|element| {
+                        element
+                            .closest(&format!("[{DOM_NODE_ATTRIBUTE}]"))
+                            .ok()
+                            .flatten()
+                    })
+                    .and_then(|element| element.get_attribute(DOM_NODE_ATTRIBUTE));
+                if let Some(request) = node
+                    .as_deref()
+                    .and_then(|key| dom_action_for_click(key, link.as_deref()))
+                {
                     event.prevent_default();
-                    actions.borrow_mut().push(A11yActionRequest {
-                        node,
-                        action: A11yAction::Press,
-                        data: A11yActionData::None,
-                    });
+                    actions.borrow_mut().push(request);
                 }
             }
         });
@@ -218,7 +228,7 @@ impl Mirror {
             let (Some(node), Some(element)) = (nodes.get(&id), self.elements.get(&id)) else {
                 continue;
             };
-            let first = runs_of(node);
+            let first = dom_inline_child_count(node);
             for (index, child) in node.children.iter().enumerate() {
                 let Some(child_element) = self.elements.get(child) else {
                     continue;
@@ -235,14 +245,14 @@ impl Mirror {
     }
 
     fn element(&mut self, id: NodeId, node: &A11yNode) -> Result<Element, JsValue> {
-        let tag = tag(&node.semantic.role);
+        let tag = dom_tag(&node.semantic.role);
         if let Some(existing) = self.elements.get(&id)
             && existing.tag_name().eq_ignore_ascii_case(tag)
         {
             return Ok(existing.clone());
         }
         let element = self.document.create_element(tag)?;
-        element.set_attribute(NODE_ATTRIBUTE, &node_key(id))?;
+        element.set_attribute(DOM_NODE_ATTRIBUTE, &dom_node_key(id))?;
         if let Some(previous) = self.elements.insert(id, element.clone()) {
             previous.replace_with_with_node_1(&element)?;
             self.applied.remove(&id);
@@ -252,6 +262,7 @@ impl Mirror {
 
     fn paint(&self, element: &Element, node: &A11yNode, origin: Origin) -> Result<(), JsValue> {
         let semantic = &node.semantic;
+        let spec = project_dom_node(node);
         let style = match node.bounds {
             Some(bounds) => format!(
                 "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0;overflow:{}",
@@ -264,23 +275,26 @@ impl Mirror {
             None => "position:absolute;left:0;top:0;margin:0;padding:0;border:0".to_owned(),
         };
         element.set_attribute("style", &style)?;
-        for (name, value) in attributes(semantic) {
+        for (name, value) in spec.attribute_updates() {
             match value {
-                Some(value) => element.set_attribute(name, &value)?,
+                Some(value) => element.set_attribute(name, value)?,
                 None => element.remove_attribute(name)?,
             }
         }
-        let runs = runs_of(node);
         while element.children().length() > 0 {
             let Some(first) = element.first_element_child() else {
                 break;
             };
-            if first.has_attribute(NODE_ATTRIBUTE) {
+            if first.has_attribute(DOM_NODE_ATTRIBUTE) {
                 break;
             }
             first.remove();
         }
-        if runs == 0 {
+        if spec.tag == "input" {
+            return Ok(());
+        }
+        let has_runs = node.text.as_ref().is_some_and(|text| !text.runs.is_empty());
+        if !has_runs && spec.links.is_empty() {
             return Ok(());
         }
         let anchor = element.first_element_child();
@@ -295,6 +309,23 @@ impl Mirror {
             span.set_text_content(Some(&run.text));
             span.set_attribute("style", &self.run_style(&run.text, run.bounds, own))?;
             element.insert_before(&span, anchor.as_ref().map(AsRef::as_ref))?;
+        }
+        for link in &spec.links {
+            let anchor_element = self.document.create_element(link.tag)?;
+            for (name, value) in &link.attributes {
+                anchor_element.set_attribute(name, value)?;
+            }
+            anchor_element.set_attribute(
+                "style",
+                &format!(
+                    "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0",
+                    link.bounds.x - own.x,
+                    link.bounds.y - own.y,
+                    link.bounds.w.max(0.0),
+                    link.bounds.h.max(0.0),
+                ),
+            )?;
+            element.insert_before(&anchor_element, anchor.as_ref().map(AsRef::as_ref))?;
         }
         Ok(())
     }
@@ -341,10 +372,6 @@ struct Origin {
     y: f32,
 }
 
-fn runs_of(node: &A11yNode) -> usize {
-    node.text.as_ref().map_or(0, |text| text.runs.len())
-}
-
 fn spoken(node: &A11yNode) -> String {
     let semantic = &node.semantic;
     if !semantic.label.is_empty() {
@@ -358,129 +385,8 @@ fn spoken(node: &A11yNode) -> String {
         .join(" ")
 }
 
-const fn tag(role: &Role) -> &'static str {
-    match role {
-        Role::Heading(1) => "h1",
-        Role::Heading(2) => "h2",
-        Role::Heading(3) => "h3",
-        Role::Heading(4) => "h4",
-        Role::Heading(5) => "h5",
-        Role::Heading(_) => "h6",
-        Role::Text => "span",
-        Role::Image => "div",
-        Role::Link => "a",
-        Role::List => "ul",
-        Role::ListItem => "li",
-        Role::Option
-        | Role::PasswordField
-        | Role::ComboBox
-        | Role::Separator
-        | Role::Tooltip
-        | Role::Group
-        | Role::Button
-        | Role::Checkbox
-        | Role::Switch
-        | Role::RadioButton
-        | Role::TextField
-        | Role::ListBox
-        | Role::RadioGroup
-        | Role::Tree
-        | Role::TreeItem
-        | Role::Table
-        | Role::Row
-        | Role::ColumnHeader
-        | Role::Cell
-        | Role::Slider
-        | Role::ProgressIndicator
-        | Role::TabList
-        | Role::Tab
-        | Role::ScrollRegion
-        | Role::Dialog
-        | Role::Menu
-        | Role::MenuItem => "div",
-    }
-}
-
-const fn aria_role(role: &Role) -> Option<&'static str> {
-    match role {
-        Role::Text | Role::Heading(_) | Role::List | Role::ListItem => None,
-        Role::Link => Some("link"),
-        Role::PasswordField | Role::TextField => Some("textbox"),
-        Role::ComboBox => Some("combobox"),
-        Role::Option => Some("option"),
-        Role::Separator => Some("separator"),
-        Role::Tooltip => Some("tooltip"),
-        Role::Group | Role::ScrollRegion => Some("group"),
-        Role::Button => Some("button"),
-        Role::Checkbox => Some("checkbox"),
-        Role::Switch => Some("switch"),
-        Role::RadioButton => Some("radio"),
-        Role::ListBox => Some("listbox"),
-        Role::RadioGroup => Some("radiogroup"),
-        Role::Tree => Some("tree"),
-        Role::TreeItem => Some("treeitem"),
-        Role::Table => Some("table"),
-        Role::Row => Some("row"),
-        Role::ColumnHeader => Some("columnheader"),
-        Role::Cell => Some("cell"),
-        Role::Slider => Some("slider"),
-        Role::ProgressIndicator => Some("progressbar"),
-        Role::TabList => Some("tablist"),
-        Role::Tab => Some("tab"),
-        Role::Image => Some("img"),
-        Role::Dialog => Some("dialog"),
-        Role::Menu => Some("menu"),
-        Role::MenuItem => Some("menuitem"),
-    }
-}
-
-fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 11] {
-    let flag = |on: bool| on.then(|| "true".to_owned());
-    let labelled =
-        !matches!(semantic.role, Role::Text | Role::Heading(_)) && !semantic.label.is_empty();
-    [
-        ("role", aria_role(&semantic.role).map(str::to_owned)),
-        ("aria-label", labelled.then(|| semantic.label.clone())),
-        ("aria-description", semantic.description.clone()),
-        ("aria-disabled", flag(semantic.disabled)),
-        (
-            "aria-selected",
-            matches!(
-                semantic.role,
-                Role::Option | Role::Tab | Role::TreeItem | Role::Row | Role::Cell
-            )
-            .then(|| semantic.selected.to_string()),
-        ),
-        (
-            "aria-checked",
-            semantic.checked.map(|checked| checked.to_string()),
-        ),
-        (
-            "aria-expanded",
-            semantic.expanded.map(|expanded| expanded.to_string()),
-        ),
-        ("aria-valuetext", semantic.value_text.clone()),
-        ("aria-modal", flag(semantic.modal)),
-        ("aria-busy", flag(semantic.busy)),
-        ("lang", semantic.language.clone()),
-    ]
-}
-
 fn px(value: f64) -> String {
     format!("{value}px")
-}
-
-fn node_key(id: NodeId) -> String {
-    let raw = id.raw();
-    format!("{}.{}", raw.index, raw.generation)
-}
-
-fn parse_node(key: &str) -> Option<NodeId> {
-    let (index, generation) = key.split_once('.')?;
-    Some(NodeId::from_raw(aqua_core::RawId {
-        index: index.parse().ok()?,
-        generation: generation.parse().ok()?,
-    }))
 }
 
 fn now_seconds() -> f64 {

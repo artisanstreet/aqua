@@ -101,6 +101,10 @@ impl Detail {
         (256.0 * 2f64.powf(f64::from(index) / 2.0)).round() as u32
     }
 
+    pub fn at_most(long_side: u32) -> Self {
+        Self(long_side.clamp(1, MAX_IMAGE_DIM))
+    }
+
     pub fn covering(long_side: f32) -> Self {
         (0..=DETAIL_STEPS)
             .map(Self::step)

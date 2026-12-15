@@ -11,6 +11,7 @@ pub struct PasteImage {
     width: usize,
     height: usize,
     rgba: std::sync::Arc<[u8]>,
+    encoded: Option<std::sync::Arc<[u8]>>,
 }
 
 impl PasteImage {
@@ -25,7 +26,15 @@ impl PasteImage {
             width,
             height,
             rgba,
+            encoded: None,
         })
+    }
+    pub fn with_encoded(mut self, encoded: std::sync::Arc<[u8]>) -> Self {
+        self.encoded = Some(encoded);
+        self
+    }
+    pub fn encoded(&self) -> Option<&[u8]> {
+        self.encoded.as_deref()
     }
     pub fn width(&self) -> usize {
         self.width

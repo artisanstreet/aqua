@@ -10,6 +10,24 @@ build: web
     cargo build --release --locked --manifest-path rune/Cargo.toml --target-dir rune/target
     cargo build --release --locked -p ui-bench
 
+build-presentation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_TARGET_DIR="$PWD/target/presentation"
+    source_dir="$CARGO_TARGET_DIR/fakeland"
+    mkdir -p "$source_dir"
+    IFS=$'\t' read -r manifest source < <(
+        cargo metadata --locked --format-version 1 --filter-platform "$(rustc --print host-tuple)" |
+            jq -er '.packages[] | select(.name == "fakeland") | [.manifest_path, .source] | @tsv'
+    )
+    checkout=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
+    git -C "$checkout" archive "${source##*#}" | tar -xf - -C "$source_dir"
+    sed -i '/^\[package\]$/a workspace = "../.."' "$source_dir"/crates/*/Cargo.toml
+    patch --batch --fuzz=0 -d "$source_dir" -p1 < capture/presentation.patch
+    grep -Fvx "source = \"$source\"" Cargo.lock > "$CARGO_TARGET_DIR/Cargo.lock"
+    cargo --config capture/config.toml build --frozen --release -p ui-bench
+    cargo --config capture/config.toml test --frozen --release -p ui-bench -p scene
+
 web:
     mkdir -p target
     cd web && pnpm install --frozen-lockfile

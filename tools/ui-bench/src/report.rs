@@ -8,6 +8,11 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use ui_bench::metrics::percentile;
 
+const CAPTURE: &str = match option_env!("UI_BENCH_PRESENTATION_CAPTURE") {
+    Some(_) => "synchronous",
+    None => "deferred",
+};
+
 fn bytes(path: &Path) -> Result<u64> {
     let info = path.symlink_metadata()?;
     if !info.is_dir() {
@@ -102,6 +107,7 @@ pub fn save(args: &Args, runs: &[Run]) -> Result<()> {
         "# Desktop UI comparison\n\nEach program gets {} per condition. The three conditions run consecutively for each program. The order of programs and conditions rotates. Values show the median and the middle 50% of trials. Startup uses a 60 Hz display. Updates/s counts distinct displayed samples and includes time to finish queued work.\n\n",
         launches(args.trials)
     );
+    writeln!(report, "The compositor uses {CAPTURE} pixel readback.\n")?;
     writeln!(report, "| Program | New profile ms | Warm profile ms | 60 Hz updates/s | 120 Hz updates/s | Shipped MiB |")?;
     writeln!(report, "|---|---:|---:|---:|---:|---:|")?;
     for size in &sizes {
@@ -210,7 +216,7 @@ fn save_run(args: &Args, trials: &[Trial], sizes: &[Size]) -> Result<()> {
         .filter(|line| line.contains("deviceName") || line.contains("driverInfo"))
         .map(|line| line.trim().to_owned())
         .collect();
-    writeln!(report, "Measured on {cpu} with {kernel} and {rust}.\n")?;
+    writeln!(report, "Measured on {cpu} with {kernel} and {rust}. The compositor uses {CAPTURE} pixel readback.\n")?;
     if args.software {
         writeln!(report, "The compositor uses Pixman. Clients request software rendering for OpenGL and Vulkan.\n")?;
     }
@@ -222,7 +228,7 @@ fn save_run(args: &Args, trials: &[Trial], sizes: &[Size]) -> Result<()> {
     writeln!(report, "After the desktop settings portal responds, startup runs from process launch to the first presentation with verified content. {profile} Each round starts new processes and rotates which framework starts first.\n")?;
     writeln!(report, "Each trial idles for {} ms and measures {} individual clicks. Each response must appear before the next click. The sustained test then sends {} clicks per second for {} seconds. Latency begins at button release. Updates/s counts distinct displayed samples and includes time to drain queued work. Final update measures the delay from the last release to its displayed result. Skipped updates never appeared as distinct frames. Late wakes measure how often the compositor missed a deadline by over 2 ms.\n", args.idle_ms, args.clicks, args.hz, args.seconds)?;
     writeln!(report, "The tables show trial medians, pooled click and frame percentiles, and the fraction of all late wakes. Every 100 ms the runner samples the program and its descendants. Proportional set size (PSS) divides each shared page among processes using it. CPU uses 100% per logical core. Sizes cover files shipped with the program, including Electron’s runtime and excluding system libraries such as WebKitGTK. The JSON includes per-frame timings, summed RSS, peak memory, swap and process counts.")?;
-    let data = json!({ "args": args, "cpu": cpu, "kernel": kernel, "rust": rust, "revision": revision, "vulkan": devices, "sizes": sizes, "trials": trials });
+    let data = json!({ "args": args, "capture": CAPTURE, "cpu": cpu, "kernel": kernel, "rust": rust, "revision": revision, "vulkan": devices, "sizes": sizes, "trials": trials });
     fs::write(
         args.out.join("measurements.json"),
         serde_json::to_vec(&data)?,

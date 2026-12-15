@@ -1,0 +1,10 @@
+[resolver]
+lockfile-path = "target/presentation/Cargo.lock"
+
+[env]
+UI_BENCH_PRESENTATION_CAPTURE = { value = "1", force = true }
+
+[patch."https://github.com/zortax/fakeland"]
+fakeland = { path = "target/presentation/fakeland/crates/fakeland" }
+fakeland-types = { path = "target/presentation/fakeland/crates/fakeland-types" }
+fakeland-trace = { path = "target/presentation/fakeland/crates/fakeland-trace" }

@@ -1,5 +1,7 @@
 # Desktop UI performance
 
+These tables describe the original Aqua build. The [optimized comparison](https://github.com/artisanstreet/aqua/pull/137) includes [12 charts](https://github.com/artisanstreet/aqua/blob/79f8d4fb08046310e19a5190f3fb17f755d274f3/charts/desktop-ui-performance.pdf) and a separate experiment that alternates the original and optimized builds.
+
 Across 225 measured launches on a shared WSL2 host with software rendering, Aqua used the least memory at 60 Hz. Its process tree used 80.6 MiB idle and 89.5 MiB under sustained input. Aqua displayed 43.6 updates/s and spent an estimated 29.9 CPU ms per displayed change. Rune displayed 56.0 updates/s at 6.7 CPU ms per change and had the fastest warm startup (139.0 ms) and click response (16.5 ms).
 
 At 120 Hz, Electron showed the most updates at 99.8/s. Tauri had the smallest shipped payload at 6.63 MiB and depended on system WebKitGTK. These results describe one service monitor with frequent grid and text updates.
@@ -156,3 +158,18 @@ target/release/ui-bench --software --suite --trials 15 --out results/suite
 ```
 
 The suite writes `results/suite/report.md` and a directory per condition. For a single condition, replace `--suite` with `--hz 60` or `--hz 120`. Add `--fresh-profile` for new XDG directories on every launch. The OS file cache stays warm. `--record` saves each unscored warmup as an MP4. `--frameworks aqua,rune` selects a subset. Each run writes `report.md` and `measurements.json`, plus screenshots, timings and stderr for each launch.
+
+### Repeating the 240 Hz test
+
+At high refresh rates Fakeland can read the next buffer before it finishes a queued capture. The runner rejects that sample when its release falls after the recorded commit. The optional build reads the same row of pixels at presentation, before the next buffer can replace it. This keeps the timestamp checks, scoring and all five program binaries unchanged.
+
+After `just build`, run the following from `tools/ui-bench` with Cargo 1.97 or later, Bash, Git, jq and GNU patch. The recipe extracts the locked Fakeland source into `target/presentation` and builds and tests a second controller there. It leaves the Cargo checkout and original lockfile intact.
+
+```sh
+just build-presentation
+target/presentation/release/ui-bench --software --hz 240 --trials 5 --out results/warm-240
+```
+
+The new reports record the capture mode. Keep synchronous and deferred results separate. The [supplemental 240 Hz comparison](https://github.com/artisanstreet/aqua/pull/137) used three independently warmed groups of five trials per program. Its [build record](https://github.com/artisanstreet/aqua/blob/79f8d4fb08046310e19a5190f3fb17f755d274f3/data/provenance.json) pins the original controller revision and capture change.
+
+Each report estimates CPU milliseconds per visible change within each trial, then takes the median. The deadline table pools sustained requests and counts the fraction visible within one and two refresh periods after release. Skipped updates stay in the denominator.

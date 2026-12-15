@@ -17,7 +17,7 @@ use crate::{
 use aqua_core::image::ImageFit;
 use aqua_media::decode::Detail;
 
-use super::{Data, Extent, ImageAssetError, ImageAssets};
+use super::{Admission, Data, Extent, ImageAssetError, ImageAssets};
 
 pub struct ImageFrame {
     pub layer: u64,
@@ -113,7 +113,7 @@ fn wanted_detail(shown: &[Shown], extent: Extent) -> Option<Detail> {
         .iter()
         .map(|shown| shown.long_side(extent.source))
         .try_fold(0.0f32, |longest, side| side.map(|side| longest.max(side)))
-        .map(|longest| Detail::covering(longest).max(Detail::STANDARD))
+        .map(Detail::covering)
 }
 
 fn affordable_detail(wanted: Detail, source: (u32, u32), available: u64) -> Option<Detail> {
@@ -423,7 +423,8 @@ impl ImageState {
         keep: &mut HashSet<ImageId>,
     ) -> Result<Vec<Upload>, ImageAssetError> {
         self.collect_visible(rt);
-        let budget = images.budget();
+        let (admission, budget) = images.policy();
+        let share = budget.gpu_bytes.saturating_sub(other_bytes) / self.visible.len().max(1) as u64;
         let released: Vec<_> = self
             .resident
             .keys()
@@ -440,14 +441,26 @@ impl ImageState {
         let visible: Vec<_> = self.visible.keys().copied().collect();
         for id in visible {
             let source = self.source_id(id);
-            let extent = images.extent(source);
-            let wanted = extent
-                .and_then(|extent| wanted_detail(&self.visible[&id], extent))
-                .map(|wanted| match self.ceiling.get(&source) {
-                    Some(ceiling) => wanted.min(*ceiling),
-                    None => wanted,
-                });
-            let Some(data) = images.ready(source) else {
+            let (extent, data) = images.snapshot(source);
+            let wanted = extent.and_then(|extent| {
+                let wanted = wanted_detail(&self.visible[&id], extent)?;
+                Some(match admission {
+                    Admission::Adaptive => {
+                        affordable_detail(wanted, extent.source, share).unwrap_or(Detail::SMALLEST)
+                    }
+                    Admission::Strict => wanted
+                        .max(Detail::STANDARD)
+                        .min(self.ceiling.get(&source).copied().unwrap_or(Detail::FULL)),
+                })
+            });
+            if admission == Admission::Adaptive
+                && let (Some(resident), Some(detail), Some(extent)) =
+                    (self.resident.get(&id), wanted, extent)
+                && detail.fit(extent.source) == (resident.width, resident.height)
+            {
+                continue;
+            }
+            let Some(data) = data else {
                 if !self.resident.contains_key(&id) {
                     images.revive(source, wanted.unwrap_or(Detail::STANDARD));
                 } else if let Some(wanted) = wanted {
@@ -477,7 +490,17 @@ impl ImageState {
                 .gpu_bytes
                 .saturating_sub(self.gpu_image_bytes().saturating_sub(previous_bytes))
                 .saturating_sub(other_bytes);
-            if shown.bytes() > available || new_count > budget.gpu_images {
+            if admission == Admission::Adaptive
+                && shown.bytes() > share
+                && let (Some(detail), Some(extent)) = (wanted, extent)
+                && detail.fit(extent.source) != (width, height)
+            {
+                images.redetail(source, detail);
+                continue;
+            }
+            if admission == Admission::Strict
+                && (shown.bytes() > available || new_count > budget.gpu_images)
+            {
                 let smaller =
                     extent
                         .filter(|_| new_count <= budget.gpu_images)

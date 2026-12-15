@@ -137,13 +137,29 @@ pub fn is_gif(bytes: &[u8]) -> bool {
     matches!(image::guess_format(bytes), Ok(image::ImageFormat::Gif))
 }
 
-pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaError> {
+pub fn decode_svg_preview(bytes: &[u8], detail: Detail) -> Result<Still, MediaError> {
+    let tree = svg_tree(bytes)?;
+    let size = tree.size();
+    let source = (
+        (size.width() * 2.0).ceil() as u32,
+        (size.height() * 2.0).ceil() as u32,
+    );
+    let (width, height) = detail.fit(source);
+    let image = raster_svg(&tree, width, height)?;
+    Ok(Still { image, source })
+}
+
+fn svg_tree(bytes: &[u8]) -> Result<resvg::usvg::Tree, MediaError> {
     if bytes.len() > 32 * 1024 * 1024 {
         return Err(MediaError::OverBudget);
     }
     let options = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(bytes, &options)
-        .map_err(|error| MediaError::Decode(error.to_string()))?;
+    resvg::usvg::Tree::from_data(bytes, &options)
+        .map_err(|error| MediaError::Decode(error.to_string()))
+}
+
+pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaError> {
+    let tree = svg_tree(bytes)?;
     let width = tree.size().width() * 2.0;
     let height = tree.size().height() * 2.0;
     if !width.is_finite()
@@ -154,11 +170,22 @@ pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaErr
     {
         return Err(MediaError::OverBudget);
     }
-    let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)
+    raster_svg(&tree, width as u32, height as u32)
+}
+
+fn raster_svg(
+    tree: &resvg::usvg::Tree,
+    width: u32,
+    height: u32,
+) -> Result<DecodedImage, MediaError> {
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)
         .ok_or_else(|| MediaError::Decode("zero-sized image".into()))?;
     resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(2.0, 2.0),
+        tree,
+        tiny_skia::Transform::from_scale(
+            width as f32 / tree.size().width(),
+            height as f32 / tree.size().height(),
+        ),
         &mut pixmap.as_mut(),
     );
     let (width, height) = (pixmap.width(), pixmap.height());

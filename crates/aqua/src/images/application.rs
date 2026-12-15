@@ -491,7 +491,7 @@ impl ImageState {
                 .saturating_sub(self.gpu_image_bytes().saturating_sub(previous_bytes))
                 .saturating_sub(other_bytes);
             if admission == Admission::Adaptive
-                && shown.bytes() > share
+                && (shown.bytes() > share || self.resident.contains_key(&id))
                 && let (Some(detail), Some(extent)) = (wanted, extent)
                 && detail.fit(extent.source) != (width, height)
             {

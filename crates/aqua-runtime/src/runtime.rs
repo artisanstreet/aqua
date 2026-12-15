@@ -1866,10 +1866,13 @@ impl Runtime {
         &mut self,
         items: Vec<(NodeId, DisplayItem)>,
     ) -> Vec<(SceneKey, DisplayItem)> {
-        let mut out = Vec::new();
-        let mut per_node: HashMap<NodeId, u32> = HashMap::new();
+        let mut out = Vec::with_capacity(items.len());
+        let mut counts = vec![0u32; items.len()];
+        let mut overflow = HashMap::<NodeId, u32>::new();
         for (node, item) in items {
-            let op = per_node.entry(node).or_insert(0);
+            let op = counts
+                .get_mut(node.raw().index as usize)
+                .unwrap_or_else(|| overflow.entry(node).or_default());
             let offset_slot = matches!(item, DisplayItem::PushTransform(_))
                 && self.tree.scroll_translate_op(node) == Some(*op);
             let key = match offset_slot {
@@ -1919,11 +1922,11 @@ impl Runtime {
                 }
                 other => other,
             };
-            let clip_text = self
+            let clip_text = matches!(item, DisplayItem::Text { .. }) && self
                 .tree
                 .get(node)
                 .is_some_and(|rec| matches!(&rec.kind, NodeKind::Text(t) if t.is_editable() || t.overflow.is_some()));
-            let clip = if clip_text && matches!(item, DisplayItem::Text { .. }) {
+            let clip = if clip_text {
                 self.text_rect(node)
             } else {
                 None

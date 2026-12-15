@@ -4692,12 +4692,14 @@ impl UiTree {
         self.emission_contexts
             .borrow_mut()
             .resize(self.nodes.capacity_slots(), None);
-        for node in self.traverse() {
-            if let Some(callback) = self.prepaints.get(&node.raw()) {
-                callback(self, node);
+        if !self.prepaints.is_empty() {
+            for node in self.traverse() {
+                if let Some(callback) = self.prepaints.get(&node.raw()) {
+                    callback(self, node);
+                }
             }
         }
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.last_stats.scene_ops);
         let generation = self.emit_generation.get() + 1;
         self.emit_generation.set(generation);
         if let Some(root) = self.root {

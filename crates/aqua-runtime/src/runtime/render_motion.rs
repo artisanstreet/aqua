@@ -204,6 +204,9 @@ impl Runtime {
             .popup_wraps()
             .filter(|(_, property, _)| slot_of(*property).is_some())
             .collect();
+        if wraps.is_empty() && !items.iter().any(|(_, item)| opens_clip(item)) {
+            return items;
+        }
         let mut out = Vec::with_capacity(items.len() + 2 * wraps.len());
         let mut scrolls_open: HashSet<NodeId> = HashSet::new();
         let mut scrolls_done: HashSet<NodeId> = HashSet::new();

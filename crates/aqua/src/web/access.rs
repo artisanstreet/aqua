@@ -243,6 +243,7 @@ impl Mirror {
         }
         let element = self.document.create_element(tag)?;
         element.set_attribute(NODE_ATTRIBUTE, &node_key(id))?;
+        element.set_attribute("id", &node_dom_id(id))?;
         if let Some(previous) = self.elements.insert(id, element.clone()) {
             previous.replace_with_with_node_1(&element)?;
             self.applied.remove(&id);
@@ -434,7 +435,7 @@ const fn aria_role(role: &Role) -> Option<&'static str> {
     }
 }
 
-fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 11] {
+fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 12] {
     let flag = |on: bool| on.then(|| "true".to_owned());
     let labelled =
         !matches!(semantic.role, Role::Text | Role::Heading(_)) && !semantic.label.is_empty();
@@ -459,6 +460,10 @@ fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 11] {
             "aria-expanded",
             semantic.expanded.map(|expanded| expanded.to_string()),
         ),
+        (
+            "aria-activedescendant",
+            semantic.active_descendant.map(node_dom_id),
+        ),
         ("aria-valuetext", semantic.value_text.clone()),
         ("aria-modal", flag(semantic.modal)),
         ("aria-busy", flag(semantic.busy)),
@@ -475,6 +480,11 @@ fn node_key(id: NodeId) -> String {
     format!("{}.{}", raw.index, raw.generation)
 }
 
+fn node_dom_id(id: NodeId) -> String {
+    let raw = id.raw();
+    format!("aqua-node-{}-{}", raw.index, raw.generation)
+}
+
 fn parse_node(key: &str) -> Option<NodeId> {
     let (index, generation) = key.split_once('.')?;
     Some(NodeId::from_raw(aqua_core::RawId {
@@ -487,4 +497,52 @@ fn now_seconds() -> f64 {
     web_sys::window()
         .and_then(|browser| browser.performance())
         .map_or(0.0, |performance| performance.now() / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use aqua_core::{NodeId, RawId, Role, SemanticNode};
+
+    use super::{attributes, node_dom_id};
+
+    fn id(index: u32, generation: u32) -> NodeId {
+        NodeId::from_raw(RawId { index, generation })
+    }
+
+    fn attr(semantic: &SemanticNode, name: &str) -> Option<String> {
+        attributes(semantic)
+            .into_iter()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
+    }
+
+    #[test]
+    fn attributes_emit_checked_selected_expanded_and_active_descendant() {
+        let mut checkbox = SemanticNode::new(id(1, 1), Role::Checkbox);
+        checkbox.label = "Remember".into();
+        checkbox.checked = Some(true);
+        assert_eq!(attr(&checkbox, "role").as_deref(), Some("checkbox"));
+        assert_eq!(attr(&checkbox, "aria-checked").as_deref(), Some("true"));
+
+        checkbox.checked = Some(false);
+        assert_eq!(attr(&checkbox, "aria-checked").as_deref(), Some("false"));
+
+        let option_id = id(4, 2);
+        let mut option = SemanticNode::new(option_id, Role::Option);
+        option.label = "Alpha".into();
+        option.selected = true;
+        assert_eq!(attr(&option, "role").as_deref(), Some("option"));
+        assert_eq!(attr(&option, "aria-selected").as_deref(), Some("true"));
+
+        let mut combo = SemanticNode::new(id(2, 1), Role::ComboBox);
+        combo.label = "Alpha".into();
+        combo.expanded = Some(true);
+        combo.active_descendant = Some(option_id);
+        assert_eq!(attr(&combo, "role").as_deref(), Some("combobox"));
+        assert_eq!(attr(&combo, "aria-expanded").as_deref(), Some("true"));
+        assert_eq!(
+            attr(&combo, "aria-activedescendant").as_deref(),
+            Some(node_dom_id(option_id).as_str())
+        );
+    }
 }

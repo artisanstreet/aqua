@@ -448,3 +448,57 @@ fn inline_links_become_named_uia_links_that_press_their_owner() {
     assert_eq!(pressed.node, owner);
     assert_eq!(pressed.data, A11yActionData::Custom(1));
 }
+
+#[test]
+fn checkbox_heading_and_listbox_semantics_map_to_accesskit() {
+    use accesskit::{Role as AkRole, Toggled};
+
+    let mut root = plain(1, Role::Group);
+    let mut checked_box = plain(2, Role::Checkbox);
+    checked_box.semantic.label = "Enable".into();
+    checked_box.semantic.checked = Some(true);
+
+    let mut unchecked_box = plain(3, Role::Checkbox);
+    unchecked_box.semantic.label = "Disable".into();
+    unchecked_box.semantic.checked = Some(false);
+
+    let mut heading = plain(4, Role::Heading(2));
+    heading.semantic.label = "Settings".into();
+    heading.semantic.level = Some(2);
+
+    let mut listbox = plain(5, Role::ListBox);
+    let mut option = plain(6, Role::Option);
+    option.semantic.label = "Alpha".into();
+    option.semantic.selected = true;
+    listbox.children = vec![option.semantic.node];
+    listbox.semantic.active_descendant = Some(option.semantic.node);
+
+    root.children = vec![
+        checked_box.semantic.node,
+        unchecked_box.semantic.node,
+        heading.semantic.node,
+        listbox.semantic.node,
+    ];
+    let items = [root, checked_box, unchecked_box, heading, listbox, option];
+    let ids: Vec<NodeId> = items.iter().map(|item| item.semantic.node).collect();
+    let update = A11yTree::default().build(ids[0], ids[1], &items);
+    let node = |id: NodeId| {
+        &update
+            .nodes
+            .iter()
+            .find(|(packed, _)| *packed == pack_node_id(id))
+            .unwrap()
+            .1
+    };
+
+    assert_eq!(node(ids[1]).role(), AkRole::CheckBox);
+    assert_eq!(node(ids[1]).toggled(), Some(Toggled::True));
+    assert_eq!(node(ids[2]).role(), AkRole::CheckBox);
+    assert_eq!(node(ids[2]).toggled(), Some(Toggled::False));
+    assert_eq!(node(ids[3]).role(), AkRole::Heading);
+    assert_eq!(node(ids[3]).level(), Some(2));
+    assert_eq!(node(ids[4]).role(), AkRole::ListBox);
+    assert_eq!(node(ids[4]).active_descendant(), Some(pack_node_id(ids[5])));
+    assert_eq!(node(ids[5]).role(), AkRole::ListBoxOption);
+    assert_eq!(node(ids[5]).is_selected(), Some(true));
+}

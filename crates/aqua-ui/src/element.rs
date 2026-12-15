@@ -1667,7 +1667,10 @@ impl Checkbox {
     /// row's `Activate` action.
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
-        let mut bindings = vec![ElementBinding::Focusable];
+        let mut bindings = vec![
+            ElementBinding::Focusable,
+            ElementBinding::Checked(self.checked),
+        ];
         if let Some(on_toggle) = self.on_toggle.take() {
             bindings.push(ElementBinding::OnAction {
                 kind: ActionKind::Activate,

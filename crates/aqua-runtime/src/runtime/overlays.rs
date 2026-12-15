@@ -107,6 +107,7 @@ impl Runtime {
             return Err(PopupError::Disposed);
         }
         let content = match options.kind {
+            aqua_ui::overlay::OverlayKind::Menu if control_owner.is_some() => content,
             aqua_ui::overlay::OverlayKind::Menu => content.role(Role::Menu),
             aqua_ui::overlay::OverlayKind::Dialog => content.role(Role::Dialog),
             aqua_ui::overlay::OverlayKind::Tooltip => content.role(Role::Tooltip),
@@ -430,7 +431,7 @@ impl Runtime {
                                         .build(),
                                 )
                                 .build()
-                                .role(Role::MenuItem)
+                                .role(Role::Option)
                                 .disabled(option.disabled)
                                 .aria_label(option.label.clone())
                         })
@@ -445,7 +446,7 @@ impl Runtime {
                         )
                         .children(items)
                         .build()
-                        .role(Role::Menu);
+                        .role(Role::ListBox);
                     match self.open_bound_popup(
                         owner,
                         content,
@@ -544,8 +545,12 @@ impl Runtime {
             return;
         };
         for (position, child) in children.iter().copied().enumerate() {
-            if let Some(record) = self.tree.get_mut(child) {
-                record.semantics.selected = position == index;
+            if let Some(record) = self.tree.get(child) {
+                let mut semantics = record.semantics.clone();
+                let active = position == index;
+                semantics.selected = active;
+                semantics.active_descendant = active;
+                self.tree.set_semantics(child, semantics);
             }
         }
         if let Some(child) = children.get(index).copied() {

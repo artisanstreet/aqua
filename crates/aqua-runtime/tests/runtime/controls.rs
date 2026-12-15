@@ -823,3 +823,103 @@ fn select_typeahead_matches_unicode_case_and_cycles_repeated_characters() {
     }
     assert_eq!(*changes.borrow(), vec![0, 1, 0]);
 }
+
+#[test]
+fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision() {
+    use aqua_core::Role;
+
+    let mut runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![
+                SelectOption::new("a", "Alpha"),
+                SelectOption::new("b", "Beta").disabled(true),
+                SelectOption::new("g", "Gamma"),
+            ])
+            .selected(0)
+            .style(Style::new().width(px(220.0)).height(px(32.0)))
+            .build(),
+    );
+    let owner = runtime.tree().root().unwrap();
+    let initial = runtime
+        .tree()
+        .emit_semantics()
+        .into_iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    assert_eq!(initial.role, Role::ComboBox);
+    assert_eq!(initial.label, "Alpha");
+    assert_eq!(initial.expanded, Some(false));
+    assert_eq!(initial.active_descendant, None);
+
+    runtime.tree_mut().set_focused(Some(owner));
+    let before_open = runtime.tree().access_revision();
+    runtime.handle_input(&key(NamedKey::Enter));
+    assert_ne!(runtime.tree().access_revision(), before_open);
+    runtime.build_frame().unwrap();
+
+    let open_semantics = runtime.tree().emit_semantics();
+    let combo = open_semantics
+        .iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    assert_eq!(combo.expanded, Some(true));
+    let listbox = open_semantics
+        .iter()
+        .find(|node| node.role == Role::ListBox)
+        .expect("select popup should have Role::ListBox");
+    let options: Vec<_> = listbox
+        .children
+        .iter()
+        .map(|id| open_semantics.iter().find(|node| node.node == *id).unwrap())
+        .collect();
+    assert_eq!(options.len(), 3);
+    assert!(options.iter().all(|node| node.role == Role::Option));
+    assert!(options[0].selected);
+    assert!(!options[1].selected);
+    assert!(!options[2].selected);
+    assert_eq!(listbox.active_descendant, Some(options[0].node));
+    assert_eq!(combo.active_descendant, Some(options[0].node));
+
+    let before_highlight = runtime.tree().access_revision();
+    runtime.handle_input(&key(NamedKey::Down));
+    runtime.build_frame().unwrap();
+    assert_ne!(runtime.tree().access_revision(), before_highlight);
+
+    let moved_semantics = runtime.tree().emit_semantics();
+    let listbox_moved = moved_semantics
+        .iter()
+        .find(|node| node.role == Role::ListBox)
+        .unwrap();
+    let combo_moved = moved_semantics
+        .iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    let gamma = moved_semantics
+        .iter()
+        .find(|node| node.role == Role::Option && node.label == "Gamma")
+        .unwrap();
+    let alpha = moved_semantics
+        .iter()
+        .find(|node| node.role == Role::Option && node.label == "Alpha")
+        .unwrap();
+    assert!(gamma.selected);
+    assert!(!alpha.selected);
+    assert_eq!(listbox_moved.active_descendant, Some(gamma.node));
+    assert_eq!(combo_moved.active_descendant, Some(gamma.node));
+
+    let before_close = runtime.tree().access_revision();
+    runtime.handle_input(&key(NamedKey::Escape));
+    assert_ne!(runtime.tree().access_revision(), before_close);
+    runtime.build_frame().unwrap();
+
+    let closed_semantics = runtime.tree().emit_semantics();
+    let closed_combo = closed_semantics
+        .iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    assert_eq!(closed_combo.expanded, Some(false));
+    assert_eq!(closed_combo.active_descendant, None);
+    assert!(closed_semantics
+        .iter()
+        .all(|node| node.role != Role::ListBox));
+}

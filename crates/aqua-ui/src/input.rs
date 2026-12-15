@@ -611,14 +611,45 @@ impl UiTree {
     }
 
     pub fn clear_input_bindings(&mut self, node: NodeId) {
+        self.refresh_input_bindings(node, |_, _| false);
+    }
+
+    pub(crate) fn refresh_input_bindings(
+        &mut self,
+        node: NodeId,
+        replaces: impl Fn(InputKind, EventPhase) -> bool,
+    ) {
         self.input.accelerators.retain(|(owner, _)| *owner != node);
         let Some(bindings) = self.input.bound.remove(&node) else {
             return;
         };
-        if bindings
+        let captured = self.input.captures.values().any(|owner| *owner == node);
+        let listeners = bindings
             .iter()
-            .any(|binding| matches!(binding, BoundInput::Listener(..)))
-        {
+            .any(|binding| matches!(binding, BoundInput::Listener(..)));
+        let continues = || {
+            self.get(node).is_some_and(|record| record.key.is_some())
+                && bindings.iter().any(|binding| {
+                    matches!(binding, BoundInput::Listener(InputKind::PointerDown, _))
+                })
+                && bindings.iter().all(|binding| match *binding {
+                    BoundInput::Listener(kind, phase)
+                        if matches!(
+                            kind,
+                            InputKind::PointerDown
+                                | InputKind::PointerMove
+                                | InputKind::PointerUp
+                                | InputKind::PointerCancel
+                        ) =>
+                    {
+                        replaces(kind, phase)
+                    }
+                    BoundInput::Listener(..) | BoundInput::Cursor | BoundInput::Shortcut(..) => {
+                        true
+                    }
+                })
+        };
+        if captured && listeners && !continues() {
             let contacts: Vec<_> = self
                 .input
                 .captures

@@ -208,7 +208,11 @@ fn shared_hub(fonts: &SharedFonts) -> Result<Rc<Hub>, String> {
     });
     startup_mark("hub_begin");
     let device_started = std::time::Instant::now();
-    let mut backend = open_backend()?;
+    let backend = open_backend()?;
+    Ok(register_hub(backend, device_started))
+}
+
+fn register_hub(mut backend: WindowBackend, device_started: WallInstant) -> Rc<Hub> {
     if crate::profile::enabled() {
         record_startup(|at| {
             format!(
@@ -236,7 +240,7 @@ fn shared_hub(fonts: &SharedFonts) -> Result<Rc<Hub>, String> {
         hidden: RefCell::default(),
     });
     HUB.with(|slot| *slot.borrow_mut() = Rc::downgrade(&hub));
-    Ok(hub)
+    hub
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -367,9 +371,9 @@ impl WindowHandle {
         };
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let resident = backend.persistent_stats().resident_bytes;
-        let since = self
-            .profile_mark
-            .replace(Some((pipelines.compiled, pipelines.loaded, resident)));
+        let since =
+            self.profile_mark
+                .replace(Some((pipelines.compiled, pipelines.loaded, resident)));
         if let Some((compiled, loaded, before)) = since {
             use aqua_protocol::probe::{count, Metric};
             count(
@@ -855,9 +859,28 @@ pub struct CompositionContent(pub windows::core::IUnknown);
 #[cfg(windows)]
 unsafe impl Send for CompositionContent {}
 
+#[cfg(target_os = "linux")]
+mod wayland;
+#[cfg(target_os = "linux")]
+use wayland::WindowDevice;
+
+#[cfg(not(target_os = "linux"))]
+type WindowDevice = WindowHandle;
+
+#[cfg(not(target_os = "linux"))]
+impl WindowHandle {
+    fn driver(&self) -> Option<&Self> {
+        Some(self)
+    }
+
+    fn driver_mut(&mut self) -> Option<&mut Self> {
+        Some(self)
+    }
+}
+
 struct WindowTarget {
     stats: Arc<RenderStats>,
-    frames: GpuFrames<WindowHandle>,
+    frames: GpuFrames<WindowDevice>,
     surface: SurfaceId,
     #[cfg(windows)]
     composition: Option<CompositionSink>,
@@ -912,8 +935,10 @@ impl FrameTarget for WindowTarget {
     }
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
-        if self.stats.inject_loss.swap(false, Ordering::AcqRel) {
-            self.frames.backend().inject_removal();
+        if self.stats.inject_loss.swap(false, Ordering::AcqRel)
+            && let Some(driver) = self.frames.backend().driver()
+        {
+            driver.inject_removal();
         }
         if !self.announced {
             startup_mark("frame_present_begin");
@@ -940,11 +965,13 @@ impl FrameTarget for WindowTarget {
             startup_mark("first_present");
             flush_startup_lines();
         }
-        self.frames.backend().finish_startup();
-        self.frames.backend().profile_backend();
-        self.stats
-            .device_sharers
-            .store(self.frames.backend().sharers() as u64, Ordering::Relaxed);
+        if let Some(driver) = self.frames.backend().driver() {
+            driver.finish_startup();
+            driver.profile_backend();
+            self.stats
+                .device_sharers
+                .store(driver.sharers() as u64, Ordering::Relaxed);
+        }
         self.deliver_composition();
         feedback
     }
@@ -954,11 +981,16 @@ impl FrameTarget for WindowTarget {
     }
 
     fn startup_pending(&self) -> bool {
-        self.frames.backend().startup_pending()
+        self.frames
+            .backend()
+            .driver()
+            .is_some_and(WindowHandle::startup_pending)
     }
 
     fn startup_step(&mut self) {
-        self.frames.backend().startup_step();
+        if let Some(driver) = self.frames.backend().driver() {
+            driver.startup_step();
+        }
     }
 
     fn maintenance_in(&self) -> Option<Duration> {
@@ -967,7 +999,11 @@ impl FrameTarget for WindowTarget {
         let trim = self
             .startup_trim_at
             .map(|at| at.saturating_duration_since(now));
-        let owed = self.frames.backend().owed_frame_in(self.surface);
+        let owed = self
+            .frames
+            .backend()
+            .driver()
+            .and_then(|driver| driver.owed_frame_in(self.surface));
         [settle, trim, owed].into_iter().flatten().min()
     }
 
@@ -975,11 +1011,17 @@ impl FrameTarget for WindowTarget {
         let now = WallInstant::now();
         if self.startup_trim_at.is_some_and(|at| at <= now) {
             self.startup_trim_at = None;
-            self.frames.backend_mut().trim_driver();
+            if let Some(driver) = self.frames.backend_mut().driver_mut() {
+                driver.trim_driver();
+            }
         }
         if self.settle_at.is_some_and(|at| at <= now) {
             self.settle_at = None;
-            return self.frames.backend_mut().settle_surface(self.surface);
+            return self
+                .frames
+                .backend_mut()
+                .driver_mut()
+                .is_some_and(|driver| driver.settle_surface(self.surface));
         }
         false
     }
@@ -1001,6 +1043,7 @@ impl FrameTarget for WindowTarget {
     }
 }
 
+#[cfg(not(target_os = "linux"))]
 impl Drop for WindowTarget {
     fn drop(&mut self) {
         let surface = self.surface;
@@ -1020,12 +1063,12 @@ struct Wiring {
 
 fn window_frames(
     wiring: Wiring,
-    handle: WindowHandle,
+    handle: WindowDevice,
     surface: SurfaceId,
     extent: Extent,
     externals: std::sync::mpsc::Receiver<crate::render::link::ExternalUpdate>,
     stats: Arc<RenderStats>,
-) -> GpuFrames<WindowHandle> {
+) -> GpuFrames<WindowDevice> {
     let Wiring {
         #[cfg(windows)]
         hwnd,
@@ -1043,19 +1086,27 @@ fn window_frames(
     let mut saver = PipelineCacheSaver::default();
     GpuFrames::new(handle, surface, extent, lowering, externals, stats)
         .with_hint(PresentHint::Vsync)
-        .with_damage(damage, runs)
-        .with_repaint_probe(|backend: &WindowHandle, surface, damage: &[Rect]| {
-            backend.repaint_bounds(surface, damage)
+        .with_damage_if(damage, runs, |backend| backend.driver().is_some())
+        .with_repaint_probe(|backend, surface, damage| backend.repaint_bounds(surface, damage))
+        .with_idle_release(WindowDevice::release_idle)
+        .with_pressure(|backend| backend.driver().is_some_and(WindowHandle::service_budget))
+        .with_visibility(|backend, hidden| {
+            backend
+                .driver()
+                .is_some_and(|driver| driver.set_hidden(hidden))
         })
-        .with_idle_release(|backend: &mut WindowHandle| backend.release_idle())
-        .with_pressure(|backend: &mut WindowHandle| backend.service_budget())
-        .with_visibility(|backend: &mut WindowHandle, hidden| backend.set_hidden(hidden))
-        .with_memory_plot(WindowHandle::plot_memory)
-        .with_maintenance(move |backend: &mut WindowHandle| {
-            backend.settle_surfaces();
-            backend.trim_driver();
-            saver.save(backend.pipeline_cache());
-            backend.report_memory();
+        .with_memory_plot(|backend| {
+            if let Some(driver) = backend.driver() {
+                driver.plot_memory();
+            }
+        })
+        .with_maintenance(move |backend| {
+            if let Some(driver) = backend.driver_mut() {
+                driver.settle_surfaces();
+                driver.trim_driver();
+                saver.save(driver.pipeline_cache());
+                driver.report_memory();
+            }
             persist::save_fallback_index(&fonts);
         })
 }
@@ -1145,45 +1196,28 @@ pub fn factory(
     runs: SharedRuns,
     clear: Oklch,
 ) -> InitFactory {
-    use aqua_protocol::WaylandSurface;
-    use gpu::window::Alpha;
     Box::new(move |context: RenderContext| {
         let RenderContext {
             externals, stats, ..
         } = context;
         Box::new(move || {
-            let hub = shared_hub(&fonts)?;
-            let signal = RecoverySignal::default();
-            let damage: DamageSlot = Rc::default();
-            let listener = signal.listener();
-            let handle = WindowHandle::join(hub.clone(), listener, damage.clone())?;
-            let alpha = match clear.alpha < 1.0 {
-                true => Alpha::Premultiplied,
-                false => Alpha::Opaque,
+            TEXT_SERVICES.call_once(|| {
+                persist::start_text_services(&fonts);
+            });
+            let wiring = Wiring {
+                signal: RecoverySignal::default(),
+                damage: Rc::default(),
+                fonts,
+                runs,
+                clear,
             };
-            let target = WaylandSurface {
-                window,
-                display: lease.display_handle(),
-                surface: lease.surface_handle(),
-                extent,
-            };
-            let surface = hub
-                .backend
-                .borrow_mut()
-                .create_wayland_surface(target, alpha, Box::new(super::pacer::LeasePacer(lease)))
-                .map_err(|e| e.to_string())?;
+            let handle = WindowDevice::new(window, lease, extent, &wiring)?;
+            let surface = SurfaceId(0);
             startup_mark("surface_created");
             if crate::debug::panel() {
                 crate::debug::watch(stats.clone(), window.raw() as isize);
             }
             let shared_stats = stats.clone();
-            let wiring = Wiring {
-                signal,
-                damage,
-                fonts,
-                runs,
-                clear,
-            };
             let frames = window_frames(wiring, handle, surface, extent, externals, stats);
             let target = WindowTarget {
                 stats: shared_stats,

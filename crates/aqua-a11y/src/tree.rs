@@ -180,6 +180,16 @@ pub(crate) fn build_base_tree_update(
         if let Some(description) = &item.semantic.description {
             node.set_description(description.clone());
         }
+        let described_by: Vec<AkNodeId> = item
+            .semantic
+            .described_by
+            .iter()
+            .filter(|target| origins.contains_key(target))
+            .map(|target| pack_node_id(*target))
+            .collect();
+        if !described_by.is_empty() {
+            node.set_described_by(described_by);
+        }
         if item.semantic.disabled {
             node.set_disabled();
         }

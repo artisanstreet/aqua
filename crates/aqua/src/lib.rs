@@ -53,6 +53,9 @@ host_module!(ui_app);
 host_module!(worker);
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "web/access.rs"]
+mod web_access_tests;
 
 pub use app::App;
 host_export!(app::{Context, IntoView, Program, ReactiveView});

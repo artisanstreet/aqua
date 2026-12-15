@@ -15,7 +15,9 @@ use aqua_ui::{
 
 use super::Runtime;
 
-pub use aqua_ui::popup::{PopupFocus, PopupOptions};
+pub use aqua_ui::popup::{PopupFocus, PopupOptions, TooltipTrigger};
+
+const TOOLTIP_CLOSE_GRACE: f64 = 0.2;
 
 #[derive(Debug)]
 pub enum PopupError {
@@ -36,10 +38,29 @@ impl fmt::Display for PopupError {
 
 impl std::error::Error for PopupError {}
 
-pub(super) struct PendingTooltip {
-    owner: NodeId,
-    show_at: f64,
-    tooltip: aqua_ui::popup::Tooltip,
+#[derive(Default)]
+pub(super) enum TooltipState {
+    #[default]
+    Idle,
+    Armed {
+        owner: NodeId,
+        show_at: f64,
+        tooltip: aqua_ui::popup::Tooltip,
+        source: TooltipTrigger,
+    },
+    Open {
+        owner: NodeId,
+        overlay: OverlayId,
+        root: NodeId,
+        source: TooltipTrigger,
+    },
+    Closing {
+        owner: NodeId,
+        overlay: OverlayId,
+        root: NodeId,
+        source: TooltipTrigger,
+        close_at: f64,
+    },
 }
 
 pub(super) struct BoundPopup {
@@ -155,6 +176,26 @@ impl Runtime {
                 .close_popup(&mut self.tree, overlay, CloseReason::Requested);
             view.dispose();
             return Err(PopupError::Content(error.to_string()));
+        }
+        if options.kind == aqua_ui::overlay::OverlayKind::Tooltip {
+            self.tree.listen_input(
+                root,
+                aqua_ui::input::InputKind::PointerEnter,
+                aqua_ui::input::EventPhase::Bubble,
+                Rc::new(move |_| aqua_ui::input::InputResponse {
+                    commands: vec![UiCommand::TooltipPortalEnter { node: owner }],
+                    ..Default::default()
+                }),
+            );
+            self.tree.listen_input(
+                root,
+                aqua_ui::input::InputKind::PointerLeave,
+                aqua_ui::input::EventPhase::Bubble,
+                Rc::new(move |_| aqua_ui::input::InputResponse {
+                    commands: vec![UiCommand::TooltipPortalLeave { node: owner }],
+                    ..Default::default()
+                }),
+            );
         }
         if options.focus == PopupFocus::First {
             let mut stack = self
@@ -303,11 +344,23 @@ impl Runtime {
         for closed in self.host.take_closed() {
             if let Some(popup) = self.bound_popups.remove(&closed.id) {
                 popup.view.dispose();
-                if self
-                    .tooltip_popup
-                    .is_some_and(|(_, overlay)| overlay == closed.id)
-                {
-                    self.tooltip_popup = None;
+                match self.tooltip_state {
+                    TooltipState::Open {
+                        owner,
+                        overlay,
+                        root,
+                        ..
+                    }
+                    | TooltipState::Closing {
+                        owner,
+                        overlay,
+                        root,
+                        ..
+                    } if overlay == closed.id => {
+                        self.tree.remove_described_by(owner, root);
+                        self.tooltip_state = TooltipState::Idle;
+                    }
+                    _ => {}
                 }
                 if let Some(owner) = popup.owner {
                     self.select_popups.remove(&owner);
@@ -321,6 +374,7 @@ impl Runtime {
     }
 
     pub(super) fn process_control_requests(&mut self) {
+        self.tree.drain_commands();
         self.sync_bound_popups();
         for request in self.tree.take_control_requests() {
             match request {
@@ -336,38 +390,124 @@ impl Runtime {
                         self.last_build_error = Some(error.to_string());
                     }
                 }
-                ControlRequest::ArmTooltip { owner, tooltip } => {
-                    if !self
-                        .tooltip_pending
-                        .as_ref()
-                        .is_some_and(|pending| pending.owner == owner)
-                        && !self
-                            .tooltip_popup
-                            .is_some_and(|(current, _)| current == owner)
+                ControlRequest::ArmTooltip {
+                    owner,
+                    tooltip,
+                    trigger,
+                } => match std::mem::take(&mut self.tooltip_state) {
+                    TooltipState::Closing {
+                        owner: current,
+                        overlay,
+                        root,
+                        source,
+                        ..
+                    } if current == owner => {
+                        self.tooltip_state = TooltipState::Open {
+                            owner: current,
+                            overlay,
+                            root,
+                            source,
+                        };
+                    }
+                    state @ TooltipState::Open { owner: current, .. }
+                    | state @ TooltipState::Armed { owner: current, .. }
+                        if current == owner =>
                     {
+                        self.tooltip_state = state;
+                    }
+                    previous => {
+                        self.tooltip_state = previous;
                         self.dismiss_tooltip();
                         let delay = if tooltip.delay.is_finite() {
                             tooltip.delay.max(0.0)
                         } else {
                             0.5
                         };
-                        self.tooltip_pending = Some(PendingTooltip {
+                        self.tooltip_state = TooltipState::Armed {
                             owner,
                             show_at: self.clock + delay,
                             tooltip,
-                        });
+                            source: trigger,
+                        };
                     }
-                }
-                ControlRequest::HideTooltip { owner } => {
-                    if self
-                        .tooltip_pending
-                        .as_ref()
-                        .is_some_and(|pending| pending.owner == owner)
-                        || self
-                            .tooltip_popup
-                            .is_some_and(|(current, _)| current == owner)
+                },
+                ControlRequest::HideTooltip { owner, trigger } => match self.tooltip_state {
+                    TooltipState::Armed {
+                        owner: current,
+                        source,
+                        ..
+                    } if current == owner
+                        && (trigger == TooltipTrigger::Pointer
+                            || source == TooltipTrigger::Focus) =>
+                    {
+                        self.tooltip_state = TooltipState::Idle;
+                    }
+                    TooltipState::Open {
+                        owner: current,
+                        overlay,
+                        root,
+                        source,
+                    } if current == owner => match trigger {
+                        TooltipTrigger::Focus if source == TooltipTrigger::Focus => {
+                            self.dismiss_tooltip();
+                        }
+                        TooltipTrigger::Pointer => {
+                            self.tooltip_state = TooltipState::Closing {
+                                owner: current,
+                                overlay,
+                                root,
+                                source,
+                                close_at: self.clock + TOOLTIP_CLOSE_GRACE,
+                            };
+                        }
+                        TooltipTrigger::Focus => {}
+                    },
+                    TooltipState::Closing {
+                        owner: current,
+                        source,
+                        ..
+                    } if current == owner
+                        && trigger == TooltipTrigger::Focus
+                        && source == TooltipTrigger::Focus =>
                     {
                         self.dismiss_tooltip();
+                    }
+                    _ => {}
+                },
+                ControlRequest::TooltipPortalEnter { owner } => {
+                    if let TooltipState::Closing {
+                        owner: current,
+                        overlay,
+                        root,
+                        source,
+                        ..
+                    } = self.tooltip_state
+                        && current == owner
+                    {
+                        self.tooltip_state = TooltipState::Open {
+                            owner: current,
+                            overlay,
+                            root,
+                            source,
+                        };
+                    }
+                }
+                ControlRequest::TooltipPortalLeave { owner } => {
+                    if let TooltipState::Open {
+                        owner: current,
+                        overlay,
+                        root,
+                        source,
+                    } = self.tooltip_state
+                        && current == owner
+                    {
+                        self.tooltip_state = TooltipState::Closing {
+                            owner: current,
+                            overlay,
+                            root,
+                            source,
+                            close_at: self.clock + TOOLTIP_CLOSE_GRACE,
+                        };
                     }
                 }
 
@@ -479,57 +619,98 @@ impl Runtime {
     }
 
     pub(super) fn dismiss_tooltip(&mut self) {
-        self.tooltip_pending = None;
-        if let Some((_, popup)) = self.tooltip_popup.take() {
-            self.close_popup(popup);
-        }
-    }
-
-    fn advance_tooltip(&mut self) {
-        let ready = self
-            .tooltip_pending
-            .as_ref()
-            .is_some_and(|pending| pending.show_at <= self.clock);
-        if ready {
-            let pending = self.tooltip_pending.take().unwrap();
-            if self.tree.get(pending.owner).is_some()
-                && !self.tree.is_disabled(pending.owner)
-                && self.host.input_allowed(&self.tree, pending.owner)
-            {
-                let pointer = pending
-                    .tooltip
-                    .pointer_anchored
-                    .then(|| self.tree.pointer_position())
-                    .flatten();
-                let result = if let Some(pointer) = pointer {
-                    self.open_popup_measured(
-                        pending.owner,
-                        (pending.tooltip.content)(),
-                        PopupOptions::tooltip()
-                            .presence(pending.tooltip.presence)
-                            .at(pointer),
-                    )
-                } else {
-                    self.open_popup_measured(
-                        pending.owner,
-                        (pending.tooltip.content)(),
-                        PopupOptions::tooltip().presence(pending.tooltip.presence),
-                    )
-                };
-                match result {
-                    Ok(overlay) if pointer.is_some() => {
-                        self.host.set_pointer_tooltip(&mut self.tree, overlay);
-                        self.tooltip_popup = Some((pending.owner, overlay));
-                    }
-                    Ok(overlay) => self.tooltip_popup = Some((pending.owner, overlay)),
-                    Err(error) => self.last_build_error = Some(error.to_string()),
-                }
+        match std::mem::take(&mut self.tooltip_state) {
+            TooltipState::Idle | TooltipState::Armed { .. } => {}
+            TooltipState::Open {
+                owner,
+                overlay,
+                root,
+                ..
+            }
+            | TooltipState::Closing {
+                owner,
+                overlay,
+                root,
+                ..
+            } => {
+                self.tree.remove_described_by(owner, root);
+                self.close_popup(overlay);
             }
         }
     }
 
+    pub(super) fn cancel_armed_tooltip(&mut self) {
+        if matches!(self.tooltip_state, TooltipState::Armed { .. }) {
+            self.tooltip_state = TooltipState::Idle;
+        }
+    }
+
+    fn advance_tooltip(&mut self) {
+        match &self.tooltip_state {
+            TooltipState::Armed { show_at, .. } if *show_at <= self.clock => {
+                let TooltipState::Armed {
+                    owner,
+                    tooltip,
+                    source,
+                    ..
+                } = std::mem::take(&mut self.tooltip_state)
+                else {
+                    unreachable!()
+                };
+                if self.tree.get(owner).is_some()
+                    && !self.tree.is_disabled(owner)
+                    && self.host.input_allowed(&self.tree, owner)
+                {
+                    let pointer = (source == TooltipTrigger::Pointer && tooltip.pointer_anchored)
+                        .then(|| self.tree.pointer_position())
+                        .flatten();
+                    let result = if let Some(pointer) = pointer {
+                        self.open_popup_measured(
+                            owner,
+                            (tooltip.content)(),
+                            PopupOptions::tooltip()
+                                .presence(tooltip.presence)
+                                .at(pointer),
+                        )
+                    } else {
+                        self.open_popup_measured(
+                            owner,
+                            (tooltip.content)(),
+                            PopupOptions::tooltip().presence(tooltip.presence),
+                        )
+                    };
+                    match result {
+                        Ok(overlay) => {
+                            if pointer.is_some() {
+                                self.host.set_pointer_tooltip(&mut self.tree, overlay);
+                            }
+                            if let Some(root) = self.host.popup_root(overlay) {
+                                self.tree.add_described_by(owner, root);
+                                self.tooltip_state = TooltipState::Open {
+                                    owner,
+                                    overlay,
+                                    root,
+                                    source,
+                                };
+                            }
+                        }
+                        Err(error) => self.last_build_error = Some(error.to_string()),
+                    }
+                }
+            }
+            TooltipState::Closing { close_at, .. } if *close_at <= self.clock => {
+                self.dismiss_tooltip();
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn tooltip_deadline(&self) -> Option<f64> {
-        self.tooltip_pending.as_ref().map(|pending| pending.show_at)
+        match &self.tooltip_state {
+            TooltipState::Armed { show_at, .. } => Some(*show_at),
+            TooltipState::Closing { close_at, .. } => Some(*close_at),
+            TooltipState::Idle | TooltipState::Open { .. } => None,
+        }
     }
 
     fn highlight_select(&mut self, owner: NodeId, index: usize) {

@@ -1310,6 +1310,45 @@ struct TimelineRun {
     done: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct VisualSpace {
+    offset: Point,
+    world: Transform2D,
+}
+
+impl VisualSpace {
+    pub(crate) const ROOT: Self = Self {
+        offset: Point::ZERO,
+        world: Transform2D::IDENTITY,
+    };
+
+    pub(crate) fn enter(&mut self, record: &NodeRecord, bounds: Rect) -> (Transform2D, bool) {
+        let rect = bounds.translate(self.offset.x, self.offset.y);
+        let (transform, clips) = match &record.kind {
+            NodeKind::Box(content) => match &content.paint {
+                crate::style::PaintValue::Styled(paint) => (paint.transform, paint.clip),
+                _ => (None, false),
+            },
+            NodeKind::Scroll(scroll) => {
+                self.offset.x -= scroll.offset.x;
+                self.offset.y -= scroll.offset.y;
+                (record.paint().transform, true)
+            }
+            _ => (record.paint().transform, false),
+        };
+        if let Some(transform) = transform {
+            let anchored = Transform2D::translate(-rect.x, -rect.y)
+                .then(transform)
+                .then(Transform2D::translate(rect.x, rect.y));
+            self.world = anchored.then(self.world);
+        }
+        (
+            Transform2D::translate(rect.x, rect.y).then(self.world),
+            clips,
+        )
+    }
+}
+
 pub struct UiTree {
     timelines: HashMap<NodeId, TimelineRun>,
     timeline_clock: f64,
@@ -2672,13 +2711,6 @@ impl UiTree {
         self.exiting.contains(&node) && self.remove(node)
     }
 
-    fn paint_transform(&self, id: NodeId) -> Option<Option<Transform2D>> {
-        self.get(id).map(|rec| match &rec.kind {
-            NodeKind::Box(b) => b.paint_ref().transform,
-            _ => rec.paint().transform,
-        })
-    }
-
     pub fn visual_transform(&self, node: NodeId) -> Option<Transform2D> {
         thread_local! {
             static PATH: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
@@ -2700,27 +2732,13 @@ impl UiTree {
             }
             current = self.get(id)?.parent;
         }
-        let mut offset = Point::ZERO;
-        let mut world = Transform2D::IDENTITY;
-        let mut origin = Point::ZERO;
+        let mut space = VisualSpace::ROOT;
+        let mut transform = Transform2D::IDENTITY;
         for &id in path.iter().rev() {
             let record = self.get(id)?;
-            let rect = self.rect(id)?.translate(offset.x, offset.y);
-            origin = rect.origin();
-            if let Some(transform) = self.paint_transform(id)? {
-                let anchored = Transform2D::translate(-rect.x, -rect.y)
-                    .then(transform)
-                    .then(Transform2D::translate(rect.x, rect.y));
-                world = anchored.then(world);
-            }
-            if id != node
-                && let NodeKind::Scroll(scroll) = &record.kind
-            {
-                offset.x -= scroll.offset.x;
-                offset.y -= scroll.offset.y;
-            }
+            (transform, _) = space.enter(record, record.bounds?);
         }
-        Some(Transform2D::translate(origin.x, origin.y).then(world))
+        Some(transform)
     }
 
     pub fn pre_transform_rect(&self, node: NodeId) -> Option<Rect> {

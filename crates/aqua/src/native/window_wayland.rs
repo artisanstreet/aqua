@@ -29,6 +29,9 @@ impl Badge {
     }
 
     fn set(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {
+        if self.app_id.is_none() {
+            return Err(BadgeError::Unsupported);
+        }
         match self
             .launcher
             .get_or_init(|| Launcher::new(self.app_id.clone()))

@@ -1,8 +1,10 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use aqua_shell::AppId;
 use zbus::zvariant::Value;
 
+use crate::bus::spawn;
 use crate::Bus;
 
 pub use aqua_protocol::{BadgeError, TaskbarBadge};
@@ -10,10 +12,25 @@ pub use aqua_protocol::{BadgeError, TaskbarBadge};
 const INTERFACE: &str = "com.canonical.Unity.LauncherEntry";
 const PATH_PREFIX: &str = "/com/canonical/unity/launcherentry/";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Default)]
+struct CoalesceState {
+    latest: Option<u32>,
+    running: bool,
+}
+
+#[derive(Debug, Default)]
+struct Coalescer {
+    state: Mutex<CoalesceState>,
+}
+
+#[derive(Debug)]
 enum Entry {
     Unidentified,
-    Identified { uri: String, path: String },
+    Identified {
+        uri: String,
+        path: String,
+        coalescer: Arc<Coalescer>,
+    },
 }
 
 #[derive(Debug)]
@@ -37,23 +54,72 @@ impl Launcher {
                     "{PATH_PREFIX}{}",
                     aqua_shell::notifications::native_tag(&uri)
                 );
-                Entry::Identified { uri, path }
+                Entry::Identified {
+                    uri,
+                    path,
+                    coalescer: Arc::new(Coalescer::default()),
+                }
             }
         };
         Launcher { bus, entry }
     }
 
     pub fn set_badge(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {
-        let Entry::Identified { uri, path } = &self.entry else {
+        let Entry::Identified {
+            uri,
+            path,
+            coalescer,
+        } = &self.entry
+        else {
             return Err(BadgeError::Unsupported);
         };
         let count = badge.map_or(0, |badge| badge.count);
-        let properties: HashMap<&str, Value<'_>> = HashMap::from([
-            ("count", Value::from(i64::from(count))),
-            ("count-visible", Value::from(count > 0)),
-        ]);
-        self.bus
-            .emit(path, INTERFACE, "Update", &(uri.as_str(), properties))
-            .map_err(|error| BadgeError::Native(error.to_string()))
+        let should_spawn = {
+            let mut state = coalescer
+                .state
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            state.latest = Some(count);
+            if state.running {
+                false
+            } else {
+                state.running = true;
+                true
+            }
+        };
+        if should_spawn {
+            let bus = self.bus.clone();
+            let uri = uri.clone();
+            let path = path.clone();
+            let coalescer = coalescer.clone();
+            spawn(async move {
+                loop {
+                    let count = {
+                        let mut state = coalescer
+                            .state
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        match state.latest.take() {
+                            Some(count) => count,
+                            None => {
+                                state.running = false;
+                                break;
+                            }
+                        }
+                    };
+                    let properties: HashMap<&str, Value<'_>> = HashMap::from([
+                        ("count", Value::from(i64::from(count))),
+                        ("count-visible", Value::from(count > 0)),
+                    ]);
+                    if let Err(error) = bus
+                        .emit_async(&path, INTERFACE, "Update", &(uri.as_str(), properties))
+                        .await
+                    {
+                        eprintln!("aqua: launcher badge update failed: {error}");
+                    }
+                }
+            });
+        }
+        Ok(())
     }
 }

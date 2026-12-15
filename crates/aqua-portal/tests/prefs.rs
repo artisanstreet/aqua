@@ -21,6 +21,18 @@ fn quiet() -> aqua_portal::Wake {
     Arc::new(|| {})
 }
 
+fn started_and_settled(
+    bus: &aqua_portal::testing::PrivateBus,
+    wake: aqua_portal::Wake,
+) -> Preferences {
+    let preferences = Preferences::start_on(&bus.bus(), wake);
+    assert!(
+        preferences.wait_settled(WAIT),
+        "preferences settled within timeout"
+    );
+    preferences
+}
+
 #[test]
 fn dark_color_scheme_maps_to_dark_theme_and_portal_source() {
     let Some(bus) = support::bus() else { return };
@@ -35,7 +47,7 @@ fn dark_color_scheme_maps_to_dark_theme_and_portal_source() {
             ..Desktop::default()
         },
     );
-    let prefs = Preferences::start_on(&bus.bus(), quiet()).system();
+    let prefs = started_and_settled(&bus, quiet()).system();
     assert_eq!(prefs.theme, ColorScheme::Dark);
     assert_eq!(prefs.high_contrast, PrefState::On);
     assert_eq!(prefs.text_scale, TextScale::from_percent(125));
@@ -56,7 +68,7 @@ fn reduced_motion_falls_back_to_gnome_enable_animations() {
             ..Desktop::default()
         },
     );
-    let prefs = Preferences::start_on(&bus.bus(), quiet()).system();
+    let prefs = started_and_settled(&bus, quiet()).system();
     assert_eq!(prefs.theme, ColorScheme::Light);
     assert_eq!(prefs.reduce_motion, PrefState::On);
     assert_eq!(prefs.high_contrast, PrefState::Unknown);
@@ -75,14 +87,18 @@ fn a_setting_change_signal_wakes_once_per_effective_change_and_updates_the_prefe
     let wakes = Arc::new(AtomicUsize::new(0));
     let (woken, wake_seen) = channel();
     let counter = wakes.clone();
-    let preferences = Preferences::start_on(
-        &bus.bus(),
+    let preferences = started_and_settled(
+        &bus,
         Arc::new(move || {
             counter.fetch_add(1, Ordering::SeqCst);
             let _ = woken.send(());
         }),
     );
+    wake_seen
+        .recv_timeout(WAIT)
+        .expect("initial ReadAll wakes the loop once");
     assert_eq!(preferences.system().theme, ColorScheme::Light);
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
     let change = |namespace: &str, key: &str, value: Setting| {
         portal.emit(
             PORTAL_PATH,
@@ -98,13 +114,13 @@ fn a_setting_change_signal_wakes_once_per_effective_change_and_updates_the_prefe
         .recv_timeout(WAIT)
         .expect("the change wakes the loop");
     assert_eq!(preferences.system().theme, ColorScheme::Dark);
-    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert_eq!(wakes.load(Ordering::SeqCst), 2);
     change(APPEARANCE, "reduced-motion", Setting::Unsigned(1));
     wake_seen
         .recv_timeout(WAIT)
         .expect("the second change wakes the loop");
     assert_eq!(preferences.system().reduce_motion, PrefState::On);
-    assert_eq!(wakes.load(Ordering::SeqCst), 2);
+    assert_eq!(wakes.load(Ordering::SeqCst), 3);
 }
 
 #[test]
@@ -112,6 +128,14 @@ fn missing_portal_returns_fallback_prefs_within_the_startup_timeout() {
     let Some(bus) = support::bus() else { return };
     let started = Instant::now();
     let preferences = Preferences::start_on(&bus.bus(), quiet());
+    assert!(
+        started.elapsed() < Duration::from_millis(10),
+        "start_on must not block the UI thread: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(preferences.system().source, PreferenceSource::Fallback);
+    assert_eq!(preferences.system().theme, ColorScheme::Unknown);
+    assert!(preferences.wait_settled(WAIT));
     assert!(started.elapsed() < Duration::from_millis(350));
     assert_eq!(preferences.system().source, PreferenceSource::Fallback);
     assert_eq!(preferences.system().theme, ColorScheme::Unknown);
@@ -130,10 +154,72 @@ fn a_hung_settings_portal_falls_back_within_the_startup_timeout() {
     );
     let started = Instant::now();
     let preferences = Preferences::start_on(&bus.bus(), quiet());
-    let elapsed = started.elapsed();
-    assert!(elapsed >= STARTUP_TIMEOUT, "{elapsed:?}");
-    assert!(elapsed < Duration::from_millis(350), "{elapsed:?}");
+    let ui_elapsed = started.elapsed();
+    assert!(
+        ui_elapsed < Duration::from_millis(10),
+        "start_on blocked the UI thread for {ui_elapsed:?}"
+    );
     assert_eq!(preferences.system().source, PreferenceSource::Fallback);
+    assert!(preferences.wait_settled(WAIT));
+    let settled_elapsed = started.elapsed();
+    assert!(settled_elapsed >= STARTUP_TIMEOUT, "{settled_elapsed:?}");
+    assert!(
+        settled_elapsed < Duration::from_millis(450),
+        "{settled_elapsed:?}"
+    );
+    assert_eq!(preferences.system().source, PreferenceSource::Fallback);
+}
+
+#[test]
+fn delayed_portal_does_not_stall_startup_and_preserves_early_setting_changes() {
+    let Some(bus) = support::bus() else { return };
+    let delay = Duration::from_millis(150);
+    let (portal, _) = desktop(
+        &bus,
+        Desktop {
+            settings: Some(vec![
+                (APPEARANCE, "color-scheme", Setting::Unsigned(2)),
+                (APPEARANCE, "contrast", Setting::Unsigned(1)),
+            ]),
+            delay_settings: Some(delay),
+            ..Desktop::default()
+        },
+    );
+    let (woken, wake_seen) = channel();
+    let started = Instant::now();
+    let preferences = Preferences::start_on(
+        &bus.bus(),
+        Arc::new(move || {
+            let _ = woken.send(());
+        }),
+    );
+    let ui_elapsed = started.elapsed();
+    assert!(
+        ui_elapsed < Duration::from_millis(10),
+        "delayed portal stalled startup for {ui_elapsed:?}"
+    );
+    assert_eq!(preferences.system().source, PreferenceSource::Fallback);
+
+    // Wait briefly so the worker subscribes to SettingChanged while ReadAll is still delayed.
+    std::thread::sleep(Duration::from_millis(30));
+    portal.emit(
+        PORTAL_PATH,
+        "org.freedesktop.portal.Settings",
+        "SettingChanged",
+        &(APPEARANCE, "color-scheme", Setting::Unsigned(1).value()),
+    );
+    wake_seen
+        .recv_timeout(WAIT)
+        .expect("early SettingChanged wakes the loop before ReadAll completes");
+    assert_eq!(preferences.system().theme, ColorScheme::Dark);
+
+    assert!(preferences.wait_settled(WAIT));
+    let prefs = preferences.system();
+    // Early SettingChanged (Dark) must not be overwritten by the delayed ReadAll (Light),
+    // while unrelated ReadAll keys (contrast) are still merged.
+    assert_eq!(prefs.theme, ColorScheme::Dark);
+    assert_eq!(prefs.high_contrast, PrefState::On);
+    assert_eq!(prefs.source, PreferenceSource::Portal);
 }
 
 #[test]
@@ -150,7 +236,7 @@ fn the_double_click_interval_follows_the_gnome_and_kde_settings() {
             ..Desktop::default()
         },
     );
-    let gnome = Preferences::start_on(&bus.bus(), quiet()).click_settings();
+    let gnome = started_and_settled(&bus, quiet()).click_settings();
     assert_eq!(gnome.interval(), Duration::from_millis(250));
 
     let Some(kde_bus) = support::bus() else {
@@ -167,7 +253,7 @@ fn the_double_click_interval_follows_the_gnome_and_kde_settings() {
             ..Desktop::default()
         },
     );
-    let kde = Preferences::start_on(&kde_bus.bus(), quiet()).click_settings();
+    let kde = started_and_settled(&kde_bus, quiet()).click_settings();
     assert_eq!(kde.interval(), Duration::from_millis(600));
 }
 
@@ -182,7 +268,7 @@ fn desktop_text(settings: Vec<(&'static str, &'static str, Setting)>) -> Option<
             ..Desktop::default()
         },
     );
-    Some(Preferences::start_on(&bus.bus(), quiet()).text())
+    Some(started_and_settled(&bus, quiet()).text())
 }
 
 #[test]

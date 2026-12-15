@@ -93,9 +93,7 @@ impl RenderSide {
 
     pub fn set_overlay(&mut self, items: Vec<DisplayItem>) {
         let keep = items.len().min(self.overlay.len());
-        for id in self.overlay.split_off(keep) {
-            self.scene.remove(id);
-        }
+        self.scene.remove_batch(self.overlay.split_off(keep));
         let mut items = items.into_iter();
         for (id, item) in self.overlay.iter().zip(items.by_ref()) {
             self.scene.update(*id, item);
@@ -264,9 +262,10 @@ impl RenderSide {
                 .filter(|node| !keep.contains(node))
                 .copied()
                 .collect();
+            let mut removed = Vec::with_capacity(gone.len());
             for node in gone {
                 if let Some(id) = self.local.remove(&node) {
-                    self.scene.remove(id);
+                    removed.push(id);
                 }
                 if let Some(slot) = self.local_slots.get_mut(node.raw().index as usize)
                     && slot.is_some_and(|(generation, _)| generation == node.raw().generation)
@@ -276,6 +275,7 @@ impl RenderSide {
                 self.base.remove(&node);
                 self.overrides.remove(&node);
             }
+            self.scene.remove_batch(removed);
             let ids: Vec<NodeId> = order
                 .iter()
                 .filter_map(|node| self.local.get(node).copied())

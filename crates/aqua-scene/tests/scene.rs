@@ -354,3 +354,114 @@ fn large_native_batches_report_lost_history_and_preserve_latest_contents() {
     assert!(scene.apply_srgba_batch(small));
     assert_eq!(changed_positions(&scene, revision), Some(vec![7]));
 }
+
+#[test]
+fn remove_batch_compacts_painter_order_and_records_removed_items() {
+    let mut scene = Scene::new();
+    let items: Vec<DisplayItem> = (0..6).map(|i| quad(i as f32, 0.0)).collect();
+    let ids: Vec<NodeId> = items
+        .iter()
+        .cloned()
+        .map(|item| scene.insert(item))
+        .collect();
+    scene.drain_changes();
+    scene.take_structure_changed();
+
+    let removed_count = scene.remove_batch([ids[1], ids[3], ids[5]]);
+    assert_eq!(removed_count, 3);
+    assert!(scene.take_structure_changed());
+    assert_eq!(scene.len(), 3);
+    assert_eq!(
+        scene.ordered().map(|(id, _)| id).collect::<Vec<_>>(),
+        vec![ids[0], ids[2], ids[4]]
+    );
+    assert_eq!(scene.position(ids[0]), Some(0));
+    assert_eq!(scene.position(ids[2]), Some(1));
+    assert_eq!(scene.position(ids[4]), Some(2));
+    assert_eq!(scene.position(ids[1]), None);
+    assert_eq!(scene.item_at(1).map(|(id, _)| id), Some(ids[2]));
+    assert_eq!(
+        scene.drain_removed(),
+        vec![items[1].clone(), items[3].clone(), items[5].clone()]
+    );
+}
+
+#[test]
+fn remove_batch_reuses_slots_and_rejects_duplicates_and_stale_handles() {
+    use aqua_core::RawId;
+
+    let mut scene = Scene::new();
+    let items: Vec<DisplayItem> = (0..4).map(|i| quad(i as f32, 0.0)).collect();
+    let ids: Vec<NodeId> = items
+        .iter()
+        .cloned()
+        .map(|item| scene.insert(item))
+        .collect();
+    assert!(scene.remove(ids[0]));
+    scene.drain_removed();
+
+    let out_of_bounds = NodeId::from_raw(RawId {
+        index: 999,
+        generation: 0,
+    });
+    let removed_count = scene.remove_batch([
+        ids[0],        // already removed (stale)
+        ids[2],        // live
+        ids[2],        // duplicate in same batch
+        out_of_bounds, // out-of-bounds handle
+        ids[1],        // live
+        ids[1],        // duplicate in same batch
+    ]);
+    assert_eq!(removed_count, 2);
+    assert_eq!(
+        scene.drain_removed(),
+        vec![items[2].clone(), items[1].clone()]
+    );
+    assert_eq!(
+        scene.ordered().map(|(id, _)| id).collect::<Vec<_>>(),
+        vec![ids[3]]
+    );
+
+    // Three slots (0, 2, 1) are free; reinserting should reuse them with bumped generations
+    // and never produce duplicate slot indices.
+    let reused: Vec<NodeId> = (0..3)
+        .map(|i| scene.insert(quad(10.0 + i as f32, 0.0)))
+        .collect();
+    let mut reused_indices: Vec<u32> = reused.iter().map(|id| id.raw().index).collect();
+    reused_indices.sort_unstable();
+    assert_eq!(reused_indices, vec![0, 1, 2]);
+    for id in &reused {
+        assert_eq!(id.raw().generation, 1);
+    }
+    assert!(scene.get(ids[1]).is_none());
+    assert!(scene.get(ids[2]).is_none());
+}
+
+#[test]
+fn remove_batch_empty_and_all_stale_are_noops() {
+    let mut scene = Scene::new();
+    let first = scene.insert(quad(1.0, 0.0));
+    let second = scene.insert(quad(2.0, 0.0));
+    assert!(scene.remove(first));
+    scene.drain_changes();
+    scene.drain_removed();
+    scene.take_structure_changed();
+    // Refresh positions so order_dirty is false.
+    assert_eq!(scene.position(second), Some(0));
+
+    let rev = scene.revision();
+    let geom_rev = scene.geometry_revision();
+    let struct_ver = scene.struct_version();
+
+    assert_eq!(scene.remove_batch(std::iter::empty()), 0);
+    assert_eq!(scene.remove_batch([first, first]), 0);
+    assert_eq!(scene.revision(), rev);
+    assert_eq!(scene.geometry_revision(), geom_rev);
+    assert_eq!(scene.struct_version(), struct_ver);
+    assert!(!scene.take_structure_changed());
+    assert!(scene.drain_removed().is_empty());
+    assert_eq!(
+        scene.ordered().map(|(id, _)| id).collect::<Vec<_>>(),
+        vec![second]
+    );
+}

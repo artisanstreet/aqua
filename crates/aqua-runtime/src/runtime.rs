@@ -2750,14 +2750,12 @@ impl Runtime {
             return;
         }
         let live: HashSet<_> = order.iter().copied().collect();
-        self.scene_order
-            .iter()
-            .filter(|key| !live.contains(*key))
-            .for_each(|key| {
-                if let Some(id) = self.scene_map.remove(key) {
-                    scene.remove(id);
-                }
-            });
+        scene.remove_batch(
+            self.scene_order
+                .iter()
+                .filter(|key| !live.contains(*key))
+                .filter_map(|key| self.scene_map.remove(key)),
+        );
         let mut ids = Vec::with_capacity(items.len());
         for (key, item) in items {
             let id = match self.scene_map.get(&key).copied() {

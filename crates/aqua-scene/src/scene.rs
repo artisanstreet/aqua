@@ -278,8 +278,7 @@ impl Scene {
         valid
     }
 
-    /// Remove a node. Stale handles fail closed.
-    pub fn remove(&mut self, id: NodeId) -> bool {
+    fn remove_node(&mut self, id: NodeId) -> bool {
         let raw = id.raw();
         let Some(node) = self.nodes.get_mut(raw.index as usize) else {
             return false;
@@ -297,10 +296,35 @@ impl Scene {
         let next_gen = node.generation.wrapping_add(1);
         node.generation = next_gen;
         self.free.push((raw.index, next_gen));
-        self.order.retain(|&i| i != raw.index);
-        self.order_dirty.set(true);
         self.struct_version += 1;
         true
+    }
+
+    /// Remove a node. Stale handles fail closed.
+    pub fn remove(&mut self, id: NodeId) -> bool {
+        if !self.remove_node(id) {
+            return false;
+        }
+        let index = id.raw().index;
+        self.order.retain(|&i| i != index);
+        self.order_dirty.set(true);
+        true
+    }
+
+    /// Remove a batch of nodes, compacting painter order in a single pass.
+    /// Stale or duplicate handles fail closed. Returns the number of nodes removed.
+    pub fn remove_batch(&mut self, ids: impl IntoIterator<Item = NodeId>) -> usize {
+        let mut count = 0;
+        for id in ids {
+            if self.remove_node(id) {
+                count += 1;
+            }
+        }
+        if count > 0 {
+            self.order.retain(|&i| self.nodes[i as usize].alive);
+            self.order_dirty.set(true);
+        }
+        count
     }
 
     pub fn set_order(&mut self, ids: &[NodeId]) -> bool {

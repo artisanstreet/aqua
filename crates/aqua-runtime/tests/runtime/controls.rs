@@ -823,3 +823,222 @@ fn select_typeahead_matches_unicode_case_and_cycles_repeated_characters() {
     }
     assert_eq!(*changes.borrow(), vec![0, 1, 0]);
 }
+
+#[test]
+fn default_controls_meet_minimum_24px_target_size() {
+    use aqua_ui::style::Align;
+
+    let runtime = mounted(
+        ui::Container::new()
+            .style(
+                Style::new()
+                    .axis(Axis::Column)
+                    .align(Align::Start.into())
+                    .gap(4.0),
+            )
+            .child(ui::Button::new("x").build())
+            .child(ui::Checkbox::new("a").build())
+            .child(ui::Dropdown::new("d").build())
+            .child(
+                ui::Tabs::new()
+                    .tabs(vec!["1".to_owned(), "2".to_owned()])
+                    .build(),
+            )
+            .child(
+                ui::Container::new()
+                    .style(Style::new().width(px(120.0)).height(px(120.0)))
+                    .child(ui::ResizeHandle::new(Axis::Row, 60.0, 20.0, 100.0).build())
+                    .build(),
+            )
+            .child(
+                ui::Container::new()
+                    .style(Style::new().width(px(120.0)).height(px(120.0)))
+                    .child(ui::ResizeHandle::new(Axis::Column, 60.0, 20.0, 100.0).build())
+                    .build(),
+            )
+            .build(),
+    );
+
+    let root = runtime.tree().root().unwrap();
+    let children = runtime.tree().get(root).unwrap().children.clone();
+    let button = children[0];
+    let checkbox = children[1];
+    let dropdown = children[2];
+    let tabs = children[3];
+    let row_resize = runtime.tree().get(children[4]).unwrap().children[0];
+    let col_resize = runtime.tree().get(children[5]).unwrap().children[0];
+
+    for (name, node) in [
+        ("button", button),
+        ("checkbox", checkbox),
+        ("dropdown", dropdown),
+        ("row_resize", row_resize),
+        ("col_resize", col_resize),
+    ] {
+        let rect = runtime.tree().rect(node).unwrap();
+        assert!(
+            rect.w >= 24.0 && rect.h >= 24.0,
+            "{name} expected >= 24x24, got {}x{}",
+            rect.w,
+            rect.h
+        );
+    }
+
+    let checkbox_rect = runtime.tree().rect(checkbox).unwrap();
+    let indicator = runtime.tree().get(checkbox).unwrap().children[0];
+    let indicator_rect = runtime.tree().rect(indicator).unwrap();
+    assert_eq!(indicator_rect.w, 18.0);
+    assert_eq!(indicator_rect.h, 18.0);
+    let expected_offset = (checkbox_rect.h - indicator_rect.h) / 2.0;
+    assert!(
+        ((indicator_rect.y - checkbox_rect.y) - expected_offset).abs() < 0.5,
+        "checkbox indicator should be vertically centered inside 24px target"
+    );
+
+    let tab_nodes = runtime.tree().get(tabs).unwrap().children.clone();
+    assert_eq!(tab_nodes.len(), 2);
+    for (index, tab) in tab_nodes.into_iter().enumerate() {
+        let rect = runtime.tree().rect(tab).unwrap();
+        assert!(
+            rect.w >= 24.0 && rect.h >= 24.0,
+            "tab {index} expected >= 24x24, got {}x{}",
+            rect.w,
+            rect.h
+        );
+    }
+}
+
+#[test]
+fn resize_handle_single_click_opens_step_popup_steps_without_closing_and_respects_boundaries() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = changes.clone();
+    let mut runtime = mounted(
+        ui::ResizeHandle::new(Axis::Row, 200.0, 190.0, 215.0)
+            .on_resize(move |value| recorded.borrow_mut().push(value))
+            .build(),
+    );
+
+    let handle = runtime.tree().root().unwrap();
+    let handle_rect = runtime.tree().rect(handle).unwrap();
+    assert!(handle_rect.w >= 24.0 && handle_rect.h >= 24.0);
+    let click_at = Point::new(handle_rect.x + 12.0, handle_rect.y + 12.0);
+    runtime.handle_input(&pointer(click_at, true, 1));
+    runtime.handle_input(&pointer(click_at, false, 1));
+    runtime.build_frame().unwrap();
+    assert!(!runtime.host().render_plan().is_empty());
+
+    let find_labeled = |runtime: &Runtime, label: &str| {
+        runtime
+            .tree()
+            .traverse()
+            .into_iter()
+            .find(|node| runtime.tree().get(*node).unwrap().semantics.label == label)
+            .unwrap()
+    };
+    let decrease = find_labeled(&runtime, "Decrease width");
+    let increase = find_labeled(&runtime, "Increase width");
+    for (name, node) in [("decrease", decrease), ("increase", increase)] {
+        let rect = runtime.tree().rect(node).unwrap();
+        assert!(
+            rect.w >= 24.0 && rect.h >= 24.0,
+            "{name} button expected >= 24x24, got {}x{}",
+            rect.w,
+            rect.h
+        );
+    }
+
+    let click_node = |runtime: &mut Runtime, node: NodeId| {
+        let rect = runtime.tree().rect(node).unwrap();
+        let at = Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        runtime.handle_input(&pointer(at, true, 2));
+        runtime.handle_input(&pointer(at, false, 2));
+        runtime.build_frame().unwrap();
+    };
+
+    // Repeated taps step without closing the popup and clamp at max.
+    click_node(&mut runtime, increase);
+    assert!(!runtime.host().render_plan().is_empty());
+    click_node(&mut runtime, increase);
+    assert!(!runtime.host().render_plan().is_empty());
+    click_node(&mut runtime, increase);
+    assert_eq!(*changes.borrow(), vec![210.0, 215.0]);
+
+    // Step back down and clamp at min.
+    click_node(&mut runtime, decrease);
+    click_node(&mut runtime, decrease);
+    click_node(&mut runtime, decrease);
+    click_node(&mut runtime, decrease);
+    assert_eq!(*changes.borrow(), vec![210.0, 215.0, 205.0, 195.0, 190.0]);
+    assert!(!runtime.host().render_plan().is_empty());
+
+    // Escape dismisses the popup.
+    runtime.handle_input(&key(NamedKey::Escape));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+
+    // Reopen and verify clicking outside dismisses the popup.
+    runtime.handle_input(&pointer(click_at, true, 3));
+    runtime.handle_input(&pointer(click_at, false, 3));
+    runtime.build_frame().unwrap();
+    assert!(!runtime.host().render_plan().is_empty());
+
+    runtime.handle_input(&pointer(Point::new(500.0, 300.0), true, 4));
+    runtime.handle_input(&pointer(Point::new(500.0, 300.0), false, 4));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
+fn resize_handle_drag_and_disabled_do_not_open_step_popup() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = changes.clone();
+    let mut runtime = mounted(
+        ui::ResizeHandle::new(Axis::Column, 100.0, 50.0, 200.0)
+            .on_resize(move |value| recorded.borrow_mut().push(value))
+            .build(),
+    );
+
+    // Real drag (> 3px) updates value without opening step popup.
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), true, 1));
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 1,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 25.0),
+        buttons: 1,
+    }));
+    runtime.handle_input(&pointer(Point::new(20.0, 25.0), false, 1));
+    runtime.build_frame().unwrap();
+    assert_eq!(*changes.borrow(), vec![115.0]);
+    assert!(runtime.host().render_plan().is_empty());
+
+    // Dragging away (> 3px) and back to origin also does not open step popup.
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), true, 2));
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 2,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 30.0),
+        buttons: 1,
+    }));
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 2,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 10.0),
+        buttons: 1,
+    }));
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), false, 2));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+
+    // Disabled handle ignores single-pointer click popup.
+    let handle = runtime.tree().root().unwrap();
+    runtime
+        .tree_mut()
+        .get_mut(handle)
+        .unwrap()
+        .semantics
+        .disabled = true;
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), true, 3));
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), false, 3));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+}

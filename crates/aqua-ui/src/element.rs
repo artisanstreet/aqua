@@ -13,7 +13,7 @@ use crate::controls::{
     Control, SelectControl, SelectOption, SliderControl, SliderRange, TabsControl,
 };
 use crate::input::{EventPhase, InputCallback, InputKind, InputResponse, RoutedEvent, Shortcut};
-use crate::style::{Axis, LayoutStyle, Length, Paint, PaintValue, Style, Typography};
+use crate::style::{Align, Axis, LayoutStyle, Length, Paint, PaintValue, Style, Typography};
 use crate::tree::{
     hash_key, ActionCallback, ActionEvent, ActionKind, BoxContent, CanvasContent,
     CanvasPaintCallback, MediaContent, NodeKind, NodeSpec, ScrollContent, TextAppearance,
@@ -1502,7 +1502,11 @@ impl Button {
     /// Start a button builder.
     pub fn builder() -> Self {
         Self {
-            style: LayoutStyle::default(),
+            style: LayoutStyle {
+                min_width: Length::Px(24.0),
+                min_height: Length::Px(24.0),
+                ..LayoutStyle::default()
+            },
             paint: Paint::default(),
             typo: TypoChain::default(),
             shortcuts: Vec::new(),
@@ -1599,6 +1603,9 @@ impl Checkbox {
     pub fn builder() -> Self {
         Self {
             style: LayoutStyle {
+                min_width: Length::Px(24.0),
+                min_height: Length::Px(24.0),
+                align: Align::Center.into(),
                 gap: 8.0,
                 ..LayoutStyle::default()
             },
@@ -1804,7 +1811,11 @@ pub struct Dropdown {
 impl Dropdown {
     pub fn builder() -> Self {
         Self {
-            style: LayoutStyle::default(),
+            style: LayoutStyle {
+                min_width: Length::Px(24.0),
+                min_height: Length::Px(24.0),
+                ..LayoutStyle::default()
+            },
             paint: Paint {
                 fill: Some(Oklch::WHITE),
                 radius: 4.0,

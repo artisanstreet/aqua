@@ -1,11 +1,8 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-
 use aqua_core::vector::{Brush, Drawing, FillRule, LineCap, LineJoin, PathCommand, VectorSource};
 use aqua_core::{Oklch, Point};
 use tiny_skia::{Paint, PathBuilder, Pixmap, Shader, Transform};
+
+use crate::svg::{SvgError, SvgLimits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VectorError {
@@ -68,6 +65,29 @@ impl RasterizedVector {
     }
 }
 
+pub(super) fn svg_limits(budget: VectorBudget, allow_embedded_images: bool) -> SvgLimits {
+    SvgLimits {
+        max_source_bytes: budget.max_source_bytes,
+        max_nodes: budget.max_commands,
+        max_embedded_bytes: budget.max_source_bytes,
+        max_embedded_dim: budget.max_side,
+        max_embedded_pixels: budget.max_pixels,
+        max_embedded_decoded_bytes: budget.max_pixels.saturating_mul(4),
+        allow_embedded_images,
+    }
+}
+
+pub(super) fn svg_error(error: SvgError) -> VectorError {
+    match error {
+        SvgError::TooLarge | SvgError::EmbeddedImageOverBudget => VectorError::TooLarge,
+        SvgError::Invalid(message) => VectorError::InvalidSvg(message),
+        SvgError::ExternalResource => VectorError::ExternalResource,
+        SvgError::EmbeddedImageInvalid => {
+            VectorError::InvalidSvg("invalid embedded SVG image".into())
+        }
+    }
+}
+
 pub fn rasterize(
     source: &VectorSource,
     width: u32,
@@ -79,63 +99,8 @@ pub fn rasterize(
     match source {
         VectorSource::Drawing(drawing) => render_drawing(drawing, &mut pixmap, budget)?,
         VectorSource::Svg(svg) => {
-            if svg.source.len() > budget.max_source_bytes {
-                return Err(VectorError::TooLarge);
-            }
-            let document = roxmltree::Document::parse(&svg.source)
-                .map_err(|error| VectorError::InvalidSvg(error.to_string()))?;
-            if document.descendants().count() > budget.max_commands {
-                return Err(VectorError::TooLarge);
-            }
-            if document
-                .descendants()
-                .flat_map(|node| node.attributes())
-                .any(|attribute| {
-                    attribute.name() == "href"
-                        && !attribute.value().starts_with('#')
-                        && !attribute.value().starts_with("data:")
-                })
-            {
-                return Err(VectorError::ExternalResource);
-            }
-            let rejected = Arc::new(AtomicBool::new(false));
-            let external = rejected.clone();
-            let embedded = rejected.clone();
-            let default_data = resvg::usvg::ImageHrefResolver::default_data_resolver();
-            let options = resvg::usvg::Options {
-                image_href_resolver: resvg::usvg::ImageHrefResolver {
-                    resolve_string: Box::new(move |_, _| {
-                        external.store(true, Ordering::Relaxed);
-                        None
-                    }),
-                    resolve_data: Box::new(move |mime, data, options| {
-                        let dimensions =
-                            image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
-                                .with_guessed_format()
-                                .ok()
-                                .and_then(|reader| reader.into_dimensions().ok());
-                        if data.len() > budget.max_source_bytes
-                            || dimensions.is_some_and(|(width, height)| {
-                                u64::from(width) * u64::from(height) > budget.max_pixels
-                            })
-                        {
-                            embedded.store(true, Ordering::Relaxed);
-                            return None;
-                        }
-                        let result = default_data(mime, data, options);
-                        if result.is_none() {
-                            embedded.store(true, Ordering::Relaxed);
-                        }
-                        result
-                    }),
-                },
-                ..Default::default()
-            };
-            let tree = resvg::usvg::Tree::from_str(&svg.source, &options)
-                .map_err(|error| VectorError::InvalidSvg(error.to_string()))?;
-            if rejected.load(Ordering::Relaxed) {
-                return Err(VectorError::ExternalResource);
-            }
+            let tree = crate::svg::parse_tree(&svg.source, &svg_limits(budget, true))
+                .map_err(svg_error)?;
             let scale =
                 (width as f32 / tree.size().width()).min(height as f32 / tree.size().height());
             let translate = Transform::from_translate(

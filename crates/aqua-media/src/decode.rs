@@ -10,6 +10,8 @@ use aqua_core::scene::LAYER_MAX_GENERATION;
 
 pub const MAX_IMAGE_DIM: u32 = 8192;
 pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+pub const MAX_SVG_SOURCE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_SVG_NODES: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaError {
@@ -134,19 +136,42 @@ pub fn is_gif(bytes: &[u8]) -> bool {
 }
 
 pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaError> {
-    if bytes.len() > 32 * 1024 * 1024 {
+    if bytes.len() > MAX_SVG_SOURCE_BYTES {
         return Err(MediaError::OverBudget);
     }
-    let options = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(bytes, &options)
-        .map_err(|error| MediaError::Decode(error.to_string()))?;
+    let source = std::str::from_utf8(bytes)
+        .map_err(|error| MediaError::Decode(format!("invalid UTF-8 SVG: {error}")))?;
+    let max_decoded = max_bytes.min(64 * 1024 * 1024);
+    let limits = crate::svg::SvgLimits {
+        max_source_bytes: MAX_SVG_SOURCE_BYTES,
+        max_nodes: MAX_SVG_NODES,
+        max_embedded_bytes: usize::try_from(max_decoded)
+            .unwrap_or(usize::MAX)
+            .min(MAX_SVG_SOURCE_BYTES),
+        max_embedded_dim: MAX_IMAGE_DIM,
+        max_embedded_pixels: MAX_IMAGE_PIXELS,
+        max_embedded_decoded_bytes: max_decoded,
+        allow_embedded_images: true,
+    };
+    let tree = crate::svg::parse_tree(source, &limits).map_err(|error| match error {
+        crate::svg::SvgError::TooLarge | crate::svg::SvgError::EmbeddedImageOverBudget => {
+            MediaError::OverBudget
+        }
+        crate::svg::SvgError::Invalid(message) => MediaError::Decode(message),
+        crate::svg::SvgError::ExternalResource => {
+            MediaError::Decode("external SVG resource references are not allowed".into())
+        }
+        crate::svg::SvgError::EmbeddedImageInvalid => {
+            MediaError::Decode("invalid embedded SVG image".into())
+        }
+    })?;
     let width = tree.size().width() * 2.0;
     let height = tree.size().height() * 2.0;
     if !width.is_finite()
         || !height.is_finite()
         || width.ceil() > MAX_IMAGE_DIM as f32
         || height.ceil() > MAX_IMAGE_DIM as f32
-        || width.ceil() as u64 * height.ceil() as u64 * 4 > max_bytes.min(64 * 1024 * 1024)
+        || width.ceil() as u64 * height.ceil() as u64 * 4 > max_decoded
     {
         return Err(MediaError::OverBudget);
     }

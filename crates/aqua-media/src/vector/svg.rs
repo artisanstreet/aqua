@@ -159,40 +159,17 @@ pub fn svg_curves(
     source: &SvgSource,
     budget: VectorBudget,
 ) -> Result<Option<CurveScene>, VectorError> {
-    if source.source.len() > budget.max_source_bytes {
-        return Err(VectorError::TooLarge);
-    }
-    let document = roxmltree::Document::parse(&source.source)
-        .map_err(|error| VectorError::InvalidSvg(error.to_string()))?;
-    if document.descendants().count() > budget.max_commands {
-        return Err(VectorError::TooLarge);
-    }
-    if document
-        .descendants()
-        .flat_map(|node| node.attributes())
-        .any(|attribute| {
-            attribute.name() == "href"
-                && !attribute.value().starts_with('#')
-                && !attribute.value().starts_with("data:")
-        })
-    {
-        return Err(VectorError::ExternalResource);
-    }
+    let limits = super::raster::svg_limits(budget, false);
+    let document =
+        crate::svg::validate_xml(&source.source, &limits).map_err(super::raster::svg_error)?;
     if document
         .descendants()
         .any(|node| matches!(node.tag_name().name(), "image" | "text" | "foreignObject"))
     {
         return Ok(None);
     }
-    let options = usvg::Options {
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            resolve_data: Box::new(|_, _, _| None),
-        },
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_str(&source.source, &options)
-        .map_err(|error| VectorError::InvalidSvg(error.to_string()))?;
+    let tree =
+        crate::svg::parse_usvg_tree(&source.source, &limits).map_err(super::raster::svg_error)?;
     let size = [tree.size().width(), tree.size().height()];
     let unit = size[0].max(size[1]);
     let mut ops = Vec::new();

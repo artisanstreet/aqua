@@ -256,6 +256,7 @@ enum Phase {
 }
 struct Retention {
     encoded: Arc<spill::Encoded>,
+    start_decoder: fn(&Arc<Mutex<State>>),
     width: u32,
     height: u32,
     opaque: bool,
@@ -835,7 +836,7 @@ impl ImageAssets {
         self.redecode(id, detail, true);
     }
     fn redecode(&self, id: ImageId, detail: Detail, replace_ready: bool) {
-        let start = {
+        let start_decoder = {
             let mut state = lock(&self.state);
             let room = state
                 .budget
@@ -858,6 +859,7 @@ impl ImageAssets {
                 _ => return,
             };
             let encoded = Arc::clone(&retention.encoded);
+            let start_decoder = retention.start_decoder;
             let load = match encoded.resident() {
                 Some(bytes) => Load::Resident(bytes),
                 None if encoded.len() <= room => Load::Disk,
@@ -883,10 +885,10 @@ impl ImageAssets {
             if start {
                 state.stats.workers += 1;
             }
-            start
+            start.then_some(start_decoder)
         };
-        if start {
-            spawn_worker(&self.state);
+        if let Some(start_decoder) = start_decoder {
+            start_decoder(&self.state);
         }
     }
     fn extent(&self, id: ImageId) -> Option<Extent> {
@@ -1188,6 +1190,7 @@ fn complete(
                     data: Data::Still(image),
                     source,
                 }) => Some(Retention {
+                    start_decoder: spawn_worker,
                     encoded: encoded
                         .take()
                         .expect("invariant: a finished decode owns its source once"),

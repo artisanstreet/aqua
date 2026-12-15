@@ -758,6 +758,7 @@ impl GpuBackend for WindowBackend {
         }
         entry.settle();
         entry.layer.feedback().set_screen(Screen::Behind);
+        self.stats.unavailable += 1;
         true
     }
 

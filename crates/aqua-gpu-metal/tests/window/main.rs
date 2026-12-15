@@ -28,7 +28,7 @@ fn main() {
 mod cases {
     use super::support::{case, Case};
 
-    pub const ALL: [Case; 11] = [
+    pub const ALL: [Case; 12] = [
         case(
             "the_presented_drawable_equals_the_offscreen_render",
             super::present::drawable_equals_offscreen,
@@ -52,6 +52,10 @@ mod cases {
         case(
             "a_resize_during_a_present_is_drawn_once_the_screen_returns_the_drawable",
             super::resize::resize_during_a_present,
+        ),
+        case(
+            "deferring_a_frame_without_a_drawable_retries_when_one_returns",
+            super::resize::defer_during_a_present,
         ),
         case(
             "presentation_feedback_reports_the_display_interval",

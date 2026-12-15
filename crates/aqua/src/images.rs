@@ -256,8 +256,8 @@ impl Data {
     }
     fn rgba(&self, frame: usize) -> Arc<[u8]> {
         match self {
-            Self::Still(image) | Self::VideoFrame { image, .. } => Arc::from(image.pixels()),
-            Self::Monochrome(image) => image.expand(image.ink).into(),
+            Self::Still(image) | Self::VideoFrame { image, .. } => image.shared_pixels(),
+            Self::Monochrome(image) => image.expand_arc(image.ink),
             Self::Animation(animation) => animation.frames()[frame].rgba(),
             Self::Stream(stream) => Arc::from(stream.poster().pixels()),
         }

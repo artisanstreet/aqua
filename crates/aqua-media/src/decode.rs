@@ -5,6 +5,7 @@ pub use still::{decode_still, Detail, Still, StillFormat};
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Seek};
+use std::sync::Arc;
 
 use aqua_core::id::{ImageId, RawId};
 use aqua_core::scene::LAYER_MAX_GENERATION;
@@ -98,7 +99,7 @@ impl std::error::Error for MediaError {}
 pub struct DecodedImage {
     width: u32,
     height: u32,
-    pixels: Vec<u8>,
+    pixels: Arc<[u8]>,
 }
 
 pub fn pixel_count(width: u32, height: u32) -> Result<usize, MediaError> {
@@ -125,7 +126,24 @@ impl DecodedImage {
         Ok(Self {
             width,
             height,
-            pixels: pixels.into_boxed_slice().into_vec(),
+            pixels: Arc::from(pixels),
+        })
+    }
+
+    pub fn from_shared_rgba(
+        width: u32,
+        height: u32,
+        pixels: Arc<[u8]>,
+    ) -> Result<Self, MediaError> {
+        if pixel_count(width, height)? * 4 != pixels.len() {
+            return Err(MediaError::Decode(
+                "RGBA byte length does not match image dimensions".into(),
+            ));
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
         })
     }
 
@@ -142,7 +160,11 @@ impl DecodedImage {
     }
 
     pub fn into_pixels(self) -> Vec<u8> {
-        self.pixels
+        self.pixels.to_vec()
+    }
+
+    pub fn shared_pixels(&self) -> Arc<[u8]> {
+        Arc::clone(&self.pixels)
     }
 
     pub fn pixel_at(&self, x: u32, y: u32) -> Option<[u8; 4]> {
@@ -406,7 +428,7 @@ impl MediaCache {
         slot.image = DecodedImage {
             width: 0,
             height: 0,
-            pixels: Vec::new(),
+            pixels: Arc::from([]),
         };
         if let Some(next) = next_generation(slot.generation) {
             slot.generation = next;

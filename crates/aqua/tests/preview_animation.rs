@@ -157,3 +157,92 @@ fn previews_run(mut renderer: Painter, fonts: SharedFonts, runs: SharedRuns) {
     assert_eq!(color(&pixels, 16), red);
     assert_eq!(color(&pixels, 48), red);
 }
+
+#[test]
+fn long_previews_share_a_worker_and_release_their_playheads_when_unmounted() {
+    use aqua::ImageAssetBudget;
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for index in 0..515 {
+            let channel = if index == 514 { 255 } else { index as u8 % 100 };
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(1, 1, image::Rgba([channel, 0, 0, 255])),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(30, 1),
+                ))
+                .unwrap();
+        }
+    }
+    let assets = ImageAssets::new(ImageAssetBudget {
+        workers: 1,
+        ..ImageAssetBudget::editor()
+    });
+    let handle = assets.decode_preview(Arc::<[u8]>::from(bytes)).unwrap();
+    let timeout = WallInstant::now() + Duration::from_secs(15);
+    while handle.status() == ImageStatus::Pending {
+        assert!(WallInstant::now() < timeout);
+        std::thread::yield_now();
+    }
+    assert!(matches!(handle.status(), ImageStatus::Ready { .. }));
+    let mut ui = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    let view = || {
+        let image = || {
+            ui::Media::new(handle.clone())
+                .style(Style::new().width(px(32.0)).height(px(32.0)))
+                .build()
+        };
+        ui::Container::new()
+            .style(Style::new().row().width(px(64.0)).height(px(32.0)))
+            .child(image())
+            .child(image())
+            .build()
+    };
+    ui.mount(|_| view()).unwrap();
+    ui.set_viewport(64.0, 32.0, 1.0);
+    let mut app = ManagedUiApp::new(ui, assets);
+    let mut window = ObservedWindowState::new(
+        AquaWindowId::new(1).unwrap(),
+        "preview".into(),
+        LogicalSize::new(64.0, 32.0),
+    );
+    window.focused = true;
+    let frames = |app: &mut ManagedUiApp, ms: u64| {
+        let now = Instant::from_nanos(ms * 1_000_000);
+        app.build_scene(&window, now);
+        app.synchronize_images(now).unwrap()
+    };
+    for index in 0..=515u64 {
+        let mut uploads = Vec::new();
+        while uploads.len() < 2 {
+            assert!(WallInstant::now() < timeout, "waiting for frame {index}");
+            uploads.extend(frames(&mut app, index * 30));
+            std::thread::yield_now();
+        }
+        assert_eq!(uploads.len(), 2);
+        assert_ne!(uploads[0].layer, uploads[1].layer);
+        let expected = if index == 514 {
+            255
+        } else {
+            (index % 515) as u8 % 100
+        };
+        for upload in uploads {
+            assert_eq!(
+                upload.rgba.as_ref(),
+                &[expected, 0, 0, 255],
+                "frame {index}"
+            );
+        }
+    }
+    app.ui_mut()
+        .refresh(vec![ui::Container::new().build()])
+        .unwrap();
+    assert!(frames(&mut app, 15500).is_empty());
+    assert_eq!(app.take_released_images().len(), 2);
+    app.ui_mut().refresh(vec![view()]).unwrap();
+    let restarted = frames(&mut app, 15510);
+    assert_eq!(restarted.len(), 2);
+    assert!(restarted.iter().all(|frame| frame.rgba[0] == 0));
+}

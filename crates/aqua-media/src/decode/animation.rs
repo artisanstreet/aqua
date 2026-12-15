@@ -7,6 +7,7 @@ use image::{AnimationDecoder, ImageDecoder};
 use super::{DecodedImage, MediaError, MAX_IMAGE_DIM};
 
 pub mod stored;
+pub mod stream;
 
 const MAX_PREVIEW_FRAMES: usize = 512;
 type FrameStream<'a> = Box<dyn Iterator<Item = Result<AnimationFrame, MediaError>> + 'a>;
@@ -177,40 +178,38 @@ fn image_frames<'a>(decoder: impl AnimationDecoder<'a>) -> (AnimationLoops, Fram
     (loops, Box::new(frames))
 }
 
-fn frame_stream(
-    bytes: &[u8],
+fn frame_stream<'a>(
+    bytes: impl AsRef<[u8]> + 'a,
     max_bytes: u64,
-) -> Result<(AnimationLoops, FrameStream<'_>), MediaError> {
+) -> Result<(AnimationLoops, FrameStream<'a>), MediaError> {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(MAX_IMAGE_DIM);
     limits.max_image_height = Some(MAX_IMAGE_DIM);
     limits.max_alloc = Some(max_bytes);
-    let input = Cursor::new(bytes);
-    let frames = match super::still::sniff(bytes) {
+    let frames = match super::still::sniff(bytes.as_ref()) {
         Some(super::StillFormat::Gif) => {
-            let mut decoder = image::codecs::gif::GifDecoder::new(input).map_err(decode_error)?;
+            let mut decoder =
+                image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
             image_frames(decoder)
         }
         Some(super::StillFormat::WebP) => {
-            let mut decoder = image::codecs::webp::WebPDecoder::new(input).map_err(decode_error)?;
+            let mut decoder =
+                image::codecs::webp::WebPDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
             image_frames(decoder)
         }
         Some(super::StillFormat::Png) => {
-            let mut decoder = image::codecs::png::PngDecoder::new(input).map_err(decode_error)?;
+            let mut decoder =
+                image::codecs::png::PngDecoder::new(Cursor::new(bytes)).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
             image_frames(decoder.apng().map_err(decode_error)?)
         }
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         Some(super::StillFormat::Avif) => {
             let error = |error: aqua_avif::AvifError| MediaError::Decode(error.to_string());
-            let sequence = aqua_avif::sequence(
-                bytes,
-                max_bytes.min(64 * 1024 * 1024) / 4,
-                MAX_PREVIEW_FRAMES,
-            )
-            .map_err(error)?;
+            let samples = bytes.as_ref().len();
+            let sequence = aqua_avif::sequence(bytes, max_bytes / 4, samples).map_err(error)?;
             let frames: FrameStream<'_> = Box::new(sequence.map(move |sample| {
                 let (image, delay) = sample.map_err(error)?;
                 Ok(AnimationFrame {

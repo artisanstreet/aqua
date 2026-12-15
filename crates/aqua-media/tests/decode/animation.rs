@@ -178,3 +178,60 @@ fn preview_sequences_play_each_format_at_its_authored_cadence() {
         assert_eq!(animation.sample(Duration::from_millis(600)).frame, 0);
     }
 }
+
+#[test]
+fn gif_playback_crosses_the_old_frame_limit_and_restarts_from_the_poster() {
+    use aqua_media::decode::animation::stream::Preview;
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        for index in 0..515 {
+            let color = if index == 514 { 255 } else { 0 };
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(16, 16, image::Rgba([color, 0, 0, 255])),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(70, 1),
+                ))
+                .unwrap();
+        }
+    }
+    let budget = bytes.len() as u64 + 8192;
+    let Preview::Streaming(gif) = Preview::open(bytes.into()).unwrap() else {
+        panic!("expected a stream")
+    };
+    assert!(gif.bytes() < budget);
+    let mut frames = gif.playback();
+    let last = frames.nth(513).unwrap().unwrap();
+    assert_eq!(last.image.pixels()[0], 255);
+    assert_eq!(last.delay, Duration::from_millis(70));
+    assert_eq!(
+        frames.next().unwrap().unwrap().image.pixels(),
+        gif.poster().pixels()
+    );
+}
+
+#[test]
+fn streaming_previews_advance_and_loop_in_each_animated_container() {
+    use aqua_media::decode::animation::stream::Preview;
+    for bytes in [
+        include_bytes!("../fixtures/motion.webp").as_slice(),
+        include_bytes!("../fixtures/motion.apng"),
+        include_bytes!("../fixtures/motion.avif"),
+    ] {
+        let Preview::Streaming(stream) = Preview::open(bytes.into()).unwrap() else {
+            panic!("expected a stream")
+        };
+        let expected = decode_animation(bytes, AnimationBudget::default()).unwrap();
+        for (frame, reference) in stream
+            .playback()
+            .zip(expected.frames().iter().cycle().skip(1))
+            .take(7)
+        {
+            let frame = frame.unwrap();
+            assert_eq!(frame.image.pixels(), reference.image.pixels());
+            assert_eq!(frame.delay, reference.delay);
+        }
+    }
+}

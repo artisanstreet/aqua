@@ -11,8 +11,10 @@ static NEXT_IMAGE_INDEX: AtomicU32 = AtomicU32::new(0x8000_0000);
 
 mod application;
 mod monochrome;
+mod playback;
 mod spill;
 pub use application::ManagedUiApp;
+use aqua_media::decode::animation::stream::{Preview, Stream};
 use aqua_media::decode::Detail;
 pub use aqua_media::decode::{DecodedImage, MediaError};
 pub use monochrome::MonochromeImage;
@@ -192,13 +194,23 @@ enum Data {
     },
     Monochrome(Arc<MonochromeImage>),
     Animation(Arc<Animation>),
+    Stream(Arc<Stream>),
 }
 
 impl Data {
+    fn animation(animation: Animation) -> Self {
+        if animation.frames().len() == 1 {
+            Self::Still(Arc::new(animation.first().clone()))
+        } else {
+            Self::Animation(Arc::new(animation))
+        }
+    }
+
     fn animation_bytes(&self) -> u64 {
         match self {
             Self::VideoFrame { .. } => self.bytes(),
             Self::Animation(animation) => animation.bytes(),
+            Self::Stream(stream) => stream.bytes(),
             Self::Still(_) | Self::Monochrome(_) => 0,
         }
     }
@@ -220,6 +232,7 @@ impl Data {
                     (0..width).all(|x| image.pixel_at(x, y).is_some_and(|pixel| pixel[3] == 255))
                 })
             }
+            Self::Stream(_) => false,
             Self::Animation(animation) => animation.frames().iter().all(|frame| frame.is_opaque()),
         }
     }
@@ -229,12 +242,14 @@ impl Data {
             Self::Still(image) | Self::VideoFrame { image, .. } => image.pixels().len() as u64,
             Self::Monochrome(image) => image.bytes() as u64,
             Self::Animation(animation) => animation.bytes(),
+            Self::Stream(stream) => stream.bytes(),
         }
     }
     fn dimensions(&self, frame: usize) -> (u32, u32) {
         let image = match self {
             Self::Still(image) | Self::VideoFrame { image, .. } => image.as_ref(),
             Self::Monochrome(image) => return image.dimensions(),
+            Self::Stream(stream) => stream.poster().as_ref(),
             Self::Animation(animation) => return animation.frames()[frame].dimensions(),
         };
         (image.width(), image.height())
@@ -244,6 +259,7 @@ impl Data {
             Self::Still(image) | Self::VideoFrame { image, .. } => Arc::from(image.pixels()),
             Self::Monochrome(image) => image.expand(image.ink).into(),
             Self::Animation(animation) => animation.frames()[frame].rgba(),
+            Self::Stream(stream) => Arc::from(stream.poster().pixels()),
         }
     }
 }
@@ -363,7 +379,7 @@ struct Extent {
     settled: bool,
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -921,13 +937,11 @@ impl ImageAssets {
             subscribers: Arc::downgrade(&self.subscribers),
         }
     }
-    fn fail_upload(&self, id: ImageId, error: String) {
+    fn fail(&self, id: ImageId, error: ImageAssetError) {
         let wake = {
             let mut state = lock(&self.state);
             if let Some(slot) = state.slot_mut(id)
-                && let Some(Phase::Ready { data, .. }) = slot
-                    .phase
-                    .replace(Phase::Failed(ImageAssetError::Upload(error)))
+                && let Some(Phase::Ready { data, .. }) = slot.phase.replace(Phase::Failed(error))
             {
                 state.remove_data(&data);
                 state.revision = state.revision.wrapping_add(1);
@@ -937,6 +951,13 @@ impl ImageAssets {
         if let Some(wake) = wake {
             wake();
         }
+    }
+}
+
+fn decode_failure(error: MediaError) -> ImageAssetError {
+    match error {
+        MediaError::OverBudget => ImageAssetError::OverBudget,
+        other => ImageAssetError::Decode(other.to_string()),
     }
 }
 
@@ -1035,28 +1056,25 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
                     source: Some(still.source),
                 })
                 .map_err(|error| ImageAssetError::Decode(error.to_string()))
-        } else {
-            let result = if job.preview {
-                Animation::preview(&encoded, budget.saturating_add(limits.animation_reserve))
-            } else {
-                decode_animation(
-                    &encoded,
-                    AnimationBudget {
-                        max_bytes: budget.min(64 * 1024 * 1024),
-                        ..Default::default()
-                    },
-                )
-                .map(Animation::from)
-            };
-            result
-                .map(|animation| {
-                    whole(if animation.frames().len() == 1 {
-                        Data::Still(Arc::new(animation.first().clone()))
-                    } else {
-                        Data::Animation(Arc::new(animation))
+        } else if job.preview {
+            Preview::open(encoded)
+                .map(|preview| {
+                    whole(match preview {
+                        Preview::Streaming(stream) => Data::Stream(Arc::new(stream)),
+                        Preview::Short(animation) => Data::animation(animation.into()),
                     })
                 })
-                .map_err(|error| ImageAssetError::Decode(error.to_string()))
+                .map_err(decode_failure)
+        } else {
+            decode_animation(
+                &encoded,
+                AnimationBudget {
+                    max_bytes: budget.min(64 * 1024 * 1024),
+                    ..Default::default()
+                },
+            )
+            .map(|animation| whole(Data::animation(animation.into())))
+            .map_err(decode_failure)
         };
         if let Some(shared) = weak.upgrade() {
             complete(&shared, job.id, job.encoded, result);
@@ -1300,7 +1318,7 @@ impl ImageHandle {
                     .slot(self.id())
                     .and_then(|slot| slot.phase.as_ref()),
                 Some(Phase::Ready {
-                    data: Data::Animation(_),
+                    data: Data::Animation(_) | Data::Stream(_),
                     ..
                 })
             )

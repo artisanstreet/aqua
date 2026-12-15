@@ -10,7 +10,7 @@ pub mod stored;
 pub mod stream;
 
 const MAX_PREVIEW_FRAMES: usize = 512;
-type FrameStream<'a> = Box<dyn Iterator<Item = Result<AnimationFrame, MediaError>> + 'a>;
+pub type FrameStream<'a> = Box<dyn Iterator<Item = Result<AnimationFrame, MediaError>> + 'a>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnimationLoops {
@@ -178,7 +178,7 @@ fn image_frames<'a>(decoder: impl AnimationDecoder<'a>) -> (AnimationLoops, Fram
     (loops, Box::new(frames))
 }
 
-fn frame_stream<'a>(
+pub fn frame_stream<'a>(
     bytes: impl AsRef<[u8]> + 'a,
     max_bytes: u64,
 ) -> Result<(AnimationLoops, FrameStream<'a>), MediaError> {

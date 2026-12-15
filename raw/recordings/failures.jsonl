@@ -1,0 +1,1 @@
+{"delivery":{"presses":288,"releases":288,"reordered":0},"error":"expected grid 288, observed [Frame { sample: 287, displayed: 2047556482652, received: 2047556492843 }] in 859 records","pass":"Record","program":"previous","rate":144,"round":0}

@@ -1,0 +1,63 @@
+{
+  "started_utc": "2026-12-15T10:51:46Z",
+  "host": {
+    "model": "Mac mini",
+    "soc": "Apple M6",
+    "cpu_cores": 12,
+    "gpu_cores": 12,
+    "metal": 4,
+    "memory_bytes": 17179869184,
+    "os": "macOS 27.2.1 (26B131)",
+    "architecture": "arm64",
+    "physical_mode": [
+      3840,
+      2160
+    ],
+    "logical_mode": [
+      1920,
+      1080
+    ],
+    "display_hz": 144,
+    "backing_scale": 2
+  },
+  "software": {
+    "xcode": "27.2 (27B52)",
+    "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+    "pnpm": "11.13.0",
+    "node": "26.15.0",
+    "just": "1.59.0",
+    "aqua": "fecda8dddb88f0fb35554266f09b099c7c3d3c67",
+    "previous": "9d8cb9a85d077adb39692ff7ae5f5189e19c83ee",
+    "baseline": "13db587ae26f0c3fc07a8f246485f913cc041168",
+    "harness": "4b90d8c0510730bd1a3479d82c77ac3d3779dc79",
+    "gpui": "0.3.0",
+    "rune": "757067e9de7f1f176fe6e4bb83c684444b0f804d",
+    "electron": "45.7.0",
+    "tauri": "2.13.1",
+    "webkit": "22625.2.8.11.9"
+  },
+  "scene": {
+    "title": "Service activity",
+    "viewport": [
+      1024,
+      720
+    ],
+    "family": "Arial",
+    "cells": 768,
+    "text_regions": 57,
+    "button": "Next sample"
+  },
+  "command": "caffeinate -di target/release/ui-bench-macos --programs aqua,rune,gpui,electron,tauri,baseline,previous --passes stock,display,resources --rates 60,144 --trials 14 --seconds 3 --clicks 16 --idle-ms 8000 --out results/apple-m6",
+  "method": {
+    "warmup": "Round 0 is excluded for every executable and condition.",
+    "unit": "Each condition uses a new process with existing caches. The program and condition order rotates.",
+    "stock": "Uninstrumented release. Process launch to the first matching visible window. Idle counters start 800 ms after mapping and remain active for eight seconds.",
+    "display": "Separate observer-linked build. Current process window only. DisplayTime from ScreenCaptureKit. 16 isolated inputs then 3 seconds of sustained input. Initial capture includes observer startup.",
+    "resources": "Same event source with capture deferred until after CPU and memory sampling. Process families include Chromium helpers and the three new WebKit services. The final sample must pass.",
+    "input": "AppKit mouse down and release posted to the benchmark window. Time begins just before the controller writes the release. Check event counts and ordering.",
+    "validation": "Verify each complete sample against all 768 reference colors and check for text pixels in every label region and the button. Text detection is a presence check. Repeated states count once.",
+    "artifacts": "Bytes from stock releases, including the Electron distribution. System WebKit and other OS frameworks are excluded.",
+    "failures": "Keep failed launches separately, including unscored warmups. Do not retry or replace scored failures.",
+    "recording": "Separate unscored runs. 2 seconds of input at 144 clicks/s. Align each build on the first release, hold captures by the window server timestamps and play at one sixth of real speed. The GIF shows a 3 second excerpt. The 12 clicks/s comparison checks all pixels of the initial state and 12 changes."
+  }
+}

@@ -1,10 +1,11 @@
 #[cfg(windows)]
 mod scripted {
     use aqua_shell_win32::notifications::activation::{
-        activation_url, handle_launch, unregister_protocol, Launch,
+        activation_url, handle_launch, register_protocol, unregister_protocol, Launch, Receiver,
     };
-    use aqua_shell_win32::notifications::{AppIdentity, NotificationCenter, NotificationResponse};
-    use std::sync::mpsc::{channel, Receiver};
+    use aqua_shell_win32::notifications::{AppIdentity, NotificationResponse};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::mpsc::{channel, Receiver as MpscReceiver};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use windows::core::{w, PCWSTR};
@@ -32,7 +33,7 @@ mod scripted {
         );
     }
 
-    fn next(receiver: &Receiver<NotificationResponse>) -> NotificationResponse {
+    fn next(receiver: &MpscReceiver<NotificationResponse>) -> NotificationResponse {
         let started = Instant::now();
         loop {
             pump();
@@ -50,29 +51,89 @@ mod scripted {
     pub fn run() {
         let identity =
             AppIdentity::new("Aqua.ToastActivationTest", "Aqua toast activation").unwrap();
+        let exe = std::env::current_exe().expect("current exe");
+        register_protocol(&exe).expect("register protocol");
+
+        let active = Arc::new(Mutex::new(HashMap::from([
+            (
+                "host/thread 1".to_owned(),
+                (
+                    "0123456789abcdef0123456789abcdef".to_owned(),
+                    HashSet::from(["open".to_owned()]),
+                ),
+            ),
+            (
+                "host/thread 2".to_owned(),
+                (
+                    "fedcba9876543210fedcba9876543210".to_owned(),
+                    HashSet::new(),
+                ),
+            ),
+        ])));
+        let validate_active = Arc::clone(&active);
         let (sender, receiver) = channel();
         let sender = Arc::new(Mutex::new(sender));
-        let center = NotificationCenter::new(
-            identity.clone(),
+        let toast_receiver = Receiver::create(
+            identity.identifier(),
             Arc::new(move |response| {
                 let _ = sender.lock().unwrap().send(response);
             }),
+            Arc::new(move |activation| {
+                let mut active = validate_active.lock().unwrap();
+                let valid = active
+                    .get(&activation.response.tag)
+                    .is_some_and(|(token, actions)| {
+                        *token == activation.token
+                            && activation
+                                .response
+                                .action_id
+                                .as_deref()
+                                .is_none_or(|id| actions.contains(id))
+                    });
+                if valid {
+                    active.remove(&activation.response.tag);
+                }
+                valid
+            }),
         )
-        .expect("center");
+        .expect("receiver");
 
-        click(&activation_url(&identity, "host/thread 1", Some("open")));
+        // Forged token and unknown action must be ignored before valid activation arrives.
+        click(&activation_url(
+            &identity,
+            "00000000000000000000000000000000",
+            "host/thread 1",
+            Some("open"),
+        ));
+        click(&activation_url(
+            &identity,
+            "0123456789abcdef0123456789abcdef",
+            "host/thread 1",
+            Some("forged"),
+        ));
+        click(&activation_url(
+            &identity,
+            "0123456789abcdef0123456789abcdef",
+            "host/thread 1",
+            Some("open"),
+        ));
         let action = next(&receiver);
         assert_eq!(action.tag, "host/thread 1");
         assert_eq!(action.action_id.as_deref(), Some("open"));
         println!("test protocol_action_reaches_the_running_instance ... ok");
 
-        click(&activation_url(&identity, "host/thread 2", None));
+        click(&activation_url(
+            &identity,
+            "fedcba9876543210fedcba9876543210",
+            "host/thread 2",
+            None,
+        ));
         let body = next(&receiver);
         assert_eq!(body.tag, "host/thread 2");
         assert_eq!(body.action_id, None);
         println!("test protocol_body_click_reaches_the_running_instance ... ok");
 
-        drop(center);
+        drop(toast_receiver);
         let _ = unregister_protocol();
     }
 

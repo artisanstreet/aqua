@@ -545,6 +545,7 @@ dependencies = [
  "aqua-protocol",
  "aqua-shell",
  "arboard",
+ "getrandom",
  "raw-window-handle",
  "rfd",
  "windows",

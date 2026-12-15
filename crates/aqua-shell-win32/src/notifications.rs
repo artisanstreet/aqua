@@ -1,4 +1,5 @@
 pub mod activation;
+mod store;
 
 pub use aqua_shell::notifications::{
     native_tag, AppIdentity, Notification, NotificationAction, NotificationError,

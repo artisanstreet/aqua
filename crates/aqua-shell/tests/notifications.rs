@@ -79,26 +79,37 @@ fn protocol_activation_urls_round_trip_hostile_tags_and_actions() {
         activation_url, parse_activation_url, ActivationUrlError,
     };
     let identity = AppIdentity::new("com.artisanstreet.editor", "Editor").unwrap();
+    let token = "0123456789abcdef0123456789abcdef";
     let tag = "host/thread \"1\" 👩🏽‍💻 %41 & <x>";
-    let url = activation_url(&identity, tag, Some("open/\u{0}?#"));
+    let url = activation_url(&identity, token, tag, Some("open/\u{0}?#"));
     assert!(url.is_ascii() && !url.contains(' ') && !url.contains('"'));
     let parsed = parse_activation_url(&url).unwrap();
     assert_eq!(parsed.identifier, "com.artisanstreet.editor");
+    assert_eq!(parsed.token, token);
     assert_eq!(parsed.response.tag, tag);
     assert_eq!(parsed.response.action_id.as_deref(), Some("open/\u{0}?#"));
-    let body = parse_activation_url(&activation_url(&identity, tag, None)).unwrap();
+
+    let hostile_token = "tok/en %20 ?#";
+    let body = parse_activation_url(&activation_url(&identity, hostile_token, tag, None)).unwrap();
+    assert_eq!(body.token, hostile_token);
+    assert_eq!(body.response.tag, tag);
     assert_eq!(body.response.action_id, None);
+
     assert_eq!(
-        parse_activation_url("https://app/a/b"),
+        parse_activation_url("https://app/a/tok/b"),
         Err(ActivationUrlError::WrongScheme)
     );
     for bad in [
         "aqua-toast://app/",
         "aqua-toast://app/only",
-        "aqua-toast://other/a/b",
-        "aqua-toast://app/a//c",
-        "aqua-toast://app/a/b/c/d",
-        "aqua-toast://app/a/%FF",
+        "aqua-toast://app/id/tag-without-token",
+        "aqua-toast://app/id//tag",
+        "aqua-toast://app/id//tag/action",
+        "aqua-toast://other/a/tok/b",
+        "aqua-toast://app/a/tok//c",
+        "aqua-toast://app/a/tok/b/c/d",
+        "aqua-toast://app/a/%FF/b",
+        "aqua-toast://app/a/tok/%FF",
     ] {
         assert_eq!(
             parse_activation_url(bad),
@@ -111,8 +122,13 @@ fn protocol_activation_urls_round_trip_hostile_tags_and_actions() {
 #[test]
 fn protocol_toasts_carry_activation_urls_for_the_body_and_every_action() {
     let identity = AppIdentity::new("com.artisanstreet.editor", "Editor").unwrap();
+    let token = "fedcba9876543210fedcba9876543210";
     let notification = notification();
-    let xml = notification.xml_for(Some(&identity)).unwrap();
+    assert_eq!(
+        notification.xml_for(Some((&identity, ""))),
+        Err(NotificationError::InvalidContent)
+    );
+    let xml = notification.xml_for(Some((&identity, token))).unwrap();
     let document = roxmltree::Document::parse(&xml).unwrap();
     let toast = document.root_element();
     assert_eq!(toast.attribute("activationType"), Some("protocol"));
@@ -120,6 +136,7 @@ fn protocol_toasts_carry_activation_urls_for_the_body_and_every_action() {
         toast.attribute("launch").unwrap(),
     )
     .unwrap();
+    assert_eq!(launch.token, token);
     assert_eq!(launch.response.tag, notification.tag);
     assert_eq!(launch.response.action_id, None);
     let action = document
@@ -131,6 +148,8 @@ fn protocol_toasts_carry_activation_urls_for_the_body_and_every_action() {
         action.attribute("arguments").unwrap(),
     )
     .unwrap();
+    assert_eq!(parsed.token, token);
+    assert_eq!(parsed.response.tag, notification.tag);
     assert_eq!(
         parsed.response.action_id.as_deref(),
         Some(notification.actions[0].id.as_str())

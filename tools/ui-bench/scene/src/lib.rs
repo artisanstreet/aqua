@@ -1,7 +1,11 @@
 pub const WIDTH: u32 = 1024;
 pub const HEIGHT: u32 = 720;
 pub const TITLE: &str = "Service activity";
-pub const FONT: &str = "DejaVu Sans";
+pub const FONT: &str = if cfg!(target_os = "macos") {
+    "Arial"
+} else {
+    "DejaVu Sans"
+};
 pub const BACKGROUND: u32 = 0x10161f;
 pub const INK: u32 = 0xe6eef7;
 pub const SECONDARY: u32 = 0xa5b6c9;

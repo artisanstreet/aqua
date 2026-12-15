@@ -54,9 +54,6 @@ impl Runtime {
                 self.sync_text_runs_for(Some(*node));
             }
         }
-        for node in &fragments.nodes {
-            render_motion::forget_motion_node(&mut self.motion_keys, *node);
-        }
         let expected = fragments
             .nodes
             .iter()
@@ -114,7 +111,6 @@ impl Runtime {
                         self.runs.lock().remove(entry.run);
                     }
                     self.native_paint_revisions.remove(&node);
-                    render_motion::forget_motion_node(&mut self.motion_keys, node);
                 }
                 self.cached_scene.splice(range, replacement);
             }

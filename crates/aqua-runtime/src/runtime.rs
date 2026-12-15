@@ -343,7 +343,6 @@ pub struct Runtime {
     selection_background: Option<aqua_core::BackgroundPaint>,
     selection_ink: Option<aqua_core::Hsla>,
     motion_seen: Option<(u64, u64, u32, u32)>,
-    motion_keys: render_motion::MotionKeys,
     motion_sent: HashMap<aqua_motion::TrackId, Vec<(NodeId, f32)>>,
     tooltip_pending: Option<overlays::PendingTooltip>,
     tooltip_popup: Option<(NodeId, aqua_ui::overlay::OverlayId)>,
@@ -489,7 +488,6 @@ impl Runtime {
             selection_background: None,
             selection_ink: None,
             motion_seen: None,
-            motion_keys: HashMap::new(),
             motion_sent: HashMap::new(),
             tooltip_pending: None,
             tooltip_popup: None,
@@ -1876,7 +1874,6 @@ impl Runtime {
             self.tree
                 .trace_work(*node, aqua_ui::program::WorkStage::SceneRebuilt);
         }
-        self.motion_keys.clear();
         self.key_tree_items(items)
     }
 
@@ -1937,9 +1934,6 @@ impl Runtime {
                 }
                 other => other,
             };
-            if !offset_slot {
-                render_motion::note_motion_item(&mut self.motion_keys, node, key, &item);
-            }
             let clip_text = self
                 .tree
                 .get(node)

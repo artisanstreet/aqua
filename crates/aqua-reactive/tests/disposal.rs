@@ -224,3 +224,72 @@ fn create_dispose_churn_returns_to_baseline() {
     assert_eq!(stats.live_scopes, baseline.live_scopes);
     assert_eq!(stats.queued_effects, 0);
 }
+
+#[test]
+fn high_fanout_mount_and_individual_disposal_returns_to_baseline() {
+    const FANOUT: usize = 2_000;
+
+    let rt = Runtime::new();
+    rt.set_flush_limit(FANOUT + 1);
+    let root = rt.create_scope();
+    let (shared, set_shared) = root.signal(0i32);
+    let baseline = rt.stats();
+
+    let hits = Rc::new(RefCell::new(0usize));
+    let mut children = Vec::with_capacity(FANOUT);
+    for i in 0..FANOUT {
+        let child = root.child();
+        let derived = child.derive1(&shared, move |v| v + i as i32);
+        let hits_clone = hits.clone();
+        let _sub = child.subscribe(&derived, move |_| {
+            *hits_clone.borrow_mut() += 1;
+        });
+        children.push((child, derived));
+    }
+
+    let mounted = rt.stats();
+    assert_eq!(mounted.sources, baseline.sources);
+    assert_eq!(mounted.derived, FANOUT);
+    assert_eq!(mounted.effects, FANOUT);
+    assert_eq!(mounted.edges, FANOUT * 2);
+    assert_eq!(mounted.live_scopes, baseline.live_scopes + FANOUT);
+
+    *hits.borrow_mut() = 0;
+    set_shared.set(1);
+    assert_eq!(*hits.borrow(), FANOUT);
+
+    // Dispose every other child individually (exercises swap_remove in indexed mode).
+    let mut survivors = Vec::with_capacity(FANOUT / 2);
+    for (idx, (child, derived)) in children.into_iter().enumerate() {
+        if idx % 2 == 0 {
+            child.dispose();
+            assert!(derived.try_get().is_none());
+        } else {
+            survivors.push((idx, child, derived));
+        }
+    }
+
+    *hits.borrow_mut() = 0;
+    set_shared.set(2);
+    assert_eq!(*hits.borrow(), FANOUT / 2);
+    for (idx, _, derived) in &survivors {
+        assert_eq!(derived.get(), 2 + *idx as i32);
+    }
+
+    // Dispose the remaining survivors in reverse order.
+    for (_, child, _) in survivors.into_iter().rev() {
+        child.dispose();
+    }
+
+    let stats = rt.stats();
+    assert_eq!(stats.sources, baseline.sources);
+    assert_eq!(stats.derived, baseline.derived);
+    assert_eq!(stats.effects, baseline.effects);
+    assert_eq!(stats.edges, baseline.edges);
+    assert_eq!(stats.live_scopes, baseline.live_scopes);
+    assert_eq!(stats.queued_effects, 0);
+
+    *hits.borrow_mut() = 0;
+    set_shared.set(3);
+    assert_eq!(*hits.borrow(), 0);
+}

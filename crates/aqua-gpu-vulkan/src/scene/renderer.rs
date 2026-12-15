@@ -680,6 +680,7 @@ fn record_pass(
             source_origin,
             dest_origin,
             size,
+            ..
         } => {
             let source = *reads
                 .first()

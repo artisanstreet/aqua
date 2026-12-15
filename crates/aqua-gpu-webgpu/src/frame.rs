@@ -284,6 +284,7 @@ pub fn encode(
                 source_origin,
                 dest_origin,
                 size,
+                ..
             } => {
                 copy_pass(
                     &mut commands,

@@ -11,9 +11,9 @@ use crate::blur::{blur_chain, BlurRequest};
 use crate::graph::{PlanLimits, RenderGraph};
 use crate::linear::Linear2;
 use crate::plan::{
-    Blend, ColorMatrix, Coverage, CustomPassSpec, Extent, FilterParams, FramePlan, GlyphInstance,
-    Gradient, ImageInstance, ImageMask, LoadOp, Pass, PassKind, QuadInstance, ShaderId, ShadowCast,
-    ShadowInstance, TextureFormat, TextureHandle, TextureRef,
+    Blend, ColorMatrix, CopySampling, Coverage, CustomPassSpec, Extent, FilterParams, FramePlan,
+    GlyphInstance, Gradient, ImageInstance, ImageMask, LoadOp, Pass, PassKind, QuadInstance,
+    ShaderId, ShadowCast, ShadowInstance, TextureFormat, TextureHandle, TextureRef,
 };
 use crate::slug::SlugInstance;
 use crate::validate::PlanError;
@@ -890,7 +890,7 @@ impl Emitter {
                 };
                 let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
                 if context.behind.is_none() && draws_subpixel_text(children) {
-                    let inner = self.seeded(layer, region, context);
+                    let inner = self.seeded(layer, region, context, children);
                     self.emit(children, inner);
                     self.composite(layer, region, combined, Blend::Over, context);
                     return;
@@ -959,7 +959,10 @@ impl Emitter {
     ) -> (Context, Blend) {
         let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
         if context.behind.is_none() && (needs_backdrop || draws_subpixel_text(children)) {
-            (self.seeded(layer, region, context), Blend::Replace)
+            (
+                self.seeded(layer, region, context, children),
+                Blend::Replace,
+            )
         } else {
             (context.layer(layer, region), Blend::Over)
         }
@@ -1104,10 +1107,19 @@ impl Emitter {
         self.draw(PassKind::Images { instances }, vec![layer], context.target);
     }
 
-    fn seeded(&mut self, layer: TextureRef, region: PixelRegion, context: Context) -> Context {
+    fn seeded(
+        &mut self,
+        layer: TextureRef,
+        region: PixelRegion,
+        context: Context,
+        children: &[Node],
+    ) -> Context {
+        let mut regions = Vec::new();
+        backdrops(children, Some(region.rect), &mut regions);
         let local = context.local(region.rect);
         let mut seed = Pass::new(
             PassKind::Copy {
+                sampling: CopySampling::Layer { backdrops: regions },
                 source_origin: [local.x as u32, local.y as u32],
                 dest_origin: [0, 0],
                 size: region.extent,

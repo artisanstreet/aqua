@@ -3889,6 +3889,7 @@ impl UiTree {
     }
 
     pub fn mark_layout_dirty(&mut self, mut id: NodeId) {
+        let changed = id;
         self.note_paint_change(id);
         self.bump_layout();
         loop {
@@ -3903,8 +3904,20 @@ impl UiTree {
             if let Some(&node) = self.tmap.get(&id.raw()) {
                 let _ = self.taffy.mark_dirty(node);
             }
-            if self.layout_boundaries.contains(&id) && rec.bounds.is_some() {
+            let fixed = |length| matches!(length, crate::style::Length::Px(px) if px.is_finite() && px >= 0.0);
+            let contained = id != changed
+                && rec.style.absolute.is_some()
+                && fixed(rec.style.width)
+                && fixed(rec.style.height)
+                && matches!(rec.kind, NodeKind::Box(_))
+                && rec.parent.is_some()
+                && self.layout_pixel_scale.is_none()
+                && self.hoist_guards.is_empty();
+            if rec.bounds.is_some() && (contained || self.layout_boundaries.contains(&id)) {
                 self.pending_boundaries.insert(id);
+                if contained && !self.region_layouts.is_empty() {
+                    self.invalidate_region_layout(id);
+                }
                 return;
             }
             match rec.parent {

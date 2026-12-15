@@ -254,6 +254,34 @@ fn completion_and_unchanged_commands_do_not_consume_another_frame_slot() {
 }
 
 #[test]
+fn a_quiet_turn_does_not_delay_new_content_on_a_hardware_paced_target() {
+    let service = RenderService::new().unwrap();
+    let probe = Arc::new(Probe::default());
+    let mut link = RenderLink::spawn(
+        &service,
+        factory(probe.clone()),
+        Arc::new(|_| {}),
+        clock(),
+        Duration::from_secs(30),
+        Arc::new(|| {}),
+    );
+    let size = Size::new(100.0, 100.0);
+    link.set_viewport(size, 1.0);
+    wait_until("first presentation", || presented_events(&mut link) == 1);
+    let stepped = stats_of(&link).stepped_ns.load(Relaxed);
+    link.push_commands([aqua_protocol::RenderCommand::Viewport { size, scale: 1.0 }]);
+    wait_until("the unchanged viewport", || {
+        stats_of(&link).stepped_ns.load(Relaxed) > stepped
+    });
+    assert_eq!(probe.frame_waits.load(Relaxed), 1);
+    link.push_scene(&mut scene_with("#00ff00"));
+    wait_until("new content before the fallback interval", || {
+        presented_events(&mut link) == 1
+    });
+    assert_eq!(probe.frame_waits.load(Relaxed), 2);
+}
+
+#[test]
 fn a_scene_that_never_reaches_the_screen_is_still_answered() {
     let service = RenderService::new().unwrap();
     let probe = Arc::new(Probe::default());

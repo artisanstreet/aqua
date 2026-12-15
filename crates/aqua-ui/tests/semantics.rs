@@ -218,4 +218,43 @@ mod scoped {
             Some(second)
         );
     }
+
+    #[test]
+    fn aria_hidden_subtree_is_excluded_from_focus_and_clears_focus_when_hidden() {
+        let runtime = Runtime::new();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        let build = |hide_middle: bool| {
+            let mut middle = Container::new()
+                .child(button("HiddenChild"))
+                .build()
+                .with_key("middle");
+            if hide_middle {
+                middle = middle.aria_hidden();
+            }
+            Container::new()
+                .child(button("First"))
+                .child(middle)
+                .child(button("Last"))
+                .build()
+        };
+
+        render(&mut view, &mut tree, build(false));
+        let nodes = tree.emit_semantics();
+        let first = named(&nodes, "First").unwrap().node;
+        let hidden_child = named(&nodes, "HiddenChild").unwrap().node;
+        let last = named(&nodes, "Last").unwrap().node;
+
+        assert!(tree.set_focused(Some(hidden_child)));
+        assert_eq!(tree.focused(), Some(hidden_child));
+
+        render(&mut view, &mut tree, build(true));
+        assert_eq!(tree.focused(), None);
+        assert!(named(&tree.emit_semantics(), "HiddenChild").is_none());
+        assert!(!tree.set_focused(Some(hidden_child)));
+        assert_eq!(focus_next(&mut tree), Some(first));
+        assert_eq!(focus_next(&mut tree), Some(last));
+        assert_eq!(focus_next(&mut tree), Some(first));
+        assert_eq!(focus_prev(&mut tree), Some(last));
+    }
 }

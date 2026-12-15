@@ -550,7 +550,7 @@ impl OverlayHost {
             && let Some(modal) = self.service.modal_blocker()
         {
             let reverse = key.modifiers.contains(Modifiers::SHIFT);
-            self.trap_tab(tree, modal, reverse);
+            self.trap_tab(tree, reverse);
             return (KeyOutcome::CapturedByModal { overlay: modal }, true);
         }
         let outcome = self
@@ -1012,39 +1012,25 @@ impl OverlayHost {
         }
     }
 
-    fn trap_tab(&mut self, tree: &mut UiTree, modal: OverlayId, reverse: bool) {
-        let Some(scope) = self.mounts.get(&modal.raw()).copied() else {
-            return;
-        };
-        let mut order = Vec::new();
-        let mut stack = vec![scope];
-        while let Some(id) = stack.pop() {
-            let Some(rec) = tree.get(id) else { continue };
-            if rec.focusable && !tree.is_disabled(id) {
-                order.push(id);
-            }
-            stack.extend(rec.children.iter().rev().copied());
-        }
+    fn trap_tab(&mut self, tree: &mut UiTree, reverse: bool) {
+        let order: Vec<NodeId> = events::focusable_nodes(tree)
+            .into_iter()
+            .filter(|id| self.input_allowed(tree, *id))
+            .collect();
         if order.is_empty() {
             return;
         }
-        let next = match tree.focused() {
-            Some(cur) => match order.iter().position(|n| *n == cur) {
-                Some(pos) => {
-                    if reverse {
-                        order[(pos + order.len() - 1) % order.len()]
-                    } else {
-                        order[(pos + 1) % order.len()]
-                    }
+        let next = match tree
+            .focused()
+            .and_then(|cur| order.iter().position(|n| *n == cur))
+        {
+            Some(pos) => {
+                if reverse {
+                    order[(pos + order.len() - 1) % order.len()]
+                } else {
+                    order[(pos + 1) % order.len()]
                 }
-                None => {
-                    if reverse {
-                        order[order.len() - 1]
-                    } else {
-                        order[0]
-                    }
-                }
-            },
+            }
             None => {
                 if reverse {
                     order[order.len() - 1]
@@ -1317,6 +1303,147 @@ mod tests {
         assert!(!host.is_open(modal));
         assert_eq!(tree.focused(), Some(background));
         assert!(tree.get(popup_root).is_none());
+    }
+
+    #[test]
+    fn modal_tab_trap_respects_tab_index_hidden_and_stacked_popups() {
+        let mut tree = UiTree::new();
+        let root = tree.mount_spec(px_box(300.0, 300.0).child(editable_field()));
+        tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+            .unwrap();
+        let background = tree.get(root).unwrap().children[0];
+        assert!(tree.set_focused(Some(background)));
+
+        let mut host = OverlayHost::new(viewport());
+        let modal = host
+            .open_popup(
+                &mut tree,
+                PopupRequest {
+                    owner: background,
+                    parent: None,
+                    kind: OverlayKind::Dialog,
+                    modality: Modality::Modal,
+                    dismiss: DismissPolicy::ESCAPE_ONLY,
+                    content: popup_content(
+                        200.0,
+                        120.0,
+                        vec![
+                            editable_field(),
+                            editable_field(),
+                            editable_field(),
+                            editable_field(),
+                            px_box(80.0, 20.0).child(editable_field()),
+                        ],
+                    ),
+                    placement: Placement::centered_dialog(),
+                    autofocus: None,
+                    focus_root: true,
+                },
+            )
+            .unwrap();
+        let popup_root = host.popup_root(modal).unwrap();
+        tree.get_mut(popup_root).unwrap().tab_index = -1;
+        let kids = tree.get(popup_root).unwrap().children.clone();
+        let normal = kids[0];
+        let negative = kids[1];
+        let positive_two = kids[2];
+        let positive_one = kids[3];
+        let hidden_group = kids[4];
+
+        tree.get_mut(negative).unwrap().tab_index = -1;
+        tree.get_mut(positive_two).unwrap().tab_index = 2;
+        tree.get_mut(positive_one).unwrap().tab_index = 1;
+        tree.set_semantics(
+            hidden_group,
+            crate::tree::NodeSemantics {
+                hidden: true,
+                ..Default::default()
+            },
+        );
+
+        tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+            .unwrap();
+
+        let stacked = host
+            .open_popup(
+                &mut tree,
+                menu_request(normal, popup_content(100.0, 60.0, vec![editable_field()])),
+            )
+            .unwrap();
+        let stacked_root = host.popup_root(stacked).unwrap();
+        let stacked_field = tree.get(stacked_root).unwrap().children[0];
+        tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+            .unwrap();
+
+        let tab = KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        };
+        let shift_tab = KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::SHIFT,
+            repeat: false,
+        };
+
+        assert_eq!(tree.focused(), Some(popup_root));
+        host.handle_key(&mut tree, &tab);
+        assert_eq!(tree.focused(), Some(positive_one));
+        host.handle_key(&mut tree, &tab);
+        assert_eq!(tree.focused(), Some(positive_two));
+        host.handle_key(&mut tree, &tab);
+        assert_eq!(tree.focused(), Some(normal));
+        host.handle_key(&mut tree, &tab);
+        assert_eq!(tree.focused(), Some(stacked_field));
+        host.handle_key(&mut tree, &tab);
+        assert_eq!(tree.focused(), Some(positive_one));
+        host.handle_key(&mut tree, &shift_tab);
+        assert_eq!(tree.focused(), Some(stacked_field));
+        host.handle_key(&mut tree, &shift_tab);
+        assert_eq!(tree.focused(), Some(normal));
+    }
+
+    #[test]
+    fn modal_tab_trap_keeps_focus_on_root_when_no_tabbable_nodes_exist() {
+        let mut tree = UiTree::new();
+        let root = tree.mount_spec(px_box(300.0, 300.0).child(editable_field()));
+        tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+            .unwrap();
+        let background = tree.get(root).unwrap().children[0];
+        assert!(tree.set_focused(Some(background)));
+
+        let mut host = OverlayHost::new(viewport());
+        let modal = host
+            .open_popup(
+                &mut tree,
+                PopupRequest {
+                    owner: background,
+                    parent: None,
+                    kind: OverlayKind::Dialog,
+                    modality: Modality::Modal,
+                    dismiss: DismissPolicy::ESCAPE_ONLY,
+                    content: popup_content(200.0, 120.0, vec![editable_field()]),
+                    placement: Placement::centered_dialog(),
+                    autofocus: None,
+                    focus_root: true,
+                },
+            )
+            .unwrap();
+        let popup_root = host.popup_root(modal).unwrap();
+        let child = tree.get(popup_root).unwrap().children[0];
+        tree.get_mut(popup_root).unwrap().tab_index = -1;
+        tree.get_mut(child).unwrap().tab_index = -1;
+        tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+            .unwrap();
+
+        let tab = KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers: Modifiers::NONE,
+            repeat: false,
+        };
+        assert_eq!(tree.focused(), Some(popup_root));
+        host.handle_key(&mut tree, &tab);
+        assert_eq!(tree.focused(), Some(popup_root));
     }
 
     #[test]

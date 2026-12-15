@@ -267,6 +267,27 @@ mod mac {
         }
     }
 
+    fn prefetched_families_match_the_eager_core_text_cascade(system: &mut System) {
+        let mut fonts = FontManager::new_lazy();
+        fonts.prefetch_system_fonts();
+        fonts.prefetch_system_fonts();
+        let mut prefetched = System {
+            fonts,
+            database: FontDatabase::system(),
+        };
+        for (text, style, wanted) in [
+            ("Hello", TextStyle::default(), 'H'),
+            ("Mono", monospace(), 'M'),
+            ("Aあ", TextStyle::default(), HIRAGANA),
+            ("A😀", TextStyle::default(), EMOJI),
+        ] {
+            assert_eq!(
+                prefetched.family_of(text, &style, wanted),
+                system.family_of(text, &style, wanted)
+            );
+        }
+    }
+
     fn configured_sans_serif_is_the_system_ui_font(system: &mut System) {
         let interface = core_text::system_ui_font().expect("Core Text names a system UI font");
         let family = system.chosen_family(&interface);
@@ -382,7 +403,11 @@ mod mac {
             fonts: FontManager::new(),
             database,
         };
-        let cases: [Case; 6] = [
+        let cases: [Case; 7] = [
+            (
+                "prefetched_families_match_the_eager_core_text_cascade",
+                prefetched_families_match_the_eager_core_text_cascade,
+            ),
             (
                 "small_system_text_is_set_in_the_text_optical_size",
                 small_system_text_is_set_in_the_text_optical_size,

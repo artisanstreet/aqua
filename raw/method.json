@@ -1,0 +1,64 @@
+{
+  "comparison": "One service activity monitor on one Apple silicon Mac using the system display and native backends. The separate WSL2 tests measure only CPU work. Do not combine these with the Linux software compositor results.",
+  "population": "Seven executables including three Aqua revisions. Each has one stock, two observed and two active resource launches per round. Warmup round zero is excluded from every summary. Participants rotate by one per scored round and the five conditions rotate by participant and round. Every participant appears twice at each position. Each application starts a fresh process with warm operating system caches.",
+  "clients": {
+    "baseline": "Aqua on the base branch at 13db587ae26f0c3fc07a8f246485f913cc041168",
+    "previous": "Earlier Aqua PR at 9d8cb9a85d077adb39692ff7ae5f5189e19c83ee",
+    "aqua": "Revised Aqua at fecda8dddb88f0fb35554266f09b099c7c3d3c67",
+    "gpui": "GPUI with the macOS font backend enabled",
+    "rune": "Rune from anomalyco",
+    "electron": "Electron with bundled Chromium",
+    "tauri": "Tauri with system WebKit"
+  },
+  "assets": "Each application renders its own UI widgets. Shared Arial font request, logical viewport and content. The updated label values and 16 by 48 grid are deterministic. The reference grid for step n is computed by scene/src/lib.rs. One cell is checked at its center in the sRGB capture, with tolerance five per color channel. Every expected label region must include foreground pixels. This check detects missing text and does not verify the characters.",
+  "clocks": "Mach absolute ticks converted using tick_ns. Each display release timestamp precedes the controller write. The observer uses the window's ScreenCaptureKit displayTime. Callback arrival timestamps are stored separately. Physical device delay, compositor power, panel scanout and pixel transition time are outside these measurements.",
+  "conditions": {
+    "Stock": "Launch to the first onscreen window of matching dimensions from this process. Collect idle usage after an 800 ms pause and process discovery for at least 8 s. Early and settled are medians of the first and last 20 samples at about 100 ms intervals.",
+    "Display": "Verify the initial scene. Send 16 isolated clicks, then 180 or 432 sustained clicks over three seconds. Time each isolated click by matching its release to the correct captured state. Give the application up to 8 s to reveal the requested final grid after a short settling period. A timeout fails the run. Each observed state counts only once.",
+    "Resources": "The observer posts the same sustained input to the application without the 16 introductory clicks. Capture stays disabled during the three-second counter window, then starts and verifies the final grid. Samples are taken at approximately 100 ms intervals. The event source is linked in both non-stock builds."
+  },
+  "process_accounting": "Sum process and descendant user plus system CPU and physical footprint. Include exactly one new WebKit.GPU, WebKit.Networking and WebKit.WebContent service with Tauri. Require an unchanged process family across the window. CPU of 100% is one core. Excludes driver, WindowServer and any other system processes. A matching Apple AGXAccelerator client indicates a GPU connection. Occupancy and energy were not measured.",
+  "statistics": "Medians across launches unless noted. Use linear interpolation between adjacent sorted readings at index q times (n minus 1). Isolated click quantiles pool successful Display responses at both rates. Gap and sustained response quantiles are calculated per run, then summarized across runs. A maximum uses the largest single reading. The observation count n accompanies every metric. No composite scores.",
+  "definitions": {
+    "mapped_ms": "Milliseconds from launching a stock binary to detection of an onscreen window.",
+    "initial_grid_ms": "Milliseconds from launching an observer-enabled build to the first captured complete grid, including observer startup. This is an upper bound on when content became available.",
+    "shipped_mib": "File bytes divided by 1,048,576. Rust applications are stripped release binaries with embedded assets. Electron includes its staged runtime and web files. External system frameworks, including WebKit, are excluded.",
+    "visible": "Number of distinct sustained states observed. The first 16 isolated clicks are excluded. For display timeouts, recompute from the saved binary records.",
+    "missed": "Number of requested sustained inputs minus visible. A missed intermediate state may be coalesced by the framework or the observer.",
+    "coverage": "100 times visible divided by the 180 or 432 requested states. Includes recovered display timeouts. Median across trials differs from the pooled fraction.",
+    "updates_per_sec": "Visible divided by the larger of three seconds and the elapsed seconds from first sustained release to the last matching display timestamp. Only completed runs have a timed rate.",
+    "click_ms": "Median isolated response within each display run. The isolated_click_ms series in summary.csv instead pools individual isolated clicks.",
+    "stream_latency_ms": "Median difference in milliseconds from each sustained release to the display of that exact state. Only seen states have a latency.",
+    "within_two_refreshes_pct": "100 times the number of states seen no more than 2 / 144 seconds after their releases divided by all requested sustained states. The display stays at 144 Hz at both rates.",
+    "gap_p95_ms": "95th percentile of consecutive display time differences among distinct verified sustained samples in a run. The initial delay is excluded. gap_p99_ms and longest_gap_ms use the same intervals. The driver stream.max_gap_ms also considers the initial delay.",
+    "tail_ms": "Last display timestamp minus the last release in milliseconds.",
+    "memory_mib": "Median of sampled process family physical footprint within one launch, in MiB. peak_mib is the highest observed reading in the same launch.",
+    "cpu_percent": "100 times CPU time in the sampled process family divided by the wall time of the sampling window.",
+    "est_cpu_ms_per_observed_update": "Within each round and target rate, 10 times the Resources CPU percent divided by the Display updates per second. Both launches must have completed. This is an estimate from two launches.",
+    "sent_per_second": "Number of intervals between consecutive sustained releases divided by elapsed seconds between first and last. Intervals come from controller timestamps.",
+    "median_aqua_advantage": "Median of paired differences. Positive means Aqua did better. For lower-is-better metrics, subtract Aqua from the other value. For higher-is-better metrics, subtract the other value from Aqua.",
+    "median_pct_advantage": "For each pair divide the signed Aqua advantage by its comparison value, multiply by 100, then take the median. Undefined if any comparison value is zero.",
+    "n": "Number of measurements included in the series. A missing measurement is not scored as zero."
+  },
+  "evidence": {
+    "trials.jsonl.gz": "Unmodified compressed log of successful scored launches with driver timestamps and counters.",
+    "warmups.jsonl.gz": "Successful unscored trial records.",
+    "failures.jsonl": "Unmodified failed launches including any warmup failures, with the last expected and observed sample for timeouts.",
+    "failures/*.bin.gz": "Gzip of captured timeout records. Each full 3096-byte record stores display ticks, callback ticks and a missing-label bitset as little-endian u64, then 768 little-endian BGRA u32 cell centers in row-major order. Ignore any incomplete record at the end.",
+    "rounds.csv": "All scored attempts in execution order. Empty cells indicate unavailable or inapplicable values.",
+    "summary.csv": "Statistics per program, pass, rate and measure. includes_recovered marks metrics whose calculation admits incomplete runs with recoverable samples.",
+    "pairs.csv": "Per-metric paired differences for Aqua against each other executable. Each pair shares a round and input rate.",
+    "deadlines.csv": "Percentage of all requested states that were seen within a chosen number of display periods, summarized over completed runs.",
+    "recordings": "Separate unscored captures. The RGBA table compares the initial frame and every update in a 12-click recording.",
+    "scroll.json": "CPU-only virtualized transcript protocol, hashes, versions and summary.",
+    "transcript.json": "WSL2 transcript build, resize and allocation test with all message counts.",
+    "transcript-mac.json": "Native Mac transcript build, resize and allocation test with all message counts.",
+    "build.sha256": "Executable and asset SHA-256 hashes from the time of measurement, relative to tools/ui-bench.",
+    "harness.sha256": "Tracked benchmark sources excluding measurements.md, relative to tools/ui-bench."
+  },
+  "references": [
+    "https://developer.apple.com/documentation/screencapturekit/scstreamframeinfo/displaytime",
+    "https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/bsd_kern.c",
+    "https://github.com/artisanstreet/aqua/tree/4b90d8c0510730bd1a3479d82c77ac3d3779dc79/tools/ui-bench"
+  ]
+}

@@ -1,0 +1,440 @@
+{
+  "warmup_attempts": 35,
+  "measured_attempts": 490,
+  "valid_measured": 469,
+  "failures_by_program": {
+    "baseline": 12,
+    "previous": 9
+  },
+  "gpu_registry_hits": 282,
+  "gpu_registry_misses": 0,
+  "input_rates": [
+    {
+      "pass_name": "Display",
+      "rate": 60,
+      "min": 59.85677260781315,
+      "max": 59.99889052330932,
+      "median": 59.93588952556702
+    },
+    {
+      "pass_name": "Display",
+      "rate": 144,
+      "min": 143.8526881720131,
+      "max": 143.99513156135242,
+      "median": 143.92322180313258
+    },
+    {
+      "pass_name": "Resources",
+      "rate": 60,
+      "min": 59.85013476102097,
+      "max": 60.00015586632669,
+      "median": 59.93814233934627
+    },
+    {
+      "pass_name": "Resources",
+      "rate": 144,
+      "min": 143.86051671487724,
+      "max": 143.99736461435714,
+      "median": 143.93912544110796
+    }
+  ],
+  "programs": {
+    "aqua": {
+      "launches": 70,
+      "successful": 70,
+      "clicks": 448
+    },
+    "rune": {
+      "launches": 70,
+      "successful": 70,
+      "clicks": 448
+    },
+    "gpui": {
+      "launches": 70,
+      "successful": 70,
+      "clicks": 448
+    },
+    "electron": {
+      "launches": 70,
+      "successful": 70,
+      "clicks": 448
+    },
+    "tauri": {
+      "launches": 70,
+      "successful": 70,
+      "clicks": 448
+    },
+    "baseline": {
+      "launches": 70,
+      "successful": 58,
+      "clicks": 368
+    },
+    "previous": {
+      "launches": 70,
+      "successful": 61,
+      "clicks": 384
+    }
+  },
+  "checks": {
+    "aqua": {
+      "scored": 70,
+      "failed": 0,
+      "delivery_sets": 56,
+      "ordered_sets": 56,
+      "input_trials": 56,
+      "verified_clicks": 17584,
+      "missing_final": 0,
+      "gpu_registry_by_family": {
+        "aqua-bench": 42
+      },
+      "verified_final": [
+        {
+          "condition": "Display",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Display",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        }
+      ]
+    },
+    "rune": {
+      "scored": 70,
+      "failed": 0,
+      "delivery_sets": 56,
+      "ordered_sets": 56,
+      "input_trials": 56,
+      "verified_clicks": 17584,
+      "missing_final": 0,
+      "gpu_registry_by_family": {
+        "rune-bench": 42
+      },
+      "verified_final": [
+        {
+          "condition": "Display",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Display",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        }
+      ]
+    },
+    "gpui": {
+      "scored": 70,
+      "failed": 0,
+      "delivery_sets": 56,
+      "ordered_sets": 56,
+      "input_trials": 56,
+      "verified_clicks": 17584,
+      "missing_final": 0,
+      "gpu_registry_by_family": {
+        "gpui-bench": 42
+      },
+      "verified_final": [
+        {
+          "condition": "Display",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Display",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        }
+      ]
+    },
+    "electron": {
+      "scored": 70,
+      "failed": 0,
+      "delivery_sets": 56,
+      "ordered_sets": 56,
+      "input_trials": 56,
+      "verified_clicks": 17584,
+      "missing_final": 0,
+      "gpu_registry_by_family": {
+        "Electron|Electron Helper": 42
+      },
+      "verified_final": [
+        {
+          "condition": "Display",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Display",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        }
+      ]
+    },
+    "tauri": {
+      "scored": 70,
+      "failed": 0,
+      "delivery_sets": 56,
+      "ordered_sets": 56,
+      "input_trials": 56,
+      "verified_clicks": 17584,
+      "missing_final": 0,
+      "gpu_registry_by_family": {
+        "tauri-bench|com.apple.WebKit.GPU": 42
+      },
+      "verified_final": [
+        {
+          "condition": "Display",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Display",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 144,
+          "complete": 14,
+          "attempts": 14
+        }
+      ]
+    },
+    "baseline": {
+      "scored": 70,
+      "failed": 12,
+      "delivery_sets": 56,
+      "ordered_sets": 56,
+      "input_trials": 56,
+      "verified_clicks": 17584,
+      "missing_final": 12,
+      "gpu_registry_by_family": {
+        "baseline-bench": 35
+      },
+      "verified_final": [
+        {
+          "condition": "Display",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Display",
+          "rate": 144,
+          "complete": 9,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 144,
+          "complete": 7,
+          "attempts": 14
+        }
+      ]
+    },
+    "previous": {
+      "scored": 70,
+      "failed": 9,
+      "delivery_sets": 56,
+      "ordered_sets": 56,
+      "input_trials": 56,
+      "verified_clicks": 17584,
+      "missing_final": 9,
+      "gpu_registry_by_family": {
+        "previous-bench": 37
+      },
+      "verified_final": [
+        {
+          "condition": "Display",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Display",
+          "rate": 144,
+          "complete": 10,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 60,
+          "complete": 14,
+          "attempts": 14
+        },
+        {
+          "condition": "Resources",
+          "rate": 144,
+          "complete": 9,
+          "attempts": 14
+        }
+      ]
+    }
+  },
+  "counts_by_round": [
+    {
+      "round": 0,
+      "attempts": 35,
+      "failed": 1
+    },
+    {
+      "round": 1,
+      "attempts": 35,
+      "failed": 4
+    },
+    {
+      "round": 2,
+      "attempts": 35,
+      "failed": 3
+    },
+    {
+      "round": 3,
+      "attempts": 35,
+      "failed": 1
+    },
+    {
+      "round": 4,
+      "attempts": 35,
+      "failed": 2
+    },
+    {
+      "round": 5,
+      "attempts": 35,
+      "failed": 0
+    },
+    {
+      "round": 6,
+      "attempts": 35,
+      "failed": 1
+    },
+    {
+      "round": 7,
+      "attempts": 35,
+      "failed": 2
+    },
+    {
+      "round": 8,
+      "attempts": 35,
+      "failed": 1
+    },
+    {
+      "round": 9,
+      "attempts": 35,
+      "failed": 2
+    },
+    {
+      "round": 10,
+      "attempts": 35,
+      "failed": 0
+    },
+    {
+      "round": 11,
+      "attempts": 35,
+      "failed": 1
+    },
+    {
+      "round": 12,
+      "attempts": 35,
+      "failed": 1
+    },
+    {
+      "round": 13,
+      "attempts": 35,
+      "failed": 1
+    },
+    {
+      "round": 14,
+      "attempts": 35,
+      "failed": 2
+    }
+  ],
+  "command_hash_count": 24,
+  "stock_sizes": {
+    "aqua": 13770880,
+    "baseline": 16855936,
+    "electron": 270336941,
+    "gpui": 8443152,
+    "previous": 13770448,
+    "rune": 36783968,
+    "tauri": 6343824
+  },
+  "checks_performed": [
+    "Complete unique schedule and timestamp order. Every individual successful trial agrees with the JSONL records or warmup inputs. The 525 launch summaries and all 420 input logs match the recorded values.",
+    "Recompute delays, gaps, CPU rates, tail, coverage and throughput from the observed timestamps, counts and durations.",
+    "Independently match pixels to the reference scene for incomplete captures. Keep retries disabled.",
+    "Check registration for each of the measured process families in the reported GPU sets.",
+    "Keep round zero separate. Published pairs match round, condition and target input rate."
+  ]
+}

@@ -1,0 +1,13 @@
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+      Model Name: Mac mini
+      Chip: Apple M6
+      Total Number of Cores: 12 (2 Super, 4 Performance, and 6 Efficiency)
+      Memory: 16 GB
+      Chipset Model: Apple M6
+      Total Number of Cores: 12
+      Metal Support: Metal 4
+          Resolution: 3840 x 2160 (2160p/4K UHD 1 - Ultra High Definition)
+          UI Looks like: 1920 x 1080 @ 144.00Hz
+          Main Display: Yes

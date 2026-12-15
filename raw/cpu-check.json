@@ -1,0 +1,23 @@
+{
+  "description": "Independent sanity check of user plus system time on the same Mac after the scored suite. Compare proc_pid_rusage V4 in Mach ticks converted to milliseconds with Python process_time_ns during a short CPU-bound interval.",
+  "mach_num": 125,
+  "mach_den": 3,
+  "python": "3.9.6",
+  "samples": [
+    {
+      "process_cpu_ms": 249.809,
+      "rusage_cpu_ms": 249.81979166666665,
+      "relative_error": 4.319967121535484e-05
+    },
+    {
+      "process_cpu_ms": 249.935,
+      "rusage_cpu_ms": 249.9380833333333,
+      "relative_error": 1.2336540833768339e-05
+    },
+    {
+      "process_cpu_ms": 249.945,
+      "rusage_cpu_ms": 249.94679166666663,
+      "relative_error": 7.168243680188979e-06
+    }
+  ]
+}

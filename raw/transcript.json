@@ -1,0 +1,1061 @@
+{
+  "test": "crates/aqua/tests/perf_scene.rs",
+  "sha256": "1fdb22c4fb6cd0e2a3a9cb2b1220f0ad5329548f4e65a267d359dfdd691163aa",
+  "host": "WSL2 host listed in scroll.json",
+  "build": "cargo test --release --locked --no-run -p aqua --test perf_scene --message-format=json",
+  "command": "taskset --cpu-list 6 <binary> --ignored --nocapture --exact perf_scene_report",
+  "design": "Use one isolated build per version. Exclude round zero and alternate order for twelve pairs on CPU 6. Each run mounts 100, 1000 and 5000 messages. Summaries are medians of the per-run figures emitted by the existing test. Times are rounded to one microsecond by the source test.",
+  "phases": {
+    "cold": "5 fresh runtime mounts and initial frame builds. Excludes OS window creation.",
+    "idle": "40 builds with no input.",
+    "stream": "40 token appends to the final message, one frame build each.",
+    "resize": "10 window-width steps alternating 1200 and 1300 logical pixels including the initial unchanged width."
+  },
+  "units": "Per-run p50_us and p99_us are times in microseconds. allocs and alloc_kb are average count and average KiB allocated per iteration, both truncated by the test. These values measure allocation traffic, not retained memory.",
+  "results": [
+    {
+      "phase": "cold",
+      "rows": 100,
+      "scene_items": {
+        "13db587": [
+          200
+        ],
+        "fecda8d": [
+          200
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          100
+        ],
+        "fecda8d": [
+          100
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          200
+        ],
+        "fecda8d": [
+          200
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          603
+        ],
+        "fecda8d": [
+          402
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          600
+        ],
+        "fecda8d": [
+          600
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          100
+        ],
+        "fecda8d": [
+          100
+        ]
+      },
+      "p50_us": {
+        "original": 6788.0,
+        "revised": 8018.5,
+        "lower": 6,
+        "same": 0,
+        "median_percent_reduction": -1.261
+      },
+      "p99_us": {
+        "original": 19778.0,
+        "revised": 22012.0,
+        "lower": 4,
+        "same": 0,
+        "median_percent_reduction": -7.169
+      },
+      "max_us": {
+        "original": 19778.0,
+        "revised": 22012.0,
+        "lower": 4,
+        "same": 0,
+        "median_percent_reduction": -7.169
+      },
+      "allocs": {
+        "original": 28394.0,
+        "revised": 28058.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 1.183
+      },
+      "alloc_kb": {
+        "original": 30494.0,
+        "revised": 30302.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 0.63
+      }
+    },
+    {
+      "phase": "idle",
+      "rows": 100,
+      "scene_items": {
+        "13db587": [
+          200
+        ],
+        "fecda8d": [
+          200
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "p50_us": {
+        "original": 1.0,
+        "revised": 1.5,
+        "lower": 2,
+        "same": 6,
+        "median_percent_reduction": 0.0
+      },
+      "p99_us": {
+        "original": 8.0,
+        "revised": 9.0,
+        "lower": 6,
+        "same": 1,
+        "median_percent_reduction": 11.111
+      },
+      "max_us": {
+        "original": 8.0,
+        "revised": 9.0,
+        "lower": 6,
+        "same": 1,
+        "median_percent_reduction": 11.111
+      },
+      "allocs": {
+        "original": 0.0,
+        "revised": 0.0,
+        "lower": 0,
+        "same": 12,
+        "median_percent_reduction": null
+      },
+      "alloc_kb": {
+        "original": 0.0,
+        "revised": 0.0,
+        "lower": 0,
+        "same": 12,
+        "median_percent_reduction": null
+      }
+    },
+    {
+      "phase": "stream",
+      "rows": 100,
+      "scene_items": {
+        "13db587": [
+          200
+        ],
+        "fecda8d": [
+          200
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          6
+        ],
+        "fecda8d": [
+          6
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "p50_us": {
+        "original": 358.5,
+        "revised": 369.5,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 4.561
+      },
+      "p99_us": {
+        "original": 658.5,
+        "revised": 654.5,
+        "lower": 6,
+        "same": 0,
+        "median_percent_reduction": -5.543
+      },
+      "max_us": {
+        "original": 658.5,
+        "revised": 654.5,
+        "lower": 6,
+        "same": 0,
+        "median_percent_reduction": -5.543
+      },
+      "allocs": {
+        "original": 1809.0,
+        "revised": 1731.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 4.312
+      },
+      "alloc_kb": {
+        "original": 1262.0,
+        "revised": 1238.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 1.902
+      }
+    },
+    {
+      "phase": "resize",
+      "rows": 100,
+      "scene_items": {
+        "13db587": [
+          200
+        ],
+        "fecda8d": [
+          200
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          200
+        ],
+        "fecda8d": [
+          200
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          603
+        ],
+        "fecda8d": [
+          402
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          100
+        ],
+        "fecda8d": [
+          100
+        ]
+      },
+      "p50_us": {
+        "original": 112.0,
+        "revised": 66.5,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 43.313
+      },
+      "p99_us": {
+        "original": 197.0,
+        "revised": 104.5,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 46.508
+      },
+      "max_us": {
+        "original": 197.0,
+        "revised": 104.5,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 46.508
+      },
+      "allocs": {
+        "original": 316.0,
+        "revised": 20.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 93.671
+      },
+      "alloc_kb": {
+        "original": 333.0,
+        "revised": 104.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 68.769
+      }
+    },
+    {
+      "phase": "cold",
+      "rows": 1000,
+      "scene_items": {
+        "13db587": [
+          2000
+        ],
+        "fecda8d": [
+          2000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          1000
+        ],
+        "fecda8d": [
+          1000
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          2000
+        ],
+        "fecda8d": [
+          2000
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          6003
+        ],
+        "fecda8d": [
+          4002
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          6000
+        ],
+        "fecda8d": [
+          6000
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          1000
+        ],
+        "fecda8d": [
+          1000
+        ]
+      },
+      "p50_us": {
+        "original": 77513.5,
+        "revised": 80851.0,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 0.481
+      },
+      "p99_us": {
+        "original": 192734.5,
+        "revised": 205334.5,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 0.811
+      },
+      "max_us": {
+        "original": 192734.5,
+        "revised": 205334.5,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 0.811
+      },
+      "allocs": {
+        "original": 270719.0,
+        "revised": 267666.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 1.128
+      },
+      "alloc_kb": {
+        "original": 302619.0,
+        "revised": 300888.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 0.572
+      }
+    },
+    {
+      "phase": "idle",
+      "rows": 1000,
+      "scene_items": {
+        "13db587": [
+          2000
+        ],
+        "fecda8d": [
+          2000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "p50_us": {
+        "original": 12.0,
+        "revised": 10.0,
+        "lower": 4,
+        "same": 5,
+        "median_percent_reduction": 0.0
+      },
+      "p99_us": {
+        "original": 44.0,
+        "revised": 42.5,
+        "lower": 6,
+        "same": 1,
+        "median_percent_reduction": 4.651
+      },
+      "max_us": {
+        "original": 44.0,
+        "revised": 42.5,
+        "lower": 6,
+        "same": 1,
+        "median_percent_reduction": 4.651
+      },
+      "allocs": {
+        "original": 0.0,
+        "revised": 0.0,
+        "lower": 0,
+        "same": 12,
+        "median_percent_reduction": null
+      },
+      "alloc_kb": {
+        "original": 0.0,
+        "revised": 0.0,
+        "lower": 0,
+        "same": 12,
+        "median_percent_reduction": null
+      }
+    },
+    {
+      "phase": "stream",
+      "rows": 1000,
+      "scene_items": {
+        "13db587": [
+          2000
+        ],
+        "fecda8d": [
+          2000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          6
+        ],
+        "fecda8d": [
+          6
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "p50_us": {
+        "original": 675.0,
+        "revised": 645.5,
+        "lower": 8,
+        "same": 0,
+        "median_percent_reduction": 5.192
+      },
+      "p99_us": {
+        "original": 3638.5,
+        "revised": 2827.0,
+        "lower": 8,
+        "same": 0,
+        "median_percent_reduction": 23.112
+      },
+      "max_us": {
+        "original": 3638.5,
+        "revised": 2827.0,
+        "lower": 8,
+        "same": 0,
+        "median_percent_reduction": 23.112
+      },
+      "allocs": {
+        "original": 3393.0,
+        "revised": 2638.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 22.252
+      },
+      "alloc_kb": {
+        "original": 2055.0,
+        "revised": 1857.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 9.635
+      }
+    },
+    {
+      "phase": "resize",
+      "rows": 1000,
+      "scene_items": {
+        "13db587": [
+          2000
+        ],
+        "fecda8d": [
+          2000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          2000
+        ],
+        "fecda8d": [
+          2000
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          6003
+        ],
+        "fecda8d": [
+          4002
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          1000
+        ],
+        "fecda8d": [
+          1000
+        ]
+      },
+      "p50_us": {
+        "original": 1313.0,
+        "revised": 815.0,
+        "lower": 11,
+        "same": 0,
+        "median_percent_reduction": 42.111
+      },
+      "p99_us": {
+        "original": 1680.5,
+        "revised": 987.5,
+        "lower": 11,
+        "same": 0,
+        "median_percent_reduction": 41.177
+      },
+      "max_us": {
+        "original": 1680.5,
+        "revised": 987.5,
+        "lower": 11,
+        "same": 0,
+        "median_percent_reduction": 41.177
+      },
+      "allocs": {
+        "original": 2764.0,
+        "revised": 27.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 99.023
+      },
+      "alloc_kb": {
+        "original": 2996.0,
+        "revised": 1045.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 65.12
+      }
+    },
+    {
+      "phase": "cold",
+      "rows": 5000,
+      "scene_items": {
+        "13db587": [
+          10000
+        ],
+        "fecda8d": [
+          10000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          5000
+        ],
+        "fecda8d": [
+          5000
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          10000
+        ],
+        "fecda8d": [
+          10000
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          30003
+        ],
+        "fecda8d": [
+          20002
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          30000
+        ],
+        "fecda8d": [
+          30000
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          5000
+        ],
+        "fecda8d": [
+          5000
+        ]
+      },
+      "p50_us": {
+        "original": 1173978.0,
+        "revised": 1168277.0,
+        "lower": 6,
+        "same": 0,
+        "median_percent_reduction": -1.131
+      },
+      "p99_us": {
+        "original": 1474295.0,
+        "revised": 1404095.0,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 2.668
+      },
+      "max_us": {
+        "original": 1474295.0,
+        "revised": 1404095.0,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 2.668
+      },
+      "allocs": {
+        "original": 6750684.0,
+        "revised": 6735618.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 0.223
+      },
+      "alloc_kb": {
+        "original": 4473489.0,
+        "revised": 4461367.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 0.271
+      }
+    },
+    {
+      "phase": "idle",
+      "rows": 5000,
+      "scene_items": {
+        "13db587": [
+          10000
+        ],
+        "fecda8d": [
+          10000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "p50_us": {
+        "original": 62.0,
+        "revised": 56.0,
+        "lower": 7,
+        "same": 1,
+        "median_percent_reduction": 5.071
+      },
+      "p99_us": {
+        "original": 287.0,
+        "revised": 313.0,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 7.55
+      },
+      "max_us": {
+        "original": 287.0,
+        "revised": 313.0,
+        "lower": 7,
+        "same": 0,
+        "median_percent_reduction": 7.55
+      },
+      "allocs": {
+        "original": 0.0,
+        "revised": 0.0,
+        "lower": 0,
+        "same": 12,
+        "median_percent_reduction": null
+      },
+      "alloc_kb": {
+        "original": 0.0,
+        "revised": 0.0,
+        "lower": 0,
+        "same": 12,
+        "median_percent_reduction": null
+      }
+    },
+    {
+      "phase": "stream",
+      "rows": 5000,
+      "scene_items": {
+        "13db587": [
+          10000
+        ],
+        "fecda8d": [
+          10000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          6
+        ],
+        "fecda8d": [
+          6
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          1
+        ],
+        "fecda8d": [
+          1
+        ]
+      },
+      "p50_us": {
+        "original": 3461.0,
+        "revised": 2643.5,
+        "lower": 9,
+        "same": 0,
+        "median_percent_reduction": 36.361
+      },
+      "p99_us": {
+        "original": 27295.5,
+        "revised": 16451.0,
+        "lower": 11,
+        "same": 0,
+        "median_percent_reduction": 45.658
+      },
+      "max_us": {
+        "original": 27295.5,
+        "revised": 16451.0,
+        "lower": 11,
+        "same": 0,
+        "median_percent_reduction": 45.658
+      },
+      "allocs": {
+        "original": 10398.0,
+        "revised": 6643.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 36.113
+      },
+      "alloc_kb": {
+        "original": 6995.0,
+        "revised": 5362.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 23.345
+      }
+    },
+    {
+      "phase": "resize",
+      "rows": 5000,
+      "scene_items": {
+        "13db587": [
+          10000
+        ],
+        "fecda8d": [
+          10000
+        ]
+      },
+      "runs_shaped": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "ops_emitted": {
+        "13db587": [
+          10000
+        ],
+        "fecda8d": [
+          10000
+        ]
+      },
+      "nodes_visited": {
+        "13db587": [
+          30003
+        ],
+        "fecda8d": [
+          20002
+        ]
+      },
+      "layout_measured": {
+        "13db587": [
+          0
+        ],
+        "fecda8d": [
+          0
+        ]
+      },
+      "text_checked": {
+        "13db587": [
+          5000
+        ],
+        "fecda8d": [
+          5000
+        ]
+      },
+      "p50_us": {
+        "original": 14035.5,
+        "revised": 6782.5,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 43.688
+      },
+      "p99_us": {
+        "original": 18982.5,
+        "revised": 9695.5,
+        "lower": 10,
+        "same": 0,
+        "median_percent_reduction": 44.673
+      },
+      "max_us": {
+        "original": 18982.5,
+        "revised": 9695.5,
+        "lower": 10,
+        "same": 0,
+        "median_percent_reduction": 44.673
+      },
+      "allocs": {
+        "original": 13579.0,
+        "revised": 31.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 99.772
+      },
+      "alloc_kb": {
+        "original": 19698.0,
+        "revised": 5282.0,
+        "lower": 12,
+        "same": 0,
+        "median_percent_reduction": 73.185
+      }
+    }
+  ]
+}

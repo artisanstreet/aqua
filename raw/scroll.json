@@ -1,0 +1,330 @@
+{
+  "source": "crates/aqua-runtime/tests/collection_scroll_build.rs",
+  "test_sha256": "7c96963044fd68f4e8f0c6d190c252c96026b7b7811e6fd73697a8b9b3ee6f69",
+  "commits": {
+    "baseline": "13db587ae26f0c3fc07a8f246485f913cc041168",
+    "previous": "9d8cb9a85d077adb39692ff7ae5f5189e19c83ee",
+    "aqua": "fecda8dddb88f0fb35554266f09b099c7c3d3c67"
+  },
+  "controls": "Each revision has an isolated release build directory. Confirm distinct hashes before timing. Round 0 warms each executable. Every order appears five times in the 30 scored rounds.",
+  "rejected": "The initial WSL2 setup produced three identical binaries with a shared Cargo target. All of those measurements are excluded. The published results use distinct binaries from separate targets.",
+  "build": "cargo test --release --locked --no-run -p aqua-runtime --test collection_scroll_build --message-format=json",
+  "run": "<binary> --ignored --nocapture --exact collection_scroll_build_report",
+  "measure": "Sum of the time in 600 build_frame calls in a virtualized transcript with wrapped text. A scene-version change marks an event. Each paired reduction is 100 times one minus the revised value divided by the corresponding control in that round. Report the median across rounds. Lower is better for time. GPU, window creation and presentation are outside the measurement.",
+  "wsl2": {
+    "host": "AMD Ryzen 7 9800X3D",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "rustc": "1.100.0 (0ef1bc386 2026-11-09)",
+    "affinity": "taskset --cpu-list 6",
+    "data": "scroll-build.csv",
+    "hashes": "scroll-build.sha256",
+    "events": 179,
+    "max_nodes": 538,
+    "results": {
+      "total_ms": {
+        "medians": {
+          "13db587": 93.7,
+          "9d8cb9a": 93.15,
+          "fecda8d": 82.7
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 24,
+            "tied": 0,
+            "median_percent_reduction": 7.4676
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 23,
+            "tied": 0,
+            "median_percent_reduction": 7.0525
+          }
+        }
+      },
+      "mean_us": {
+        "medians": {
+          "13db587": 156.5,
+          "9d8cb9a": 155.5,
+          "fecda8d": 138.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 24,
+            "tied": 0,
+            "median_percent_reduction": 7.6197
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 23,
+            "tied": 0,
+            "median_percent_reduction": 7.1159
+          }
+        }
+      },
+      "p50_us": {
+        "medians": {
+          "13db587": 6.0,
+          "9d8cb9a": 6.0,
+          "fecda8d": 6.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 16,
+            "tied": 8,
+            "median_percent_reduction": 10.7955
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 12,
+            "tied": 10,
+            "median_percent_reduction": 0.0
+          }
+        }
+      },
+      "p99_us": {
+        "medians": {
+          "13db587": 1733.0,
+          "9d8cb9a": 1637.5,
+          "fecda8d": 1613.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 17,
+            "tied": 0,
+            "median_percent_reduction": 2.8891
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 16,
+            "tied": 0,
+            "median_percent_reduction": 0.7224
+          }
+        }
+      },
+      "event_p50_us": {
+        "medians": {
+          "13db587": 248.0,
+          "9d8cb9a": 239.0,
+          "fecda8d": 191.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 29,
+            "tied": 0,
+            "median_percent_reduction": 17.2668
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 28,
+            "tied": 0,
+            "median_percent_reduction": 12.3188
+          }
+        }
+      },
+      "event_mean_us": {
+        "medians": {
+          "13db587": 508.0,
+          "9d8cb9a": 504.5,
+          "fecda8d": 448.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 24,
+            "tied": 0,
+            "median_percent_reduction": 7.5538
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 23,
+            "tied": 0,
+            "median_percent_reduction": 7.1353
+          }
+        }
+      },
+      "quiet_mean_us": {
+        "medians": {
+          "13db587": 7.0,
+          "9d8cb9a": 6.0,
+          "fecda8d": 6.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 17,
+            "tied": 9,
+            "median_percent_reduction": 12.6984
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 13,
+            "tied": 10,
+            "median_percent_reduction": 0.0
+          }
+        }
+      }
+    }
+  },
+  "macos": {
+    "host": "See environment.json",
+    "affinity": "default scheduler",
+    "data": "scroll-mac.csv",
+    "hashes": "scroll-mac.sha256",
+    "events": 174,
+    "max_nodes": 553,
+    "results": {
+      "total_ms": {
+        "medians": {
+          "13db587": 67.4,
+          "9d8cb9a": 65.2,
+          "fecda8d": 61.8
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 8.1749
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 5.2067
+          }
+        }
+      },
+      "mean_us": {
+        "medians": {
+          "13db587": 112.0,
+          "9d8cb9a": 109.0,
+          "fecda8d": 103.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 8.0357
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 5.4058
+          }
+        }
+      },
+      "p50_us": {
+        "medians": {
+          "13db587": 3.0,
+          "9d8cb9a": 3.0,
+          "fecda8d": 3.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 0,
+            "tied": 30,
+            "median_percent_reduction": 0.0
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 0,
+            "tied": 30,
+            "median_percent_reduction": 0.0
+          }
+        }
+      },
+      "p99_us": {
+        "medians": {
+          "13db587": 1286.0,
+          "9d8cb9a": 1278.0,
+          "fecda8d": 1261.5
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 29,
+            "tied": 1,
+            "median_percent_reduction": 2.098
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 26,
+            "tied": 0,
+            "median_percent_reduction": 1.0196
+          }
+        }
+      },
+      "event_p50_us": {
+        "medians": {
+          "13db587": 118.0,
+          "9d8cb9a": 106.0,
+          "fecda8d": 92.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 21.4596
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 13.2075
+          }
+        }
+      },
+      "event_mean_us": {
+        "medians": {
+          "13db587": 380.0,
+          "9d8cb9a": 368.0,
+          "fecda8d": 348.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 8.1794
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 30,
+            "tied": 0,
+            "median_percent_reduction": 5.1913
+          }
+        }
+      },
+      "quiet_mean_us": {
+        "medians": {
+          "13db587": 3.0,
+          "9d8cb9a": 3.0,
+          "fecda8d": 3.0
+        },
+        "paired_reductions_vs": {
+          "13db587": {
+            "n": 30,
+            "faster": 0,
+            "tied": 30,
+            "median_percent_reduction": 0.0
+          },
+          "9d8cb9a": {
+            "n": 30,
+            "faster": 0,
+            "tied": 30,
+            "median_percent_reduction": 0.0
+          }
+        }
+      }
+    }
+  }
+}

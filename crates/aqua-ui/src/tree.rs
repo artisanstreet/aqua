@@ -1087,6 +1087,7 @@ pub struct NodeRecord {
     pub(crate) plain_bindings: bool,
     pub(crate) keyboard_release_activation: bool,
     pub(crate) hit_test_excluded: bool,
+    pub(crate) bounds: Option<Rect>,
     pub focusable: bool,
     pub kind: NodeKind,
     pub(crate) style_identity: Option<Rc<LayoutStyle>>,
@@ -1356,10 +1357,7 @@ pub struct UiTree {
     layout_styles_dirty: bool,
     key_index: RefCell<Option<HashMap<KeyHash, KeySlot>>>,
     structure_epoch: u64,
-    /// UI node (raw id) to Taffy node.
-    tmap: HashMap<RawId, taffy::NodeId>,
-    /// Committed absolute rects, refreshed by [`UiTree::compute_layout`].
-    rects: HashMap<RawId, Rect>,
+    tmap: aqua_core::hash::FastMap<RawId, taffy::NodeId>,
     /// Scroll content extents per scroll node.
     content: HashMap<RawId, Size>,
     /// Currently focused node.
@@ -1521,8 +1519,7 @@ impl UiTree {
             layout_styles_dirty: false,
             key_index: RefCell::new(None),
             structure_epoch: 0,
-            tmap: HashMap::new(),
-            rects: HashMap::new(),
+            tmap: Default::default(),
             content: HashMap::new(),
             focused: None,
             focus_generation: 0,
@@ -1610,7 +1607,9 @@ impl UiTree {
         for &node in self.tmap.values() {
             let _ = self.taffy.mark_dirty(node);
         }
-        self.rects.clear();
+        for (_, node) in self.nodes.iter_mut() {
+            node.bounds = None;
+        }
         self.content.clear();
         self.bump_layout();
     }
@@ -2363,10 +2362,9 @@ impl UiTree {
         self.pending_keyboard_activation = None;
     }
 
-    /// Committed absolute rect from the last [`UiTree::compute_layout`].
     #[must_use]
     pub fn rect(&self, id: NodeId) -> Option<Rect> {
-        self.rects.get(&id.raw()).copied()
+        self.get(id)?.bounds
     }
 
     /// Scroll content size from the last layout.
@@ -2388,7 +2386,7 @@ impl UiTree {
             arena_slots: self.nodes.capacity_slots(),
             arena_slot_bytes: std::mem::size_of::<NodeRecord>(),
             taffy_nodes: self.taffy.total_node_count(),
-            layout_slots: self.tmap.capacity() + self.rects.capacity() + self.content.capacity(),
+            layout_slots: self.tmap.capacity() + self.content.capacity(),
             interaction_entries: self.interaction.entry_capacity(),
             canvas_painters: self.painters.len(),
         }
@@ -3166,6 +3164,7 @@ impl UiTree {
         let paint_slot = (!matches!(&kind, NodeKind::Box(_)) && paint != Paint::default())
             .then(|| Box::new(paint));
         let id = NodeId::from_raw(self.nodes.insert(NodeRecord {
+            bounds: None,
             plain_bindings: false,
             style_identity: None,
             control,
@@ -3433,7 +3432,6 @@ impl UiTree {
             {
                 *slot = None;
             }
-            self.rects.remove(&n.raw());
             self.content.remove(&n.raw());
             self.actions.retain(|(raw, _), _| *raw != n.raw());
             self.prepaints.remove(&n.raw());
@@ -3894,7 +3892,7 @@ impl UiTree {
             if let Some(&node) = self.tmap.get(&id.raw()) {
                 let _ = self.taffy.mark_dirty(node);
             }
-            if self.layout_boundaries.contains(&id) && self.rects.contains_key(&id.raw()) {
+            if self.layout_boundaries.contains(&id) && rec.bounds.is_some() {
                 self.pending_boundaries.insert(id);
                 return;
             }
@@ -4429,7 +4427,10 @@ impl UiTree {
                     Size::new(layout.size.width, layout.size.height),
                 ),
             };
-            let moved = self.rects.insert(id.raw(), rect) != Some(rect);
+            let Some(record) = self.nodes.get_mut(id.raw()) else {
+                continue;
+            };
+            let moved = record.bounds.replace(rect) != Some(rect);
             if moved {
                 self.note_paint_change(id);
             }
@@ -4591,7 +4592,9 @@ impl UiTree {
         let roots_count = roots.len();
         for root in roots {
             let node = self.tmap[&root.raw()];
-            let rect = self.rects[&root.raw()];
+            let rect = self
+                .rect(root)
+                .expect("layout boundaries have committed bounds");
             let position = self
                 .taffy
                 .layout(node)
@@ -4994,7 +4997,7 @@ impl UiTree {
             });
         }
         self.visited.set(self.visited.get() + 1);
-        let Some(rect) = self.rects.get(&id.raw()).copied() else {
+        let Some(rect) = rec.bounds else {
             return;
         };
         let paint = match &rec.kind {

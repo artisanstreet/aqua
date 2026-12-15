@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::protocol::wl_shm::WlShm;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1;
@@ -29,6 +30,8 @@ pub struct SurfaceGeometry {
 pub(crate) struct SurfaceCore {
     pub conn: Connection,
     pub surface: WlSurface,
+    pub shm: Option<WlShm>,
+    pub alpha_surface: bool,
     pub viewport: Option<WpViewport>,
     pub fractional: Option<WpFractionalScaleV1>,
     pub presentation: Option<WpPresentation>,
@@ -115,6 +118,7 @@ pub(crate) struct LeaseEvents {
 struct Frames {
     queue: EventQueue<LeaseEvents>,
     events: LeaseEvents,
+    buffers: crate::shm::Buffers,
 }
 
 pub struct SurfaceLease {
@@ -134,6 +138,7 @@ impl SurfaceLease {
             frames: Mutex::new(Frames {
                 queue,
                 events: LeaseEvents::default(),
+                buffers: crate::shm::Buffers::default(),
             }),
         }
     }
@@ -154,8 +159,39 @@ impl SurfaceLease {
         self.core.geometry()
     }
 
-    pub fn before_present(&self, buffer: (u32, u32)) -> SurfaceGeometry {
+    pub fn supports_shm(&self) -> bool {
+        self.core.shm.is_some()
+    }
+
+    pub fn present_bgra(&self, size: (u32, u32), pixels: &[u8]) -> Result<(), ShellError> {
         let mut frames = locked(&self.frames);
+        let qh = frames.queue.handle();
+        frames.buffers.attach(&self.core, &qh, size, pixels)?;
+        self.prepare(&mut frames, size);
+        self.core
+            .surface
+            .damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        self.core.surface.commit();
+        match self.core.conn.flush() {
+            Err(wayland_client::backend::WaylandError::Io(error))
+                if error.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                Ok(())
+            }
+            Err(error) => Err(wayland("flush", error)),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    pub fn trim_buffers(&self) {
+        locked(&self.frames).buffers = crate::shm::Buffers::default();
+    }
+
+    pub fn before_present(&self, buffer: (u32, u32)) -> SurfaceGeometry {
+        self.prepare(&mut locked(&self.frames), buffer)
+    }
+
+    fn prepare(&self, frames: &mut Frames, buffer: (u32, u32)) -> SurfaceGeometry {
         let qh = frames.queue.handle();
         let sequence = frames.events.next;
         frames.events.next += 1;
@@ -175,7 +211,7 @@ impl SurfaceLease {
     pub fn wait_ready(&self, timeout: Duration) -> Result<FrameWait, ShellError> {
         let deadline = std::time::Instant::now() + timeout;
         let mut frames = locked(&self.frames);
-        let Frames { queue, events } = &mut *frames;
+        let Frames { queue, events, .. } = &mut *frames;
         loop {
             queue
                 .dispatch_pending(events)

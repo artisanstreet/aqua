@@ -1,0 +1,155 @@
+{
+  "controller_revision": "e8646171e1a363a840ffe627459286c69721d255",
+  "base_revision": "13db587ae26f0c3fc07a8f246485f913cc041168",
+  "aqua_revision": "9d8cb9a85d077adb39692ff7ae5f5189e19c83ee",
+  "primary_commands": [
+    "ui-bench --software --suite --trials 15"
+  ],
+  "supplemental_240": {
+    "command": "ui-bench --software --hz 240 --trials 5",
+    "complete_groups": 3,
+    "warmups_per_group_per_program": 1,
+    "group_column_in_trials_and_captures": "block",
+    "aggregation": "Pool all 15 individual launches per program. Use per-group round and ordinal only within its own block.",
+    "controller_sha256": "a2f3d3579d9972219d84ec8bbbe39566791cd15c0aae2a6cba16a5b3f92d2d48",
+    "observer_change": "Fakeland normally queues a pixel read after presentation. In these additional runs it reads the same strip inline, before the next latch. All five clients and controller scoring are identical. The primary 60/120 Hz runs and the original, Vulkan and optimized control groups use the original Fakeland revision without a patch.",
+    "patch_sha256": "d85253b5cf51aab93e1ead42435414038d747ab07d40578265ec8986928e36d1",
+    "rebuild_from_tools_ui_bench": [
+      "git clone https://github.com/zortax/fakeland.git \"$SOURCE\"",
+      "git -C \"$SOURCE\" checkout --detach e374fc0ad1190f081cddf498bbe8fe96fdb94902",
+      "git -C \"$SOURCE\" apply \"$DATA/capture.patch\"",
+      "F=\"$SOURCE/crates\"",
+      "cargo --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland.path=\\\"$F/fakeland\\\"\" --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland-trace.path=\\\"$F/fakeland-trace\\\"\" --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland-types.path=\\\"$F/fakeland-types\\\"\" tree --offline -p ui-bench",
+      "cargo --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland.path=\\\"$F/fakeland\\\"\" --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland-trace.path=\\\"$F/fakeland-trace\\\"\" --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland-types.path=\\\"$F/fakeland-types\\\"\" build --offline --locked --release -p ui-bench",
+      "cargo --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland.path=\\\"$F/fakeland\\\"\" --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland-trace.path=\\\"$F/fakeland-trace\\\"\" --config \"patch.\\\"https://github.com/zortax/fakeland\\\".fakeland-types.path=\\\"$F/fakeland-types\\\"\" test --offline --locked --release -p ui-bench -p scene"
+    ],
+    "setup": "First build the unmodified benchmark. Use a separate copy of the controller workspace and Cargo target directory. SOURCE is an absolute path to a new checkout outside Aqua. DATA is the absolute path of this data directory. The three source overrides change only eight Fakeland package source locations. Run the rebuilt controller in the original working directory against the same program builds."
+  },
+  "control_command": "ui-bench --software --suite --trials 3 --frameworks aqua",
+  "control_order": [
+    [
+      "original",
+      "current",
+      "vulkan"
+    ],
+    [
+      "current",
+      "vulkan",
+      "original"
+    ],
+    [
+      "vulkan",
+      "original",
+      "current"
+    ],
+    [
+      "vulkan",
+      "current",
+      "original"
+    ],
+    [
+      "original",
+      "vulkan",
+      "current"
+    ],
+    [
+      "current",
+      "original",
+      "vulkan"
+    ]
+  ],
+  "variants": {
+    "original": {
+      "revision": "13db587ae26f0c3fc07a8f246485f913cc041168",
+      "renderer": "default"
+    },
+    "current": {
+      "revision": "9d8cb9a85d077adb39692ff7ae5f5189e19c83ee",
+      "renderer": "default"
+    },
+    "vulkan": {
+      "revision": "9d8cb9a85d077adb39692ff7ae5f5189e19c83ee",
+      "AQUA_RENDERER": "vulkan"
+    }
+  },
+  "build": "cargo build --release --locked",
+  "software_environment": {
+    "VK_LOADER_DRIVERS_SELECT": "*lvp*",
+    "LIBGL_ALWAYS_SOFTWARE": "1"
+  },
+  "cpu_cost": "10 × active CPU percent / displayed updates per second for each trial",
+  "summary": "Medians of trials for resources and rates. Click and frame interval percentiles pool individual measurements within a condition.",
+  "supplementary_size_profile": {
+    "CARGO_PROFILE_RELEASE_LTO": "fat",
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL": "z",
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "1"
+  },
+  "system_libraries": "The Linux loader and unique transitive dependencies listed by ldd, deduplicated by device and inode. Excludes bundled files and later dynamic loads. Uncompressed file size on this system.",
+  "binaries_sha256": {
+    "target/release/aqua-bench": "028205233d060fef02a2384c1562e16705078da5a2a362ea353847a17124faad",
+    "target/release/ui-bench": "dea242910e3e0b637a507bda309af5059f99ac1e2d119ffb0ecbc5061cd98ef1",
+    "target/release/gpui-bench": "ac7b84e28956447a67a8a66bf9482fffb0f13badad63c405b888406ad0bf2f9b",
+    "target/release/tauri-bench": "8034267698bc0383f130305e5722cf30efa1d74f7c83c80a3320d3418d35138f",
+    "rune/target/release/rune-bench": "89c55002b8cf02090e6d6499549487bb040600e8049291037a9eeb7204a5743a",
+    "target/electron/electron": "32a882c9954bbae1faa9f1c5713f58126e0436fd696c59738c4c24c69245cae1"
+  },
+  "frameworks": {
+    "Rune": "anomalyco/rune@757067e9de7f1f176fe6e4bb83c684444b0f804d",
+    "GPUI": "0.3.0",
+    "Electron": "45.7.0",
+    "Tauri": "2.13.1",
+    "Fakeland": "zortax/fakeland@e374fc0ad1190f081cddf498bbe8fe96fdb94902"
+  },
+  "interrupted_runs": "See additional/aborted. Timing checks rejected incomplete runs. Neither the failed launches nor other results in those interrupted batches enter the main results.",
+  "scheduling_subset": "Unranked sensitivity check for launches with fewer than one percent of compositor wakes delayed by more than two milliseconds. Every trial is included in the main results.",
+  "deadlines": "Pooled across all requested sustained updates, including skips. Time measured from release, one or two full display periods of 1000 / Hz milliseconds. The benchmark records microseconds truncated to integer precision.",
+  "pairs": "rounds.csv compares by round in each five-program condition. For the crossover, pair each block by its median of three trials per condition for each build. Paired click deltas use trial medians. Overall click and gap summaries pool individual timings. Paired differences use Aqua minus the other value.",
+  "raw_screenshots": "screens/index.csv maps every initial and final capture from 576 measured launches to a SHA-256 and the identical PNG content.",
+  "size_checks": "additional holds 5 launches per compact build outside the main results, plus 5 launches with automatic renderer selection. The auto run omits --software. Each uses ui-bench --frameworks aqua --hz 120 --trials 5.",
+  "services": "16 rows, 48 cells and 2 live fields in each row, plus a counter. 1024 × 720. Pixman compositor and Wayland.",
+  "graphics": "Linux on WSL2. Mesa llvmpipe where applicable. No discrete GPU timing. The shared host restarted before the sixth complete crossover block and supplemental compact and auto checks.",
+  "pacing": {
+    "command": "ui-bench --software --frameworks aqua --hz HZ --trials 3",
+    "controller": "Same synchronous capture used for the 240 Hz test. Unranked. Six launches per mode and rate in a forward and reverse sequence. Only the vsync variant opts into the existing Config::vsync(true) API. Both use the standard release profile.",
+    "order": [
+      [
+        120,
+        "unpaced"
+      ],
+      [
+        120,
+        "vsync"
+      ],
+      [
+        240,
+        "vsync"
+      ],
+      [
+        240,
+        "unpaced"
+      ],
+      [
+        240,
+        "unpaced"
+      ],
+      [
+        240,
+        "vsync"
+      ],
+      [
+        120,
+        "vsync"
+      ],
+      [
+        120,
+        "unpaced"
+      ]
+    ],
+    "path": "additional/pacing"
+  },
+  "supplemental_verification": {
+    "command": "ui-bench --software --suite --trials 5",
+    "observer": "Same synchronous Fakeland build as the 240 Hz test. Held out of the rankings. Host load changes between the original suite and this repeat, so the difference cannot isolate the effect of capture timing.",
+    "path": "additional/verification"
+  }
+}

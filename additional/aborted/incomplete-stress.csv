@@ -1,0 +1,6 @@
+program,valid_trials_from_aborted_240_runs,median_updates_s,median_active_cpu_percent,within_two_refreshes_percent,total_requests,total_displayed
+Aqua,16,236.333333,41.764825,84.739583,11520,10398
+Rune,17,119.327204,65.602136,5.187908,12240,5420
+GPUI,17,139.723074,114.46836,20.212418,12240,6287
+Electron,18,226.416267,127.353757,21.682099,12960,9727
+Tauri,21,61.997914,173.5576,0.0,15120,5429

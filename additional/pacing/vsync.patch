@@ -1,0 +1,10 @@
+--- a/tools/ui-bench/aqua/src/main.rs
++++ b/tools/ui-bench/aqua/src/main.rs
+@@ -84,6 +84,6 @@
+         .titlebar(Titlebar::Hidden)
+         .size(px(WIDTH as f32), px(HEIGHT as f32));
+     App::new()
+-        .config(Config::new("com.artisanstreet.activity").window(window))
++        .config(Config::new("com.artisanstreet.activity").window(window).vsync(true))
+         .run(monitor)
+ }

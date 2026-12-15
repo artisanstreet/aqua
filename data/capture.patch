@@ -1,0 +1,29 @@
+diff --git a/crates/fakeland/src/framecap/stream.rs b/crates/fakeland/src/framecap/stream.rs
+index 2bad416..a45e66e 100644
+--- a/crates/fakeland/src/framecap/stream.rs
++++ b/crates/fakeland/src/framecap/stream.rs
+@@ -70,8 +70,6 @@ impl State {
+         })
+     }
+ 
+-    /// Takes a frame for every presented capture of the window of `surface` once the current
+-    /// wake ends. `content` is the commit whose new buffer the refresh `seq` shows.
+     pub fn capture_presented(
+         &mut self,
+         surface: SurfaceId,
+@@ -95,12 +93,9 @@ impl State {
+             .map(|(id, _)| *id)
+             .collect();
+         ids.sort();
+-        let at = self.now();
+-        self.schedule_at(at, move |state| {
+-            for id in ids {
+-                state.take_frame(id, content, surface, Some((time, seq)));
+-            }
+-        });
++        for id in ids {
++            self.take_frame(id, content, surface, Some((time, seq)));
++        }
+     }
+ 
+     /// Renders one frame of a capture.

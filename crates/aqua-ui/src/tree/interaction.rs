@@ -509,6 +509,30 @@ impl super::UiTree {
             .unwrap_or_default()
     }
 
+    pub(crate) fn apply_bound_background(
+        &mut self,
+        node: aqua_core::NodeId,
+        fill: aqua_core::Oklch,
+    ) {
+        if self
+            .interaction
+            .nodes
+            .get(&node)
+            .is_none_or(|entry| entry.base.is_none())
+            && !self.timelines.contains_key(&node)
+            && let Some(super::NodeKind::Box(content)) =
+                self.nodes.get_mut(node.raw()).map(|rec| &mut rec.kind)
+            && content.plain_paint()
+        {
+            let had_fill = content.paint.fill().is_some();
+            if content.set_fill(Some(fill)) {
+                self.invalidate_paint(node, had_fill);
+            }
+            return;
+        }
+        self.apply_bound_style(node, |_, paint| paint.fill = Some(fill));
+    }
+
     pub(crate) fn apply_bound_style(
         &mut self,
         node: aqua_core::NodeId,

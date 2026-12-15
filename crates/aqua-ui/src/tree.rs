@@ -1371,9 +1371,9 @@ pub struct UiTree {
     motion_groups: HashMap<NodeId, MotionGroups>,
     hoist_guards: Vec<(taffy::NodeId, taffy::NodeId)>,
     motion_declared: bool,
-    paint_changes: HashSet<NodeId>,
+    paint_changes: HashSet<NodeId, aqua_core::hash::FastBuild>,
     paint_coverage: crate::incremental::PaintCoverage,
-    own_paint_changes: HashSet<NodeId>,
+    own_paint_changes: HashSet<NodeId, aqua_core::hash::FastBuild>,
     update_log: crate::program::UpdateLog,
     regions: crate::region::Regions,
     region_errors: Vec<String>,
@@ -1533,9 +1533,9 @@ impl UiTree {
             timelines: HashMap::new(),
             timeline_clock: 0.0,
             timelines_reduced: false,
-            paint_changes: HashSet::new(),
+            paint_changes: HashSet::default(),
             paint_coverage: crate::incremental::PaintCoverage::Sparse,
-            own_paint_changes: HashSet::new(),
+            own_paint_changes: HashSet::default(),
             update_log: crate::program::UpdateLog::default(),
             regions: HashMap::new(),
             region_errors: Vec::new(),
@@ -3585,7 +3585,6 @@ impl UiTree {
             current.opacity.is_some() == paint.opacity.is_some()
                 && current.fill.is_some() == paint.fill.is_some()
                 && normalized == paint
-                && (!self.paint_changes.contains(&id) || self.own_paint_changes.contains(&id))
         };
         let border = |paint: &Paint| {
             paint.hsla_border.map(|border| border.widths).or_else(|| {
@@ -3607,11 +3606,18 @@ impl UiTree {
         if layout_changed {
             self.mark_layout_dirty(id);
         }
+        self.invalidate_paint(id, own_only);
+        true
+    }
+
+    fn invalidate_paint(&mut self, id: NodeId, own_only: bool) {
+        let local = own_only
+            && self.paint_coverage == crate::incremental::PaintCoverage::Sparse
+            && (!self.paint_changes.contains(&id) || self.own_paint_changes.contains(&id));
         self.touch_paint(id);
-        if own_only && self.paint_coverage == crate::incremental::PaintCoverage::Sparse {
+        if local && self.paint_coverage == crate::incremental::PaintCoverage::Sparse {
             self.own_paint_changes.insert(id);
         }
-        true
     }
 
     pub fn set_fill(&mut self, id: NodeId, fill: Option<Oklch>) -> bool {

@@ -2600,29 +2600,81 @@ impl Runtime {
             .and_then(|(_, index)| text.interaction_ranges.get(index))
             .map(|range| range.range.clone())
         {
-            let ring = self.tree.paint(focused).and_then(|paint| paint.focus_ring);
-            let width = ring.map_or(2.0, |ring| ring.width);
-            let color = ring.map_or(Oklch::oklch(0.55, 0.12, 260.0, 1.0), |ring| ring.color);
-            for (i, r) in layout.selection_rects(range).into_iter().enumerate() {
-                out.push((
-                    SceneKey::LinkFocus {
-                        node: focused,
-                        index: i as u32,
-                    },
-                    DisplayItem::Rect {
-                        bounds: Rect::from_edges(
-                            origin.x + r.x / self.scale - width,
+            let ring = self
+                .tree
+                .paint(focused)
+                .map_or(aqua_ui::style::FocusRing::Auto, |paint| paint.focus_ring);
+            match ring {
+                aqua_ui::style::FocusRing::None => {}
+                aqua_ui::style::FocusRing::Custom(ring) => {
+                    let width = ring.width;
+                    let color = ring.color;
+                    for (i, r) in layout.selection_rects(range).into_iter().enumerate() {
+                        out.push((
+                            SceneKey::LinkFocus {
+                                node: focused,
+                                index: i as u32,
+                            },
+                            DisplayItem::Rect {
+                                bounds: Rect::from_edges(
+                                    origin.x + r.x / self.scale - width,
+                                    origin.y + r.y / self.scale,
+                                    origin.x + (r.x + r.w) / self.scale + width,
+                                    origin.y + (r.y + r.h) / self.scale,
+                                ),
+                                radius: width,
+                                fill: Oklch::TRANSPARENT,
+                                border_width: width,
+                                border_color: color,
+                                shadow: None,
+                            },
+                        ));
+                    }
+                }
+                aqua_ui::style::FocusRing::Auto => {
+                    let outer = aqua_ui::style::DEFAULT_FOCUS_RING_OUTER;
+                    let inner = aqua_ui::style::DEFAULT_FOCUS_RING_INNER;
+                    for (i, r) in layout.selection_rects(range).into_iter().enumerate() {
+                        let bounds = Rect::from_edges(
+                            origin.x + r.x / self.scale - outer.width,
                             origin.y + r.y / self.scale,
-                            origin.x + (r.x + r.w) / self.scale + width,
+                            origin.x + (r.x + r.w) / self.scale + outer.width,
                             origin.y + (r.y + r.h) / self.scale,
-                        ),
-                        radius: width,
-                        fill: Oklch::TRANSPARENT,
-                        border_width: width,
-                        border_color: color,
-                        shadow: None,
-                    },
-                ));
+                        );
+                        let base_index = (i as u32) * 2;
+                        out.push((
+                            SceneKey::LinkFocus {
+                                node: focused,
+                                index: base_index,
+                            },
+                            DisplayItem::Rect {
+                                bounds,
+                                radius: outer.width,
+                                fill: Oklch::TRANSPARENT,
+                                border_width: outer.width,
+                                border_color: outer.color,
+                                shadow: None,
+                            },
+                        ));
+                        let inner_bounds = bounds.inset(aqua_core::Insets::uniform(outer.width));
+                        if !inner_bounds.is_empty() {
+                            out.push((
+                                SceneKey::LinkFocus {
+                                    node: focused,
+                                    index: base_index + 1,
+                                },
+                                DisplayItem::Rect {
+                                    bounds: inner_bounds,
+                                    radius: 0.0,
+                                    fill: Oklch::TRANSPARENT,
+                                    border_width: inner.width,
+                                    border_color: inner.color,
+                                    shadow: None,
+                                },
+                            ));
+                        }
+                    }
+                }
             }
         }
         if let Some(range) = composition {

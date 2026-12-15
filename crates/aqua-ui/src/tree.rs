@@ -1865,10 +1865,9 @@ impl UiTree {
         for (node, focused) in [(previous, false), (id, true)] {
             if let Some(node) = node {
                 self.invalidate_region_layout(node);
-                if self
-                    .get(node)
-                    .is_some_and(|record| record.paint().focus_ring.is_some())
-                {
+                if self.get(node).is_some_and(|record| {
+                    record.paint().focus_ring != crate::style::FocusRing::None
+                }) {
                     self.touch_paint(node);
                 }
                 self.fire_action(ActionEvent {
@@ -5563,30 +5562,57 @@ impl UiTree {
         if self.focused == Some(id)
             && !self.is_disabled(id)
             && self.link_focus().is_none_or(|(node, _)| node != id)
-            && let Some(ring) = paint.focus_ring
         {
-            out.push((
-                id,
-                if self.encoded_paint {
-                    DisplayItem::Quad {
-                        bounds: rect,
-                        corners,
-                        fill: Oklch::TRANSPARENT,
-                        border_widths: aqua_core::Insets::uniform(ring.width),
-                        border_color: ring.color,
-                        dashed: false,
+            let emit_ring = |out: &mut Vec<(NodeId, DisplayItem)>,
+                             bounds: Rect,
+                             ring_corners: aqua_core::CornerRadii,
+                             ring_radius: f32,
+                             ring: crate::style::Border| {
+                out.push((
+                    id,
+                    if self.encoded_paint {
+                        DisplayItem::Quad {
+                            bounds,
+                            corners: ring_corners,
+                            fill: Oklch::TRANSPARENT,
+                            border_widths: aqua_core::Insets::uniform(ring.width),
+                            border_color: ring.color,
+                            dashed: false,
+                        }
+                    } else {
+                        DisplayItem::Rect {
+                            bounds,
+                            radius: ring_radius,
+                            fill: Oklch::TRANSPARENT,
+                            border_width: ring.width,
+                            border_color: ring.color,
+                            shadow: None,
+                        }
+                    },
+                ));
+            };
+            match paint.focus_ring {
+                crate::style::FocusRing::Custom(ring) => {
+                    emit_ring(out, rect, corners, paint.radius, ring);
+                }
+                crate::style::FocusRing::Auto if self.is_focus_visible(id) => {
+                    let outer = crate::style::DEFAULT_FOCUS_RING_OUTER;
+                    let inner = crate::style::DEFAULT_FOCUS_RING_INNER;
+                    emit_ring(out, rect, corners, paint.radius, outer);
+                    let inner_rect = rect.inset(aqua_core::Insets::uniform(outer.width));
+                    if !inner_rect.is_empty() {
+                        let inner_corners = aqua_core::CornerRadii {
+                            top_left: (corners.top_left - outer.width).max(0.0),
+                            top_right: (corners.top_right - outer.width).max(0.0),
+                            bottom_right: (corners.bottom_right - outer.width).max(0.0),
+                            bottom_left: (corners.bottom_left - outer.width).max(0.0),
+                        };
+                        let inner_radius = (paint.radius - outer.width).max(0.0);
+                        emit_ring(out, inner_rect, inner_corners, inner_radius, inner);
                     }
-                } else {
-                    DisplayItem::Rect {
-                        bounds: rect,
-                        radius: paint.radius,
-                        fill: Oklch::TRANSPARENT,
-                        border_width: ring.width,
-                        border_color: ring.color,
-                        shadow: None,
-                    }
-                },
-            ));
+                }
+                crate::style::FocusRing::Auto | crate::style::FocusRing::None => {}
+            }
         }
         if group_opacity.is_some() {
             out.push((id, DisplayItem::PopOpacity));

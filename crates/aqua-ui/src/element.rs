@@ -3366,9 +3366,8 @@ fn check_paint(paint: &Paint) -> Result<(), LowerError> {
     {
         return Err(LowerError::InvalidTransform);
     }
-    if paint
-        .focus_ring
-        .is_some_and(|ring| !ring.width.is_finite() || ring.width < 0.0)
+    if let crate::style::FocusRing::Custom(ring) = paint.focus_ring
+        && (!ring.width.is_finite() || ring.width < 0.0)
     {
         return Err(LowerError::InvalidFocusRing);
     }

@@ -4,12 +4,53 @@ pub mod still;
 pub use still::{decode_still, Detail, Still, StillFormat};
 
 use std::collections::VecDeque;
+use std::io::{BufRead, Read, Seek};
 
 use aqua_core::id::{ImageId, RawId};
 use aqua_core::scene::LAYER_MAX_GENERATION;
 
 pub const MAX_IMAGE_DIM: u32 = 8192;
 pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderFormat {
+    Still(StillFormat),
+    Animation(animation::AnimationFormat),
+    Buffered,
+}
+
+pub fn reader_format(reader: &mut (impl BufRead + Seek)) -> Result<ReaderFormat, MediaError> {
+    use animation::AnimationFormat;
+    let io = |error: std::io::Error| MediaError::Decode(format!("read image header: {error}"));
+    let mut header = Vec::with_capacity(32);
+    reader
+        .by_ref()
+        .take(32)
+        .read_to_end(&mut header)
+        .map_err(io)?;
+    reader.rewind().map_err(io)?;
+    let format = match still::sniff(&header) {
+        Some(StillFormat::Gif) => ReaderFormat::Animation(AnimationFormat::Gif),
+        Some(StillFormat::WebP) if animation::is_animated(&header) => {
+            ReaderFormat::Animation(AnimationFormat::WebP)
+        }
+        Some(StillFormat::Png) => {
+            let animated =
+                image::codecs::png::PngDecoder::with_limits(&mut *reader, still::decoder_limits())
+                    .and_then(|decoder| decoder.is_apng())
+                    .map_err(|error| MediaError::Decode(error.to_string()))?;
+            reader.rewind().map_err(io)?;
+            if animated {
+                ReaderFormat::Animation(AnimationFormat::Png)
+            } else {
+                ReaderFormat::Still(StillFormat::Png)
+            }
+        }
+        None | Some(StillFormat::Avif | StillFormat::Heic) => ReaderFormat::Buffered,
+        Some(still) => ReaderFormat::Still(still),
+    };
+    Ok(format)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaError {

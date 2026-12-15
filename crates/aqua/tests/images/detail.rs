@@ -92,6 +92,36 @@ fn a_still_is_decoded_for_the_size_it_is_shown_at_and_reports_its_source_size() 
 }
 
 #[test]
+fn a_preview_reads_detail_from_its_file_on_zoom_and_drops_the_file_on_release() {
+    use std::io::Write as _;
+    let assets = ImageAssets::adaptive(ImageAssetBudget::editor());
+    let mut source = tempfile::NamedTempFile::new().unwrap();
+    source.write_all(&png(3200, 400)).unwrap();
+    let path = source.path().to_owned();
+    let handle = assets.decode_preview_file_with_guard(source, ()).unwrap();
+    let mut app = shown(
+        assets.clone(),
+        &[(&handle, Rect::from_edges(0.0, 0.0, 1000.0, 125.0))],
+    );
+    assert_eq!(uploads(&mut app, 1)[0], (2048, 256));
+    app.ui_mut().set_viewport(1000.0, 1000.0, 3.0);
+    support::frame(app.ui_mut(), Instant::from_nanos(1));
+    assert_eq!(uploads(&mut app, 1)[0], (3200, 400));
+    assert_eq!(assets.memory().encoded_bytes, 0);
+    assert!(path.try_exists().unwrap());
+    drop(app);
+    drop(handle);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while path.try_exists().unwrap() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the original is released after zoom"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn a_still_is_never_decoded_beyond_its_source() {
     let assets = ImageAssets::new(ImageAssetBudget::editor());
     let handle = assets.decode_preview(png(300, 200)).unwrap();

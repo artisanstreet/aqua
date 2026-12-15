@@ -291,8 +291,14 @@ struct Decoded {
 }
 const RETIRE_MIN_BYTES: u64 = 256 * 1024;
 pub(crate) const RETIRE_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
-enum Load {
+#[derive(Clone)]
+enum Input {
     Resident(Arc<[u8]>),
+    File(Arc<tempfile::NamedTempFile>),
+}
+
+enum Load {
+    Ready(Input),
     Disk,
 }
 struct DecodeJob {
@@ -399,7 +405,9 @@ impl State {
 
     fn dequeue(&mut self) -> Option<DecodeJob> {
         let job = self.queue.front()?;
-        let bytes = self.decoding_bytes.saturating_add(job.encoded.len());
+        let bytes = self
+            .decoding_bytes
+            .saturating_add(job.encoded.pending_bytes());
         if self.admission == Admission::Adaptive
             && self.decoding_bytes > 0
             && bytes > self.budget.pending_bytes
@@ -502,7 +510,7 @@ impl State {
         let phase = self.slot_mut(id)?.phase.take()?;
         if let Some(position) = self.queue.iter().position(|job| job.id == id) {
             let job = self.queue.remove(position).unwrap();
-            self.stats.pending_bytes -= job.encoded.len();
+            self.stats.pending_bytes -= job.encoded.pending_bytes();
         }
 
         if let Phase::Ready { data, .. } = phase {
@@ -704,40 +712,53 @@ impl ImageAssets {
         })
     }
     pub fn decode(&self, encoded: impl Into<Arc<[u8]>>) -> Result<ImageHandle, ImageAssetError> {
-        self.enqueue(encoded.into(), false, None)
+        self.enqueue(Input::Resident(encoded.into()), false, None)
     }
     pub fn decode_preview(
         &self,
         encoded: impl Into<Arc<[u8]>>,
     ) -> Result<ImageHandle, ImageAssetError> {
-        self.enqueue(encoded.into(), true, None)
+        self.enqueue(Input::Resident(encoded.into()), true, None)
     }
     pub fn decode_preview_with_guard(
         &self,
         encoded: impl Into<Arc<[u8]>>,
         guard: impl Send + 'static,
     ) -> Result<ImageHandle, ImageAssetError> {
-        self.enqueue(encoded.into(), true, Some(Box::new(guard)))
+        self.enqueue(Input::Resident(encoded.into()), true, Some(Box::new(guard)))
+    }
+    pub fn decode_preview_file_with_guard(
+        &self,
+        file: impl Into<Arc<tempfile::NamedTempFile>>,
+        guard: impl Send + 'static,
+    ) -> Result<ImageHandle, ImageAssetError> {
+        self.enqueue(Input::File(file.into()), true, Some(Box::new(guard)))
     }
     fn enqueue(
         &self,
-        encoded: Arc<[u8]>,
+        input: Input,
         preview: bool,
         guard: Option<Box<dyn Send>>,
     ) -> Result<ImageHandle, ImageAssetError> {
         let (id, start_worker) = {
             let mut state = lock(&self.state);
+            let encoded = match &input {
+                Input::Resident(bytes) => state.encoded_for(Arc::clone(bytes)),
+                Input::File(file) => spill::Encoded::file(Arc::clone(file)),
+            };
             if state.budget.workers == 0
                 || (state.admission == Admission::Strict
-                    && state.stats.pending_bytes.saturating_add(encoded.len())
+                    && state
+                        .stats
+                        .pending_bytes
+                        .saturating_add(encoded.pending_bytes())
                         > state.budget.pending_bytes)
             {
                 return Err(ImageAssetError::OverBudget);
             }
             let id = state.allocate(Phase::Pending, preview)?;
-            state.stats.pending_bytes += encoded.len();
-            let load = Load::Resident(Arc::clone(&encoded));
-            let encoded = state.encoded_for(encoded);
+            state.stats.pending_bytes += encoded.pending_bytes();
+            let load = Load::Ready(input);
             state.queue.push_back(DecodeJob {
                 id,
                 encoded,
@@ -915,9 +936,9 @@ impl ImageAssets {
                 _ => return,
             };
             let encoded = Arc::clone(&retention.encoded);
-            let load = match encoded.resident() {
-                Some(bytes) => Load::Resident(bytes),
-                None if single || encoded.len() <= room => Load::Disk,
+            let load = match encoded.ready() {
+                Some(input) => Load::Ready(input),
+                None if single || encoded.pending_bytes() <= room => Load::Disk,
                 None => {
                     state.revive_deferred = true;
                     return;
@@ -927,7 +948,7 @@ impl ImageAssets {
             slot.phase = Some(Phase::Pending);
             slot.detail = detail;
             state.stats.decoded_bytes -= released;
-            state.stats.pending_bytes += encoded.len();
+            state.stats.pending_bytes += encoded.pending_bytes();
             state.queue.push_back(DecodeJob {
                 id,
                 encoded,
@@ -1038,7 +1059,7 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
             let mut state = lock(shared);
             state.stats.workers -= 1;
             while let Some(job) = state.queue.pop_front() {
-                state.stats.pending_bytes -= job.encoded.len();
+                state.stats.pending_bytes -= job.encoded.pending_bytes();
                 if let Some(slot) = state.slot_mut(job.id) {
                     slot.phase = Some(Phase::Failed(ImageAssetError::Worker(error.to_string())));
                 }
@@ -1068,10 +1089,9 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
             Admission::Strict => limits.decoded_bytes,
             Admission::Adaptive => aqua_media::decode::still::MAX_DETAIL_PIXELS * 4,
         };
-        let whole = |data| Decoded { data, source: None };
         let loaded = match &job.load {
-            Load::Resident(bytes) => Ok(Arc::clone(bytes)),
-            Load::Disk => job.encoded.bytes(),
+            Load::Ready(input) => Ok(input.clone()),
+            Load::Disk => job.encoded.read(),
         };
         let encoded = match loaded {
             Ok(encoded) => encoded,
@@ -1097,53 +1117,93 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
         if let Some(callback) = callback {
             callback(job.id);
         }
-        let result = if aqua_media::decode::is_svg(&encoded) {
-            let source = match &fonts {
-                Some(fonts) => aqua_text::svg::outline_text(&encoded, &mut fonts.lock()),
-                None => std::borrow::Cow::Borrowed(&encoded[..]),
-            };
-            if job.preview && admission == Admission::Adaptive {
-                aqua_media::decode::decode_svg_preview(&source, job.detail)
-                    .map(|still| Decoded {
-                        data: Data::Still(Arc::new(still.image)),
-                        source: Some(still.source),
-                    })
-                    .map_err(decode_failure)
-            } else {
-                aqua_media::decode::decode_svg(&source, budget)
-                    .map(|image| whole(Data::Still(Arc::new(image))))
-                    .map_err(decode_failure)
-            }
-        } else if job.preview && !aqua_media::decode::animation::is_animated(&encoded) {
-            aqua_media::decode::decode_still(&encoded, job.detail, budget)
-                .map(|still| Decoded {
-                    data: Data::Still(Arc::new(still.image)),
-                    source: Some(still.source),
-                })
-                .map_err(decode_failure)
-        } else if job.preview {
-            Preview::open(encoded)
-                .map(|preview| {
-                    whole(match preview {
-                        Preview::Streaming(stream) => Data::Stream(Arc::new(stream)),
-                        Preview::Short(animation) => Data::animation(animation.into()),
-                    })
-                })
-                .map_err(decode_failure)
-        } else {
-            decode_animation(
-                &encoded,
-                AnimationBudget {
-                    max_bytes: budget.min(64 * 1024 * 1024),
-                    ..Default::default()
-                },
-            )
-            .map(|animation| whole(Data::animation(animation.into())))
-            .map_err(decode_failure)
-        };
+        let result = decode_input(encoded, &job, admission, budget, fonts.as_ref());
         if let Some(shared) = weak.upgrade() {
             complete(&shared, job.id, job.encoded, result);
         }
+    }
+}
+
+fn decode_input(
+    input: Input,
+    job: &DecodeJob,
+    admission: Admission,
+    budget: u64,
+    fonts: Option<&aqua_text::SharedFonts>,
+) -> Result<Decoded, ImageAssetError> {
+    use aqua_media::decode::{self, ReaderFormat};
+    use std::io::{BufReader, Read};
+    let whole = |data| Decoded { data, source: None };
+    let still = |still: decode::Still| Decoded {
+        data: Data::Still(Arc::new(still.image)),
+        source: Some(still.source),
+    };
+    let animation = |preview| {
+        whole(match preview {
+            Preview::Streaming(stream) => Data::Stream(Arc::new(stream)),
+            Preview::Short(animation) => Data::animation(animation.into()),
+        })
+    };
+    let encoded = match input {
+        Input::Resident(bytes) => bytes,
+        Input::File(file) => {
+            let source = file.reopen().map_err(|error| {
+                ImageAssetError::Spill(SpillFailure::new(SpillStep::Open, &error))
+            })?;
+            let mut reader = BufReader::new(source);
+            match decode::reader_format(&mut reader).map_err(decode_failure)? {
+                ReaderFormat::Still(format) => {
+                    return decode::still::decode_still_reader(reader, format, job.detail, budget)
+                        .map(still)
+                        .map_err(decode_failure);
+                }
+                ReaderFormat::Animation(format) => {
+                    return Preview::open_file(format, move || file.reopen())
+                        .map(animation)
+                        .map_err(decode_failure);
+                }
+                ReaderFormat::Buffered => {
+                    let mut bytes = Vec::new();
+                    reader.read_to_end(&mut bytes).map_err(|error| {
+                        ImageAssetError::Spill(SpillFailure::new(SpillStep::Read, &error))
+                    })?;
+                    bytes.into()
+                }
+            }
+        }
+    };
+    if decode::is_svg(&encoded) {
+        let source = match fonts {
+            Some(fonts) => aqua_text::svg::outline_text(&encoded, &mut fonts.lock()),
+            None => std::borrow::Cow::Borrowed(&encoded[..]),
+        };
+        if job.preview && admission == Admission::Adaptive {
+            decode::decode_svg_preview(&source, job.detail)
+                .map(still)
+                .map_err(decode_failure)
+        } else {
+            decode::decode_svg(&source, budget)
+                .map(|image| whole(Data::Still(Arc::new(image))))
+                .map_err(decode_failure)
+        }
+    } else if job.preview && !decode::animation::is_animated(&encoded) {
+        decode::decode_still(&encoded, job.detail, budget)
+            .map(still)
+            .map_err(decode_failure)
+    } else if job.preview {
+        Preview::open(encoded)
+            .map(animation)
+            .map_err(decode_failure)
+    } else {
+        decode_animation(
+            &encoded,
+            AnimationBudget {
+                max_bytes: budget.min(64 * 1024 * 1024),
+                ..Default::default()
+            },
+        )
+        .map(|animation| whole(Data::animation(animation.into())))
+        .map_err(decode_failure)
     }
 }
 
@@ -1249,7 +1309,7 @@ fn complete(
     encoded: Arc<spill::Encoded>,
     result: Result<Decoded, ImageAssetError>,
 ) {
-    let len = encoded.len();
+    let len = encoded.pending_bytes();
     let mut encoded = Some(encoded);
     let opaque = result
         .as_ref()

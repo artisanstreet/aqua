@@ -185,16 +185,20 @@ fn rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<DynamicImage, MediaE
         })
 }
 
+pub(super) fn decoder_limits() -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SOURCE_DIM);
+    limits.max_image_height = Some(MAX_SOURCE_DIM);
+    limits.max_alloc = Some(MAX_SOURCE_PIXELS * 8);
+    limits
+}
+
 fn decoder<'a>(
     source: impl BufRead + Seek + 'a,
     format: ImageFormat,
 ) -> Result<impl ImageDecoder + 'a, MediaError> {
     let mut reader = ImageReader::with_format(source, format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SOURCE_DIM);
-    limits.max_image_height = Some(MAX_SOURCE_DIM);
-    limits.max_alloc = Some(MAX_SOURCE_PIXELS * 8);
-    reader.limits(limits);
+    reader.limits(decoder_limits());
     reader.into_decoder().map_err(failed)
 }
 

@@ -1,5 +1,6 @@
 use super::{
-    frame_stream, AnimationFrame, AnimationLoops, DecodedAnimation, FrameStream, MediaError,
+    frame_stream, reader_frames, AnimationFormat, AnimationFrame, AnimationLoops, DecodedAnimation,
+    FrameStream, MediaError,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,9 +11,32 @@ pub enum Preview {
 }
 
 pub struct Stream {
-    encoded: Arc<[u8]>,
+    encoded: Source,
     poster: Arc<super::DecodedImage>,
     delay: Duration,
+}
+
+#[derive(Clone)]
+enum Source {
+    Memory(Arc<[u8]>),
+    File {
+        format: AnimationFormat,
+        reopen: Arc<dyn Fn() -> std::io::Result<std::fs::File> + Send + Sync>,
+    },
+}
+
+impl Source {
+    fn frames(&self) -> Result<FrameStream<'static>, MediaError> {
+        let (_, frames) = match self {
+            Self::Memory(encoded) => frame_stream(Arc::clone(encoded), FRAME_BYTES)?,
+            Self::File { format, reopen } => {
+                let file = reopen()
+                    .map_err(|error| MediaError::Decode(format!("open animation: {error}")))?;
+                reader_frames(std::io::BufReader::new(file), *format, FRAME_BYTES)?
+            }
+        };
+        Ok(frames)
+    }
 }
 
 const FRAME_BYTES: u64 = super::super::still::MAX_DETAIL_PIXELS * 4;
@@ -26,7 +50,21 @@ fn timed(mut frame: AnimationFrame) -> AnimationFrame {
 
 impl Preview {
     pub fn open(encoded: Arc<[u8]>) -> Result<Self, MediaError> {
-        let (_, mut frames) = frame_stream(Arc::clone(&encoded), FRAME_BYTES)?;
+        Self::read(Source::Memory(encoded))
+    }
+
+    pub fn open_file(
+        format: AnimationFormat,
+        reopen: impl Fn() -> std::io::Result<std::fs::File> + Send + Sync + 'static,
+    ) -> Result<Self, MediaError> {
+        Self::read(Source::File {
+            format,
+            reopen: Arc::new(reopen),
+        })
+    }
+
+    fn read(encoded: Source) -> Result<Self, MediaError> {
+        let mut frames = encoded.frames()?;
         let first = timed(frames.next().ok_or(MediaError::Empty)??);
         let mut short = vec![first];
         if let Some(second) = frames.next() {
@@ -46,7 +84,11 @@ impl Preview {
 
 impl Stream {
     pub fn bytes(&self) -> u64 {
-        self.encoded.len() as u64 + self.poster.pixels().len() as u64
+        let resident = match &self.encoded {
+            Source::Memory(bytes) => bytes.len() as u64,
+            Source::File { .. } => 0,
+        };
+        resident + self.poster.pixels().len() as u64
     }
 
     pub fn poster(&self) -> &Arc<super::DecodedImage> {
@@ -58,14 +100,14 @@ impl Stream {
     }
 
     pub fn playback(&self) -> impl Iterator<Item = Result<AnimationFrame, MediaError>> + use<> {
-        let encoded = Arc::clone(&self.encoded);
+        let encoded = self.encoded.clone();
         let mut current: Option<FrameStream<'static>> = None;
         let mut opening = true;
         std::iter::from_fn(move || {
             if let Some(frame) = current.as_mut().and_then(Iterator::next) {
                 return Some(frame.map(timed));
             }
-            let (_, mut frames) = match frame_stream(Arc::clone(&encoded), FRAME_BYTES) {
+            let mut frames = match encoded.frames() {
                 Ok(stream) => stream,
                 Err(error) => return Some(Err(error)),
             };

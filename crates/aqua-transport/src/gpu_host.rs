@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::retained::RetainedPlan;
+use crate::retained::{fingerprint_commands, RetainedPlan};
 use aqua_core::{Oklch, Size};
 use aqua_graph::{plan_paint_with, Extent, FramePlan};
 use aqua_protocol::{
@@ -412,15 +412,10 @@ where
         if shimmer_reused {
             self.plans_reused += 1;
         } else if solids.is_none() {
+            let input = fingerprint_commands(&lowered.commands);
             let reused = self
                 .retained
-                .reuse(
-                    extent,
-                    self.config.clear,
-                    lowered.text_tone,
-                    limits,
-                    &lowered.commands,
-                )
+                .reuse(extent, self.config.clear, lowered.text_tone, limits, &input)
                 .is_some();
             match reused {
                 true => self.plans_reused += 1,
@@ -429,7 +424,7 @@ where
                         text_tone: lowered.text_tone,
                         ..plan_paint_with(extent, self.config.clear, &lowered.commands, limits)?
                     };
-                    self.retained.store(&lowered.commands, plan, limits);
+                    self.retained.store(input, plan, limits);
                     self.plans_built += 1;
                 }
             }

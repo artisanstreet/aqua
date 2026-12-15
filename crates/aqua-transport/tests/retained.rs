@@ -5,7 +5,7 @@ use aqua_core::{Oklch, Rect};
 use aqua_graph::{
     plan_paint_with, CustomPassSpec, Extent, PaintCommand, PlanLimits, Quad, ToneCurve,
 };
-use retained::RetainedPlan;
+use retained::{fingerprint_commands, RetainedPlan};
 
 fn block(x: f32) -> PaintCommand {
     PaintCommand::Quad(Quad {
@@ -55,7 +55,7 @@ fn store(cache: &mut RetainedPlan, commands: &[PaintCommand]) {
         PlanLimits::default(),
     )
     .unwrap();
-    cache.store(commands, plan, PlanLimits::default());
+    cache.store(fingerprint_commands(commands), plan, PlanLimits::default());
 }
 
 fn reuse<'a>(
@@ -67,7 +67,7 @@ fn reuse<'a>(
         Oklch::BLACK,
         ToneCurve::default(),
         PlanLimits::default(),
-        commands,
+        &fingerprint_commands(commands),
     )
 }
 
@@ -171,7 +171,13 @@ fn resizing_theme_text_tone_and_backend_limits_invalidate_retained_plans() {
         ),
     ] {
         assert!(cache
-            .reuse(extent, clear, tone, limits, &commands)
+            .reuse(
+                extent,
+                clear,
+                tone,
+                limits,
+                &fingerprint_commands(&commands)
+            )
             .is_none());
     }
 }

@@ -1148,8 +1148,6 @@ impl Lowering {
     }
 
     pub fn reset(&mut self) {
-        self.shimmer_cache = None;
-        self.residency = Residency::new(residency_config());
         self.resolver = GlyphResolver::native();
         #[cfg(windows)]
         if let Some(hwnd) = self.text_window {
@@ -1157,6 +1155,12 @@ impl Lowering {
         }
         #[cfg(target_os = "linux")]
         self.resolver.follow_desktop(self.desktop_text);
+        self.reset_residency();
+    }
+
+    fn reset_residency(&mut self) {
+        self.shimmer_cache = None;
+        self.residency = Residency::new(residency_config());
         self.slug_cache.clear();
         self.slug_store.reset();
         self.path_store.reset();
@@ -3519,7 +3523,7 @@ impl Lowering {
             ExternalUpdate::DesktopText(text) => {
                 self.desktop_text = text;
                 if self.resolver.follow_desktop(text) {
-                    self.reset();
+                    self.reset_residency();
                 }
             }
             ExternalUpdate::Clear(color) => self.clear = color,

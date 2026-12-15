@@ -829,6 +829,11 @@ impl GpuBackend for WindowHandle {
         self.hub.backend.borrow_mut().wait_for_frame_slot(surface)
     }
 
+    #[cfg(target_os = "macos")]
+    fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
+        self.hub.backend.borrow_mut().defer_unavailable_frame(surface)
+    }
+
     fn wait_for_frame_slot_with_hint(
         &mut self,
         surface: SurfaceId,
@@ -1023,7 +1028,11 @@ impl FrameTarget for WindowTarget {
                 .driver_mut()
                 .is_some_and(|driver| driver.settle_surface(self.surface));
         }
-        false
+        self.frames
+            .backend()
+            .driver()
+            .and_then(|driver| driver.owed_frame_in(self.surface))
+            == Some(Duration::ZERO)
     }
 
     fn animation_interval(&self, fallback: Duration) -> Duration {

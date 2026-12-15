@@ -582,6 +582,13 @@ where
                 None => return feedback,
             }
         }
+        if self.slot_acquired
+            && let Some(surface) = self.surface()
+            && self.backend.defer_unavailable_frame(surface)
+        {
+            self.slot_acquired = false;
+            return feedback;
+        }
         let outcome = self.render(side);
         side.scene_mut().drain_changes();
         side.scene_mut().drain_removed();

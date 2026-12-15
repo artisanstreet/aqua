@@ -749,6 +749,18 @@ impl GpuBackend for WindowBackend {
         self.wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)
     }
 
+    fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
+        let Some(entry) = self.surfaces.get_mut(&surface) else {
+            return false;
+        };
+        if !matches!(entry.frame, FrameState::Unavailable) {
+            return false;
+        }
+        entry.settle();
+        entry.layer.feedback().set_screen(Screen::Behind);
+        true
+    }
+
     fn wait_for_frame_slot_with_hint(
         &mut self,
         surface: SurfaceId,

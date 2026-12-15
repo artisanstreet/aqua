@@ -178,6 +178,13 @@ pub struct Frame<'a> {
     pub stream: &'a mut Stream,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoadAction {
+    Clear([f32; 4]),
+    Load,
+    DontCare,
+}
+
 impl Frame<'_> {
     pub fn command(&self) -> &ProtocolObject<dyn MTLCommandBuffer> {
         &self.command
@@ -194,14 +201,14 @@ impl Frame<'_> {
     pub fn render_pass(
         &self,
         out: View<'_>,
-        clear: Option<[f32; 4]>,
+        load: LoadAction,
     ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>, Error> {
         let descriptor = MTLRenderPassDescriptor::new();
         let attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
         attachment.setTexture(Some(out.raw));
         attachment.setStoreAction(MTLStoreAction::Store);
-        match clear {
-            Some([red, green, blue, alpha]) => {
+        match load {
+            LoadAction::Clear([red, green, blue, alpha]) => {
                 attachment.setLoadAction(MTLLoadAction::Clear);
                 attachment.setClearColor(MTLClearColor {
                     red: red as f64,
@@ -210,7 +217,8 @@ impl Frame<'_> {
                     alpha: alpha as f64,
                 });
             }
-            None => attachment.setLoadAction(MTLLoadAction::Load),
+            LoadAction::Load => attachment.setLoadAction(MTLLoadAction::Load),
+            LoadAction::DontCare => attachment.setLoadAction(MTLLoadAction::DontCare),
         }
         self.command
             .renderCommandEncoderWithDescriptor(&descriptor)
@@ -220,7 +228,8 @@ impl Frame<'_> {
     }
 
     pub fn clear(&self, out: View<'_>) -> Result<(), Error> {
-        self.render_pass(out, Some([0.0; 4]))?.endEncoding();
+        self.render_pass(out, LoadAction::Clear([0.0; 4]))?
+            .endEncoding();
         Ok(())
     }
 

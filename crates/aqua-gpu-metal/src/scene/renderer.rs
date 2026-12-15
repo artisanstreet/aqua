@@ -16,7 +16,7 @@ use objc2_metal::{
 
 use super::custom::compiler::RuntimeCompiler;
 use super::custom::{parameters, Custom, CUSTOM_INPUTS};
-use super::frames::Frame;
+use super::frames::{Frame, LoadAction};
 use super::map::{slot, Slot, INSTANCES, SECOND_INSTANCES};
 use super::persistent::PersistentTextures;
 use super::pipeline::{ComputePipeline, Kind, PipelineStats, Pipelines, RenderPipeline};
@@ -81,6 +81,7 @@ pub struct SceneOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneStats {
     pub passes: u32,
+    pub render_passes: u32,
     pub instances: u32,
     pub draws: u32,
     pub upload_bytes: u64,
@@ -267,6 +268,37 @@ struct Draw<'a> {
     sources: [View<'a>; 2],
     vertices: Vertices,
     instances: u32,
+}
+
+enum Step<'a> {
+    Draws {
+        scissor: Rect,
+        draws: Vec<Draw<'a>>,
+    },
+    Custom {
+        scissor: Rect,
+        pipeline: RenderPipeline,
+        parameters: Vec<f32>,
+        inputs: [View<'a>; CUSTOM_INPUTS],
+    },
+}
+
+struct RenderGroup<'a> {
+    write: TextureRef,
+    out: View<'a>,
+    load: LoadAction,
+    steps: Vec<Step<'a>>,
+}
+
+impl<'a> RenderGroup<'a> {
+    fn new(write: TextureRef, out: View<'a>, load: LoadAction) -> Self {
+        Self {
+            write,
+            out,
+            load,
+            steps: Vec::new(),
+        }
+    }
 }
 
 fn resolve<'a>(
@@ -460,36 +492,311 @@ impl SceneRenderer {
             pass.writes.first() == Some(&TextureRef::Surface)
                 && matches!(pass.load, LoadOp::Clear(_))
         });
-        if !clears_surface_first {
-            self.shared.render(
-                frame,
-                target,
-                Some(plan.clear.to_gpu()),
-                Rect::full(plan.extent),
-                &[],
-            )?;
-        }
+        let mut pending_surface_clear = (!clears_surface_first).then(|| plan.clear.to_gpu());
+        let mut active: Option<RenderGroup<'_>> = None;
+        let context = Context {
+            shared: &self.shared,
+            transients: &self.transients,
+            textures,
+            target,
+            uploads: &self.scratch.uploads,
+            base,
+        };
         for (index, pass) in plan.passes.iter().enumerate() {
             let Some(&write) = pass.writes.first() else {
                 continue;
             };
-            let context = Context {
-                shared: &self.shared,
-                transients: &self.transients,
-                textures,
-                target,
-                uploads: &self.scratch.uploads,
-                base,
-            };
-            stats.draws += record_pass(
-                &context,
-                &mut self.pipelines,
-                &mut self.custom,
-                frame,
-                plan,
-                index,
-                write,
-            )?;
+            let out = context.resolve(write)?;
+            let reads = pass
+                .reads
+                .iter()
+                .take(MAX_INPUTS)
+                .map(|reference| context.resolve(*reference))
+                .collect::<Result<Vec<_>, _>>()?;
+            if reads.iter().any(|read| read.same_texture(&out)) {
+                return Err(Error::Unsupported("a pass that samples its own target"));
+            }
+            let extent = out.extent;
+            let source_extent = reads.first().map_or(extent, |read| read.extent);
+            let dummy = self.shared.dummy.view();
+            let sources = [
+                reads.first().copied().unwrap_or(dummy),
+                reads.get(1).copied().unwrap_or(dummy),
+            ];
+            let inputs: [View<'_>; CUSTOM_INPUTS] =
+                std::array::from_fn(|slot| reads.get(slot).copied().unwrap_or(dummy));
+
+            match &pass.kind {
+                PassKind::Copy {
+                    source_origin,
+                    dest_origin,
+                    size,
+                } => {
+                    let source = *reads
+                        .first()
+                        .ok_or(Error::Unsupported("copy without a source"))?;
+                    if source.format == out.format {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        if (write == TextureRef::Surface || source.same_texture(&target))
+                            && pending_surface_clear.is_some()
+                        {
+                            let color = pending_surface_clear.take().unwrap();
+                            self.shared.clear_surface(frame, target, color)?;
+                            stats.render_passes += 1;
+                        }
+                        let width = size
+                            .width
+                            .min(source_extent.width.saturating_sub(source_origin[0]))
+                            .min(extent.width.saturating_sub(dest_origin[0]));
+                        let height = size
+                            .height
+                            .min(source_extent.height.saturating_sub(source_origin[1]))
+                            .min(extent.height.saturating_sub(dest_origin[1]));
+                        if width == 0 || height == 0 {
+                            continue;
+                        }
+                        self.shared.copy(
+                            frame,
+                            source,
+                            *source_origin,
+                            out,
+                            *dest_origin,
+                            Extent { width, height },
+                        )?;
+                        stats.draws += 1;
+                        continue;
+                    }
+                    if matches!(write, TextureRef::Persistent(_)) {
+                        return Err(Error::Unsupported("write to a persistent texture"));
+                    }
+                    let right = (dest_origin[0] + size.width)
+                        .min(extent.width)
+                        .min(dest_origin[0] + source_extent.width.saturating_sub(source_origin[0]));
+                    let bottom = (dest_origin[1] + size.height).min(extent.height).min(
+                        dest_origin[1] + source_extent.height.saturating_sub(source_origin[1]),
+                    );
+                    if right <= dest_origin[0] || bottom <= dest_origin[1] {
+                        continue;
+                    }
+                    let pipeline = self.pipelines.get(Kind::Copy, out.format)?;
+                    let offset = [
+                        source_origin[0] as f32 - dest_origin[0] as f32,
+                        source_origin[1] as f32 - dest_origin[1] as f32,
+                        0.0,
+                        0.0,
+                    ];
+                    let draw = Draw {
+                        pipeline,
+                        constants: constants(extent, 1.0, offset, [0.0; 4], source_extent, None),
+                        sources,
+                        vertices: Vertices::None,
+                        instances: 1,
+                    };
+                    let scissor = Rect {
+                        left: dest_origin[0],
+                        top: dest_origin[1],
+                        right,
+                        bottom,
+                    };
+                    if write != TextureRef::Surface
+                        && pending_surface_clear.is_some()
+                        && reads.iter().any(|read| read.same_texture(&target))
+                    {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        let color = pending_surface_clear.take().unwrap();
+                        self.shared.clear_surface(frame, target, color)?;
+                        stats.render_passes += 1;
+                    }
+                    let step = Step::Draws {
+                        scissor,
+                        draws: vec![draw],
+                    };
+                    match active.as_mut() {
+                        Some(group) if group.write == write => group.steps.push(step),
+                        _ => {
+                            if let Some(group) = active.take() {
+                                stats.draws += self.shared.render_group(frame, &group)?;
+                                stats.render_passes += 1;
+                            }
+                            let load = if write == TextureRef::Surface {
+                                pending_surface_clear
+                                    .take()
+                                    .map_or(LoadAction::Load, LoadAction::Clear)
+                            } else {
+                                LoadAction::Load
+                            };
+                            let mut group = RenderGroup::new(write, out, load);
+                            group.steps.push(step);
+                            active = Some(group);
+                        }
+                    }
+                }
+                PassKind::Compute {
+                    shader: ShaderId::Custom(id),
+                    groups,
+                    params,
+                } => {
+                    if !matches!(write, TextureRef::Transient(_)) {
+                        return Err(Error::Unsupported("compute output must be a transient"));
+                    }
+                    if out.format != MTLPixelFormat::RGBA16Float {
+                        return Err(Error::Unsupported("compute output must be rgba16f"));
+                    }
+                    let registered = self.custom.registered(*id)?;
+                    let builtin = if registered.is_none() && *id == ROW_BOX_BLUR {
+                        Some(self.pipelines.compute()?)
+                    } else {
+                        None
+                    };
+                    if registered.is_none() && builtin.is_none() {
+                        return Err(Error::Unsupported("unregistered compute shader"));
+                    }
+                    if let Some(group) = active.take() {
+                        stats.draws += self.shared.render_group(frame, &group)?;
+                        stats.render_passes += 1;
+                    }
+                    if pending_surface_clear.is_some()
+                        && reads.iter().any(|read| read.same_texture(&target))
+                    {
+                        let color = pending_surface_clear.take().unwrap();
+                        self.shared.clear_surface(frame, target, color)?;
+                        stats.render_passes += 1;
+                    }
+                    match (registered, builtin) {
+                        (Some(registered), _) => self.shared.dispatch(
+                            frame,
+                            &registered.pipeline,
+                            *params,
+                            &inputs,
+                            out,
+                            *groups,
+                            registered.threads,
+                        )?,
+                        (None, Some(pipeline)) => self.shared.dispatch(
+                            frame,
+                            &pipeline,
+                            *params,
+                            &sources[..1],
+                            out,
+                            *groups,
+                            BOX_BLUR_THREADS,
+                        )?,
+                        (None, None) => unreachable!("checked above"),
+                    }
+                    stats.draws += 1;
+                }
+                PassKind::Compute { .. } => {
+                    return Err(Error::Unsupported("compute shaders other than custom ids"));
+                }
+                kind => {
+                    if matches!(write, TextureRef::Persistent(_)) {
+                        return Err(Error::Unsupported("write to a persistent texture"));
+                    }
+                    let pass_load = match pass.load {
+                        LoadOp::Clear(color) => LoadAction::Clear(color.to_gpu()),
+                        LoadOp::Load => LoadAction::Load,
+                        LoadOp::DontCare => LoadAction::DontCare,
+                    };
+                    let (step, reads_target) = match kind {
+                        PassKind::Custom(spec) => {
+                            let pipeline = self.custom.graphics(spec, out.format)?;
+                            let params = parameters(&spec.params);
+                            let bytes: &[u8] = bytemuck::cast_slice(&params);
+                            if bytes.len() > SET_BYTES_LIMIT {
+                                return Err(Error::Unsupported(
+                                    "custom pass parameters above 4096 bytes",
+                                ));
+                            }
+                            let reads_target = reads.iter().any(|read| read.same_texture(&target));
+                            (
+                                Step::Custom {
+                                    scissor: Rect::bounded(spec.bounds, extent),
+                                    pipeline,
+                                    parameters: params,
+                                    inputs,
+                                },
+                                reads_target,
+                            )
+                        }
+                        _ => {
+                            let pass_draws = draws(
+                                &context,
+                                &mut self.pipelines,
+                                frame,
+                                plan,
+                                index,
+                                kind,
+                                out,
+                                &reads,
+                                sources,
+                            )?;
+                            let reads_target = reads.iter().any(|read| read.same_texture(&target))
+                                || pass_draws.iter().any(|draw| {
+                                    draw.sources
+                                        .iter()
+                                        .any(|source| source.same_texture(&target))
+                                });
+                            (
+                                Step::Draws {
+                                    scissor: Rect::full(extent),
+                                    draws: pass_draws,
+                                },
+                                reads_target,
+                            )
+                        }
+                    };
+                    if write != TextureRef::Surface
+                        && pending_surface_clear.is_some()
+                        && reads_target
+                    {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        let color = pending_surface_clear.take().unwrap();
+                        self.shared.clear_surface(frame, target, color)?;
+                        stats.render_passes += 1;
+                    }
+                    let can_coalesce = active.as_ref().is_some_and(|group| {
+                        group.write == write && !matches!(pass_load, LoadAction::Clear(_))
+                    });
+                    if can_coalesce {
+                        active.as_mut().unwrap().steps.push(step);
+                    } else {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        let load = match (write == TextureRef::Surface, pass_load) {
+                            (true, LoadAction::Clear(color)) => {
+                                pending_surface_clear = None;
+                                LoadAction::Clear(color)
+                            }
+                            (true, other) => pending_surface_clear
+                                .take()
+                                .map_or(other, LoadAction::Clear),
+                            (false, other) => other,
+                        };
+                        let mut group = RenderGroup::new(write, out, load);
+                        group.steps.push(step);
+                        active = Some(group);
+                    }
+                }
+            }
+        }
+        if let Some(group) = active.take() {
+            stats.draws += self.shared.render_group(frame, &group)?;
+            stats.render_passes += 1;
+        }
+        if let Some(color) = pending_surface_clear.take() {
+            self.shared.clear_surface(frame, target, color)?;
+            stats.render_passes += 1;
         }
         aqua_protocol::probe::count(
             aqua_protocol::probe::Metric::UploadBytes,
@@ -500,70 +807,19 @@ impl SceneRenderer {
 }
 
 impl Shared {
-    fn render(
+    fn clear_surface(
         &self,
         frame: &Frame<'_>,
-        out: View<'_>,
-        clear: Option<[f32; 4]>,
-        scissor: Rect,
-        draws: &[Draw<'_>],
-    ) -> Result<u32, Error> {
-        self.encode(frame, out, clear, scissor, |encoder| {
-            draws
-                .iter()
-                .for_each(|draw| self.draw(encoder, frame, draw))
-        })?;
-        Ok(draws.len() as u32)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn custom(
-        &self,
-        frame: &Frame<'_>,
-        out: View<'_>,
-        clear: Option<[f32; 4]>,
-        scissor: Rect,
-        pipeline: &RenderPipeline,
-        parameters: &[f32],
-        inputs: &[View<'_>; CUSTOM_INPUTS],
-    ) -> Result<u32, Error> {
-        let bytes: &[u8] = bytemuck::cast_slice(parameters);
-        if bytes.len() > SET_BYTES_LIMIT {
-            return Err(Error::Unsupported(
-                "custom pass parameters above 4096 bytes",
-            ));
-        }
-        self.encode(frame, out, clear, scissor, |encoder| {
-            encoder.setRenderPipelineState(pipeline);
-            unsafe {
-                encoder.setFragmentBytes_length_atIndex(
-                    NonNull::from(bytes).cast(),
-                    bytes.len(),
-                    FRAME_SLOT,
-                );
-                for (slot, input) in inputs.iter().enumerate() {
-                    encoder.setFragmentTexture_atIndex(Some(input.raw), SOURCE_SLOT + slot);
-                }
-                encoder.setFragmentSamplerState_atIndex(Some(&self.sampler), SAMPLER_SLOT);
-                encoder.drawPrimitives_vertexStart_vertexCount(
-                    MTLPrimitiveType::TriangleStrip,
-                    0,
-                    4,
-                );
-            }
-        })?;
-        Ok(u32::from(!scissor.is_empty()))
-    }
-
-    fn encode(
-        &self,
-        frame: &Frame<'_>,
-        out: View<'_>,
-        clear: Option<[f32; 4]>,
-        scissor: Rect,
-        record: impl FnOnce(&ProtocolObject<dyn MTLRenderCommandEncoder>),
+        target: View<'_>,
+        color: [f32; 4],
     ) -> Result<(), Error> {
-        let encoder = frame.render_pass(out, clear)?;
+        let group = RenderGroup::new(TextureRef::Surface, target, LoadAction::Clear(color));
+        self.render_group(frame, &group).map(drop)
+    }
+
+    fn render_group(&self, frame: &Frame<'_>, group: &RenderGroup<'_>) -> Result<u32, Error> {
+        let out = group.out;
+        let encoder = frame.render_pass(out, group.load)?;
         encoder.setViewport(MTLViewport {
             originX: 0.0,
             originY: 0.0,
@@ -572,12 +828,60 @@ impl Shared {
             znear: 0.0,
             zfar: 1.0,
         });
-        if !scissor.is_empty() {
-            encoder.setScissorRect(scissor.scissor());
-            record(&encoder);
+        let mut current_scissor: Option<Rect> = None;
+        let mut drawn = 0u32;
+        for step in &group.steps {
+            match step {
+                Step::Draws { scissor, draws } => {
+                    if scissor.is_empty() {
+                        continue;
+                    }
+                    if current_scissor != Some(*scissor) {
+                        encoder.setScissorRect(scissor.scissor());
+                        current_scissor = Some(*scissor);
+                    }
+                    draws
+                        .iter()
+                        .for_each(|draw| self.draw(&encoder, frame, draw));
+                    drawn += draws.len() as u32;
+                }
+                Step::Custom {
+                    scissor,
+                    pipeline,
+                    parameters,
+                    inputs,
+                } => {
+                    if scissor.is_empty() {
+                        continue;
+                    }
+                    if current_scissor != Some(*scissor) {
+                        encoder.setScissorRect(scissor.scissor());
+                        current_scissor = Some(*scissor);
+                    }
+                    let bytes: &[u8] = bytemuck::cast_slice(parameters);
+                    encoder.setRenderPipelineState(pipeline);
+                    unsafe {
+                        encoder.setFragmentBytes_length_atIndex(
+                            NonNull::from(bytes).cast(),
+                            bytes.len(),
+                            FRAME_SLOT,
+                        );
+                        for (slot, input) in inputs.iter().enumerate() {
+                            encoder.setFragmentTexture_atIndex(Some(input.raw), SOURCE_SLOT + slot);
+                        }
+                        encoder.setFragmentSamplerState_atIndex(Some(&self.sampler), SAMPLER_SLOT);
+                        encoder.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::TriangleStrip,
+                            0,
+                            4,
+                        );
+                    }
+                    drawn += 1;
+                }
+            }
         }
         encoder.endEncoding();
-        Ok(())
+        Ok(drawn)
     }
 
     fn draw(
@@ -716,173 +1020,6 @@ struct Context<'a> {
 impl<'a> Context<'a> {
     fn resolve(&self, reference: TextureRef) -> Result<View<'a>, Error> {
         resolve(reference, self.target, self.transients, self.textures)
-    }
-}
-
-fn record_pass(
-    context: &Context<'_>,
-    pipelines: &mut Pipelines,
-    custom: &mut Custom,
-    frame: &mut Frame<'_>,
-    plan: &FramePlan,
-    index: usize,
-    write: TextureRef,
-) -> Result<u32, Error> {
-    let pass = &plan.passes[index];
-    let shared = context.shared;
-    let out = context.resolve(write)?;
-    let reads = pass
-        .reads
-        .iter()
-        .take(MAX_INPUTS)
-        .map(|reference| context.resolve(*reference))
-        .collect::<Result<Vec<_>, _>>()?;
-    if reads.iter().any(|read| read.same_texture(&out)) {
-        return Err(Error::Unsupported("a pass that samples its own target"));
-    }
-    let extent = out.extent;
-    let source_extent = reads.first().map_or(extent, |read| read.extent);
-    let dummy = shared.dummy.view();
-    let sources = [
-        reads.first().copied().unwrap_or(dummy),
-        reads.get(1).copied().unwrap_or(dummy),
-    ];
-    let inputs: [View<'_>; CUSTOM_INPUTS] =
-        std::array::from_fn(|slot| reads.get(slot).copied().unwrap_or(dummy));
-    match &pass.kind {
-        PassKind::Copy {
-            source_origin,
-            dest_origin,
-            size,
-        } => {
-            let source = *reads
-                .first()
-                .ok_or(Error::Unsupported("copy without a source"))?;
-            if source.format == out.format {
-                let width = size
-                    .width
-                    .min(source_extent.width.saturating_sub(source_origin[0]))
-                    .min(extent.width.saturating_sub(dest_origin[0]));
-                let height = size
-                    .height
-                    .min(source_extent.height.saturating_sub(source_origin[1]))
-                    .min(extent.height.saturating_sub(dest_origin[1]));
-                if width == 0 || height == 0 {
-                    return Ok(0);
-                }
-                shared.copy(
-                    frame,
-                    source,
-                    *source_origin,
-                    out,
-                    *dest_origin,
-                    Extent { width, height },
-                )?;
-                return Ok(1);
-            }
-            if matches!(write, TextureRef::Persistent(_)) {
-                return Err(Error::Unsupported("write to a persistent texture"));
-            }
-            let right = (dest_origin[0] + size.width)
-                .min(extent.width)
-                .min(dest_origin[0] + source_extent.width.saturating_sub(source_origin[0]));
-            let bottom = (dest_origin[1] + size.height)
-                .min(extent.height)
-                .min(dest_origin[1] + source_extent.height.saturating_sub(source_origin[1]));
-            if right <= dest_origin[0] || bottom <= dest_origin[1] {
-                return Ok(0);
-            }
-            let pipeline = pipelines.get(Kind::Copy, out.format)?;
-            let offset = [
-                source_origin[0] as f32 - dest_origin[0] as f32,
-                source_origin[1] as f32 - dest_origin[1] as f32,
-                0.0,
-                0.0,
-            ];
-            let draw = Draw {
-                pipeline,
-                constants: constants(extent, 1.0, offset, [0.0; 4], source_extent, None),
-                sources,
-                vertices: Vertices::None,
-                instances: 1,
-            };
-            let scissor = Rect {
-                left: dest_origin[0],
-                top: dest_origin[1],
-                right,
-                bottom,
-            };
-            shared.render(frame, out, None, scissor, &[draw])
-        }
-        PassKind::Compute {
-            shader: ShaderId::Custom(id),
-            groups,
-            params,
-        } => {
-            if !matches!(write, TextureRef::Transient(_)) {
-                return Err(Error::Unsupported("compute output must be a transient"));
-            }
-            if out.format != MTLPixelFormat::RGBA16Float {
-                return Err(Error::Unsupported("compute output must be rgba16f"));
-            }
-            match (custom.registered(*id)?, *id == ROW_BOX_BLUR) {
-                (Some(registered), _) => shared.dispatch(
-                    frame,
-                    &registered.pipeline,
-                    *params,
-                    &inputs,
-                    out,
-                    *groups,
-                    registered.threads,
-                )?,
-                (None, true) => shared.dispatch(
-                    frame,
-                    &pipelines.compute()?,
-                    *params,
-                    &sources[..1],
-                    out,
-                    *groups,
-                    BOX_BLUR_THREADS,
-                )?,
-                (None, false) => return Err(Error::Unsupported("unregistered compute shader")),
-            }
-            Ok(1)
-        }
-        PassKind::Compute { .. } => {
-            Err(Error::Unsupported("compute shaders other than custom ids"))
-        }
-        PassKind::Custom(spec) => {
-            if matches!(write, TextureRef::Persistent(_)) {
-                return Err(Error::Unsupported("write to a persistent texture"));
-            }
-            let pipeline = custom.graphics(spec, out.format)?;
-            let clear = match pass.load {
-                LoadOp::Clear(color) => Some(color.to_gpu()),
-                LoadOp::Load | LoadOp::DontCare => None,
-            };
-            shared.custom(
-                frame,
-                out,
-                clear,
-                Rect::bounded(spec.bounds, extent),
-                &pipeline,
-                &parameters(&spec.params),
-                &inputs,
-            )
-        }
-        kind => {
-            if matches!(write, TextureRef::Persistent(_)) {
-                return Err(Error::Unsupported("write to a persistent texture"));
-            }
-            let clear = match pass.load {
-                LoadOp::Clear(color) => Some(color.to_gpu()),
-                LoadOp::Load | LoadOp::DontCare => None,
-            };
-            let draws = draws(
-                context, pipelines, frame, plan, index, kind, out, &reads, sources,
-            )?;
-            shared.render(frame, out, clear, Rect::full(extent), &draws)
-        }
     }
 }
 

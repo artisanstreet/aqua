@@ -815,3 +815,224 @@ fn fading_grayscale_text_keeps_a_transparent_layer() {
         .iter()
         .all(|pass| !matches!(pass.kind, PassKind::Copy { .. })));
 }
+
+fn many_layered_plan(layers: usize) -> aqua_graph::FramePlan {
+    let mut commands = Vec::with_capacity(layers * 4);
+    for group in 0..layers {
+        let x = (group % 40) as f32;
+        commands.push(PaintCommand::PushOpacity(0.5));
+        commands.push(quad_at(x, 0.0));
+        commands.push(quad_at(x + 2.0, 0.0));
+        commands.push(PaintCommand::PopOpacity);
+    }
+    plan(&commands)
+}
+
+#[test]
+fn validation_catches_errors_past_64_textures() {
+    let base = many_layered_plan(80);
+    assert_eq!(base.textures.len(), 80);
+    assert_eq!(validate(&base), Ok(()));
+
+    // MissingAliasBarrier on a texture past index 64 (strict b.last < a.first).
+    let target_tex = base.textures[75].id;
+    let first_pass_75 = base
+        .passes
+        .iter()
+        .position(|pass| {
+            pass.reads.contains(&TextureRef::Transient(target_tex))
+                || pass.writes.contains(&TextureRef::Transient(target_tex))
+        })
+        .unwrap();
+    let mut missing_alias = base.clone();
+    missing_alias.passes[first_pass_75]
+        .barriers
+        .retain(|barrier| !matches!(barrier, Barrier::Alias { after, .. } if *after == target_tex));
+    assert_eq!(
+        validate(&missing_alias),
+        Err(PlanError::MissingAliasBarrier {
+            texture: target_tex
+        })
+    );
+
+    // Exact a.last == b.first boundary: a filter pass reads tex0 (last use) and writes tex1 (first use).
+    let mut boundary_blur = plan(&[
+        PaintCommand::PushColorMatrix {
+            bounds: rect(8.0, 8.0, 20.0, 12.0),
+            matrix: ColorMatrix::saturation(0.0),
+        },
+        quad_at(8.0, 8.0),
+        PaintCommand::PopColorMatrix,
+    ]);
+    assert!(boundary_blur.textures.len() >= 2);
+    boundary_blur.textures[1].heap_offset = boundary_blur.textures[0].heap_offset;
+    assert_eq!(
+        validate(&boundary_blur),
+        Err(PlanError::AliasOverlap {
+            first: boundary_blur.textures[0].id,
+            second: boundary_blur.textures[1].id,
+        })
+    );
+
+    // AliasOverlap past index 64 via nested layers.
+    let mut nested_commands = Vec::new();
+    for _ in 0..70 {
+        nested_commands.push(PaintCommand::PushOpacity(0.5));
+        nested_commands.push(quad());
+        nested_commands.push(quad());
+        nested_commands.push(PaintCommand::PopOpacity);
+    }
+    nested_commands.extend([
+        PaintCommand::PushOpacity(0.5),
+        quad(),
+        quad(),
+        PaintCommand::PushOpacity(0.5),
+        quad(),
+        quad(),
+        PaintCommand::PopOpacity,
+        PaintCommand::PopOpacity,
+    ]);
+    let nested = plan(&nested_commands);
+    assert_eq!(nested.textures.len(), 72);
+    assert_eq!(validate(&nested), Ok(()));
+    let outer_pos = 70;
+    let inner_pos = 71;
+    let mut alias_overlap = nested.clone();
+    alias_overlap.textures[inner_pos].heap_offset = alias_overlap.textures[outer_pos].heap_offset;
+    assert_eq!(
+        validate(&alias_overlap),
+        Err(PlanError::AliasOverlap {
+            first: alias_overlap.textures[outer_pos].id,
+            second: alias_overlap.textures[inner_pos].id,
+        })
+    );
+
+    // AliasOverlap keeps higher priority than MissingAliasBarrier when both are present.
+    let mut both = alias_overlap.clone();
+    let tex_65 = both.textures[65].id;
+    let first_65 = both
+        .passes
+        .iter()
+        .position(|pass| pass.writes.contains(&TextureRef::Transient(tex_65)))
+        .unwrap();
+    both.passes[first_65]
+        .barriers
+        .retain(|barrier| !matches!(barrier, Barrier::Alias { after, .. } if *after == tex_65));
+    assert_eq!(
+        validate(&both),
+        Err(PlanError::AliasOverlap {
+            first: both.textures[outer_pos].id,
+            second: both.textures[inner_pos].id,
+        })
+    );
+
+    // ReadBeforeWrite past index 64.
+    let mut read_before_write = base.clone();
+    let composite_pass_75 = first_pass_75 + 1;
+    read_before_write
+        .passes
+        .swap(first_pass_75, composite_pass_75);
+    assert_eq!(
+        validate(&read_before_write),
+        Err(PlanError::ReadBeforeWrite {
+            pass: first_pass_75
+        })
+    );
+
+    // LoadOfUndefined past index 64.
+    let mut load_undefined = base.clone();
+    load_undefined.passes[first_pass_75].load = LoadOp::Load;
+    assert_eq!(
+        validate(&load_undefined),
+        Err(PlanError::LoadOfUndefined {
+            pass: first_pass_75
+        })
+    );
+
+    // BarrierMismatch past index 64.
+    let mut barrier_mismatch = base.clone();
+    for barrier in &mut barrier_mismatch.passes[first_pass_75].barriers {
+        if let Barrier::Transition { from, .. } = barrier {
+            *from = ResourceState::Present;
+            break;
+        }
+    }
+    assert_eq!(
+        validate(&barrier_mismatch),
+        Err(PlanError::BarrierMismatch {
+            pass: first_pass_75
+        })
+    );
+
+    // MissingBarrier past index 64.
+    let mut missing_barrier = base.clone();
+    missing_barrier.passes[composite_pass_75]
+        .barriers
+        .retain(|barrier| {
+            !matches!(
+                barrier,
+                Barrier::Transition { resource, .. } if *resource == TextureRef::Transient(target_tex)
+            )
+        });
+    assert_eq!(
+        validate(&missing_barrier),
+        Err(PlanError::MissingBarrier {
+            pass: composite_pass_75
+        })
+    );
+}
+
+#[test]
+fn validation_handles_sparse_duplicate_and_zero_byte_transients() {
+    // Sparse TransientId values in a manually modified plan.
+    let mut sparse = plan(&layered());
+    let sparse_id = aqua_graph::TransientId(10_000);
+    sparse.textures[0].id = sparse_id;
+    for pass in &mut sparse.passes {
+        for reference in pass.reads.iter_mut().chain(&mut pass.writes) {
+            if matches!(reference, TextureRef::Transient(_)) {
+                *reference = TextureRef::Transient(sparse_id);
+            }
+        }
+        if let PassKind::Images { instances } = &mut pass.kind {
+            for image in instances {
+                if matches!(image.source, TextureRef::Transient(_)) {
+                    image.source = TextureRef::Transient(sparse_id);
+                }
+            }
+        }
+        for barrier in &mut pass.barriers {
+            match barrier {
+                Barrier::Transition {
+                    resource: TextureRef::Transient(id),
+                    ..
+                } => *id = sparse_id,
+                Barrier::Alias { before, after } => {
+                    *before = sparse_id;
+                    *after = sparse_id;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(validate(&sparse), Ok(()));
+
+    // Duplicate TransientId entries on overlapping heap ranges are rejected as AliasOverlap.
+    let mut dup_overlap = sparse.clone();
+    let duplicate = dup_overlap.textures[0];
+    dup_overlap.textures.push(duplicate);
+    assert_eq!(
+        validate(&dup_overlap),
+        Err(PlanError::AliasOverlap {
+            first: sparse_id,
+            second: sparse_id,
+        })
+    );
+
+    // Zero-byte texture sharing a heap offset with a live texture does not trigger AliasOverlap.
+    let mut zero_byte = sparse.clone();
+    let mut empty = zero_byte.textures[0];
+    empty.extent = Extent::new(0, 0);
+    zero_byte.textures.push(empty);
+    assert_eq!(validate(&zero_byte), Ok(()));
+}

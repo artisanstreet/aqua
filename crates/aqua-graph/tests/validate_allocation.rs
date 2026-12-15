@@ -67,3 +67,29 @@ fn validating_a_layered_plan_allocates_nothing() {
     assert_eq!(result, Ok(()));
     assert_eq!(after - before, 0);
 }
+
+#[test]
+fn validating_a_256_layer_plan_allocates_nothing() {
+    let mut commands = Vec::with_capacity(256 * 4);
+    for group in 0..256 {
+        commands.push(PaintCommand::PushOpacity(0.5));
+        commands.push(quad((group % 64) as f32));
+        commands.push(quad((group % 64) as f32 + 10.0));
+        commands.push(PaintCommand::PopOpacity);
+    }
+    let plan = plan_paint(
+        Extent {
+            width: 256,
+            height: 256,
+        },
+        Oklch::TRANSPARENT,
+        &commands,
+    )
+    .unwrap();
+    assert!(plan.textures.len() >= 256);
+    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let result = validate(&plan);
+    let after = ALLOCATIONS.load(Ordering::Relaxed);
+    assert_eq!(result, Ok(()));
+    assert_eq!(after - before, 0);
+}

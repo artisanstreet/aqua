@@ -135,6 +135,22 @@ fn a_decode_that_would_not_fit_the_budget_is_refused_before_resizing() {
 }
 
 #[test]
+fn file_previews_reject_unknown_data_before_loading_the_rest_of_the_file() {
+    use aqua_media::decode::{reader_format, ReaderFormat};
+    let mut unknown = Cursor::new(vec![1; 256 * 1024]);
+    assert_eq!(
+        reader_format(&mut unknown),
+        Err(MediaError::UnsupportedFormat)
+    );
+    let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+    for source in [svg.as_slice(), AVIF, HEIC] {
+        let mut input = Cursor::new(source);
+        assert_eq!(reader_format(&mut input).unwrap(), ReaderFormat::Buffered);
+        assert_eq!(input.position(), 0);
+    }
+}
+
+#[test]
 fn a_bitmap_with_a_large_gap_before_its_pixels_still_decodes_at_preview_size() {
     let offset = 128 * 1024 * 1024;
     let mut bytes = vec![0; offset + 4];

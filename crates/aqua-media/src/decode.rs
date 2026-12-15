@@ -22,10 +22,10 @@ pub enum ReaderFormat {
 pub fn reader_format(reader: &mut (impl BufRead + Seek)) -> Result<ReaderFormat, MediaError> {
     use animation::AnimationFormat;
     let io = |error: std::io::Error| MediaError::Decode(format!("read image header: {error}"));
-    let mut header = Vec::with_capacity(32);
+    let mut header = Vec::with_capacity(1024);
     reader
         .by_ref()
-        .take(32)
+        .take(1024)
         .read_to_end(&mut header)
         .map_err(io)?;
     reader.rewind().map_err(io)?;
@@ -46,7 +46,10 @@ pub fn reader_format(reader: &mut (impl BufRead + Seek)) -> Result<ReaderFormat,
                 ReaderFormat::Still(StillFormat::Png)
             }
         }
-        None | Some(StillFormat::Avif | StillFormat::Heic) => ReaderFormat::Buffered,
+        Some(StillFormat::Avif | StillFormat::Heic) => ReaderFormat::Buffered,
+        None if is_svg(&header) || header.get(4..8) == Some(b"ftyp") => ReaderFormat::Buffered,
+        None if header.is_empty() => return Err(MediaError::Empty),
+        None => return Err(MediaError::UnsupportedFormat),
         Some(still) => ReaderFormat::Still(still),
     };
     Ok(format)

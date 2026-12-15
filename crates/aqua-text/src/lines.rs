@@ -1,7 +1,8 @@
 use std::ops::Range;
+use std::sync::LazyLock;
 
 use icu_segmenter::options::LineBreakOptions;
-use icu_segmenter::LineSegmenter;
+use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
 use crate::shape::{Cluster, ShapedParagraph};
@@ -9,9 +10,11 @@ use crate::style::{TextAlign, WrapMode};
 
 const FIT_EPSILON: f32 = 0.001;
 
+static LINE_SEGMENTER: LazyLock<LineSegmenterBorrowed<'static>> =
+    LazyLock::new(|| LineSegmenter::new_dictionary(LineBreakOptions::default()));
+
 pub(crate) fn break_opportunities(text: &str, offset: usize) -> Vec<usize> {
-    let segmenter = LineSegmenter::new_dictionary(LineBreakOptions::default());
-    segmenter
+    LINE_SEGMENTER
         .segment_str(text)
         .map(|position| position + offset)
         .collect()
@@ -299,5 +302,44 @@ mod tests {
         assert_eq!(tab_aware_width(&tab, 0.0), 80.0);
         assert_eq!(tab_aware_width(&tab, 30.0), 50.0);
         assert_eq!(tab_aware_width(&tab, 80.0), 80.0);
+    }
+
+    #[test]
+    fn cached_line_segmenter_matches_fresh_across_scripts_and_threads() {
+        let samples = [
+            ("The quick brown fox jumps over the lazy dog.", 0),
+            ("Hello, world! (foo-bar); 'can't' [a/b] 3.14 — end.", 7),
+            (
+                "こんにちは世界、日本語の改行テスト。你好世界，中文换行测试。",
+                13,
+            ),
+            ("ทุกสองสัปดาห์ภาษาไทยไม่มีช่องว่างระหว่างคำ", 21),
+        ];
+
+        let expected: Vec<Vec<usize>> = samples
+            .iter()
+            .map(|&(text, offset)| {
+                let fresh = LineSegmenter::new_dictionary(LineBreakOptions::default());
+                fresh.segment_str(text).map(|pos| pos + offset).collect()
+            })
+            .collect();
+
+        for _ in 0..4 {
+            for (&(text, offset), expected_breaks) in samples.iter().zip(&expected) {
+                assert_eq!(&break_opportunities(text, offset), expected_breaks);
+            }
+        }
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..8 {
+                        for (&(text, offset), expected_breaks) in samples.iter().zip(&expected) {
+                            assert_eq!(&break_opportunities(text, offset), expected_breaks);
+                        }
+                    }
+                });
+            }
+        });
     }
 }

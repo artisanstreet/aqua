@@ -226,3 +226,55 @@ fn mixed_dictionary_scripts_keep_windows_spaces_and_chromium_punctuation() {
     );
     assert_eq!(boundaries.previous(text, text.len()), world_end + 1);
 }
+
+#[test]
+fn cached_word_segmenter_matches_fresh_across_scripts_and_threads() {
+    use icu_segmenter::{options::WordBreakInvariantOptions, WordSegmenter};
+
+    let samples = [
+        "The quick brown fox jumps over the lazy dog",
+        "Hello, world! (foo-bar); 'can't' 32.3 — end!",
+        "こんにちは世界、日本語のテスト。你好世界，中文测试。",
+        "ทุกสองสัปดาห์ภาษาไทยไม่มีช่องว่างระหว่างคำ",
+    ];
+
+    let collect_ranges = |text: &str| -> Vec<usize> {
+        let boundaries = WordBoundaries::new(text);
+        let mut offsets = vec![0];
+        let mut offset = 0;
+        while offset < text.len() {
+            let range = boundaries.range_at(text, offset);
+            assert_eq!(range.start, offset);
+            assert!(range.end > offset);
+            offsets.push(range.end);
+            offset = range.end;
+        }
+        offsets
+    };
+
+    let expected: Vec<Vec<usize>> = samples
+        .iter()
+        .map(|&text| {
+            let fresh = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default());
+            fresh.segment_str(text).collect()
+        })
+        .collect();
+
+    for _ in 0..4 {
+        for (&text, expected_breaks) in samples.iter().zip(&expected) {
+            assert_eq!(&collect_ranges(text), expected_breaks);
+        }
+    }
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..8 {
+                    for (&text, expected_breaks) in samples.iter().zip(&expected) {
+                        assert_eq!(&collect_ranges(text), expected_breaks);
+                    }
+                }
+            });
+        }
+    });
+}

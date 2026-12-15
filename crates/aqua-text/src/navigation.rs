@@ -1,7 +1,11 @@
 use std::ops::Range;
+use std::sync::LazyLock;
 
-use icu_segmenter::{options::WordBreakInvariantOptions, WordSegmenter};
+use icu_segmenter::{options::WordBreakInvariantOptions, WordSegmenter, WordSegmenterBorrowed};
 use unicode_segmentation::UnicodeSegmentation as _;
+
+static WORD_SEGMENTER: LazyLock<WordSegmenterBorrowed<'static>> =
+    LazyLock::new(|| WordSegmenter::new_dictionary(WordBreakInvariantOptions::default()));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WordBehavior {
@@ -60,8 +64,7 @@ fn splits_word(text: &str, offset: usize, character: char) -> bool {
 }
 
 fn word_breaks(text: &str) -> Vec<usize> {
-    let segmenter = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default());
-    let mut breaks: Vec<usize> = segmenter.segment_str(text).collect();
+    let mut breaks: Vec<usize> = WORD_SEGMENTER.segment_str(text).collect();
     for (offset, character) in text.char_indices() {
         if splits_word(text, offset, character) {
             breaks.push(offset);

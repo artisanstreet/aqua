@@ -1,5 +1,5 @@
 [workspace]
-members = ["aqua", "gpui", "scene", "tauri"]
+members = ["aqua", "gpui", "macos", "scene", "tauri"]
 exclude = ["rune"]
 resolver = "3"
 

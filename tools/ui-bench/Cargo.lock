@@ -8209,6 +8209,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ui-bench-macos"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "clap",
+ "scene",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "unicode-bidi"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -22,6 +22,37 @@ fn transformed(transform: Transform2D) -> Paint {
 }
 
 #[test]
+fn stationary_pointer_retargets_after_layout_portal_and_visibility_changes() {
+    let mut tree = UiTree::new();
+    let item = || NodeSpec::new(NodeKind::Box(BoxContent::default()), bounds(50.0, 50.0));
+    let root = tree.mount_spec(
+        NodeSpec::new(NodeKind::Box(BoxContent::default()), LayoutStyle::default())
+            .child(item())
+            .child(item()),
+    );
+    let first = tree.get(root).unwrap().children[0];
+    let last = tree.get(root).unwrap().children[1];
+    let at = Point::new(60.0, 20.0);
+    let viewport = Size::new(200.0, 80.0);
+    tree.compute_layout(viewport, &NaiveMeasurer).unwrap();
+    assert_eq!(hit_test(&tree, at), Some(last));
+    tree.set_style(first, bounds(70.0, 50.0));
+    assert_eq!(hit_test(&tree, at), Some(last));
+    tree.compute_layout(viewport, &NaiveMeasurer).unwrap();
+    assert_eq!(hit_test(&tree, at), Some(first));
+    tree.set_paint(last, transformed(Transform2D::translate(-40.0, 0.0)));
+    assert_eq!(hit_test(&tree, at), Some(last));
+    assert!(tree.mark_portal(first));
+    assert_eq!(hit_test(&tree, at), Some(first));
+    tree.set_hit_test_excluded(first, true);
+    assert_eq!(hit_test(&tree, at), Some(last));
+    tree.remove(last);
+    assert_eq!(hit_test(&tree, at), Some(root));
+    tree.set_hit_test_excluded(first, false);
+    assert_eq!(hit_test(&tree, at), Some(first));
+}
+
+#[test]
 fn scrolling_applies_before_ancestor_transforms_and_portals_restart_in_window_space() {
     let mut tree = UiTree::new();
     let target = NodeSpec::new(NodeKind::Box(BoxContent::default()), bounds(40.0, 60.0));

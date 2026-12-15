@@ -1349,7 +1349,15 @@ impl VisualSpace {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PointerHit {
+    at: Point,
+    revision: u64,
+    target: Option<NodeId>,
+}
+
 pub struct UiTree {
+    last_hit: std::cell::Cell<Option<PointerHit>>,
     timelines: HashMap<NodeId, TimelineRun>,
     timeline_clock: f64,
     timelines_reduced: bool,
@@ -1507,6 +1515,7 @@ impl UiTree {
             fill_base: 0,
             non_fill_version: 0,
             encoded_paint: false,
+            last_hit: std::cell::Cell::default(),
             portal_roots: std::collections::HashSet::new(),
             follow_caret_queue: Vec::new(),
             portal_order: Vec::new(),
@@ -2603,9 +2612,33 @@ impl UiTree {
         })
     }
 
+    pub(crate) fn hit_at(
+        &self,
+        at: Point,
+        find: impl FnOnce() -> Option<NodeId>,
+    ) -> Option<NodeId> {
+        let revision = self.content_version;
+        if let Some(hit) = self.last_hit.get()
+            && hit.at == at
+            && hit.revision == revision
+        {
+            return hit.target;
+        }
+        let target = find();
+        self.last_hit.set(Some(PointerHit {
+            at,
+            revision,
+            target,
+        }));
+        target
+    }
+
     pub fn set_hit_test_excluded(&mut self, node: NodeId, excluded: bool) {
-        if let Some(record) = self.nodes.get_mut(node.raw()) {
+        if let Some(record) = self.nodes.get_mut(node.raw())
+            && record.hit_test_excluded != excluded
+        {
             record.hit_test_excluded = excluded;
+            self.last_hit.take();
         }
     }
 
@@ -2674,9 +2707,7 @@ impl UiTree {
         style.flex_grow = 0.0;
         style.flex_shrink = 0.0;
         self.set_style(node, style);
-        if let Some(record) = self.nodes.get_mut(node.raw()) {
-            record.hit_test_excluded = true;
-        }
+        self.set_hit_test_excluded(node, true);
         self.exiting.insert(node);
         true
     }
@@ -2760,6 +2791,7 @@ impl UiTree {
             return false;
         }
         self.portal_order.push(node);
+        self.last_hit.take();
         true
     }
 
@@ -2860,10 +2892,8 @@ impl UiTree {
                     if let Some(&i) = old_index.get(&id.raw()) {
                         reused[i] = true;
                     }
-                    if self.exiting.remove(&id)
-                        && let Some(record) = self.nodes.get_mut(id.raw())
-                    {
-                        record.hit_test_excluded = false;
+                    if self.exiting.remove(&id) {
+                        self.set_hit_test_excluded(id, false);
                     }
                     self.update_spec(id, spec);
                     out.push(Some(id));
@@ -4427,6 +4457,7 @@ impl UiTree {
         device_scale: f32,
         origin: Point,
     ) -> (usize, usize) {
+        self.last_hit.take();
         let mut committed = 0usize;
         let mut visited = 0usize;
         let mut stack = vec![(root, origin.x, origin.y)];
@@ -5611,6 +5642,7 @@ impl UiTree {
     }
 
     fn structure_changed(&mut self) {
+        self.last_hit.take();
         self.structure_epoch += 1;
         self.key_index.get_mut().take();
     }

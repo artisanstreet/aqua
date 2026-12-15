@@ -6,6 +6,10 @@ use aqua_core::{
 
 #[must_use]
 pub fn hit_test(tree: &UiTree, at: Point) -> Option<NodeId> {
+    tree.hit_at(at, || find_target(tree, at))
+}
+
+fn find_target(tree: &UiTree, at: Point) -> Option<NodeId> {
     for &portal in tree.portal_roots_in_paint_order().iter().rev() {
         if hit_test_excluded(tree, portal) {
             continue;

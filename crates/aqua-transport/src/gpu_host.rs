@@ -289,6 +289,7 @@ where
         match &mut self.live {
             Some(live) if live.extent == extent => Ok(live.surface),
             Some(live) => {
+                self.slot_acquired = false;
                 match self.backend.resize_surface(live.surface, extent) {
                     Ok(()) => {}
                     Err(_) => {
@@ -347,12 +348,22 @@ where
             })
     }
 
-    fn render(&mut self, side: &mut RenderSide) -> Result<(FrameReport, FrameRecord), GpuError> {
+    fn render(
+        &mut self,
+        side: &mut RenderSide,
+    ) -> Result<Option<(FrameReport, FrameRecord)>, GpuError> {
         let (size, scale) = side
             .viewport()
             .ok_or(GpuError::Unsupported("frame before viewport"))?;
         let extent = extent_of(size, scale);
         let surface = self.ensure_surface(extent)?;
+        let wait_span = probe::span(Phase::Wait);
+        self.acquire_slot(surface)?;
+        drop(wait_span);
+        if self.backend.defer_unavailable_frame(surface) {
+            self.slot_acquired = false;
+            return Ok(None);
+        }
         let lower_span = probe::span(Phase::Lower);
         self.lowering.sync();
         let context = LowerContext {
@@ -432,9 +443,6 @@ where
             self.retained.clear();
         }
         drop(plan_span);
-        let wait_span = probe::span(Phase::Wait);
-        self.acquire_slot(surface)?;
-        drop(wait_span);
         let record_span = probe::span(Phase::Record);
         let plan = match &solids {
             Some(cached) => &cached.plan,
@@ -483,7 +491,7 @@ where
         if !self.retained.bounded() {
             self.retained.clear();
         }
-        Ok((report, record))
+        Ok(Some((report, record)))
     }
 
     #[must_use]
@@ -577,14 +585,9 @@ where
                 None => return feedback,
             }
         }
-        if self.slot_acquired
-            && let Some(surface) = self.surface()
-            && self.backend.defer_unavailable_frame(surface)
-        {
-            self.slot_acquired = false;
+        let Some(outcome) = self.render(side).transpose() else {
             return feedback;
-        }
-        let outcome = self.render(side);
+        };
         side.scene_mut().drain_changes();
         side.scene_mut().drain_removed();
         side.scene_mut().take_structure_changed();

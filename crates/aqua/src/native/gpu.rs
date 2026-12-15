@@ -831,7 +831,10 @@ impl GpuBackend for WindowHandle {
 
     #[cfg(target_os = "macos")]
     fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
-        self.hub.backend.borrow_mut().defer_unavailable_frame(surface)
+        self.hub
+            .backend
+            .borrow_mut()
+            .defer_unavailable_frame(surface)
     }
 
     fn wait_for_frame_slot_with_hint(
@@ -949,29 +952,31 @@ impl FrameTarget for WindowTarget {
             startup_mark("frame_present_begin");
         }
         let feedback = self.frames.present(side, frame);
-        if !self.composed()
-            && self.viewport != side.viewport()
-            && feedback
-                .iter()
-                .any(|item| matches!(item, Feedback::Presented(_)))
-        {
+        let presented = feedback
+            .iter()
+            .any(|item| matches!(item, Feedback::Presented(_)));
+        if presented && !self.composed() && self.viewport != side.viewport() {
             self.viewport = side.viewport();
             self.settle_at = Some(WallInstant::now() + Duration::from_millis(500));
         }
-        if crate::mem_probe::memory_report_enabled() {
+        if presented && crate::mem_probe::memory_report_enabled() {
             static PRESENTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let count = PRESENTS.fetch_add(1, Ordering::Relaxed) + 1;
             if matches!(count, 1..=8 | 60 | 400) {
                 startup_mark(&format!("present_{count}"));
             }
         }
-        if !self.announced && crate::profile::enabled() {
+        if presented && !self.announced {
             self.announced = true;
-            startup_mark("first_present");
-            flush_startup_lines();
+            if crate::profile::enabled() {
+                startup_mark("first_present");
+                flush_startup_lines();
+            }
         }
         if let Some(driver) = self.frames.backend().driver() {
-            driver.finish_startup();
+            if presented {
+                driver.finish_startup();
+            }
             driver.profile_backend();
             self.stats
                 .device_sharers

@@ -232,6 +232,35 @@ fn an_unavailable_slot_preserves_the_scene_without_reporting_a_presentation() {
 }
 
 #[test]
+fn first_draw_and_resized_draw_reacquire_the_correct_surface_before_lowering() {
+    let log = Log::default();
+    let mut host = host(&log, SharedClock::default());
+    let mut side = RenderSide::new();
+    setup(&mut side, vec![(node(0), rect_item(0.0, color("#ff0000")))]);
+    host.backend_mut().defer_next_slot = true;
+    assert!(host.execute(&mut side, 1).is_empty());
+    assert_eq!(log.take(), ["create", "wait"]);
+    assert_eq!(host.counters().plans_built, 0);
+    assert_eq!(host.execute(&mut side, 1), [Feedback::Presented(1)]);
+    assert_eq!(log.take(), ["wait", "execute", "present"]);
+    host.wait_frame();
+    assert_eq!(log.take(), ["wait"]);
+    side.step(input(
+        vec![RenderCommand::Viewport {
+            size: Size::new(40.0, 16.0),
+            scale: 1.0,
+        }],
+        0.01,
+    ));
+    host.backend_mut().defer_next_slot = true;
+    assert!(host.execute(&mut side, 2).is_empty());
+    assert_eq!(log.take().last().copied(), Some("wait"));
+    assert_eq!(host.counters().presented, 1);
+    assert_eq!(host.execute(&mut side, 2), [Feedback::Presented(2)]);
+    assert_eq!(pixel(&mut host, 8, 8), [255, 0, 0, 255]);
+}
+
+#[test]
 fn slot_waits_follow_the_current_presentation_hint() {
     let log = Log::default();
     let mut host = host(&log, SharedClock::default());

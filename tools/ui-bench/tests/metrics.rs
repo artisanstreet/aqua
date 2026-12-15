@@ -1,7 +1,7 @@
 use fakeland::{Environment, Event, Trace};
 use fakeland_trace::TraceHeader;
 use fakeland_types::{ProcessId, Timestamp};
-use ui_bench::metrics::{percentile, usage, StreamEnd};
+use ui_bench::metrics::{delivery, percentile, usage, StreamEnd};
 
 fn trace(samples: &[(u64, u64, u64)]) -> Trace {
     let mut trace = Trace::new(TraceHeader::new(
@@ -206,6 +206,22 @@ fn counts_distinct_presentations_and_times_the_correct_release_when_frames_merge
     assert_eq!(result.elapsed_ms, 27.0);
     assert_eq!(result.final_update_ms(), 6.0);
     assert_eq!(result.intervals().collect::<Vec<_>>(), [20.0]);
+}
+
+#[test]
+fn pools_request_deadlines_across_trials_but_computes_cpu_cost_per_trial() {
+    let (trace, capture) = updates(&[1, 1, 3]);
+    let mut merged = ui_bench::metrics::frames(&trace, capture, 0, 3, 25.0).unwrap();
+    let (trace, capture) = updates(&[1, 2, 3]);
+    let mut complete = ui_bench::metrics::frames(&trace, capture, 0, 3, 30.0).unwrap();
+    merged.input_to_present_us = vec![4166, 4167];
+    complete.input_to_present_us = vec![8333, 8334, 3000];
+    let summary = delivery(240, [(&merged, 100.0), (&complete, 50.0)]).unwrap();
+    assert_eq!(summary.requested, 6);
+    assert_eq!(summary.displayed, 5);
+    assert_eq!(summary.within_one_period, 2);
+    assert_eq!(summary.within_two_periods, 4);
+    assert!((summary.median_cpu_ms_per_update - 9.25).abs() < 1e-8);
 }
 
 #[test]

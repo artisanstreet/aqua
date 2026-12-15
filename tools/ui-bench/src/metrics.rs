@@ -165,6 +165,46 @@ impl Frames {
     }
 }
 
+#[derive(Serialize)]
+pub struct Delivery {
+    pub requested: usize,
+    pub displayed: usize,
+    pub within_one_period: usize,
+    pub within_two_periods: usize,
+    pub median_cpu_ms_per_update: f64,
+}
+
+pub fn delivery<'a>(
+    hz: u32,
+    streams: impl IntoIterator<Item = (&'a Frames, f64)>,
+) -> Result<Delivery> {
+    ensure!(hz > 0, "refresh rate must be positive");
+    let first = 1_000_000 / u64::from(hz);
+    let second = 2_000_000 / u64::from(hz);
+    let mut requested = 0;
+    let mut displayed = 0;
+    let mut within_one_period = 0;
+    let mut within_two_periods = 0;
+    let mut costs = Vec::new();
+    for (stream, cpu_percent) in streams {
+        requested += stream.requested as usize;
+        displayed += stream.samples.len();
+        costs.push(10.0 * cpu_percent / stream.fps());
+        for &time in &stream.input_to_present_us {
+            within_one_period += usize::from(time <= first);
+            within_two_periods += usize::from(time <= second);
+        }
+    }
+    ensure!(requested > 0, "no sustained input to measure");
+    Ok(Delivery {
+        requested,
+        displayed,
+        within_one_period,
+        within_two_periods,
+        median_cpu_ms_per_update: percentile(costs, 0.5),
+    })
+}
+
 pub fn frames(
     trace: &Trace,
     capture: FrameCapture,

@@ -2,11 +2,12 @@ use crate::{measure::Trial, Args, Framework, Run};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use ui_bench::metrics::percentile;
+use ui_bench::metrics::{delivery, percentile};
 
 const CAPTURE: &str = match option_env!("UI_BENCH_PRESENTATION_CAPTURE") {
     Some(_) => "synchronous",
@@ -150,6 +151,12 @@ fn save_run(args: &Args, trials: &[Trial], sizes: &[Size]) -> Result<()> {
     writeln!(report, "| Framework | Startup ms | Idle PSS MiB | Active PSS MiB | Idle CPU % | Active CPU % | Updates/s | Shipped MiB | .tar.gz MiB |")?;
     writeln!(report, "|---|---:|---:|---:|---:|---:|---:|---:|---:|")?;
     let mut timing = String::from("| Framework | P95 startup ms | Click to commit ms | Click to display ms | P95 click ms | P95 frame gap ms | Final update ms | Skipped % | Late wakes % |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    let period = 1000.0 / f64::from(args.hz);
+    let mut deadlines = format!(
+        "| Framework | CPU ms/update | Shown / requested | By {period:.2} ms | By {:.2} ms |\n|---|---:|---:|---:|---:|\n",
+        2.0 * period
+    );
+    let mut deliveries = BTreeMap::new();
     for size in sizes {
         let framework = size.framework;
         let rows = trials
@@ -194,8 +201,24 @@ fn save_run(args: &Args, trials: &[Trial], sizes: &[Size]) -> Result<()> {
             100.0 * rows.iter().map(|r| r.late_wakes).sum::<u64>() as f64
                 / rows.iter().map(|r| r.wakes).sum::<u64>() as f64,
         )?;
+        let summary = delivery(
+            args.hz,
+            rows.iter().map(|row| (&row.stream, row.active.cpu_percent)),
+        )?;
+        writeln!(
+            deadlines,
+            "| {} | {:.2} | {} / {} | {:.1}% | {:.1}% |",
+            framework.name(),
+            summary.median_cpu_ms_per_update,
+            summary.displayed,
+            summary.requested,
+            100.0 * summary.within_one_period as f64 / summary.requested as f64,
+            100.0 * summary.within_two_periods as f64 / summary.requested as f64,
+        )?;
+        deliveries.insert(framework.name(), summary);
     }
-    writeln!(report, "\n{timing}")?;
+    writeln!(report, "\n{timing}\n{deadlines}")?;
+    writeln!(report, "The deadlines cover one and two refresh periods from button release. Percentages include all requested updates across trials, including skips. CPU ms/update is the median trial estimate from active CPU use and visible updates per second.\n")?;
     let cpu = fs::read_to_string("/proc/cpuinfo")?
         .lines()
         .find_map(|line| {
@@ -228,7 +251,7 @@ fn save_run(args: &Args, trials: &[Trial], sizes: &[Size]) -> Result<()> {
     writeln!(report, "After the desktop settings portal responds, startup runs from process launch to the first presentation with verified content. {profile} Each round starts new processes and rotates which framework starts first.\n")?;
     writeln!(report, "Each trial idles for {} ms and measures {} individual clicks. Each response must appear before the next click. The sustained test then sends {} clicks per second for {} seconds. Latency begins at button release. Updates/s counts distinct displayed samples and includes time to drain queued work. Final update measures the delay from the last release to its displayed result. Skipped updates never appeared as distinct frames. Late wakes measure how often the compositor missed a deadline by over 2 ms.\n", args.idle_ms, args.clicks, args.hz, args.seconds)?;
     writeln!(report, "The tables show trial medians, pooled click and frame percentiles, and the fraction of all late wakes. Every 100 ms the runner samples the program and its descendants. Proportional set size (PSS) divides each shared page among processes using it. CPU uses 100% per logical core. Sizes cover files shipped with the program, including Electron’s runtime and excluding system libraries such as WebKitGTK. The JSON includes per-frame timings, summed RSS, peak memory, swap and process counts.")?;
-    let data = json!({ "args": args, "capture": CAPTURE, "cpu": cpu, "kernel": kernel, "rust": rust, "revision": revision, "vulkan": devices, "sizes": sizes, "trials": trials });
+    let data = json!({ "args": args, "capture": CAPTURE, "cpu": cpu, "kernel": kernel, "rust": rust, "revision": revision, "vulkan": devices, "sizes": sizes, "delivery": deliveries, "trials": trials });
     fs::write(
         args.out.join("measurements.json"),
         serde_json::to_vec(&data)?,

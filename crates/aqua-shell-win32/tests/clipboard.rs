@@ -9,6 +9,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
 };
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 
 const GDI_BITMAP: u32 = 2;
 const GDI_METAFILE: u32 = 3;
@@ -129,4 +130,82 @@ fn text_round_trips_and_the_previous_clipboard_comes_back() {
     assert_eq!(after.formats, saved.formats, "clipboard was not restored");
     owner.destroy();
     outcome.expect("roundtrip");
+}
+
+fn set_raw_unicode_clipboard(owner: HWND, bytes: &[u8]) {
+    assert!(
+        open_clipboard(owner),
+        "clipboard busy while setting raw bytes"
+    );
+    unsafe {
+        EmptyClipboard().expect("EmptyClipboard");
+        let global = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).expect("GlobalAlloc");
+        if !bytes.is_empty() {
+            let ptr = GlobalLock(global) as *mut u8;
+            assert!(!ptr.is_null(), "GlobalLock returned null");
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len());
+            let _ = GlobalUnlock(global);
+        }
+        if let Err(e) = SetClipboardData(u32::from(CF_UNICODETEXT.0), Some(HANDLE(global.0))) {
+            let _ = GlobalFree(Some(global));
+            let _ = CloseClipboard();
+            panic!("SetClipboardData failed: {e:?}");
+        }
+        let _ = CloseClipboard();
+    }
+}
+
+#[test]
+fn malformed_unicode_clipboard_buffers_are_bounded() {
+    let owner = Window::create(&WindowOptions {
+        visible: false,
+        ..Default::default()
+    })
+    .expect("owner");
+    let hwnd = HWND(owner.raw_hwnd() as *mut _);
+    let Some(saved) = snapshot(hwnd) else {
+        eprintln!(
+            "skipped: clipboard is denied or holds formats that cannot be restored byte for byte"
+        );
+        owner.destroy();
+        return;
+    };
+    let outcome = std::panic::catch_unwind(|| {
+        // Non-NUL-terminated UTF-16LE buffer ("AB").
+        set_raw_unicode_clipboard(hwnd, &[0x41, 0x00, 0x42, 0x00]);
+        assert_eq!(
+            clipboard::get_text().expect("get").as_deref(),
+            Some("AB"),
+            "non-NUL-terminated buffer should be bounded by GlobalSize"
+        );
+
+        // Odd-byte non-NUL-terminated UTF-16LE buffer ("AB" + trailing odd byte).
+        set_raw_unicode_clipboard(hwnd, &[0x41, 0x00, 0x42, 0x00, 0x43]);
+        assert_eq!(
+            clipboard::get_text().expect("get").as_deref(),
+            Some("AB"),
+            "trailing odd byte should be ignored"
+        );
+
+        // 1-byte buffer (< 2 bytes -> max_units == 0).
+        set_raw_unicode_clipboard(hwnd, &[0x41]);
+        assert_eq!(
+            clipboard::get_text().expect("get").as_deref(),
+            Some(""),
+            "1-byte buffer should return empty string without out-of-bounds read"
+        );
+
+        // Buffer with embedded NUL followed by more UTF-16 units ("A\0B").
+        set_raw_unicode_clipboard(hwnd, &[0x41, 0x00, 0x00, 0x00, 0x42, 0x00]);
+        assert_eq!(
+            clipboard::get_text().expect("get").as_deref(),
+            Some("A"),
+            "scan should stop at the first NUL terminator"
+        );
+    });
+    restore(hwnd, &saved);
+    let after = snapshot(hwnd).expect("restored snapshot");
+    assert_eq!(after.formats, saved.formats, "clipboard was not restored");
+    owner.destroy();
+    outcome.expect("malformed buffers");
 }

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use aqua_media::decode::{pixel_count, MediaError};
 
 #[derive(Debug)]
@@ -48,14 +50,28 @@ impl MonochromeImage {
         self.bits.len()
     }
 
-    pub(crate) fn expand(&self, ink: [u8; 4]) -> Vec<u8> {
+    pub(crate) fn expand_into(&self, ink: [u8; 4], rgba: &mut [u8]) {
         let palette = [[0; 4], ink];
-        let mut rgba = vec![0; self.width as usize * self.height as usize * 4];
         for (chunk, byte) in rgba.chunks_mut(32).zip(&self.bits) {
             for (bit, pixel) in chunk.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 *pixel = palette[usize::from((byte >> bit) & 1)];
             }
         }
+    }
+
+    pub(crate) fn expand(&self, ink: [u8; 4]) -> Vec<u8> {
+        let mut rgba = vec![0; self.width as usize * self.height as usize * 4];
+        self.expand_into(ink, &mut rgba);
+        rgba
+    }
+
+    pub(crate) fn expand_arc(&self, ink: [u8; 4]) -> Arc<[u8]> {
+        let len = self.width as usize * self.height as usize * 4;
+        let mut rgba: Arc<[u8]> = std::iter::repeat_n(0u8, len).collect();
+        self.expand_into(
+            ink,
+            Arc::get_mut(&mut rgba).expect("invariant: a freshly collected Arc is unique"),
+        );
         rgba
     }
 }

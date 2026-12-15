@@ -178,3 +178,36 @@ fn preview_sequences_play_each_format_at_its_authored_cadence() {
         assert_eq!(animation.sample(Duration::from_millis(600)).frame, 0);
     }
 }
+
+#[test]
+fn whole_frames_and_shared_rgba_share_arc_buffers_without_copying() {
+    use std::sync::Arc;
+
+    let raw: Arc<[u8]> = Arc::from([10, 20, 30, 255, 40, 50, 60, 255]);
+    let image = DecodedImage::from_shared_rgba(2, 1, Arc::clone(&raw)).unwrap();
+    assert!(Arc::ptr_eq(&raw, &image.shared_pixels()));
+    assert!(matches!(
+        DecodedImage::from_shared_rgba(2, 1, Arc::from([0; 4])),
+        Err(MediaError::Decode(_))
+    ));
+    assert!(matches!(
+        DecodedImage::from_shared_rgba(0, 1, Arc::from([])),
+        Err(MediaError::Decode(_))
+    ));
+
+    let animation = Animation::from(
+        DecodedAnimation::new(
+            vec![AnimationFrame {
+                image,
+                delay: Duration::from_millis(16),
+            }],
+            AnimationLoops::Infinite,
+        )
+        .unwrap(),
+    );
+    let first = animation.frames()[0].rgba();
+    let second = animation.frames()[0].rgba();
+    assert!(Arc::ptr_eq(&raw, &first));
+    assert!(Arc::ptr_eq(&first, &second));
+    assert!(Arc::ptr_eq(&raw, &animation.first().shared_pixels()));
+}

@@ -277,3 +277,55 @@ fn video_frames_share_the_animation_reserve_without_lending_it_to_stills() {
     drop(still);
     assert_eq!(assets.stats().decoded_bytes, 0);
 }
+
+#[test]
+fn still_and_video_uploads_share_decoded_pixel_arc_without_copying() {
+    use aqua::{px, ui, Instant as AquaInstant, ManagedUiApp, Style, UiApp};
+    use aqua_text::{SharedFonts, SharedRuns};
+
+    let still_bytes: Arc<[u8]> = Arc::from([255, 0, 0, 255, 0, 255, 0, 255]);
+    let still_image = DecodedImage::from_shared_rgba(2, 1, Arc::clone(&still_bytes)).unwrap();
+    let poster_bytes: Arc<[u8]> = Arc::from([10, 20, 30, 255, 40, 50, 60, 255]);
+    let poster_image = DecodedImage::from_shared_rgba(2, 1, Arc::clone(&poster_bytes)).unwrap();
+    let next_bytes: Arc<[u8]> = Arc::from([70, 80, 90, 255, 100, 110, 120, 255]);
+    let next_image = DecodedImage::from_shared_rgba(2, 1, Arc::clone(&next_bytes)).unwrap();
+
+    let assets = ImageAssets::default();
+    let still = assets.insert(still_image).unwrap();
+    let mut video = assets.video_surface(poster_image).unwrap();
+    let video_handle = video.image();
+
+    let mut ui = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    ui.mount(|_| {
+        ui::Container::new()
+            .child(
+                ui::Media::new(still.clone())
+                    .style(Style::new().width(px(2.0)).height(px(1.0)))
+                    .build(),
+            )
+            .child(
+                ui::Media::new(video_handle.clone())
+                    .style(Style::new().width(px(2.0)).height(px(1.0)))
+                    .build(),
+            )
+            .build()
+    })
+    .unwrap();
+    ui.set_viewport(16.0, 16.0, 1.0);
+    crate::support::frame(&mut ui, AquaInstant::ZERO);
+
+    let mut app = ManagedUiApp::new(ui, assets);
+    let initial = app.synchronize_images(AquaInstant::ZERO).unwrap();
+    assert_eq!(initial.len(), 2);
+    assert!(initial
+        .iter()
+        .any(|frame| Arc::ptr_eq(&frame.rgba, &still_bytes)));
+    assert!(initial
+        .iter()
+        .any(|frame| Arc::ptr_eq(&frame.rgba, &poster_bytes)));
+
+    video.replace(next_image).unwrap();
+    let updated = app.synchronize_images(AquaInstant::ZERO).unwrap();
+    assert_eq!(updated.len(), 1);
+    assert!(Arc::ptr_eq(&updated[0].rgba, &next_bytes));
+}

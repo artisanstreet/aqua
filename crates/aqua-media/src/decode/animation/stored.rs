@@ -158,15 +158,40 @@ impl Frame {
 
     pub fn rgba(&self) -> Arc<[u8]> {
         match &self.pixels {
-            Pixels::Whole(image) => Arc::from(image.pixels()),
+            Pixels::Whole(image) => image.shared_pixels(),
             Pixels::Shared { blocks, tail, .. } => {
-                let mut bytes = Vec::with_capacity(blocks.len() * size_of::<Block>() + tail.len());
+                let len = blocks.len() * size_of::<Block>() + tail.len();
+                let mut bytes: Arc<[u8]> = std::iter::repeat_n(0u8, len).collect();
+                let dst =
+                    Arc::get_mut(&mut bytes).expect("invariant: a freshly collected Arc is unique");
+                let mut offset = 0;
                 for block in blocks {
-                    bytes.extend_from_slice(block.as_slice());
+                    let end = offset + size_of::<Block>();
+                    dst[offset..end].copy_from_slice(block.as_slice());
+                    offset = end;
                 }
-                bytes.extend_from_slice(tail);
-                bytes.into()
+                dst[offset..].copy_from_slice(tail);
+                bytes
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_frame_with_zero_blocks_copies_tail_cleanly() {
+        let frame = Frame {
+            delay: Duration::from_millis(16),
+            pixels: Pixels::Shared {
+                width: 2,
+                height: 1,
+                blocks: Box::new([]),
+                tail: Box::from([1, 2, 3, 4, 5, 6, 7, 8]),
+            },
+        };
+        assert_eq!(frame.rgba().as_ref(), &[1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }

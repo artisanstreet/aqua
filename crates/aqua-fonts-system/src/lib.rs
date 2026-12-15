@@ -162,6 +162,8 @@ pub struct FontDatabase {
     records: Vec<Record>,
     fingerprints: HashMap<ID, Option<FaceFingerprint>>,
     configured: Vec<(Generic, Vec<String>)>,
+    #[cfg(target_os = "linux")]
+    pending: Option<std::thread::JoinHandle<Self>>,
 }
 
 pub fn read_cache_file(path: impl AsRef<Path>) -> Option<Vec<u8>> {
@@ -330,6 +332,8 @@ impl FontDatabase {
             records: Vec::new(),
             fingerprints: HashMap::new(),
             configured: Vec::new(),
+            #[cfg(target_os = "linux")]
+            pending: None,
         }
     }
 
@@ -339,7 +343,25 @@ impl FontDatabase {
         database
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn prefetch_system(&mut self) {
+        if self.pending.is_none() && self.records.is_empty() {
+            self.pending = std::thread::Builder::new()
+                .name("aqua-fonts".into())
+                .spawn(Self::system)
+                .ok();
+        }
+    }
+
     pub fn load_system(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(worker) = self.pending.take()
+            && self.records.is_empty()
+            && let Ok(database) = worker.join()
+        {
+            *self = database;
+            return;
+        }
         let found = discovery::discover();
         for path in &found.files {
             let _ = self.load_file(path);

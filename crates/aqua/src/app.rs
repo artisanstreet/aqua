@@ -315,8 +315,10 @@ impl Prepared {
         if resolved.runtime.headless {
             return run_headless_one_frame(&mut ui, &resolved);
         }
-        // On loop failure the running host drops with the loop, and
-        // `UiApp::drop` funnels into `dispose` (scopes + views + runs).
+        #[cfg(target_os = "linux")]
+        if ui.tree().has_text() {
+            aqua.fonts().lock().prefetch_system_fonts();
+        }
         aqua.run(crate::images::ManagedUiApp::new(ui, images))
             .map_err(Error::Runtime)?;
         Ok(())

@@ -2415,6 +2415,13 @@ impl UiTree {
     }
 
     #[must_use]
+    pub fn has_text(&self) -> bool {
+        self.nodes.iter().any(
+            |(_, record)| matches!(&record.kind, NodeKind::Text(text) if !text.text().is_empty()),
+        )
+    }
+
+    #[must_use]
     pub fn footprint(&self) -> TreeFootprint {
         TreeFootprint {
             nodes: self.nodes.len(),

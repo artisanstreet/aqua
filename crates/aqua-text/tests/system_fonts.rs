@@ -121,6 +121,32 @@ mod linux {
         );
     }
 
+    fn prefetched_faces_keep_fontconfig_priorities_and_late_app_fonts(_: &mut FontManager) {
+        let mut fonts = FontManager::new_lazy();
+        fonts.prefetch_system_fonts();
+        fonts.prefetch_system_fonts();
+        a_character_the_primary_lacks_falls_back_in_fontconfig_order(&mut fonts);
+        bold_sans_serif_text_uses_the_configured_familys_bold_face(&mut fonts);
+
+        let mut fonts = FontManager::new_lazy();
+        fonts.prefetch_system_fonts();
+        let local = FixtureFont::new("App Sans").ascii();
+        fonts.load_font_bytes(local.build());
+        let style = TextStyle {
+            families: vec![FontFamily::Named("App Sans".into())],
+            ..TextStyle::default()
+        };
+        assert_eq!(
+            face_of(&mut fonts, "a", &style, 'a'),
+            local.postscript_name()
+        );
+        a_character_the_primary_lacks_falls_back_in_fontconfig_order(&mut fonts);
+        assert_eq!(
+            face_of(&mut fonts, "a", &style, 'a'),
+            local.postscript_name()
+        );
+    }
+
     fn an_emoji_falls_back_to_the_configured_emoji_family(fonts: &mut FontManager) {
         let text = format!("a{EMOJI}");
         assert_eq!(
@@ -144,7 +170,11 @@ mod linux {
             std::env::remove_var("AQUA_FONT_DIRS");
         }
         let mut fonts = FontManager::new();
-        let cases: [Case; 5] = [
+        let cases: [Case; 6] = [
+            (
+                "prefetched_faces_keep_fontconfig_priorities_and_late_app_fonts",
+                prefetched_faces_keep_fontconfig_priorities_and_late_app_fonts,
+            ),
             (
                 "sans_serif_text_uses_the_configured_family_rather_than_a_built_in_favourite",
                 sans_serif_text_uses_the_configured_family_rather_than_a_built_in_favourite,

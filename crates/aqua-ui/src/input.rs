@@ -517,14 +517,21 @@ struct ExternalFileDragSession {
     target: Option<NodeId>,
 }
 
+struct InputListenerEntry {
+    kind: InputKind,
+    phase: EventPhase,
+    callback: InputCallback,
+}
+
 #[derive(Default)]
 pub(crate) struct InputRouter {
-    listeners: HashMap<(NodeId, InputKind, EventPhase), InputCallback>,
+    listeners: HashMap<NodeId, Vec<InputListenerEntry>>,
     captures: HashMap<u64, NodeId>,
     hovered: Vec<NodeId>,
     cursors: HashMap<NodeId, CursorIcon>,
     shortcuts: HashMap<NodeId, Vec<Shortcut>>,
-    accelerators: Vec<(NodeId, Shortcut)>,
+    accelerators: HashMap<NodeId, Vec<(u64, Shortcut)>>,
+    next_accelerator_order: u64,
     modifiers: Modifiers,
     bound: HashMap<NodeId, Vec<BoundInput>>,
     last_pointer: Option<PointerEvent>,
@@ -537,14 +544,37 @@ impl InputRouter {
         self.modifiers
     }
 
+    fn remove_listener(&mut self, node: NodeId, kind: InputKind, phase: EventPhase) {
+        if let Some(list) = self.listeners.get_mut(&node) {
+            list.retain(|entry| entry.kind != kind || entry.phase != phase);
+            if list.is_empty() {
+                self.listeners.remove(&node);
+            }
+        }
+    }
+
     pub(crate) fn remove_node(&mut self, node: NodeId) {
-        self.listeners.retain(|(id, _, _), _| *id != node);
-        self.captures.retain(|_, id| *id != node);
-        self.hovered.retain(|id| *id != node);
-        self.cursors.remove(&node);
-        self.shortcuts.remove(&node);
-        self.accelerators.retain(|(owner, _)| *owner != node);
-        self.bound.remove(&node);
+        if !self.listeners.is_empty() {
+            self.listeners.remove(&node);
+        }
+        if !self.captures.is_empty() {
+            self.captures.retain(|_, id| *id != node);
+        }
+        if !self.hovered.is_empty() {
+            self.hovered.retain(|id| *id != node);
+        }
+        if !self.cursors.is_empty() {
+            self.cursors.remove(&node);
+        }
+        if !self.shortcuts.is_empty() {
+            self.shortcuts.remove(&node);
+        }
+        if !self.accelerators.is_empty() {
+            self.accelerators.remove(&node);
+        }
+        if !self.bound.is_empty() {
+            self.bound.remove(&node);
+        }
     }
 }
 
@@ -598,11 +628,17 @@ impl UiTree {
 
     pub(crate) fn bind_accelerator(&mut self, node: NodeId, shortcut: Shortcut) {
         self.invalidate_bindings(node);
-        self.input.accelerators.push((node, shortcut));
+        let order = self.input.next_accelerator_order;
+        self.input.next_accelerator_order = order.wrapping_add(1);
+        self.input
+            .accelerators
+            .entry(node)
+            .or_default()
+            .push((order, shortcut));
     }
 
     pub fn clear_input_bindings(&mut self, node: NodeId) {
-        self.input.accelerators.retain(|(owner, _)| *owner != node);
+        self.input.accelerators.remove(&node);
         let Some(bindings) = self.input.bound.remove(&node) else {
             return;
         };
@@ -630,7 +666,7 @@ impl UiTree {
         for binding in bindings {
             match binding {
                 BoundInput::Listener(kind, phase) => {
-                    self.input.listeners.remove(&(node, kind, phase));
+                    self.input.remove_listener(node, kind, phase);
                 }
                 BoundInput::Cursor => {
                     self.input.cursors.remove(&node);
@@ -704,12 +740,24 @@ impl UiTree {
         if let Some(bound) = self.input.bound.get_mut(&node) {
             bound.retain(|binding| *binding != BoundInput::Listener(kind, phase));
         }
-        self.input.listeners.insert((node, kind, phase), callback);
+        let list = self.input.listeners.entry(node).or_default();
+        if let Some(existing) = list
+            .iter_mut()
+            .find(|entry| entry.kind == kind && entry.phase == phase)
+        {
+            existing.callback = callback;
+        } else {
+            list.push(InputListenerEntry {
+                kind,
+                phase,
+                callback,
+            });
+        }
         true
     }
 
     pub fn remove_input_listener(&mut self, node: NodeId, kind: InputKind, phase: EventPhase) {
-        self.input.listeners.remove(&(node, kind, phase));
+        self.input.remove_listener(node, kind, phase);
     }
 
     pub fn set_cursor(&mut self, node: NodeId, cursor: CursorIcon) -> bool {
@@ -906,12 +954,11 @@ fn route(
             if (!cancel && tree.is_disabled(node)) || !allowed(tree, node) {
                 continue;
             }
-            let Some(callback) = tree
-                .input
-                .listeners
-                .get(&(node, input.kind(), phase))
-                .cloned()
-            else {
+            let Some(callback) = tree.input.listeners.get(&node).and_then(|list| {
+                list.iter()
+                    .find(|entry| entry.kind == input.kind() && entry.phase == phase)
+                    .map(|entry| entry.callback.clone())
+            }) else {
                 continue;
             };
             let bounds = visual_bounds(tree, node).unwrap_or(Rect::ZERO);
@@ -1685,14 +1732,21 @@ pub fn route_input(
                 tree.input
                     .accelerators
                     .iter()
-                    .rev()
-                    .copied()
-                    .find(|(node, binding)| {
-                        matches(binding)
-                            && allowed(tree, *node)
-                            && !tree.is_disabled(*node)
-                            && !tree.is_access_hidden(*node)
+                    .filter_map(|(&node, list)| {
+                        if !allowed(tree, node)
+                            || tree.is_disabled(node)
+                            || tree.is_access_hidden(node)
+                        {
+                            return None;
+                        }
+                        list.iter()
+                            .rev()
+                            .copied()
+                            .find(|(_, binding)| matches(binding))
+                            .map(|(order, binding)| (order, node, binding))
                     })
+                    .max_by_key(|(order, _, _)| *order)
+                    .map(|(_, node, binding)| (node, binding))
             });
         if let Some((node, shortcut)) = shortcut
             && dispatch_action_allowed(

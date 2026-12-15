@@ -654,6 +654,7 @@ enum CanvasPainter {
 struct RegisteredCanvasPainter {
     callback: CanvasPainter,
     token: Rc<()>,
+    refs: usize,
 }
 
 struct DeferredCanvasAction {
@@ -1378,9 +1379,9 @@ pub struct UiTree {
     observed_version: std::cell::Cell<Option<u64>>,
     /// Next canvas painter id.
     next_painter: u64,
-    /// Action callbacks by (node, action kind).
-    actions: HashMap<(RawId, ActionKind), ActionCallback>,
-    bound_actions: HashSet<(RawId, ActionKind)>,
+    /// Action callbacks indexed by owner node.
+    actions: HashMap<RawId, Vec<(ActionKind, ActionCallback)>>,
+    bound_actions: HashMap<RawId, Vec<ActionKind>>,
     /// Armed press per pointer contact: contact id → activatable node.
     /// Set on primary down, consumed on up/cancel. Cleared when the node is
     /// removed or the window loses focus, so a stale arm can never fire.
@@ -1536,7 +1537,7 @@ impl UiTree {
             observed_version: std::cell::Cell::new(None),
             next_painter: 1,
             actions: HashMap::new(),
-            bound_actions: HashSet::new(),
+            bound_actions: HashMap::new(),
             press_captures: HashMap::new(),
             press_sources: HashMap::new(),
             layout_version: 0,
@@ -2270,8 +2271,18 @@ impl UiTree {
         if !self.nodes.contains(node.raw()) {
             return false;
         }
-        self.bound_actions.remove(&(node.raw(), kind));
-        self.actions.insert((node.raw(), kind), cb);
+        if let Some(bound) = self.bound_actions.get_mut(&node.raw()) {
+            bound.retain(|existing| *existing != kind);
+            if bound.is_empty() {
+                self.bound_actions.remove(&node.raw());
+            }
+        }
+        let entries = self.actions.entry(node.raw()).or_default();
+        if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| *k == kind) {
+            *existing = cb;
+        } else {
+            entries.push((kind, cb));
+        }
         true
     }
 
@@ -2283,20 +2294,36 @@ impl UiTree {
     ) {
         if self.set_action_callback(node, kind, callback) {
             self.invalidate_bindings(node);
-            self.bound_actions.insert((node.raw(), kind));
+            let bound = self.bound_actions.entry(node.raw()).or_default();
+            if !bound.contains(&kind) {
+                bound.push(kind);
+            }
         }
     }
 
     pub(crate) fn retain_bound_actions(&mut self, node: NodeId, kinds: &[ActionKind]) {
-        let stale: Vec<_> = self
-            .bound_actions
-            .iter()
-            .copied()
-            .filter(|(raw, kind)| *raw == node.raw() && !kinds.contains(kind))
-            .collect();
-        for key in stale {
-            self.bound_actions.remove(&key);
-            self.actions.remove(&key);
+        let Some(bound) = self.bound_actions.get_mut(&node.raw()) else {
+            return;
+        };
+        let mut stale: Vec<ActionKind> = Vec::new();
+        bound.retain(|kind| {
+            if kinds.contains(kind) {
+                true
+            } else {
+                stale.push(*kind);
+                false
+            }
+        });
+        if bound.is_empty() {
+            self.bound_actions.remove(&node.raw());
+        }
+        if !stale.is_empty()
+            && let Some(entries) = self.actions.get_mut(&node.raw())
+        {
+            entries.retain(|(kind, _)| !stale.contains(kind));
+            if entries.is_empty() {
+                self.actions.remove(&node.raw());
+            }
         }
     }
 
@@ -2304,7 +2331,9 @@ impl UiTree {
     /// Callbacks run during dispatch and cannot reenter the tree; hosts route
     /// follow-up mutations back through [`UiTree::push_command`].
     pub fn fire_action(&self, event: ActionEvent) {
-        if let Some(cb) = self.actions.get(&(event.node.raw(), event.kind)) {
+        if let Some(entries) = self.actions.get(&event.node.raw())
+            && let Some((_, cb)) = entries.iter().find(|(kind, _)| *kind == event.kind)
+        {
             cb(event);
         }
     }
@@ -2312,7 +2341,9 @@ impl UiTree {
     /// Whether `(node, kind)` has a registered callback.
     #[must_use]
     pub fn has_action(&self, node: NodeId, kind: ActionKind) -> bool {
-        self.actions.contains_key(&(node.raw(), kind))
+        self.actions
+            .get(&node.raw())
+            .is_some_and(|entries| entries.iter().any(|(k, _)| *k == kind))
     }
 
     /// Whether the node or any ancestor is disabled. Disabled subtrees block
@@ -2833,6 +2864,7 @@ impl UiTree {
         let mut out: Vec<Option<NodeId>> = Vec::with_capacity(children.len());
         let mut unkeyed_cursor = 0;
         let mut pending: Vec<NodeSpec> = Vec::new();
+        let mut evicted: Vec<NodeId> = Vec::new();
         for spec in children {
             let reuse = match spec.key {
                 Some(k) => by_key.remove(&k),
@@ -2866,11 +2898,11 @@ impl UiTree {
                     out.push(Some(id));
                 }
                 _ => {
-                    // Fresh or kind-changed: drop the stale node now so its
-                    // slot (and any per-row scope keyed to it) disposes
-                    // before the replacement mounts.
+                    // Fresh or kind-changed: schedule the stale node for batch
+                    // removal before replacements mount so its slot (and any
+                    // per-row scope keyed to it) disposes first.
                     if let Some(stale) = reuse {
-                        self.remove(stale);
+                        evicted.push(stale);
                         if let Some(&i) = old_index.get(&stale.raw()) {
                             reused[i] = true; // accounted for; do not drop again
                         }
@@ -2887,9 +2919,12 @@ impl UiTree {
                 if self.exiting.contains(id) || self.begin_exit(*id) {
                     lingering.push(*id);
                 } else {
-                    self.remove(*id);
+                    evicted.push(*id);
                 }
             }
+        }
+        if !evicted.is_empty() {
+            self.remove_children_batch(parent, &evicted);
         }
         // Build fresh nodes in order via a draining iterator (the old
         // `pending.remove(0)` was `O(n^2)` for large inserts).
@@ -2921,21 +2956,22 @@ impl UiTree {
             return content;
         }
         if let Some(&pt) = self.tmap.get(&parent.raw()) {
-            let attached: Vec<taffy::NodeId> = self
-                .get(parent)
-                .map(|r| r.children.clone())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|id| self.tmap.get(&id.raw()).copied())
-                .collect();
-            for ct in attached {
-                self.detach_child(pt, ct);
+            let mut next_children: Vec<taffy::NodeId> = Vec::with_capacity(built.len());
+            if !self.hoist_guards.is_empty() {
+                for &(guard_parent, guard) in &self.hoist_guards {
+                    if guard_parent == pt {
+                        next_children.push(guard);
+                    }
+                }
             }
             for id in &built {
                 if let Some(&ct) = self.tmap.get(&id.raw()) {
-                    self.taffy.add_child(pt, ct).expect("taffy reorder append");
+                    next_children.push(ct);
                 }
             }
+            self.taffy
+                .set_children(pt, &next_children)
+                .expect("taffy reorder set_children");
         }
         for &id in &built {
             if let Some(rec) = self.nodes.get_mut(id.raw()) {
@@ -3086,17 +3122,22 @@ impl UiTree {
             }
             NodeKind::Canvas(c) => {
                 let incoming = c.painter;
-                let replaced = self.nodes.get_mut(id.raw()).and_then(|rec| {
+                let previous = self.nodes.get_mut(id.raw()).and_then(|rec| {
                     let previous = match &rec.kind {
                         NodeKind::Canvas(previous) => previous.painter,
                         _ => None,
                     };
                     rec.kind = NodeKind::Canvas(c);
                     rec.dirty_paint = true;
-                    previous.filter(|previous| Some(*previous) != incoming)
+                    previous
                 });
-                if let Some(painter) = replaced {
-                    self.painters.remove(&painter);
+                if previous != incoming {
+                    if let Some(next) = incoming {
+                        self.retain_painter(next);
+                    }
+                    if let Some(prev) = previous {
+                        self.release_painter(prev);
+                    }
                 }
                 self.touch_paint(id);
             }
@@ -3165,6 +3206,10 @@ impl UiTree {
             .expect("taffy leaf insertion is infallible");
         let paint_slot = (!matches!(&kind, NodeKind::Box(_)) && paint != Paint::default())
             .then(|| Box::new(paint));
+        let initial_painter = match &kind {
+            NodeKind::Canvas(c) => c.painter,
+            _ => None,
+        };
         let id = NodeId::from_raw(self.nodes.insert(NodeRecord {
             plain_bindings: false,
             style_identity: None,
@@ -3186,6 +3231,9 @@ impl UiTree {
             key,
             semantics: NodeSemantics::default(),
         }));
+        if let Some(pid) = initial_painter {
+            self.retain_painter(pid);
+        }
         self.tmap.insert(id.raw(), tnode);
         if self
             .get(id)
@@ -3362,6 +3410,180 @@ impl UiTree {
         self.mark_layout_dirty(parent);
     }
 
+    fn retain_painter(&mut self, pid: u64) {
+        if let Some(entry) = self.painters.get_mut(&pid) {
+            entry.refs += 1;
+        }
+    }
+
+    fn release_painter(&mut self, pid: u64) {
+        if let Some(entry) = self.painters.get_mut(&pid) {
+            entry.refs = entry.refs.saturating_sub(1);
+            if entry.refs == 0 {
+                self.painters.remove(&pid);
+            }
+        }
+    }
+
+    fn teardown_node(
+        &mut self,
+        n: NodeId,
+        focus_fallback: Option<NodeId>,
+        stack: &mut Vec<NodeId>,
+    ) {
+        if self.focused == Some(n) {
+            self.focused = focus_fallback;
+        }
+        if !self.modal_scopes.is_empty() {
+            self.modal_scopes.retain(|scope| scope.node != n);
+        }
+        if let Some(rec) = self.nodes.get(n.raw()) {
+            stack.extend(rec.children.iter().copied());
+        }
+        if let Some(t) = self.tmap.remove(&n.raw()) {
+            let _ = self.taffy.remove(t);
+        }
+        if !self.portal_roots.is_empty() {
+            self.portal_roots.remove(&n);
+        }
+        if !self.exiting.is_empty() {
+            self.exiting.remove(&n);
+        }
+        if !self.access_hidden.is_empty() {
+            self.access_hidden.remove(&n);
+        }
+        if !self.portal_order.is_empty() {
+            self.portal_order.retain(|node| *node != n);
+        }
+        self.remove_interaction(n);
+        self.control_router.remove_node(n);
+        self.cancel_input_node(n);
+        self.text_index.candidates.remove(&n);
+        if self.text_index.viewport.remove(&n) {
+            self.text_index.revision = self.text_index.revision.wrapping_add(1);
+        }
+        if self.text_index.selection.remove(&n) {
+            self.text_index.selection_changes.insert(n);
+        }
+        if !self.region_layouts.is_empty() {
+            self.region_layouts.remove(&n);
+        }
+        if !self.pending_region_layouts.is_empty() {
+            self.pending_region_layouts.remove(&n);
+        }
+        self.update_log.forget(n);
+        if !self.layout_boundaries.is_empty() {
+            self.layout_boundaries.remove(&n);
+        }
+        if !self.pending_boundaries.is_empty() {
+            self.pending_boundaries.remove(&n);
+        }
+        if !self.regions.is_empty() {
+            self.regions.remove(&n);
+        }
+        if !self.paint_changes.is_empty() {
+            self.paint_changes.remove(&n);
+        }
+        if !self.own_paint_changes.is_empty() {
+            self.own_paint_changes.remove(&n);
+        }
+        if let Some(slot) = self
+            .emission_contexts
+            .borrow_mut()
+            .get_mut(n.raw().index as usize)
+        {
+            *slot = None;
+        }
+        self.rects.remove(&n.raw());
+        self.content.remove(&n.raw());
+        self.actions.remove(&n.raw());
+        self.prepaints.remove(&n.raw());
+        self.observers.remove(&n.raw());
+        self.bound_actions.remove(&n.raw());
+        if let Ok(rec) = self.nodes.remove(n.raw())
+            && let NodeKind::Canvas(canvas) = rec.kind
+            && let Some(pid) = canvas.painter
+        {
+            self.release_painter(pid);
+        }
+    }
+
+    pub(crate) fn remove_children_batch(&mut self, parent: NodeId, children: &[NodeId]) -> usize {
+        if children.is_empty() || !self.nodes.contains(parent.raw()) {
+            return 0;
+        }
+        let mut evicted_set: HashSet<RawId> = HashSet::with_capacity(children.len());
+        let mut roots: Vec<(NodeId, Option<NodeId>)> = Vec::with_capacity(children.len());
+        let mut any_out_of_flow = false;
+        let has_modal_scopes = !self.modal_scopes.is_empty();
+        for &child in children {
+            let Some(rec) = self.nodes.get(child.raw()) else {
+                continue;
+            };
+            if rec.parent != Some(parent) || !evicted_set.insert(child.raw()) {
+                continue;
+            }
+            any_out_of_flow |= rec.style.absolute.is_some();
+            let fallback = if has_modal_scopes {
+                self.removed_scope_restore(child).or(Some(parent))
+            } else {
+                Some(parent)
+            };
+            roots.push((child, fallback));
+        }
+        if roots.is_empty() {
+            return 0;
+        }
+        let previous_focus = self.focused;
+        if let Some(&pt) = self.tmap.get(&parent.raw()) {
+            let evicted_taffy: HashSet<taffy::NodeId> = roots
+                .iter()
+                .filter_map(|(child, _)| self.tmap.get(&child.raw()).copied())
+                .collect();
+            if !evicted_taffy.is_empty()
+                && let Ok(current) = self.taffy.children(pt)
+            {
+                let remaining: Vec<taffy::NodeId> = current
+                    .into_iter()
+                    .filter(|ct| !evicted_taffy.contains(ct))
+                    .collect();
+                let _ = self.taffy.set_children(pt, &remaining);
+                if any_out_of_flow && remaining.is_empty() {
+                    self.guard_hoisted_children(pt);
+                }
+            }
+        }
+        self.structure_changed();
+        if let Some(prec) = self.nodes.get_mut(parent.raw()) {
+            prec.children.retain(|c| !evicted_set.contains(&c.raw()));
+        }
+        self.mark_layout_dirty(parent);
+
+        let mut stack = Vec::with_capacity(roots.len());
+        for (root_child, focus_fallback) in &roots {
+            stack.push(*root_child);
+            while let Some(n) = stack.pop() {
+                self.teardown_node(n, *focus_fallback, &mut stack);
+            }
+        }
+        if let Some(focused) = self.focused
+            && !self.nodes.contains(focused.raw())
+        {
+            self.focused = Some(parent);
+        }
+        if !self.press_captures.is_empty() {
+            self.press_captures
+                .retain(|_, n| self.nodes.contains(n.raw()));
+        }
+        if previous_focus != self.focused {
+            self.focus_generation = self.focus_generation.wrapping_add(1);
+            self.pending_keyboard_activation = None;
+            self.link_focus = None;
+        }
+        self.queue_interaction_focus(previous_focus, self.focused);
+        roots.len()
+    }
+
     pub fn remove(&mut self, id: NodeId) -> bool {
         let Some(rec) = self.nodes.get(id.raw()) else {
             return false;
@@ -3393,81 +3615,20 @@ impl UiTree {
 
         let mut stack = vec![id];
         while let Some(n) = stack.pop() {
-            if self.focused == Some(n) {
-                self.focused = focus_fallback;
-            }
-            self.modal_scopes.retain(|scope| scope.node != n);
-            if let Some(rec) = self.nodes.get(n.raw()) {
-                stack.extend(rec.children.iter().copied());
-            }
-            if let Some(&t) = self.tmap.get(&n.raw()) {
-                let _ = self.taffy.remove(t);
-                self.tmap.remove(&n.raw());
-            }
-            self.portal_roots.remove(&n);
-            self.exiting.remove(&n);
-            self.access_hidden.remove(&n);
-            self.portal_order.retain(|node| *node != n);
-            self.remove_interaction(n);
-            self.control_router.remove_node(n);
-            self.cancel_input_node(n);
-            self.text_index.candidates.remove(&n);
-            if self.text_index.viewport.remove(&n) {
-                self.text_index.revision = self.text_index.revision.wrapping_add(1);
-            }
-            if self.text_index.selection.remove(&n) {
-                self.text_index.selection_changes.insert(n);
-            }
-            self.region_layouts.remove(&n);
-            self.pending_region_layouts.remove(&n);
-            self.update_log.forget(n);
-            self.layout_boundaries.remove(&n);
-            self.pending_boundaries.remove(&n);
-            self.regions.remove(&n);
-            self.paint_changes.remove(&n);
-            self.own_paint_changes.remove(&n);
-            if let Some(slot) = self
-                .emission_contexts
-                .borrow_mut()
-                .get_mut(n.raw().index as usize)
-            {
-                *slot = None;
-            }
-            self.rects.remove(&n.raw());
-            self.content.remove(&n.raw());
-            self.actions.retain(|(raw, _), _| *raw != n.raw());
-            self.prepaints.remove(&n.raw());
-            self.observers.remove(&n.raw());
-            self.bound_actions.retain(|(raw, _)| *raw != n.raw());
-            let _ = self.nodes.remove(n.raw());
+            self.teardown_node(n, focus_fallback, &mut stack);
         }
 
-        self.press_captures
-            .retain(|_, n| self.nodes.contains(n.raw()));
+        if !self.press_captures.is_empty() {
+            self.press_captures
+                .retain(|_, n| self.nodes.contains(n.raw()));
+        }
         if previous_focus != self.focused {
             self.focus_generation = self.focus_generation.wrapping_add(1);
             self.pending_keyboard_activation = None;
             self.link_focus = None;
         }
         self.queue_interaction_focus(previous_focus, self.focused);
-        self.gc_painters();
         true
-    }
-
-    /// Drop painters no live canvas node references.
-    fn gc_painters(&mut self) {
-        if self.painters.is_empty() {
-            return;
-        }
-        let mut used = std::collections::HashSet::new();
-        for (_, rec) in self.nodes.iter() {
-            if let NodeKind::Canvas(c) = &rec.kind
-                && let Some(p) = c.painter
-            {
-                used.insert(p);
-            }
-        }
-        self.painters.retain(|k, _| used.contains(k));
     }
 
     /// Effective paint for any node. Boxes preserve the legacy paint storage.
@@ -3756,11 +3917,16 @@ impl UiTree {
             self.next_painter += 1;
             p
         });
+        let refs = c
+            .painter
+            .and_then(|existing| self.painters.get(&existing).map(|entry| entry.refs))
+            .unwrap_or(1);
         self.painters.insert(
             pid,
             RegisteredCanvasPainter {
                 callback: paint,
                 token: Rc::new(()),
+                refs,
             },
         );
         if let Some(rec) = self.nodes.get_mut(id.raw()) {
@@ -3783,7 +3949,7 @@ impl UiTree {
             None => None,
         };
         if let Some(painter) = painter {
-            self.painters.remove(&painter);
+            self.release_painter(painter);
             self.touch_paint(id);
         }
     }
@@ -4722,9 +4888,8 @@ impl UiTree {
         mut region: Box<dyn crate::region::MountedRegion>,
     ) {
         if self.regions.remove(&node).is_some() {
-            for child in self.content_children(node) {
-                self.remove(child);
-            }
+            let children = self.content_children(node);
+            self.remove_children_batch(node, &children);
         }
         if let Err(error) = region.update(self) {
             self.region_errors.push(error);

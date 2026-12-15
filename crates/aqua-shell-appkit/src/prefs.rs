@@ -59,6 +59,7 @@ pub fn system(mtm: Option<MainThreadMarker>) -> SystemPrefs {
         reduce_motion: state(workspace.accessibilityDisplayShouldReduceMotion()),
         reduce_transparency: state(workspace.accessibilityDisplayShouldReduceTransparency()),
         high_contrast: state(workspace.accessibilityDisplayShouldIncreaseContrast()),
+        forced_colors: PrefState::Unknown,
         text_scale: TextScale::NORMAL,
         theme: mtm.map_or_else(defaults_theme, appearance_theme),
         source: PreferenceSource::AppKit,

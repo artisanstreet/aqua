@@ -98,6 +98,22 @@ pub struct OsPreferences {
     pub scheme: ColorScheme,
     pub reduced_motion: bool,
     pub high_contrast: bool,
+    pub forced_colors: bool,
+    pub reduce_transparency: bool,
+    pub text_scale: crate::prefs::TextScale,
+}
+
+impl From<&crate::prefs::SystemPrefs> for OsPreferences {
+    fn from(prefs: &crate::prefs::SystemPrefs) -> Self {
+        Self {
+            scheme: prefs.theme,
+            reduced_motion: prefs.reduce_motion.is_on(),
+            high_contrast: prefs.high_contrast.is_on(),
+            forced_colors: prefs.forced_colors.is_on(),
+            reduce_transparency: prefs.reduce_transparency.is_on(),
+            text_scale: prefs.text_scale,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

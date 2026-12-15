@@ -758,11 +758,20 @@ impl Application for ManagedUiApp {
     }
     fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent) {
         let key = self.key_of(id);
-        if let WindowEvent::ThemeChanged(_, scheme) = event {
-            if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
-                platform.update(*scheme);
+        match event {
+            WindowEvent::ThemeChanged(_, scheme) => {
+                if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+                    platform.update(*scheme);
+                }
+                self.sync_chrome(ctx, id);
             }
-            self.sync_chrome(ctx, id);
+            WindowEvent::PreferencesChanged(_, prefs) => {
+                if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+                    platform.update_preferences(prefs);
+                }
+                self.sync_chrome(ctx, id);
+            }
+            _ => {}
         }
         match event {
             WindowEvent::Focused(_, false) => {

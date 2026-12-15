@@ -349,8 +349,11 @@ impl Runtime {
                 }
             }
             ShellEvent::Preferences(preferences) => {
-                if preferences.reduced_motion && !self.bridge.preferences.reduced_motion {
-                    self.apply_startup_motion_policy(true);
+                if preferences.reduced_motion != self.bridge.preferences.reduced_motion {
+                    self.set_motion_policy(preferences.reduced_motion);
+                }
+                if preferences.text_scale != self.bridge.preferences.text_scale {
+                    self.set_text_scale(preferences.text_scale.factor());
                 }
                 self.bridge.preferences = preferences;
                 self.request_frame(out, FrameReason::MATERIAL);

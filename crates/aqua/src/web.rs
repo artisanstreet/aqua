@@ -19,6 +19,7 @@ use crate::{Application, Aqua};
 
 mod access;
 mod clipboard;
+mod prefs;
 mod renderer;
 mod viewport;
 mod window;
@@ -79,6 +80,7 @@ impl<A: Application> State<A> {
                 &WindowEvent::Resized(self.id, next.logical),
             );
             self.viewport = next;
+            prefs::sync_preferences(self);
         }
         self.aqua.pump_inbox(&mut self.app);
         self.aqua.drain_access_actions(&mut self.app, self.id);
@@ -184,13 +186,22 @@ impl PreparedCanvas {
         );
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
+        let initial_prefs = prefs::query(&browser);
+        aqua.set_preferences(initial_prefs.clone());
+        let reduced_motion = aqua.motion_reduced();
         let fonts = aqua.fonts().clone();
         let runs = aqua.runs().clone();
         let extent = viewport.physical;
         let attached = aqua.attach_render(
             id,
             Box::new(move |context| {
-                Box::new(move || Ok(renderer.frames(extent, Lowering::new(fonts, runs), context)))
+                Box::new(move || {
+                    Ok(renderer.frames(
+                        extent,
+                        Lowering::new(fonts, runs).with_reduced_motion(reduced_motion),
+                        context,
+                    ))
+                })
             }),
             Duration::from_nanos(16_666_667),
         );
@@ -201,6 +212,11 @@ impl PreparedCanvas {
         }
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
+        aqua.dispatch_window_event(
+            &mut app,
+            id,
+            &WindowEvent::PreferencesChanged(id, initial_prefs),
+        );
         let state = Rc::new(RefCell::new(State {
             browser,
             canvas,
@@ -212,7 +228,8 @@ impl PreparedCanvas {
             pending: None,
             mirror: mirror_handle,
         }));
-        let listeners = input_listeners(&state)?;
+        let mut listeners = input_listeners(&state)?;
+        listeners.extend(prefs::listeners(&state)?);
         let weak = Rc::downgrade(&state);
         let mut running = state.borrow_mut();
         running.callback = Some(Closure::new(move |_time: f64| {

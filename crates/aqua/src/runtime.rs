@@ -493,7 +493,9 @@ pub fn frame_reason(event: &WindowEvent) -> Option<FrameReason> {
         WindowEvent::RedrawRequested(_) => Some(FrameReason::EXPLICIT),
         WindowEvent::Resized(..) | WindowEvent::ScaleChanged(..) => Some(FrameReason::RESIZE),
         WindowEvent::Focused(..) => Some(FrameReason::INPUT),
-        WindowEvent::ThemeChanged(..) => Some(FrameReason::MATERIAL),
+        WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
+            Some(FrameReason::MATERIAL)
+        }
         WindowEvent::Occluded(_, false) => Some(FrameReason::EXPOSE),
         WindowEvent::Occluded(_, true)
         | WindowEvent::DisplayChanged(..)
@@ -1287,6 +1289,7 @@ impl Aqua {
         };
         let link = RenderLink::spawn(service, factory, composition, clock, interval, wake);
         link.set_immediate(immediate);
+        link.external(ExternalUpdate::ReducedMotion(self.motion_reduced()));
         #[cfg(target_os = "linux")]
         link.external(ExternalUpdate::DesktopText(self.desktop_text));
         match self.windows.get_mut(&id) {
@@ -1387,7 +1390,10 @@ impl Aqua {
         event: &WindowEvent,
     ) {
         self.apply_observed(id, event);
-        if matches!(event, WindowEvent::ThemeChanged(..)) {
+        if matches!(
+            event,
+            WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..)
+        ) {
             self.apply_backdrop(app, id);
         }
         #[cfg(windows)]
@@ -1578,6 +1584,15 @@ impl Aqua {
             WindowEvent::ThemeChanged(_, theme) => {
                 self.prefs.theme = *theme;
             }
+            WindowEvent::PreferencesChanged(_, prefs) => {
+                self.prefs = prefs.clone();
+                let reduced = self.motion_reduced();
+                for record in self.windows.values() {
+                    if let Some(link) = &record.link {
+                        link.external(ExternalUpdate::ReducedMotion(reduced));
+                    }
+                }
+            }
             WindowEvent::CloseRequested(_)
             | WindowEvent::DisplayChanged(..)
             | WindowEvent::Destroyed(_)
@@ -1642,6 +1657,17 @@ impl Aqua {
 
     pub fn preferences(&self) -> &OsPreferences {
         &self.prefs
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn set_preferences(&mut self, prefs: OsPreferences) {
+        self.prefs = prefs;
+        let reduced = self.motion_reduced();
+        for record in self.windows.values() {
+            if let Some(link) = &record.link {
+                link.external(ExternalUpdate::ReducedMotion(reduced));
+            }
+        }
     }
 
     pub(crate) fn motion_reduced(&self) -> bool {

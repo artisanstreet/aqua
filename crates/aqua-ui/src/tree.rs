@@ -236,9 +236,19 @@ pub struct TextContent {
 
 impl TextContent {
     pub fn effective_text_style(&self) -> TextStyle {
+        self.effective_text_style_scaled(1.0)
+    }
+
+    pub fn effective_text_style_scaled(&self, text_scale: f32) -> TextStyle {
+        let scale = if text_scale.is_finite() && text_scale > 0.0 {
+            text_scale
+        } else {
+            1.0
+        };
         let mut style = self.text_style.clone();
-        let ratio = self.font_size / style.size_px.max(0.01);
-        style.size_px = self.font_size;
+        let scaled_size = self.font_size * scale;
+        let ratio = scaled_size / style.size_px.max(0.01);
+        style.size_px = scaled_size;
         style.line_height_px *= ratio;
         if self.is_placeholder() {
             if let Some(color) = self.hsl_placeholder_color {
@@ -258,6 +268,26 @@ impl TextContent {
             }
         }
         style
+    }
+
+    pub fn shaping_spans_scaled(&self, text_scale: f32) -> Vec<StyledSpan> {
+        let spans = self.shaping_spans();
+        if spans.is_empty()
+            || !text_scale.is_finite()
+            || text_scale <= 0.0
+            || (text_scale - 1.0).abs() < f32::EPSILON
+        {
+            return spans.to_vec();
+        }
+        spans
+            .iter()
+            .cloned()
+            .map(|mut span| {
+                span.style.size_px *= text_scale;
+                span.style.line_height_px *= text_scale;
+                span
+            })
+            .collect()
     }
 
     pub fn shaping_spans(&self) -> &[StyledSpan] {
@@ -1313,6 +1343,7 @@ pub struct UiTree {
     timelines: HashMap<NodeId, TimelineRun>,
     timeline_clock: f64,
     timelines_reduced: bool,
+    text_scale: f32,
     pub(crate) fill_owner: Rc<()>,
     fill_changes: Vec<aqua_core::FillPatch>,
     srgba_changes: aqua_core::SrgbaFillBatch,
@@ -1496,6 +1527,7 @@ impl UiTree {
             timelines: HashMap::new(),
             timeline_clock: 0.0,
             timelines_reduced: false,
+            text_scale: 1.0,
             paint_changes: HashSet::new(),
             paint_coverage: crate::incremental::PaintCoverage::Sparse,
             own_paint_changes: HashSet::new(),
@@ -3146,13 +3178,14 @@ impl UiTree {
                         | crate::controls::Control::Resize(_)
                 )
             });
+        let text_scale = self.text_scale;
         let ctx = match kind {
             NodeKind::Text(ref t) => LeafCtx {
                 text: Some(Box::new(LeafText {
                     text: t.display_text(),
-                    font_size: t.font_size,
-                    text_style: t.effective_text_style(),
-                    spans: t.shaping_spans().to_vec(),
+                    font_size: t.font_size * text_scale,
+                    text_style: t.effective_text_style_scaled(text_scale),
+                    spans: t.shaping_spans_scaled(text_scale),
                     multiline: t.multiline(),
                     memo: None,
                 })),
@@ -3981,6 +4014,7 @@ impl UiTree {
         if !should_update {
             return true;
         }
+        let text_scale = self.text_scale;
         let (display, font_size, text_style, spans, multiline) = {
             let Some(rec) = self.nodes.get_mut(id.raw()) else {
                 return false;
@@ -3992,9 +4026,9 @@ impl UiTree {
             rec.dirty_paint = true;
             (
                 tc.display_text(),
-                tc.font_size,
-                tc.effective_text_style(),
-                tc.shaping_spans().to_vec(),
+                tc.font_size * text_scale,
+                tc.effective_text_style_scaled(text_scale),
+                tc.shaping_spans_scaled(text_scale),
                 tc.multiline(),
             )
         };
@@ -4130,6 +4164,37 @@ impl UiTree {
         Some(out)
     }
 
+    #[must_use]
+    pub fn text_scale(&self) -> f32 {
+        self.text_scale
+    }
+
+    pub fn set_text_scale(&mut self, scale: f32) -> bool {
+        let next = if scale.is_finite() && scale > 0.0 {
+            scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        };
+        if (self.text_scale - next).abs() < f32::EPSILON {
+            return false;
+        }
+        self.text_scale = next;
+        let text_nodes: Vec<NodeId> = self
+            .nodes
+            .iter()
+            .filter(|(_, rec)| matches!(rec.kind, NodeKind::Text(_)))
+            .map(|(raw, _)| NodeId::from_raw(raw))
+            .collect();
+        for id in text_nodes {
+            self.sync_text_leaf(id);
+            if let Some(rec) = self.nodes.get_mut(id.raw()) {
+                rec.dirty_paint = true;
+            }
+            self.touch_paint(id);
+        }
+        true
+    }
+
     /// Re-sync a text node's measure context from its display text and mark
     /// layout dirty. No-op for unknown/non-text nodes.
     pub fn sync_text_leaf(&mut self, id: NodeId) -> bool {
@@ -4142,12 +4207,13 @@ impl UiTree {
         let NodeKind::Text(ref tc) = rec.kind else {
             return false;
         };
+        let text_scale = self.text_scale;
         if let Some(ctx) = self.taffy.get_node_context_mut(t) {
             ctx.text = Some(Box::new(LeafText {
                 text: tc.display_text(),
-                font_size: tc.font_size,
-                text_style: tc.effective_text_style(),
-                spans: tc.shaping_spans().to_vec(),
+                font_size: tc.font_size * text_scale,
+                text_style: tc.effective_text_style_scaled(text_scale),
+                spans: tc.shaping_spans_scaled(text_scale),
                 multiline: tc.multiline(),
                 memo: None,
             }));
@@ -4160,6 +4226,7 @@ impl UiTree {
         let Some(&t) = self.tmap.get(&id.raw()) else {
             return false;
         };
+        let text_scale = self.text_scale;
         let unchanged = match (
             self.nodes.get(id.raw()).map(|rec| &rec.kind),
             self.taffy
@@ -4168,10 +4235,10 @@ impl UiTree {
         ) {
             (Some(NodeKind::Text(tc)), Some(leaf)) => {
                 leaf.multiline == tc.multiline()
-                    && leaf.font_size == tc.font_size
+                    && leaf.font_size == tc.font_size * text_scale
                     && leaf.text == tc.display_text()
-                    && leaf.text_style == tc.effective_text_style()
-                    && leaf.spans.as_slice() == tc.shaping_spans()
+                    && leaf.text_style == tc.effective_text_style_scaled(text_scale)
+                    && leaf.spans == tc.shaping_spans_scaled(text_scale)
             }
             _ => false,
         };
@@ -6640,5 +6707,54 @@ mod tests {
         assert_eq!(tree.get(ids[0]).unwrap().parent, Some(root));
         let grandchild = tree.get(ids[0]).unwrap().children[0];
         assert_eq!(tree.get(grandchild).unwrap().parent, Some(ids[0]));
+    }
+
+    #[test]
+    fn text_scale_doubles_effective_style_and_reflows_without_clipping_at_320px() {
+        let mut tc = TextContent::label("Resize text test");
+        tc.font_size = 16.0;
+        let base = tc.effective_text_style_scaled(1.0);
+        let doubled = tc.effective_text_style_scaled(2.0);
+        assert_eq!(doubled.size_px, base.size_px * 2.0);
+        assert!((doubled.line_height_px - base.line_height_px * 2.0).abs() < 1e-4);
+
+        let mut tree = UiTree::new();
+        let root = tree.insert(
+            None,
+            NodeKind::Box(BoxContent::default()),
+            LayoutStyle {
+                width: Length::Px(320.0),
+                ..Default::default()
+            },
+        );
+        let mut label = TextContent::label(
+            "This paragraph should wrap cleanly at 200 percent text scale inside 320px",
+        );
+        label.font_size = 16.0;
+        label.wrap = true;
+        let text_id = tree.insert(Some(root), NodeKind::text(label), LayoutStyle::default());
+
+        tree.compute_layout(Size::new(320.0, 600.0), &NaiveMeasurer)
+            .expect("100% layout succeeds");
+        let r100 = tree.rect(text_id).expect("rect at 100%");
+
+        assert!(tree.set_text_scale(2.0));
+        assert!(!tree.set_text_scale(2.0)); // idempotent
+        assert_eq!(tree.text_scale(), 2.0);
+
+        tree.compute_layout(Size::new(320.0, 600.0), &NaiveMeasurer)
+            .expect("200% layout succeeds");
+        let r200 = tree.rect(text_id).expect("rect at 200%");
+        assert!(
+            r200.w <= 320.0 + 0.5,
+            "width stays within 320px: {}",
+            r200.w
+        );
+        assert!(
+            r200.h > r100.h,
+            "height grows when text doubles: {} -> {}",
+            r100.h,
+            r200.h
+        );
     }
 }

@@ -91,7 +91,6 @@ pub struct OverlayHost {
     service: OverlayService,
     motion: MotionController,
     mounts: HashMap<RawId, NodeId>,
-    measured: HashSet<RawId>,
     saved_focus: HashMap<RawId, Option<NodeId>>,
     viewport: Rect,
 }
@@ -110,7 +109,6 @@ impl OverlayHost {
             pointer_anchors: HashMap::new(),
             pointer_tooltips: HashSet::new(),
             mounts: HashMap::new(),
-            measured: HashSet::new(),
             saved_focus: HashMap::new(),
             viewport,
         }
@@ -210,7 +208,6 @@ impl OverlayHost {
             Rect::from_origin_size(point, Size::ZERO)
         });
         let size = fixed_size(&request.content).map(|(w, h)| Size::new(w, h));
-        let measured = size.is_none();
         if size.is_none() && measurer.is_none() {
             return Err(HostError::ContentSizeNotFixed);
         }
@@ -298,9 +295,6 @@ impl OverlayHost {
         }
         tree.mark_portal(popup_root);
         self.mounts.insert(id.raw(), popup_root);
-        if measured {
-            self.measured.insert(id.raw());
-        }
         if let Some(point) = at {
             self.pointer_anchors.insert(id.raw(), point);
         }
@@ -351,8 +345,6 @@ impl OverlayHost {
         }
         self.mounts
             .retain(|raw, _| self.service.is_open(OverlayId::from_raw(*raw)));
-        self.measured
-            .retain(|raw| self.service.is_open(OverlayId::from_raw(*raw)));
         closed
     }
 
@@ -363,12 +355,11 @@ impl OverlayHost {
             .get(&overlay.raw())
             .map(|point| Rect::from_origin_size(*point, Size::ZERO))
             .or_else(|| visible_rect(tree, owner))?;
-        if self.measured.contains(&overlay.raw())
-            && let Some(size) = self
-                .mounts
-                .get(&overlay.raw())
-                .and_then(|root| tree.rect(*root))
-                .map(|bounds| bounds.size())
+        if let Some(size) = self
+            .mounts
+            .get(&overlay.raw())
+            .and_then(|root| tree.rect(*root))
+            .map(|bounds| bounds.size())
         {
             self.service.set_size(overlay, size);
         }
@@ -959,7 +950,6 @@ impl OverlayHost {
                 self.mounts.remove(&raw);
                 self.pointer_anchors.remove(&raw);
                 self.pointer_tooltips.remove(&raw);
-                self.measured.remove(&raw);
                 continue;
             }
             let tracks = &mut self.tracks;
@@ -972,7 +962,6 @@ impl OverlayHost {
             });
             self.pointer_anchors.remove(&entry.id.raw());
             self.pointer_tooltips.remove(&entry.id.raw());
-            self.measured.remove(&entry.id.raw());
         }
         let mut ancestor = tree.focused();
         let mut removed_focus = false;

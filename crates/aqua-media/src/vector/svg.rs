@@ -160,7 +160,7 @@ pub fn svg_curves(
     budget: VectorBudget,
 ) -> Result<Option<CurveScene>, VectorError> {
     let limits = super::raster::svg_limits(budget, false);
-    let document =
+    let (document, outer_nodes) =
         crate::svg::validate_xml(&source.source, &limits).map_err(super::raster::svg_error)?;
     if document
         .descendants()
@@ -168,8 +168,8 @@ pub fn svg_curves(
     {
         return Ok(None);
     }
-    let tree =
-        crate::svg::parse_usvg_tree(&source.source, &limits).map_err(super::raster::svg_error)?;
+    let tree = crate::svg::parse_usvg_tree(&source.source, &limits, outer_nodes)
+        .map_err(super::raster::svg_error)?;
     let size = [tree.size().width(), tree.size().height()];
     let unit = size[0].max(size[1]);
     let mut ops = Vec::new();

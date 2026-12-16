@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicU64, AtomicU8, Ordering},
+    atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering},
     Arc,
 };
 
@@ -9,6 +9,15 @@ const REJECT_NONE: u8 = 0;
 const REJECT_EXTERNAL: u8 = 1;
 const REJECT_OVER_BUDGET: u8 = 2;
 const REJECT_INVALID: u8 = 3;
+const MAX_EMBEDDED_SVG_DEPTH: usize = 2;
+
+struct DepthGuard<'a>(&'a AtomicUsize);
+
+impl Drop for DepthGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SvgLimits {
@@ -37,13 +46,14 @@ fn record_rejection(slot: &AtomicU8, code: u8) {
 pub(crate) fn validate_xml<'a>(
     source: &'a str,
     limits: &SvgLimits,
-) -> Result<roxmltree::Document<'a>, SvgError> {
+) -> Result<(roxmltree::Document<'a>, usize), SvgError> {
     if source.len() > limits.max_source_bytes {
         return Err(SvgError::TooLarge);
     }
     let document =
         roxmltree::Document::parse(source).map_err(|error| SvgError::Invalid(error.to_string()))?;
-    if document.descendants().count() > limits.max_nodes {
+    let node_count = document.descendants().count();
+    if node_count > limits.max_nodes {
         return Err(SvgError::TooLarge);
     }
     if document
@@ -62,15 +72,21 @@ pub(crate) fn validate_xml<'a>(
     {
         return Err(SvgError::ExternalResource);
     }
-    Ok(document)
+    Ok((document, node_count))
 }
 
-pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::Tree, SvgError> {
+pub(crate) fn parse_usvg_tree(
+    source: &str,
+    limits: &SvgLimits,
+    outer_nodes: usize,
+) -> Result<usvg::Tree, SvgError> {
     let rejected = Arc::new(AtomicU8::new(REJECT_NONE));
     let external = Arc::clone(&rejected);
     let embedded = Arc::clone(&rejected);
     let embedded_limits = *limits;
     let remaining = AtomicU64::new(limits.max_embedded_decoded_bytes);
+    let remaining_nodes = AtomicUsize::new(limits.max_nodes.saturating_sub(outer_nodes));
+    let svg_depth = AtomicUsize::new(0);
     let default_data = usvg::ImageHrefResolver::default_data_resolver();
     let options = usvg::Options {
         image_href_resolver: usvg::ImageHrefResolver {
@@ -88,13 +104,34 @@ pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::
                     return None;
                 }
                 let media_type = mime.split(';').next().unwrap_or("").trim();
-                if media_type.eq_ignore_ascii_case("image/svg+xml") {
+                #[allow(deprecated)]
+                let _depth_guard = if media_type.eq_ignore_ascii_case("image/svg+xml") {
+                    if svg_depth
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |depth| {
+                            (depth < MAX_EMBEDDED_SVG_DEPTH).then_some(depth + 1)
+                        })
+                        .is_err()
+                    {
+                        record_rejection(&embedded, REJECT_OVER_BUDGET);
+                        return None;
+                    }
+                    let guard = DepthGuard(&svg_depth);
                     let Ok(nested) = std::str::from_utf8(data.as_slice()) else {
                         record_rejection(&embedded, REJECT_INVALID);
                         return None;
                     };
-                    match validate_xml(nested, &embedded_limits) {
-                        Ok(_) => {}
+                    let svg_bytes = u64::try_from(data.len()).unwrap_or(u64::MAX);
+                    if remaining
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+                            bytes.checked_sub(svg_bytes)
+                        })
+                        .is_err()
+                    {
+                        record_rejection(&embedded, REJECT_OVER_BUDGET);
+                        return None;
+                    }
+                    let nested_nodes = match validate_xml(nested, &embedded_limits) {
+                        Ok((_, nodes)) => nodes,
                         Err(SvgError::TooLarge) => {
                             record_rejection(&embedded, REJECT_OVER_BUDGET);
                             return None;
@@ -107,7 +144,17 @@ pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::
                             record_rejection(&embedded, REJECT_INVALID);
                             return None;
                         }
+                    };
+                    if remaining_nodes
+                        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |nodes| {
+                            nodes.checked_sub(nested_nodes)
+                        })
+                        .is_err()
+                    {
+                        record_rejection(&embedded, REJECT_OVER_BUDGET);
+                        return None;
                     }
+                    Some(guard)
                 } else {
                     let dimensions = embedded_dimensions(&data);
                     let Some((width, height)) = dimensions else {
@@ -116,7 +163,6 @@ pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::
                     };
                     let pixels = u64::from(width) * u64::from(height);
                     let decoded_bytes = pixels.saturating_mul(4);
-                    #[allow(deprecated)]
                     if width == 0
                         || height == 0
                         || width > embedded_limits.max_embedded_dim
@@ -131,7 +177,8 @@ pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::
                         record_rejection(&embedded, REJECT_OVER_BUDGET);
                         return None;
                     }
-                }
+                    None
+                };
                 let result = default_data(mime, data, options);
                 if result.is_none() {
                     record_rejection(&embedded, REJECT_INVALID);
@@ -152,8 +199,8 @@ pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::
 }
 
 pub(crate) fn parse_tree(source: &str, limits: &SvgLimits) -> Result<usvg::Tree, SvgError> {
-    validate_xml(source, limits)?;
-    parse_usvg_tree(source, limits)
+    let (_, outer_nodes) = validate_xml(source, limits)?;
+    parse_usvg_tree(source, limits, outer_nodes)
 }
 
 fn embedded_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {

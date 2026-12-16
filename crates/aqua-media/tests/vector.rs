@@ -124,7 +124,7 @@ fn embedded_images_are_budgeted_before_scaling_to_the_output_rect() {
     };
     assert!(matches!(
         rasterize(&source, 2, 1, budget(7)),
-        Err(VectorError::ExternalResource)
+        Err(VectorError::OverBudget)
     ));
     let image = rasterize(&source, 2, 1, budget(8)).unwrap();
     let (pixels, remaining) = image.pixels.as_chunks::<4>();

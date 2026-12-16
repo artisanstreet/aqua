@@ -79,9 +79,9 @@ pub(super) fn svg_limits(budget: VectorBudget, allow_embedded_images: bool) -> S
 
 pub(super) fn svg_error(error: SvgError) -> VectorError {
     match error {
-        SvgError::TooLarge | SvgError::EmbeddedImageOverBudget => VectorError::TooLarge,
+        SvgError::TooLarge => VectorError::TooLarge,
         SvgError::Invalid(message) => VectorError::InvalidSvg(message),
-        SvgError::ExternalResource => VectorError::ExternalResource,
+        SvgError::ExternalResource | SvgError::EmbeddedImageOverBudget => VectorError::ExternalResource,
         SvgError::EmbeddedImageInvalid => {
             VectorError::InvalidSvg("invalid embedded SVG image".into())
         }

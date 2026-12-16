@@ -86,6 +86,30 @@ impl Runtime {
         self.tree.recycle_fill_changes(changes);
         true
     }
+
+    pub(super) fn apply_pending_fills(&mut self) -> bool {
+        let changes = self.tree.take_pending_fills();
+        if changes.is_empty() {
+            return true;
+        }
+        let valid = changes.iter().all(|patch| {
+            self.fill_slots
+                .get(patch.node.raw().index as usize)
+                .and_then(|slot| *slot)
+                .is_some_and(|slot| {
+                    slot.generation == patch.node.raw().generation
+                        && self.scene.update_fill(slot.scene, patch.fill)
+                })
+        });
+        let count = changes.len();
+        self.tree.recycle_fill_changes(changes);
+        if valid {
+            self.frame_work.scene_items_reconciled += count;
+            self.cached_fills_dirty = true;
+            self.tree.acknowledge_fills();
+        }
+        valid
+    }
     pub(super) fn sync_cached_fills(&mut self) {
         if !self.cached_fills_dirty {
             return;

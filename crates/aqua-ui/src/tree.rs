@@ -1703,11 +1703,10 @@ impl UiTree {
             .collect()
     }
 
-    /// Bump both versions (layout-affecting mutation).
     fn bump_layout(&mut self) {
         self.layout_version += 1;
         self.content_version += 1;
-        self.invalidate_fill_changes();
+        self.non_fill_version = self.content_version;
     }
 
     fn note_paint_change(&mut self, id: NodeId) {
@@ -1735,7 +1734,7 @@ impl UiTree {
         }
         self.trace_work(id, crate::program::WorkStage::PaintInvalidated);
         self.content_version += 1;
-        self.invalidate_fill_changes();
+        self.non_fill_version = self.content_version;
         let rev = self.content_version;
         if let Some(rec) = self.nodes.get_mut(id.raw()) {
             rec.paint_rev = rev;
@@ -1759,10 +1758,16 @@ impl UiTree {
             record.paint_rev = self.content_version;
             record.dirty_paint = true;
         }
-        if self.non_fill_version <= self.fill_base {
+        if self.paint_coverage == crate::incremental::PaintCoverage::Sparse
+            || self.non_fill_version <= self.fill_base
+        {
             self.fill_changes
                 .push(aqua_core::FillPatch { node: id, fill });
         }
+    }
+
+    pub fn take_pending_fills(&mut self) -> Vec<aqua_core::FillPatch> {
+        std::mem::take(&mut self.fill_changes)
     }
 
     pub fn take_fill_changes(&mut self) -> Option<Vec<aqua_core::FillPatch>> {
@@ -2624,7 +2629,10 @@ impl UiTree {
         at: Point,
         find: impl FnOnce() -> Option<NodeId>,
     ) -> Option<NodeId> {
-        let revision = self.content_version;
+        let revision = self
+            .structure_epoch
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .wrapping_add(self.scroll_revision());
         if let Some(hit) = self.last_hit.get()
             && hit.at == at
             && hit.revision == revision
@@ -4464,7 +4472,9 @@ impl UiTree {
         device_scale: f32,
         origin: Point,
     ) -> (usize, usize) {
-        self.last_hit.take();
+        if self.root == Some(root) {
+            self.last_hit.take();
+        }
         let mut committed = 0usize;
         let mut visited = 0usize;
         let mut stack = vec![(root, origin.x, origin.y)];
@@ -4492,8 +4502,16 @@ impl UiTree {
             let Some(record) = self.nodes.get_mut(id.raw()) else {
                 continue;
             };
-            let moved = record.bounds.replace(rect) != Some(rect);
+            let previous = record.bounds.replace(rect);
+            let moved = previous != Some(rect);
             if moved {
+                if let Some(hit) = self.last_hit.get()
+                    && (rect.contains(hit.at)
+                        || previous.is_some_and(|old| old.contains(hit.at))
+                        || hit.target == Some(id))
+                {
+                    self.last_hit.take();
+                }
                 self.note_paint_change(id);
             }
             let was_dirty = dirty.contains(&id.raw());
@@ -5652,6 +5670,7 @@ impl UiTree {
 
     fn structure_changed(&mut self) {
         self.last_hit.take();
+        self.invalidate_fill_changes();
         self.structure_epoch += 1;
         self.key_index.get_mut().take();
     }

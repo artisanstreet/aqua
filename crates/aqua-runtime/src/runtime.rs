@@ -1380,10 +1380,10 @@ impl Runtime {
         if fill_patched {
             self.cached_version = Some(version);
         }
-        if content_changed && !fill_patched {
+        let patched = fill_patched || (content_changed && self.patch_dirty_scene(version));
+        if content_changed && !patched {
             self.sync_cached_fills();
         }
-        let patched = fill_patched || (content_changed && self.patch_dirty_scene(version));
         if content_changed
             && !patched
             && (!self.cached_text_nodes.is_empty()
@@ -2050,7 +2050,7 @@ impl Runtime {
                     let NodeKind::Text(text) = &record.kind else {
                         return None;
                     };
-                    if text.is_placeholder() || text.password {
+                    if text.is_placeholder() || text.password || text.inline_paints.is_empty() {
                         return None;
                     }
                     let entry = self.text_runs.get(&node)?;

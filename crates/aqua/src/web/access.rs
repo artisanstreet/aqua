@@ -3,10 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aqua_a11y::{
-    dom_action_for_click, dom_node_key, parse_dom_node_key, project_dom_node, DOM_LINK_ATTRIBUTE,
+    dom_action_for_click, dom_node_key, parse_dom_node_key, DOM_LINK_ATTRIBUTE,
     DOM_NODE_ATTRIBUTE as NODE_ATTRIBUTE,
 };
-use aqua_core::{Key, LiveRegion, Modifiers, NodeId, NumericRangeSemantics, Rect};
+use aqua_core::{Key, Modifiers, NodeId, NumericRangeSemantics, Rect};
 use aqua_graph::Extent;
 use aqua_protocol::{
     A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate, LogicalSize,
@@ -20,9 +20,9 @@ use web_sys::{
 use super::viewport::client_scale;
 use crate::runtime::AccessSink;
 use crate::web_access_model::{
-    attributes_for_node, classify_click_action, classify_numeric_action, classify_scroll_key,
+    classify_click_action, classify_numeric_action, classify_scroll_key,
     classify_text_input_action, compute_modal_domain, is_interactive_node, is_void_tag,
-    tag_for_role,
+    project_web_node, tag_for_role, LiveAnnouncementTracker,
 };
 
 const REFRESH_SECONDS: f64 = 0.25;
@@ -41,19 +41,77 @@ pub(super) struct MirrorHandle {
     suppress_click: Rc<Cell<bool>>,
 }
 
+struct AnnouncerChannel {
+    container: HtmlElement,
+    slots: [HtmlElement; 2],
+    next_slot: usize,
+}
+
+impl AnnouncerChannel {
+    fn new(document: &Document, channel: &str, role: &str, live: &str) -> Result<Self, JsValue> {
+        let container: HtmlElement = document.create_element("div")?.unchecked_into();
+        container.set_attribute("data-aqua-announcer", channel)?;
+        container.set_attribute("role", role)?;
+        container.set_attribute("aria-live", live)?;
+        container.set_attribute("aria-atomic", "true")?;
+        container.set_attribute(
+            "style",
+            "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none",
+        )?;
+        let slot_a: HtmlElement = document.create_element("div")?.unchecked_into();
+        let slot_b: HtmlElement = document.create_element("div")?.unchecked_into();
+        container.append_child(&slot_a)?;
+        container.append_child(&slot_b)?;
+        Ok(Self {
+            container,
+            slots: [slot_a, slot_b],
+            next_slot: 0,
+        })
+    }
+
+    fn flush(&mut self, document: &Document, messages: &[String]) -> Result<(), JsValue> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let active_idx = self.next_slot;
+        let inactive_idx = 1 - active_idx;
+        self.next_slot = inactive_idx;
+
+        self.slots[inactive_idx].set_text_content(None);
+        let active = &self.slots[active_idx];
+        active.set_text_content(None);
+
+        if messages.len() == 1 {
+            active.set_text_content(Some(&messages[0]));
+        } else {
+            for message in messages {
+                let entry = document.create_element("div")?;
+                entry.set_text_content(Some(message));
+                active.append_child(&entry)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&self) {
+        self.container.remove();
+    }
+}
+
 struct Mirror {
     document: Document,
     host: HtmlElement,
     canvas: HtmlCanvasElement,
     layer: HtmlElement,
-    announcer: HtmlElement,
+    polite_announcer: AnnouncerChannel,
+    assertive_announcer: AnnouncerChannel,
     measure: CanvasRenderingContext2d,
     elements: HashMap<NodeId, Element>,
     applied: HashMap<NodeId, (A11yNode, bool, Origin, (f64, f64))>,
     cached_numeric: Rc<RefCell<HashMap<NodeId, NumericRangeSemantics>>>,
     cached_text: Rc<RefCell<HashMap<NodeId, String>>>,
     cached_scroll: Rc<RefCell<HashMap<NodeId, (f64, f64)>>>,
-    live_messages: HashMap<NodeId, String>,
+    live_announcer: LiveAnnouncementTracker,
     actions: Rc<RefCell<Vec<A11yActionRequest>>>,
     syncing_scroll: Rc<Cell<bool>>,
     focus: Option<NodeId>,
@@ -87,17 +145,13 @@ impl DomMirror {
             "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;color:transparent;-webkit-text-fill-color:transparent;contain:strict;z-index:1",
         )?;
 
-        let announcer: HtmlElement = document.create_element("div")?.unchecked_into();
-        announcer.set_attribute("data-aqua-announcer", "")?;
-        announcer.set_attribute("aria-live", "polite")?;
-        announcer.set_attribute("aria-atomic", "true")?;
-        announcer.set_attribute(
-            "style",
-            "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none",
-        )?;
+        let polite_announcer = AnnouncerChannel::new(&document, "polite", "status", "polite")?;
+        let assertive_announcer =
+            AnnouncerChannel::new(&document, "assertive", "alert", "assertive")?;
 
         host.append_child(&layer)?;
-        host.append_child(&announcer)?;
+        host.append_child(&polite_announcer.container)?;
+        host.append_child(&assertive_announcer.container)?;
 
         let measure: CanvasRenderingContext2d = document
             .create_element("canvas")?
@@ -362,14 +416,15 @@ impl DomMirror {
             host,
             canvas: canvas.clone(),
             layer,
-            announcer,
+            polite_announcer,
+            assertive_announcer,
             measure,
             elements: HashMap::new(),
             applied: HashMap::new(),
             cached_numeric,
             cached_text,
             cached_scroll,
-            live_messages: HashMap::new(),
+            live_announcer: LiveAnnouncementTracker::default(),
             actions,
             syncing_scroll,
             focus: None,
@@ -506,7 +561,8 @@ impl Drop for Mirror {
             let _ = parent.insert_before(self.canvas.as_ref(), Some(self.host.as_ref()));
         }
         self.layer.remove();
-        self.announcer.remove();
+        self.polite_announcer.remove();
+        self.assertive_announcer.remove();
         self.host.remove();
     }
 }
@@ -527,12 +583,13 @@ impl AccessSink for DomMirror {
             let modal_active = update.nodes.iter().any(|node| node.semantic.modal);
             let modal_changed = mirror.has_modal != modal_active;
             let live_changed = update.nodes.iter().any(|node| {
-                node.semantic.live.is_some()
-                    && mirror
-                        .live_messages
-                        .get(&node.semantic.node)
-                        .map(String::as_str)
-                        != Some(spoken(node).as_str())
+                node.semantic.live.is_some_and(|politeness| {
+                    mirror.live_announcer.has_pending_announcement(
+                        node.semantic.node,
+                        politeness,
+                        &spoken(node),
+                    )
+                })
             });
             let due = now_seconds() - mirror.applied_at >= REFRESH_SECONDS;
             if focus_changed
@@ -583,6 +640,7 @@ impl Mirror {
 
         let (has_modal, outside_modal) = compute_modal_domain(update);
         self.has_modal = has_modal;
+        self.live_announcer.begin_frame();
 
         let nodes: HashMap<NodeId, &A11yNode> = update
             .nodes
@@ -623,8 +681,10 @@ impl Mirror {
                     ((*node).clone(), in_modal_domain, origin, (scale_x, scale_y)),
                 );
             }
-            if node.semantic.live.is_some() {
-                self.announce_live(id, node, changed);
+            if let Some(politeness) = node.semantic.live {
+                self.live_announcer.observe(id, politeness, spoken(node));
+            } else {
+                self.live_announcer.remove(id);
             }
             for child in node.children.iter().rev() {
                 stack.push((*child, Some(id), own));
@@ -645,8 +705,13 @@ impl Mirror {
             self.cached_numeric.borrow_mut().remove(&id);
             self.cached_text.borrow_mut().remove(&id);
             self.cached_scroll.borrow_mut().remove(&id);
-            self.live_messages.remove(&id);
+            self.live_announcer.remove(id);
         }
+
+        let flush = self.live_announcer.flush();
+        self.polite_announcer.flush(&self.document, &flush.polite)?;
+        self.assertive_announcer
+            .flush(&self.document, &flush.assertive)?;
 
         let focus_changed = self.focus != Some(update.focus);
         self.focus = Some(update.focus);
@@ -772,19 +837,10 @@ impl Mirror {
         };
         element.set_attribute("style", &style)?;
 
-        let spec = project_dom_node(node);
-        let attributes = attributes_for_node(semantic, in_modal_domain);
+        let spec = project_web_node(node, in_modal_domain);
         for (name, value) in spec.attribute_updates() {
-            if !attributes.iter().any(|(key, _)| *key == name) && name != "readonly" {
-                match value {
-                    Some(value) => element.set_attribute(name, value)?,
-                    None => element.remove_attribute(name)?,
-                }
-            }
-        }
-        for (name, value) in attributes {
             match value {
-                Some(value) => element.set_attribute(name, &value)?,
+                Some(value) => element.set_attribute(name, value)?,
                 None => element.remove_attribute(name)?,
             }
         }
@@ -797,31 +853,32 @@ impl Mirror {
 
         // Sync native form control properties & action deduplication caches.
         if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
-            match input.type_().as_str() {
-                "range" => {
-                    if let Some(range) = semantic.numeric_range {
-                        let value = range.value.to_string();
-                        if input.value() != value {
-                            input.set_value(&value);
+            if let Some(checked) = spec.input_checked {
+                input.set_checked(checked);
+            }
+            if let Some(value) = spec.input_value.as_deref() {
+                if input.value() != value {
+                    input.set_value(value);
+                }
+                match spec.attribute("type") {
+                    Some("range") => {
+                        if let Some(range) = semantic.numeric_range {
+                            let clamped = NumericRangeSemantics {
+                                value: range.value.clamp(range.min, range.max),
+                                ..range
+                            };
+                            self.cached_numeric
+                                .borrow_mut()
+                                .insert(semantic.node, clamped);
                         }
-                        self.cached_numeric
+                    }
+                    Some("text" | "password") => {
+                        self.cached_text
                             .borrow_mut()
-                            .insert(semantic.node, range);
+                            .insert(semantic.node, value.to_owned());
                     }
+                    _ => {}
                 }
-                "checkbox" | "radio" => {
-                    input.set_checked(semantic.checked.unwrap_or(false));
-                }
-                "text" | "password" => {
-                    let value = semantic.value_text.as_deref().unwrap_or("");
-                    if input.value() != value {
-                        input.set_value(value);
-                    }
-                    self.cached_text
-                        .borrow_mut()
-                        .insert(semantic.node, value.to_owned());
-                }
-                _ => {}
             }
         }
         if is_void_tag(tag) {
@@ -930,32 +987,6 @@ impl Mirror {
             bounds.h,
             bounds.h,
         )
-    }
-
-    fn announce_live(&mut self, id: NodeId, node: &A11yNode, node_changed: bool) {
-        let Some(politeness) = node.semantic.live else {
-            return;
-        };
-        let message = spoken(node);
-        if message.is_empty() {
-            self.live_messages.remove(&id);
-            return;
-        }
-        let prev = self.live_messages.get(&id).map(String::as_str);
-        if !node_changed && prev == Some(message.as_str()) {
-            return;
-        }
-        let politeness_str = match politeness {
-            LiveRegion::Polite => "polite",
-            LiveRegion::Assertive => "assertive",
-        };
-        let _ = self.announcer.set_attribute("aria-live", politeness_str);
-        if self.announcer.text_content().as_deref() == Some(message.as_str()) {
-            self.announcer.set_text_content(Some(""));
-            let _ = self.announcer.offset_height();
-        }
-        self.announcer.set_text_content(Some(&message));
-        self.live_messages.insert(id, message);
     }
 }
 

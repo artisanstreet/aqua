@@ -13,8 +13,9 @@ pub use bridge::{
 };
 pub use dom::{
     dom_action_for_click, dom_inline_child_count, dom_node_id, dom_node_key, dom_tag,
-    parse_dom_node_key, project_dom_node, DomElementSpec, DomLinkSpec, DOM_LINK_ATTRIBUTE,
-    DOM_NODE_ATTRIBUTE, MANAGED_ATTRIBUTES,
+    dom_tag_with_options, parse_dom_node_key, project_dom_node, project_dom_node_with_options,
+    DomElementSpec, DomLinkSpec, DomProjectionOptions, DOM_LINK_ATTRIBUTE, DOM_NODE_ATTRIBUTE,
+    MANAGED_ATTRIBUTES,
 };
 pub use inspector::{inspect, render_json, render_text, InspectorNode};
 pub use tree::{build_tree_update, map_role, pack_node_id, unpack_node_id, A11yTree};

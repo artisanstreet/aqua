@@ -365,6 +365,12 @@ impl FilterParams {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum CopySampling {
+    Region,
+    Layer { backdrops: Vec<Rect> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum PassKind {
     SrgbaSolids {
         bounds: std::sync::Arc<[Rect]>,
@@ -409,6 +415,7 @@ pub enum PassKind {
         params: [f32; 4],
     },
     Copy {
+        sampling: CopySampling,
         source_origin: [u32; 2],
         dest_origin: [u32; 2],
         size: Extent,
@@ -522,34 +529,40 @@ pub struct FramePlan {
 impl FramePlan {
     pub fn repaint_bounds(&self, region: Rect) -> Rect {
         let frame = self.extent.bounds();
-        let sources: Vec<Rect> = self
-            .passes
-            .iter()
-            .filter(|pass| pass.reads.contains(&TextureRef::Surface))
-            .map(|pass| match &pass.kind {
-                PassKind::Filter { params, .. } => params.region,
+        let mut sources = Vec::new();
+        for pass in &self.passes {
+            if !pass.reads.contains(&TextureRef::Surface) {
+                continue;
+            }
+            match &pass.kind {
+                PassKind::Filter { params, .. } => sources.push(params.region),
                 PassKind::Copy {
+                    sampling: CopySampling::Layer { backdrops },
+                    ..
+                } => sources.extend_from_slice(backdrops),
+                PassKind::Copy {
+                    sampling: CopySampling::Region,
                     source_origin,
                     size,
                     ..
-                } => Rect {
+                } => sources.push(Rect {
                     x: source_origin[0] as f32,
                     y: source_origin[1] as f32,
                     w: size.width as f32,
                     h: size.height as f32,
-                },
-                _ => frame,
-            })
-            .map(|source| {
-                Rect::from_edges(
-                    source.x.floor(),
-                    source.y.floor(),
-                    source.right().ceil(),
-                    source.bottom().ceil(),
-                )
-                .intersect(frame)
-            })
-            .collect();
+                }),
+                _ => sources.push(frame),
+            }
+        }
+        for source in &mut sources {
+            *source = Rect::from_edges(
+                source.x.floor(),
+                source.y.floor(),
+                source.right().ceil(),
+                source.bottom().ceil(),
+            )
+            .intersect(frame);
+        }
         let mut region = region.intersect(frame);
         loop {
             let before = region;

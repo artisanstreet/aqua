@@ -1,16 +1,18 @@
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::Cell;
 
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::{plan_paint, validate, Extent, PaintCommand, Quad};
 
 struct Counting;
 
-static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
+}
 
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         unsafe { System.alloc(layout) }
     }
 
@@ -19,7 +21,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
+        ALLOCATIONS.set(ALLOCATIONS.get() + 1);
         unsafe { System.realloc(pointer, layout, size) }
     }
 }
@@ -61,9 +63,35 @@ fn validating_a_layered_plan_allocates_nothing() {
     )
     .unwrap();
     assert!(plan.textures.len() > 2);
-    let before = ALLOCATIONS.load(Ordering::Relaxed);
+    let before = ALLOCATIONS.get();
     let result = validate(&plan);
-    let after = ALLOCATIONS.load(Ordering::Relaxed);
+    let after = ALLOCATIONS.get();
+    assert_eq!(result, Ok(()));
+    assert_eq!(after - before, 0);
+}
+
+#[test]
+fn validating_a_256_layer_plan_allocates_nothing() {
+    let mut commands = Vec::with_capacity(256 * 4);
+    for group in 0..256 {
+        commands.push(PaintCommand::PushOpacity(0.5));
+        commands.push(quad((group % 64) as f32));
+        commands.push(quad((group % 64) as f32 + 10.0));
+        commands.push(PaintCommand::PopOpacity);
+    }
+    let plan = plan_paint(
+        Extent {
+            width: 256,
+            height: 256,
+        },
+        Oklch::TRANSPARENT,
+        &commands,
+    )
+    .unwrap();
+    assert!(plan.textures.len() >= 256);
+    let before = ALLOCATIONS.get();
+    let result = validate(&plan);
+    let after = ALLOCATIONS.get();
     assert_eq!(result, Ok(()));
     assert_eq!(after - before, 0);
 }

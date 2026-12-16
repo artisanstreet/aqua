@@ -5,6 +5,7 @@ use aqua_protocol::GpuError;
 
 use crate::filter::{blur_down, blur_up, color_matrix};
 use crate::kernels::{ComputeCall, Kernels};
+pub use crate::packed::BgraFrame;
 use crate::raster::{composite_layer, draw_quad, premultiplied, Layer};
 use crate::sample::draw_image;
 use crate::shadow::draw_shadow;
@@ -287,6 +288,7 @@ impl<'a> Frame<'a> {
                 source_origin,
                 dest_origin,
                 size,
+                ..
             } => {
                 let source = self.read(
                     *pass

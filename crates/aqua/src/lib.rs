@@ -53,6 +53,13 @@ host_module!(ui_app);
 host_module!(worker);
 #[cfg(target_arch = "wasm32")]
 pub mod web;
+#[cfg(any(target_arch = "wasm32", test))]
+#[path = "web/access_model.rs"]
+pub(crate) mod web_access_model;
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "host"))]
+#[path = "web/viewport.rs"]
+#[allow(dead_code)]
+mod web_viewport_tests;
 
 pub use app::App;
 host_export!(app::{Context, IntoView, Program, ReactiveView});

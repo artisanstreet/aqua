@@ -828,6 +828,7 @@ impl SceneRenderer {
                     source_origin,
                     dest_origin,
                     size,
+                    ..
                 } => {
                     let source_texture =
                         source_texture.ok_or(Error::Unsupported("copy without a source"))?;

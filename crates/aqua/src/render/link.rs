@@ -33,6 +33,7 @@ pub enum ExternalUpdate {
     },
     Transition(Settings),
     Clear(aqua_core::Oklch),
+    ReducedMotion(bool),
     #[cfg(windows)]
     MonitorChanged,
     #[cfg(target_os = "linux")]

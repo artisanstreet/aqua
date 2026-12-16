@@ -488,7 +488,8 @@ impl<A: Application + 'static> Handler for Host<A> {
                 self.aqua.follow_desktop_text(shell::prefs::text());
                 let prefs = shell::prefs::query();
                 let scheme = prefs.theme;
-                self.aqua.prefs = prefs;
+                self.aqua.prefs = prefs.clone();
+                self.window_event(id, WindowEvent::PreferencesChanged(id, prefs));
                 self.window_event(id, WindowEvent::ThemeChanged(id, scheme));
             }
             ShellEvent::Redraw => self.aqua.scheduler.request_frame(id, FrameReason::EXPLICIT),

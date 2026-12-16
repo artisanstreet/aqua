@@ -47,14 +47,7 @@ impl<T: 'static> ReadSignal<T> {
     }
 
     pub fn try_version(&self) -> Option<u64> {
-        let graph = lookup_graph(self.runtime)?;
-        let inner = graph.upgraded()?;
-        let guard = inner.borrow();
-        if !guard.handle_live(self.node, self.slot) {
-            return None;
-        }
-        drop(guard);
-        let cell = lookup_cell::<T>(self.runtime, self.node)?;
+        let cell = self.cell()?;
         Some(cell.borrow().version)
     }
 
@@ -68,7 +61,7 @@ impl<T: 'static> ReadSignal<T> {
     }
 
     pub(crate) fn cell(&self) -> Option<Rc<RefCell<ValueCell<T>>>> {
-        lookup_cell::<T>(self.runtime, self.node)
+        lookup_cell::<T>(self.runtime, self.node, self.slot)
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
@@ -91,7 +84,7 @@ impl<T: 'static> ReadSignal<T> {
                 self.node
             );
         }
-        let cell = lookup_cell::<T>(self.runtime, self.node)
+        let cell = lookup_cell::<T>(self.runtime, self.node, self.slot)
             .unwrap_or_else(|| panic!("aqua-reactive: with() on dead signal node {:?}", self.node));
         let guard = cell.borrow();
         if guard.disposed {
@@ -104,14 +97,7 @@ impl<T: 'static> ReadSignal<T> {
 impl<T: Clone + 'static> ReadSignal<T> {
     pub fn try_get(&self) -> Option<T> {
         crate::read_check::note_read(self.node, self.created_at);
-        let graph = lookup_graph(self.runtime)?;
-        let inner = graph.upgraded()?;
-        let guard = inner.borrow();
-        if !guard.handle_live(self.node, self.slot) {
-            return None;
-        }
-        drop(guard);
-        let cell = lookup_cell::<T>(self.runtime, self.node)?;
+        let cell = self.cell()?;
         let cell = cell.borrow();
         if cell.disposed {
             None
@@ -193,7 +179,7 @@ impl<T: Clone + 'static> WriteSignal<T> {
 
     pub fn try_set(&self, value: T) -> Result<(), GraphError> {
         let graph = self.check_writable_graph()?;
-        let cell = lookup_cell::<T>(self.runtime, self.node).ok_or_else(|| {
+        let cell = lookup_cell::<T>(self.runtime, self.node, self.slot).ok_or_else(|| {
             GraphError::Disposed(format!("write to dead signal node {:?}", self.node))
         })?;
         {
@@ -213,7 +199,7 @@ impl<T: Clone + 'static> WriteSignal<T> {
 
     pub fn try_update(&self, f: impl FnOnce(&mut T)) -> Result<(), GraphError> {
         let graph = self.check_writable_graph()?;
-        let cell = lookup_cell::<T>(self.runtime, self.node).ok_or_else(|| {
+        let cell = lookup_cell::<T>(self.runtime, self.node, self.slot).ok_or_else(|| {
             GraphError::Disposed(format!("update of dead signal node {:?}", self.node))
         })?;
         {
@@ -238,12 +224,13 @@ impl<T: Clone + PartialEq + 'static> WriteSignal<T> {
                     );
                 }
                 drop(guard);
-                let cell = lookup_cell::<T>(self.runtime, self.node).unwrap_or_else(|| {
-                    panic!(
-                        "aqua-reactive: set_if_changed() on dead signal node {:?}",
-                        self.node
-                    )
-                });
+                let cell =
+                    lookup_cell::<T>(self.runtime, self.node, self.slot).unwrap_or_else(|| {
+                        panic!(
+                            "aqua-reactive: set_if_changed() on dead signal node {:?}",
+                            self.node
+                        )
+                    });
 
                 cell.borrow().value == value
             }
@@ -280,7 +267,7 @@ impl<T: 'static> Stored<T> {
     }
 
     pub fn with<R>(&self, f: impl FnOnce(&T) -> R) -> R {
-        let cell = lookup_cell::<T>(self.runtime, self.node).unwrap_or_else(|| {
+        let cell = lookup_cell::<T>(self.runtime, self.node, self.slot).unwrap_or_else(|| {
             panic!("aqua-reactive: Stored::with() on dead node {:?}", self.node)
         });
         let guard = cell.borrow();
@@ -294,7 +281,7 @@ impl<T: 'static> Stored<T> {
     }
 
     pub fn update<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
-        let cell = lookup_cell::<T>(self.runtime, self.node).unwrap_or_else(|| {
+        let cell = lookup_cell::<T>(self.runtime, self.node, self.slot).unwrap_or_else(|| {
             panic!(
                 "aqua-reactive: Stored::update() on dead node {:?}",
                 self.node
@@ -322,7 +309,7 @@ impl<T: Clone + 'static> Stored<T> {
         if !inner.borrow().handle_live(self.node, self.slot) {
             return None;
         }
-        let cell = lookup_cell::<T>(self.runtime, self.node)?;
+        let cell = lookup_cell::<T>(self.runtime, self.node, self.slot)?;
         let guard = cell.borrow();
         if guard.disposed {
             None
@@ -410,8 +397,12 @@ impl Deps {
             );
         }
         self.ids.push(signal.node);
-        self.version_probes
-            .push(Box::new(move || signal.try_version()));
+        let cell = signal.cell().map(|cell| Rc::downgrade(&cell));
+        self.version_probes.push(Box::new(move || {
+            let cell = cell.as_ref()?.upgrade()?;
+            let guard = cell.borrow();
+            (!guard.disposed).then_some(guard.version)
+        }));
         Tracked(signal)
     }
 

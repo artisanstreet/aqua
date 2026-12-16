@@ -1,5 +1,5 @@
 use std::fmt::Write as _;
-use std::io::{self, BufRead, BufReader, ErrorKind, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -7,6 +7,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 const POLL: Duration = Duration::from_millis(25);
+pub const MAX_CONNECTIONS: usize = 16;
+pub const MAX_LINE_BYTES: usize = 1024;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FrameRecord {
@@ -208,7 +210,8 @@ impl InspectorServer {
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let handle = thread::spawn(move || accept_loop(listener, inspector, flag));
+        let handle =
+            thread::Builder::new().spawn(move || accept_loop(listener, inspector, flag))?;
         Ok(Self {
             addr,
             stop,
@@ -234,22 +237,76 @@ impl Drop for InspectorServer {
 fn accept_loop(listener: TcpListener, inspector: Inspector, stop: Arc<AtomicBool>) {
     let mut connections: Vec<JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::Acquire) {
+        connections.retain(|handle| !handle.is_finished());
         match listener.accept() {
             Ok((stream, _)) => {
+                if connections.len() >= MAX_CONNECTIONS {
+                    drop(stream);
+                    continue;
+                }
                 let inspector = inspector.clone();
                 let stop = Arc::clone(&stop);
-                connections.push(thread::spawn(move || {
+                match thread::Builder::new().spawn(move || {
                     let _ = serve(stream, inspector, stop);
-                }));
+                }) {
+                    Ok(handle) => connections.push(handle),
+                    Err(_) => thread::sleep(POLL),
+                }
             }
             Err(error) if error.kind() == ErrorKind::WouldBlock => thread::sleep(POLL),
             Err(_) => break,
         }
-        connections.retain(|handle| !handle.is_finished());
     }
     for handle in connections {
         let _ = handle.join();
     }
+}
+
+enum ReadLine {
+    Eof,
+    Line,
+    TooLong,
+}
+
+fn read_bounded_line(
+    reader: &mut BufReader<TcpStream>,
+    buf: &mut Vec<u8>,
+    stop: &AtomicBool,
+) -> io::Result<ReadLine> {
+    buf.clear();
+    while !stop.load(Ordering::Acquire) {
+        let remaining = (MAX_LINE_BYTES + 1).saturating_sub(buf.len());
+        if remaining == 0 {
+            return Ok(ReadLine::TooLong);
+        }
+        match reader
+            .by_ref()
+            .take(remaining as u64)
+            .read_until(b'\n', buf)
+        {
+            Ok(0) => {
+                if buf.is_empty() {
+                    return Ok(ReadLine::Eof);
+                }
+                return Ok(ReadLine::Line);
+            }
+            Ok(_) => {
+                if buf.len() > MAX_LINE_BYTES {
+                    return Ok(ReadLine::TooLong);
+                }
+                if buf.ends_with(b"\n") {
+                    return Ok(ReadLine::Line);
+                }
+            }
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if buf.len() > MAX_LINE_BYTES {
+                    return Ok(ReadLine::TooLong);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(ReadLine::Eof)
 }
 
 fn serve(stream: TcpStream, inspector: Inspector, stop: Arc<AtomicBool>) -> io::Result<()> {
@@ -257,14 +314,22 @@ fn serve(stream: TcpStream, inspector: Inspector, stop: Arc<AtomicBool>) -> io::
     stream.set_read_timeout(Some(POLL))?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
-    let mut line = String::new();
+    let mut buf = Vec::new();
     while !stop.load(Ordering::Acquire) {
-        match reader.read_line(&mut line) {
-            Ok(0) => return Ok(()),
-            Ok(_) => {
-                let command = line.trim().to_owned();
-                line.clear();
-                match command.as_str() {
+        match read_bounded_line(&mut reader, &mut buf, &stop)? {
+            ReadLine::Eof => return Ok(()),
+            ReadLine::TooLong => {
+                writeln!(writer, "{{\"error\":\"line too long\"}}")?;
+                writer.flush()?;
+                return Ok(());
+            }
+            ReadLine::Line => {
+                let Ok(line) = std::str::from_utf8(&buf) else {
+                    writeln!(writer, "{{\"error\":\"invalid utf-8\"}}")?;
+                    writer.flush()?;
+                    return Ok(());
+                };
+                match line.trim() {
                     "stats" => writeln!(writer, "{}", stats_json(&inspector.snapshot()))?,
                     "tree" => writeln!(writer, "{}", tree_json(&inspector.snapshot()))?,
                     "watch" => return watch(&mut writer, &inspector, &stop),
@@ -274,8 +339,6 @@ fn serve(stream: TcpStream, inspector: Inspector, stop: Arc<AtomicBool>) -> io::
                 }
                 writer.flush()?;
             }
-            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
-            Err(error) => return Err(error),
         }
     }
     Ok(())

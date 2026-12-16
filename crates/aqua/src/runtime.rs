@@ -189,6 +189,7 @@ pub struct AppCtx<'a> {
     dialogs: &'a mut VecDeque<(AquaWindowId, RequestId, DialogSpec)>,
     next_request: &'a mut u64,
     prefs: &'a OsPreferences,
+    pub(crate) force_reduced_motion: bool,
 }
 
 impl AppCtx<'_> {
@@ -493,7 +494,9 @@ pub fn frame_reason(event: &WindowEvent) -> Option<FrameReason> {
         WindowEvent::RedrawRequested(_) => Some(FrameReason::EXPLICIT),
         WindowEvent::Resized(..) | WindowEvent::ScaleChanged(..) => Some(FrameReason::RESIZE),
         WindowEvent::Focused(..) => Some(FrameReason::INPUT),
-        WindowEvent::ThemeChanged(..) => Some(FrameReason::MATERIAL),
+        WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
+            Some(FrameReason::MATERIAL)
+        }
         WindowEvent::Occluded(_, false) => Some(FrameReason::EXPOSE),
         WindowEvent::Occluded(_, true)
         | WindowEvent::DisplayChanged(..)
@@ -678,7 +681,9 @@ impl Aqua {
         let (clipboard, clipboard_backend) = app_clipboard();
         let primary = crate::paste::PrimarySelection::platform();
         crate::native::startup_mark("clipboard_ready");
-        eprintln!("aqua: clipboard backend: {clipboard_backend:?}");
+        if crate::profile::enabled() {
+            eprintln!("aqua: clipboard backend: {clipboard_backend:?}");
+        }
         let smoke_frames = std::env::var("AQUA_SMOKE_FRAMES")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
@@ -1216,6 +1221,7 @@ impl Aqua {
             dialogs: &mut self.dialogs,
             next_request: &mut self.next_request,
             prefs: &self.prefs,
+            force_reduced_motion: self.config.reduced_motion,
         };
         f(&mut ctx)
     }
@@ -1287,6 +1293,7 @@ impl Aqua {
         };
         let link = RenderLink::spawn(service, factory, composition, clock, interval, wake);
         link.set_immediate(immediate);
+        link.external(ExternalUpdate::ReducedMotion(self.motion_reduced()));
         #[cfg(target_os = "linux")]
         link.external(ExternalUpdate::DesktopText(self.desktop_text));
         match self.windows.get_mut(&id) {
@@ -1387,7 +1394,10 @@ impl Aqua {
         event: &WindowEvent,
     ) {
         self.apply_observed(id, event);
-        if matches!(event, WindowEvent::ThemeChanged(..)) {
+        if matches!(
+            event,
+            WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..)
+        ) {
             self.apply_backdrop(app, id);
         }
         #[cfg(windows)]
@@ -1578,6 +1588,15 @@ impl Aqua {
             WindowEvent::ThemeChanged(_, theme) => {
                 self.prefs.theme = *theme;
             }
+            WindowEvent::PreferencesChanged(_, prefs) => {
+                self.prefs = prefs.clone();
+                let reduced = self.motion_reduced();
+                for record in self.windows.values() {
+                    if let Some(link) = &record.link {
+                        link.external(ExternalUpdate::ReducedMotion(reduced));
+                    }
+                }
+            }
             WindowEvent::CloseRequested(_)
             | WindowEvent::DisplayChanged(..)
             | WindowEvent::Destroyed(_)
@@ -1642,6 +1661,17 @@ impl Aqua {
 
     pub fn preferences(&self) -> &OsPreferences {
         &self.prefs
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn set_preferences(&mut self, prefs: OsPreferences) {
+        self.prefs = prefs;
+        let reduced = self.motion_reduced();
+        for record in self.windows.values() {
+            if let Some(link) = &record.link {
+                link.external(ExternalUpdate::ReducedMotion(reduced));
+            }
+        }
     }
 
     pub(crate) fn motion_reduced(&self) -> bool {

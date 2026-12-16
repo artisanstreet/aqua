@@ -17,7 +17,7 @@ use crate::{
 use aqua_core::image::ImageFit;
 use aqua_media::decode::Detail;
 
-use super::{Data, Extent, ImageAssetError, ImageAssets};
+use super::{Admission, Data, Extent, ImageAssetError, ImageAssets};
 
 pub struct ImageFrame {
     pub layer: u64,
@@ -113,7 +113,7 @@ fn wanted_detail(shown: &[Shown], extent: Extent) -> Option<Detail> {
         .iter()
         .map(|shown| shown.long_side(extent.source))
         .try_fold(0.0f32, |longest, side| side.map(|side| longest.max(side)))
-        .map(|longest| Detail::covering(longest).max(Detail::STANDARD))
+        .map(Detail::covering)
 }
 
 fn affordable_detail(wanted: Detail, source: (u32, u32), available: u64) -> Option<Detail> {
@@ -130,6 +130,8 @@ struct ImageState {
     ceiling: HashMap<ImageId, Detail>,
     scene_revision: Option<(u64, aqua_core::Size, f32)>,
     started: HashMap<ImageId, Instant>,
+    playback: HashMap<ImageId, super::playback::Playback>,
+    pool: super::playback::Pool,
     preview_instances: HashMap<NodeId, PreviewInstance>,
     preview_layers: HashMap<ImageId, NodeId>,
     active: bool,
@@ -168,7 +170,10 @@ impl ImageState {
                 let id = ImageId::from_raw(raw);
                 let source = self.source_id(id);
                 if !images.is_preview(source)
-                    || !matches!(images.ready(source), Some(Data::Animation(_)))
+                    || !matches!(
+                        images.ready(source),
+                        Some(Data::Animation(_) | Data::Stream(_))
+                    )
                 {
                     return None;
                 }
@@ -326,10 +331,12 @@ impl ImageState {
                 _ => {}
             }
         }
+        self.playback.retain(|id, _| self.visible.contains_key(id));
         self.scene_revision = Some(key);
     }
 
     fn release_gpu(&mut self, id: ImageId) {
+        self.playback.remove(&id);
         if self.resident.remove(&id).is_some() {
             self.released.push(aqua_core::scene::media_layer(id));
         }
@@ -339,11 +346,37 @@ impl ImageState {
         &mut self,
         id: ImageId,
         data: &Data,
+        images: &ImageAssets,
         now: Instant,
     ) -> (usize, Option<Instant>) {
         match data {
             Data::Still(_) | Data::Monochrome(_) => (0, None),
             Data::VideoFrame { sequence, .. } => (*sequence, None),
+            Data::Stream(stream) => {
+                let playback = match self.playback.entry(id) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(_) if !self.active => {
+                        return (0, None)
+                    }
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        match super::playback::Playback::start(stream, &mut self.pool, id, images) {
+                            Ok(playback) => entry.insert(playback),
+                            Err(error) => {
+                                images.fail(self.source_id(id), error);
+                                return (0, None);
+                            }
+                        }
+                    }
+                };
+                match playback.sample(now, self.active) {
+                    Ok(sample) => sample,
+                    Err(error) => {
+                        self.playback.remove(&id);
+                        images.fail(self.source_id(id), error);
+                        (0, None)
+                    }
+                }
+            }
             Data::Animation(animation) => {
                 if let Some(node) = self.preview_layers.get(&id) {
                     let instance = self.preview_instances.get_mut(node).unwrap();
@@ -390,7 +423,8 @@ impl ImageState {
         keep: &mut HashSet<ImageId>,
     ) -> Result<Vec<Upload>, ImageAssetError> {
         self.collect_visible(rt);
-        let budget = images.budget();
+        let (admission, budget) = images.policy();
+        let share = budget.gpu_bytes.saturating_sub(other_bytes) / self.visible.len().max(1) as u64;
         let released: Vec<_> = self
             .resident
             .keys()
@@ -407,14 +441,26 @@ impl ImageState {
         let visible: Vec<_> = self.visible.keys().copied().collect();
         for id in visible {
             let source = self.source_id(id);
-            let extent = images.extent(source);
-            let wanted = extent
-                .and_then(|extent| wanted_detail(&self.visible[&id], extent))
-                .map(|wanted| match self.ceiling.get(&source) {
-                    Some(ceiling) => wanted.min(*ceiling),
-                    None => wanted,
-                });
-            let Some(data) = images.ready(source) else {
+            let (extent, data) = images.snapshot(source);
+            let wanted = extent.and_then(|extent| {
+                let wanted = wanted_detail(&self.visible[&id], extent)?;
+                Some(match admission {
+                    Admission::Adaptive => {
+                        affordable_detail(wanted, extent.source, share).unwrap_or(Detail::SMALLEST)
+                    }
+                    Admission::Strict => wanted
+                        .max(Detail::STANDARD)
+                        .min(self.ceiling.get(&source).copied().unwrap_or(Detail::FULL)),
+                })
+            });
+            if admission == Admission::Adaptive
+                && let (Some(resident), Some(detail), Some(extent)) =
+                    (self.resident.get(&id), wanted, extent)
+                && detail.fit(extent.source) == (resident.width, resident.height)
+            {
+                continue;
+            }
+            let Some(data) = data else {
                 if !self.resident.contains_key(&id) {
                     images.revive(source, wanted.unwrap_or(Detail::STANDARD));
                 } else if let Some(wanted) = wanted {
@@ -422,7 +468,7 @@ impl ImageState {
                 }
                 continue;
             };
-            let (index, _) = self.selected_frame(id, &data, now);
+            let (index, _) = self.selected_frame(id, &data, images, now);
             let (width, height) = data.dimensions(index);
             let shown = Resident {
                 frame: index,
@@ -444,7 +490,17 @@ impl ImageState {
                 .gpu_bytes
                 .saturating_sub(self.gpu_image_bytes().saturating_sub(previous_bytes))
                 .saturating_sub(other_bytes);
-            if shown.bytes() > available || new_count > budget.gpu_images {
+            if admission == Admission::Adaptive
+                && (shown.bytes() > share || self.resident.contains_key(&id))
+                && let (Some(detail), Some(extent)) = (wanted, extent)
+                && detail.fit(extent.source) != (width, height)
+            {
+                images.redetail(source, detail);
+                continue;
+            }
+            if admission == Admission::Strict
+                && (shown.bytes() > available || new_count > budget.gpu_images)
+            {
                 let smaller =
                     extent
                         .filter(|_| new_count <= budget.gpu_images)
@@ -462,13 +518,20 @@ impl ImageState {
                         images.redetail(source, detail);
                     }
                     None => {
-                        images.fail_upload(source, "visible image GPU budget exceeded".into());
+                        images.fail(
+                            source,
+                            ImageAssetError::Upload("visible image GPU budget exceeded".into()),
+                        );
                         self.release_gpu(id);
                         failure = Some(ImageAssetError::OverBudget);
                     }
                 }
                 continue;
             }
+            let data = match self.playback.get(&id) {
+                Some(playback) => Data::Still(Arc::clone(&playback.image)),
+                None => data,
+            };
             frames.push(Upload {
                 layer: aqua_core::scene::media_layer(id),
                 data,
@@ -758,16 +821,28 @@ impl Application for ManagedUiApp {
     }
     fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent) {
         let key = self.key_of(id);
-        if let WindowEvent::ThemeChanged(_, scheme) = event {
-            if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
-                platform.update(*scheme);
+        match event {
+            WindowEvent::ThemeChanged(_, scheme) => {
+                if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+                    platform.update(*scheme);
+                }
+                self.sync_chrome(ctx, id);
             }
-            self.sync_chrome(ctx, id);
+            WindowEvent::PreferencesChanged(_, prefs) => {
+                if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+                    platform.update_preferences(prefs);
+                }
+                self.sync_chrome(ctx, id);
+            }
+            _ => {}
         }
         match event {
             WindowEvent::Focused(_, false) => {
                 if let Some(state) = self.states.get_mut(&key) {
                     state.active = false;
+                    for playback in state.playback.values_mut() {
+                        playback.pause();
+                    }
                     for instance in state.preview_instances.values_mut() {
                         instance.last_frame_time = None;
                         instance.observed = None;
@@ -872,7 +947,7 @@ impl Application for ManagedUiApp {
         let visible: Vec<_> = state.visible.keys().copied().collect();
         for id in visible {
             if let Some(data) = images.ready(state.source_id(id))
-                && let (_, Some(deadline)) = state.selected_frame(id, &data, now)
+                && let (_, Some(deadline)) = state.selected_frame(id, &data, images, now)
             {
                 next = Some(next.map_or(deadline, |old| old.min(deadline)));
             }

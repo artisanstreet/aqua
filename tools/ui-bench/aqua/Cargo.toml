@@ -1,0 +1,10 @@
+[package]
+name = "aqua-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+aqua = { path = "../../../crates/aqua" }
+scene = { path = "../scene" }
+aqua-text = { path = "../../../crates/aqua-text" }

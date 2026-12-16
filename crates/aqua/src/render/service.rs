@@ -487,9 +487,9 @@ impl Slot {
             totals,
         );
         crate::profile::end_traced_frame(crate::profile::Role::Render, self.id);
-        self.not_before = match self.paced || !self.presented_last {
-            true => Some(started + self.interval),
-            false => None,
+        self.not_before = match (self.paced, self.presented_last, self.wake, self.pending) {
+            (false, true, ..) | (false, false, RenderWake::Idle, Pending::Settled) => None,
+            _ => Some(started + self.interval),
         };
     }
 

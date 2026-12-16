@@ -7,6 +7,7 @@ use std::cell::Cell;
 
 thread_local! {
     static HIDDEN: Cell<bool> = const { Cell::new(false) };
+    static CURRENT: Cell<Option<CursorIcon>> = const { Cell::new(None) };
 }
 
 fn frame_resize(position: NSCursorFrameResizePosition) -> Retained<NSCursor> {
@@ -41,6 +42,10 @@ fn native(icon: CursorIcon) -> Retained<NSCursor> {
 }
 
 fn show(icon: CursorIcon) {
+    if CURRENT.get() == Some(icon) {
+        return;
+    }
+    CURRENT.set(Some(icon));
     let hide = icon == CursorIcon::Hidden;
     match (HIDDEN.replace(hide), hide) {
         (false, true) => NSCursor::hide(),
@@ -59,6 +64,7 @@ pub(crate) fn apply(id: WindowId) {
 }
 
 pub(crate) fn reset() {
+    CURRENT.set(None);
     show(CursorIcon::Default);
 }
 

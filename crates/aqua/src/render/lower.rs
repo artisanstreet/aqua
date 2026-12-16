@@ -436,6 +436,7 @@ struct Walk {
     report: LowerReport,
     surface: Rect,
     now_secs: f64,
+    reduced_motion: bool,
     pulses: Vec<f32>,
     spins: usize,
     item: (u32, u32),
@@ -625,6 +626,7 @@ impl Walk {
             report: LowerReport::default(),
             surface: parent.surface,
             now_secs: parent.now_secs,
+            reduced_motion: parent.reduced_motion,
             pulses: Vec::new(),
             spins: 0,
             item: (0, 0),
@@ -765,7 +767,7 @@ impl Walk {
     }
 
     fn pulse_factor(&mut self) -> f32 {
-        if self.layer.is_some() {
+        if self.layer.is_some() || self.reduced_motion {
             return 1.0;
         }
         match self.pulses.last().copied() {
@@ -830,6 +832,7 @@ pub struct Lowering {
     lift_key: Option<Option<u64>>,
     layers: Vec<MotionLayer>,
     shimmer_cache: Option<(u64, Size, f32, Option<Rect>, u64)>,
+    reduced_motion: bool,
 }
 
 fn residency_config() -> ResidencyConfig {
@@ -1057,6 +1060,22 @@ impl Lowering {
             lift_key: None,
             layers: Vec::new(),
             shimmer_cache: None,
+            reduced_motion: false,
+        }
+    }
+
+    #[must_use]
+    pub fn with_reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    pub fn set_reduced_motion(&mut self, reduced: bool) {
+        if self.reduced_motion != reduced {
+            self.reduced_motion = reduced;
+            self.shimmer_cache = None;
+            self.lift_key = None;
+            self.spans.clear();
         }
     }
 
@@ -1148,8 +1167,6 @@ impl Lowering {
     }
 
     pub fn reset(&mut self) {
-        self.shimmer_cache = None;
-        self.residency = Residency::new(residency_config());
         self.resolver = GlyphResolver::native();
         #[cfg(windows)]
         if let Some(hwnd) = self.text_window {
@@ -1157,6 +1174,12 @@ impl Lowering {
         }
         #[cfg(target_os = "linux")]
         self.resolver.follow_desktop(self.desktop_text);
+        self.reset_residency();
+    }
+
+    fn reset_residency(&mut self) {
+        self.shimmer_cache = None;
+        self.residency = Residency::new(residency_config());
         self.slug_cache.clear();
         self.slug_store.reset();
         self.path_store.reset();
@@ -1190,7 +1213,7 @@ impl Lowering {
     }
 
     fn refresh_lift(&mut self, scene: &Scene) {
-        let wanted = self.lift_pulses && self.transition.is_none();
+        let wanted = !self.reduced_motion && self.lift_pulses && self.transition.is_none();
         let key = wanted.then(|| scene.revision());
         if self.lift_key == Some(key) {
             return;
@@ -1277,6 +1300,7 @@ impl Lowering {
                 h: extent.height as f32,
             },
             now_secs: now.as_secs_f64(),
+            reduced_motion: self.reduced_motion,
             pulses: Vec::new(),
             spins: 0,
             item: (0, 0),
@@ -1405,7 +1429,7 @@ impl Lowering {
                 Scope::Blur => PaintCommand::PopContentBlur,
             });
         }
-        walk.report.shimmering = self.shimmer.active();
+        walk.report.shimmering = !self.reduced_motion && self.shimmer.active();
         walk.report.still_micros = self
             .shimmer
             .hold()
@@ -1978,6 +2002,11 @@ impl Lowering {
         if !walk.recordings.is_empty() {
             walk.laid.extend(laid.iter().cloned());
         }
+        let region = walk.clips.last().copied();
+        if !clean && region.is_none() {
+            self.spans.remove(recording.id);
+            return;
+        }
         let full = walk.out.split_off(recording.out_start);
         let mut starts: Vec<u32> = recording
             .starts
@@ -2001,7 +2030,6 @@ impl Lowering {
                 .map(|_| full.len() as u32)
                 .collect();
         }
-        let region = walk.clips.last().copied();
         let culled = span::replay(&mut walk.out, &full, 0.0, 0.0, region);
         if culled > 0 {
             let after = walk.out.len() as u32;
@@ -2540,26 +2568,35 @@ impl Lowering {
                 });
             }
             DisplayItem::PushSpin(spin) => {
-                let cycle = Cycle::Turn {
-                    period: f64::from(spin.period_ms) / 1000.0,
-                };
-                let turn = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
-                let local = Transform2D::rotate_about(spin.center, turn * std::f32::consts::TAU);
-                walk.transforms.push(at.nested(local));
-                walk.spins += 1;
-                walk.report.spinning = true;
+                if walk.reduced_motion {
+                    walk.transforms.push(at.nested(Transform2D::IDENTITY));
+                    walk.spins += 1;
+                } else {
+                    let cycle = Cycle::Turn {
+                        period: f64::from(spin.period_ms) / 1000.0,
+                    };
+                    let turn = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
+                    let local = Transform2D::rotate_about(spin.center, turn * std::f32::consts::TAU);
+                    walk.transforms.push(at.nested(local));
+                    walk.spins += 1;
+                    walk.report.spinning = true;
+                }
             }
             DisplayItem::PopSpin => match walk.transforms.pop() {
                 None => walk.skip(Unsupported::UnbalancedScope),
                 Some(_) => walk.spins = walk.spins.saturating_sub(1),
             },
             DisplayItem::PushQuadPulse(pulse) => {
-                let cycle = Cycle::Pulse {
-                    period: f64::from(pulse.period_ms) / 1000.0,
-                    floor: pulse.min_opacity,
-                };
-                let factor = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
-                walk.pulses.push(factor)
+                if walk.reduced_motion {
+                    walk.pulses.push(1.0);
+                } else {
+                    let cycle = Cycle::Pulse {
+                        period: f64::from(pulse.period_ms) / 1000.0,
+                        floor: pulse.min_opacity,
+                    };
+                    let factor = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
+                    walk.pulses.push(factor);
+                }
             }
             DisplayItem::PopQuadPulse => {
                 if walk.pulses.pop().is_none() {
@@ -2572,12 +2609,16 @@ impl Lowering {
                 self.text.push_map(placed_map(*map, walk.at()), None)
             }
             DisplayItem::PushHslTextShimmer(shimmer) => {
-                self.shimmer.phase(shimmer, walk.now_secs);
-                let placed = HslTextShimmer {
-                    map: placed_map(shimmer.map, walk.at()),
-                    ..*shimmer
-                };
-                self.text.push_map(placed.map, Some(placed))
+                if walk.reduced_motion {
+                    self.text.push_map(placed_map(shimmer.map, walk.at()), None);
+                } else {
+                    self.shimmer.phase(shimmer, walk.now_secs);
+                    let placed = HslTextShimmer {
+                        map: placed_map(shimmer.map, walk.at()),
+                        ..*shimmer
+                    };
+                    self.text.push_map(placed.map, Some(placed));
+                }
             }
             DisplayItem::PopHslTextColorMap => self.pop_text(TextScope::Map, walk),
             DisplayItem::PushHslTextColor(color) => self.text.push_color(*color),
@@ -2657,8 +2698,8 @@ impl Lowering {
         let mapped = self.text.has_map();
         let plain = !mapped && !self.text.has_base();
         let phase = match self.text.shimmer() {
-            Some(shimmer) => self.shimmer.phase(&shimmer, walk.now_secs),
-            None => 0.0,
+            Some(shimmer) if !walk.reduced_motion => self.shimmer.phase(&shimmer, walk.now_secs),
+            _ => 0.0,
         };
         let map_bounds = self.text.top_map().map_or(walk.surface, |map| map.bounds);
         let gpu_shimmer = self
@@ -3519,10 +3560,11 @@ impl Lowering {
             ExternalUpdate::DesktopText(text) => {
                 self.desktop_text = text;
                 if self.resolver.follow_desktop(text) {
-                    self.reset();
+                    self.reset_residency();
                 }
             }
             ExternalUpdate::Clear(color) => self.clear = color,
+            ExternalUpdate::ReducedMotion(reduced) => self.set_reduced_motion(reduced),
         }
     }
 
@@ -4011,7 +4053,7 @@ impl aqua_transport::Lowering for Lowering {
                 }
             )
         });
-        if !has_shimmer {
+        if !has_shimmer || self.reduced_motion {
             return false;
         }
         let now_secs = context.now.as_secs_f64();
@@ -4107,5 +4149,107 @@ impl aqua_transport::Lowering for Lowering {
                 curves + self.residency.trim_idle(0)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reduced_motion_tests {
+    use super::*;
+    use aqua_core::geometry::{CornerRadii, Insets, Rect};
+    use aqua_core::scene::{HslTextColorMap, HslTextShimmer, QuadPulse, Spin};
+    use aqua_core::{HslTextColor, Oklch, Point, Size};
+    use aqua_protocol::Instant;
+    use aqua_scene::Scene;
+    use std::time::Duration;
+
+    fn continuous_effects_scene() -> Scene {
+        let mut scene = Scene::new();
+        for item in [
+            DisplayItem::PushSpin(Spin {
+                center: Point::new(50.0, 50.0),
+                period_ms: 1000,
+            }),
+            DisplayItem::Quad {
+                bounds: Rect::from_edges(20.0, 20.0, 80.0, 80.0),
+                fill: Oklch::from_hex("#ffffff").unwrap(),
+                corners: CornerRadii::default(),
+                border_widths: Insets::uniform(0.0),
+                border_color: Oklch::TRANSPARENT,
+                dashed: false,
+            },
+            DisplayItem::PopSpin,
+            DisplayItem::PushQuadPulse(QuadPulse {
+                start_ms: 0,
+                period_ms: 1000,
+                min_opacity: 0.2,
+            }),
+            DisplayItem::Quad {
+                bounds: Rect::from_edges(100.0, 20.0, 160.0, 80.0),
+                fill: Oklch::from_hex("#ffaa00").unwrap(),
+                corners: CornerRadii::default(),
+                border_widths: Insets::uniform(0.0),
+                border_color: Oklch::TRANSPARENT,
+                dashed: false,
+            },
+            DisplayItem::PopQuadPulse,
+            DisplayItem::PushHslTextShimmer(HslTextShimmer {
+                key: 7,
+                map: HslTextColorMap {
+                    bounds: Rect::from_edges(20.0, 100.0, 200.0, 140.0),
+                    phase: 0.0,
+                    target: HslTextColor {
+                        hue_degrees: 0.0,
+                        saturation: 0.0,
+                        lightness: 1.0,
+                        alpha: 1.0,
+                    },
+                    spread: 35.0,
+                },
+                delay: Duration::ZERO,
+                duration: Duration::from_secs(1),
+            }),
+            DisplayItem::PopHslTextColorMap,
+        ] {
+            scene.insert(item);
+        }
+        scene
+    }
+
+    #[test]
+    fn reduced_motion_freezes_spin_pulse_and_shimmer_across_timestamps() {
+        let scene = continuous_effects_scene();
+        let size = Size::new(240.0, 160.0);
+        let mut lowering = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new())
+            .with_reduced_motion(true);
+
+        let (cmds_t0, _, report_t0) =
+            lowering.commands(&scene, size, 1.0, Instant::from_secs_f64(0.0));
+        let (cmds_t1, _, report_t1) =
+            lowering.commands(&scene, size, 1.0, Instant::from_secs_f64(0.35));
+        let (cmds_t2, _, report_t2) =
+            lowering.commands(&scene, size, 1.0, Instant::from_secs_f64(0.75));
+
+        assert!(!report_t0.animated());
+        assert!(!report_t0.spinning);
+        assert!(!report_t0.pulsing);
+        assert!(!report_t0.shimmering);
+        assert!(!report_t1.animated());
+        assert!(!report_t2.animated());
+        assert_eq!(cmds_t0, cmds_t1);
+        assert_eq!(cmds_t1, cmds_t2);
+
+        // Resuming full motion via ExternalUpdate::ReducedMotion(false) re-enables animation
+        lowering.apply_external(ExternalUpdate::ReducedMotion(false));
+        let (live_t0, _, live_report_t0) =
+            lowering.commands(&scene, size, 1.0, Instant::from_secs_f64(1.0));
+        let (live_t1, _, live_report_t1) =
+            lowering.commands(&scene, size, 1.0, Instant::from_secs_f64(1.35));
+
+        assert!(live_report_t0.animated());
+        assert!(live_report_t0.spinning);
+        assert!(live_report_t0.pulsing);
+        assert!(live_report_t0.shimmering);
+        assert!(live_report_t1.animated());
+        assert_ne!(live_t0, live_t1);
     }
 }

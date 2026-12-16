@@ -163,7 +163,7 @@ fn shell(
             ui_builders::Container::new()
                 .style(
                     Style::new()
-                        .width(px(240.0))
+                        .width(px(280.0))
                         .height(px(40.0))
                         .padding(px(10.0))
                         .background(CONTROL)

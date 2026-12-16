@@ -37,6 +37,7 @@ fn read_paths(shell: &Shell, offer: &WlDataOffer) -> Option<Vec<PathBuf>> {
         &Offer::Data(offer.clone()),
         URI_LIST,
         READ_LIMIT,
+        crate::clipboard::MAX_URI_LIST_BYTES,
     ) {
         Ok(bytes) => Some(parse_files(&bytes)),
         Err(error) => {

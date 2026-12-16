@@ -125,3 +125,84 @@ fn never_culls_inside_an_effect_layer() {
     cull(&mut commands, REGION);
     assert_eq!(commands.len(), 3);
 }
+
+#[test]
+fn partial_text_repaints_keep_the_rest_of_the_layer_visible() {
+    use aqua_gpu_ref::conformance::{
+        assets::{ATLAS, PHOTO as RGB_ATLAS},
+        cases::build,
+        Session,
+    };
+    use aqua_gpu_ref::RefBackend;
+    use aqua_graph::{BlurMask, Coverage, Extent};
+
+    let extent = Extent::new(96, 24);
+    let damage = rect(4.0, 0.0, 16.0, 12.0);
+    let card = PaintCommand::Quad(Quad {
+        bounds: extent.bounds(),
+        radius: 0.0,
+        border_width: 0.0,
+        fill: Oklch::BLACK.with_alpha(0.4),
+        border_color: Oklch::TRANSPARENT,
+    });
+    let contour = PaintCommand::PushMask {
+        bounds: extent.bounds(),
+        tiles: vec![BlurMask {
+            source: ATLAS,
+            bounds: extent.bounds(),
+            texels: rect(16.0, 0.0, 16.0, 16.0),
+        }],
+    };
+    let rounded = PaintCommand::PushRoundedClip {
+        rect: extent.bounds(),
+        radius: 8.0,
+    };
+    let paint = |commands: &[PaintCommand]| {
+        let case = build("layered text", extent, Oklch::BLACK, commands);
+        let pixels = Session::new(&mut RefBackend::new())
+            .render_case(&case)
+            .unwrap();
+        (case.plan.repaint_bounds(damage), pixels.rgba8)
+    };
+    for (open, close) in [
+        (contour, PaintCommand::PopClip),
+        (rounded, PaintCommand::PopClip),
+        (PaintCommand::PushOpacity(0.75), PaintCommand::PopOpacity),
+    ] {
+        let scene = |x| {
+            vec![
+                quad(72.0, 6.0),
+                open.clone(),
+                card.clone(),
+                PaintCommand::Glyphs(GlyphRun {
+                    ink: None,
+                    atlas: RGB_ATLAS,
+                    coverage: Coverage::Subpixel,
+                    glyphs: vec![glyph(x)].into(),
+                }),
+                close.clone(),
+            ]
+        };
+        let (_, previous) = paint(&scene(4.0));
+        let mut next = scene(10.0);
+        let (_, expected) = paint(&next);
+        assert!(previous != expected, "the text must move under {open:?}");
+        cull(&mut next, damage);
+        let (repaint, partial) = paint(&next);
+        for (index, pixel) in expected.as_chunks::<4>().0.iter().enumerate() {
+            let x = index % extent.width as usize;
+            let y = index / extent.width as usize;
+            let source = if repaint.contains(aqua_core::Point::new(x as f32 + 0.5, y as f32 + 0.5))
+            {
+                &partial
+            } else {
+                &previous
+            };
+            assert_eq!(
+                &source[index * 4..index * 4 + 4],
+                pixel,
+                "at ({x}, {y}) under {open:?} after repainting {repaint:?}"
+            );
+        }
+    }
+}

@@ -46,13 +46,7 @@ impl Kind {
     ];
 }
 
-const FIRST_FRAME: [Kind; 5] = [
-    Kind::Quad,
-    Kind::Shadow,
-    Kind::Glyph,
-    Kind::Slug,
-    Kind::Image,
-];
+const FIRST_FRAME: [Kind; 2] = [Kind::Quad, Kind::Glyph];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Layout {

@@ -27,7 +27,9 @@ use crate::hal::{Device, Error as DeviceError, Texture, TextureDesc, View};
 use crate::ledger::Kind as LedgerKind;
 use crate::lifetimes::Precision;
 use crate::memo::ColorMemo;
-use crate::pack::{pack_quad_with, pack_shadow_with};
+use crate::pack::{
+    pack_quad_with, pack_shadow_with, QUAD_STRIDE, SHADOW_STRIDE, SOLID_STRIDE,
+};
 use crate::sprite::{pack_glyph_with, pack_image, pack_slug_with, SPRITE_STRIDE};
 
 pub const CONSTANT_FLOATS: usize = 36;
@@ -81,6 +83,7 @@ pub struct SceneOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneStats {
     pub passes: u32,
+    pub render_passes: u32,
     pub instances: u32,
     pub draws: u32,
     pub upload_bytes: u64,
@@ -91,89 +94,138 @@ enum Upload {
     None,
     Quads { offset: u64, count: u32 },
     Solids { offset: u64, count: u32 },
-    Srgba { offset: u64, count: u32 },
+    Srgba { bounds: u64, offset: u64, count: u32 },
     Shadows { offset: u64, count: u32 },
     Sprites { offset: u64, count: u32 },
 }
 
-fn append_all<T: bytemuck::Pod>(bytes: &mut Vec<u8>, items: impl Iterator<Item = T>) -> (u64, u32) {
-    bytes.resize(
-        (bytes.len() as u64).next_multiple_of(INSTANCE_ALIGNMENT) as usize,
-        0,
-    );
-    let offset = bytes.len() as u64;
-    bytes.reserve(items.size_hint().0 * std::mem::size_of::<T>());
-    let mut count = 0;
-    for item in items {
-        bytes.extend_from_slice(bytemuck::bytes_of(&item));
-        count += 1;
-    }
-    (offset, count)
-}
-
 #[derive(Default)]
 struct Scratch {
-    bytes: Vec<u8>,
     uploads: Vec<Upload>,
     colors: ColorMemo,
 }
 
 impl Scratch {
-    fn pack(&mut self, plan: &FramePlan) {
-        self.bytes.clear();
-        self.uploads.clear();
-        let bytes = &mut self.bytes;
-        let colors = &mut self.colors;
+    fn estimate(plan: &FramePlan) -> u64 {
+        let mut total = 0u64;
         for pass in &plan.passes {
-            let upload = match &pass.kind {
-                PassKind::SrgbaSolids { fills, .. } if !fills.is_empty() => {
-                    let (offset, count) =
-                        append_all(bytes, fills.iter().map(|fill| u32::from_le_bytes(fill.0)));
-                    Upload::Srgba { offset, count }
+            total += match &pass.kind {
+                PassKind::SrgbaSolids { bounds, fills } if !fills.is_empty() => {
+                    fills.len() as u64 * 4
+                        + INSTANCE_ALIGNMENT
+                        + bounds.len() as u64 * 16
+                        + INSTANCE_ALIGNMENT
                 }
                 PassKind::Solids { instances } if !instances.is_empty() => {
-                    let (offset, count) =
-                        append_all(bytes, instances.iter().map(crate::pack::pack_solid));
+                    instances.len() as u64 * SOLID_STRIDE as u64 + INSTANCE_ALIGNMENT
+                }
+                PassKind::Instanced { instances, .. } if !instances.is_empty() => {
+                    instances.len() as u64 * QUAD_STRIDE as u64 + INSTANCE_ALIGNMENT
+                }
+                PassKind::Shadows { instances } if !instances.is_empty() => {
+                    instances.len() as u64 * SHADOW_STRIDE as u64 + INSTANCE_ALIGNMENT
+                }
+                PassKind::Glyphs { instances, .. } if !instances.is_empty() => {
+                    instances.len() as u64 * SPRITE_STRIDE as u64 + INSTANCE_ALIGNMENT
+                }
+                PassKind::Slug { instances, .. } if !instances.is_empty() => {
+                    instances.len() as u64 * SPRITE_STRIDE as u64 + INSTANCE_ALIGNMENT
+                }
+                PassKind::Images { instances } if !instances.is_empty() => {
+                    instances.len() as u64 * SPRITE_STRIDE as u64 + INSTANCE_ALIGNMENT
+                }
+                _ => 0,
+            };
+        }
+        total
+    }
+
+    fn pack_into(&mut self, frame: &mut Frame<'_>, plan: &FramePlan) -> u64 {
+        self.uploads.clear();
+        self.uploads.reserve(plan.passes.len());
+        let colors = &mut self.colors;
+        let mut uploaded = 0u64;
+        for pass in &plan.passes {
+            let upload = match &pass.kind {
+                PassKind::SrgbaSolids { bounds, fills } if !fills.is_empty() => {
+                    let (offset, count) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        fills.len(),
+                        fills.iter().map(|fill| u32::from_le_bytes(fill.0)),
+                    );
+                    let (bounds_offset, _) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        bounds.len(),
+                        bounds.iter().map(|rect| [rect.x, rect.y, rect.w, rect.h]),
+                    );
+                    uploaded += fills.len() as u64 * 4 + bounds.len() as u64 * 16;
+                    Upload::Srgba {
+                        bounds: bounds_offset,
+                        offset,
+                        count,
+                    }
+                }
+                PassKind::Solids { instances } if !instances.is_empty() => {
+                    let (offset, count) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        instances.len(),
+                        instances.iter().map(crate::pack::pack_solid),
+                    );
+                    uploaded += instances.len() as u64 * SOLID_STRIDE as u64;
                     Upload::Solids { offset, count }
                 }
                 PassKind::Instanced { instances, .. } if !instances.is_empty() => {
-                    let (offset, count) = append_all(
-                        bytes,
+                    let (offset, count) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        instances.len(),
                         instances.iter().map(|quad| pack_quad_with(quad, colors)),
                     );
+                    uploaded += instances.len() as u64 * QUAD_STRIDE as u64;
                     Upload::Quads { offset, count }
                 }
                 PassKind::Shadows { instances } if !instances.is_empty() => {
-                    let (offset, count) = append_all(
-                        bytes,
+                    let (offset, count) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        instances.len(),
                         instances
                             .iter()
                             .map(|shadow| pack_shadow_with(shadow, colors)),
                     );
+                    uploaded += instances.len() as u64 * SHADOW_STRIDE as u64;
                     Upload::Shadows { offset, count }
                 }
                 PassKind::Glyphs { instances, .. } if !instances.is_empty() => {
-                    let (offset, count) = append_all(
-                        bytes,
+                    let (offset, count) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        instances.len(),
                         instances.iter().map(|glyph| pack_glyph_with(glyph, colors)),
                     );
+                    uploaded += instances.len() as u64 * SPRITE_STRIDE as u64;
                     Upload::Sprites { offset, count }
                 }
                 PassKind::Slug { instances, .. } if !instances.is_empty() => {
-                    let (offset, count) = append_all(
-                        bytes,
+                    let (offset, count) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        instances.len(),
                         instances.iter().map(|slug| pack_slug_with(slug, colors)),
                     );
+                    uploaded += instances.len() as u64 * SPRITE_STRIDE as u64;
                     Upload::Sprites { offset, count }
                 }
                 PassKind::Images { instances } if !instances.is_empty() => {
-                    let (offset, count) = append_all(bytes, instances.iter().map(pack_image));
+                    let (offset, count) = frame.push_iter(
+                        INSTANCE_ALIGNMENT,
+                        instances.len(),
+                        instances.iter().map(pack_image),
+                    );
+                    uploaded += instances.len() as u64 * SPRITE_STRIDE as u64;
                     Upload::Sprites { offset, count }
                 }
                 _ => Upload::None,
             };
             self.uploads.push(upload);
         }
+        uploaded
     }
 }
 
@@ -410,18 +462,11 @@ impl SceneRenderer {
     }
 
     pub fn prepare(&mut self, plan: &FramePlan) -> u64 {
-        self.scratch.pack(plan);
-        let side_data: u64 = plan
-            .passes
-            .iter()
-            .map(|pass| match &pass.kind {
-                PassKind::SrgbaSolids { bounds, .. } => {
-                    bounds.len() as u64 * 16 + INSTANCE_ALIGNMENT
-                }
-                _ => 0,
-            })
-            .sum();
-        self.scratch.bytes.len() as u64 + INSTANCE_ALIGNMENT + side_data
+        Scratch::estimate(plan)
+    }
+
+    pub fn pack(&mut self, frame: &mut Frame<'_>, plan: &FramePlan) -> u64 {
+        self.scratch.pack_into(frame, plan)
     }
 
     pub fn record(
@@ -431,10 +476,22 @@ impl SceneRenderer {
         target: View<'_>,
         textures: &PersistentTextures,
     ) -> Result<SceneStats, Error> {
+        let upload_bytes = self.pack(frame, plan);
+        self.record_packed(frame, plan, target, textures, upload_bytes)
+    }
+
+    pub fn record_packed(
+        &mut self,
+        frame: &mut Frame<'_>,
+        plan: &FramePlan,
+        target: View<'_>,
+        textures: &PersistentTextures,
+        upload_bytes: u64,
+    ) -> Result<SceneStats, Error> {
         assert_eq!(
             self.scratch.uploads.len(),
             plan.passes.len(),
-            "invariant: SceneRenderer::record follows SceneRenderer::prepare for the same plan"
+            "invariant: SceneRenderer::record_packed follows SceneRenderer::pack for the same plan"
         );
         let precision = match target.format == MTLPixelFormat::BGRA8Unorm {
             true => Precision::EightBit,
@@ -446,13 +503,13 @@ impl SceneRenderer {
             frame.clear(self.shared.dummy.view())?;
             self.dummy_cleared = true;
         }
-        let base = frame.stream.push(INSTANCE_ALIGNMENT, &self.scratch.bytes);
         let mut stats = SceneStats {
             passes: plan.passes.len() as u32,
             instances: plan.instance_count() as u32,
-            upload_bytes: self.scratch.bytes.len() as u64,
+            upload_bytes,
             ..SceneStats::default()
         };
+        let mut active = ActivePass::default();
         let first_surface_use = plan.passes.iter().find(|pass| {
             pass.reads.contains(&TextureRef::Surface) || pass.writes.contains(&TextureRef::Surface)
         });
@@ -461,12 +518,12 @@ impl SceneRenderer {
                 && matches!(pass.load, LoadOp::Clear(_))
         });
         if !clears_surface_first {
-            self.shared.render(
+            active.open(
                 frame,
+                TextureRef::Surface,
                 target,
                 Some(plan.clear.to_gpu()),
                 Rect::full(plan.extent),
-                &[],
             )?;
         }
         for (index, pass) in plan.passes.iter().enumerate() {
@@ -479,18 +536,20 @@ impl SceneRenderer {
                 textures,
                 target,
                 uploads: &self.scratch.uploads,
-                base,
             };
             stats.draws += record_pass(
                 &context,
                 &mut self.pipelines,
                 &mut self.custom,
                 frame,
+                &mut active,
                 plan,
                 index,
                 write,
             )?;
         }
+        active.close();
+        stats.render_passes = active.count;
         aqua_protocol::probe::count(
             aqua_protocol::probe::Metric::UploadBytes,
             stats.upload_bytes,
@@ -499,27 +558,98 @@ impl SceneRenderer {
     }
 }
 
-impl Shared {
-    fn render(
-        &self,
+#[derive(Default)]
+struct ActivePass {
+    count: u32,
+    open: Option<(
+        TextureRef,
+        Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
+        Rect,
+    )>,
+}
+
+impl ActivePass {
+    fn open(
+        &mut self,
         frame: &Frame<'_>,
+        target: TextureRef,
+        out: View<'_>,
+        clear: Option<[f32; 4]>,
+        scissor: Rect,
+    ) -> Result<&ProtocolObject<dyn MTLRenderCommandEncoder>, Error> {
+        let reuse = clear.is_none()
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|(current, _, _)| *current == target);
+        if reuse {
+            let (_, encoder, current_scissor) = self.open.as_mut().unwrap();
+            if *current_scissor != scissor {
+                if !scissor.is_empty() {
+                    encoder.setScissorRect(scissor.scissor());
+                }
+                *current_scissor = scissor;
+            }
+            return Ok(encoder);
+        }
+        self.close();
+        let encoder = frame.render_pass(out, clear)?;
+        self.count += 1;
+        encoder.setViewport(MTLViewport {
+            originX: 0.0,
+            originY: 0.0,
+            width: out.extent.width as f64,
+            height: out.extent.height as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        });
+        if !scissor.is_empty() {
+            encoder.setScissorRect(scissor.scissor());
+        }
+        self.open = Some((target, encoder, scissor));
+        Ok(&self.open.as_ref().unwrap().1)
+    }
+
+    fn close(&mut self) {
+        if let Some((_, encoder, _)) = self.open.take() {
+            encoder.endEncoding();
+        }
+    }
+}
+
+impl Drop for ActivePass {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl Shared {
+    #[allow(clippy::too_many_arguments)]
+    fn render_into(
+        &self,
+        active: &mut ActivePass,
+        frame: &Frame<'_>,
+        target: TextureRef,
         out: View<'_>,
         clear: Option<[f32; 4]>,
         scissor: Rect,
         draws: &[Draw<'_>],
     ) -> Result<u32, Error> {
-        self.encode(frame, out, clear, scissor, |encoder| {
+        let encoder = active.open(frame, target, out, clear, scissor)?;
+        if !scissor.is_empty() {
             draws
                 .iter()
-                .for_each(|draw| self.draw(encoder, frame, draw))
-        })?;
+                .for_each(|draw| self.draw(encoder, frame, draw));
+        }
         Ok(draws.len() as u32)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn custom(
+    fn custom_into(
         &self,
+        active: &mut ActivePass,
         frame: &Frame<'_>,
+        target: TextureRef,
         out: View<'_>,
         clear: Option<[f32; 4]>,
         scissor: Rect,
@@ -533,7 +663,8 @@ impl Shared {
                 "custom pass parameters above 4096 bytes",
             ));
         }
-        self.encode(frame, out, clear, scissor, |encoder| {
+        let encoder = active.open(frame, target, out, clear, scissor)?;
+        if !scissor.is_empty() {
             encoder.setRenderPipelineState(pipeline);
             unsafe {
                 encoder.setFragmentBytes_length_atIndex(
@@ -551,33 +682,8 @@ impl Shared {
                     4,
                 );
             }
-        })?;
-        Ok(u32::from(!scissor.is_empty()))
-    }
-
-    fn encode(
-        &self,
-        frame: &Frame<'_>,
-        out: View<'_>,
-        clear: Option<[f32; 4]>,
-        scissor: Rect,
-        record: impl FnOnce(&ProtocolObject<dyn MTLRenderCommandEncoder>),
-    ) -> Result<(), Error> {
-        let encoder = frame.render_pass(out, clear)?;
-        encoder.setViewport(MTLViewport {
-            originX: 0.0,
-            originY: 0.0,
-            width: out.extent.width as f64,
-            height: out.extent.height as f64,
-            znear: 0.0,
-            zfar: 1.0,
-        });
-        if !scissor.is_empty() {
-            encoder.setScissorRect(scissor.scissor());
-            record(&encoder);
         }
-        encoder.endEncoding();
-        Ok(())
+        Ok(u32::from(!scissor.is_empty()))
     }
 
     fn draw(
@@ -710,7 +816,6 @@ struct Context<'a> {
     textures: &'a PersistentTextures,
     target: View<'a>,
     uploads: &'a [Upload],
-    base: u64,
 }
 
 impl<'a> Context<'a> {
@@ -719,11 +824,13 @@ impl<'a> Context<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record_pass(
     context: &Context<'_>,
     pipelines: &mut Pipelines,
     custom: &mut Custom,
     frame: &mut Frame<'_>,
+    active: &mut ActivePass,
     plan: &FramePlan,
     index: usize,
     write: TextureRef,
@@ -731,29 +838,28 @@ fn record_pass(
     let pass = &plan.passes[index];
     let shared = context.shared;
     let out = context.resolve(write)?;
-    let reads = pass
-        .reads
-        .iter()
-        .take(MAX_INPUTS)
-        .map(|reference| context.resolve(*reference))
-        .collect::<Result<Vec<_>, _>>()?;
-    if reads.iter().any(|read| read.same_texture(&out)) {
-        return Err(Error::Unsupported("a pass that samples its own target"));
+    let dummy = shared.dummy.view();
+    let mut read_views = [dummy; MAX_INPUTS];
+    let mut read_count = 0usize;
+    for reference in pass.reads.iter().take(MAX_INPUTS) {
+        let view = context.resolve(*reference)?;
+        if view.same_texture(&out) {
+            return Err(Error::Unsupported("a pass that samples its own target"));
+        }
+        read_views[read_count] = view;
+        read_count += 1;
     }
+    let reads = &read_views[..read_count];
     let extent = out.extent;
     let source_extent = reads.first().map_or(extent, |read| read.extent);
-    let dummy = shared.dummy.view();
-    let sources = [
-        reads.first().copied().unwrap_or(dummy),
-        reads.get(1).copied().unwrap_or(dummy),
-    ];
-    let inputs: [View<'_>; CUSTOM_INPUTS] =
-        std::array::from_fn(|slot| reads.get(slot).copied().unwrap_or(dummy));
+    let sources = [read_views[0], read_views[1]];
+    let inputs = read_views;
     match &pass.kind {
         PassKind::Copy {
             source_origin,
             dest_origin,
             size,
+            ..
         } => {
             let source = *reads
                 .first()
@@ -770,6 +876,7 @@ fn record_pass(
                 if width == 0 || height == 0 {
                     return Ok(0);
                 }
+                active.close();
                 shared.copy(
                     frame,
                     source,
@@ -812,7 +919,7 @@ fn record_pass(
                 right,
                 bottom,
             };
-            shared.render(frame, out, None, scissor, &[draw])
+            shared.render_into(active, frame, write, out, None, scissor, &[draw])
         }
         PassKind::Compute {
             shader: ShaderId::Custom(id),
@@ -825,6 +932,7 @@ fn record_pass(
             if out.format != MTLPixelFormat::RGBA16Float {
                 return Err(Error::Unsupported("compute output must be rgba16f"));
             }
+            active.close();
             match (custom.registered(*id)?, *id == ROW_BOX_BLUR) {
                 (Some(registered), _) => shared.dispatch(
                     frame,
@@ -860,8 +968,10 @@ fn record_pass(
                 LoadOp::Clear(color) => Some(color.to_gpu()),
                 LoadOp::Load | LoadOp::DontCare => None,
             };
-            shared.custom(
+            shared.custom_into(
+                active,
                 frame,
+                write,
                 out,
                 clear,
                 Rect::bounded(spec.bounds, extent),
@@ -878,32 +988,36 @@ fn record_pass(
                 LoadOp::Clear(color) => Some(color.to_gpu()),
                 LoadOp::Load | LoadOp::DontCare => None,
             };
-            let draws = draws(
-                context, pipelines, frame, plan, index, kind, out, &reads, sources,
-            )?;
-            shared.render(frame, out, clear, Rect::full(extent), &draws)
+            let encoder = active.open(frame, write, out, clear, Rect::full(extent))?;
+            emit_draws(
+                context, pipelines, frame, encoder, plan, index, kind, out, reads, sources,
+            )
         }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draws<'a>(
+fn emit_draws<'a>(
     context: &Context<'a>,
     pipelines: &mut Pipelines,
-    frame: &mut Frame<'_>,
+    frame: &Frame<'_>,
+    encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
     plan: &FramePlan,
     index: usize,
     kind: &PassKind,
     out: View<'a>,
     reads: &[View<'a>],
     sources: [View<'a>; 2],
-) -> Result<Vec<Draw<'a>>, Error> {
-    let base = context.base;
+) -> Result<u32, Error> {
     let extent = out.extent;
     let format = out.format;
     let source_extent = reads.first().map_or(extent, |read| read.extent);
     let standard = constants(extent, 1.0, [0.0; 4], [0.0; 4], source_extent, None);
     let tone = plan.text_tone;
+    let emit = |draw: Draw<'_>| {
+        context.shared.draw(encoder, frame, &draw);
+        1u32
+    };
     let single = |pipeline, constants, vertices, instances| Draw {
         pipeline,
         constants,
@@ -911,59 +1025,56 @@ fn draws<'a>(
         vertices,
         instances,
     };
-    let draws = match (kind, context.uploads[index]) {
+    let count = match (kind, context.uploads[index]) {
         (
             PassKind::Instanced {
                 shader: ShaderId::Quad,
                 ..
             },
             Upload::Quads { offset, count },
-        ) => vec![single(
+        ) => emit(single(
             pipelines.get(Kind::Quad, format)?,
             standard,
-            Vertices::One(base + offset),
+            Vertices::One(offset),
             count,
-        )],
-        (PassKind::SrgbaSolids { bounds, .. }, Upload::Srgba { offset, count }) => {
-            let pipeline = pipelines.get(Kind::Srgba, format)?;
-            let packed: Vec<[f32; 4]> = bounds
-                .iter()
-                .map(|rect| [rect.x, rect.y, rect.w, rect.h])
-                .collect();
-            let geometry = frame
-                .stream
-                .push(INSTANCE_ALIGNMENT, bytemuck::cast_slice(&packed));
-            vec![single(
-                pipeline,
-                standard,
-                Vertices::Two(geometry, base + offset),
+        )),
+        (
+            PassKind::SrgbaSolids { .. },
+            Upload::Srgba {
+                bounds,
+                offset,
                 count,
-            )]
-        }
-        (PassKind::Solids { .. }, Upload::Solids { offset, count }) => vec![single(
+            },
+        ) => emit(single(
+            pipelines.get(Kind::Srgba, format)?,
+            standard,
+            Vertices::Two(bounds, offset),
+            count,
+        )),
+        (PassKind::Solids { .. }, Upload::Solids { offset, count }) => emit(single(
             pipelines.get(Kind::Solid, format)?,
             standard,
-            Vertices::One(base + offset),
+            Vertices::One(offset),
             count,
-        )],
-        (PassKind::Shadows { .. }, Upload::Shadows { offset, count }) => vec![single(
+        )),
+        (PassKind::Shadows { .. }, Upload::Shadows { offset, count }) => emit(single(
             pipelines.get(Kind::Shadow, format)?,
             standard,
-            Vertices::One(base + offset),
+            Vertices::One(offset),
             count,
-        )],
+        )),
         (
             PassKind::Fullscreen {
                 shader: ShaderId::LayerOver,
                 opacity,
             },
             _,
-        ) => vec![single(
+        ) => emit(single(
             pipelines.get(Kind::Layer, format)?,
             constants(extent, *opacity, [0.0; 4], [0.0; 4], source_extent, None),
             Vertices::None,
             1,
-        )],
+        )),
         (PassKind::Filter { shader, params }, _) => {
             let kind = match shader {
                 ShaderId::BlurDown => Kind::BlurDown,
@@ -978,12 +1089,12 @@ fn draws<'a>(
                 params.region.h,
             ];
             let matrix = (*shader == ShaderId::ColorMatrix).then_some(&params.matrix.0);
-            vec![single(
+            emit(single(
                 pipelines.get(kind, format)?,
                 constants(extent, 1.0, region, params.values, source_extent, matrix),
                 Vertices::None,
                 1,
-            )]
+            ))
         }
         (PassKind::Glyphs { .. }, Upload::Sprites { offset, count })
         | (PassKind::Slug { .. }, Upload::Sprites { offset, count }) => {
@@ -999,7 +1110,7 @@ fn draws<'a>(
                 _ => (Kind::Slug, tone),
             };
             let text_uniforms = kind.text_uniforms();
-            vec![single(
+            emit(single(
                 pipelines.get(pipeline_kind, format)?,
                 constants(
                     extent,
@@ -1009,12 +1120,12 @@ fn draws<'a>(
                     source_extent,
                     text_uniforms.as_ref(),
                 ),
-                Vertices::One(base + offset),
+                Vertices::One(offset),
                 count,
-            )]
+            ))
         }
         (PassKind::Images { instances }, Upload::Sprites { offset, .. }) => {
-            let mut draws = Vec::new();
+            let mut total = 0u32;
             let mut start = 0usize;
             while start < instances.len() {
                 let first = &instances[start];
@@ -1040,16 +1151,16 @@ fn draws<'a>(
                 if source.same_texture(&out) || mask.is_some_and(|mask| mask.same_texture(&out)) {
                     return Err(Error::Unsupported("a pass that samples its own target"));
                 }
-                draws.push(Draw {
+                total += emit(Draw {
                     pipeline,
                     constants: constants(extent, 1.0, [0.0; 4], [0.0; 4], source.extent, None),
                     sources: [source, mask.unwrap_or(context.shared.dummy.view())],
-                    vertices: Vertices::One(base + offset + start as u64 * SPRITE_STRIDE as u64),
+                    vertices: Vertices::One(offset + start as u64 * SPRITE_STRIDE as u64),
                     instances: (end - start) as u32,
                 });
                 start = end;
             }
-            draws
+            total
         }
         (
             PassKind::Instanced { .. }
@@ -1060,8 +1171,8 @@ fn draws<'a>(
             | PassKind::Slug { .. }
             | PassKind::Images { .. },
             Upload::None,
-        ) => Vec::new(),
+        ) => 0,
         _ => return Err(Error::Unsupported("pass kind")),
     };
-    Ok(draws)
+    Ok(count)
 }

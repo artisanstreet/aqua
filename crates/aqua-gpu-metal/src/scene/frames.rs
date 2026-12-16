@@ -4,9 +4,9 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
-    MTLLoadAction, MTLOrigin, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLSize,
-    MTLStoreAction,
+    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
+    MTLCommandEncoder, MTLLoadAction, MTLOrigin, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLSize, MTLStoreAction,
 };
 
 use crate::hal::{Buffer, Device, Error, InFlight, View};
@@ -18,20 +18,6 @@ const FRAME_LABEL: &str = "aqua frame";
 const READBACK_LABEL: &str = "aqua readback";
 
 #[derive(Default)]
-pub struct Stream {
-    bytes: Vec<u8>,
-}
-
-impl Stream {
-    pub fn push(&mut self, align: u64, data: &[u8]) -> u64 {
-        let offset = (self.bytes.len() as u64).next_multiple_of(align.max(1));
-        self.bytes.resize(offset as usize, 0);
-        self.bytes.extend_from_slice(data);
-        offset
-    }
-}
-
-#[derive(Default)]
 struct Slot {
     ring: Option<Buffer>,
     in_flight: Option<InFlight>,
@@ -41,7 +27,6 @@ pub struct Frames {
     device: Arc<Device>,
     slots: [Slot; SLOTS],
     next: usize,
-    stream: Stream,
     latest: Option<Duration>,
     readback: Option<Buffer>,
 }
@@ -52,7 +37,6 @@ impl Frames {
             device: Arc::clone(device),
             slots: Default::default(),
             next: 0,
-            stream: Stream::default(),
             latest: None,
             readback: None,
         }
@@ -70,7 +54,27 @@ impl Frames {
             .sum()
     }
 
+    pub fn reap_completed(&mut self) {
+        for slot in &mut self.slots {
+            let done = slot.in_flight.as_ref().is_some_and(|InFlight(command)| {
+                matches!(
+                    command.status(),
+                    MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
+                )
+            });
+            if done && let Some(InFlight(command)) = slot.in_flight.take() {
+                if command.status() == MTLCommandBufferStatus::Completed {
+                    let seconds = command.GPUEndTime() - command.GPUStartTime();
+                    if seconds > 0.0 {
+                        self.latest = Some(Duration::from_secs_f64(seconds));
+                    }
+                }
+            }
+        }
+    }
+
     pub fn shrink(&mut self) {
+        self.reap_completed();
         self.slots.iter_mut().for_each(|slot| slot.ring = None);
         self.readback = None;
     }
@@ -96,8 +100,17 @@ impl Frames {
             .for_each(|InFlight(command)| command.waitUntilCompleted());
     }
 
+    pub fn track(&mut self, index: usize, command: Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
+        self.slots[index].in_flight = Some(InFlight(command));
+    }
+
+    pub fn settle_slot(&mut self, index: usize) -> Result<(), Error> {
+        Self::settle(&self.device, &mut self.slots[index], &mut self.latest)
+    }
+
     pub fn begin(&mut self, ring_bytes: u64) -> Result<Frame<'_>, Error> {
         self.device.check("frame begin")?;
+        self.reap_completed();
         let index = self.next;
         self.next = (self.next + 1) % SLOTS;
         let device = &self.device;
@@ -116,11 +129,11 @@ impl Frames {
             )?);
         }
         let command = device.command_buffer(FRAME_LABEL)?;
-        self.stream.bytes.clear();
         Ok(Frame {
+            index,
             slot,
             command,
-            stream: &mut self.stream,
+            written: 0,
         })
     }
 
@@ -173,9 +186,10 @@ impl Frames {
 }
 
 pub struct Frame<'a> {
+    index: usize,
     slot: &'a mut Slot,
     command: Retained<ProtocolObject<dyn MTLCommandBuffer>>,
-    pub stream: &'a mut Stream,
+    written: u64,
 }
 
 impl Frame<'_> {
@@ -189,6 +203,42 @@ impl Frame<'_> {
             .as_ref()
             .expect("invariant: a frame always holds its ring")
             .raw()
+    }
+
+    pub fn push(&mut self, align: u64, data: &[u8]) -> u64 {
+        let offset = self.written.next_multiple_of(align.max(1));
+        let ring = self
+            .slot
+            .ring
+            .as_ref()
+            .expect("invariant: a frame always holds its ring");
+        ring.write_at(offset, data);
+        self.written = offset + data.len() as u64;
+        offset
+    }
+
+    pub fn push_iter<T: bytemuck::Pod>(
+        &mut self,
+        align: u64,
+        count: usize,
+        items: impl Iterator<Item = T>,
+    ) -> (u64, u32) {
+        let offset = self.written.next_multiple_of(align.max(1));
+        let stride = std::mem::size_of::<T>();
+        let ring = self
+            .slot
+            .ring
+            .as_ref()
+            .expect("invariant: a frame always holds its ring");
+        let dest = ring.slice_mut(offset, count * stride);
+        let mut written = 0usize;
+        for item in items {
+            let start = written * stride;
+            dest[start..start + stride].copy_from_slice(bytemuck::bytes_of(&item));
+            written += 1;
+        }
+        self.written = offset + (written * stride) as u64;
+        (offset, written as u32)
     }
 
     pub fn render_pass(
@@ -230,12 +280,11 @@ impl Frame<'_> {
         })
     }
 
+    pub fn finish(self) -> (usize, Retained<ProtocolObject<dyn MTLCommandBuffer>>) {
+        (self.index, self.command)
+    }
+
     pub fn submit(self) {
-        self.slot
-            .ring
-            .as_ref()
-            .expect("invariant: a frame always holds its ring")
-            .write(&self.stream.bytes);
         self.command.commit();
         self.slot.in_flight = Some(InFlight(self.command));
     }

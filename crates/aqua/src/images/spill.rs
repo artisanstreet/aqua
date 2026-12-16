@@ -1,3 +1,4 @@
+use super::Input;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::PathBuf;
@@ -288,45 +289,53 @@ fn read_at(file: &File, mut bytes: &mut [u8], mut offset: u64) -> std::io::Resul
 }
 
 pub(super) struct Encoded {
-    len: usize,
+    pending_bytes: usize,
     storage: Mutex<Storage>,
 }
 
 enum Storage {
+    File(Arc<tempfile::NamedTempFile>),
     Held(Arc<[u8]>),
     Spilling { bytes: Arc<[u8]>, extent: Extent },
     Spilled(Extent),
 }
 
 impl Encoded {
+    pub(super) fn file(file: Arc<tempfile::NamedTempFile>) -> Arc<Self> {
+        Arc::new(Self {
+            pending_bytes: 0,
+            storage: Mutex::new(Storage::File(file)),
+        })
+    }
+
     pub(super) fn held(bytes: Arc<[u8]>) -> Arc<Self> {
         Arc::new(Self {
-            len: bytes.len(),
+            pending_bytes: bytes.len(),
             storage: Mutex::new(Storage::Held(bytes)),
         })
     }
 
-    pub(super) fn len(&self) -> usize {
-        self.len
+    pub(super) fn pending_bytes(&self) -> usize {
+        self.pending_bytes
     }
 
     fn storage(&self) -> MutexGuard<'_, Storage> {
-        self.storage.lock().unwrap_or_else(|error| error.into_inner())
+        self.storage
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     pub(super) fn holds(&self, bytes: &Arc<[u8]>) -> bool {
         match &*self.storage() {
-            Storage::Held(held) | Storage::Spilling { bytes: held, .. } => {
-                Arc::ptr_eq(held, bytes)
-            }
-            Storage::Spilled(_) => false,
+            Storage::Held(held) | Storage::Spilling { bytes: held, .. } => Arc::ptr_eq(held, bytes),
+            Storage::Spilled(_) | Storage::File(_) => false,
         }
     }
 
     pub(super) fn memory_bytes(&self) -> u64 {
         match &*self.storage() {
-            Storage::Held(_) | Storage::Spilling { .. } => self.len as u64,
-            Storage::Spilled(_) => 0,
+            Storage::Held(_) | Storage::Spilling { .. } => self.pending_bytes as u64,
+            Storage::Spilled(_) | Storage::File(_) => 0,
         }
     }
 
@@ -338,20 +347,23 @@ impl Encoded {
         let mut storage = self.storage();
         let bytes = match &*storage {
             Storage::Held(bytes) => Arc::clone(bytes),
-            Storage::Spilling { .. } | Storage::Spilled(_) => {
+            Storage::File(_) | Storage::Spilling { .. } | Storage::Spilled(_) => {
                 unreachable!("invariant: only a held source begins spilling")
             }
         };
-        let Some(extent) = arena.reserve(self.len as u64) else {
+        let Some(extent) = arena.reserve(self.pending_bytes as u64) else {
             return false;
         };
         *storage = Storage::Spilling { bytes, extent };
         true
     }
 
-    pub(super) fn resident(&self) -> Option<Arc<[u8]>> {
+    pub(super) fn ready(&self) -> Option<Input> {
         match &*self.storage() {
-            Storage::Held(bytes) | Storage::Spilling { bytes, .. } => Some(Arc::clone(bytes)),
+            Storage::File(file) => Some(Input::File(Arc::clone(file))),
+            Storage::Held(bytes) | Storage::Spilling { bytes, .. } => {
+                Some(Input::Resident(Arc::clone(bytes)))
+            }
             Storage::Spilled(_) => None,
         }
     }
@@ -360,7 +372,7 @@ impl Encoded {
         let mut storage = self.storage();
         let bytes = match &*storage {
             Storage::Spilling { bytes, .. } => Arc::clone(bytes),
-            Storage::Held(_) | Storage::Spilled(_) => {
+            Storage::File(_) | Storage::Held(_) | Storage::Spilled(_) => {
                 unreachable!("invariant: only a spilling source is abandoned")
             }
         };
@@ -370,7 +382,7 @@ impl Encoded {
     pub(super) fn finish_spill(&self) -> Result<(), SpillFailure> {
         let (bytes, place) = match &*self.storage() {
             Storage::Spilling { bytes, extent } => (Arc::clone(bytes), extent.place()),
-            Storage::Held(_) | Storage::Spilled(_) => {
+            Storage::File(_) | Storage::Held(_) | Storage::Spilled(_) => {
                 unreachable!("invariant: only a spilling source finishes spilling")
             }
         };
@@ -383,13 +395,17 @@ impl Encoded {
         written.map(|()| *storage = Storage::Spilled(extent))
     }
 
-    pub(super) fn bytes(&self) -> Result<Arc<[u8]>, SpillFailure> {
+    pub(super) fn read(&self) -> Result<Input, SpillFailure> {
         let place = match &*self.storage() {
-            Storage::Held(bytes) | Storage::Spilling { bytes, .. } => return Ok(Arc::clone(bytes)),
+            Storage::File(file) => return Ok(Input::File(Arc::clone(file))),
+            Storage::Held(bytes) | Storage::Spilling { bytes, .. } => {
+                return Ok(Input::Resident(Arc::clone(bytes)))
+            }
             Storage::Spilled(extent) => extent.place(),
         };
         place
             .read()
+            .map(Input::Resident)
             .map_err(|error| SpillFailure::new(SpillStep::Read, &error))
     }
 }
@@ -418,7 +434,9 @@ fn create(dir: &std::path::Path) -> std::io::Result<File> {
             .attributes(FILE_ATTRIBUTE_HIDDEN)
             .open(dir.join(name));
         match created {
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < ATTEMPTS => {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < ATTEMPTS =>
+            {
                 attempt += 1;
             }
             created => return created,

@@ -277,6 +277,10 @@ pub trait GpuBackend {
         self.wait_for_frame_slot(surface)
     }
 
+    fn defer_unavailable_frame(&mut self, _surface: SurfaceId) -> bool {
+        false
+    }
+
     fn present_with_damage(
         &mut self,
         surface: SurfaceId,

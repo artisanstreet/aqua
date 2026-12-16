@@ -443,8 +443,7 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
                     .build()
             }),
     );
-    let owner = runtime.tree().root().unwrap();
-    runtime.tree_mut().set_focused(Some(owner));
+    let focus = runtime.tree().focused();
     runtime.advance_clock(1.0);
     runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
         contact: 0,
@@ -457,15 +456,285 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
     assert!(runtime.host().render_plan().is_empty());
     support::frame(&mut runtime, 1.6);
     assert!(!runtime.host().render_plan().is_empty());
-    assert_eq!(runtime.tree().focused(), Some(owner));
+    assert_eq!(runtime.tree().focused(), focus);
     runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
         contact: 0,
         kind: PointerKind::Mouse,
         position: Point::new(400.0, 200.0),
         buttons: 0,
     }));
-    assert!(runtime.host().render_plan().is_empty());
+    // Stays open during the 200ms grace window after pointer leave.
+    assert!(!runtime.host().render_plan().is_empty());
+    let closing = support::frame(&mut runtime, 1.7);
+    assert_eq!(closing.wake_at, Some(Instant::from_secs_f64(1.8)));
+    assert!(!runtime.host().render_plan().is_empty());
     assert_eq!(support::frame(&mut runtime, 2.0).wake_at, None);
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
+fn keyboard_focus_opens_tooltip_anchored_to_trigger_preserves_focus_callback_and_closes_on_blur() {
+    use crate::support;
+    use aqua_core::Role;
+
+    let focus_events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = focus_events.clone();
+    let mut runtime = mounted(
+        ui::Container::new()
+            .style(Style::new().axis(Axis::Column))
+            .child(
+                ui::Button::builder()
+                    .style(Style::new().width(px(120.0)).height(px(32.0)))
+                    .child(ui::Text::builder().arg("usage").build())
+                    .build()
+                    .on_focus_change(move |focused| recorded.borrow_mut().push(focused))
+                    .pointer_tooltip(|| {
+                        ui::Container::new()
+                            .style(Style::new().width(px(200.0)).height(px(40.0)))
+                            .child(ui::Text::builder().arg("remaining quota").build())
+                            .build()
+                    }),
+            )
+            .child(
+                ui::Button::builder()
+                    .style(Style::new().width(px(120.0)).height(px(32.0)))
+                    .child(ui::Text::builder().arg("next").build())
+                    .build(),
+            )
+            .build(),
+    );
+
+    let root = runtime.tree().root().unwrap();
+    let children = runtime.tree().get(root).unwrap().children.clone();
+    let trigger = children[0];
+    let next_button = children[1];
+
+    // Place pointer far away from the trigger to prove focus ignores pointer_anchored.
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(400.0, 300.0),
+        buttons: 0,
+    }));
+
+    // Focus trigger via Tab.
+    runtime.handle_input(&key(NamedKey::Tab));
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    assert_eq!(*focus_events.borrow(), vec![true]);
+
+    support::frame(&mut runtime, 1.6);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    let plan = runtime.host().render_plan();
+    assert_eq!(plan.len(), 1);
+    let trigger_rect = runtime.tree().rect(trigger).unwrap();
+    let tooltip_bounds = plan[0].bounds;
+    // Anchored below the trigger (within 10px of trigger bottom), not near pointer (400, 300).
+    assert!(
+        (tooltip_bounds.y - (trigger_rect.bottom() + 4.0)).abs() < 2.0,
+        "expected tooltip anchored below trigger rect {trigger_rect:?}, got {tooltip_bounds:?}"
+    );
+    assert!(tooltip_bounds.x < 250.0);
+
+    // Semantic tree exposes tooltip text on Role::Tooltip and links trigger.described_by.
+    let semantics = runtime.tree().emit_semantics();
+    let tooltip_sem = semantics
+        .iter()
+        .find(|node| node.role == Role::Tooltip)
+        .expect("tooltip semantic node should be present");
+    assert_eq!(tooltip_sem.label, "remaining quota");
+    let trigger_sem = semantics
+        .iter()
+        .find(|node| node.node == trigger)
+        .expect("trigger semantic node should be present");
+    assert_eq!(trigger_sem.described_by, vec![tooltip_sem.node]);
+
+    for position in [Point::new(5.0, 8.0), Point::new(400.0, 300.0)] {
+        runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+            contact: 0,
+            kind: PointerKind::Mouse,
+            position,
+            buttons: 0,
+        }));
+    }
+    support::frame(&mut runtime, 1.95);
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
+    runtime.handle_input(&key(NamedKey::Tab));
+    assert_eq!(runtime.tree().focused(), Some(next_button));
+    assert_eq!(*focus_events.borrow(), vec![true, false]);
+    assert!(runtime.host().render_plan().is_empty());
+    let semantics = runtime.tree().emit_semantics();
+    let trigger_sem = semantics.iter().find(|node| node.node == trigger).unwrap();
+    assert!(trigger_sem.described_by.is_empty());
+
+    // Focusing via UiTree::set_focused also opens the tooltip, and window blur closes immediately.
+    runtime.advance_clock(2.0);
+    runtime.tree_mut().set_focused(Some(trigger));
+    support::frame(&mut runtime, 2.05);
+    support::frame(&mut runtime, 2.6);
+    assert_eq!(runtime.host().render_plan().len(), 1);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    runtime.handle_input(&InputEvent::Focused(false));
+    assert!(runtime.host().render_plan().is_empty());
+    let semantics = runtime.tree().emit_semantics();
+    let trigger_sem = semantics.iter().find(|node| node.node == trigger).unwrap();
+    assert!(trigger_sem.described_by.is_empty());
+}
+
+#[test]
+fn pointer_crossing_gap_onto_tooltip_keeps_it_open_and_leaving_both_closes_after_grace() {
+    use crate::support;
+    use aqua_protocol::Instant;
+
+    let mut runtime = mounted(
+        ui::Button::builder()
+            .style(Style::new().width(px(120.0)).height(px(32.0)))
+            .child(ui::Text::builder().arg("usage").build())
+            .build()
+            .tooltip(0.5, || {
+                ui::Container::new()
+                    .style(Style::new().width(px(120.0)).height(px(40.0)))
+                    .child(ui::Text::builder().arg("remaining quota").build())
+                    .build()
+            }),
+    );
+
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 16.0),
+        buttons: 0,
+    }));
+    support::frame(&mut runtime, 1.6);
+    let plan = runtime.host().render_plan();
+    assert_eq!(plan.len(), 1);
+    let tooltip_bounds = plan[0].bounds;
+
+    // Move into the 4px gap between trigger (y=0..32) and tooltip (y=36..76).
+    runtime.advance_clock(1.65);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 34.0),
+        buttons: 0,
+    }));
+    let closing = support::frame(&mut runtime, 1.7);
+    assert_eq!(closing.wake_at, Some(Instant::from_secs_f64(1.65 + 0.2)));
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
+    // Enter tooltip portal before the 200ms grace deadline expires.
+    runtime.advance_clock(1.75);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(tooltip_bounds.x + 10.0, tooltip_bounds.y + 10.0),
+        buttons: 0,
+    }));
+    let open = support::frame(&mut runtime, 1.9);
+    assert_eq!(open.wake_at, None);
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
+    // Leave both surfaces -> grace period starts, closes after 200ms.
+    runtime.advance_clock(2.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(400.0, 300.0),
+        buttons: 0,
+    }));
+    let closing_again = support::frame(&mut runtime, 2.1);
+    assert_eq!(closing_again.wake_at, Some(Instant::from_secs_f64(2.2)));
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
+    let closed = support::frame(&mut runtime, 2.25);
+    assert_eq!(closed.wake_at, None);
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
+fn escape_closes_only_tooltip_inside_modal_dialog_and_modifiers_keep_tooltip_open() {
+    use crate::support;
+    use aqua_runtime::PopupOptions;
+
+    let mut runtime = mounted(
+        ui::Container::new()
+            .style(Style::new().width(px(400.0)).height(px(300.0)))
+            .build(),
+    );
+    let root = runtime.tree().root().unwrap();
+    let dialog = runtime
+        .open_popup(
+            root,
+            ui::Container::new()
+                .style(Style::new().width(px(240.0)).height(px(120.0)))
+                .child(
+                    ui::Button::builder()
+                        .style(Style::new().width(px(120.0)).height(px(32.0)))
+                        .child(ui::Text::builder().arg("confirm").build())
+                        .build()
+                        .tooltip(0.2, || {
+                            ui::Container::new()
+                                .style(Style::new().width(px(160.0)).height(px(32.0)))
+                                .child(ui::Text::builder().arg("apply changes").build())
+                                .build()
+                        }),
+                )
+                .build(),
+            PopupOptions::dialog(),
+        )
+        .unwrap();
+
+    // Dialog auto-focuses the first focusable button inside it, arming its tooltip.
+    let trigger = runtime.tree().focused().expect("dialog button focused");
+    support::frame(&mut runtime, 0.05);
+    support::frame(&mut runtime, 0.3);
+    assert_eq!(runtime.host().render_plan().len(), 2);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+
+    // Pressing Shift, Control, Alt, or non-Escape keys does not dismiss the open tooltip.
+    for modifiers in [Modifiers::SHIFT, Modifiers::CONTROL, Modifiers::ALT] {
+        runtime.handle_input(&InputEvent::ModifiersChanged(modifiers));
+        runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(NamedKey::Down),
+            modifiers,
+            repeat: false,
+        }));
+        assert_eq!(
+            runtime.host().render_plan().len(),
+            2,
+            "modifier {modifiers:?} should not dismiss tooltip"
+        );
+    }
+
+    // Pressing Escape closes only the tooltip, returns consumed = true, keeps dialog open & trigger focused.
+    let consumed = runtime.handle_input(&key(NamedKey::Escape));
+    assert!(consumed);
+    let plan = runtime.host().render_plan();
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].id, dialog);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    let semantics = runtime.tree().emit_semantics();
+    let trigger_sem = semantics.iter().find(|node| node.node == trigger).unwrap();
+    assert!(trigger_sem.described_by.is_empty());
+
+    // Hovering trigger arms tooltip; pressing Escape before delay cancels the Armed tooltip.
+    let trigger_rect = runtime.tree().rect(trigger).unwrap();
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(trigger_rect.x + 10.0, trigger_rect.y + 10.0),
+        buttons: 0,
+    }));
+    let armed = support::frame(&mut runtime, 1.05);
+    assert!(armed.wake_at.is_some());
+    // Escape cancels the armed tooltip (and closes the modal since no tooltip overlay is open yet).
+    runtime.handle_input(&key(NamedKey::Escape));
+    let after = support::frame(&mut runtime, 1.3);
+    assert_eq!(after.wake_at, None);
+    assert!(runtime.host().render_plan().is_empty());
 }
 
 #[test]
@@ -822,4 +1091,573 @@ fn select_typeahead_matches_unicode_case_and_cycles_repeated_characters() {
         }));
     }
     assert_eq!(*changes.borrow(), vec![0, 1, 0]);
+}
+
+fn relative_luminance(color: aqua_core::Oklch) -> f32 {
+    let [r, g, b, _] = color.to_srgb8();
+    let [rl, gl, bl] = aqua_core::color::srgb8_to_linear([r, g, b]);
+    0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+}
+
+fn contrast_ratio(a: aqua_core::Oklch, b: aqua_core::Oklch) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+fn open_select_popup(runtime: &mut Runtime, owner: NodeId) -> NodeId {
+    runtime.tree_mut().set_focused(Some(owner));
+    runtime.handle_input(&key(NamedKey::Enter));
+    runtime.build_frame().unwrap();
+    assert!(runtime.tree().select_options(owner).unwrap().is_open());
+    runtime
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| runtime.tree().get(*node).unwrap().semantics.role == aqua_core::Role::ListBox)
+        .expect("opened select menu popup")
+}
+
+#[test]
+fn default_dropdown_and_select_popup_meet_wcag_contrast() {
+    let mut runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![
+                SelectOption::new("a", "Alpha"),
+                SelectOption::new("b", "Beta"),
+            ])
+            .selected(0)
+            .build(),
+    );
+    let owner = runtime.tree().root().unwrap();
+    let trigger_fill = runtime
+        .tree()
+        .get(owner)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("default dropdown fill");
+    let trigger_text_node = runtime.tree().get(owner).unwrap().children[0];
+    let NodeKind::Text(trigger_text) = &runtime.tree().get(trigger_text_node).unwrap().kind else {
+        panic!("expected dropdown label text");
+    };
+    assert!(contrast_ratio(trigger_text.color, trigger_fill) >= 4.5);
+
+    let menu = open_select_popup(&mut runtime, owner);
+    let menu_bg = runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("menu background");
+    let item = runtime.tree().get(menu).unwrap().children[0];
+    let aqua_ui::style::FocusRing::Custom(focus_ring) =
+        runtime.tree().get(item).unwrap().paint().focus_ring
+    else {
+        panic!("missing menu focus ring")
+    };
+    let item_label_node = runtime.tree().get(item).unwrap().children[0];
+    let NodeKind::Text(item_label) = &runtime.tree().get(item_label_node).unwrap().kind else {
+        panic!("expected menu item label text");
+    };
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+    assert!(contrast_ratio(focus_ring.color, menu_bg) >= 3.0);
+}
+
+#[test]
+fn select_popup_contrast_fallback_and_edge_cases() {
+    // 1. Light trigger background without text color override falls back to black text + focus ring.
+    let mut light_runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .selected(0)
+            .style(Style::new().background(aqua_core::Oklch::WHITE))
+            .build(),
+    );
+    let owner = light_runtime.tree().root().unwrap();
+    let menu = open_select_popup(&mut light_runtime, owner);
+    let menu_bg = light_runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .unwrap();
+    assert_eq!(menu_bg, aqua_core::Oklch::WHITE);
+    let item = light_runtime.tree().get(menu).unwrap().children[0];
+    let aqua_ui::style::FocusRing::Custom(focus_ring) =
+        light_runtime.tree().get(item).unwrap().paint().focus_ring
+    else {
+        panic!("missing menu focus ring")
+    };
+    let NodeKind::Text(item_label) = &light_runtime
+        .tree()
+        .get(light_runtime.tree().get(item).unwrap().children[0])
+        .unwrap()
+        .kind
+    else {
+        panic!("expected menu item label text");
+    };
+    assert_eq!(item_label.color, aqua_core::Oklch::BLACK);
+    assert_eq!(focus_ring.color, aqua_core::Oklch::BLACK);
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+    assert!(contrast_ratio(focus_ring.color, menu_bg) >= 3.0);
+
+    // 2. Semi-transparent trigger background falls back to the opaque dark surface.
+    let mut translucent_runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .selected(0)
+            .style(Style::new().background(aqua_core::Oklch::WHITE.with_alpha(0.5)))
+            .build(),
+    );
+    let owner = translucent_runtime.tree().root().unwrap();
+    let menu = open_select_popup(&mut translucent_runtime, owner);
+    let menu_bg = translucent_runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .unwrap();
+    assert_eq!(menu_bg, aqua_core::Oklch::new(0.24, 0.008, 255.0));
+    assert_eq!(menu_bg.alpha, 1.0);
+    let item = translucent_runtime.tree().get(menu).unwrap().children[0];
+    let NodeKind::Text(item_label) = &translucent_runtime
+        .tree()
+        .get(translucent_runtime.tree().get(item).unwrap().children[0])
+        .unwrap()
+        .kind
+    else {
+        panic!("expected menu item label text");
+    };
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+
+    // 3. Accessible custom text color (>= 4.5:1) is preserved untouched.
+    let custom_text = aqua_core::Oklch::new(0.92, 0.12, 95.0);
+    let mut custom_runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .selected(0)
+            .style(Style::new().text_color(custom_text))
+            .build(),
+    );
+    let owner = custom_runtime.tree().root().unwrap();
+    let menu = open_select_popup(&mut custom_runtime, owner);
+    let menu_bg = custom_runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .unwrap();
+    let item = custom_runtime.tree().get(menu).unwrap().children[0];
+    let aqua_ui::style::FocusRing::Custom(focus_ring) =
+        custom_runtime.tree().get(item).unwrap().paint().focus_ring
+    else {
+        panic!("missing menu focus ring")
+    };
+    let NodeKind::Text(item_label) = &custom_runtime
+        .tree()
+        .get(custom_runtime.tree().get(item).unwrap().children[0])
+        .unwrap()
+        .kind
+    else {
+        panic!("expected menu item label text");
+    };
+    assert_eq!(item_label.color, custom_text);
+    assert_eq!(focus_ring.color, custom_text);
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+}
+
+#[test]
+fn default_checkbox_and_slider_meet_non_text_contrast_and_keep_accessible_names() {
+    let mut runtime = mounted(
+        ui::Container::column()
+            .child(ui::Checkbox::new("Agree").checked(true).build())
+            .child(ui::Slider::new(0.5).build())
+            .build(),
+    );
+    let snapshot = runtime.tree().emit_semantics();
+    let checkbox_sem = snapshot
+        .iter()
+        .find(|node| node.role == aqua_core::Role::Checkbox)
+        .expect("checkbox semantic node");
+    assert_eq!(checkbox_sem.label, "Agree");
+    let slider_sem = snapshot
+        .iter()
+        .find(|node| node.role == aqua_core::Role::Slider)
+        .expect("slider semantic node");
+
+    let checkbox_indicator = runtime.tree().get(checkbox_sem.node).unwrap().children[0];
+    let checked_fill = runtime
+        .tree()
+        .get(checkbox_indicator)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("checked checkbox indicator fill");
+    assert!(contrast_ratio(checked_fill, aqua_core::Oklch::WHITE) >= 3.0);
+    assert!(contrast_ratio(checked_fill, aqua_core::Oklch::BLACK) >= 3.0);
+    let checkmark_node = runtime.tree().get(checkbox_indicator).unwrap().children[0];
+    let scene = runtime.tree_mut().emit_scene();
+    let checkmark_color = scene
+        .iter()
+        .find_map(|(node, item)| {
+            if *node != checkmark_node {
+                return None;
+            }
+            match item {
+                aqua_core::DisplayItem::Vector {
+                    source: aqua_core::vector::VectorSource::Drawing(drawing),
+                    ..
+                } => match drawing.paths.first()?.stroke.as_ref()?.brush {
+                    aqua_core::vector::Brush::Solid(color) => Some(color),
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+        .expect("checked checkbox emits white checkmark vector");
+    assert_eq!(checkmark_color, aqua_core::Oklch::WHITE);
+    assert!(contrast_ratio(checkmark_color, checked_fill) >= 3.0);
+
+    let slider_track_paint = runtime.tree().get(slider_sem.node).unwrap().paint().clone();
+    let track_fill = slider_track_paint.fill.expect("slider track fill");
+    let track_border = slider_track_paint.border.expect("slider track border");
+    let bar_node = runtime.tree().get(slider_sem.node).unwrap().children[0];
+    let bar_fill = runtime
+        .tree()
+        .get(bar_node)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("slider active bar fill");
+    assert!(contrast_ratio(track_border.color, aqua_core::Oklch::WHITE) >= 3.0);
+    assert!(contrast_ratio(track_border.color, aqua_core::Oklch::BLACK) >= 3.0);
+    assert!(contrast_ratio(bar_fill, track_fill) >= 3.0);
+    assert!(contrast_ratio(bar_fill, aqua_core::Oklch::WHITE) >= 3.0);
+}
+
+#[test]
+fn default_controls_meet_minimum_24px_target_size() {
+    use aqua_ui::style::Align;
+
+    let runtime = mounted(
+        ui::Container::new()
+            .style(
+                Style::new()
+                    .axis(Axis::Column)
+                    .align(Align::Start.into())
+                    .gap(4.0),
+            )
+            .child(ui::Button::new("x").build())
+            .child(ui::Checkbox::new("a").build())
+            .child(ui::Dropdown::new("d").build())
+            .child(
+                ui::Tabs::new()
+                    .tabs(vec!["1".to_owned(), "2".to_owned()])
+                    .build(),
+            )
+            .child(
+                ui::Container::new()
+                    .style(Style::new().width(px(120.0)).height(px(120.0)))
+                    .child(ui::ResizeHandle::new(Axis::Row, 60.0, 20.0, 100.0).build())
+                    .build(),
+            )
+            .child(
+                ui::Container::new()
+                    .style(Style::new().width(px(120.0)).height(px(120.0)))
+                    .child(ui::ResizeHandle::new(Axis::Column, 60.0, 20.0, 100.0).build())
+                    .build(),
+            )
+            .build(),
+    );
+
+    let root = runtime.tree().root().unwrap();
+    let children = runtime.tree().get(root).unwrap().children.clone();
+    let button = children[0];
+    let checkbox = children[1];
+    let dropdown = children[2];
+    let tabs = children[3];
+    let row_resize = runtime.tree().get(children[4]).unwrap().children[0];
+    let col_resize = runtime.tree().get(children[5]).unwrap().children[0];
+
+    for (name, node) in [
+        ("button", button),
+        ("checkbox", checkbox),
+        ("dropdown", dropdown),
+        ("row_resize", row_resize),
+        ("col_resize", col_resize),
+    ] {
+        let rect = runtime.tree().rect(node).unwrap();
+        assert!(
+            rect.w >= 24.0 && rect.h >= 24.0,
+            "{name} expected >= 24x24, got {}x{}",
+            rect.w,
+            rect.h
+        );
+    }
+
+    let checkbox_rect = runtime.tree().rect(checkbox).unwrap();
+    let indicator = runtime.tree().get(checkbox).unwrap().children[0];
+    let indicator_rect = runtime.tree().rect(indicator).unwrap();
+    assert_eq!(indicator_rect.w, 18.0);
+    assert_eq!(indicator_rect.h, 18.0);
+    let expected_offset = (checkbox_rect.h - indicator_rect.h) / 2.0;
+    assert!(
+        ((indicator_rect.y - checkbox_rect.y) - expected_offset).abs() < 0.5,
+        "checkbox indicator should be vertically centered inside 24px target"
+    );
+
+    let tab_nodes = runtime.tree().get(tabs).unwrap().children.clone();
+    assert_eq!(tab_nodes.len(), 2);
+    for (index, tab) in tab_nodes.into_iter().enumerate() {
+        let rect = runtime.tree().rect(tab).unwrap();
+        assert!(
+            rect.w >= 24.0 && rect.h >= 24.0,
+            "tab {index} expected >= 24x24, got {}x{}",
+            rect.w,
+            rect.h
+        );
+    }
+}
+
+#[test]
+fn resize_handle_single_click_opens_step_popup_steps_without_closing_and_respects_boundaries() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = changes.clone();
+    let mut runtime = mounted(
+        ui::ResizeHandle::new(Axis::Row, 200.0, 190.0, 215.0)
+            .on_resize(move |value| recorded.borrow_mut().push(value))
+            .build(),
+    );
+
+    let handle = runtime.tree().root().unwrap();
+    let handle_rect = runtime.tree().rect(handle).unwrap();
+    assert!(handle_rect.w >= 24.0 && handle_rect.h >= 24.0);
+    let click_at = Point::new(handle_rect.x + 12.0, handle_rect.y + 12.0);
+    runtime.handle_input(&pointer(click_at, true, 1));
+    let release = Point::new(click_at.x + 2.0, click_at.y);
+    runtime.handle_input(&pointer(release, false, 1));
+    assert!(changes.borrow().is_empty());
+    runtime.build_frame().unwrap();
+    assert!(!runtime.host().render_plan().is_empty());
+
+    let find_labeled = |runtime: &Runtime, label: &str| {
+        runtime
+            .tree()
+            .traverse()
+            .into_iter()
+            .find(|node| runtime.tree().get(*node).unwrap().semantics.label == label)
+            .unwrap()
+    };
+    let decrease = find_labeled(&runtime, "Decrease width");
+    let increase = find_labeled(&runtime, "Increase width");
+    for (name, node) in [("decrease", decrease), ("increase", increase)] {
+        let rect = runtime.tree().rect(node).unwrap();
+        assert!(
+            rect.w >= 24.0 && rect.h >= 24.0,
+            "{name} button expected >= 24x24, got {}x{}",
+            rect.w,
+            rect.h
+        );
+    }
+
+    let click_node = |runtime: &mut Runtime, node: NodeId| {
+        let rect = runtime.tree().rect(node).unwrap();
+        let at = Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        runtime.handle_input(&pointer(at, true, 2));
+        runtime.handle_input(&pointer(at, false, 2));
+        runtime.build_frame().unwrap();
+    };
+
+    // Repeated taps step without closing the popup and clamp at max.
+    click_node(&mut runtime, increase);
+    assert!(!runtime.host().render_plan().is_empty());
+    click_node(&mut runtime, increase);
+    assert!(!runtime.host().render_plan().is_empty());
+    click_node(&mut runtime, increase);
+    assert_eq!(*changes.borrow(), vec![210.0, 215.0]);
+
+    // Step back down and clamp at min.
+    click_node(&mut runtime, decrease);
+    click_node(&mut runtime, decrease);
+    click_node(&mut runtime, decrease);
+    click_node(&mut runtime, decrease);
+    assert_eq!(*changes.borrow(), vec![210.0, 215.0, 205.0, 195.0, 190.0]);
+    assert!(!runtime.host().render_plan().is_empty());
+
+    // Escape dismisses the popup.
+    runtime.handle_input(&key(NamedKey::Escape));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+
+    // Reopen and verify clicking outside dismisses the popup.
+    runtime.handle_input(&pointer(click_at, true, 3));
+    runtime.handle_input(&pointer(click_at, false, 3));
+    runtime.build_frame().unwrap();
+    assert!(!runtime.host().render_plan().is_empty());
+
+    runtime.handle_input(&pointer(Point::new(500.0, 300.0), true, 4));
+    runtime.handle_input(&pointer(Point::new(500.0, 300.0), false, 4));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
+fn resize_handle_drag_and_disabled_do_not_open_step_popup() {
+    let changes = Rc::new(RefCell::new(Vec::new()));
+    let recorded = changes.clone();
+    let mut runtime = mounted(
+        ui::ResizeHandle::new(Axis::Column, 100.0, 50.0, 200.0)
+            .on_resize(move |value| recorded.borrow_mut().push(value))
+            .build(),
+    );
+
+    // Real drag (> 3px) updates value without opening step popup.
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), true, 1));
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 1,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 25.0),
+        buttons: 1,
+    }));
+    runtime.handle_input(&pointer(Point::new(20.0, 25.0), false, 1));
+    runtime.build_frame().unwrap();
+    assert_eq!(*changes.borrow(), vec![115.0]);
+    assert!(runtime.host().render_plan().is_empty());
+
+    // Dragging away (> 3px) and back to origin also does not open step popup.
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), true, 2));
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 2,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 30.0),
+        buttons: 1,
+    }));
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 2,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 10.0),
+        buttons: 1,
+    }));
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), false, 2));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+
+    // Disabled handle ignores single-pointer click popup.
+    let handle = runtime.tree().root().unwrap();
+    runtime
+        .tree_mut()
+        .get_mut(handle)
+        .unwrap()
+        .semantics
+        .disabled = true;
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), true, 3));
+    runtime.handle_input(&pointer(Point::new(20.0, 10.0), false, 3));
+    runtime.build_frame().unwrap();
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
+fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision() {
+    use aqua_core::Role;
+
+    let mut runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![
+                SelectOption::new("a", "Alpha"),
+                SelectOption::new("b", "Beta").disabled(true),
+                SelectOption::new("g", "Gamma"),
+            ])
+            .selected(0)
+            .style(Style::new().width(px(220.0)).height(px(32.0)))
+            .build(),
+    );
+    let owner = runtime.tree().root().unwrap();
+    let initial = runtime
+        .tree()
+        .emit_semantics()
+        .into_iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    assert_eq!(initial.role, Role::ComboBox);
+    assert_eq!(initial.label, "Alpha");
+    assert_eq!(initial.expanded, Some(false));
+    assert_eq!(initial.active_descendant, None);
+
+    runtime.tree_mut().set_focused(Some(owner));
+    let before_open = runtime.tree().access_revision();
+    runtime.handle_input(&key(NamedKey::Enter));
+    assert_ne!(runtime.tree().access_revision(), before_open);
+    runtime.build_frame().unwrap();
+
+    let open_semantics = runtime.tree().emit_semantics();
+    let combo = open_semantics
+        .iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    assert_eq!(combo.expanded, Some(true));
+    let listbox = open_semantics
+        .iter()
+        .find(|node| node.role == Role::ListBox)
+        .expect("select popup should have Role::ListBox");
+    let options: Vec<_> = listbox
+        .children
+        .iter()
+        .map(|id| open_semantics.iter().find(|node| node.node == *id).unwrap())
+        .collect();
+    assert_eq!(options.len(), 3);
+    assert!(options.iter().all(|node| node.role == Role::Option));
+    assert!(options[0].selected);
+    assert!(!options[1].selected);
+    assert!(!options[2].selected);
+    assert_eq!(listbox.active_descendant, Some(options[0].node));
+    assert_eq!(combo.active_descendant, Some(options[0].node));
+
+    let before_highlight = runtime.tree().access_revision();
+    runtime.handle_input(&key(NamedKey::Down));
+    runtime.build_frame().unwrap();
+    assert_ne!(runtime.tree().access_revision(), before_highlight);
+
+    let moved_semantics = runtime.tree().emit_semantics();
+    let listbox_moved = moved_semantics
+        .iter()
+        .find(|node| node.role == Role::ListBox)
+        .unwrap();
+    let combo_moved = moved_semantics
+        .iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    let gamma = moved_semantics
+        .iter()
+        .find(|node| node.role == Role::Option && node.label == "Gamma")
+        .unwrap();
+    let alpha = moved_semantics
+        .iter()
+        .find(|node| node.role == Role::Option && node.label == "Alpha")
+        .unwrap();
+    assert!(gamma.selected);
+    assert!(!alpha.selected);
+    assert_eq!(listbox_moved.active_descendant, Some(gamma.node));
+    assert_eq!(combo_moved.active_descendant, Some(gamma.node));
+
+    let before_close = runtime.tree().access_revision();
+    runtime.handle_input(&key(NamedKey::Escape));
+    assert_ne!(runtime.tree().access_revision(), before_close);
+    runtime.build_frame().unwrap();
+
+    let closed_semantics = runtime.tree().emit_semantics();
+    let closed_combo = closed_semantics
+        .iter()
+        .find(|node| node.node == owner)
+        .unwrap();
+    assert_eq!(closed_combo.expanded, Some(false));
+    assert_eq!(closed_combo.active_descendant, None);
+    assert!(closed_semantics
+        .iter()
+        .all(|node| node.role != Role::ListBox));
 }

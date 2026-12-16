@@ -1,4 +1,7 @@
-use crate::analysis::{align_up, lifetime_of, transient_of, Lifetime};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use crate::analysis::{align_up, transient_of, Lifetime};
 use crate::plan::{
     Barrier, FramePlan, LoadOp, PassKind, QuadInstance, ResourceState, ShaderId, ShadowInstance,
     TextureRef, TransientId,
@@ -381,50 +384,163 @@ fn default_state(reference: TextureRef) -> ResourceState {
     }
 }
 
-fn barriers_of(plan: &FramePlan, pass: usize) -> &[Barrier] {
-    match plan.passes.get(pass) {
-        Some(pass) => &pass.barriers,
-        None => &plan.final_barriers,
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SweepKind {
+    Start = 0,
+    End = 1,
 }
 
-fn state_before(
-    plan: &FramePlan,
+#[derive(Clone, Copy, Debug)]
+struct SweepEvent {
     pass: usize,
-    barrier: usize,
-    reference: TextureRef,
-) -> ResourceState {
-    let mut at = pass;
-    let mut end = barrier;
-    loop {
-        for entry in barriers_of(plan, at)[..end].iter().rev() {
-            match entry {
-                Barrier::Transition { resource, to, .. } if *resource == reference => return *to,
-                Barrier::Alias { after, .. } if reference == TextureRef::Transient(*after) => {
-                    return ResourceState::Undefined;
-                }
-                _ => {}
+    kind: SweepKind,
+    position: usize,
+}
+
+#[derive(Default, Clone, Copy)]
+struct RangeSummary {
+    active_end: u64,
+    ended_end: u64,
+}
+
+#[derive(Default)]
+struct HeapSweep {
+    offsets: Vec<u64>,
+    owners: Vec<usize>,
+    ranges: Vec<RangeSummary>,
+}
+
+impl HeapSweep {
+    fn prepare(&mut self) {
+        if self.offsets.is_empty() {
+            return;
+        }
+        self.offsets.sort_unstable();
+        self.offsets.dedup();
+        self.owners.resize(self.offsets.len(), 0);
+        self.ranges.clear();
+        self.ranges.resize(
+            self.offsets.len().next_power_of_two() * 2,
+            RangeSummary::default(),
+        );
+    }
+
+    fn overlap(
+        &self,
+        start: u64,
+        end: u64,
+        maximum: impl Fn(RangeSummary) -> u64,
+    ) -> Option<usize> {
+        if maximum(self.ranges[1]) <= start {
+            return None;
+        }
+        let base = self.ranges.len() / 2;
+        let mut node = 1;
+        while node < base {
+            node *= 2;
+            node += usize::from(maximum(self.ranges[node]) <= start);
+        }
+        let slot = node - base;
+        (self.offsets[slot] < end).then_some(slot)
+    }
+
+    fn update(&mut self, start: u64, end: u64, event: SweepEvent) {
+        let slot = self.offsets.binary_search(&start).unwrap();
+        let mut node = self.ranges.len() / 2 + slot;
+        let leaf = &mut self.ranges[node];
+        match event.kind {
+            SweepKind::Start => {
+                self.owners[slot] = event.position;
+                leaf.active_end = end;
+            }
+            SweepKind::End => {
+                leaf.active_end = 0;
+                leaf.ended_end = leaf.ended_end.max(end);
             }
         }
-        match at {
-            0 => return default_state(reference),
-            _ => {
-                at -= 1;
-                end = barriers_of(plan, at).len();
-            }
+        while node > 1 {
+            node /= 2;
+            let left = self.ranges[node * 2];
+            let right = self.ranges[node * 2 + 1];
+            self.ranges[node] = RangeSummary {
+                active_end: left.active_end.max(right.active_end),
+                ended_end: left.ended_end.max(right.ended_end),
+            };
         }
     }
 }
 
-fn check_states(plan: &FramePlan) -> Result<(), PlanError> {
-    for (index, pass) in plan.passes.iter().enumerate() {
-        for (position, barrier) in pass.barriers.iter().enumerate() {
-            if let Barrier::Transition { resource, from, .. } = barrier
-                && state_before(plan, index, position, *resource) != *from
-            {
-                return Err(PlanError::BarrierMismatch { pass: index });
+#[derive(Default)]
+struct ValidationScratch {
+    texture_index: HashMap<TransientId, usize>,
+    written: Vec<bool>,
+    lifetimes: Vec<Option<Lifetime>>,
+    events: Vec<SweepEvent>,
+    heap: HeapSweep,
+    aliases: HashSet<(usize, TransientId)>,
+    states: HashMap<TextureRef, ResourceState>,
+}
+
+impl ValidationScratch {
+    fn clear(&mut self) {
+        self.texture_index.clear();
+        self.written.clear();
+        self.lifetimes.clear();
+        self.events.clear();
+        self.heap.offsets.clear();
+        self.aliases.clear();
+        self.states.clear();
+    }
+}
+
+thread_local! {
+    static SCRATCH: RefCell<ValidationScratch> = RefCell::new(ValidationScratch::default());
+}
+
+fn with_scratch<R>(f: impl FnOnce(&mut ValidationScratch) -> R) -> R {
+    SCRATCH.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut scratch) => {
+            scratch.clear();
+            f(&mut scratch)
+        }
+        Err(_) => {
+            let mut local = ValidationScratch::default();
+            f(&mut local)
+        }
+    })
+}
+
+fn apply_barriers(
+    barriers: &[Barrier],
+    pass: usize,
+    states: &mut HashMap<TextureRef, ResourceState>,
+) -> Result<(), PlanError> {
+    for barrier in barriers {
+        match barrier {
+            Barrier::Transition { resource, from, to } => {
+                let current = states
+                    .get(resource)
+                    .copied()
+                    .unwrap_or_else(|| default_state(*resource));
+                if current != *from {
+                    return Err(PlanError::BarrierMismatch { pass });
+                }
+                states.insert(*resource, *to);
+            }
+            Barrier::Alias { after, .. } => {
+                states.insert(TextureRef::Transient(*after), ResourceState::Undefined);
             }
         }
+    }
+    Ok(())
+}
+
+fn check_states(
+    plan: &FramePlan,
+    states: &mut HashMap<TextureRef, ResourceState>,
+) -> Result<(), PlanError> {
+    for (index, pass) in plan.passes.iter().enumerate() {
+        apply_barriers(&pass.barriers, index, states)?;
         let wanted = pass
             .reads
             .iter()
@@ -435,7 +551,10 @@ fn check_states(plan: &FramePlan) -> Result<(), PlanError> {
                     .map(|write| (*write, pass.kind.write_state())),
             );
         for (reference, required) in wanted {
-            let actual = state_before(plan, index, pass.barriers.len(), reference);
+            let actual = states
+                .get(&reference)
+                .copied()
+                .unwrap_or_else(|| default_state(reference));
             let satisfied = actual == required
                 || (matches!(reference, TextureRef::Persistent(_))
                     && required == ResourceState::ShaderRead);
@@ -445,56 +564,36 @@ fn check_states(plan: &FramePlan) -> Result<(), PlanError> {
         }
     }
     let end = plan.passes.len();
-    for (position, barrier) in plan.final_barriers.iter().enumerate() {
-        if let Barrier::Transition { resource, from, .. } = barrier
-            && state_before(plan, end, position, *resource) != *from
-        {
-            return Err(PlanError::BarrierMismatch { pass: end });
-        }
-    }
-    (state_before(plan, end, plan.final_barriers.len(), TextureRef::Surface)
-        == ResourceState::Present)
+    apply_barriers(&plan.final_barriers, end, states)?;
+    let surface = states
+        .get(&TextureRef::Surface)
+        .copied()
+        .unwrap_or_else(|| default_state(TextureRef::Surface));
+    (surface == ResourceState::Present)
         .then_some(())
         .ok_or(PlanError::SurfaceNotPresented)
 }
 
-const CACHED_LIFETIMES: usize = 64;
-
-struct Lives<'a> {
-    plan: &'a FramePlan,
-    cached: [Option<Lifetime>; CACHED_LIFETIMES],
-}
-
-impl<'a> Lives<'a> {
-    fn new(plan: &'a FramePlan) -> Self {
-        let mut cached = [None; CACHED_LIFETIMES];
-        for (slot, texture) in cached.iter_mut().zip(&plan.textures) {
-            *slot = lifetime_of(&plan.passes, texture.id);
-        }
-        Self { plan, cached }
+fn validate_with_scratch(
+    plan: &FramePlan,
+    scratch: &mut ValidationScratch,
+) -> Result<(), PlanError> {
+    for (position, texture) in plan.textures.iter().enumerate() {
+        scratch.texture_index.entry(texture.id).or_insert(position);
     }
+    scratch.written.resize(plan.textures.len(), false);
+    scratch.lifetimes.resize(plan.textures.len(), None);
 
-    fn of(&self, position: usize) -> Option<Lifetime> {
-        match self.cached.get(position) {
-            Some(known) => *known,
-            None => lifetime_of(&self.plan.passes, self.plan.textures[position].id),
-        }
-    }
-}
-
-fn written_before(plan: &FramePlan, pass: usize, id: TransientId) -> bool {
-    plan.passes[..pass]
-        .iter()
-        .any(|earlier| earlier.writes.contains(&TextureRef::Transient(id)))
-}
-
-pub fn validate(plan: &FramePlan) -> Result<(), PlanError> {
-    let known = |reference: &TextureRef| match reference {
-        TextureRef::Surface | TextureRef::Persistent(_) => true,
-        TextureRef::Transient(id) => plan.texture(*id).is_some(),
-    };
     for (index, pass) in plan.passes.iter().enumerate() {
-        if !pass.reads.iter().chain(&pass.writes).all(known) {
+        let all_known = pass
+            .reads
+            .iter()
+            .chain(&pass.writes)
+            .all(|reference| match reference {
+                TextureRef::Surface | TextureRef::Persistent(_) => true,
+                TextureRef::Transient(id) => scratch.texture_index.contains_key(id),
+            });
+        if !all_known {
             return Err(PlanError::UnknownTexture { pass: index });
         }
         let may_read_surface = matches!(
@@ -519,75 +618,119 @@ pub fn validate(plan: &FramePlan) -> Result<(), PlanError> {
             return Err(PlanError::ReadWriteHazard { pass: index });
         }
         check_kind(plan, index)?;
+        for barrier in &pass.barriers {
+            if let Barrier::Alias { after, .. } = barrier {
+                scratch.aliases.insert((index, *after));
+            }
+        }
         for read in pass.reads.iter().filter_map(transient_of) {
-            if !written_before(plan, index, read) {
+            let idx = scratch.texture_index[&read];
+            if !scratch.written[idx] {
                 return Err(PlanError::ReadBeforeWrite { pass: index });
             }
         }
         for write in pass.writes.iter().filter_map(transient_of) {
-            if pass.load == LoadOp::Load && !written_before(plan, index, write) {
+            let idx = scratch.texture_index[&write];
+            if pass.load == LoadOp::Load && !scratch.written[idx] {
                 return Err(PlanError::LoadOfUndefined { pass: index });
             }
         }
+        for write in pass.writes.iter().filter_map(transient_of) {
+            let idx = scratch.texture_index[&write];
+            scratch.written[idx] = true;
+        }
+        for id in pass
+            .reads
+            .iter()
+            .chain(&pass.writes)
+            .filter_map(transient_of)
+        {
+            let idx = scratch.texture_index[&id];
+            match &mut scratch.lifetimes[idx] {
+                Some(life) => life.last = index,
+                slot @ None => {
+                    *slot = Some(Lifetime {
+                        first: index,
+                        last: index,
+                    });
+                }
+            }
+        }
     }
-    let lives = Lives::new(plan);
+
     let mut heap_end = 0;
+    let mut first_misaligned = None;
     for (position, texture) in plan.textures.iter().enumerate() {
-        if lives.of(position).is_some() {
-            heap_end = heap_end.max(texture.heap_offset + texture.bytes());
+        let idx = scratch.texture_index[&texture.id];
+        let Some(life) = scratch.lifetimes[idx] else {
+            continue;
+        };
+        let bytes = texture.bytes();
+        heap_end = heap_end.max(texture.heap_offset + bytes);
+        if first_misaligned.is_none() && texture.heap_offset != align_up(texture.heap_offset, 256) {
+            first_misaligned = Some(texture.id);
+        }
+        if bytes > 0 {
+            scratch.heap.offsets.push(texture.heap_offset);
+            scratch.events.push(SweepEvent {
+                pass: life.first,
+                kind: SweepKind::Start,
+                position,
+            });
+            scratch.events.push(SweepEvent {
+                pass: life.last,
+                kind: SweepKind::End,
+                position,
+            });
         }
     }
     if plan.heap_bytes < heap_end {
         return Err(PlanError::HeapTooSmall);
     }
-    for (a_position, a) in plan.textures.iter().enumerate() {
-        let Some(a_life) = lives.of(a_position) else {
-            continue;
-        };
-        if a.heap_offset != align_up(a.heap_offset, 256) {
-            return Err(PlanError::HeapMisaligned { texture: a.id });
-        }
-        for (b_position, b) in plan.textures.iter().enumerate().skip(a_position + 1) {
-            let Some(b_life) = lives.of(b_position) else {
-                continue;
-            };
-            if !a_life.overlaps(b_life) {
-                continue;
-            }
-            let overlap = a.heap_offset < b.heap_offset + b.bytes()
-                && b.heap_offset < a.heap_offset + a.bytes();
-            if overlap {
-                return Err(PlanError::AliasOverlap {
-                    first: a.id,
-                    second: b.id,
-                });
-            }
-        }
+    if let Some(texture) = first_misaligned {
+        return Err(PlanError::HeapMisaligned { texture });
     }
-    for (a_position, a) in plan.textures.iter().enumerate() {
-        let Some(a_life) = lives.of(a_position) else {
-            continue;
-        };
-        for (b_position, b) in plan.textures.iter().enumerate() {
-            let Some(b_life) = lives.of(b_position) else {
-                continue;
-            };
-            if a.id == b.id || b_life.last >= a_life.first {
-                continue;
+
+    scratch
+        .events
+        .sort_unstable_by_key(|event| (event.pass, event.kind, event.position));
+
+    scratch.heap.prepare();
+    let mut missing_alias: Option<(usize, TransientId)> = None;
+    for &event in &scratch.events {
+        let texture = &plan.textures[event.position];
+        let start = texture.heap_offset;
+        let end = start + texture.bytes();
+        if event.kind == SweepKind::Start {
+            if let Some(slot) = scratch.heap.overlap(start, end, |range| range.active_end) {
+                let position = scratch.heap.owners[slot];
+                let other = plan.textures[position].id;
+                let (first, second) = if position < event.position {
+                    (other, texture.id)
+                } else {
+                    (texture.id, other)
+                };
+                return Err(PlanError::AliasOverlap { first, second });
             }
-            let overlap = a.heap_offset < b.heap_offset + b.bytes()
-                && b.heap_offset < a.heap_offset + a.bytes();
-            if !overlap {
-                continue;
-            }
-            let covered = plan.passes[a_life.first]
-                .barriers
-                .iter()
-                .any(|barrier| matches!(barrier, Barrier::Alias { after, .. } if *after == a.id));
-            if !covered {
-                return Err(PlanError::MissingAliasBarrier { texture: a.id });
+            if missing_alias.is_none_or(|(prev_pos, _)| event.position < prev_pos)
+                && scratch
+                    .heap
+                    .overlap(start, end, |range| range.ended_end)
+                    .is_some()
+                && !scratch.aliases.contains(&(event.pass, texture.id))
+            {
+                missing_alias = Some((event.position, texture.id));
             }
         }
+        scratch.heap.update(start, end, event);
     }
-    check_states(plan)
+    if let Some((_, texture)) = missing_alias {
+        return Err(PlanError::MissingAliasBarrier { texture });
+    }
+
+    check_states(plan, &mut scratch.states)
+}
+
+pub fn validate(plan: &FramePlan) -> Result<(), PlanError> {
+    with_scratch(|scratch| validate_with_scratch(plan, scratch))
 }

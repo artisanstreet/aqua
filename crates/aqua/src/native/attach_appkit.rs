@@ -3,10 +3,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_a11y_ax::{AxAdapter, WakeFn};
-use aqua_core::{ClickSettings, Oklch};
+use aqua_core::Oklch;
 use aqua_graph::Extent;
 use aqua_ime_appkit::AppKitIme;
-use aqua_protocol::prefs::SystemPrefs;
 use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions};
 use aqua_shell::AppId;
 
@@ -19,22 +18,15 @@ use crate::inbox::AquaUserEvent;
 use crate::native_window::NativeWindow;
 use crate::runtime::Application;
 
-pub(super) struct Desktop {
-    seen: (SystemPrefs, ClickSettings),
-}
+pub(super) struct Desktop;
 
 impl Desktop {
     pub(super) fn new(_app_id: Option<AppId>) -> Desktop {
-        Desktop {
-            seen: (prefs::query(), prefs::click_settings()),
-        }
+        Desktop
     }
 
     pub(super) fn preferences_changed(&mut self) -> bool {
-        let now = (prefs::query(), prefs::click_settings());
-        let changed = now != self.seen;
-        self.seen = now;
-        changed
+        prefs::take_changed()
     }
 }
 

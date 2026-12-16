@@ -46,6 +46,7 @@ impl Default for SceneOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneStats {
     pub passes: u32,
+    pub render_passes: u32,
     pub instances: u32,
     pub draws: u32,
     pub barriers: u32,
@@ -285,6 +286,63 @@ struct Draw {
     instances: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GroupLoad {
+    Clear([f32; 4]),
+    Load,
+    DontCare,
+}
+
+struct Step {
+    scissor: vk::Rect2D,
+    draws: Vec<Draw>,
+}
+
+struct RenderGroup<'a> {
+    write: TextureRef,
+    out: ImageRef<'a>,
+    bound: Option<vk::Rect2D>,
+    load: GroupLoad,
+    label: &'static str,
+    pass_count: u32,
+    sampled: Vec<ImageRef<'a>>,
+    steps: Vec<Step>,
+}
+
+impl<'a> RenderGroup<'a> {
+    fn new(
+        write: TextureRef,
+        out: ImageRef<'a>,
+        bound: Option<vk::Rect2D>,
+        load: GroupLoad,
+        label: &'static str,
+    ) -> Self {
+        Self {
+            write,
+            out,
+            bound,
+            load,
+            label,
+            pass_count: 1,
+            sampled: Vec::new(),
+            steps: Vec::new(),
+        }
+    }
+
+    fn append(&mut self, sampled: Vec<ImageRef<'a>>, step: Step) {
+        self.sampled.extend(sampled);
+        self.steps.push(step);
+    }
+
+    fn label(&self) -> &'static str {
+        if self.pass_count > 1 {
+            "render_pass"
+        } else {
+            self.label
+        }
+    }
+}
+
 fn resolve<'a>(
     reference: TextureRef,
     target: ImageRef<'a>,
@@ -474,39 +532,373 @@ impl SceneRenderer {
             pass.writes.first() == Some(&TextureRef::Surface)
                 && matches!(pass.load, LoadOp::Clear(_))
         });
-        if !clears_surface_first {
-            let rect = confine(full(plan.extent), repaint);
-            self.shared.render(
-                frame,
-                target,
-                &[],
-                rect,
-                Some((plan.clear.to_gpu(), rect)),
-                &[],
-            )?;
-        }
+        let mut pending_surface_clear = (!clears_surface_first).then(|| plan.clear.to_gpu());
+        let mut active: Option<RenderGroup<'_>> = None;
+        let context = Context {
+            shared: &self.shared,
+            transients: &self.transients,
+            textures,
+            target,
+            uploads: &self.scratch.uploads,
+            base,
+        };
         for (index, pass) in plan.passes.iter().enumerate() {
-            frame.mark(pass_label(&pass.kind));
             let Some(&write) = pass.writes.first() else {
                 continue;
             };
-            let context = Context {
-                shared: &self.shared,
-                transients: &self.transients,
-                textures,
-                target,
-                uploads: &self.scratch.uploads,
-                base,
-            };
-            stats.draws += record_pass(
-                &context,
-                &mut self.pipelines,
-                frame,
-                plan,
-                index,
-                write,
-                repaint.filter(|_| write == TextureRef::Surface),
-            )?;
+            let out = context.resolve(write)?;
+            let reads = pass
+                .reads
+                .iter()
+                .take(MAX_INPUTS)
+                .map(|reference| context.resolve(*reference))
+                .collect::<Result<Vec<_>, _>>()?;
+            if reads.iter().any(|read| read.same_image(&out)) {
+                return Err(Error::Unsupported("a pass that samples its own target"));
+            }
+            let extent = out.extent;
+            let source_extent = reads.first().map_or(extent, |read| read.extent);
+            let dummy = self.shared.dummy.as_ref().view;
+            let sources = [
+                reads.first().map_or(dummy, |read| read.view),
+                reads.get(1).map_or(dummy, |read| read.view),
+            ];
+            let inputs: [vk::ImageView; CUSTOM_INPUTS] =
+                std::array::from_fn(|slot| reads.get(slot).map_or(dummy, |read| read.view));
+            let bound = repaint.filter(|_| write == TextureRef::Surface);
+            let label = pass_label(&pass.kind);
+
+            match &pass.kind {
+                PassKind::Copy {
+                    source_origin,
+                    dest_origin,
+                    size,
+                    ..
+                } => {
+                    let source = *reads
+                        .first()
+                        .ok_or(Error::Unsupported("copy without a source"))?;
+                    if source.format == out.format {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        if (write == TextureRef::Surface || source.same_image(&target))
+                            && pending_surface_clear.is_some()
+                        {
+                            let color = pending_surface_clear.take().unwrap();
+                            self.shared.clear_surface(frame, target, repaint, color)?;
+                            stats.render_passes += 1;
+                        }
+                        frame.mark(label);
+                        let width = size
+                            .width
+                            .min(source_extent.width.saturating_sub(source_origin[0]))
+                            .min(extent.width.saturating_sub(dest_origin[0]));
+                        let height = size
+                            .height
+                            .min(source_extent.height.saturating_sub(source_origin[1]))
+                            .min(extent.height.saturating_sub(dest_origin[1]));
+                        if width == 0 || height == 0 {
+                            continue;
+                        }
+                        let mut barriers = transitions([source], Access::TransferSource);
+                        barriers.extend(out.transition(Access::TransferDestination));
+                        frame.barrier(&barriers);
+                        let layers = vk::ImageSubresourceLayers {
+                            aspect_mask: vk::ImageAspectFlags::COLOR,
+                            mip_level: 0,
+                            base_array_layer: 0,
+                            layer_count: 1,
+                        };
+                        let region = vk::ImageCopy {
+                            src_subresource: layers,
+                            src_offset: vk::Offset3D {
+                                x: source_origin[0] as i32,
+                                y: source_origin[1] as i32,
+                                z: 0,
+                            },
+                            dst_subresource: layers,
+                            dst_offset: vk::Offset3D {
+                                x: dest_origin[0] as i32,
+                                y: dest_origin[1] as i32,
+                                z: 0,
+                            },
+                            extent: vk::Extent3D {
+                                width,
+                                height,
+                                depth: 1,
+                            },
+                        };
+                        unsafe {
+                            self.shared.device.raw.cmd_copy_image(
+                                frame.command(),
+                                source.image,
+                                vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                                out.image,
+                                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                                &[region],
+                            )
+                        };
+                        stats.draws += 1;
+                        continue;
+                    }
+                    if matches!(write, TextureRef::Persistent(_)) {
+                        return Err(Error::Unsupported("write to a persistent texture"));
+                    }
+                    let right = (dest_origin[0] + size.width)
+                        .min(extent.width)
+                        .min(dest_origin[0] + source_extent.width.saturating_sub(source_origin[0]));
+                    let bottom = (dest_origin[1] + size.height).min(extent.height).min(
+                        dest_origin[1] + source_extent.height.saturating_sub(source_origin[1]),
+                    );
+                    if right <= dest_origin[0] || bottom <= dest_origin[1] {
+                        continue;
+                    }
+                    let pipeline =
+                        self.pipelines
+                            .get(Kind::Copy, out.format, &self.shared.layouts)?;
+                    let offset = [
+                        source_origin[0] as f32 - dest_origin[0] as f32,
+                        source_origin[1] as f32 - dest_origin[1] as f32,
+                        0.0,
+                        0.0,
+                    ];
+                    let uniform = self.shared.uniform(
+                        frame,
+                        &constants(extent, 1.0, offset, [0.0; 4], source_extent, None),
+                    );
+                    let scissor = confine(
+                        from_edges(
+                            dest_origin[0] as i32,
+                            dest_origin[1] as i32,
+                            right as i32,
+                            bottom as i32,
+                        ),
+                        bound,
+                    );
+                    let draw = Draw {
+                        pipeline,
+                        bindings: Bindings::Builtin {
+                            uniform: uniform.offset,
+                            sources,
+                        },
+                        vertices: Vertices::None,
+                        instances: 1,
+                    };
+                    if write != TextureRef::Surface
+                        && pending_surface_clear.is_some()
+                        && reads.iter().any(|read| read.same_image(&target))
+                    {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        let color = pending_surface_clear.take().unwrap();
+                        self.shared.clear_surface(frame, target, repaint, color)?;
+                        stats.render_passes += 1;
+                    }
+                    let step = Step {
+                        scissor,
+                        draws: vec![draw],
+                    };
+                    match active.as_mut() {
+                        Some(group) if group.write == write => {
+                            group.pass_count += 1;
+                            group.append(reads, step);
+                        }
+                        _ => {
+                            if let Some(group) = active.take() {
+                                stats.draws += self.shared.render_group(frame, &group)?;
+                                stats.render_passes += 1;
+                            }
+                            let load = if write == TextureRef::Surface {
+                                pending_surface_clear
+                                    .take()
+                                    .map_or(GroupLoad::Load, GroupLoad::Clear)
+                            } else {
+                                GroupLoad::Load
+                            };
+                            let mut group = RenderGroup::new(write, out, bound, load, label);
+                            group.append(reads, step);
+                            active = Some(group);
+                        }
+                    }
+                }
+                PassKind::Compute {
+                    shader: ShaderId::Custom(id),
+                    groups,
+                    params,
+                } => {
+                    if !matches!(write, TextureRef::Transient(_)) {
+                        return Err(Error::Unsupported("compute output must be a transient"));
+                    }
+                    if out.format != vk::Format::R16G16B16A16_SFLOAT {
+                        return Err(Error::Unsupported("compute output must be rgba16f"));
+                    }
+                    let program = match (
+                        self.pipelines
+                            .registered_compute(*id, &self.shared.layouts)?,
+                        *id == ROW_BOX_BLUR,
+                    ) {
+                        (Some(pipeline), _) => ComputeProgram::Registered(pipeline),
+                        (None, true) => {
+                            ComputeProgram::Builtin(self.pipelines.compute(&self.shared.layouts)?)
+                        }
+                        (None, false) => {
+                            return Err(Error::Unsupported("unregistered compute shader"))
+                        }
+                    };
+                    if let Some(group) = active.take() {
+                        stats.draws += self.shared.render_group(frame, &group)?;
+                        stats.render_passes += 1;
+                    }
+                    if pending_surface_clear.is_some()
+                        && reads.iter().any(|read| read.same_image(&target))
+                    {
+                        let color = pending_surface_clear.take().unwrap();
+                        self.shared.clear_surface(frame, target, repaint, color)?;
+                        stats.render_passes += 1;
+                    }
+                    frame.mark(label);
+                    let uniform = self.shared.uniform(frame, params);
+                    let mut barriers = transitions(
+                        reads
+                            .iter()
+                            .copied()
+                            .chain(std::iter::once(self.shared.dummy.as_ref())),
+                        Access::Sampled,
+                    );
+                    barriers.extend(out.transition(Access::Storage));
+                    frame.barrier(&barriers);
+                    let uniform = Uniform {
+                        offset: uniform.offset,
+                        range: COMPUTE_PARAMETER_BYTES,
+                    };
+                    let pipeline = match program {
+                        ComputeProgram::Builtin(pipeline) => {
+                            self.shared
+                                .layouts
+                                .bind_compute(frame, &uniform, sources[0], out.view)?;
+                            pipeline
+                        }
+                        ComputeProgram::Registered(pipeline) => {
+                            self.shared
+                                .layouts
+                                .bind_custom_compute(frame, &uniform, &inputs, out.view)?;
+                            pipeline
+                        }
+                    };
+                    unsafe {
+                        self.shared.device.raw.cmd_bind_pipeline(
+                            frame.command(),
+                            vk::PipelineBindPoint::COMPUTE,
+                            pipeline,
+                        );
+                        self.shared.device.raw.cmd_dispatch(
+                            frame.command(),
+                            groups[0],
+                            groups[1],
+                            groups[2],
+                        );
+                    }
+                    stats.draws += 1;
+                }
+                PassKind::Compute { .. } => {
+                    return Err(Error::Unsupported("compute shaders other than custom ids"));
+                }
+                kind => {
+                    if matches!(write, TextureRef::Persistent(_)) {
+                        return Err(Error::Unsupported("write to a persistent texture"));
+                    }
+                    let pass_load = match pass.load {
+                        LoadOp::Clear(color) => GroupLoad::Clear(color.to_gpu()),
+                        LoadOp::Load => GroupLoad::Load,
+                        LoadOp::DontCare => GroupLoad::DontCare,
+                    };
+                    let (scissor, pass_draws, sampled) = match kind {
+                        PassKind::Custom(spec) => {
+                            let pipeline =
+                                self.pipelines
+                                    .custom(spec, out.format, &self.shared.layouts)?;
+                            let scissor = confine(scissor_of(spec.bounds, extent), bound);
+                            let uniform = self.shared.uniform(frame, &parameters(&spec.params));
+                            let draw = Draw {
+                                pipeline,
+                                bindings: Bindings::Custom { uniform, inputs },
+                                vertices: Vertices::None,
+                                instances: 1,
+                            };
+                            (scissor, vec![draw], reads)
+                        }
+                        _ => {
+                            let scissor = confine(full(extent), bound);
+                            let (pass_draws, sampled) = draws(
+                                &context,
+                                &mut self.pipelines,
+                                frame,
+                                plan,
+                                index,
+                                kind,
+                                out,
+                                &reads,
+                                sources,
+                            )?;
+                            (scissor, pass_draws, sampled)
+                        }
+                    };
+                    if write != TextureRef::Surface
+                        && pending_surface_clear.is_some()
+                        && sampled.iter().any(|img| img.same_image(&target))
+                    {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        let color = pending_surface_clear.take().unwrap();
+                        self.shared.clear_surface(frame, target, repaint, color)?;
+                        stats.render_passes += 1;
+                    }
+                    let step = Step {
+                        scissor,
+                        draws: pass_draws,
+                    };
+                    let can_coalesce = active.as_ref().is_some_and(|group| {
+                        group.write == write && !matches!(pass_load, GroupLoad::Clear(_))
+                    });
+                    if can_coalesce {
+                        let group = active.as_mut().unwrap();
+                        group.pass_count += 1;
+                        group.append(sampled, step);
+                    } else {
+                        if let Some(group) = active.take() {
+                            stats.draws += self.shared.render_group(frame, &group)?;
+                            stats.render_passes += 1;
+                        }
+                        let load = match (write == TextureRef::Surface, pass_load) {
+                            (true, GroupLoad::Clear(color)) => {
+                                pending_surface_clear = None;
+                                GroupLoad::Clear(color)
+                            }
+                            (true, other) => {
+                                pending_surface_clear.take().map_or(other, GroupLoad::Clear)
+                            }
+                            (false, other) => other,
+                        };
+                        let mut group = RenderGroup::new(write, out, bound, load, label);
+                        group.append(sampled, step);
+                        active = Some(group);
+                    }
+                }
+            }
+        }
+        if let Some(group) = active.take() {
+            stats.draws += self.shared.render_group(frame, &group)?;
+            stats.render_passes += 1;
+        }
+        if let Some(color) = pending_surface_clear.take() {
+            self.shared.clear_surface(frame, target, repaint, color)?;
+            stats.render_passes += 1;
         }
         stats.barriers = frame.barriers();
         aqua_protocol::probe::count(
@@ -528,17 +920,29 @@ impl Shared {
         }
     }
 
-    fn render(
+    fn clear_surface(
         &self,
         frame: &mut Frame<'_>,
-        out: ImageRef<'_>,
-        sampled: &[ImageRef<'_>],
-        scissor: vk::Rect2D,
-        clear: Option<([f32; 4], vk::Rect2D)>,
-        draws: &[Draw],
-    ) -> Result<u32, Error> {
+        target: ImageRef<'_>,
+        repaint: Option<vk::Rect2D>,
+        color: [f32; 4],
+    ) -> Result<(), Error> {
+        let group = RenderGroup::new(
+            TextureRef::Surface,
+            target,
+            repaint,
+            GroupLoad::Clear(color),
+            "clear",
+        );
+        self.render_group(frame, &group).map(drop)
+    }
+
+    fn render_group(&self, frame: &mut Frame<'_>, group: &RenderGroup<'_>) -> Result<u32, Error> {
+        frame.mark(group.label());
+        let out = group.out;
         let mut barriers = transitions(
-            sampled
+            group
+                .sampled
                 .iter()
                 .copied()
                 .chain(std::iter::once(self.dummy.as_ref())),
@@ -548,13 +952,39 @@ impl Shared {
         frame.barrier(&barriers);
         let device = &self.device.raw;
         let command = frame.command();
+        let full_rect = full(out.extent);
+        let clear_rect = confine(full_rect, group.bound);
+        let unclipped = clear_rect == full_rect;
+        let (load_op, clear_value, in_pass_clear) = match (group.load, unclipped) {
+            (GroupLoad::Clear(color), true) => (
+                vk::AttachmentLoadOp::CLEAR,
+                vk::ClearValue {
+                    color: vk::ClearColorValue { float32: color },
+                },
+                None,
+            ),
+            (GroupLoad::Clear(color), false) => (
+                vk::AttachmentLoadOp::LOAD,
+                vk::ClearValue::default(),
+                Some((color, clear_rect)),
+            ),
+            (GroupLoad::DontCare, true) => (
+                vk::AttachmentLoadOp::DONT_CARE,
+                vk::ClearValue::default(),
+                None,
+            ),
+            (GroupLoad::DontCare, false) | (GroupLoad::Load, _) => {
+                (vk::AttachmentLoadOp::LOAD, vk::ClearValue::default(), None)
+            }
+        };
         let attachments = [vk::RenderingAttachmentInfo::default()
             .image_view(out.view)
             .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .load_op(vk::AttachmentLoadOp::LOAD)
-            .store_op(vk::AttachmentStoreOp::STORE)];
+            .load_op(load_op)
+            .store_op(vk::AttachmentStoreOp::STORE)
+            .clear_value(clear_value)];
         let rendering = vk::RenderingInfo::default()
-            .render_area(full(out.extent))
+            .render_area(full_rect)
             .layer_count(1)
             .color_attachments(&attachments);
         unsafe {
@@ -571,9 +1001,8 @@ impl Shared {
                     max_depth: 1.0,
                 }],
             );
-            device.cmd_set_scissor(command, 0, &[scissor]);
         }
-        if let Some((color, rect)) = clear.filter(|(_, rect)| !is_empty(*rect)) {
+        if let Some((color, rect)) = in_pass_clear.filter(|(_, rect)| !is_empty(*rect)) {
             let attachment = vk::ClearAttachment {
                 aspect_mask: vk::ImageAspectFlags::COLOR,
                 color_attachment: 0,
@@ -588,12 +1017,30 @@ impl Shared {
             };
             unsafe { device.cmd_clear_attachments(command, &[attachment], &[rect]) };
         }
-        let drawn = match is_empty(scissor) {
-            true => Ok(()),
-            false => draws.iter().try_for_each(|draw| self.draw(frame, draw)),
-        };
+        let mut current_scissor: Option<vk::Rect2D> = None;
+        let mut drawn_count = 0u32;
+        let mut result = Ok(());
+        for step in &group.steps {
+            if is_empty(step.scissor) {
+                continue;
+            }
+            if current_scissor != Some(step.scissor) {
+                unsafe { device.cmd_set_scissor(command, 0, &[step.scissor]) };
+                current_scissor = Some(step.scissor);
+            }
+            for draw in &step.draws {
+                if let Err(error) = self.draw(frame, draw) {
+                    result = Err(error);
+                    break;
+                }
+                drawn_count += 1;
+            }
+            if result.is_err() {
+                break;
+            }
+        }
         unsafe { device.cmd_end_rendering(command) };
-        drawn.map(|()| draws.len() as u32)
+        result.map(|()| drawn_count)
     }
 
     fn draw(&self, frame: &mut Frame<'_>, draw: &Draw) -> Result<(), Error> {
@@ -642,240 +1089,6 @@ struct Context<'a> {
 impl<'a> Context<'a> {
     fn resolve(&self, reference: TextureRef) -> Result<ImageRef<'a>, Error> {
         resolve(reference, self.target, self.transients, self.textures)
-    }
-}
-
-fn record_pass(
-    context: &Context<'_>,
-    pipelines: &mut Pipelines,
-    frame: &mut Frame<'_>,
-    plan: &FramePlan,
-    index: usize,
-    write: TextureRef,
-    bound: Option<vk::Rect2D>,
-) -> Result<u32, Error> {
-    let pass = &plan.passes[index];
-    let shared = context.shared;
-    let out = context.resolve(write)?;
-    let reads = pass
-        .reads
-        .iter()
-        .take(MAX_INPUTS)
-        .map(|reference| context.resolve(*reference))
-        .collect::<Result<Vec<_>, _>>()?;
-    if reads.iter().any(|read| read.same_image(&out)) {
-        return Err(Error::Unsupported("a pass that samples its own target"));
-    }
-    let extent = out.extent;
-    let source_extent = reads.first().map_or(extent, |read| read.extent);
-    let dummy = shared.dummy.as_ref().view;
-    let sources = [
-        reads.first().map_or(dummy, |read| read.view),
-        reads.get(1).map_or(dummy, |read| read.view),
-    ];
-    let inputs: [vk::ImageView; CUSTOM_INPUTS] =
-        std::array::from_fn(|slot| reads.get(slot).map_or(dummy, |read| read.view));
-    match &pass.kind {
-        PassKind::Copy {
-            source_origin,
-            dest_origin,
-            size,
-        } => {
-            let source = *reads
-                .first()
-                .ok_or(Error::Unsupported("copy without a source"))?;
-            if source.format == out.format {
-                let width = size
-                    .width
-                    .min(source_extent.width.saturating_sub(source_origin[0]))
-                    .min(extent.width.saturating_sub(dest_origin[0]));
-                let height = size
-                    .height
-                    .min(source_extent.height.saturating_sub(source_origin[1]))
-                    .min(extent.height.saturating_sub(dest_origin[1]));
-                if width == 0 || height == 0 {
-                    return Ok(0);
-                }
-                let mut barriers = transitions([source], Access::TransferSource);
-                barriers.extend(out.transition(Access::TransferDestination));
-                frame.barrier(&barriers);
-                let layers = vk::ImageSubresourceLayers {
-                    aspect_mask: vk::ImageAspectFlags::COLOR,
-                    mip_level: 0,
-                    base_array_layer: 0,
-                    layer_count: 1,
-                };
-                let region = vk::ImageCopy {
-                    src_subresource: layers,
-                    src_offset: vk::Offset3D {
-                        x: source_origin[0] as i32,
-                        y: source_origin[1] as i32,
-                        z: 0,
-                    },
-                    dst_subresource: layers,
-                    dst_offset: vk::Offset3D {
-                        x: dest_origin[0] as i32,
-                        y: dest_origin[1] as i32,
-                        z: 0,
-                    },
-                    extent: vk::Extent3D {
-                        width,
-                        height,
-                        depth: 1,
-                    },
-                };
-                unsafe {
-                    shared.device.raw.cmd_copy_image(
-                        frame.command(),
-                        source.image,
-                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                        out.image,
-                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                        &[region],
-                    )
-                };
-                return Ok(1);
-            }
-            if matches!(write, TextureRef::Persistent(_)) {
-                return Err(Error::Unsupported("write to a persistent texture"));
-            }
-            let right = (dest_origin[0] + size.width)
-                .min(extent.width)
-                .min(dest_origin[0] + source_extent.width.saturating_sub(source_origin[0]));
-            let bottom = (dest_origin[1] + size.height)
-                .min(extent.height)
-                .min(dest_origin[1] + source_extent.height.saturating_sub(source_origin[1]));
-            if right <= dest_origin[0] || bottom <= dest_origin[1] {
-                return Ok(0);
-            }
-            let pipeline = pipelines.get(Kind::Copy, out.format, &shared.layouts)?;
-            let offset = [
-                source_origin[0] as f32 - dest_origin[0] as f32,
-                source_origin[1] as f32 - dest_origin[1] as f32,
-                0.0,
-                0.0,
-            ];
-            let uniform = shared.uniform(
-                frame,
-                &constants(extent, 1.0, offset, [0.0; 4], source_extent, None),
-            );
-            let scissor = confine(
-                from_edges(
-                    dest_origin[0] as i32,
-                    dest_origin[1] as i32,
-                    right as i32,
-                    bottom as i32,
-                ),
-                bound,
-            );
-            let draw = Draw {
-                pipeline,
-                bindings: Bindings::Builtin {
-                    uniform: uniform.offset,
-                    sources,
-                },
-                vertices: Vertices::None,
-                instances: 1,
-            };
-            shared.render(frame, out, &reads, scissor, None, &[draw])
-        }
-        PassKind::Compute {
-            shader: ShaderId::Custom(id),
-            groups,
-            params,
-        } => {
-            if !matches!(write, TextureRef::Transient(_)) {
-                return Err(Error::Unsupported("compute output must be a transient"));
-            }
-            if out.format != vk::Format::R16G16B16A16_SFLOAT {
-                return Err(Error::Unsupported("compute output must be rgba16f"));
-            }
-            let program = match (
-                pipelines.registered_compute(*id, &shared.layouts)?,
-                *id == ROW_BOX_BLUR,
-            ) {
-                (Some(pipeline), _) => ComputeProgram::Registered(pipeline),
-                (None, true) => ComputeProgram::Builtin(pipelines.compute(&shared.layouts)?),
-                (None, false) => return Err(Error::Unsupported("unregistered compute shader")),
-            };
-            let uniform = shared.uniform(frame, params);
-            let mut barriers = transitions(
-                reads
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once(shared.dummy.as_ref())),
-                Access::Sampled,
-            );
-            barriers.extend(out.transition(Access::Storage));
-            frame.barrier(&barriers);
-            let uniform = Uniform {
-                offset: uniform.offset,
-                range: COMPUTE_PARAMETER_BYTES,
-            };
-            let pipeline = match program {
-                ComputeProgram::Builtin(pipeline) => {
-                    shared
-                        .layouts
-                        .bind_compute(frame, &uniform, sources[0], out.view)?;
-                    pipeline
-                }
-                ComputeProgram::Registered(pipeline) => {
-                    shared
-                        .layouts
-                        .bind_custom_compute(frame, &uniform, &inputs, out.view)?;
-                    pipeline
-                }
-            };
-            unsafe {
-                shared.device.raw.cmd_bind_pipeline(
-                    frame.command(),
-                    vk::PipelineBindPoint::COMPUTE,
-                    pipeline,
-                );
-                shared
-                    .device
-                    .raw
-                    .cmd_dispatch(frame.command(), groups[0], groups[1], groups[2]);
-            }
-            Ok(1)
-        }
-        PassKind::Compute { .. } => {
-            Err(Error::Unsupported("compute shaders other than custom ids"))
-        }
-        PassKind::Custom(spec) => {
-            if matches!(write, TextureRef::Persistent(_)) {
-                return Err(Error::Unsupported("write to a persistent texture"));
-            }
-            let pipeline = pipelines.custom(spec, out.format, &shared.layouts)?;
-            let clear = match pass.load {
-                LoadOp::Clear(color) => Some((color.to_gpu(), confine(full(extent), bound))),
-                LoadOp::Load | LoadOp::DontCare => None,
-            };
-            let scissor = confine(scissor_of(spec.bounds, extent), bound);
-            let uniform = shared.uniform(frame, &parameters(&spec.params));
-            let draw = Draw {
-                pipeline,
-                bindings: Bindings::Custom { uniform, inputs },
-                vertices: Vertices::None,
-                instances: 1,
-            };
-            let drawn = shared.render(frame, out, &reads, scissor, clear, &[draw])?;
-            Ok(drawn * u32::from(!is_empty(scissor)))
-        }
-        kind => {
-            if matches!(write, TextureRef::Persistent(_)) {
-                return Err(Error::Unsupported("write to a persistent texture"));
-            }
-            let scissor = confine(full(extent), bound);
-            let clear = match pass.load {
-                LoadOp::Clear(color) => Some((color.to_gpu(), scissor)),
-                LoadOp::Load | LoadOp::DontCare => None,
-            };
-            let (draws, sampled) = draws(
-                context, pipelines, frame, plan, index, kind, out, &reads, sources,
-            )?;
-            shared.render(frame, out, &sampled, scissor, clear, &draws)
-        }
     }
 }
 
@@ -1092,4 +1305,207 @@ fn draws<'a>(
         _ => return Err(Error::Unsupported("pass kind")),
     };
     Ok((draws, sampled))
+}
+
+#[cfg(test)]
+mod tests {
+    use aqua_core::geometry::Rect;
+    use aqua_core::Oklch;
+    use aqua_graph::{Pass, SolidColor, SolidInstance};
+
+    use super::*;
+    use crate::hal::selection::AdapterPreference;
+    use crate::hal::{Descriptors, DeviceOptions, Error as DeviceError, Validation};
+    use crate::scene::dxc::ShaderCompiler;
+    use crate::scene::formats::SurfaceFormat;
+    use crate::scene::frames::Frames;
+
+    #[test]
+    fn partial_repaint_preserves_outside_pixels_when_initial_clear_is_folded() {
+        let options = DeviceOptions {
+            preference: AdapterPreference::Software,
+            validation: Validation::On,
+            descriptors: Descriptors::Automatic,
+        };
+        let device = match Device::create(&options) {
+            Ok(device) => device,
+            Err(
+                DeviceError::NoAdapter { .. }
+                | DeviceError::Loader(_)
+                | DeviceError::MissingLayer { .. },
+            ) => return,
+            Err(error) => panic!("failed to create Vulkan device: {error}"),
+        };
+        let extent = Extent {
+            width: 32,
+            height: 32,
+        };
+        let format = SurfaceFormat::Bgra8Unorm;
+        let compiler = RuntimeCompiler::load(&ShaderCompiler::Disabled);
+        let mut renderer =
+            SceneRenderer::new(&device, None, SceneOptions::default(), compiler).unwrap();
+        let mut frames = Frames::new(&device, false).unwrap();
+        let textures = PersistentTextures::new(&device);
+        let surface = Image::new(
+            &device,
+            ImageDesc {
+                extent,
+                format: format.vulkan(),
+                usage: vk::ImageUsageFlags::COLOR_ATTACHMENT
+                    | vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_SRC
+                    | vk::ImageUsageFlags::TRANSFER_DST,
+                label: "repaint_test_surface",
+                kind: LedgerKind::Texture,
+                bytes: extent.texels() * format.texel_bytes(),
+            },
+        )
+        .unwrap();
+
+        // Frame 1: fill the whole surface with red.
+        let red = Oklch::from_hex("#d62828").unwrap();
+        let frame1 = FramePlan {
+            extent,
+            clear: red,
+            textures: vec![],
+            passes: vec![],
+            heap_bytes: 0,
+            final_barriers: vec![],
+            text_tone: Default::default(),
+        };
+        let ring = renderer.prepare(&frame1);
+        let mut frame = frames.begin(ring).unwrap();
+        let stats1 = renderer
+            .record(&mut frame, &frame1, surface.as_ref(), &textures, None)
+            .unwrap();
+        frame.submit().unwrap();
+        assert_eq!(stats1.render_passes, 1);
+
+        let before = frames
+            .read_image(surface.as_ref(), format.texel_bytes())
+            .unwrap();
+        let before_rgba = format.to_rgba8(&before, extent.width as usize, extent.height as usize);
+        let pixel = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
+            let idx = (y * extent.width as usize + x) * 4;
+            buf[idx..idx + 4].try_into().unwrap()
+        };
+        let red_px = pixel(&before_rgba, 2, 2);
+        assert!(
+            red_px[0] > 180 && red_px[2] < 60,
+            "expected red, got {red_px:?}"
+        );
+
+        // Frame 2: !clears_surface_first (two LoadOp::Load surface passes) with partial repaint [8..24, 8..24].
+        // The initial blue clear must be folded into the single coalesced surface pass AND clipped to repaint!
+        let blue = Oklch::from_hex("#1d3557").unwrap();
+        let green = Oklch::from_hex("#2a9d8f").unwrap();
+        let yellow = Oklch::from_hex("#e9c46a").unwrap();
+        let frame2 = FramePlan {
+            extent,
+            clear: blue,
+            textures: vec![],
+            heap_bytes: 0,
+            final_barriers: vec![],
+            text_tone: Default::default(),
+            passes: vec![
+                Pass {
+                    kind: PassKind::Solids {
+                        instances: vec![SolidInstance {
+                            bounds: Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                w: 16.0,
+                                h: 32.0,
+                            },
+                            fill: SolidColor::Oklch(green),
+                        }],
+                    },
+                    reads: vec![],
+                    writes: vec![TextureRef::Surface],
+                    load: LoadOp::Load,
+                    constants: vec![],
+                    barriers: vec![],
+                },
+                Pass {
+                    kind: PassKind::Solids {
+                        instances: vec![SolidInstance {
+                            bounds: Rect {
+                                x: 16.0,
+                                y: 16.0,
+                                w: 16.0,
+                                h: 16.0,
+                            },
+                            fill: SolidColor::Oklch(yellow),
+                        }],
+                    },
+                    reads: vec![],
+                    writes: vec![TextureRef::Surface],
+                    load: LoadOp::Load,
+                    constants: vec![],
+                    barriers: vec![],
+                },
+            ],
+        };
+        let repaint = vk::Rect2D {
+            offset: vk::Offset2D { x: 8, y: 8 },
+            extent: vk::Extent2D {
+                width: 16,
+                height: 16,
+            },
+        };
+        let ring = renderer.prepare(&frame2);
+        let mut frame = frames.begin(ring).unwrap();
+        let stats2 = renderer
+            .record(
+                &mut frame,
+                &frame2,
+                surface.as_ref(),
+                &textures,
+                Some(repaint),
+            )
+            .unwrap();
+        frame.submit().unwrap();
+        assert_eq!(stats2.passes, 2);
+        assert_eq!(
+            stats2.render_passes, 1,
+            "initial clear + two LoadOp::Load surface passes must coalesce into 1 render pass"
+        );
+
+        let after = frames
+            .read_image(surface.as_ref(), format.texel_bytes())
+            .unwrap();
+        let after_rgba = format.to_rgba8(&after, extent.width as usize, extent.height as usize);
+
+        // Pixels outside repaint [8..24, 8..24] must remain untouched (red)!
+        for &(x, y) in &[(2, 2), (2, 16), (28, 2), (28, 28), (12, 4), (18, 28)] {
+            assert_eq!(
+                pixel(&after_rgba, x, y),
+                red_px,
+                "pixel ({x}, {y}) outside repaint must stay untouched"
+            );
+        }
+        // Inside repaint:
+        // (12, 12) is covered by pass 1 (green)
+        let inside_green = pixel(&after_rgba, 12, 12);
+        assert!(
+            inside_green[1] > 120 && inside_green[0] < 80,
+            "expected green at (12, 12), got {inside_green:?}"
+        );
+        // (20, 10) is NOT covered by pass 1 or pass 2 -> must be cleared to blue!
+        let inside_blue = pixel(&after_rgba, 20, 10);
+        assert!(
+            inside_blue[2] > 60 && inside_blue[0] < 50,
+            "expected blue clear at (20, 10), got {inside_blue:?}"
+        );
+        // (20, 20) is covered by pass 2 (yellow)
+        let inside_yellow = pixel(&after_rgba, 20, 20);
+        assert!(
+            inside_yellow[0] > 180 && inside_yellow[1] > 150,
+            "expected yellow at (20, 20), got {inside_yellow:?}"
+        );
+
+        assert!(device.validating());
+        let errors = device.validation_errors();
+        assert!(errors.is_empty(), "validation errors: {errors:?}");
+    }
 }

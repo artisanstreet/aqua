@@ -178,7 +178,8 @@ type Visibility<B> = Box<dyn FnMut(&mut B, bool) -> bool>;
 type MemoryPlot<B> = Box<dyn FnMut(&B)>;
 type Layers<B> = Box<dyn FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError>>;
 
-struct DamageStage {
+struct DamageStage<B> {
+    enabled: fn(&B) -> bool,
     planner: DamagePlanner,
     slot: DamageSlot,
     runs: SharedRuns,
@@ -198,7 +199,7 @@ pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static, C: HostClock = M
     memory_plotted: Option<WallInstant>,
     since_maintenance: u64,
     counted: HostCounters,
-    damage: Option<DamageStage>,
+    damage: Option<DamageStage<B>>,
     repaint_ratio: f32,
     layers: Option<Layers<B>>,
     layers_failed: bool,
@@ -288,8 +289,18 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         }
     }
 
-    pub fn with_damage(mut self, slot: DamageSlot, runs: SharedRuns) -> Self {
+    pub fn with_damage(self, slot: DamageSlot, runs: SharedRuns) -> Self {
+        self.with_damage_if(slot, runs, |_| true)
+    }
+
+    pub(crate) fn with_damage_if(
+        mut self,
+        slot: DamageSlot,
+        runs: SharedRuns,
+        enabled: fn(&B) -> bool,
+    ) -> Self {
         self.damage = Some(DamageStage {
+            enabled,
             planner: DamagePlanner::new(),
             slot,
             runs,
@@ -375,6 +386,10 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
             return;
         };
         let mut plan = match side.viewport() {
+            _ if !(stage.enabled)(self.host.backend()) => {
+                stage.planner.invalidate();
+                Plan::Full
+            }
             _ if self.host.lowering().needs_full_frame() => super::damage::full_because(|| {
                 "a transition is running or the shown frame is unknown".to_owned()
             }),

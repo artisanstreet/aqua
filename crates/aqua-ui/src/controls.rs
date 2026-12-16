@@ -127,18 +127,31 @@ impl SelectControl {
     }
 
     fn next(&self, from: Option<usize>, forward: bool) -> Option<usize> {
-        let len = self.options.len();
-        let start = from.unwrap_or(if forward { len.saturating_sub(1) } else { 0 });
-        (1..=len)
-            .map(|offset| {
-                if forward {
-                    (start + offset) % len
-                } else {
-                    (start + len - offset % len) % len
-                }
-            })
-            .find(|index| !self.options[*index].disabled)
+        step_enabled(self.options.len(), from, forward, |index| {
+            !self.options[index].disabled
+        })
     }
+}
+
+fn step_enabled(
+    len: usize,
+    from: Option<usize>,
+    forward: bool,
+    is_enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let start = from.unwrap_or(if forward { len.saturating_sub(1) } else { 0 });
+    (1..=len)
+        .map(|offset| {
+            if forward {
+                (start + offset) % len
+            } else {
+                (start + len - offset % len) % len
+            }
+        })
+        .find(|index| is_enabled(*index))
 }
 
 #[derive(Clone)]
@@ -163,6 +176,7 @@ pub enum Control {
     SelectPopup(NodeId),
     Tabs(TabsControl),
     Resize(ResizeControl),
+    ResizePopup(NodeId),
 }
 
 impl fmt::Debug for Control {
@@ -185,6 +199,7 @@ impl fmt::Debug for Control {
                 .debug_tuple("Resize")
                 .field(&control.value)
                 .finish(),
+            Self::ResizePopup(owner) => formatter.debug_tuple("ResizePopup").field(owner).finish(),
         }
     }
 }
@@ -212,8 +227,16 @@ pub enum ControlRequest {
     ArmTooltip {
         owner: NodeId,
         tooltip: crate::popup::Tooltip,
+        trigger: crate::popup::TooltipTrigger,
     },
     HideTooltip {
+        owner: NodeId,
+        trigger: crate::popup::TooltipTrigger,
+    },
+    TooltipPortalEnter {
+        owner: NodeId,
+    },
+    TooltipPortalLeave {
         owner: NodeId,
     },
     OpenSelect {
@@ -228,12 +251,16 @@ pub enum ControlRequest {
     },
 }
 
+const RESIZE_DRAG_THRESHOLD: f32 = 3.0;
+const RESIZE_CLICK_STEP: f64 = 10.0;
+
 #[derive(Clone, Copy)]
 struct Capture {
     node: NodeId,
     down: aqua_core::PointerEvent,
     origin: Point,
     value: f64,
+    dragged: bool,
 }
 
 #[derive(Default)]
@@ -256,7 +283,9 @@ impl ControlRouter {
             | ControlRequest::HighlightSelect { owner, .. }
             | ControlRequest::OpenPopup { owner, .. }
             | ControlRequest::ArmTooltip { owner, .. }
-            | ControlRequest::HideTooltip { owner } => *owner != node,
+            | ControlRequest::HideTooltip { owner, .. }
+            | ControlRequest::TooltipPortalEnter { owner }
+            | ControlRequest::TooltipPortalLeave { owner } => *owner != node,
         });
     }
 }
@@ -343,6 +372,18 @@ impl UiTree {
         changed
     }
 
+    pub fn step_control_value(&mut self, node: NodeId, delta: f64) -> bool {
+        if self.is_disabled(node) || !delta.is_finite() {
+            return false;
+        }
+        let next = match self.control(node) {
+            Some(Control::Resize(resize)) => resize.value + delta,
+            Some(Control::Slider(slider)) => slider.value + delta,
+            _ => return false,
+        };
+        self.set_control_value(node, next)
+    }
+
     pub fn choose_control_option(&mut self, owner: NodeId, index: usize) -> bool {
         if self.is_disabled(owner) {
             return false;
@@ -377,6 +418,7 @@ impl UiTree {
         semantics.value_text = Some(label);
         self.set_semantics(owner, semantics);
         if close {
+            self.bump_semantics_version();
             self.control_router
                 .requests
                 .push(ControlRequest::CloseSelect { owner });
@@ -414,15 +456,21 @@ impl UiTree {
                 .requests
                 .push(ControlRequest::CloseSelect { owner });
         }
+        self.bump_semantics_version();
         true
     }
 
     pub fn close_control_select(&mut self, owner: NodeId) {
+        let mut changed = false;
         if let Some(record) = self.get_mut(owner)
             && let Some(Control::Select(control)) = record.control.as_deref_mut()
         {
+            changed = control.open;
             control.open = false;
             control.prefix.clear();
+        }
+        if changed {
+            self.bump_semantics_version();
         }
     }
 }
@@ -432,6 +480,7 @@ fn owner(tree: &UiTree, mut node: NodeId) -> Option<NodeId> {
         let record = tree.get(node)?;
         match record.control.as_deref() {
             Some(Control::SelectPopup(owner)) => return tree.get(*owner).map(|_| *owner),
+            Some(Control::ResizePopup(_)) => return None,
             Some(_) => return Some(node),
             None => node = record.parent?,
         }
@@ -442,7 +491,7 @@ fn pointer_owner(tree: &UiTree, mut node: NodeId) -> Option<NodeId> {
     loop {
         let record = tree.get(node)?;
         match record.control.as_deref() {
-            Some(Control::SelectPopup(_)) => return None,
+            Some(Control::SelectPopup(_) | Control::ResizePopup(_)) => return None,
             Some(_) => return Some(node),
             None => node = record.parent?,
         }
@@ -470,6 +519,13 @@ fn seek(tree: &mut UiTree, node: NodeId, pointer: Point, capture: Capture) {
                 + (slider.range.max - slider.range.min)
                     * ((pointer.x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0) as f64
         }),
+        Some(Control::Resize(_))
+            if !capture.dragged
+                && (pointer.x - capture.origin.x).hypot(pointer.y - capture.origin.y)
+                    < RESIZE_DRAG_THRESHOLD =>
+        {
+            None
+        }
         Some(Control::Resize(resize)) => Some(
             capture.value
                 + match resize.axis {
@@ -510,12 +566,14 @@ fn select_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
         select.highlighted = focused_option.or(select.highlighted);
     }
     let mut choose = None;
+    let mut semantics_changed = false;
     let consumed = match key.key {
         Key::Named(NamedKey::Enter) | Key::Char(' ') => {
             if select.open {
                 choose = select.highlighted;
             } else {
                 select.open = true;
+                semantics_changed = true;
                 select.highlighted = select.selected.or_else(|| select.next(None, true));
                 tree.control_router
                     .requests
@@ -525,6 +583,7 @@ fn select_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
         }
         Key::Named(NamedKey::Escape) if select.open => {
             select.open = false;
+            semantics_changed = true;
             tree.control_router
                 .requests
                 .push(ControlRequest::CloseSelect { owner });
@@ -602,6 +661,9 @@ fn select_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
         _ => false,
     };
     tree.get_mut(owner).unwrap().control = Some(control);
+    if semantics_changed {
+        tree.bump_semantics_version();
+    }
     if let Some(index) = choose {
         tree.choose_control_option(owner, index);
     }
@@ -619,23 +681,31 @@ fn tabs_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
     if count == 0 {
         return false;
     }
-    let focused = tree
-        .focused()
-        .and_then(|focused| {
-            tree.get(owner).unwrap().children[..count]
-                .iter()
-                .position(|node| *node == focused)
-        })
-        .unwrap_or(tabs.selected.min(count - 1));
-    let next = match key.key {
-        Key::Named(NamedKey::Right | NamedKey::Down) => (focused + 1) % count,
-        Key::Named(NamedKey::Left | NamedKey::Up) => (focused + count - 1) % count,
-        Key::Named(NamedKey::Home) => 0,
-        Key::Named(NamedKey::End) => count - 1,
-        _ => return false,
-    };
+    let selected = tabs.selected;
     let callback = tabs.on_select.clone();
     let children = tree.get(owner).unwrap().children[..count].to_vec();
+    let focused = tree
+        .focused()
+        .and_then(|focused| children.iter().position(|node| *node == focused))
+        .unwrap_or(selected.min(count - 1));
+    let is_enabled = |index: usize| !tree.is_disabled(children[index]);
+    let next = match key.key {
+        Key::Named(NamedKey::Right | NamedKey::Down) => {
+            step_enabled(count, Some(focused), true, is_enabled)
+        }
+        Key::Named(NamedKey::Left | NamedKey::Up) => {
+            step_enabled(count, Some(focused), false, is_enabled)
+        }
+        Key::Named(NamedKey::Home) => (0..count).find(|index| is_enabled(*index)),
+        Key::Named(NamedKey::End) => (0..count).rev().find(|index| is_enabled(*index)),
+        _ => return false,
+    };
+    let Some(next) = next else {
+        return true;
+    };
+    if next == focused && selected == next && tree.focused() == Some(children[next]) {
+        return true;
+    }
     for (index, node) in children.iter().copied().enumerate() {
         if let Some(record) = tree.get_mut(node) {
             record.focusable = true;
@@ -650,6 +720,7 @@ fn tabs_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
     {
         tabs.selected = next;
     }
+    tree.bump_semantics_version();
     tree.set_focused(Some(children[next]));
     if let Some(callback) = callback {
         callback(next);
@@ -678,6 +749,7 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
                 down: *pointer,
                 origin: pointer.position,
                 value,
+                dragged: false,
             };
             tree.control_router
                 .captures
@@ -712,6 +784,12 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
                 tree.control_router.captures.remove(&pointer.contact);
                 return false;
             }
+            if (pointer.position.x - capture.origin.x).hypot(pointer.position.y - capture.origin.y)
+                >= RESIZE_DRAG_THRESHOLD
+                && let Some(entry) = tree.control_router.captures.get_mut(&pointer.contact)
+            {
+                entry.dragged = true;
+            }
             seek(tree, capture.node, pointer.position, capture);
             true
         }
@@ -723,6 +801,34 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
                 return true;
             }
             seek(tree, capture.node, pointer.position, capture);
+            if let Some(Control::Resize(resize)) = tree.control(capture.node) {
+                let axis = resize.axis;
+                let moved = (pointer.position.x - capture.origin.x)
+                    .hypot(pointer.position.y - capture.origin.y);
+                if !capture.dragged
+                    && moved < RESIZE_DRAG_THRESHOLD
+                    && hit_test(tree, pointer.position).and_then(|hit| pointer_owner(tree, hit))
+                        == Some(capture.node)
+                {
+                    let (decrease_label, increase_label) = match axis {
+                        Axis::Row => ("Decrease width", "Increase width"),
+                        Axis::Column => ("Decrease height", "Increase height"),
+                    };
+                    let popup = resize_step_popup(
+                        capture.node,
+                        tree.command_sink(),
+                        decrease_label,
+                        increase_label,
+                    );
+                    let mut options = crate::popup::PopupOptions::menu();
+                    options.kind = crate::overlay::OverlayKind::Popover;
+                    tree.control_router.request(ControlRequest::OpenPopup {
+                        owner: capture.node,
+                        content: Box::new(popup),
+                        options,
+                    });
+                }
+            }
             if matches!(tree.control(capture.node), Some(Control::Select(_)))
                 && (pointer.kind != aqua_core::PointerKind::Touch
                     || tree.interaction_tap_count(pointer.contact).is_some())
@@ -829,6 +935,68 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
     }
 }
 
+fn resize_step_popup(
+    owner: NodeId,
+    sink: crate::tree::CommandSink,
+    decrease_label: &str,
+    increase_label: &str,
+) -> crate::element::Element {
+    use crate::element::{Button, Container, Text};
+    use crate::style::{px, Align, Border, Justify, Style};
+    use crate::tree::UiCommand;
+
+    let decrease_sink = sink.clone();
+    let button_style = Style::new()
+        .width(px(28.0))
+        .height(px(28.0))
+        .min_width(px(24.0))
+        .min_height(px(24.0))
+        .align(Align::Center.into())
+        .justify(Justify::Center.into())
+        .radius(px(4.0));
+    let decrease = Button::builder()
+        .style(button_style.clone())
+        .on_activate(move || {
+            decrease_sink.push(UiCommand::StepControlValue {
+                node: owner,
+                delta: -RESIZE_CLICK_STEP,
+            });
+        })
+        .child(Text::new("-"))
+        .build()
+        .aria_label(decrease_label);
+    let increase = Button::builder()
+        .style(button_style)
+        .on_activate(move || {
+            sink.push(UiCommand::StepControlValue {
+                node: owner,
+                delta: RESIZE_CLICK_STEP,
+            });
+        })
+        .child(Text::new("+"))
+        .build()
+        .aria_label(increase_label);
+    Container::new()
+        .style(
+            Style::new()
+                .axis(Axis::Row)
+                .gap(4.0)
+                .padding(px(4.0))
+                .width(px(68.0))
+                .height(px(36.0))
+                .radius(px(6.0))
+                .background(aqua_core::Oklch::new(0.24, 0.008, 255.0))
+                .border(Border {
+                    width: 1.0,
+                    color: aqua_core::Oklch::new(0.45, 0.015, 255.0),
+                }),
+        )
+        .control(Control::ResizePopup(owner))
+        .child(decrease)
+        .child(increase)
+        .build()
+}
+
 pub struct ResizeHandle {
     style: crate::style::Style,
     control: ResizeControl,
@@ -839,11 +1007,15 @@ impl ResizeHandle {
         Self {
             style: match axis {
                 Axis::Row => crate::style::Style::new()
-                    .width(crate::style::px(6.0))
-                    .height(Length::Pct(100.0)),
+                    .width(crate::style::px(24.0))
+                    .height(Length::Pct(100.0))
+                    .min_width(crate::style::px(24.0))
+                    .min_height(crate::style::px(24.0)),
                 Axis::Column => crate::style::Style::new()
                     .width(Length::Pct(100.0))
-                    .height(crate::style::px(6.0)),
+                    .height(crate::style::px(24.0))
+                    .min_width(crate::style::px(24.0))
+                    .min_height(crate::style::px(24.0)),
             },
             control: ResizeControl {
                 axis,
@@ -910,7 +1082,7 @@ pub(crate) fn initialize_node(tree: &mut UiTree, node: NodeId) {
             None,
         ),
         Control::Tabs(tabs) => (None, Some((tabs.count, tabs.selected))),
-        Control::SelectPopup(_) => (None, None),
+        Control::SelectPopup(_) | Control::ResizePopup(_) => (None, None),
     };
     if let Some(value) = value
         && tree

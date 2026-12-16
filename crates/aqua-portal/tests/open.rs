@@ -2,8 +2,14 @@
 
 mod support;
 
+use std::sync::mpsc::channel;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use aqua_portal::open::{OpenError, OpenTarget, Origin};
-use support::{desktop, file_manager, next, Desktop, Event};
+use aqua_portal::prefs::Preferences;
+use aqua_protocol::ColorScheme;
+use support::{desktop, file_manager, next, Desktop, Event, Setting, PORTAL_PATH, WAIT};
 
 fn scratch_file(bus: &aqua_portal::testing::PrivateBus, name: &str) -> std::path::PathBuf {
     let path = bus.dir().join(name);
@@ -121,8 +127,88 @@ fn without_any_desktop_service_opening_and_revealing_report_unsupported() {
         OpenTarget::reveal(&file).unwrap(),
     ] {
         assert!(matches!(
-            target.execute_on(&session, &Origin::default()),
+            target.execute_on_wait(&session, &Origin::default(), WAIT),
             Err(OpenError::Unsupported(_))
         ));
     }
+}
+
+#[test]
+fn hung_open_uri_returns_immediately_and_does_not_block_setting_signals() {
+    let Some(bus) = support::bus() else { return };
+    let (portal, events) = desktop(
+        &bus,
+        Desktop {
+            settings: Some(vec![(
+                "org.freedesktop.appearance",
+                "color-scheme",
+                Setting::Unsigned(2),
+            )]),
+            open_uri: Some(true),
+            hung_open_uri: true,
+            ..Desktop::default()
+        },
+    );
+    let session = bus.bus();
+    let (woken, wake_seen) = channel();
+    let preferences = Preferences::start_on(
+        &session,
+        Arc::new(move || {
+            let _ = woken.send(());
+        }),
+    );
+    assert!(preferences.wait_settled(WAIT));
+    wake_seen
+        .recv_timeout(WAIT)
+        .expect("initial ReadAll wakes once");
+
+    let started = Instant::now();
+    OpenTarget::url("https://example.com/slow")
+        .unwrap()
+        .dispatch(&session, &Origin::default(), |_| {})
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(10),
+        "dispatch blocked the UI thread for {elapsed:?}"
+    );
+
+    // Wait until the hung OpenURI call is actually in flight on the mock portal.
+    assert!(matches!(next(&events), Event::OpenUri { .. }));
+
+    // While OpenURI is hung on the worker, SettingChanged must still be delivered promptly.
+    portal.emit(
+        PORTAL_PATH,
+        "org.freedesktop.portal.Settings",
+        "SettingChanged",
+        &(
+            "org.freedesktop.appearance",
+            "color-scheme",
+            Setting::Unsigned(1).value(),
+        ),
+    );
+    wake_seen
+        .recv_timeout(Duration::from_millis(500))
+        .expect("SettingChanged is not blocked by a hung OpenURI call");
+    assert_eq!(preferences.system().theme, ColorScheme::Dark);
+}
+
+#[test]
+fn missing_file_paths_fail_synchronously_before_dispatch() {
+    let Some(bus) = support::bus() else { return };
+    let file = scratch_file(&bus, "vanished.txt");
+    let open = OpenTarget::path(&file).unwrap();
+    let reveal = OpenTarget::reveal(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let session = bus.bus();
+    let started = Instant::now();
+    assert!(matches!(
+        open.execute_on(&session, &Origin::default()),
+        Err(OpenError::Io(_))
+    ));
+    assert!(matches!(
+        reveal.execute_on(&session, &Origin::default()),
+        Err(OpenError::Io(_))
+    ));
+    assert!(started.elapsed() < Duration::from_millis(10));
 }

@@ -1,4 +1,4 @@
-use crate::tree::{ActionEvent, ActionKind, NodeKind, UiTree};
+use crate::tree::{ActionEvent, ActionKind, NodeKind, UiTree, VisualSpace};
 use aqua_core::{
     DeletionUnit, Direction, EditCommand, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, Motion,
     NamedKey, NodeId, Point, PointerButton, Rect, ScrollDelta,
@@ -6,16 +6,20 @@ use aqua_core::{
 
 #[must_use]
 pub fn hit_test(tree: &UiTree, at: Point) -> Option<NodeId> {
+    tree.hit_at(at, || find_target(tree, at))
+}
+
+fn find_target(tree: &UiTree, at: Point) -> Option<NodeId> {
     for &portal in tree.portal_roots_in_paint_order().iter().rev() {
         if hit_test_excluded(tree, portal) {
             continue;
         }
-        if let Some(hit) = hit_node(tree, portal, at, None) {
+        if let Some(hit) = hit_node(tree, portal, at, None, VisualSpace::ROOT) {
             return Some(hit);
         }
     }
     let root = tree.root()?;
-    hit_node(tree, root, at, None)
+    hit_node(tree, root, at, None, VisualSpace::ROOT)
 }
 
 fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
@@ -33,37 +37,40 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
     }
 }
 
-fn hit_node(tree: &UiTree, id: NodeId, at: Point, clip: Option<Rect>) -> Option<NodeId> {
-    tree.rect(id)?;
-    let rec = tree.get(id)?;
-    if rec.hit_test_excluded {
+fn hit_node(
+    tree: &UiTree,
+    id: NodeId,
+    at: Point,
+    clip: Option<Rect>,
+    mut space: VisualSpace,
+) -> Option<NodeId> {
+    let record = tree.get(id)?;
+    if record.hit_test_excluded {
         return None;
     }
-    let clip = if tree.is_portal(id) { None } else { clip };
-    let clips = matches!(&rec.kind, NodeKind::Box(b) if b.paint_ref().clip)
-        || matches!(rec.kind, NodeKind::Scroll(_));
+    let bounds = record.bounds?;
+    let (transform, clips) = space.enter(record, bounds);
+    let local = Rect::from_edges(0.0, 0.0, bounds.w, bounds.h);
     let child_clip = if clips {
-        let rect = tree.visual_rect(id)?;
-        Some(clip.map_or(rect, |parent| parent.intersect(rect)))
+        let rect = local.transform(transform);
+        let visible = clip.map_or(rect, |parent| parent.intersect(rect));
+        if !visible.contains(at) {
+            return None;
+        }
+        Some(visible)
     } else {
         clip
     };
-    if child_clip.is_some_and(|clip| !clip.contains(at)) {
-        return None;
-    }
-    for &child in rec.children.iter().rev() {
-        if tree.is_portal(child) {
-            continue;
-        }
-        if let Some(hit) = hit_node(tree, child, at, child_clip) {
+    for &child in record.children.iter().rev() {
+        if !tree.is_portal(child)
+            && let Some(hit) = hit_node(tree, child, at, child_clip, space)
+        {
             return Some(hit);
         }
     }
-    let local = crate::input::local_position(tree, id, at)?;
-    let layout = tree.rect(id)?;
-    (Rect::from_edges(0.0, 0.0, layout.w, layout.h).contains(local)
-        && child_clip.is_none_or(|clip| clip.contains(at)))
-    .then_some(id)
+    local
+        .contains(crate::input::unproject(transform, at)?)
+        .then_some(id)
 }
 
 #[must_use]
@@ -76,6 +83,7 @@ pub fn focusable_nodes(tree: &UiTree) -> Vec<NodeId> {
             let record = tree.get(id)?;
             (record.focusable
                 && !tree.is_disabled(id)
+                && !tree.is_access_hidden(id)
                 && record.tab_index >= 0
                 && tree.in_modal_domain(id))
             .then_some((id, record.tab_index, order))
@@ -1181,6 +1189,115 @@ mod tests {
         let second = focus_next(&mut tree).unwrap();
         assert_ne!(first, second);
         assert_eq!(focus_next(&mut tree).unwrap(), first);
+    }
+
+    #[test]
+    fn tab_skips_access_hidden_nodes_and_subtrees() {
+        let (mut tree, root) = laid_out(vec![
+            NodeSpec::new(
+                NodeKind::text(TextContent::editable("first", false)),
+                LayoutStyle::default(),
+            ),
+            NodeSpec::new(
+                NodeKind::text(TextContent::editable("hidden-direct", false)),
+                LayoutStyle::default(),
+            ),
+            NodeSpec::new(NodeKind::Box(BoxContent::default()), LayoutStyle::default()).child(
+                NodeSpec::new(
+                    NodeKind::text(TextContent::editable("hidden-by-semantics", false)),
+                    LayoutStyle::default(),
+                ),
+            ),
+            NodeSpec::new(NodeKind::Box(BoxContent::default()), LayoutStyle::default()).child(
+                NodeSpec::new(
+                    NodeKind::text(TextContent::editable("hidden-by-flag", false)),
+                    LayoutStyle::default(),
+                ),
+            ),
+            NodeSpec::new(
+                NodeKind::text(TextContent::editable("last", false)),
+                LayoutStyle::default(),
+            ),
+        ]);
+        let kids = tree.get(root).unwrap().children.clone();
+        let first = kids[0];
+        let hidden_direct = kids[1];
+        let hidden_semantics_container = kids[2];
+        let hidden_semantics_child = tree.get(hidden_semantics_container).unwrap().children[0];
+        let hidden_flag_container = kids[3];
+        let hidden_flag_child = tree.get(hidden_flag_container).unwrap().children[0];
+        let last = kids[4];
+
+        tree.set_semantics(
+            hidden_direct,
+            crate::tree::NodeSemantics {
+                hidden: true,
+                ..Default::default()
+            },
+        );
+        tree.set_semantics(
+            hidden_semantics_container,
+            crate::tree::NodeSemantics {
+                hidden: true,
+                ..Default::default()
+            },
+        );
+        tree.set_access_hidden(hidden_flag_container, true);
+
+        assert_eq!(focusable_nodes(&tree), vec![first, last]);
+        assert_eq!(focus_next(&mut tree), Some(first));
+        assert_eq!(focus_next(&mut tree), Some(last));
+        assert_eq!(focus_next(&mut tree), Some(first));
+        assert_eq!(focus_prev(&mut tree), Some(last));
+
+        assert!(!tree.set_focused(Some(hidden_direct)));
+        assert!(!tree.set_focused(Some(hidden_semantics_child)));
+        assert!(!tree.set_focused(Some(hidden_flag_child)));
+        assert_eq!(tree.focused(), Some(last));
+    }
+
+    #[test]
+    fn hiding_focused_node_or_ancestor_clears_focus() {
+        let (mut tree, root) = laid_out(vec![
+            NodeSpec::new(NodeKind::Box(BoxContent::default()), LayoutStyle::default()).child(
+                NodeSpec::new(
+                    NodeKind::text(TextContent::editable("a", false)),
+                    LayoutStyle::default(),
+                ),
+            ),
+            NodeSpec::new(NodeKind::Box(BoxContent::default()), LayoutStyle::default()).child(
+                NodeSpec::new(
+                    NodeKind::text(TextContent::editable("b", false)),
+                    LayoutStyle::default(),
+                ),
+            ),
+        ]);
+        let containers = tree.get(root).unwrap().children.clone();
+        let first_container = containers[0];
+        let first_field = tree.get(first_container).unwrap().children[0];
+        let second_container = containers[1];
+        let second_field = tree.get(second_container).unwrap().children[0];
+
+        assert!(tree.set_focused(Some(first_field)));
+        tree.set_semantics(
+            first_container,
+            crate::tree::NodeSemantics {
+                hidden: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(tree.focused(), None);
+
+        assert!(tree.set_focused(Some(second_field)));
+        tree.set_access_hidden(second_container, true);
+        assert_eq!(tree.focused(), None);
+
+        // Visible tab_index = -1 nodes remain programmatically focusable.
+        tree.set_access_hidden(second_container, false);
+        tree.get_mut(second_field).unwrap().tab_index = -1;
+        assert!(tree.set_focused(Some(second_field)));
+        assert_eq!(tree.focused(), Some(second_field));
+        assert!(!focusable_nodes(&tree).contains(&second_field));
     }
 
     #[test]

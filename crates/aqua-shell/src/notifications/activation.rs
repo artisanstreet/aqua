@@ -13,6 +13,7 @@ const UNRESERVED: &AsciiSet = &NON_ALPHANUMERIC
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activation {
     pub identifier: String,
+    pub token: String,
     pub response: NotificationResponse,
 }
 
@@ -40,10 +41,16 @@ fn decode(segment: &str) -> Result<String, ActivationUrlError> {
         .map_err(|_| ActivationUrlError::Malformed)
 }
 
-pub fn activation_url(identity: &AppIdentity, tag: &str, action: Option<&str>) -> String {
+pub fn activation_url(
+    identity: &AppIdentity,
+    token: &str,
+    tag: &str,
+    action: Option<&str>,
+) -> String {
     let mut url = format!(
-        "{SCHEME}://{AUTHORITY}/{}/{}",
+        "{SCHEME}://{AUTHORITY}/{}/{}/{}",
         encode(identity.identifier()),
+        encode(token),
         encode(tag)
     );
     if let Some(action) = action {
@@ -64,18 +71,27 @@ pub fn parse_activation_url(text: &str) -> Result<Activation, ActivationUrlError
         .ok_or(ActivationUrlError::Malformed)?;
     let segments: Vec<&str> = path.trim_end_matches('/').split('/').collect();
     match segments.as_slice() {
-        [identifier, tag] if !identifier.is_empty() && !tag.is_empty() => Ok(Activation {
-            identifier: decode(identifier)?,
-            response: NotificationResponse {
-                tag: decode(tag)?,
-                action_id: None,
-            },
-        }),
-        [identifier, tag, action]
-            if !identifier.is_empty() && !tag.is_empty() && !action.is_empty() =>
+        [identifier, token, tag]
+            if !identifier.is_empty() && !token.is_empty() && !tag.is_empty() =>
         {
             Ok(Activation {
                 identifier: decode(identifier)?,
+                token: decode(token)?,
+                response: NotificationResponse {
+                    tag: decode(tag)?,
+                    action_id: None,
+                },
+            })
+        }
+        [identifier, token, tag, action]
+            if !identifier.is_empty()
+                && !token.is_empty()
+                && !tag.is_empty()
+                && !action.is_empty() =>
+        {
+            Ok(Activation {
+                identifier: decode(identifier)?,
+                token: decode(token)?,
                 response: NotificationResponse {
                     tag: decode(tag)?,
                     action_id: Some(decode(action)?),

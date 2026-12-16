@@ -68,6 +68,61 @@ fn text_tree() -> (UiTree, NodeId) {
 }
 
 #[test]
+fn absolute_boxes_reflow_their_contents_without_revisiting_siblings() {
+    let panel = LayoutStyle {
+        width: Length::Px(125.35),
+        height: Length::Px(43.65),
+        absolute: Some(aqua_style::Absolute {
+            left: Some(17.35),
+            top: Some(8.75),
+            ..Default::default()
+        }),
+        ..LayoutStyle::default()
+    };
+    let mut root = box_spec(sized(200.0)).child(
+        box_spec(panel.clone())
+            .child(NodeSpec::new(
+                NodeKind::text(TextContent::label("a")),
+                LayoutStyle::default(),
+            ))
+            .child(box_spec(sized(12.5))),
+    );
+    for _ in 0..100 {
+        root = root.child(box_spec(sized(2.0)));
+    }
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(root);
+    let box_id = tree.get(root).unwrap().children[0];
+    let text = tree.get(box_id).unwrap().children[0];
+    let next = tree.get(box_id).unwrap().children[1];
+    let bounds = |tree: &UiTree| [box_id, text, next].map(|node| tree.rect(node).unwrap());
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    let original = bounds(&tree);
+    assert!(tree.set_text(text, "a longer label"));
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    let local = bounds(&tree);
+    assert_eq!(local[0], original[0]);
+    assert_ne!(local[2].x, original[2].x);
+    assert!(tree.last_stats().nodes_visited < 10);
+    tree.invalidate_layout_cache();
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    assert_eq!(local, bounds(&tree));
+
+    let flexible = LayoutStyle {
+        width: Length::Auto,
+        ..panel
+    };
+    assert!(tree.set_text(text, "small"));
+    assert!(tree.set_style(box_id, flexible));
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    let small = bounds(&tree);
+    assert!(small[0].w < local[0].w);
+    assert!(tree.set_text(text, "medium long"));
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    assert!(bounds(&tree)[0].w > small[0].w);
+}
+
+#[test]
 fn setting_an_identical_style_leaves_layout_clean() {
     let mut tree = UiTree::new();
     let node = tree.mount_spec(box_spec(sized(40.0)));

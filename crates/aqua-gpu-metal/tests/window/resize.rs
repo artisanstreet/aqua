@@ -157,6 +157,14 @@ enum InFlight {
 }
 
 pub fn resize_during_a_present() {
+    resize_in_flight(false);
+}
+
+pub fn defer_during_a_present() {
+    resize_in_flight(true);
+}
+
+fn resize_in_flight(defer: bool) {
     if !support::appkit() {
         return;
     }
@@ -202,12 +210,17 @@ pub fn resize_during_a_present() {
                 backend
                     .wait_for_frame_slot_with_hint(surface, PresentHint::Immediate)
                     .expect("a frame slot");
-                backend
-                    .execute(&new, &FrameInputs::new(surface))
-                    .expect("execute");
-                backend
-                    .present(surface, PresentHint::Immediate)
-                    .expect("present");
+                if defer {
+                    assert!(backend.defer_unavailable_frame(surface));
+                    assert!(!backend.defer_unavailable_frame(surface));
+                } else {
+                    backend
+                        .execute(&new, &FrameInputs::new(surface))
+                        .expect("execute");
+                    backend
+                        .present(surface, PresentHint::Immediate)
+                        .expect("present");
+                }
                 let owed = backend.owed_frame_in(surface).expect("a live surface");
                 (backend.stats().unavailable - before, owed)
             });
@@ -239,6 +252,10 @@ pub fn resize_during_a_present() {
                 "the returning drawable makes the owed frame due at once"
             );
             assert_eq!(after, None, "presenting the owed frame settles the screen");
+            if defer {
+                gpu.assert_clean();
+                return Flow::Done;
+            }
             phase = InFlight::Shown { captures: 0 };
             Flow::Wait(Duration::from_millis(30))
         }

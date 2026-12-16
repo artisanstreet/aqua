@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use accesskit::TreeUpdate;
-use aqua_protocol::{A11yActionRequest, AccessTreeUpdate};
+use accesskit::{NodeId as AkNodeId, TreeId, TreeInfo, TreeUpdate};
+use aqua_core::{NodeId, Point};
+use aqua_protocol::{A11yActionRequest, A11yNode, AccessTreeUpdate};
 
-use crate::tree::A11yTree;
+use crate::tree::{compute_parent_origins, pack_node_id, space_origin, A11yTree};
 
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
@@ -21,8 +22,21 @@ struct Shared {
     epoch: u64,
     actions: VecDeque<A11yActionRequest>,
     tree: A11yTree,
-    last_update: Option<AccessTreeUpdate>,
-    published: HashMap<accesskit::NodeId, accesskit::Node>,
+    cached_root: Option<NodeId>,
+    cached_focus: Option<NodeId>,
+    cached_nodes: HashMap<NodeId, A11yNode>,
+    parent_origins: HashMap<NodeId, Point>,
+    published: HashMap<AkNodeId, accesskit::Node>,
+}
+
+impl Shared {
+    fn clear_cache(&mut self) {
+        self.cached_root = None;
+        self.cached_focus = None;
+        self.cached_nodes.clear();
+        self.parent_origins.clear();
+        self.published.clear();
+    }
 }
 
 pub struct A11yBridge {
@@ -57,8 +71,7 @@ impl A11yBridge {
             let mut shared = self.shared();
             shared.connection = Connection::Connected;
             shared.epoch += 1;
-            shared.last_update = None;
-            shared.published.clear();
+            shared.clear_cache();
         }
         (self.waker)();
     }
@@ -67,8 +80,7 @@ impl A11yBridge {
         {
             let mut shared = self.shared();
             shared.connection = Connection::Dormant;
-            shared.last_update = None;
-            shared.published.clear();
+            shared.clear_cache();
         }
         (self.waker)();
     }
@@ -78,20 +90,159 @@ impl A11yBridge {
         match shared.connection {
             Connection::Dormant => None,
             Connection::Connected => {
-                if shared.last_update.as_ref() == Some(update) {
+                if shared.cached_root.is_none() {
+                    let snapshot = shared.tree.build(update.root, update.focus, &update.nodes);
+                    shared.published.reserve(snapshot.nodes.len());
+                    for (id, node) in &snapshot.nodes {
+                        shared.published.insert(*id, node.clone());
+                    }
+                    shared.cached_nodes.reserve(update.nodes.len());
+                    for item in &update.nodes {
+                        shared.cached_nodes.insert(item.semantic.node, item.clone());
+                    }
+                    shared.parent_origins = compute_parent_origins(&update.nodes);
+                    shared.cached_root = Some(update.root);
+                    shared.cached_focus = Some(update.focus);
+                    return Some(snapshot);
+                }
+
+                let root_changed = shared.cached_root != Some(update.root);
+                let focus_changed = shared.cached_focus != Some(update.focus);
+
+                let mut is_dirty = vec![false; update.nodes.len()];
+                let mut input_dirty = vec![false; update.nodes.len()];
+                let mut any_input_dirty = false;
+                let mut any_added = false;
+                let mut topology_or_origins_changed = false;
+                let mut focus_owner: Option<usize> = None;
+                let mut root_idx: Option<usize> = None;
+
+                for (idx, item) in update.nodes.iter().enumerate() {
+                    let id = item.semantic.node;
+                    if id == update.root {
+                        root_idx = Some(idx);
+                    }
+                    if item.semantic.focused || id == update.focus {
+                        focus_owner = Some(idx);
+                    }
+                    match shared.cached_nodes.get(&id) {
+                        Some(cached) if cached == item => {}
+                        Some(cached) => {
+                            is_dirty[idx] = true;
+                            input_dirty[idx] = true;
+                            any_input_dirty = true;
+                            if space_origin(cached) != space_origin(item)
+                                || cached.children != item.children
+                            {
+                                topology_or_origins_changed = true;
+                            }
+                        }
+                        None => {
+                            is_dirty[idx] = true;
+                            input_dirty[idx] = true;
+                            any_input_dirty = true;
+                            any_added = true;
+                            topology_or_origins_changed = true;
+                        }
+                    }
+                }
+
+                let has_possible_removals =
+                    any_added || update.nodes.len() != shared.cached_nodes.len();
+                if has_possible_removals {
+                    topology_or_origins_changed = true;
+                }
+
+                if !any_input_dirty && !has_possible_removals && !root_changed && !focus_changed {
                     return None;
                 }
-                let mut snapshot = shared.tree.build(update.root, update.focus, &update.nodes);
-                let live: HashSet<_> = snapshot.nodes.iter().map(|(id, _)| *id).collect();
-                shared.published.retain(|id, _| live.contains(id));
-                snapshot
-                    .nodes
-                    .retain(|(id, node)| shared.published.get(id) != Some(node));
-                for (id, node) in &snapshot.nodes {
+
+                let mut removed_ak_ids = Vec::new();
+                if has_possible_removals {
+                    let live_ids: HashSet<NodeId> =
+                        update.nodes.iter().map(|item| item.semantic.node).collect();
+                    let removed: Vec<NodeId> = shared
+                        .cached_nodes
+                        .keys()
+                        .copied()
+                        .filter(|id| !live_ids.contains(id))
+                        .collect();
+                    if !removed.is_empty() {
+                        for &id in &removed {
+                            shared.cached_nodes.remove(&id);
+                        }
+                        shared.tree.remove_owners(&removed, &mut removed_ak_ids);
+                    }
+                }
+
+                if topology_or_origins_changed {
+                    let new_parent_origins = compute_parent_origins(&update.nodes);
+                    for (idx, item) in update.nodes.iter().enumerate() {
+                        if !is_dirty[idx] {
+                            let id = item.semantic.node;
+                            let old_origin =
+                                shared.parent_origins.get(&id).copied().unwrap_or_default();
+                            let new_origin =
+                                new_parent_origins.get(&id).copied().unwrap_or_default();
+                            if old_origin != new_origin {
+                                is_dirty[idx] = true;
+                            }
+                        }
+                    }
+                    shared.parent_origins = new_parent_origins;
+                }
+
+                let dirty_items: Vec<(usize, bool)> = is_dirty
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &dirty)| dirty.then_some((idx, input_dirty[idx])))
+                    .collect();
+
+                let mut nodes = if dirty_items.is_empty() {
+                    Vec::new()
+                } else {
+                    let Shared {
+                        tree,
+                        parent_origins,
+                        ..
+                    } = &mut *shared;
+                    tree.update_dirty(
+                        &update.nodes,
+                        &dirty_items,
+                        parent_origins,
+                        &mut removed_ak_ids,
+                    )
+                };
+
+                for ak_id in removed_ak_ids {
+                    shared.published.remove(&ak_id);
+                }
+
+                nodes.retain(|(id, node)| shared.published.get(id) != Some(node));
+                for (id, node) in &nodes {
                     shared.published.insert(*id, node.clone());
                 }
-                shared.last_update = Some(update.clone());
-                Some(snapshot)
+
+                for &(idx, is_input_dirty) in &dirty_items {
+                    if is_input_dirty {
+                        let item = &update.nodes[idx];
+                        shared.cached_nodes.insert(item.semantic.node, item.clone());
+                    }
+                }
+
+                let focus =
+                    shared
+                        .tree
+                        .resolve_focus(update.root, &update.nodes, focus_owner, root_idx);
+                shared.cached_root = Some(update.root);
+                shared.cached_focus = Some(update.focus);
+
+                Some(TreeUpdate {
+                    nodes,
+                    tree: Some(TreeInfo::new(pack_node_id(update.root))),
+                    tree_id: TreeId::ROOT,
+                    focus,
+                })
             }
         }
     }

@@ -14,6 +14,8 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::indexed_set::IndexedSet;
+
 /// Stable identity for a graph node (source, derived value, or effect).
 ///
 /// Ids are monotonically allocated and **never reused**, so a stale handle can
@@ -37,8 +39,8 @@ pub(crate) struct NodeRecord {
     pub id: NodeId,
     pub occupied: bool,
     pub scope: ScopeId,
-    pub dependents: Vec<Slot>,
-    pub dependencies: Vec<Slot>,
+    pub dependents: IndexedSet<Slot>,
+    pub dependencies: IndexedSet<Slot>,
     /// Cached longest-path level from a source. Recomputed for the whole
     /// graph only when edges change (`ranks_dirty`); propagation scans the
     /// cached global order instead of running Kahn per write.
@@ -51,8 +53,8 @@ pub(crate) struct NodeRecord {
 pub(crate) struct ScopeRecord {
     pub contexts: std::collections::HashMap<std::any::TypeId, Box<dyn std::any::Any>>,
     pub parent: Option<ScopeId>,
-    pub children: Vec<ScopeId>,
-    pub members: Vec<NodeId>,
+    pub children: IndexedSet<ScopeId>,
+    pub members: IndexedSet<NodeId>,
     pub cleanups: Vec<Box<dyn FnOnce()>>,
     pub disposed: bool,
     pub invalidation_counter: Option<std::rc::Rc<std::cell::Cell<u64>>>,
@@ -189,8 +191,8 @@ impl Inner {
                     id,
                     occupied: false,
                     scope,
-                    dependents: Vec::new(),
-                    dependencies: Vec::new(),
+                    dependents: IndexedSet::new(),
+                    dependencies: IndexedSet::new(),
                     rank: 0,
                     on_dispose: None,
                     kind: NodeKind::Source,
@@ -204,8 +206,8 @@ impl Inner {
             id,
             occupied: true,
             scope,
-            dependents: Vec::new(),
-            dependencies: Vec::new(),
+            dependents: IndexedSet::new(),
+            dependencies: IndexedSet::new(),
             rank: 0,
             on_dispose,
             kind,
@@ -233,12 +235,8 @@ impl Inner {
         if self.reaches(dependent, dep) {
             return false;
         }
-        if !self.records[a as usize].dependents.contains(&b) {
-            self.records[a as usize].dependents.push(b);
-        }
-        if !self.records[b as usize].dependencies.contains(&a) {
-            self.records[b as usize].dependencies.push(a);
-        }
+        self.records[a as usize].dependents.insert(b);
+        self.records[b as usize].dependencies.insert(a);
         self.ranks_dirty = true;
         true
     }
@@ -269,7 +267,7 @@ impl Inner {
                 continue;
             }
             stamps[s as usize] = mark;
-            stack.extend(records[s as usize].dependents.iter().copied());
+            stack.extend_from_slice(records[s as usize].dependents.as_slice());
         }
         false
     }
@@ -278,12 +276,8 @@ impl Inner {
         let a = self.id_to_slot.get(&dep).copied();
         let b = self.id_to_slot.get(&dependent).copied();
         let (Some(a), Some(b)) = (a, b) else { return };
-        let before = self.records[a as usize].dependents.len();
-        self.records[a as usize].dependents.retain(|d| *d != b);
-        let changed_a = self.records[a as usize].dependents.len() != before;
-        let before = self.records[b as usize].dependencies.len();
-        self.records[b as usize].dependencies.retain(|d| *d != a);
-        let changed_b = self.records[b as usize].dependencies.len() != before;
+        let changed_a = self.records[a as usize].dependents.remove(&b);
+        let changed_b = self.records[b as usize].dependencies.remove(&a);
         if changed_a || changed_b {
             self.ranks_dirty = true;
         }
@@ -319,7 +313,7 @@ impl Inner {
             .collect();
         while let Some(s) = ready.pop() {
             let rank = self.records[s as usize].rank;
-            let dependents = self.records[s as usize].dependents.clone();
+            let dependents = self.records[s as usize].dependents.as_slice().to_vec();
             for d in dependents {
                 if !self.records[d as usize].occupied {
                     continue;
@@ -376,7 +370,7 @@ impl Inner {
             if !scan_order {
                 out.push(slot);
             }
-            stack.extend(records[slot as usize].dependents.iter().copied());
+            stack.extend_from_slice(records[slot as usize].dependents.as_slice());
         }
         match scan_order || sorting_work(out.len()) >= order.len() {
             true => {
@@ -414,33 +408,31 @@ impl Inner {
             return None;
         }
         rec.occupied = false;
-        let dependents = std::mem::take(&mut rec.dependents);
-        let dependencies = std::mem::take(&mut rec.dependencies);
+        let dependents = rec.dependents.take();
+        let dependencies = rec.dependencies.take();
         let on_dispose = rec.on_dispose.take();
         let scope = rec.scope;
         let was_queued_effect = matches!(rec.kind, NodeKind::Effect { queued: true });
         for dep in &dependencies {
             if let Some(r) = self.records.get_mut(*dep as usize).filter(|r| r.occupied) {
-                let s = slot;
-                r.dependents.retain(|d| *d != s);
+                r.dependents.remove(&slot);
             }
         }
         for d in &dependents {
             if let Some(r) = self.records.get_mut(*d as usize).filter(|r| r.occupied) {
-                let s = slot;
-                r.dependencies.retain(|x| *x != s);
+                r.dependencies.remove(&slot);
             }
         }
         if was_queued_effect {
             self.queue.retain(|q| *q != id);
         }
         if let Some(scope_rec) = self.scopes.get_mut(&scope) {
-            scope_rec.members.retain(|m| *m != id);
+            scope_rec.members.remove(&id);
         }
         self.free.push(slot);
-        // Node removal can lower longest-path ranks of survivors.
         self.ranks_dirty = true;
         Some(Detached {
+            slot,
             dependents: dependents
                 .iter()
                 .filter_map(|s| {
@@ -493,12 +485,10 @@ impl Inner {
             let (Some(&x), Some(&y)) = (self.id_to_slot.get(a), self.id_to_slot.get(&node)) else {
                 continue;
             };
-            if !self.records[x as usize].dependents.contains(&y) {
-                self.records[x as usize].dependents.push(y);
+            if self.records[x as usize].dependents.insert(y) {
                 changed = true;
             }
-            if !self.records[y as usize].dependencies.contains(&x) {
-                self.records[y as usize].dependencies.push(x);
+            if self.records[y as usize].dependencies.insert(x) {
                 changed = true;
             }
         }
@@ -524,6 +514,7 @@ impl Inner {
 /// The result of detaching one node: dependents to cascade to, and the
 /// typed-cell disposer to run outside any borrow.
 pub(crate) struct Detached {
+    pub slot: Slot,
     pub dependents: Vec<NodeId>,
     pub on_dispose: Option<Box<dyn Fn()>>,
 }

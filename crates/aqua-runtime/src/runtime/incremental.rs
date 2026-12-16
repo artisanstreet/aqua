@@ -45,6 +45,9 @@ impl Runtime {
         let Some(fragments) = self.tree.emit_dirty_fragments() else {
             return false;
         };
+        if !self.apply_pending_fills() {
+            return false;
+        }
         for node in &fragments.nodes {
             if self
                 .tree
@@ -52,10 +55,8 @@ impl Runtime {
                 .is_some_and(|record| matches!(record.kind, NodeKind::Text(_)))
             {
                 self.sync_text_runs_for(Some(*node));
+                self.mark_background_node_dirty(*node);
             }
-        }
-        for node in &fragments.nodes {
-            render_motion::forget_motion_node(&mut self.motion_keys, *node);
         }
         let expected = fragments
             .nodes
@@ -113,8 +114,8 @@ impl Runtime {
                     if let Some(entry) = self.text_runs.remove(&node) {
                         self.runs.lock().remove(entry.run);
                     }
+                    self.evict_text_background(node);
                     self.native_paint_revisions.remove(&node);
-                    render_motion::forget_motion_node(&mut self.motion_keys, node);
                 }
                 self.cached_scene.splice(range, replacement);
             }
@@ -131,6 +132,7 @@ impl Runtime {
                     matches!(item, DisplayItem::Text { .. }).then_some(key.node())
                 })
                 .collect();
+            self.rebuild_cached_background_nodes();
             self.scene_structure = Some(self.tree.structure_epoch());
             self.cached_version = Some(version);
             self.frame_work.tree_scene_ops_emitted += items.len();

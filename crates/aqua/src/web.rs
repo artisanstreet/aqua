@@ -9,8 +9,8 @@ use aqua_core::{
 use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
-    AddEventListenerOptions, Event, EventTarget, HtmlCanvasElement, KeyboardEvent, WheelEvent,
-    Window,
+    AddEventListenerOptions, Event, EventTarget, FocusEvent, FocusOptions, HtmlCanvasElement,
+    KeyboardEvent, WheelEvent, Window,
 };
 
 use crate::render::lower::Lowering;
@@ -19,6 +19,7 @@ use crate::{Application, Aqua};
 
 mod access;
 mod clipboard;
+mod prefs;
 mod renderer;
 mod viewport;
 mod window;
@@ -79,9 +80,12 @@ impl<A: Application> State<A> {
                 &WindowEvent::Resized(self.id, next.logical),
             );
             self.viewport = next;
+            prefs::sync_preferences(self);
         }
+        self.mirror.clear_click_suppression();
         self.aqua.pump_inbox(&mut self.app);
         self.aqua.drain_access_actions(&mut self.app, self.id);
+        self.mirror.flush_deferred();
         if self.mirror.wants_refresh() {
             self.aqua
                 .request_window_frame(self.id, aqua_protocol::FrameReason::INPUT);
@@ -115,6 +119,63 @@ impl<A: Application> State<A> {
     }
 }
 
+#[cfg(feature = "testing")]
+impl<A: Application + 'static> BrowserApp<A> {
+    pub fn mount_for_test(
+        mut aqua: Aqua,
+        mut app: A,
+        canvas: HtmlCanvasElement,
+        title: String,
+    ) -> Result<Self, JsValue> {
+        let browser =
+            web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
+        canvas.set_tab_index(-1);
+        canvas.set_attribute("aria-hidden", "true")?;
+        let viewport = Viewport::measure(&browser, &canvas, Density::Logical);
+        let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
+        let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
+        observed.scale_factor = viewport.scale;
+        aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard::default()));
+        aqua.add_native_window(
+            observed,
+            Rc::new(window::BrowserWindow::new(
+                browser.clone(),
+                canvas.clone(),
+                title,
+            )),
+            NativeChrome { min_size: None },
+        );
+        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        aqua.attach_access(id, Box::new(mirror));
+        aqua.dispatch_start(&mut app, id);
+        aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
+        let state = Rc::new(RefCell::new(State {
+            browser,
+            canvas,
+            aqua,
+            app,
+            id,
+            viewport,
+            callback: None,
+            pending: None,
+            mirror: mirror_handle,
+        }));
+        let listeners = input_listeners(&state)?;
+        Ok(Self { state, listeners })
+    }
+
+    pub fn tick_for_test(&self) {
+        self.state.borrow_mut().tick();
+    }
+
+    pub fn with_app<R>(&self, f: impl FnOnce(&mut A, &mut Aqua, AquaWindowId) -> R) -> R {
+        let mut state = self.state.borrow_mut();
+        let id = state.id;
+        let State { aqua, app, .. } = &mut *state;
+        f(app, aqua, id)
+    }
+}
+
 impl<A: Application> Drop for BrowserApp<A> {
     fn drop(&mut self) {
         self.listeners.clear();
@@ -137,7 +198,8 @@ pub struct PreparedCanvas {
 pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValue> {
     let browser =
         web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
-    canvas.set_tab_index(0);
+    canvas.set_tab_index(-1);
+    canvas.set_attribute("aria-hidden", "true")?;
     let (viewport, renderer) = Renderer::prepare(&browser, &canvas).await?;
     Ok(PreparedCanvas {
         browser,
@@ -184,13 +246,22 @@ impl PreparedCanvas {
         );
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
+        let initial_prefs = prefs::query(&browser);
+        aqua.set_preferences(initial_prefs.clone());
+        let reduced_motion = aqua.motion_reduced();
         let fonts = aqua.fonts().clone();
         let runs = aqua.runs().clone();
         let extent = viewport.physical;
         let attached = aqua.attach_render(
             id,
             Box::new(move |context| {
-                Box::new(move || Ok(renderer.frames(extent, Lowering::new(fonts, runs), context)))
+                Box::new(move || {
+                    Ok(renderer.frames(
+                        extent,
+                        Lowering::new(fonts, runs).with_reduced_motion(reduced_motion),
+                        context,
+                    ))
+                })
             }),
             Duration::from_nanos(16_666_667),
         );
@@ -201,6 +272,11 @@ impl PreparedCanvas {
         }
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
+        aqua.dispatch_window_event(
+            &mut app,
+            id,
+            &WindowEvent::PreferencesChanged(id, initial_prefs),
+        );
         let state = Rc::new(RefCell::new(State {
             browser,
             canvas,
@@ -212,7 +288,8 @@ impl PreparedCanvas {
             pending: None,
             mirror: mirror_handle,
         }));
-        let listeners = input_listeners(&state)?;
+        let mut listeners = input_listeners(&state)?;
+        listeners.extend(prefs::listeners(&state)?);
         let weak = Rc::downgrade(&state);
         let mut running = state.borrow_mut();
         running.callback = Some(Closure::new(move |_time: f64| {
@@ -250,8 +327,10 @@ impl Listener {
     ) -> Result<Self, JsValue> {
         let weak: Weak<_> = Rc::downgrade(state);
         let handler: Closure<dyn FnMut(Event)> = Closure::new(move |event: Event| {
-            if let (Some(state), Ok(event)) = (weak.upgrade(), event.dyn_into::<E>()) {
-                receive(&mut state.borrow_mut(), event);
+            if let (Some(state), Ok(event)) = (weak.upgrade(), event.dyn_into::<E>())
+                && let Ok(mut state) = state.try_borrow_mut()
+            {
+                receive(&mut state, event);
             }
         });
         let options = AddEventListenerOptions::new();
@@ -283,11 +362,8 @@ impl Drop for Listener {
 fn input_listeners<A: Application + 'static>(
     state: &Rc<RefCell<State<A>>>,
 ) -> Result<Vec<Listener>, JsValue> {
-    let target = state
-        .borrow()
-        .canvas
-        .clone()
-        .unchecked_into::<EventTarget>();
+    let host = state.borrow().mirror.host();
+    let target = host.clone().unchecked_into::<EventTarget>();
     let mut listeners = Vec::new();
     for (name, phase) in [
         ("pointerdown", PointerPhase::Down),
@@ -295,24 +371,35 @@ fn input_listeners<A: Application + 'static>(
         ("pointermove", PointerPhase::Move),
         ("pointercancel", PointerPhase::Cancel),
     ] {
+        let host_for_pointer = host.clone();
         listeners.push(Listener::install(
             &target,
             name,
             state,
             move |state, event: web_sys::PointerEvent| {
-                let (input, focus) = pointer(&state.canvas, &event, phase);
-                if focus {
-                    let canvas = state.canvas.clone();
-                    wasm_bindgen_futures::spawn_local(async move {
-                        if let Err(error) = canvas.focus() {
+                let (input, is_down) = pointer(&state.canvas, &event, phase);
+                if is_down && let Err(error) = state.canvas.set_pointer_capture(event.pointer_id())
+                {
+                    web_sys::console::error_1(&error);
+                }
+                let handled = state.input(input);
+                if is_down {
+                    let active_in_host = state
+                        .browser
+                        .document()
+                        .and_then(|document| document.active_element())
+                        .is_some_and(|active| host_for_pointer.contains(Some(active.as_ref())));
+                    if !active_in_host {
+                        let options = FocusOptions::new();
+                        options.set_prevent_scroll(true);
+                        if let Err(error) = state.canvas.focus_with_options(&options) {
                             web_sys::console::error_1(&error);
                         }
-                    });
-                    if let Err(error) = state.canvas.set_pointer_capture(event.pointer_id()) {
-                        web_sys::console::error_1(&error);
                     }
+                } else if matches!(phase, PointerPhase::Up) && handled {
+                    state.mirror.suppress_next_click();
                 }
-                if state.input(input) {
+                if handled {
                     event.prevent_default();
                 }
             },
@@ -348,6 +435,14 @@ fn input_listeners<A: Application + 'static>(
                     return;
                 }
                 let (key, text) = keyboard(&event);
+                if matches!(key.key, Key::Named(NamedKey::Tab))
+                    && !key.modifiers.contains(Modifiers::CONTROL)
+                    && !key.modifiers.contains(Modifiers::ALT)
+                    && !key.modifiers.contains(Modifiers::LOGO)
+                    && !state.mirror.has_active_modal()
+                {
+                    return;
+                }
                 let handled = state.input(if down {
                     InputEvent::KeyDown(key)
                 } else {
@@ -357,6 +452,12 @@ fn input_listeners<A: Application + 'static>(
                     down && text.is_some_and(|text| state.input(InputEvent::TextInput { text }));
                 if handled || entered {
                     event.prevent_default();
+                    if matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' ')) {
+                        state.mirror.suppress_next_click();
+                    }
+                } else if down && state.mirror.dispatch_scroll_key(&key.key, key.modifiers) {
+                    event.prevent_default();
+                    state.aqua.drain_access_actions(&mut state.app, state.id);
                 }
             },
         )?);
@@ -371,17 +472,30 @@ fn input_listeners<A: Application + 'static>(
             }
         },
     )?);
-    for (name, focused) in [("focus", true), ("blur", false)] {
+    for (name, focused) in [("focusin", true), ("focusout", false)] {
+        let host_for_focus = host.clone();
         listeners.push(Listener::install(
             &target,
             name,
             state,
-            move |state, _: Event| {
-                state.aqua.dispatch_window_event(
-                    &mut state.app,
-                    state.id,
-                    &WindowEvent::Focused(state.id, focused),
-                );
+            move |state, event: FocusEvent| {
+                if state.mirror.is_syncing_focus() {
+                    return;
+                }
+                if focused {
+                    state.aqua.drain_access_actions(&mut state.app, state.id);
+                }
+                let related_inside = event
+                    .related_target()
+                    .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
+                    .is_some_and(|node| host_for_focus.contains(Some(&node)));
+                if !related_inside {
+                    state.aqua.dispatch_window_event(
+                        &mut state.app,
+                        state.id,
+                        &WindowEvent::Focused(state.id, focused),
+                    );
+                }
             },
         )?);
     }

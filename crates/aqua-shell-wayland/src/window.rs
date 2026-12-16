@@ -84,6 +84,8 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
     let core = Arc::new(SurfaceCore {
         conn: shell.conn.clone(),
         surface,
+        shm: shell.globals.shm.clone(),
+        alpha_surface: options.alpha_surface,
         viewport,
         fractional,
         presentation: shell.globals.presentation.clone(),

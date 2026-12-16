@@ -594,3 +594,35 @@ fn a_canvas_respecified_in_place_keeps_one_registered_painter() {
         "a canvas that keeps its node keeps one painter"
     );
 }
+
+#[test]
+fn committed_bounds_do_not_survive_cache_reset_or_slot_reuse() {
+    use aqua_ui::style::Length;
+    use aqua_ui::tree::BoxContent;
+
+    let mut tree = UiTree::new();
+    let item = |width| {
+        NodeSpec::new(
+            NodeKind::Box(BoxContent::default()),
+            LayoutStyle {
+                width: Length::Px(width),
+                height: Length::Px(50.0),
+                ..Default::default()
+            },
+        )
+    };
+    let size = Size::new(200.0, 100.0);
+    let root = tree.mount_spec(item(160.0).child(item(60.0)));
+    let old = tree.get(root).unwrap().children[0];
+    tree.compute_layout(size, &NaiveMeasurer).unwrap();
+    assert_eq!(tree.rect(old).unwrap().w, 60.0);
+    tree.invalidate_layout_cache();
+    assert_eq!(tree.rect(old), None);
+    tree.compute_layout(size, &NaiveMeasurer).unwrap();
+    assert!(tree.remove(old));
+    let new = tree.insert_spec(root, 0, item(25.0)).unwrap();
+    assert_eq!(tree.rect(new), None);
+    tree.compute_layout(size, &NaiveMeasurer).unwrap();
+    assert_eq!(tree.rect(old), None);
+    assert_eq!(tree.rect(new).unwrap().w, 25.0);
+}

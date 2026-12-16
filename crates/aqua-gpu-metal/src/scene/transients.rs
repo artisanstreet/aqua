@@ -10,7 +10,7 @@ use crate::hal::{Device, Texture as GpuTexture, TextureDesc};
 use crate::ledger::Kind;
 use crate::lifetimes::{assign_with, shapes, Precision, Shape};
 
-const IDLE_FRAMES: u32 = 60;
+const IDLE_FRAMES: u32 = 15;
 
 pub struct Texture {
     pub texture: GpuTexture,

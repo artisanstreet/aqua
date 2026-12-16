@@ -138,12 +138,7 @@ impl Custom {
         if let Some(vertex) = &self.vertex {
             return Ok(vertex.clone());
         }
-        let blob = aqua_shaders::find_msl("vs_custom")
-            .ok_or(Error::Unsupported("precompiled custom vertex shader"))?;
-        let vertex = self.library(&Msl {
-            entry: blob.symbol.to_owned(),
-            source: String::from_utf8_lossy(blob.bytes).into_owned(),
-        })?;
+        let vertex = self.device.function("vs_custom")?;
         self.vertex = Some(vertex.clone());
         Ok(vertex)
     }

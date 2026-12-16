@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use oxideav_heif::{
     sequence::{parse_movie, sample_bytes},
-    HeifFileRef,
+    HeifFile,
 };
 
 use crate::{color, decoder, AvifError, Rgba};
@@ -12,11 +12,11 @@ fn container(error: impl std::fmt::Display) -> AvifError {
 }
 
 pub fn sequence(
-    bytes: &[u8],
+    bytes: impl AsRef<[u8]>,
     max_pixels: u64,
     max_frames: usize,
-) -> Result<impl Iterator<Item = Result<(Rgba, Duration), AvifError>> + '_, AvifError> {
-    let file = HeifFileRef::parse_borrowed(bytes).map_err(container)?;
+) -> Result<impl Iterator<Item = Result<(Rgba, Duration), AvifError>>, AvifError> {
+    let file = HeifFile::from_data(bytes).map_err(container)?;
     let movie = parse_movie(&file)
         .map_err(container)?
         .ok_or(AvifError::Unsupported("missing sequence"))?;

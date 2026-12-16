@@ -95,6 +95,12 @@ impl PopupOptions {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TooltipTrigger {
+    Pointer,
+    Focus,
+}
+
 #[derive(Clone)]
 pub struct Tooltip {
     pub delay: f64,

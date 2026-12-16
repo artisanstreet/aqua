@@ -1,7 +1,8 @@
 use std::env;
 use std::fmt::Write as _;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use aqua_shader_build::{compile_asset, Stage};
 
@@ -148,6 +149,50 @@ fn stage_ident(stage: Stage) -> &'static str {
     }
 }
 
+fn compile_metallib(out: &Path, msl_rows: &[(String, Stage, PathBuf, String)]) -> Option<PathBuf> {
+    if msl_rows.is_empty() {
+        return None;
+    }
+    let has_metal = Command::new("xcrun")
+        .args(["-sdk", "macosx", "--find", "metal"])
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !has_metal {
+        return None;
+    }
+    let mut airs = Vec::with_capacity(msl_rows.len());
+    for (entry, _, path, _) in msl_rows {
+        let air = out.join(format!("{entry}.air"));
+        let status = Command::new("xcrun")
+            .args([
+                "-sdk",
+                "macosx",
+                "metal",
+                "-std=macos-metal2.4",
+                "-fno-fast-math",
+                "-O2",
+                "-c",
+            ])
+            .arg(path)
+            .arg("-o")
+            .arg(&air)
+            .status()
+            .ok()?;
+        if !status.success() {
+            return None;
+        }
+        airs.push(air);
+    }
+    let lib = out.join("aqua.metallib");
+    let mut cmd = Command::new("xcrun");
+    cmd.args(["-sdk", "macosx", "metallib"]);
+    for air in &airs {
+        cmd.arg(air);
+    }
+    let status = cmd.arg("-o").arg(&lib).status().ok()?;
+    status.success().then_some(lib)
+}
+
 fn write_table(generated: &mut String, name: &str, rows: &[(String, Stage, PathBuf, String)]) {
     writeln!(generated, "pub static {name}: &[Blob] = &[").unwrap();
     for (entry, stage, path, symbol) in rows {
@@ -160,6 +205,48 @@ fn write_table(generated: &mut String, name: &str, rows: &[(String, Stage, PathB
         .unwrap();
     }
     generated.push_str("];\n");
+}
+
+fn write_metallib_table(
+    generated: &mut String,
+    rows: &[(String, Stage, PathBuf, String)],
+    lib: Option<&Path>,
+) {
+    match lib {
+        Some(lib_path) => {
+            writeln!(
+                generated,
+                "pub static METALLIB: &[u8] = include_bytes!(\"{}\");",
+                lib_path.display().to_string().replace('\\', "/")
+            )
+            .unwrap();
+            writeln!(generated, "pub static MSL: &[Blob] = &[").unwrap();
+            for (entry, stage, path, symbol) in rows {
+                let keep_source = matches!(entry.as_str(), "transition" | "bundle_backdrop");
+                if keep_source {
+                    writeln!(
+                        generated,
+                        "    Blob {{ name: \"{entry}\", symbol: \"{symbol}\", stage: Stage::{}, bytes: include_bytes!(\"{}\") }},",
+                        stage_ident(*stage),
+                        path.display().to_string().replace('\\', "/")
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        generated,
+                        "    Blob {{ name: \"{entry}\", symbol: \"{symbol}\", stage: Stage::{}, bytes: &[] }},",
+                        stage_ident(*stage),
+                    )
+                    .unwrap();
+                }
+            }
+            generated.push_str("];\n");
+        }
+        None => {
+            generated.push_str("pub static METALLIB: &[u8] = &[];\n");
+            write_table(generated, "MSL", rows);
+        }
+    }
 }
 
 fn main() {
@@ -222,6 +309,9 @@ fn main() {
     generated.push_str("];\n");
     write_table(&mut generated, "DXBC", &dxbc_rows);
     write_table(&mut generated, "SPIRV", &spirv_rows);
-    write_table(&mut generated, "MSL", &msl_rows);
+    let metallib = (target_os == "macos")
+        .then(|| compile_metallib(&out, &msl_rows))
+        .flatten();
+    write_metallib_table(&mut generated, &msl_rows, metallib.as_deref());
     fs::write(out.join("blobs.rs"), generated).unwrap();
 }

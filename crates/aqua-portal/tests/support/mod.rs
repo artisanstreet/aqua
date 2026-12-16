@@ -109,6 +109,7 @@ fn request() -> OwnedObjectPath {
 pub struct Settings {
     values: Values,
     hang: bool,
+    delay: Option<Duration>,
 }
 
 #[zbus::interface(name = "org.freedesktop.portal.Settings")]
@@ -119,6 +120,9 @@ impl Settings {
     ) -> HashMap<String, HashMap<String, OwnedValue>> {
         if self.hang {
             std::future::pending::<()>().await;
+        }
+        if let Some(delay) = self.delay {
+            async_io::Timer::after(delay).await;
         }
         let mut all: HashMap<String, HashMap<String, OwnedValue>> = HashMap::new();
         for (namespace, key, setting) in &self.values {
@@ -135,6 +139,7 @@ impl Settings {
 pub struct OpenUri {
     events: Mutex<Sender<Event>>,
     directories: bool,
+    hang: bool,
 }
 
 impl OpenUri {
@@ -157,6 +162,9 @@ impl OpenUri {
             uri,
             token: text(&options, "activation_token"),
         });
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
         request()
     }
 
@@ -170,6 +178,9 @@ impl OpenUri {
             parent,
             path: descriptor_path(&fd),
         });
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
         request()
     }
 
@@ -188,6 +199,9 @@ impl OpenUri {
             parent,
             path: descriptor_path(&fd),
         });
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
         Ok(request())
     }
 }
@@ -238,6 +252,7 @@ impl FileManager {
 
 pub struct PortalNotifications {
     events: Mutex<Sender<Event>>,
+    hang: bool,
 }
 
 fn buttons(content: &HashMap<String, OwnedValue>) -> Vec<(String, String)> {
@@ -266,10 +281,16 @@ impl PortalNotifications {
             default_action: text(&content, "default-action"),
             buttons: buttons(&content),
         });
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
     }
 
     async fn remove_notification(&self, id: String) {
         let _ = self.events.lock().unwrap().send(Event::Removed { id });
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -277,6 +298,7 @@ pub struct Freedesktop {
     events: Mutex<Sender<Event>>,
     next: AtomicU32,
     markup: bool,
+    hang: bool,
 }
 
 #[zbus::interface(name = "org.freedesktop.Notifications")]
@@ -305,11 +327,17 @@ impl Freedesktop {
             actions,
             desktop_entry: text(&hints, "desktop-entry"),
         });
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
         id
     }
 
     async fn close_notification(&self, id: u32, #[zbus(connection)] connection: &zbus::Connection) {
         let _ = self.events.lock().unwrap().send(Event::Closed { id });
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
         let _ = connection
             .emit_signal(
                 None::<()>,
@@ -322,6 +350,9 @@ impl Freedesktop {
     }
 
     async fn get_capabilities(&self) -> Vec<String> {
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
         let mut capabilities = vec!["actions".to_owned()];
         if self.markup {
             capabilities.push("body-markup".to_owned());
@@ -334,8 +365,11 @@ impl Freedesktop {
 pub struct Desktop {
     pub settings: Option<Values>,
     pub hung_settings: bool,
+    pub delay_settings: Option<Duration>,
     pub open_uri: Option<bool>,
+    pub hung_open_uri: bool,
     pub notifications: bool,
+    pub hung_notifications: bool,
     pub file_chooser: bool,
 }
 
@@ -380,6 +414,7 @@ pub fn desktop(bus: &PrivateBus, parts: Desktop) -> (Service, Receiver<Event>) {
                 Settings {
                     values,
                     hang: parts.hung_settings,
+                    delay: parts.delay_settings,
                 },
             )?;
         }
@@ -389,6 +424,7 @@ pub fn desktop(bus: &PrivateBus, parts: Desktop) -> (Service, Receiver<Event>) {
                 OpenUri {
                     events: Mutex::new(events.clone()),
                     directories,
+                    hang: parts.hung_open_uri,
                 },
             )?;
         }
@@ -405,6 +441,7 @@ pub fn desktop(bus: &PrivateBus, parts: Desktop) -> (Service, Receiver<Event>) {
                 PORTAL_PATH,
                 PortalNotifications {
                     events: Mutex::new(events.clone()),
+                    hang: parts.hung_notifications,
                 },
             )?;
         }
@@ -427,6 +464,18 @@ pub fn file_manager(bus: &PrivateBus) -> (Service, Receiver<Event>) {
 }
 
 pub fn freedesktop_notifications(bus: &PrivateBus, markup: bool) -> (Service, Receiver<Event>) {
+    freedesktop_notifications_with(bus, markup, false)
+}
+
+pub fn freedesktop_notifications_hung(bus: &PrivateBus) -> (Service, Receiver<Event>) {
+    freedesktop_notifications_with(bus, false, true)
+}
+
+fn freedesktop_notifications_with(
+    bus: &PrivateBus,
+    markup: bool,
+    hang: bool,
+) -> (Service, Receiver<Event>) {
     let (events, received) = channel();
     let service = serve(bus, "org.freedesktop.Notifications", |builder| {
         builder.serve_at(
@@ -435,6 +484,7 @@ pub fn freedesktop_notifications(bus: &PrivateBus, markup: bool) -> (Service, Re
                 events: Mutex::new(events),
                 next: AtomicU32::new(7),
                 markup,
+                hang,
             },
         )
     });

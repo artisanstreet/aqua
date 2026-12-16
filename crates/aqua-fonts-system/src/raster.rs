@@ -442,6 +442,7 @@ mod platform {
     const FT_RENDER_MODE_MONO: u32 = 2;
     const FT_RENDER_MODE_LCD: u32 = 3;
     const FT_PIXEL_MODE_MONO: c_uchar = 1;
+    const FT_PIXEL_MODE_GRAY: c_uchar = 2;
     const FT_PIXEL_MODE_LCD: c_uchar = 5;
     const FT_ERR_UNIMPLEMENTED_FEATURE: FtError = 7;
 
@@ -694,6 +695,72 @@ mod platform {
         _owner: crate::FaceBytes,
     }
 
+    unsafe fn decode_bitmap(
+        bmp: &FtBitmap,
+        left: i32,
+        top: i32,
+        channels: Channels,
+    ) -> Option<NativeGlyph> {
+        if bmp.buffer.is_null() || bmp.rows == 0 || bmp.width == 0 {
+            return None;
+        }
+        let rows = usize::try_from(bmp.rows).ok()?;
+        let width = usize::try_from(bmp.width).ok()?;
+        let row_bytes = match bmp.pixel_mode {
+            FT_PIXEL_MODE_MONO => width.div_ceil(8),
+            FT_PIXEL_MODE_GRAY => width,
+            FT_PIXEL_MODE_LCD if bmp.width.is_multiple_of(3) => width,
+            _ => return None,
+        };
+        let abs_pitch = usize::try_from(bmp.pitch.unsigned_abs()).ok()?;
+        if row_bytes == 0 || row_bytes > abs_pitch {
+            return None;
+        }
+        let total_bytes = rows.checked_mul(abs_pitch)?;
+        if total_bytes > isize::MAX as usize {
+            return None;
+        }
+        let mut raw = Vec::with_capacity(rows);
+        for y in 0..rows {
+            let src_row = if bmp.pitch < 0 { rows - 1 - y } else { y };
+            let offset = src_row.checked_mul(abs_pitch)?;
+            let row = unsafe { std::slice::from_raw_parts(bmp.buffer.add(offset), row_bytes) };
+            raw.push(row);
+        }
+        let bitmap = |width: u32, data: Vec<u8>| NativeBitmap {
+            left,
+            top,
+            width,
+            height: bmp.rows,
+            data,
+        };
+        match bmp.pixel_mode {
+            FT_PIXEL_MODE_MONO => Some(NativeGlyph::Gray(bitmap(
+                bmp.width,
+                raw.iter()
+                    .flat_map(|row| {
+                        (0..width).map(move |x| match row[x / 8] & (0x80 >> (x % 8)) {
+                            0 => 0,
+                            _ => 255,
+                        })
+                    })
+                    .collect(),
+            ))),
+            FT_PIXEL_MODE_GRAY => Some(NativeGlyph::Gray(bitmap(bmp.width, raw.concat()))),
+            FT_PIXEL_MODE_LCD => {
+                let mut data: Vec<u8> = raw.concat();
+                if channels == Channels::Bgr {
+                    data.as_chunks_mut::<3>()
+                        .0
+                        .iter_mut()
+                        .for_each(|pixel| pixel.swap(0, 2));
+                }
+                Some(NativeGlyph::SubpixelRgb(bitmap(bmp.width / 3, data)))
+            }
+            _ => None,
+        }
+    }
+
     pub struct Impl {
         api: FtApi,
         library: FtLibrary,
@@ -856,54 +923,12 @@ mod platform {
             }
             unsafe {
                 let slot_ref = &*slot;
-                let bmp = &slot_ref.bitmap;
-                if bmp.buffer.is_null() || bmp.rows == 0 || bmp.width == 0 {
-                    return None;
-                }
-                let pitch = bmp.pitch as isize;
-                let rows = bmp.rows as usize;
-                let row_bytes = match bmp.pixel_mode {
-                    FT_PIXEL_MODE_MONO => (bmp.width as usize).div_ceil(8),
-                    _ => bmp.width as usize,
-                };
-                let raw: Vec<&[u8]> = (0..rows)
-                    .map(|y| {
-                        std::slice::from_raw_parts(bmp.buffer.offset(y as isize * pitch), row_bytes)
-                    })
-                    .collect();
-                let bitmap = |width: u32, data: Vec<u8>| NativeBitmap {
-                    left: slot_ref.bitmap_left,
-                    top: slot_ref.bitmap_top,
-                    width,
-                    height: bmp.rows,
-                    data,
-                };
-                match bmp.pixel_mode {
-                    FT_PIXEL_MODE_MONO => Some(NativeGlyph::Gray(bitmap(
-                        bmp.width,
-                        raw.iter()
-                            .flat_map(|row| {
-                                (0..bmp.width as usize).map(move |x| {
-                                    match row[x / 8] & (0x80 >> (x % 8)) {
-                                        0 => 0,
-                                        _ => 255,
-                                    }
-                                })
-                            })
-                            .collect(),
-                    ))),
-                    FT_PIXEL_MODE_LCD => {
-                        let mut data: Vec<u8> = raw.concat();
-                        if mode.channels == Channels::Bgr {
-                            data.as_chunks_mut::<3>()
-                                .0
-                                .iter_mut()
-                                .for_each(|pixel| pixel.swap(0, 2));
-                        }
-                        Some(NativeGlyph::SubpixelRgb(bitmap(bmp.width / 3, data)))
-                    }
-                    _ => Some(NativeGlyph::Gray(bitmap(bmp.width, raw.concat()))),
-                }
+                decode_bitmap(
+                    &slot_ref.bitmap,
+                    slot_ref.bitmap_left,
+                    slot_ref.bitmap_top,
+                    mode.channels,
+                )
             }
         }
     }
@@ -923,6 +948,92 @@ mod platform {
 
     #[allow(dead_code)]
     const _UNUSED: c_ulong = 0;
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn make_bitmap(
+            rows: c_uint,
+            width: c_uint,
+            pitch: c_int,
+            pixel_mode: c_uchar,
+            buf: &[u8],
+        ) -> FtBitmap {
+            FtBitmap {
+                rows,
+                width,
+                pitch,
+                buffer: buf.as_ptr(),
+                num_grays: 256,
+                pixel_mode,
+                palette_mode: 0,
+                palette: std::ptr::null_mut(),
+            }
+        }
+
+        #[test]
+        fn rejects_unsupported_pixel_modes() {
+            let buf = [0xffu8; 64];
+            for mode in [0u8, 3, 4, 6, 7, 255] {
+                let bmp = make_bitmap(2, 4, 4, mode, &buf);
+                let result = unsafe { decode_bitmap(&bmp, 0, 0, Channels::Rgb) };
+                assert!(result.is_none(), "pixel_mode {mode} should be rejected");
+            }
+        }
+
+        #[test]
+        fn rejects_zero_or_undersized_pitch() {
+            let buf = [0xffu8; 64];
+            let zero_pitch = make_bitmap(2, 4, 0, FT_PIXEL_MODE_GRAY, &buf);
+            assert!(unsafe { decode_bitmap(&zero_pitch, 0, 0, Channels::Rgb) }.is_none());
+
+            let short_pitch = make_bitmap(2, 8, 4, FT_PIXEL_MODE_GRAY, &buf);
+            assert!(unsafe { decode_bitmap(&short_pitch, 0, 0, Channels::Rgb) }.is_none());
+
+            let short_neg_pitch = make_bitmap(2, 8, -4, FT_PIXEL_MODE_GRAY, &buf);
+            assert!(unsafe { decode_bitmap(&short_neg_pitch, 0, 0, Channels::Rgb) }.is_none());
+        }
+
+        #[test]
+        fn decodes_negative_pitch_bottom_up() {
+            // 2 rows, width 3, pitch -4 (1 byte padding per row).
+            // FreeType stores the bottom row at buffer[0..4] and top row at buffer[4..8].
+            let buf = [10, 20, 30, 99, 1, 2, 3, 88];
+            let bmp = make_bitmap(2, 3, -4, FT_PIXEL_MODE_GRAY, &buf);
+            let Some(NativeGlyph::Gray(decoded)) =
+                (unsafe { decode_bitmap(&bmp, 1, 2, Channels::Rgb) })
+            else {
+                panic!("expected gray glyph");
+            };
+            assert_eq!(decoded.width, 3);
+            assert_eq!(decoded.height, 2);
+            assert_eq!(decoded.left, 1);
+            assert_eq!(decoded.top, 2);
+            assert_eq!(decoded.data, vec![1, 2, 3, 10, 20, 30]);
+        }
+
+        #[test]
+        fn rejects_non_multiple_of_three_lcd_width() {
+            let buf = [0x80u8; 32];
+            let bmp = make_bitmap(2, 5, 6, FT_PIXEL_MODE_LCD, &buf);
+            assert!(unsafe { decode_bitmap(&bmp, 0, 0, Channels::Rgb) }.is_none());
+        }
+
+        #[test]
+        fn decodes_lcd_with_bgr_channel_swap() {
+            let buf = [1, 2, 3, 4, 5, 6, 99, 99];
+            let bmp = make_bitmap(1, 6, 8, FT_PIXEL_MODE_LCD, &buf);
+            let Some(NativeGlyph::SubpixelRgb(decoded)) =
+                (unsafe { decode_bitmap(&bmp, 0, 0, Channels::Bgr) })
+            else {
+                panic!("expected subpixel glyph");
+            };
+            assert_eq!(decoded.width, 2);
+            assert_eq!(decoded.height, 1);
+            assert_eq!(decoded.data, vec![3, 2, 1, 6, 5, 4]);
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

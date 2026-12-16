@@ -52,7 +52,11 @@ pub(crate) fn shape_run(
     } else {
         harfrust::Direction::LeftToRight
     });
-    if let Some(script) = text_script(text).and_then(harfrust_script) {
+    if text.is_ascii() {
+        if text.bytes().any(|b| b.is_ascii_alphabetic()) {
+            buffer.set_script(harfrust::script::LATIN);
+        }
+    } else if let Some(script) = text_script(text).and_then(harfrust_script) {
         buffer.set_script(script);
     }
     buffer.guess_segment_properties();
@@ -66,19 +70,28 @@ pub(crate) fn shape_run(
         false => 0.0,
     };
     let shaped = entry.with_shaper(|shaper| {
-        let plan = match language {
-            None => Some(entry.shape_plan(
+        let fast_plan = language.is_none()
+            && params.features.is_empty()
+            && direction == harfrust::Direction::LeftToRight
+            && script == harfrust::script::LATIN;
+        let cached_plan;
+        let plan_ref = if fast_plan {
+            Some(entry.ltr_latin_plan(shaper).as_ref())
+        } else if language.is_none() {
+            cached_plan = entry.shape_plan(
                 shaper,
                 PlanKey::new(direction, script, params.features),
                 params.features,
-            )),
-            Some(_) => None,
+            );
+            Some(cached_plan.as_ref())
+        } else {
+            None
         };
         let glyphs = shaper.shape(
             buffer,
             harfrust::ShapeOptions::new()
                 .features(params.features)
-                .plan(plan.as_deref()),
+                .plan(plan_ref),
         );
         let mut out = Vec::with_capacity(glyphs.len());
         for (info, position) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
@@ -278,11 +291,25 @@ fn split_pieces(
     context: &ShapeContext<'_>,
     display: &str,
     range: &Range<usize>,
+    first_span: usize,
     level_at: &dyn Fn(usize) -> u8,
 ) -> Vec<Piece> {
+    debug_assert_eq!(
+        first_span,
+        context
+            .span_ranges
+            .partition_point(|span| span.range.end <= range.start)
+    );
+    if range.is_empty() {
+        return Vec::new();
+    }
     let mut pieces = Vec::new();
-    for (index, span) in context.spans.iter().enumerate() {
+    for (offset, span) in context.spans[first_span..].iter().enumerate() {
+        let index = first_span + offset;
         let span_range = &context.span_ranges[index].range;
+        if span_range.start >= range.end {
+            break;
+        }
         let from = span_range.start.max(range.start);
         let to = span_range.end.min(range.end);
         if from >= to {
@@ -335,7 +362,14 @@ pub(crate) fn shape_paragraph(
     context: &ShapeContext<'_>,
     display: &str,
     range: Range<usize>,
+    first_span: usize,
 ) -> ShapedParagraph {
+    debug_assert_eq!(
+        first_span,
+        context
+            .span_ranges
+            .partition_point(|span| span.range.end <= range.start)
+    );
     let text = &display[range.clone()];
     let bidi: Option<(Vec<u8>, bool)> = text
         .chars()
@@ -353,7 +387,7 @@ pub(crate) fn shape_paragraph(
             .map_or(0, |(levels, _)| levels.get(offset).copied().unwrap_or(0))
     };
 
-    let pieces = split_pieces(fonts, context, display, &range, &level_at);
+    let pieces = split_pieces(fonts, context, display, &range, first_span, &level_at);
     let mut runs: Vec<ShapedRun> = Vec::new();
     let mut clusters: Vec<Cluster> = Vec::new();
     for piece in pieces {
@@ -452,11 +486,7 @@ pub(crate) fn shape_paragraph(
             glyphs: run_glyphs,
         });
     }
-    let empty_span = context
-        .span_ranges
-        .iter()
-        .position(|span| span.range.end > range.start)
-        .unwrap_or(context.spans.len().saturating_sub(1));
+    let empty_span = first_span.min(context.spans.len().saturating_sub(1));
     let empty_line_height = context.spans.get(empty_span).map_or(
         scaled_line_height(22.0, context.scale, context.rounded_line_height),
         |span| {
@@ -489,5 +519,227 @@ pub(crate) fn shape_paragraph(
         empty_ascent,
         empty_descent,
         breaks: std::sync::OnceLock::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::paragraph_ranges;
+    use crate::style::FontWeight;
+
+    fn reference_split_pieces(
+        fonts: &mut FontManager,
+        context: &ShapeContext<'_>,
+        display: &str,
+        range: &Range<usize>,
+        level_at: &dyn Fn(usize) -> u8,
+    ) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        for (index, span) in context.spans.iter().enumerate() {
+            let span_range = &context.span_ranges[index].range;
+            let from = span_range.start.max(range.start);
+            let to = span_range.end.min(range.end);
+            if from >= to {
+                continue;
+            }
+            for (font_range, entry, fallback) in fonts.font_runs(&display[from..to], &span.style) {
+                let font_from = from + font_range.start;
+                let font_to = from + font_range.end;
+                let mut start = font_from;
+                let mut current_level = level_at(font_from - range.start);
+                let mut current_script: Option<Script> = None;
+                for (offset, character) in display[font_from..font_to].char_indices() {
+                    let position = font_from + offset;
+                    let level = level_at(position - range.start);
+                    let script = Script::from(character);
+                    let script_changes = is_real_script(script)
+                        && current_script.is_some_and(|known| known != script);
+                    if position > start && (level != current_level || script_changes) {
+                        pieces.push(Piece {
+                            span: index,
+                            range: start..position,
+                            entry: entry.clone(),
+                            fallback,
+                            level: current_level,
+                        });
+                        start = position;
+                        current_level = level;
+                        current_script = None;
+                    }
+                    if is_real_script(script) {
+                        current_script = Some(script);
+                    }
+                }
+                if start < font_to {
+                    pieces.push(Piece {
+                        span: index,
+                        range: start..font_to,
+                        entry,
+                        fallback,
+                        level: current_level,
+                    });
+                }
+            }
+        }
+        pieces
+    }
+
+    fn piece_summary(pieces: &[Piece]) -> Vec<(usize, Range<usize>, bool, u8)> {
+        pieces
+            .iter()
+            .map(|piece| (piece.span, piece.range.clone(), piece.fallback, piece.level))
+            .collect()
+    }
+
+    fn assert_shaping_matches_reference(fonts: &mut FontManager, spans: &[StyledSpan]) {
+        let mut display = String::new();
+        let mut span_ranges = Vec::with_capacity(spans.len());
+        let mut offset = 0;
+        for span in spans {
+            display.push_str(&span.text);
+            let len = span.text.len();
+            span_ranges.push(SpanText {
+                range: offset..offset + len,
+            });
+            offset += len;
+        }
+        let context = ShapeContext {
+            spans,
+            span_ranges: &span_ranges,
+            scale: 1.0,
+            rounded_line_height: false,
+            inline_cells: true,
+        };
+        let level_at = |_: usize| 0u8;
+        let mut span_cursor = 0;
+        for range in paragraph_ranges(&display) {
+            while span_cursor < span_ranges.len()
+                && span_ranges[span_cursor].range.end <= range.start
+            {
+                span_cursor += 1;
+            }
+            let actual_pieces =
+                split_pieces(fonts, &context, &display, &range, span_cursor, &level_at);
+            let expected_pieces =
+                reference_split_pieces(fonts, &context, &display, &range, &level_at);
+            assert_eq!(
+                piece_summary(&actual_pieces),
+                piece_summary(&expected_pieces),
+                "piece mismatch for range {range:?}"
+            );
+
+            let expected_empty_span = context
+                .span_ranges
+                .iter()
+                .position(|span| span.range.end > range.start)
+                .unwrap_or(context.spans.len().saturating_sub(1));
+            let actual_empty_span = span_cursor.min(context.spans.len().saturating_sub(1));
+            assert_eq!(
+                actual_empty_span, expected_empty_span,
+                "empty_span mismatch for range {range:?}"
+            );
+
+            let shaped = shape_paragraph(fonts, &context, &display, range.clone(), span_cursor);
+            let expected_line_height = context.spans.get(expected_empty_span).map_or(
+                scaled_line_height(22.0, context.scale, context.rounded_line_height),
+                |span| {
+                    scaled_line_height(
+                        span.style.line_height_px,
+                        context.scale,
+                        context.rounded_line_height,
+                    )
+                },
+            );
+            assert_eq!(
+                shaped.empty_line_height.to_bits(),
+                expected_line_height.to_bits(),
+                "empty_line_height mismatch for range {range:?}"
+            );
+        }
+    }
+
+    fn styled(line_height_px: f32, bold: bool) -> TextStyle {
+        TextStyle {
+            weight: if bold {
+                FontWeight::BOLD
+            } else {
+                FontWeight::NORMAL
+            },
+            line_height_px,
+            ..TextStyle::default()
+        }
+    }
+
+    #[test]
+    fn split_pieces_and_empty_span_match_full_scan_across_edge_cases() {
+        let mut fonts = FontManager::new();
+        let s18 = styled(18.0, false);
+        let s24 = styled(24.0, true);
+        let s30 = styled(30.0, false);
+
+        // Multi-span paragraphs and multi-paragraph span
+        assert_shaping_matches_reference(
+            &mut fonts,
+            &[
+                StyledSpan::new("fn ", s24.clone()),
+                StyledSpan::new("main()", s18.clone()),
+                StyledSpan::new(" {\n  a\n  b", s30.clone()),
+                StyledSpan::new("\n}", s24.clone()),
+            ],
+        );
+
+        // Empty paragraphs and trailing newlines (LF, CR, CRLF)
+        for spans in [
+            vec![StyledSpan::new("\n", s18.clone())],
+            vec![
+                StyledSpan::new("\n", s24.clone()),
+                StyledSpan::new("\n", s30.clone()),
+                StyledSpan::new("mid", s18.clone()),
+                StyledSpan::new("\n\n", s24.clone()),
+            ],
+            vec![
+                StyledSpan::new("end", s18.clone()),
+                StyledSpan::new("\n", s30.clone()),
+            ],
+            vec![
+                StyledSpan::new("end", s18.clone()),
+                StyledSpan::new("\r", s30.clone()),
+            ],
+            vec![
+                StyledSpan::new("end", s18.clone()),
+                StyledSpan::new("\r\n", s30.clone()),
+            ],
+        ] {
+            assert_shaping_matches_reference(&mut fonts, &spans);
+        }
+
+        // Zero-length spans (leading, interior, boundary, trailing, all-empty, empty doc)
+        for spans in [
+            vec![],
+            vec![StyledSpan::new("", s18.clone())],
+            vec![
+                StyledSpan::new("", s24.clone()),
+                StyledSpan::new("ab", s18.clone()),
+                StyledSpan::new("", s30.clone()),
+                StyledSpan::new("cd\n", s24.clone()),
+                StyledSpan::new("", s18.clone()),
+                StyledSpan::new("ef", s30.clone()),
+                StyledSpan::new("", s24.clone()),
+            ],
+        ] {
+            assert_shaping_matches_reference(&mut fonts, &spans);
+        }
+
+        // CRLF breaks including a span boundary splitting \r\n
+        assert_shaping_matches_reference(
+            &mut fonts,
+            &[
+                StyledSpan::new("first\r", s18),
+                StyledSpan::new("\nsecond", s24.clone()),
+                StyledSpan::new("\r", s30),
+                StyledSpan::new("\n\r\nlast\r\n", s24),
+            ],
+        );
     }
 }

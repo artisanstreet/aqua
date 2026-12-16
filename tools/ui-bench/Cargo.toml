@@ -1,0 +1,24 @@
+[workspace]
+members = ["aqua", "gpui", "macos", "scene", "tauri"]
+exclude = ["rune"]
+resolver = "3"
+
+[package]
+name = "ui-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+fakeland = { git = "https://github.com/zortax/fakeland", rev = "e374fc0ad1190f081cddf498bbe8fe96fdb94902" }
+fakeland-types = { git = "https://github.com/zortax/fakeland", rev = "e374fc0ad1190f081cddf498bbe8fe96fdb94902" }
+fakeland-trace = { git = "https://github.com/zortax/fakeland", rev = "e374fc0ad1190f081cddf498bbe8fe96fdb94902" }
+scene = { path = "scene" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+
+[profile.release]
+strip = true

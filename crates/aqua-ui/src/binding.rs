@@ -2256,7 +2256,14 @@ fn apply_bindings(
     typography: (&TypoChain, &TypoChain),
 ) {
     let (typography, local_typography) = typography;
-    tree.clear_input_bindings(id);
+    tree.refresh_input_bindings(id, |kind, phase| {
+        bindings.iter().any(|binding| {
+            matches!(binding,
+                ElementBinding::OnInput { kind: next_kind, phase: next_phase, .. }
+                    if kind == *next_kind && phase == *next_phase
+            )
+        })
+    });
     tree.clear_canvas_prepaint(id);
     tree.clear_canvas_observer(id);
     tree.clear_canvas_painter(id);
@@ -2320,6 +2327,9 @@ fn apply_bindings(
                 );
             }
             ElementBinding::Tooltip(tooltip) => {
+                if let Some(record) = tree.get_mut(id) {
+                    record.tooltip = Some(tooltip.clone());
+                }
                 tree.listen_input_bound(
                     id,
                     crate::input::InputKind::PointerEnter,
@@ -2328,6 +2338,7 @@ fn apply_bindings(
                         commands: vec![UiCommand::ArmTooltip {
                             node: id,
                             tooltip: tooltip.clone(),
+                            trigger: crate::popup::TooltipTrigger::Pointer,
                         }],
                         ..Default::default()
                     }),
@@ -2337,7 +2348,10 @@ fn apply_bindings(
                     crate::input::InputKind::PointerLeave,
                     crate::input::EventPhase::Bubble,
                     Rc::new(move |_| crate::input::InputResponse {
-                        commands: vec![UiCommand::HideTooltip { node: id }],
+                        commands: vec![UiCommand::HideTooltip {
+                            node: id,
+                            trigger: crate::popup::TooltipTrigger::Pointer,
+                        }],
                         ..Default::default()
                     }),
                 );

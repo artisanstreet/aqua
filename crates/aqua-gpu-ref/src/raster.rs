@@ -34,6 +34,29 @@ impl Layer {
     }
 }
 
+pub(crate) trait Canvas {
+    fn size(&self) -> (usize, usize);
+    fn read(&self, index: usize) -> Pixel;
+    fn write(&mut self, index: usize, pixel: Pixel);
+    fn composite(&mut self, index: usize, source: Pixel) {
+        self.write(index, over(source, self.read(index)));
+    }
+}
+
+impl Canvas for Layer {
+    fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    fn read(&self, index: usize) -> Pixel {
+        self.pixels[index]
+    }
+
+    fn write(&mut self, index: usize, pixel: Pixel) {
+        self.pixels[index] = pixel;
+    }
+}
+
 pub fn over(source: Pixel, destination: Pixel) -> Pixel {
     std::array::from_fn(|channel| source[channel] + destination[channel] * (1.0 - source[3]))
 }
@@ -252,11 +275,16 @@ pub fn expand(rect: Rect, by: f32) -> Rect {
 }
 
 pub fn draw_quad(layer: &mut Layer, instance: &QuadInstance) {
+    paint_quad(layer, instance);
+}
+
+pub(crate) fn paint_quad(layer: &mut impl Canvas, instance: &QuadInstance) {
+    let (width, height) = layer.size();
     let (x0, y0, x1, y1) = pixel_window(
         expand(instance.covered(), 1.0),
         instance.clip,
-        layer.width,
-        layer.height,
+        width,
+        height,
     );
     let placement = Placement::new(instance.bounds, instance.linear);
     let shape = QuadShape::new(instance.bounds, instance.radius, instance.border_width)
@@ -278,7 +306,8 @@ pub fn draw_quad(layer: &mut Layer, instance: &QuadInstance) {
                 quad_color(&shape, fill, instance.border_color, lx, ly),
                 cover * instance.opacity,
             );
-            layer.put(x, y, over(color, layer.at(x, y)));
+            let index = y * width + x;
+            layer.composite(index, color);
         });
     });
 }

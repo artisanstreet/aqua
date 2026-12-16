@@ -202,3 +202,50 @@ fn a_lease_outlives_its_window_without_a_protocol_error() {
     assert!(support::events(&log).contains(&ShellEvent::Destroyed));
     assert!(second.is_visible());
 }
+
+#[test]
+fn a_render_thread_presents_distinct_shared_buffers_and_recovers_from_invalid_sizes() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let app = "com.aqua.test.pixels";
+    support::floating(&compositor, app);
+    let window = Window::create(&options(app, (320.0, 240.0))).unwrap();
+    let mut lease = window.surface_lease();
+    drive(&[window], Duration::from_secs(10), move |_| {
+        let Some(rect) = support::ready(&compositor, app) else {
+            return Flow::Wait(Duration::from_millis(10));
+        };
+        let size = window.inner_size();
+        let mut lease = lease.take().unwrap();
+        assert!(lease.present_bgra((u32::MAX, 12), &[]).is_err());
+        assert!(lease.present_bgra((0, 30), &[]).is_err());
+        assert!(lease.present_bgra(size, &[0; 4]).is_err());
+        for index in 0..6 {
+            let pixel = [24 + index, 50, 200 - index, 255];
+            lease = std::thread::spawn(move || {
+                if index == 4 {
+                    lease.trim_buffers();
+                }
+                let pixels = pixel.repeat(size.0 as usize * size.1 as usize);
+                lease.present_bgra(size, &pixels).unwrap();
+                assert_eq!(
+                    lease.wait_ready(Duration::from_secs(1)).unwrap(),
+                    FrameWait::Ready
+                );
+                lease
+            })
+            .join()
+            .unwrap();
+            let shot = aqua_shell_wayland::testing::capture(&compositor, false).unwrap();
+            let center = shot
+                .bgra_at(
+                    (rect.x + rect.width / 2) as u32,
+                    (rect.y + rect.height / 2) as u32,
+                )
+                .unwrap();
+            assert_eq!(center[..3], pixel[..3]);
+        }
+        Flow::Done
+    });
+}

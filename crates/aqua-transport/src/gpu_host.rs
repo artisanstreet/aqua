@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::retained::RetainedPlan;
+use crate::retained::{fingerprint_commands, RetainedPlan};
 use aqua_core::{Oklch, Size};
 use aqua_graph::{plan_paint_with, Extent, FramePlan};
 use aqua_protocol::{
@@ -289,6 +289,7 @@ where
         match &mut self.live {
             Some(live) if live.extent == extent => Ok(live.surface),
             Some(live) => {
+                self.slot_acquired = false;
                 match self.backend.resize_surface(live.surface, extent) {
                     Ok(()) => {}
                     Err(_) => {
@@ -347,12 +348,22 @@ where
             })
     }
 
-    fn render(&mut self, side: &mut RenderSide) -> Result<(FrameReport, FrameRecord), GpuError> {
+    fn render(
+        &mut self,
+        side: &mut RenderSide,
+    ) -> Result<Option<(FrameReport, FrameRecord)>, GpuError> {
         let (size, scale) = side
             .viewport()
             .ok_or(GpuError::Unsupported("frame before viewport"))?;
         let extent = extent_of(size, scale);
         let surface = self.ensure_surface(extent)?;
+        let wait_span = probe::span(Phase::Wait);
+        self.acquire_slot(surface)?;
+        drop(wait_span);
+        if self.backend.defer_unavailable_frame(surface) {
+            self.slot_acquired = false;
+            return Ok(None);
+        }
         let lower_span = probe::span(Phase::Lower);
         self.lowering.sync();
         let context = LowerContext {
@@ -412,15 +423,10 @@ where
         if shimmer_reused {
             self.plans_reused += 1;
         } else if solids.is_none() {
+            let input = fingerprint_commands(&lowered.commands);
             let reused = self
                 .retained
-                .reuse(
-                    extent,
-                    self.config.clear,
-                    lowered.text_tone,
-                    limits,
-                    &lowered.commands,
-                )
+                .reuse(extent, self.config.clear, lowered.text_tone, limits, &input)
                 .is_some();
             match reused {
                 true => self.plans_reused += 1,
@@ -429,7 +435,7 @@ where
                         text_tone: lowered.text_tone,
                         ..plan_paint_with(extent, self.config.clear, &lowered.commands, limits)?
                     };
-                    self.retained.store(&lowered.commands, plan, limits);
+                    self.retained.store(input, plan, limits);
                     self.plans_built += 1;
                 }
             }
@@ -437,9 +443,6 @@ where
             self.retained.clear();
         }
         drop(plan_span);
-        let wait_span = probe::span(Phase::Wait);
-        self.acquire_slot(surface)?;
-        drop(wait_span);
         let record_span = probe::span(Phase::Record);
         let plan = match &solids {
             Some(cached) => &cached.plan,
@@ -488,7 +491,7 @@ where
         if !self.retained.bounded() {
             self.retained.clear();
         }
-        Ok((report, record))
+        Ok(Some((report, record)))
     }
 
     #[must_use]
@@ -582,7 +585,9 @@ where
                 None => return feedback,
             }
         }
-        let outcome = self.render(side);
+        let Some(outcome) = self.render(side).transpose() else {
+            return feedback;
+        };
         side.scene_mut().drain_changes();
         side.scene_mut().drain_removed();
         side.scene_mut().take_structure_changed();

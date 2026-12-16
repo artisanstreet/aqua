@@ -17,6 +17,7 @@ pub enum InteractionEvent {
     Dragging(bool),
     Capture(bool),
     Modality(InputModality),
+    HoverModality(InputModality),
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -28,6 +29,7 @@ pub struct InteractionState {
     pub dragging: bool,
     pub captured: bool,
     pub modality: InputModality,
+    pub focus_modality: InputModality,
 }
 
 impl InteractionState {
@@ -45,13 +47,17 @@ impl InteractionState {
             }
             InteractionEvent::Dragging(dragging) => self.dragging = dragging,
             InteractionEvent::Capture(captured) => self.captured = captured,
-            InteractionEvent::Modality(modality) => self.modality = modality,
+            InteractionEvent::Modality(modality) => {
+                self.modality = modality;
+                self.focus_modality = modality;
+            }
+            InteractionEvent::HoverModality(modality) => self.modality = modality,
         }
         *self != previous
     }
 
     pub fn focus_visible(self) -> bool {
-        !self.disabled && self.focused && self.modality == InputModality::Keyboard
+        !self.disabled && self.focused && self.focus_modality == InputModality::Keyboard
     }
 
     pub fn hover_visible(self) -> bool {
@@ -202,6 +208,7 @@ pub enum InteractionCommand {
         event: InteractionEvent,
     },
     Modality(InputModality),
+    HoverModality(InputModality),
     TypographyColor {
         node: aqua_core::NodeId,
         own: Option<aqua_core::Oklch>,
@@ -247,15 +254,31 @@ impl RetainedInteraction {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InteractionStore {
     nodes: std::collections::HashMap<aqua_core::NodeId, RetainedInteraction>,
     modality: InputModality,
+    focus_modality: InputModality,
     click_settings: aqua_core::ClickSettings,
     last_click: Option<PointerClick>,
     pending_touch: Option<PendingTouch>,
     last_tap: Option<CompletedTap>,
     emitted_tap: Option<(u64, usize)>,
+}
+
+impl Default for InteractionStore {
+    fn default() -> Self {
+        Self {
+            nodes: std::collections::HashMap::new(),
+            modality: InputModality::Pointer,
+            focus_modality: InputModality::Keyboard,
+            click_settings: aqua_core::ClickSettings::default(),
+            last_click: None,
+            pending_touch: None,
+            last_tap: None,
+            emitted_tap: None,
+        }
+    }
 }
 
 impl InteractionStore {
@@ -460,24 +483,48 @@ impl super::UiTree {
             .interaction(InteractionCommand::Event { node, event });
     }
 
+    pub fn is_focus_visible(&self, node: aqua_core::NodeId) -> bool {
+        self.focused() == Some(node)
+            && !self.is_disabled(node)
+            && self.interaction.focus_modality == InputModality::Keyboard
+    }
+
+    pub fn interaction_state(&self, node: aqua_core::NodeId) -> InteractionState {
+        self.interaction.nodes.get(&node).map_or_else(
+            || InteractionState {
+                focused: self.focused() == Some(node),
+                disabled: self.is_disabled(node),
+                modality: self.interaction.modality,
+                focus_modality: self.interaction.focus_modality,
+                ..InteractionState::default()
+            },
+            |entry| entry.state,
+        )
+    }
+
     pub fn queue_interaction_input(&self, event: &aqua_core::InputEvent) {
         use aqua_core::{InputEvent, PointerKind};
-        let modality = match event {
-            InputEvent::KeyDown(_) => Some(InputModality::Keyboard),
-            InputEvent::PointerDown(pointer, _) | InputEvent::PointerMove(pointer) => {
-                Some(match pointer.kind {
+        let command = match event {
+            InputEvent::KeyDown(_) => Some(InteractionCommand::Modality(InputModality::Keyboard)),
+            InputEvent::PointerDown(pointer, _) => {
+                Some(InteractionCommand::Modality(match pointer.kind {
                     PointerKind::Touch => InputModality::Touch,
                     PointerKind::Mouse | PointerKind::Pen => InputModality::Pointer,
-                })
+                }))
+            }
+            InputEvent::PointerMove(pointer) => {
+                Some(InteractionCommand::HoverModality(match pointer.kind {
+                    PointerKind::Touch => InputModality::Touch,
+                    PointerKind::Mouse | PointerKind::Pen => InputModality::Pointer,
+                }))
             }
             InputEvent::PointerUp(pointer, _) if pointer.kind == PointerKind::Touch => {
-                Some(InputModality::Touch)
+                Some(InteractionCommand::Modality(InputModality::Touch))
             }
             _ => None,
         };
-        if let Some(modality) = modality {
-            self.command_sink()
-                .interaction(InteractionCommand::Modality(modality));
+        if let Some(command) = command {
+            self.command_sink().interaction(command);
         }
     }
 
@@ -507,6 +554,34 @@ impl super::UiTree {
             .get(&node)
             .map(|entry| entry.semantics)
             .unwrap_or_default()
+    }
+
+    pub(crate) fn apply_bound_background(
+        &mut self,
+        node: aqua_core::NodeId,
+        fill: aqua_core::Oklch,
+    ) {
+        if self
+            .interaction
+            .nodes
+            .get(&node)
+            .is_none_or(|entry| entry.base.is_none())
+            && !self.timelines.contains_key(&node)
+            && let Some(super::NodeKind::Box(content)) =
+                self.nodes.get_mut(node.raw()).map(|rec| &mut rec.kind)
+            && content.plain_paint()
+        {
+            let had_fill = content.paint.fill().is_some();
+            if content.set_fill(Some(fill)) {
+                if had_fill {
+                    self.touch_fill(node, fill);
+                } else {
+                    self.invalidate_paint(node, had_fill);
+                }
+            }
+            return;
+        }
+        self.apply_bound_style(node, |_, paint| paint.fill = Some(fill));
     }
 
     pub(crate) fn apply_bound_style(
@@ -557,11 +632,47 @@ impl super::UiTree {
         let mut color_root = None;
         match command {
             InteractionCommand::Modality(modality) => {
+                let hover_changed = store.modality != modality;
+                let focus_changed = store.focus_modality != modality;
+                if hover_changed || focus_changed {
+                    store.modality = modality;
+                    store.focus_modality = modality;
+                    color_root = self.root();
+                    for (node, entry) in &mut store.nodes {
+                        let was_focus_visible = entry.state.focus_visible();
+                        if entry.state.transition(InteractionEvent::Modality(modality)) {
+                            if let Some(base) = &entry.base {
+                                self.apply_interaction_style(
+                                    *node,
+                                    &base.styles,
+                                    entry.state,
+                                    &base.layout,
+                                    &base.paint,
+                                );
+                            }
+                            if was_focus_visible != entry.state.focus_visible() {
+                                self.touch_paint(*node);
+                            }
+                        }
+                    }
+                    if focus_changed
+                        && let Some(focused) = self.focused()
+                        && self.get(focused).is_some_and(|record| {
+                            record.paint().focus_ring != crate::style::FocusRing::None
+                        })
+                    {
+                        self.touch_paint(focused);
+                    }
+                }
+            }
+            InteractionCommand::HoverModality(modality) => {
                 if store.modality != modality {
                     store.modality = modality;
                     color_root = self.root();
                     for (node, entry) in &mut store.nodes {
-                        if entry.state.transition(InteractionEvent::Modality(modality))
+                        if entry
+                            .state
+                            .transition(InteractionEvent::HoverModality(modality))
                             && let Some(base) = &entry.base
                         {
                             self.apply_interaction_style(
@@ -587,6 +698,7 @@ impl super::UiTree {
                 let (layout, paint) = (*layout, *paint);
                 if self.get(node).is_some() {
                     let modality = store.modality;
+                    let focus_modality = store.focus_modality;
                     let entry = store
                         .nodes
                         .entry(node)
@@ -595,6 +707,7 @@ impl super::UiTree {
                                 focused: self.focused() == Some(node),
                                 disabled: self.is_disabled(node),
                                 modality,
+                                focus_modality,
                                 ..InteractionState::default()
                             },
                             base: None,
@@ -616,6 +729,8 @@ impl super::UiTree {
                         })
                     });
                     entry.state.focused = self.focused() == Some(node);
+                    entry.state.modality = modality;
+                    entry.state.focus_modality = focus_modality;
                     entry
                         .state
                         .transition(InteractionEvent::Disabled(self.is_disabled(node)));
@@ -731,6 +846,7 @@ impl super::UiTree {
                                 && entry.semantics.expanded != value
                             {
                                 entry.semantics.expanded = value;
+                                self.bump_semantics_version();
                                 self.touch_paint(node);
                             }
                         }
@@ -739,6 +855,7 @@ impl super::UiTree {
                                 && entry.semantics.level != value
                             {
                                 entry.semantics.level = value;
+                                self.bump_semantics_version();
                                 self.touch_paint(node);
                             }
                         }
@@ -747,6 +864,7 @@ impl super::UiTree {
                                 && entry.semantics.checked != value
                             {
                                 entry.semantics.checked = value;
+                                self.bump_semantics_version();
                                 self.touch_paint(node);
                             }
                         }

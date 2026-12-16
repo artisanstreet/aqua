@@ -8,7 +8,7 @@ use aqua_graph::{
     TextureHandle, TextureRef,
 };
 
-use crate::raster::{over, Layer, Pixel, Placement};
+use crate::raster::{over, Canvas, Layer, Pixel, Placement};
 use crate::sample::blend;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +134,12 @@ impl Textures {
         self.textures.get(&handle)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (TextureHandle, &RefTexture)> {
+        self.textures
+            .iter()
+            .map(|(&handle, texture)| (handle, texture))
+    }
+
     pub fn len(&self) -> usize {
         self.textures.len()
     }
@@ -192,13 +198,14 @@ pub fn draw_glyphs(
 }
 
 pub(crate) fn draw_mask_glyphs(
-    layer: &mut Layer,
+    layer: &mut impl Canvas,
     atlas: &RefTexture,
     instances: &[GlyphInstance],
     tone: ToneCurve,
     subpixel: bool,
     ink: Option<&aqua_graph::TextInk>,
 ) {
+    let (width, height) = layer.size();
     for glyph in instances {
         let clip = glyph.clip.unwrap_or(NO_CLIP);
         let [r, g, b, a] = glyph.color.to_gpu();
@@ -208,8 +215,8 @@ pub(crate) fn draw_mask_glyphs(
             glyph.texels.w / glyph.bounds.w.max(1.0e-4),
             glyph.texels.h / glyph.bounds.h.max(1.0e-4),
         );
-        for y in pixel_span(glyph.bounds.y, glyph.bounds.bottom(), layer.height) {
-            for x in pixel_span(glyph.bounds.x, glyph.bounds.right(), layer.width) {
+        for y in pixel_span(glyph.bounds.y, glyph.bounds.bottom(), height) {
+            for x in pixel_span(glyph.bounds.x, glyph.bounds.right(), width) {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let local_x = ((px - glyph.bounds.x) * scale.0)
                     .floor()
@@ -222,7 +229,7 @@ pub(crate) fn draw_mask_glyphs(
                     (glyph.texels.y + local_y) as i64,
                 );
                 let clip = clip_cover(clip, px, py);
-                let index = y * layer.width + x;
+                let index = y * width + x;
                 let (color, luminance) = ink.map_or((color, luminance), |ink| {
                     let sampled = ink.sample(px, py, color[3]);
                     (sampled, premultiplied_luminance(sampled))
@@ -230,15 +237,20 @@ pub(crate) fn draw_mask_glyphs(
                 if subpixel {
                     let mask = [0, 1, 2].map(|c| tone.alpha(coverage[c], luminance) * clip);
                     let strongest = mask[0].max(mask[1]).max(mask[2]);
-                    let old = layer.pixels[index];
-                    layer.pixels[index] = std::array::from_fn(|c| {
-                        let weight = if c == 3 { strongest } else { mask[c] };
-                        color[c] * weight + old[c] * (1.0 - color[3] * weight)
-                    });
+                    let old = layer.read(index);
+                    layer.write(
+                        index,
+                        std::array::from_fn(|c| {
+                            let weight = if c == 3 { strongest } else { mask[c] };
+                            color[c] * weight + old[c] * (1.0 - color[3] * weight)
+                        }),
+                    );
                 } else {
                     let weight = tone.alpha(coverage[0], luminance) * clip;
-                    layer.pixels[index] =
-                        over(color.map(|channel| channel * weight), layer.pixels[index]);
+                    layer.write(
+                        index,
+                        over(color.map(|channel| channel * weight), layer.read(index)),
+                    );
                 }
             }
         }

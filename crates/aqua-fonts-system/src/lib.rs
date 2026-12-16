@@ -10,6 +10,11 @@ use skrifa::{FontRef, MetadataProvider};
 
 #[cfg(target_os = "macos")]
 mod coretext;
+#[cfg(windows)]
+mod dwrite;
+#[cfg(any(target_os = "macos", windows))]
+#[path = "segment_icu.rs"]
+pub mod segment;
 mod discovery;
 #[cfg(target_os = "linux")]
 mod fontconfig;
@@ -162,6 +167,8 @@ pub struct FontDatabase {
     records: Vec<Record>,
     fingerprints: HashMap<ID, Option<FaceFingerprint>>,
     configured: Vec<(Generic, Vec<String>)>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pending: Option<std::thread::JoinHandle<Self>>,
 }
 
 pub fn read_cache_file(path: impl AsRef<Path>) -> Option<Vec<u8>> {
@@ -330,6 +337,8 @@ impl FontDatabase {
             records: Vec::new(),
             fingerprints: HashMap::new(),
             configured: Vec::new(),
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            pending: None,
         }
     }
 
@@ -339,7 +348,96 @@ impl FontDatabase {
         database
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn prefetch_system(&mut self) {
+        if self.pending.is_none() && self.records.is_empty() {
+            self.pending = std::thread::Builder::new()
+                .name("aqua-fonts".into())
+                .spawn(Self::system)
+                .ok();
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn load_platform_family(&mut self, family: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        let paths = coretext::family_files(family);
+        #[cfg(target_os = "linux")]
+        let paths = fontconfig::family_files(family);
+        #[cfg(windows)]
+        let paths = dwrite::family_files(family);
+        let mut loaded = false;
+        for path in paths {
+            let already = self
+                .records
+                .iter()
+                .any(|record| matches!(&record.info.source, Source::File(known) if *known == path));
+            if !already && self.load_file(&path).is_ok() {
+                loaded = true;
+            }
+        }
+        loaded
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn load_platform_generic(&mut self, generic: Generic) -> bool {
+        #[cfg(windows)]
+        {
+            let mut loaded = false;
+            for name in dwrite::generic_lead_families(generic) {
+                if self.load_platform_family(name) {
+                    loaded = true;
+                    break;
+                }
+            }
+            return loaded;
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            #[cfg(target_os = "macos")]
+            let faces = coretext::generic_lead_faces(generic);
+            #[cfg(target_os = "linux")]
+            let faces = fontconfig::generic_lead_faces(generic);
+            let mut loaded = false;
+            for face in &faces {
+                let path = face.path();
+                let already = self.records.iter().any(
+                    |record| matches!(&record.info.source, Source::File(known) if known == path),
+                );
+                if !already && self.load_file(path).is_ok() {
+                    loaded = true;
+                }
+            }
+            let families = self.families_of(&faces);
+            if !families.is_empty() {
+                if let Some((_, existing)) = self
+                    .configured
+                    .iter_mut()
+                    .find(|(kind, _)| *kind == generic)
+                {
+                    for name in families {
+                        if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
+                            existing.push(name);
+                        }
+                    }
+                } else {
+                    self.configured.push((generic, families));
+                }
+                return true;
+            }
+            loaded
+        }
+    }
+
     pub fn load_system(&mut self) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(worker) = self.pending.take()
+            && self.records.is_empty()
+            && let Ok(database) = worker.join()
+        {
+            *self = database;
+            return;
+        }
         let found = discovery::discover();
         for path in &found.files {
             let _ = self.load_file(path);

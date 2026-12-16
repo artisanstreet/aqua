@@ -21,6 +21,7 @@ serde = "1"
 futures-lite = "2"
 async-io = "2"
 async-channel = "2"
+async-executor = "1"
 rustix = { version = "1", features = ["fs"] }
 url = "2"
 

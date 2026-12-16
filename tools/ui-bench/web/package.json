@@ -1,0 +1,16 @@
+{
+  "name": "service-activity",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@11.13.0",
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "electron": "45.7.0",
+    "tsrs": "7.1.0-rc.4",
+    "vite-plus": "1.10.0"
+  }
+}

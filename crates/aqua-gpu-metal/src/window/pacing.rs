@@ -264,6 +264,7 @@ impl Pacer {
         self.last_shown = None;
     }
 
+    #[cfg(target_os = "macos")]
     pub(super) fn has_feedback(&self) -> bool {
         self.frames > 0 || self.discarded > 0
     }

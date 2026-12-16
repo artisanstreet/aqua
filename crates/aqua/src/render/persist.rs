@@ -116,5 +116,5 @@ pub fn spawn_prewarm(fonts: SharedFonts, styles: Vec<TextStyle>) -> Option<JoinH
 
 pub fn start_text_services(fonts: &SharedFonts) -> Option<JoinHandle<usize>> {
     attach_fallback_index(fonts);
-    spawn_prewarm(fonts.clone(), prewarm_styles())
+    None
 }

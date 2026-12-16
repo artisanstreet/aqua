@@ -249,7 +249,7 @@ pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaErr
         || !height.is_finite()
         || width.ceil() > MAX_IMAGE_DIM as f32
         || height.ceil() > MAX_IMAGE_DIM as f32
-        || width.ceil() as u64 * height.ceil() as u64 * 4 > max_decoded
+        || width.ceil() as u64 * height.ceil() as u64 * 4 > max_bytes.min(64 * 1024 * 1024)
     {
         return Err(MediaError::OverBudget);
     }

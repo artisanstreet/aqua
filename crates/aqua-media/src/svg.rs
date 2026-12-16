@@ -122,7 +122,7 @@ pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::
                         || height > embedded_limits.max_embedded_dim
                         || pixels > embedded_limits.max_embedded_pixels
                         || remaining
-                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
                                 bytes.checked_sub(decoded_bytes)
                             })
                             .is_err()

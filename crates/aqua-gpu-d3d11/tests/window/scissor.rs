@@ -146,9 +146,10 @@ fn damage_limited(preference: AdapterPreference, label: &str) {
     for step in 1..16u32 {
         let plan = scene(extent, 220.0, step);
         backend.wait_for_frame_slot(id).unwrap();
-        let region = backend.repaint_region(id, &[PATCH]).unwrap();
+        let damage = backend.incremental_present().then_some(PATCH);
+        let region = backend.repaint_region(id, damage.as_slice()).unwrap();
         backend
-            .execute_damaged(&plan, &FrameInputs::new(id), &[PATCH])
+            .execute_damaged(&plan, &FrameInputs::new(id), damage.as_slice())
             .unwrap();
         let actual = backend.read_surface(id).unwrap().rgba8;
         let expected = reference(&plan);

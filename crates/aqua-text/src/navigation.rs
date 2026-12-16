@@ -1,8 +1,14 @@
 use std::ops::Range;
+#[cfg(not(any(target_os = "macos", windows)))]
+use std::sync::LazyLock;
 
 #[cfg(not(any(target_os = "macos", windows)))]
-use icu_segmenter::{options::WordBreakInvariantOptions, WordSegmenter};
+use icu_segmenter::{options::WordBreakInvariantOptions, WordSegmenter, WordSegmenterBorrowed};
 use unicode_segmentation::UnicodeSegmentation as _;
+
+#[cfg(not(any(target_os = "macos", windows)))]
+static WORD_SEGMENTER: LazyLock<WordSegmenterBorrowed<'static>> =
+    LazyLock::new(|| WordSegmenter::new_dictionary(WordBreakInvariantOptions::default()));
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WordBehavior {
@@ -64,9 +70,7 @@ fn word_breaks(text: &str) -> Vec<usize> {
     #[cfg(any(target_os = "macos", windows))]
     let mut breaks = aqua_fonts_system::segment::word_breaks(text);
     #[cfg(not(any(target_os = "macos", windows)))]
-    let mut breaks: Vec<usize> = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default())
-        .segment_str(text)
-        .collect();
+    let mut breaks: Vec<usize> = WORD_SEGMENTER.segment_str(text).collect();
     for (offset, character) in text.char_indices() {
         if splits_word(text, offset, character) {
             breaks.push(offset);

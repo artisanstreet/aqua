@@ -1,9 +1,11 @@
 use std::ops::Range;
+#[cfg(not(any(target_os = "macos", windows)))]
+use std::sync::LazyLock;
 
 #[cfg(not(any(target_os = "macos", windows)))]
 use icu_segmenter::options::LineBreakOptions;
 #[cfg(not(any(target_os = "macos", windows)))]
-use icu_segmenter::LineSegmenter;
+use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
 use crate::shape::{Cluster, ShapedParagraph};
@@ -17,9 +19,12 @@ pub(crate) fn break_opportunities(text: &str, offset: usize) -> Vec<usize> {
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
+static LINE_SEGMENTER: LazyLock<LineSegmenterBorrowed<'static>> =
+    LazyLock::new(|| LineSegmenter::new_dictionary(LineBreakOptions::default()));
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(crate) fn break_opportunities(text: &str, offset: usize) -> Vec<usize> {
-    let segmenter = LineSegmenter::new_dictionary(LineBreakOptions::default());
-    segmenter
+    LINE_SEGMENTER
         .segment_str(text)
         .map(|position| position + offset)
         .collect()
@@ -510,5 +515,45 @@ mod tests {
         let rtl_order: Vec<usize> = placed_rtl.glyphs.iter().map(|g| g.cluster).collect();
         assert_eq!(rtl_order, vec![2, 1, 0]);
         assert_eq!(placed_rtl.glyphs[0].level, 1);
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    #[test]
+    fn cached_line_segmenter_matches_fresh_across_scripts_and_threads() {
+        let samples = [
+            ("The quick brown fox jumps over the lazy dog.", 0),
+            ("Hello, world! (foo-bar); 'can't' [a/b] 3.14 — end.", 7),
+            (
+                "こんにちは世界、日本語の改行テスト。你好世界，中文换行测试。",
+                13,
+            ),
+            ("ทุกสองสัปดาห์ภาษาไทยไม่มีช่องว่างระหว่างคำ", 21),
+        ];
+
+        let expected: Vec<Vec<usize>> = samples
+            .iter()
+            .map(|&(text, offset)| {
+                let fresh = LineSegmenter::new_dictionary(LineBreakOptions::default());
+                fresh.segment_str(text).map(|pos| pos + offset).collect()
+            })
+            .collect();
+
+        for _ in 0..4 {
+            for (&(text, offset), expected_breaks) in samples.iter().zip(&expected) {
+                assert_eq!(&break_opportunities(text, offset), expected_breaks);
+            }
+        }
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..8 {
+                        for (&(text, offset), expected_breaks) in samples.iter().zip(&expected) {
+                            assert_eq!(&break_opportunities(text, offset), expected_breaks);
+                        }
+                    }
+                });
+            }
+        });
     }
 }

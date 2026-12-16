@@ -830,12 +830,7 @@ struct Emitter {
 
 impl Emitter {
     fn written(&self, target: TextureRef) -> bool {
-        target == TextureRef::Surface
-            || self
-                .graph
-                .passes()
-                .iter()
-                .any(|pass| pass.writes.contains(&target))
+        target == TextureRef::Surface || self.graph.has_writer(target)
     }
 
     fn draw(&mut self, kind: PassKind, reads: Vec<TextureRef>, target: TextureRef) {

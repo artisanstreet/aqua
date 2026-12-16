@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 
 use aqua_core::{geometry::Rect, Oklch};
 
@@ -44,6 +45,8 @@ pub struct RenderGraph {
     resources: Vec<ResourceDesc>,
     passes: Vec<Pass>,
     extents: Vec<Option<Rect>>,
+    pass_index: PassIndex,
+    touched: HashMap<TextureRef, Vec<usize>>,
     merged: usize,
     slug_scratch: Vec<SlugInstance>,
 }
@@ -64,6 +67,8 @@ impl RenderGraph {
             resources: Vec::new(),
             passes: Vec::new(),
             extents: Vec::new(),
+            pass_index: PassIndex::default(),
+            touched: HashMap::new(),
             merged: 0,
             slug_scratch: Vec::new(),
         }
@@ -77,9 +82,24 @@ impl RenderGraph {
 
     pub fn push(&mut self, pass: Pass) {
         match batchable(&pass) {
-            true => self.merged += usize::from(place(&mut self.passes, &mut self.extents, pass)),
+            true => {
+                let before = self.passes.len();
+                let merged = place(
+                    &mut self.passes,
+                    &mut self.extents,
+                    &mut self.pass_index,
+                    pass,
+                );
+                self.merged += usize::from(merged);
+                if self.passes.len() > before {
+                    record_touched(&mut self.touched, before, &self.passes[before]);
+                }
+            }
             false => {
+                let index = self.passes.len();
                 self.extents.push(drawn_extent(&pass));
+                self.pass_index.record(index, &pass);
+                record_touched(&mut self.touched, index, &pass);
                 self.passes.push(pass);
             }
         }
@@ -215,12 +235,18 @@ impl RenderGraph {
         target: TextureRef,
         extent: Option<Rect>,
     ) {
-        self.passes.push(Pass::new(kind, reads, vec![target]));
+        let index = self.passes.len();
+        let pass = Pass::new(kind, reads, vec![target]);
+        self.pass_index.record(index, &pass);
+        record_touched(&mut self.touched, index, &pass);
+        self.passes.push(pass);
         self.extents.push(extent);
     }
 
     fn find_batch(&self, target: TextureRef, tag: Tag, extent: Option<Rect>) -> Option<usize> {
-        for (index, earlier) in self.passes.iter().enumerate().rev() {
+        let indices = self.touched.get(&target)?;
+        for &index in indices.iter().rev() {
+            let earlier = &self.passes[index];
             let same_target = earlier.writes.as_slice() == [target];
             if same_target
                 && earlier.load == LoadOp::Load
@@ -229,11 +255,10 @@ impl RenderGraph {
             {
                 return Some(index);
             }
-            let touches = earlier.writes.contains(&target) || earlier.reads.contains(&target);
             let disjoint = same_target
                 && !earlier.reads.contains(&target)
                 && matches!((self.extents[index], extent), (Some(a), Some(b)) if intersect(a, b).is_none());
-            if touches && !disjoint {
+            if !disjoint {
                 return None;
             }
         }
@@ -242,6 +267,10 @@ impl RenderGraph {
 
     pub fn passes(&self) -> &[Pass] {
         &self.passes
+    }
+
+    pub(crate) fn has_writer(&self, target: TextureRef) -> bool {
+        self.pass_index.last_writer.contains_key(&target)
     }
 
     pub fn extent_of(&self, reference: TextureRef) -> Option<Extent> {
@@ -611,33 +640,132 @@ fn grown(existing: Option<Rect>, added: Option<Rect>) -> Option<Rect> {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+struct PassIndex {
+    last_writer: HashMap<TextureRef, usize>,
+    last_reader: HashMap<TextureRef, usize>,
+    writers_of: HashMap<TextureRef, Vec<usize>>,
+}
+
+impl PassIndex {
+    fn record(&mut self, index: usize, pass: &Pass) {
+        for &write in &pass.writes {
+            self.last_writer.insert(write, index);
+            let writers = self.writers_of.entry(write).or_default();
+            if writers.last() != Some(&index) {
+                writers.push(index);
+            }
+        }
+        for &read in &pass.reads {
+            self.last_reader.insert(read, index);
+        }
+    }
+
+    fn record_absorbed_reads(&mut self, index: usize, reads: &[TextureRef]) {
+        for &read in reads {
+            self.last_reader
+                .entry(read)
+                .and_modify(|last| *last = (*last).max(index))
+                .or_insert(index);
+        }
+    }
+}
+
+fn record_touched(touched: &mut HashMap<TextureRef, Vec<usize>>, index: usize, pass: &Pass) {
+    for &tex in pass.writes.iter().chain(&pass.reads) {
+        let list = touched.entry(tex).or_default();
+        if list.last() != Some(&index) {
+            list.push(index);
+        }
+    }
+}
+
+fn mergeable_kind(kind: &PassKind) -> bool {
+    matches!(
+        kind,
+        PassKind::Instanced { .. }
+            | PassKind::Shadows { .. }
+            | PassKind::Glyphs { .. }
+            | PassKind::Images { .. }
+            | PassKind::Slug { .. }
+    )
+}
+
 fn merge_target(
     result: &[Pass],
     extents: &[Option<Rect>],
+    index: &PassIndex,
     pass: &Pass,
     extent: Option<Rect>,
 ) -> Option<usize> {
-    for (index, earlier) in result.iter().enumerate().rev() {
-        if same_batch(earlier, pass) {
-            return Some(index);
+    if !mergeable_kind(&pass.kind) {
+        return None;
+    }
+    let [target] = pass.writes.as_slice() else {
+        for (i, earlier) in result.iter().enumerate().rev() {
+            if same_batch(earlier, pass) {
+                return Some(i);
+            }
+            if !independent(earlier, pass) && !spatially_disjoint(earlier, extents[i], pass, extent)
+            {
+                return None;
+            }
         }
-        if !independent(earlier, pass) && !spatially_disjoint(earlier, extents[index], pass, extent)
+        return None;
+    };
+
+    let mut min_index = 0usize;
+    for &read in &pass.reads {
+        if read != *target
+            && let Some(&writer) = index.last_writer.get(&read)
         {
+            min_index = min_index.max(writer + 1);
+        }
+    }
+    if let Some(&reader) = index.last_reader.get(target) {
+        let bound = if result[reader].writes.as_slice() == [*target] {
+            reader
+        } else {
+            reader + 1
+        };
+        min_index = min_index.max(bound);
+    }
+
+    let writers = index.writers_of.get(target)?;
+    for &i in writers.iter().rev() {
+        if i < min_index {
+            break;
+        }
+        let earlier = &result[i];
+        if same_batch(earlier, pass) {
+            return Some(i);
+        }
+        if !independent(earlier, pass) && !spatially_disjoint(earlier, extents[i], pass, extent) {
             return None;
         }
     }
     None
 }
 
-fn place(passes: &mut Vec<Pass>, extents: &mut Vec<Option<Rect>>, pass: Pass) -> bool {
+fn place(
+    passes: &mut Vec<Pass>,
+    extents: &mut Vec<Option<Rect>>,
+    pass_index: &mut PassIndex,
+    pass: Pass,
+) -> bool {
     let extent = drawn_extent(&pass);
-    match merge_target(passes, extents, &pass, extent) {
+    match merge_target(passes, extents, pass_index, &pass, extent) {
         Some(index) => {
             extents[index] = grown(extents[index], extent);
+            if matches!(pass.kind, PassKind::Images { .. }) {
+                pass_index.record_absorbed_reads(index, &pass.reads);
+            }
             absorb(&mut passes[index], pass);
             true
         }
         None => {
+            let index = passes.len();
+            pass_index.record(index, &pass);
             passes.push(pass);
             extents.push(extent);
             false
@@ -648,8 +776,9 @@ fn place(passes: &mut Vec<Pass>, extents: &mut Vec<Option<Rect>>, pass: Pass) ->
 fn merge_passes(passes: Vec<Pass>) -> Vec<Pass> {
     let mut result = Vec::with_capacity(passes.len());
     let mut extents = Vec::with_capacity(passes.len());
+    let mut pass_index = PassIndex::default();
     passes.into_iter().for_each(|pass| {
-        place(&mut result, &mut extents, pass);
+        place(&mut result, &mut extents, &mut pass_index, pass);
     });
     result
 }
@@ -661,30 +790,84 @@ fn allocate(
 ) -> (Vec<TransientTexture>, u64, u64) {
     let mut order: Vec<(TransientId, Lifetime)> = lives.iter().map(|(id, l)| (*id, *l)).collect();
     order.sort_by_key(|(id, life)| (life.first, id.0));
-    let mut placed: Vec<(Lifetime, u64, u64)> = Vec::new();
-    let mut textures = Vec::new();
-    let mut naive = 0;
+
+    let mut active: BinaryHeap<Reverse<(usize, u64, u64)>> = BinaryHeap::new();
+    let mut free: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut free_by_len: BTreeMap<(u64, u64), ()> = BTreeMap::new();
+    let mut heap_end: u64 = 0;
+    let mut max_heap: u64 = 0;
+    let mut textures = Vec::with_capacity(order.len());
+    let mut naive: u64 = 0;
+
     for (id, life) in order {
+        while let Some(&Reverse((last, offset, size))) = active.peek() {
+            if last >= life.first {
+                break;
+            }
+            active.pop();
+            let mut start = offset;
+            let mut end = offset + size;
+            if let Some((&prev_start, &prev_end)) = free.range(..=start).next_back()
+                && prev_end == start
+            {
+                free.remove(&prev_start);
+                free_by_len.remove(&(prev_end - prev_start, prev_start));
+                start = prev_start;
+            }
+            if let Some(next_end) = free.remove(&end) {
+                free_by_len.remove(&(next_end - end, end));
+                end = next_end;
+            }
+            if end == heap_end {
+                heap_end = start;
+            } else {
+                free.insert(start, end);
+                free_by_len.insert((end - start, start), ());
+            }
+        }
+
         let desc = graph.resources[id.0 as usize];
         let size = align_up(
             desc.extent.texels() * desc.format.bytes_per_texel(),
             alignment,
         );
         naive += size;
-        let mut taken: Vec<(u64, u64)> = placed
-            .iter()
-            .filter(|(other, _, _)| other.overlaps(life))
-            .map(|(_, offset, size)| (*offset, *size))
-            .collect();
-        taken.sort();
-        let mut candidate = 0;
-        for (start, length) in taken {
-            if candidate + size <= start {
-                break;
+
+        let candidate = if size == 0 {
+            0
+        } else {
+            let max_free = free_by_len.keys().next_back().map_or(0, |&(len, _)| len);
+            let chosen = if max_free >= size {
+                free.iter()
+                    .find(|&(&start, &end)| end - start >= size)
+                    .map(|(&start, &end)| (start, end))
+            } else {
+                None
+            };
+            match chosen {
+                Some((start, end)) => {
+                    free.remove(&start);
+                    free_by_len.remove(&(end - start, start));
+                    let remainder_start = start + size;
+                    if remainder_start < end {
+                        free.insert(remainder_start, end);
+                        free_by_len.insert((end - remainder_start, remainder_start), ());
+                    }
+                    start
+                }
+                None => {
+                    let start = heap_end;
+                    heap_end += size;
+                    start
+                }
             }
-            candidate = candidate.max(align_up(start + length, alignment));
+        };
+
+        if size > 0 {
+            max_heap = max_heap.max(candidate + size);
+            active.push(Reverse((life.last, candidate, size)));
         }
-        placed.push((life, candidate, size));
+
         textures.push(TransientTexture {
             id,
             extent: desc.extent,
@@ -693,12 +876,7 @@ fn allocate(
         });
     }
     textures.sort_by_key(|texture| texture.id);
-    let heap = placed
-        .iter()
-        .map(|(_, offset, size)| offset + size)
-        .max()
-        .unwrap_or(0);
-    (textures, heap, naive)
+    (textures, max_heap, naive)
 }
 
 fn ensure_surface_clear(passes: &mut Vec<Pass>, clear: Oklch) {
@@ -744,29 +922,45 @@ fn derive_barriers(
 ) -> Vec<Barrier> {
     let mut state: HashMap<TextureRef, ResourceState> = HashMap::new();
     state.insert(TextureRef::Surface, ResourceState::Present);
-    let overlaps = |a: &TransientTexture, b: &TransientTexture| {
-        a.heap_offset < b.heap_offset + b.bytes() && b.heap_offset < a.heap_offset + a.bytes()
-    };
     let mut starting: Vec<Vec<&TransientTexture>> = vec![Vec::new(); passes.len()];
-    for texture in textures {
-        if let Some(life) = lives.get(&texture.id)
-            && let Some(slot) = starting.get_mut(life.first)
-        {
-            slot.push(texture);
+    let mut ending: Vec<Vec<(usize, &TransientTexture)>> = vec![Vec::new(); passes.len()];
+    for (order, texture) in textures.iter().enumerate() {
+        if let Some(life) = lives.get(&texture.id) {
+            if let Some(slot) = starting.get_mut(life.first) {
+                slot.push(texture);
+            }
+            if let Some(slot) = ending.get_mut(life.last) {
+                slot.push((order, texture));
+            }
         }
     }
+    let mut retired: BTreeMap<u64, (u64, TransientId, usize, usize)> = BTreeMap::new();
+    let mut to_remove: Vec<u64> = Vec::new();
     for (index, pass) in passes.iter_mut().enumerate() {
         let mut barriers = Vec::new();
         for texture in starting[index].iter().copied() {
-            let predecessor = textures
-                .iter()
-                .filter(|other| other.id != texture.id && overlaps(texture, other))
-                .filter_map(|other| lives.get(&other.id).map(|l| (other, *l)))
-                .filter(|(_, life)| life.last < index)
-                .max_by_key(|(_, life)| life.last);
-            if let Some((other, _)) = predecessor {
+            let bytes = texture.bytes();
+            if bytes == 0 {
+                continue;
+            }
+            let start = texture.heap_offset;
+            let end = start + bytes;
+            let mut best: Option<(usize, usize, TransientId)> = None;
+            if let Some((_, &(seg_end, seg_id, seg_last, seg_order))) =
+                retired.range(..start).next_back()
+                && seg_end > start
+            {
+                best = Some((seg_last, seg_order, seg_id));
+            }
+            for (_, &(_, seg_id, seg_last, seg_order)) in retired.range(start..end) {
+                let candidate = (seg_last, seg_order, seg_id);
+                if best.is_none_or(|prev| (candidate.0, candidate.1) > (prev.0, prev.1)) {
+                    best = Some(candidate);
+                }
+            }
+            if let Some((_, _, before)) = best {
                 barriers.push(Barrier::Alias {
-                    before: other.id,
+                    before,
                     after: texture.id,
                 });
                 state.insert(TextureRef::Transient(texture.id), ResourceState::Undefined);
@@ -794,6 +988,44 @@ fn derive_barriers(
             }
         }
         pass.barriers = barriers;
+
+        for &(order, texture) in &ending[index] {
+            let bytes = texture.bytes();
+            if bytes == 0 {
+                continue;
+            }
+            let start = texture.heap_offset;
+            let end = start + bytes;
+            let mut left_piece = None;
+            let mut right_piece = None;
+            to_remove.clear();
+            if let Some((&seg_start, &(seg_end, seg_id, seg_last, seg_order))) =
+                retired.range(..start).next_back()
+                && seg_end > start
+            {
+                to_remove.push(seg_start);
+                left_piece = Some((seg_start, (start, seg_id, seg_last, seg_order)));
+                if seg_end > end {
+                    right_piece = Some((end, (seg_end, seg_id, seg_last, seg_order)));
+                }
+            }
+            for (&seg_start, &(seg_end, seg_id, seg_last, seg_order)) in retired.range(start..end) {
+                to_remove.push(seg_start);
+                if seg_end > end {
+                    right_piece = Some((end, (seg_end, seg_id, seg_last, seg_order)));
+                }
+            }
+            for key in to_remove.drain(..) {
+                retired.remove(&key);
+            }
+            if let Some((k, v)) = left_piece {
+                retired.insert(k, v);
+            }
+            retired.insert(start, (end, texture.id, index, order));
+            if let Some((k, v)) = right_piece {
+                retired.insert(k, v);
+            }
+        }
     }
     let surface = state
         .get(&TextureRef::Surface)

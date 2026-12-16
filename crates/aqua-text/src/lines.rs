@@ -1,6 +1,8 @@
 use std::ops::Range;
 
+#[cfg(not(target_os = "macos"))]
 use icu_segmenter::options::LineBreakOptions;
+#[cfg(not(target_os = "macos"))]
 use icu_segmenter::LineSegmenter;
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
@@ -9,6 +11,12 @@ use crate::style::{TextAlign, WrapMode};
 
 const FIT_EPSILON: f32 = 0.001;
 
+#[cfg(target_os = "macos")]
+pub(crate) fn break_opportunities(text: &str, offset: usize) -> Vec<usize> {
+    aqua_fonts_system::segment::line_breaks(text, offset)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn break_opportunities(text: &str, offset: usize) -> Vec<usize> {
     let segmenter = LineSegmenter::new_dictionary(LineBreakOptions::default());
     segmenter

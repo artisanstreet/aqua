@@ -10,6 +10,9 @@ use skrifa::{FontRef, MetadataProvider};
 
 #[cfg(target_os = "macos")]
 mod coretext;
+#[cfg(target_os = "macos")]
+#[path = "segment_macos.rs"]
+pub mod segment;
 mod discovery;
 #[cfg(target_os = "linux")]
 mod fontconfig;

@@ -1,0 +1,82 @@
+export CARGO_TARGET_DIR := justfile_directory() / "target"
+
+default:
+    just --list
+
+clients: assets
+    cargo build --release --locked -p aqua-bench
+    cargo build --release --locked -p gpui-bench
+    cargo build --release --locked -p tauri-bench
+    cargo build --release --locked --manifest-path rune/Cargo.toml --target-dir rune/target
+
+build: clients web
+    cargo build --release --locked -p ui-bench
+
+build-presentation:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export CARGO_TARGET_DIR="$PWD/target/presentation"
+    source_dir="$CARGO_TARGET_DIR/fakeland"
+    mkdir -p "$source_dir"
+    IFS=$'\t' read -r manifest source < <(
+        cargo metadata --locked --format-version 1 --filter-platform "$(rustc --print host-tuple)" |
+            jq -er '.packages[] | select(.name == "fakeland") | [.manifest_path, .source] | @tsv'
+    )
+    checkout=$(git -C "$(dirname "$manifest")" rev-parse --show-toplevel)
+    git -C "$checkout" archive "${source##*#}" | tar -xf - -C "$source_dir"
+    sed -i '/^\[package\]$/a workspace = "../.."' "$source_dir"/crates/*/Cargo.toml
+    patch --batch --fuzz=0 -d "$source_dir" -p1 < capture/presentation.patch
+    grep -Fvx "source = \"$source\"" Cargo.lock > "$CARGO_TARGET_DIR/Cargo.lock"
+    cargo --config capture/config.toml build --frozen --release -p ui-bench
+    cargo --config capture/config.toml test --frozen --release -p ui-bench -p scene
+
+assets:
+    mkdir -p target
+    cd web && pnpm install --frozen-lockfile
+    cargo run --quiet --locked -p scene > target/layout.json
+    cd web && pnpm exec tsrs
+    cd web && pnpm exec vp build --base ./ --outDir ../target/web --emptyOutDir
+    cd web && pnpm exec install-electron
+    cd web && pnpm exec vp pack src/electron.ts --format cjs --deps.never-bundle electron --deps.always-bundle effect --out-dir ../target/host --minify
+    mkdir -p target/electron
+
+web: assets
+    rsync -a --delete --exclude=default_app.asar web/node_modules/electron/dist/ target/electron/
+    cp -a target/web target/electron/resources/app
+    cp target/host/electron.cjs target/electron/resources/app
+    printf '%s\n' '{"name":"service-activity","version":"0.1.0","main":"electron.cjs"}' > target/electron/resources/app/package.json
+
+build-macos: clients
+    #!/usr/bin/env bash
+    set -euo pipefail
+    mkdir -p target/mac/stock target/mac/capture
+    cp -p target/release/{aqua,gpui,tauri}-bench rune/target/release/rune-bench target/mac/stock/
+    rsync -a --delete --exclude=default_app.asar web/node_modules/electron/dist/ target/electron/
+    app=target/electron/Electron.app/Contents/Resources/app
+    mkdir -p "$app"
+    rsync -a --delete target/web/ "$app/"
+    cp target/host/electron.cjs "$app/"
+    printf '%s\n' '{"name":"service-activity","version":"0.1.0","main":"electron.cjs"}' > "$app/package.json"
+    rsync -a --delete target/electron/Electron.app/ target/mac/capture/Electron.app/
+    xcrun clang -fobjc-arc -O2 -Wall -Werror -mmacosx-version-min=14.4 -c macos/src/capture.m -o target/mac/capture.o
+    object="$PWD/target/mac/capture-$(shasum target/mac/capture.o | cut -c1-12).o"
+    cp target/mac/capture.o "$object"
+    frameworks=-Wl,-framework,ScreenCaptureKit,-framework,CoreMedia,-framework,CoreVideo,-framework,ImageIO,-framework,Cocoa,-framework,CoreGraphics
+    xcrun clang -bundle "$object" "$frameworks" -o target/mac/capture/Electron.app/Contents/Resources/app/capture.node
+    link=(-C "link-arg=$object" -C "link-arg=$frameworks")
+    for name in aqua gpui tauri; do
+        cargo rustc --release --locked -p "$name-bench" -- "${link[@]}"
+        cp -p "target/release/$name-bench" target/mac/capture/
+    done
+    cargo rustc --release --locked --manifest-path rune/Cargo.toml --target-dir rune/target -- "${link[@]}"
+    cp -p rune/target/release/rune-bench target/mac/capture/
+    cargo build --release --locked -p ui-bench-macos
+
+bench-macos *args: build-macos
+    target/release/ui-bench-macos {{args}}
+
+bench *args: build
+    target/release/ui-bench {{args}}
+
+test:
+    cargo test --locked -p ui-bench -p scene -p ui-bench-macos

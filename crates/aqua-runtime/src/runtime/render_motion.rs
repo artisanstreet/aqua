@@ -108,7 +108,10 @@ impl Runtime {
     }
 
     pub fn set_selection_background(&mut self, background: Option<aqua_core::BackgroundPaint>) {
-        self.selection_background = background;
+        if self.selection_background != background {
+            self.selection_background = background;
+            self.mark_selection_backgrounds_dirty();
+        }
     }
 
     pub fn set_selection_ink(&mut self, ink: Option<aqua_core::Hsla>) {

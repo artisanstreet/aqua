@@ -55,6 +55,7 @@ impl Runtime {
                 .is_some_and(|record| matches!(record.kind, NodeKind::Text(_)))
             {
                 self.sync_text_runs_for(Some(*node));
+                self.mark_background_node_dirty(*node);
             }
         }
         let expected = fragments
@@ -113,6 +114,7 @@ impl Runtime {
                     if let Some(entry) = self.text_runs.remove(&node) {
                         self.runs.lock().remove(entry.run);
                     }
+                    self.evict_text_background(node);
                     self.native_paint_revisions.remove(&node);
                 }
                 self.cached_scene.splice(range, replacement);
@@ -130,6 +132,7 @@ impl Runtime {
                     matches!(item, DisplayItem::Text { .. }).then_some(key.node())
                 })
                 .collect();
+            self.rebuild_cached_background_nodes();
             self.scene_structure = Some(self.tree.structure_epoch());
             self.cached_version = Some(version);
             self.frame_work.tree_scene_ops_emitted += items.len();

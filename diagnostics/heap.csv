@@ -1,0 +1,11 @@
+program,grid,launch,live_allocations,live_bytes
+aqua,empty,1,60524,10690305
+aqua,empty,2,60552,10681265
+gpui,empty,1,35798,9049392
+gpui,empty,2,35651,9044560
+aqua,fixed,1,63065,14088609
+aqua,fixed,2,63143,14095985
+aqua,full,1,73115,15365441
+aqua,full,2,73066,15341857
+gpui,full,1,35665,12663312
+gpui,full,2,35647,12663952

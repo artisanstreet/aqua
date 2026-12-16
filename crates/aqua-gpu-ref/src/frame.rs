@@ -288,6 +288,7 @@ impl<'a> Frame<'a> {
                 source_origin,
                 dest_origin,
                 size,
+                ..
             } => {
                 let source = self.read(
                     *pass

@@ -23,11 +23,11 @@ pub use paint::{
     Image, PaintCommand, Quad, Shadow, SlugList, SlugRun,
 };
 pub use plan::{
-    Barrier, Blend, ColorMatrix, CompiledShader, Coverage, CustomPassSpec, CustomShaderId, Extent,
-    FilterParams, FramePlan, GlyphInstance, Gradient, GradientStop, ImageInstance, ImageMask,
-    LoadOp, Pass, PassKind, QuadInstance, ResourceState, ShaderId, ShadowCast, ShadowInstance,
-    SolidColor, SolidInstance, SpecConstant, TextureFormat, TextureHandle, TextureRef, TransientId,
-    TransientTexture,
+    Barrier, Blend, ColorMatrix, CompiledShader, CopySampling, Coverage, CustomPassSpec,
+    CustomShaderId, Extent, FilterParams, FramePlan, GlyphInstance, Gradient, GradientStop,
+    ImageInstance, ImageMask, LoadOp, Pass, PassKind, QuadInstance, ResourceState, ShaderId,
+    ShadowCast, ShadowInstance, SolidColor, SolidInstance, SpecConstant, TextureFormat,
+    TextureHandle, TextureRef, TransientId, TransientTexture,
 };
 pub use slug::{SlugInstance, SlugShimmer};
 pub use tone::ToneCurve;

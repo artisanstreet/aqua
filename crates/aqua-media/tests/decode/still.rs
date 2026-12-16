@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use aqua_media::decode::still::{dimensions, sniff, MAX_DETAIL_PIXELS};
+use aqua_media::decode::still::{decode_still_reader, dimensions, sniff, MAX_DETAIL_PIXELS};
 use aqua_media::decode::{
     decode_bytes, decode_still, DecodedImage, Detail, MediaError, StillFormat,
 };
@@ -132,6 +132,39 @@ fn a_decode_that_would_not_fit_the_budget_is_refused_before_resizing() {
         decode_still(&wide, Detail::STANDARD, 2048 * 512 * 4 - 1).unwrap_err(),
         MediaError::OverBudget
     );
+}
+
+#[test]
+fn file_previews_reject_unknown_data_before_loading_the_rest_of_the_file() {
+    use aqua_media::decode::{reader_format, ReaderFormat};
+    let mut unknown = Cursor::new(vec![1; 256 * 1024]);
+    assert_eq!(
+        reader_format(&mut unknown),
+        Err(MediaError::UnsupportedFormat)
+    );
+    let svg = b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+    for source in [svg.as_slice(), AVIF, HEIC] {
+        let mut input = Cursor::new(source);
+        assert_eq!(reader_format(&mut input).unwrap(), ReaderFormat::Buffered);
+        assert_eq!(input.position(), 0);
+    }
+}
+
+#[test]
+fn a_bitmap_with_a_large_gap_before_its_pixels_still_decodes_at_preview_size() {
+    let offset = 128 * 1024 * 1024;
+    let mut bytes = vec![0; offset + 4];
+    let header = bmp_header(1, 1);
+    bytes[..header.len()].copy_from_slice(&header);
+    let length = u32::try_from(bytes.len()).unwrap();
+    bytes[2..6].copy_from_slice(&length.to_le_bytes());
+    bytes[10..14].copy_from_slice(&u32::try_from(offset).unwrap().to_le_bytes());
+    bytes[offset..].copy_from_slice(&[17, 41, 203, 0]);
+    let still = decode_still(&bytes, Detail::SMALLEST, 4).unwrap();
+    assert_eq!(still.image.pixel_at(0, 0).unwrap(), [203, 41, 17, 255]);
+    let streamed =
+        decode_still_reader(Cursor::new(&bytes), StillFormat::Bmp, Detail::SMALLEST, 4).unwrap();
+    assert_eq!(streamed.image.pixel_at(0, 0).unwrap(), [203, 41, 17, 255]);
 }
 
 #[test]

@@ -182,13 +182,34 @@ fn clipped_layers(content: PaintCommand) -> usize {
 
 #[test]
 fn rounded_clips_layer_only_content_that_crosses_their_curves() {
-    assert_eq!(clipped_layers(quad_with(rect(20.0, 16.0, 10.0, 10.0), 0.0)), 0);
-    assert_eq!(clipped_layers(quad_with(rect(9.0, 9.0, 10.0, 10.0), 0.0)), 0);
-    assert_eq!(clipped_layers(quad_with(rect(4.0, 4.0, 56.0, 40.0), 12.0)), 0);
-    assert_eq!(clipped_layers(quad_with(rect(50.0, 34.0, 10.0, 10.0), 0.0)), 0);
-    assert_eq!(clipped_layers(quad_with(rect(5.0, 5.0, 10.0, 10.0), 0.0)), 1);
-    assert_eq!(clipped_layers(quad_with(rect(4.0, 4.0, 56.0, 40.0), 8.0)), 1);
-    assert_eq!(clipped_layers(quad_with(rect(0.0, 0.0, 64.0, 64.0), 12.0)), 1);
+    assert_eq!(
+        clipped_layers(quad_with(rect(20.0, 16.0, 10.0, 10.0), 0.0)),
+        0
+    );
+    assert_eq!(
+        clipped_layers(quad_with(rect(9.0, 9.0, 10.0, 10.0), 0.0)),
+        0
+    );
+    assert_eq!(
+        clipped_layers(quad_with(rect(4.0, 4.0, 56.0, 40.0), 12.0)),
+        0
+    );
+    assert_eq!(
+        clipped_layers(quad_with(rect(50.0, 34.0, 10.0, 10.0), 0.0)),
+        0
+    );
+    assert_eq!(
+        clipped_layers(quad_with(rect(5.0, 5.0, 10.0, 10.0), 0.0)),
+        1
+    );
+    assert_eq!(
+        clipped_layers(quad_with(rect(4.0, 4.0, 56.0, 40.0), 8.0)),
+        1
+    );
+    assert_eq!(
+        clipped_layers(quad_with(rect(0.0, 0.0, 64.0, 64.0), 12.0)),
+        1
+    );
 }
 
 #[test]
@@ -805,6 +826,25 @@ fn fading_subpixel_text_draws_over_a_copy_of_its_backdrop() {
         (instances[0].opacity, instances[0].blend),
         (0.5, Blend::Over)
     );
+}
+
+#[test]
+fn fading_text_only_expands_damage_where_the_layer_blurs_its_backdrop() {
+    let mut commands = fading_card(Coverage::Subpixel);
+    let glass = rect(4.0, 4.0, 5.0, 5.0);
+    commands.insert(
+        3,
+        PaintCommand::BackdropBlur(BackdropBlur {
+            bounds: glass,
+            radius: 2.0,
+            corner_radius: 0.0,
+            mask: None,
+        }),
+    );
+    let plan = plan(&commands);
+    let text = rect(2.0, 2.0, 1.0, 1.0);
+    assert_eq!(plan.repaint_bounds(text), text);
+    assert_eq!(plan.repaint_bounds(rect(6.0, 6.0, 1.0, 1.0)), glass);
 }
 
 #[test]

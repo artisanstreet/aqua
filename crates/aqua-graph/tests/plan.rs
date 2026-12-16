@@ -53,6 +53,7 @@ fn rounded_layer_snapshot_is_reconstructed_in_full() {
     let mut plan = plan_paint(extent, Oklch::BLACK, &[]).unwrap();
     let mut copy = Pass::clear(TextureRef::Transient(TransientId(0)), Oklch::TRANSPARENT);
     copy.kind = PassKind::Copy {
+        sampling: aqua_graph::CopySampling::Region,
         source_origin: [200, 150],
         dest_origin: [0, 0],
         size: Extent {

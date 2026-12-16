@@ -4,12 +4,57 @@ pub mod still;
 pub use still::{decode_still, Detail, Still, StillFormat};
 
 use std::collections::VecDeque;
+use std::io::{BufRead, Read, Seek};
+use std::sync::Arc;
 
 use aqua_core::id::{ImageId, RawId};
 use aqua_core::scene::LAYER_MAX_GENERATION;
 
 pub const MAX_IMAGE_DIM: u32 = 8192;
 pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderFormat {
+    Still(StillFormat),
+    Animation(animation::AnimationFormat),
+    Buffered,
+}
+
+pub fn reader_format(reader: &mut (impl BufRead + Seek)) -> Result<ReaderFormat, MediaError> {
+    use animation::AnimationFormat;
+    let io = |error: std::io::Error| MediaError::Decode(format!("read image header: {error}"));
+    let mut header = Vec::with_capacity(1024);
+    reader
+        .by_ref()
+        .take(1024)
+        .read_to_end(&mut header)
+        .map_err(io)?;
+    reader.rewind().map_err(io)?;
+    let format = match still::sniff(&header) {
+        Some(StillFormat::Gif) => ReaderFormat::Animation(AnimationFormat::Gif),
+        Some(StillFormat::WebP) if animation::is_animated(&header) => {
+            ReaderFormat::Animation(AnimationFormat::WebP)
+        }
+        Some(StillFormat::Png) => {
+            let animated =
+                image::codecs::png::PngDecoder::with_limits(&mut *reader, still::decoder_limits())
+                    .and_then(|decoder| decoder.is_apng())
+                    .map_err(|error| MediaError::Decode(error.to_string()))?;
+            reader.rewind().map_err(io)?;
+            if animated {
+                ReaderFormat::Animation(AnimationFormat::Png)
+            } else {
+                ReaderFormat::Still(StillFormat::Png)
+            }
+        }
+        Some(StillFormat::Avif | StillFormat::Heic) => ReaderFormat::Buffered,
+        None if is_svg(&header) || header.get(4..8) == Some(b"ftyp") => ReaderFormat::Buffered,
+        None if header.is_empty() => return Err(MediaError::Empty),
+        None => return Err(MediaError::UnsupportedFormat),
+        Some(still) => ReaderFormat::Still(still),
+    };
+    Ok(format)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaError {
@@ -18,7 +63,6 @@ pub enum MediaError {
     Decode(String),
     DimensionsTooLarge(u32, u32),
     TooManyPixels(u64),
-    SourceTooLarge(usize),
     OverBudget,
     UnknownImage,
     StaleHandle,
@@ -41,13 +85,6 @@ impl std::fmt::Display for MediaError {
                 write!(f, "media: dimensions {w}x{h} exceed the cap")
             }
             MediaError::TooManyPixels(n) => write!(f, "media: {n} pixels exceed the cap"),
-            MediaError::SourceTooLarge(n) => {
-                write!(
-                    f,
-                    "media: {n} source bytes exceed {}",
-                    still::MAX_SOURCE_BYTES
-                )
-            }
             MediaError::OverBudget => write!(f, "media: cache budget exceeded"),
             MediaError::UnknownImage => write!(f, "media: unknown image handle"),
             MediaError::StaleHandle => write!(f, "media: stale image handle"),
@@ -62,7 +99,7 @@ impl std::error::Error for MediaError {}
 pub struct DecodedImage {
     width: u32,
     height: u32,
-    pixels: Vec<u8>,
+    pixels: Arc<[u8]>,
 }
 
 pub fn pixel_count(width: u32, height: u32) -> Result<usize, MediaError> {
@@ -89,7 +126,24 @@ impl DecodedImage {
         Ok(Self {
             width,
             height,
-            pixels: pixels.into_boxed_slice().into_vec(),
+            pixels: Arc::from(pixels),
+        })
+    }
+
+    pub fn from_shared_rgba(
+        width: u32,
+        height: u32,
+        pixels: Arc<[u8]>,
+    ) -> Result<Self, MediaError> {
+        if pixel_count(width, height)? * 4 != pixels.len() {
+            return Err(MediaError::Decode(
+                "RGBA byte length does not match image dimensions".into(),
+            ));
+        }
+        Ok(Self {
+            width,
+            height,
+            pixels,
         })
     }
 
@@ -103,6 +157,14 @@ impl DecodedImage {
 
     pub fn pixels(&self) -> &[u8] {
         &self.pixels
+    }
+
+    pub fn into_pixels(self) -> Vec<u8> {
+        self.pixels.to_vec()
+    }
+
+    pub fn shared_pixels(&self) -> Arc<[u8]> {
+        Arc::clone(&self.pixels)
     }
 
     pub fn pixel_at(&self, x: u32, y: u32) -> Option<[u8; 4]> {
@@ -133,13 +195,29 @@ pub fn is_gif(bytes: &[u8]) -> bool {
     matches!(image::guess_format(bytes), Ok(image::ImageFormat::Gif))
 }
 
-pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaError> {
+pub fn decode_svg_preview(bytes: &[u8], detail: Detail) -> Result<Still, MediaError> {
+    let tree = svg_tree(bytes)?;
+    let size = tree.size();
+    let source = (
+        (size.width() * 2.0).ceil() as u32,
+        (size.height() * 2.0).ceil() as u32,
+    );
+    let (width, height) = detail.fit(source);
+    let image = raster_svg(&tree, width, height)?;
+    Ok(Still { image, source })
+}
+
+fn svg_tree(bytes: &[u8]) -> Result<resvg::usvg::Tree, MediaError> {
     if bytes.len() > 32 * 1024 * 1024 {
         return Err(MediaError::OverBudget);
     }
     let options = resvg::usvg::Options::default();
-    let tree = resvg::usvg::Tree::from_data(bytes, &options)
-        .map_err(|error| MediaError::Decode(error.to_string()))?;
+    resvg::usvg::Tree::from_data(bytes, &options)
+        .map_err(|error| MediaError::Decode(error.to_string()))
+}
+
+pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaError> {
+    let tree = svg_tree(bytes)?;
     let width = tree.size().width() * 2.0;
     let height = tree.size().height() * 2.0;
     if !width.is_finite()
@@ -150,11 +228,22 @@ pub fn decode_svg(bytes: &[u8], max_bytes: u64) -> Result<DecodedImage, MediaErr
     {
         return Err(MediaError::OverBudget);
     }
-    let mut pixmap = tiny_skia::Pixmap::new(width as u32, height as u32)
+    raster_svg(&tree, width as u32, height as u32)
+}
+
+fn raster_svg(
+    tree: &resvg::usvg::Tree,
+    width: u32,
+    height: u32,
+) -> Result<DecodedImage, MediaError> {
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)
         .ok_or_else(|| MediaError::Decode("zero-sized image".into()))?;
     resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(2.0, 2.0),
+        tree,
+        tiny_skia::Transform::from_scale(
+            width as f32 / tree.size().width(),
+            height as f32 / tree.size().height(),
+        ),
         &mut pixmap.as_mut(),
     );
     let (width, height) = (pixmap.width(), pixmap.height());
@@ -339,7 +428,7 @@ impl MediaCache {
         slot.image = DecodedImage {
             width: 0,
             height: 0,
-            pixels: Vec::new(),
+            pixels: Arc::from([]),
         };
         if let Some(next) = next_generation(slot.generation) {
             slot.generation = next;

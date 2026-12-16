@@ -68,3 +68,29 @@ fn packed_bytes_do_not_discount_the_gpu_upload() {
     ));
     assert_eq!(app.gpu_image_bytes(), 0);
 }
+
+#[test]
+fn byte_aligned_monochrome_mask_expands_into_single_arc_with_exact_pixels() {
+    let mask = MonochromeImage::from_fn(8, 2, INK, |x, y| (x + y) % 2 == 0).unwrap();
+    let mut expected = Vec::with_capacity(8 * 2 * 4);
+    for y in 0..2 {
+        for x in 0..8 {
+            expected.extend_from_slice(&mask.pixel_at(x, y).unwrap());
+        }
+    }
+    let assets = ImageAssets::default();
+    let handle = assets.insert_monochrome(mask).unwrap();
+    let mut ui = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    ui.mount(|_| {
+        ui::Media::new(handle)
+            .style(Style::new().width(px(8.0)).height(px(2.0)))
+            .build()
+    })
+    .unwrap();
+    ui.set_viewport(8.0, 2.0, 1.0);
+    crate::support::frame(&mut ui, Instant::ZERO);
+    let mut app = ManagedUiApp::new(ui, assets);
+    let frames = app.synchronize_images(Instant::ZERO).unwrap();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].rgba.as_ref(), expected.as_slice());
+}

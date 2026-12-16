@@ -780,3 +780,56 @@ fn activation_fires_for_a_button_inside_a_scrolled_container() {
     );
     assert_eq!(fired.get(), 1);
 }
+
+#[test]
+fn keyed_drags_use_the_latest_handlers_until_release_or_an_incompatible_refresh() {
+    use aqua_reactive::Runtime;
+    use aqua_ui::{binding::View, element::ui};
+    let runtime = Runtime::new();
+    let mut tree = UiTree::new();
+    let mut view = View::new(runtime.create_scope(), tree.command_sink());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let content = |version, active: bool| {
+        let root = ui::Container::new()
+            .width(100.0)
+            .height(100.0)
+            .build()
+            .with_key("drag");
+        if !active {
+            return vec![root];
+        }
+        let moved = Rc::clone(&log);
+        let cancelled = Rc::clone(&log);
+        vec![root
+            .on_input(InputKind::PointerDown, EventPhase::Bubble, |_| {
+                InputResponse::capture()
+            })
+            .on_input(InputKind::PointerMove, EventPhase::Bubble, move |_| {
+                moved.borrow_mut().push(("move", version));
+                InputResponse::default()
+            })
+            .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
+                cancelled.borrow_mut().push(("cancel", version));
+                InputResponse::default()
+            })]
+    };
+    let root = view.set_content(&mut tree, content(1, true)).unwrap()[0];
+    tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+        .unwrap();
+    let down = || InputEvent::PointerDown(pointer(20.0, 20.0, 1), PointerButton::Primary);
+    dispatch_input(&mut tree, &down());
+    for version in 2..=3 {
+        view.set_content(&mut tree, content(version, true)).unwrap();
+        assert_eq!(tree.pointer_capture(0), Some(root));
+        dispatch_input(&mut tree, &InputEvent::PointerMove(pointer(340.0, 20.0, 1)));
+    }
+    dispatch_input(
+        &mut tree,
+        &InputEvent::PointerUp(pointer(340.0, 20.0, 0), PointerButton::Primary),
+    );
+    assert_eq!(tree.pointer_capture(0), None);
+    dispatch_input(&mut tree, &down());
+    view.set_content(&mut tree, content(4, false)).unwrap();
+    assert_eq!(&*log.borrow(), &[("move", 2), ("move", 3), ("cancel", 3)]);
+    assert_eq!(tree.pointer_capture(0), None);
+}

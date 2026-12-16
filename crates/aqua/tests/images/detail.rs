@@ -59,7 +59,7 @@ fn uploads(app: &mut ManagedUiApp, count: usize) -> Vec<(u32, u32)> {
                 .iter()
                 .map(|frame| (frame.width, frame.height)),
         );
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::yield_now();
     }
     frames
 }
@@ -92,6 +92,44 @@ fn a_still_is_decoded_for_the_size_it_is_shown_at_and_reports_its_source_size() 
 }
 
 #[test]
+fn a_preview_reads_detail_from_its_file_on_zoom_and_drops_the_file_on_release() {
+    use std::io::Write as _;
+    let assets = ImageAssets::adaptive(ImageAssetBudget::editor());
+    let mut source = tempfile::NamedTempFile::new().unwrap();
+    source.write_all(&png(3200, 400)).unwrap();
+    let path = source.path().to_owned();
+    let handle = assets.decode_preview_file_with_guard(source, ()).unwrap();
+    let mut app = shown(
+        assets.clone(),
+        &[(&handle, Rect::from_edges(0.0, 0.0, 1000.0, 125.0))],
+    );
+    assert_eq!(uploads(&mut app, 1)[0], (2048, 256));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while assets.stats().workers > 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the smaller preview finishes decoding"
+        );
+        std::thread::yield_now();
+    }
+    app.ui_mut().set_viewport(1000.0, 1000.0, 3.0);
+    support::frame(app.ui_mut(), Instant::from_nanos(1));
+    assert_eq!(uploads(&mut app, 1)[0], (3200, 400));
+    assert_eq!(assets.memory().encoded_bytes, 0);
+    assert!(path.try_exists().unwrap());
+    drop(app);
+    drop(handle);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while path.try_exists().unwrap() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the original is released after zoom"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn a_still_is_never_decoded_beyond_its_source() {
     let assets = ImageAssets::new(ImageAssetBudget::editor());
     let handle = assets.decode_preview(png(300, 200)).unwrap();
@@ -107,7 +145,7 @@ fn a_still_is_never_decoded_beyond_its_source() {
             .synchronize_images(Instant::from_nanos(1))
             .unwrap()
             .is_empty());
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::yield_now();
     }
 }
 
@@ -140,4 +178,61 @@ fn visible_stills_beyond_the_gpu_budget_are_decoded_smaller_instead_of_failing()
             }
         );
     }
+}
+
+#[test]
+fn adaptive_windows_share_display_space_and_recover_detail_after_a_sibling_leaves() {
+    let assets = ImageAssets::adaptive(ImageAssetBudget {
+        images: 1,
+        pending_bytes: 64,
+        decoded_bytes: 128 * 1024,
+        gpu_bytes: 1024 * 1024,
+        gpu_images: 1,
+        ..ImageAssetBudget::editor()
+    });
+    let first = assets.decode_preview(png(1024, 1024)).unwrap();
+    let second = assets.decode_preview(png(1024, 1024)).unwrap();
+    let bounds = Rect::from_edges(0.0, 0.0, 800.0, 800.0);
+    let mut app = shown(assets.clone(), &[(&first, bounds), (&second, bounds)]);
+    let pair = uploads(&mut app, 2);
+    assert_eq!(pair, vec![(362, 362), (362, 362)]);
+    for handle in [&first, &second] {
+        assert_eq!(
+            handle.status(),
+            ImageStatus::Ready {
+                width: 1024,
+                height: 1024
+            }
+        );
+    }
+    assert_eq!(assets.stats().decoded_bytes, 0);
+    drop(app);
+    drop(second);
+    let mut app = shown(assets, &[(&first, bounds)]);
+    assert_eq!(uploads(&mut app, 1), vec![(512, 512)]);
+}
+
+#[test]
+fn oversized_vector_previews_rasterize_to_the_view_without_losing_their_aspect() {
+    let assets = ImageAssets::adaptive(ImageAssetBudget::editor());
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="32000" height="16000"><rect width="32000" height="16000" fill="red"/></svg>"#;
+    let handle = assets
+        .decode_preview(Arc::<[u8]>::from(svg.as_slice()))
+        .unwrap();
+    let mut app = shown(
+        assets,
+        &[(&handle, Rect::from_edges(0.0, 0.0, 512.0, 256.0))],
+    );
+    let mut frames = uploads(&mut app, 1);
+    if frames[0] != (512, 256) {
+        frames.extend(uploads(&mut app, 1));
+    }
+    assert_eq!(frames.last(), Some(&(512, 256)));
+    assert_eq!(
+        handle.status(),
+        ImageStatus::Ready {
+            width: 64000,
+            height: 32000
+        }
+    );
 }

@@ -11,8 +11,10 @@ static NEXT_IMAGE_INDEX: AtomicU32 = AtomicU32::new(0x8000_0000);
 
 mod application;
 mod monochrome;
+mod playback;
 mod spill;
 pub use application::ManagedUiApp;
+use aqua_media::decode::animation::stream::{Preview, Stream};
 use aqua_media::decode::Detail;
 pub use aqua_media::decode::{DecodedImage, MediaError};
 pub use monochrome::MonochromeImage;
@@ -192,13 +194,23 @@ enum Data {
     },
     Monochrome(Arc<MonochromeImage>),
     Animation(Arc<Animation>),
+    Stream(Arc<Stream>),
 }
 
 impl Data {
+    fn animation(animation: Animation) -> Self {
+        if animation.frames().len() == 1 {
+            Self::Still(Arc::new(animation.first().clone()))
+        } else {
+            Self::Animation(Arc::new(animation))
+        }
+    }
+
     fn animation_bytes(&self) -> u64 {
         match self {
             Self::VideoFrame { .. } => self.bytes(),
             Self::Animation(animation) => animation.bytes(),
+            Self::Stream(stream) => stream.bytes(),
             Self::Still(_) | Self::Monochrome(_) => 0,
         }
     }
@@ -220,6 +232,7 @@ impl Data {
                     (0..width).all(|x| image.pixel_at(x, y).is_some_and(|pixel| pixel[3] == 255))
                 })
             }
+            Self::Stream(_) => false,
             Self::Animation(animation) => animation.frames().iter().all(|frame| frame.is_opaque()),
         }
     }
@@ -229,21 +242,24 @@ impl Data {
             Self::Still(image) | Self::VideoFrame { image, .. } => image.pixels().len() as u64,
             Self::Monochrome(image) => image.bytes() as u64,
             Self::Animation(animation) => animation.bytes(),
+            Self::Stream(stream) => stream.bytes(),
         }
     }
     fn dimensions(&self, frame: usize) -> (u32, u32) {
         let image = match self {
             Self::Still(image) | Self::VideoFrame { image, .. } => image.as_ref(),
             Self::Monochrome(image) => return image.dimensions(),
+            Self::Stream(stream) => stream.poster().as_ref(),
             Self::Animation(animation) => return animation.frames()[frame].dimensions(),
         };
         (image.width(), image.height())
     }
     fn rgba(&self, frame: usize) -> Arc<[u8]> {
         match self {
-            Self::Still(image) | Self::VideoFrame { image, .. } => Arc::from(image.pixels()),
-            Self::Monochrome(image) => image.expand(image.ink).into(),
+            Self::Still(image) | Self::VideoFrame { image, .. } => image.shared_pixels(),
+            Self::Monochrome(image) => image.expand_arc(image.ink),
             Self::Animation(animation) => animation.frames()[frame].rgba(),
+            Self::Stream(stream) => Arc::from(stream.poster().pixels()),
         }
     }
 }
@@ -276,8 +292,14 @@ struct Decoded {
 }
 const RETIRE_MIN_BYTES: u64 = 256 * 1024;
 pub(crate) const RETIRE_IDLE: std::time::Duration = std::time::Duration::from_secs(2);
-enum Load {
+#[derive(Clone)]
+enum Input {
     Resident(Arc<[u8]>),
+    File(Arc<tempfile::NamedTempFile>),
+}
+
+enum Load {
+    Ready(Input),
     Disk,
 }
 struct DecodeJob {
@@ -305,7 +327,15 @@ static SPILL_STARTED: std::sync::LazyLock<Mutex<Option<SpillStarted>>> =
 static DECODE_STARTED: std::sync::LazyLock<Mutex<Option<DecodeStarted>>> =
     std::sync::LazyLock::new(|| Mutex::new(None));
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Admission {
+    Strict,
+    Adaptive,
+}
+
 struct State {
+    admission: Admission,
+    decoding_bytes: usize,
     queue: VecDeque<DecodeJob>,
     slots: HashMap<u32, Slot>,
     free: Vec<u32>,
@@ -361,15 +391,38 @@ impl Spiller {
 struct Extent {
     source: (u32, u32),
     decoded: (u32, u32),
-    settled: bool,
 }
 
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 impl State {
+    fn pressure(&self) -> bool {
+        self.admission == Admission::Adaptive
+            && (self.stats.decoded_bytes > self.budget.decoded_bytes
+                || self.stats.images > self.budget.images)
+    }
+
+    fn dequeue(&mut self) -> Option<DecodeJob> {
+        let job = self.queue.front()?;
+        let bytes = self
+            .decoding_bytes
+            .saturating_add(job.encoded.pending_bytes());
+        if self.admission == Admission::Adaptive
+            && self.decoding_bytes > 0
+            && bytes > self.budget.pending_bytes
+        {
+            return None;
+        }
+        self.decoding_bytes = bytes;
+        self.queue.pop_front()
+    }
+
     fn fits(&self, data: &Data) -> bool {
+        if self.admission == Admission::Adaptive {
+            return true;
+        }
         let total = self.stats.decoded_bytes.saturating_add(data.bytes());
         let animated = self.animation_bytes.saturating_add(data.animation_bytes());
         total.saturating_sub(animated.min(self.budget.animation_reserve))
@@ -417,7 +470,7 @@ impl State {
             .filter(|slot| slot.generation == id.raw().generation && slot.phase.is_some())
     }
     fn allocate(&mut self, phase: Phase, preview: bool) -> Result<ImageId, ImageAssetError> {
-        if self.stats.images >= self.budget.images {
+        if self.admission == Admission::Strict && self.stats.images >= self.budget.images {
             return Err(ImageAssetError::OverBudget);
         }
         let index = match self.free.pop() {
@@ -458,7 +511,7 @@ impl State {
         let phase = self.slot_mut(id)?.phase.take()?;
         if let Some(position) = self.queue.iter().position(|job| job.id == id) {
             let job = self.queue.remove(position).unwrap();
-            self.stats.pending_bytes -= job.encoded.len();
+            self.stats.pending_bytes -= job.encoded.pending_bytes();
         }
 
         if let Phase::Ready { data, .. } = phase {
@@ -489,7 +542,13 @@ impl ImageAssets {
     pub fn new(budget: ImageAssetBudget) -> Self {
         Self::spilling_to(budget, SpillConfig::default())
     }
+    pub fn adaptive(budget: ImageAssetBudget) -> Self {
+        Self::with_policy(budget, SpillConfig::default(), Admission::Adaptive)
+    }
     pub fn spilling_to(budget: ImageAssetBudget, spill: SpillConfig) -> Self {
+        Self::with_policy(budget, spill, Admission::Strict)
+    }
+    fn with_policy(budget: ImageAssetBudget, spill: SpillConfig, admission: Admission) -> Self {
         let subscribers = Arc::new(Mutex::new(Subscribers::default()));
         let weak = Arc::downgrade(&subscribers);
         let wake: crate::mailbox::Wake = Arc::new(move || {
@@ -510,6 +569,8 @@ impl ImageAssets {
             subscribers,
             observers: Rc::new(RefCell::new(Observers::default())),
             state: Arc::new(Mutex::new(State {
+                admission,
+                decoding_bytes: 0,
                 queue: VecDeque::new(),
                 slots: HashMap::new(),
                 free: Vec::new(),
@@ -652,39 +713,53 @@ impl ImageAssets {
         })
     }
     pub fn decode(&self, encoded: impl Into<Arc<[u8]>>) -> Result<ImageHandle, ImageAssetError> {
-        self.enqueue(encoded.into(), false, None)
+        self.enqueue(Input::Resident(encoded.into()), false, None)
     }
     pub fn decode_preview(
         &self,
         encoded: impl Into<Arc<[u8]>>,
     ) -> Result<ImageHandle, ImageAssetError> {
-        self.enqueue(encoded.into(), true, None)
+        self.enqueue(Input::Resident(encoded.into()), true, None)
     }
     pub fn decode_preview_with_guard(
         &self,
         encoded: impl Into<Arc<[u8]>>,
         guard: impl Send + 'static,
     ) -> Result<ImageHandle, ImageAssetError> {
-        self.enqueue(encoded.into(), true, Some(Box::new(guard)))
+        self.enqueue(Input::Resident(encoded.into()), true, Some(Box::new(guard)))
+    }
+    pub fn decode_preview_file_with_guard(
+        &self,
+        file: impl Into<Arc<tempfile::NamedTempFile>>,
+        guard: impl Send + 'static,
+    ) -> Result<ImageHandle, ImageAssetError> {
+        self.enqueue(Input::File(file.into()), true, Some(Box::new(guard)))
     }
     fn enqueue(
         &self,
-        encoded: Arc<[u8]>,
+        input: Input,
         preview: bool,
         guard: Option<Box<dyn Send>>,
     ) -> Result<ImageHandle, ImageAssetError> {
         let (id, start_worker) = {
             let mut state = lock(&self.state);
+            let encoded = match &input {
+                Input::Resident(bytes) => state.encoded_for(Arc::clone(bytes)),
+                Input::File(file) => spill::Encoded::file(Arc::clone(file)),
+            };
             if state.budget.workers == 0
-                || state.stats.pending_bytes.saturating_add(encoded.len())
-                    > state.budget.pending_bytes
+                || (state.admission == Admission::Strict
+                    && state
+                        .stats
+                        .pending_bytes
+                        .saturating_add(encoded.pending_bytes())
+                        > state.budget.pending_bytes)
             {
                 return Err(ImageAssetError::OverBudget);
             }
             let id = state.allocate(Phase::Pending, preview)?;
-            state.stats.pending_bytes += encoded.len();
-            let load = Load::Resident(Arc::clone(&encoded));
-            let encoded = state.encoded_for(encoded);
+            state.stats.pending_bytes += encoded.pending_bytes();
+            let load = Load::Ready(input);
             state.queue.push_back(DecodeJob {
                 id,
                 encoded,
@@ -723,6 +798,7 @@ impl ImageAssets {
     }
     fn retire(&self, id: ImageId) {
         let mut state = lock(&self.state);
+        let pressure = state.pressure();
         let Some(slot) = state.slot_mut(id) else {
             return;
         };
@@ -733,7 +809,7 @@ impl ImageAssets {
                     ..
                 }),
                 Some(_),
-            ) if data.bytes() >= RETIRE_MIN_BYTES => Some(data.bytes()),
+            ) if pressure || data.bytes() >= RETIRE_MIN_BYTES => Some(data.bytes()),
             _ => None,
         };
         if let Some(bytes) = retired {
@@ -815,7 +891,8 @@ impl ImageAssets {
                             ..
                         })
                     ) && slot.retention.is_some()
-                        && slot.ready_at.is_some_and(|at| at.elapsed() >= idle)
+                        && (state.pressure()
+                            || slot.ready_at.is_some_and(|at| at.elapsed() >= idle))
                 })
                 .map(|(index, slot)| {
                     ImageId::from_raw(RawId {
@@ -842,6 +919,7 @@ impl ImageAssets {
                 .budget
                 .pending_bytes
                 .saturating_sub(state.stats.pending_bytes);
+            let single = state.admission == Admission::Adaptive && state.stats.pending_bytes == 0;
             let Some(slot) = state.slot_mut(id) else {
                 return;
             };
@@ -860,9 +938,9 @@ impl ImageAssets {
             };
             let encoded = Arc::clone(&retention.encoded);
             let start_decoder = retention.start_decoder;
-            let load = match encoded.resident() {
-                Some(bytes) => Load::Resident(bytes),
-                None if encoded.len() <= room => Load::Disk,
+            let load = match encoded.ready() {
+                Some(input) => Load::Ready(input),
+                None if single || encoded.pending_bytes() <= room => Load::Disk,
                 None => {
                     state.revive_deferred = true;
                     return;
@@ -872,7 +950,7 @@ impl ImageAssets {
             slot.phase = Some(Phase::Pending);
             slot.detail = detail;
             state.stats.decoded_bytes -= released;
-            state.stats.pending_bytes += encoded.len();
+            state.stats.pending_bytes += encoded.pending_bytes();
             state.queue.push_back(DecodeJob {
                 id,
                 encoded,
@@ -891,21 +969,33 @@ impl ImageAssets {
             start_decoder(&self.state);
         }
     }
-    fn extent(&self, id: ImageId) -> Option<Extent> {
+    fn snapshot(&self, id: ImageId) -> (Option<Extent>, Option<Data>) {
         let state = lock(&self.state);
-        let slot = state.slot(id)?;
-        let retention = slot.retention.as_ref().filter(|_| slot.preview)?;
-        Some(Extent {
-            source: retention.source?,
-            decoded: (retention.width, retention.height),
-            settled: !matches!(slot.phase, Some(Phase::Pending)),
-        })
+        let Some(slot) = state.slot(id) else {
+            return (None, None);
+        };
+        let extent = slot
+            .retention
+            .as_ref()
+            .filter(|_| slot.preview)
+            .and_then(|retention| {
+                Some(Extent {
+                    source: retention.source?,
+                    decoded: (retention.width, retention.height),
+                })
+            });
+        let data = match &slot.phase {
+            Some(Phase::Ready { data, .. }) => Some(data.clone()),
+            _ => None,
+        };
+        (extent, data)
     }
     fn is_preview(&self, id: ImageId) -> bool {
         lock(&self.state).slot(id).is_some_and(|slot| slot.preview)
     }
-    fn budget(&self) -> ImageAssetBudget {
-        lock(&self.state).budget
+    fn policy(&self) -> (Admission, ImageAssetBudget) {
+        let state = lock(&self.state);
+        (state.admission, state.budget)
     }
     pub fn subscribe(&self, wake: crate::mailbox::Wake) -> ImageSubscription {
         let mut subscribers = self
@@ -923,13 +1013,11 @@ impl ImageAssets {
             subscribers: Arc::downgrade(&self.subscribers),
         }
     }
-    fn fail_upload(&self, id: ImageId, error: String) {
+    fn fail(&self, id: ImageId, error: ImageAssetError) {
         let wake = {
             let mut state = lock(&self.state);
             if let Some(slot) = state.slot_mut(id)
-                && let Some(Phase::Ready { data, .. }) = slot
-                    .phase
-                    .replace(Phase::Failed(ImageAssetError::Upload(error)))
+                && let Some(Phase::Ready { data, .. }) = slot.phase.replace(Phase::Failed(error))
             {
                 state.remove_data(&data);
                 state.revision = state.revision.wrapping_add(1);
@@ -939,6 +1027,13 @@ impl ImageAssets {
         if let Some(wake) = wake {
             wake();
         }
+    }
+}
+
+fn decode_failure(error: MediaError) -> ImageAssetError {
+    match error {
+        MediaError::OverBudget => ImageAssetError::OverBudget,
+        other => ImageAssetError::Decode(other.to_string()),
     }
 }
 
@@ -966,7 +1061,7 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
             let mut state = lock(shared);
             state.stats.workers -= 1;
             while let Some(job) = state.queue.pop_front() {
-                state.stats.pending_bytes -= job.encoded.len();
+                state.stats.pending_bytes -= job.encoded.pending_bytes();
                 if let Some(slot) = state.slot_mut(job.id) {
                     slot.phase = Some(Phase::Failed(ImageAssetError::Worker(error.to_string())));
                 }
@@ -981,22 +1076,24 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
 
 fn decode_worker(weak: Weak<Mutex<State>>) {
     loop {
-        let (job, limits, fonts) = {
+        let (job, limits, admission, fonts) = {
             let Some(shared) = weak.upgrade() else {
                 return;
             };
             let mut state = lock(&shared);
-            let Some(job) = state.queue.pop_front() else {
+            let Some(job) = state.dequeue() else {
                 state.stats.workers -= 1;
                 return;
             };
-            (job, state.budget, state.fonts.clone())
+            (job, state.budget, state.admission, state.fonts.clone())
         };
-        let budget = limits.decoded_bytes;
-        let whole = |data| Decoded { data, source: None };
+        let budget = match admission {
+            Admission::Strict => limits.decoded_bytes,
+            Admission::Adaptive => aqua_media::decode::still::MAX_DETAIL_PIXELS * 4,
+        };
         let loaded = match &job.load {
-            Load::Resident(bytes) => Ok(Arc::clone(bytes)),
-            Load::Disk => job.encoded.bytes(),
+            Load::Ready(input) => Ok(input.clone()),
+            Load::Disk => job.encoded.read(),
         };
         let encoded = match loaded {
             Ok(encoded) => encoded,
@@ -1022,47 +1119,93 @@ fn decode_worker(weak: Weak<Mutex<State>>) {
         if let Some(callback) = callback {
             callback(job.id);
         }
-        let result = if aqua_media::decode::is_svg(&encoded) {
-            let source = match &fonts {
-                Some(fonts) => aqua_text::svg::outline_text(&encoded, &mut fonts.lock()),
-                None => std::borrow::Cow::Borrowed(&encoded[..]),
-            };
-            aqua_media::decode::decode_svg(&source, budget)
-                .map(|image| whole(Data::Still(Arc::new(image))))
-                .map_err(|error| ImageAssetError::Decode(error.to_string()))
-        } else if job.preview && !aqua_media::decode::animation::is_animated(&encoded) {
-            aqua_media::decode::decode_still(&encoded, job.detail, budget)
-                .map(|still| Decoded {
-                    data: Data::Still(Arc::new(still.image)),
-                    source: Some(still.source),
-                })
-                .map_err(|error| ImageAssetError::Decode(error.to_string()))
-        } else {
-            let result = if job.preview {
-                Animation::preview(&encoded, budget.saturating_add(limits.animation_reserve))
-            } else {
-                decode_animation(
-                    &encoded,
-                    AnimationBudget {
-                        max_bytes: budget.min(64 * 1024 * 1024),
-                        ..Default::default()
-                    },
-                )
-                .map(Animation::from)
-            };
-            result
-                .map(|animation| {
-                    whole(if animation.frames().len() == 1 {
-                        Data::Still(Arc::new(animation.first().clone()))
-                    } else {
-                        Data::Animation(Arc::new(animation))
-                    })
-                })
-                .map_err(|error| ImageAssetError::Decode(error.to_string()))
-        };
+        let result = decode_input(encoded, &job, admission, budget, fonts.as_ref());
         if let Some(shared) = weak.upgrade() {
             complete(&shared, job.id, job.encoded, result);
         }
+    }
+}
+
+fn decode_input(
+    input: Input,
+    job: &DecodeJob,
+    admission: Admission,
+    budget: u64,
+    fonts: Option<&aqua_text::SharedFonts>,
+) -> Result<Decoded, ImageAssetError> {
+    use aqua_media::decode::{self, ReaderFormat};
+    use std::io::{BufReader, Read};
+    let whole = |data| Decoded { data, source: None };
+    let still = |still: decode::Still| Decoded {
+        data: Data::Still(Arc::new(still.image)),
+        source: Some(still.source),
+    };
+    let animation = |preview| {
+        whole(match preview {
+            Preview::Streaming(stream) => Data::Stream(Arc::new(stream)),
+            Preview::Short(animation) => Data::animation(animation.into()),
+        })
+    };
+    let encoded = match input {
+        Input::Resident(bytes) => bytes,
+        Input::File(file) => {
+            let source = file.reopen().map_err(|error| {
+                ImageAssetError::Spill(SpillFailure::new(SpillStep::Open, &error))
+            })?;
+            let mut reader = BufReader::new(source);
+            match decode::reader_format(&mut reader).map_err(decode_failure)? {
+                ReaderFormat::Still(format) => {
+                    return decode::still::decode_still_reader(reader, format, job.detail, budget)
+                        .map(still)
+                        .map_err(decode_failure);
+                }
+                ReaderFormat::Animation(format) => {
+                    return Preview::open_file(format, move || file.reopen())
+                        .map(animation)
+                        .map_err(decode_failure);
+                }
+                ReaderFormat::Buffered => {
+                    let mut bytes = Vec::new();
+                    reader.read_to_end(&mut bytes).map_err(|error| {
+                        ImageAssetError::Spill(SpillFailure::new(SpillStep::Read, &error))
+                    })?;
+                    bytes.into()
+                }
+            }
+        }
+    };
+    if decode::is_svg(&encoded) {
+        let source = match fonts {
+            Some(fonts) => aqua_text::svg::outline_text(&encoded, &mut fonts.lock()),
+            None => std::borrow::Cow::Borrowed(&encoded[..]),
+        };
+        if job.preview && admission == Admission::Adaptive {
+            decode::decode_svg_preview(&source, job.detail)
+                .map(still)
+                .map_err(decode_failure)
+        } else {
+            decode::decode_svg(&source, budget)
+                .map(|image| whole(Data::Still(Arc::new(image))))
+                .map_err(decode_failure)
+        }
+    } else if job.preview && !decode::animation::is_animated(&encoded) {
+        decode::decode_still(&encoded, job.detail, budget)
+            .map(still)
+            .map_err(decode_failure)
+    } else if job.preview {
+        Preview::open(encoded)
+            .map(animation)
+            .map_err(decode_failure)
+    } else {
+        decode_animation(
+            &encoded,
+            AnimationBudget {
+                max_bytes: budget.min(64 * 1024 * 1024),
+                ..Default::default()
+            },
+        )
+        .map(|animation| whole(Data::animation(animation.into())))
+        .map_err(decode_failure)
     }
 }
 
@@ -1168,7 +1311,7 @@ fn complete(
     encoded: Arc<spill::Encoded>,
     result: Result<Decoded, ImageAssetError>,
 ) {
-    let len = encoded.len();
+    let len = encoded.pending_bytes();
     let mut encoded = Some(encoded);
     let opaque = result
         .as_ref()
@@ -1176,6 +1319,7 @@ fn complete(
     let wake = {
         let mut state = lock(shared);
         state.stats.pending_bytes -= len;
+        state.decoding_bytes -= len;
         let revive = std::mem::take(&mut state.revive_deferred);
         let result = result.and_then(|decoded| {
             if state.fits(&decoded.data) {
@@ -1303,7 +1447,7 @@ impl ImageHandle {
                     .slot(self.id())
                     .and_then(|slot| slot.phase.as_ref()),
                 Some(Phase::Ready {
-                    data: Data::Animation(_),
+                    data: Data::Animation(_) | Data::Stream(_),
                     ..
                 })
             )

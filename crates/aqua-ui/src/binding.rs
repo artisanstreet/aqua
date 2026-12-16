@@ -2256,7 +2256,14 @@ fn apply_bindings(
     typography: (&TypoChain, &TypoChain),
 ) {
     let (typography, local_typography) = typography;
-    tree.clear_input_bindings(id);
+    tree.refresh_input_bindings(id, |kind, phase| {
+        bindings.iter().any(|binding| {
+            matches!(binding,
+                ElementBinding::OnInput { kind: next_kind, phase: next_phase, .. }
+                    if kind == *next_kind && phase == *next_phase
+            )
+        })
+    });
     tree.clear_canvas_prepaint(id);
     tree.clear_canvas_observer(id);
     tree.clear_canvas_painter(id);

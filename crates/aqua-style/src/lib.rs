@@ -138,6 +138,37 @@ pub struct Border {
     pub color: Oklch,
 }
 
+/// Default outer stroke for the two-color fallback focus ring (WCAG C40).
+///
+/// Paired with [`DEFAULT_FOCUS_RING_INNER`] so the focus indicator maintains at
+/// least a 3:1 contrast ratio on both light and dark backgrounds.
+pub const DEFAULT_FOCUS_RING_OUTER: Border = Border {
+    width: 2.0,
+    color: Oklch::new(0.18, 0.03, 260.0),
+};
+
+/// Default inner halo for the two-color fallback focus ring (WCAG C40).
+pub const DEFAULT_FOCUS_RING_INNER: Border = Border {
+    width: 1.0,
+    color: Oklch::new(0.98, 0.005, 260.0),
+};
+
+/// Policy for rendering a node's focus indicator.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum FocusRing {
+    /// Draw the default two-color fallback focus ring when keyboard focus is visible.
+    #[default]
+    Auto,
+    /// Draw an author-supplied focus ring instead of the default fallback.
+    Custom(Border),
+    /// Explicitly suppress the default focus ring.
+    ///
+    /// To avoid WCAG 2.2 Failure F78, only suppress the focus ring when an
+    /// alternative visible focus indicator is provided via `focus_visible_style`
+    /// (WCAG Technique G195).
+    None,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shadow {
     pub dx: f32,
@@ -221,7 +252,7 @@ pub struct Paint {
     pub hsla_border: Option<HslaBorder>,
     pub border_widths: Option<Insets>,
     pub border_dashed: bool,
-    pub focus_ring: Option<Border>,
+    pub focus_ring: FocusRing,
     pub shadow: Option<Shadow>,
     pub shadows: Vec<ShadowLayer>,
     pub hsla_shadows: Vec<HslaShadowLayer>,
@@ -334,7 +365,7 @@ pub struct Style {
     hsla_border: Option<Option<HslaBorder>>,
     border_widths: Option<Option<Insets>>,
     border_dashed: Option<bool>,
-    focus_ring: Option<Option<Border>>,
+    focus_ring: Option<FocusRing>,
     shadow: Option<Option<Shadow>>,
     shadows: Option<Vec<ShadowLayer>>,
     hsla_shadows: Option<Vec<HslaShadowLayer>>,
@@ -743,12 +774,18 @@ impl Style {
 
     #[must_use]
     pub const fn focus_ring(mut self, width: f32, color: Oklch) -> Self {
-        self.focus_ring = Some(Some(Border { width, color }));
+        self.focus_ring = Some(FocusRing::Custom(Border { width, color }));
         self
     }
 
+    /// Explicitly suppress the default focus ring.
+    ///
+    /// To avoid WCAG 2.2 Failure F78, only use `clear_focus_ring` when the
+    /// control provides an alternative visible focus indicator via
+    /// `focus_visible_style` (per WCAG Technique G195).
+    #[must_use]
     pub const fn clear_focus_ring(mut self) -> Self {
-        self.focus_ring = Some(None);
+        self.focus_ring = Some(FocusRing::None);
         self
     }
 

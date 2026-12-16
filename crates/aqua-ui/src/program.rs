@@ -336,7 +336,7 @@ pub(crate) fn apply(tree: &mut UiTree, update: PropertyUpdate) {
             "opacity"
         }
         PropertyValue::Background(value) => {
-            tree.apply_bound_style(node, |_, paint| paint.fill = Some(value));
+            tree.apply_bound_background(node, value);
             "background"
         }
         PropertyValue::TextColor(value) => {

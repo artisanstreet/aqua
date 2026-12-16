@@ -810,7 +810,10 @@ pub fn visual_bounds(tree: &UiTree, node: NodeId) -> Option<Rect> {
 }
 
 pub fn local_position(tree: &UiTree, node: NodeId, point: Point) -> Option<Point> {
-    let transform = tree.visual_transform(node)?;
+    unproject(tree.visual_transform(node)?, point)
+}
+
+pub(crate) fn unproject(transform: aqua_core::Transform2D, point: Point) -> Option<Point> {
     let determinant = transform.a * transform.d - transform.b * transform.c;
     if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
         return None;

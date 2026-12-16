@@ -343,7 +343,6 @@ pub struct Runtime {
     selection_background: Option<aqua_core::BackgroundPaint>,
     selection_ink: Option<aqua_core::Hsla>,
     motion_seen: Option<(u64, u64, u32, u32)>,
-    motion_keys: render_motion::MotionKeys,
     motion_sent: HashMap<aqua_motion::TrackId, Vec<(NodeId, f32)>>,
     tooltip_pending: Option<overlays::PendingTooltip>,
     tooltip_popup: Option<(NodeId, aqua_ui::overlay::OverlayId)>,
@@ -359,7 +358,7 @@ pub struct Runtime {
     viewport: Rect,
     scale: f32,
     scene_map: HashMap<SceneKey, NodeId>,
-    scene_order: Vec<SceneKey>,
+    scene_order: Vec<(SceneKey, NodeId)>,
     text_runs: HashMap<NodeId, TextEntry>,
     scene: Scene,
     chrome_regions: Option<DragRegions>,
@@ -489,7 +488,6 @@ impl Runtime {
             selection_background: None,
             selection_ink: None,
             motion_seen: None,
-            motion_keys: HashMap::new(),
             motion_sent: HashMap::new(),
             tooltip_pending: None,
             tooltip_popup: None,
@@ -1477,31 +1475,16 @@ impl Runtime {
             }
         } else {
             self.sync_cached_fills();
-            let mut grouped: HashMap<NodeId, Vec<(SceneKey, DisplayItem)>> = HashMap::new();
-            for (key, item) in dynamic {
-                grouped.entry(key.node()).or_default().push((key, item));
+            if dynamic.is_empty() && self.same_order(&self.cached_scene) {
+                for ((_, item), (_, id)) in self.cached_scene.iter().zip(&self.scene_order) {
+                    self.scene.update(*id, item.clone());
+                }
+                self.frame_work.scene_items_reconciled = self.cached_scene.len();
+            } else {
+                let items = self.interleave_dynamic(dynamic);
+                self.frame_work.scene_items_reconciled = items.len();
+                self.reconcile(items);
             }
-            let mut keyed = Vec::with_capacity(self.cached_scene.len() + dynamic_order.len());
-            for (key, item) in self.cached_scene.iter().cloned() {
-                let after = match matches!(item, DisplayItem::Text { .. }) {
-                    true => grouped
-                        .remove(&key.node())
-                        .map(|items| {
-                            let (after, before): (Vec<_>, Vec<_>) =
-                                items.into_iter().partition(|(key, _)| {
-                                    matches!(key, SceneKey::SelectionInkEnd { .. })
-                                });
-                            keyed.extend(before);
-                            after
-                        })
-                        .unwrap_or_default(),
-                    false => Vec::new(),
-                };
-                keyed.push((key, item));
-                keyed.extend(after);
-            }
-            self.frame_work.scene_items_reconciled = keyed.len();
-            self.reconcile(keyed);
             self.rebuild_fill_slots();
             self.tree.acknowledge_fills();
             self.dynamic_order = dynamic_order;
@@ -1876,7 +1859,6 @@ impl Runtime {
             self.tree
                 .trace_work(*node, aqua_ui::program::WorkStage::SceneRebuilt);
         }
-        self.motion_keys.clear();
         self.key_tree_items(items)
     }
 
@@ -1884,10 +1866,13 @@ impl Runtime {
         &mut self,
         items: Vec<(NodeId, DisplayItem)>,
     ) -> Vec<(SceneKey, DisplayItem)> {
-        let mut out = Vec::new();
-        let mut per_node: HashMap<NodeId, u32> = HashMap::new();
+        let mut out = Vec::with_capacity(items.len());
+        let mut counts = vec![0u32; items.len()];
+        let mut overflow = HashMap::<NodeId, u32>::new();
         for (node, item) in items {
-            let op = per_node.entry(node).or_insert(0);
+            let op = counts
+                .get_mut(node.raw().index as usize)
+                .unwrap_or_else(|| overflow.entry(node).or_default());
             let offset_slot = matches!(item, DisplayItem::PushTransform(_))
                 && self.tree.scroll_translate_op(node) == Some(*op);
             let key = match offset_slot {
@@ -1937,14 +1922,11 @@ impl Runtime {
                 }
                 other => other,
             };
-            if !offset_slot {
-                render_motion::note_motion_item(&mut self.motion_keys, node, key, &item);
-            }
-            let clip_text = self
+            let clip_text = matches!(item, DisplayItem::Text { .. }) && self
                 .tree
                 .get(node)
                 .is_some_and(|rec| matches!(&rec.kind, NodeKind::Text(t) if t.is_editable() || t.overflow.is_some()));
-            let clip = if clip_text && matches!(item, DisplayItem::Text { .. }) {
+            let clip = if clip_text {
                 self.text_rect(node)
             } else {
                 None
@@ -2735,46 +2717,80 @@ impl Runtime {
         out
     }
 
+    fn interleave_dynamic(
+        &self,
+        dynamic: Vec<(SceneKey, DisplayItem)>,
+    ) -> Vec<(SceneKey, DisplayItem)> {
+        if dynamic.is_empty() {
+            return self.cached_scene.clone();
+        }
+        let count = dynamic.len();
+        let mut grouped: HashMap<NodeId, Vec<(SceneKey, DisplayItem)>> = HashMap::new();
+        for (key, item) in dynamic {
+            grouped.entry(key.node()).or_default().push((key, item));
+        }
+        let mut keyed = Vec::with_capacity(self.cached_scene.len() + count);
+        for (key, item) in self.cached_scene.iter().cloned() {
+            let after = match matches!(item, DisplayItem::Text { .. }) {
+                true => grouped
+                    .remove(&key.node())
+                    .map(|items| {
+                        let (after, before): (Vec<_>, Vec<_>) = items
+                            .into_iter()
+                            .partition(|(key, _)| matches!(key, SceneKey::SelectionInkEnd { .. }));
+                        keyed.extend(before);
+                        after
+                    })
+                    .unwrap_or_default(),
+                false => Vec::new(),
+            };
+            keyed.push((key, item));
+            keyed.extend(after);
+        }
+        keyed
+    }
+
+    fn same_order(&self, items: &[(SceneKey, DisplayItem)]) -> bool {
+        self.scene_order.len() == items.len()
+            && self
+                .scene_order
+                .iter()
+                .zip(items)
+                .all(|((before, _), (after, _))| before == after)
+    }
+
     fn reconcile(&mut self, items: Vec<(SceneKey, DisplayItem)>) {
-        let scene = &mut self.scene;
-        let order: Vec<SceneKey> = items.iter().map(|(k, _)| *k).collect();
-        if order == self.scene_order
-            && order.len() == self.scene_map.len()
-            && order.iter().all(|k| self.scene_map.contains_key(k))
-        {
-            for (key, item) in items {
-                if let Some(id) = self.scene_map.get(&key).copied() {
-                    scene.update(id, item);
-                }
+        if self.same_order(&items) {
+            for ((_, item), (_, id)) in items.into_iter().zip(&self.scene_order) {
+                self.scene.update(*id, item);
             }
             return;
         }
-        let live: HashSet<_> = order.iter().copied().collect();
-        self.scene_order
-            .iter()
-            .filter(|key| !live.contains(*key))
-            .for_each(|key| {
-                if let Some(id) = self.scene_map.remove(key) {
-                    scene.remove(id);
-                }
-            });
+        let live: HashSet<_> = items.iter().map(|(key, _)| *key).collect();
+        for (key, id) in self.scene_order.drain(..) {
+            if !live.contains(&key) {
+                self.scene_map.remove(&key);
+                self.scene.remove(id);
+            }
+        }
         let mut ids = Vec::with_capacity(items.len());
+        self.scene_order.reserve(items.len());
         for (key, item) in items {
             let id = match self.scene_map.get(&key).copied() {
                 Some(id) => {
-                    scene.update(id, item);
+                    self.scene.update(id, item);
                     id
                 }
                 None => {
-                    let id = scene.insert(item);
+                    let id = self.scene.insert(item);
                     self.scene_map.insert(key, id);
                     id
                 }
             };
+            self.scene_order.push((key, id));
             ids.push(id);
         }
-        assert!(scene.set_order(&ids));
-        self.scene_order = order;
+        assert!(self.scene.set_order(&ids));
     }
 }
 

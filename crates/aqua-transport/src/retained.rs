@@ -198,14 +198,24 @@ fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fin
     }
 }
 
-fn fingerprint_commands(commands: &[PaintCommand]) -> (Fingerprint, Vec<Fingerprint>) {
+pub(crate) struct FingerprintedCommands<'a> {
+    commands: &'a [PaintCommand],
+    structure_hash: Fingerprint,
+    shader_params: Vec<Fingerprint>,
+}
+
+pub(crate) fn fingerprint_commands(commands: &[PaintCommand]) -> FingerprintedCommands<'_> {
     let mut h = Hasher128::default();
     let mut shaders = Vec::new();
     h.write_u64(commands.len() as u64);
     for command in commands {
         hash_command(command, &mut h, &mut shaders);
     }
-    (h.finish(), shaders)
+    FingerprintedCommands {
+        commands,
+        structure_hash: h.finish(),
+        shader_params: shaders,
+    }
 }
 
 fn shader_bytes(commands: &[PaintCommand]) -> usize {
@@ -277,19 +287,17 @@ impl RetainedPlan {
         clear: Oklch,
         tone: ToneCurve,
         limits: PlanLimits,
-        commands: &[PaintCommand],
+        input: &FingerprintedCommands<'_>,
     ) -> Option<&FramePlan> {
         let entry = self.entry.as_mut()?;
+        let commands = input.commands;
+        let shader_params = input.shader_params.as_slice();
         if entry.plan.extent != extent
             || entry.plan.clear != clear
             || entry.plan.text_tone != tone
             || entry.limits != limits
             || entry.command_count != commands.len()
-        {
-            return None;
-        }
-        let (structure_hash, shader_params) = fingerprint_commands(commands);
-        if entry.structure_hash != structure_hash
+            || entry.structure_hash != input.structure_hash
             || entry.shader_params.len() != shader_params.len()
         {
             return None;
@@ -326,7 +334,7 @@ impl RetainedPlan {
             for ((spec, planned), (before, after)) in cmd_specs
                 .into_iter()
                 .zip(pass_specs.iter_mut())
-                .zip(entry.shader_params.iter_mut().zip(&shader_params))
+                .zip(entry.shader_params.iter_mut().zip(shader_params))
             {
                 if before != after {
                     planned.params.clone_from(&spec.params);
@@ -337,13 +345,12 @@ impl RetainedPlan {
         Some(&entry.plan)
     }
 
-    pub fn store(
-        &mut self,
-        commands: &[PaintCommand],
-        plan: FramePlan,
-        limits: PlanLimits,
-    ) -> &FramePlan {
-        let (structure_hash, shader_params) = fingerprint_commands(commands);
+    pub fn store(&mut self, input: FingerprintedCommands<'_>, plan: FramePlan, limits: PlanLimits) {
+        let FingerprintedCommands {
+            commands,
+            structure_hash,
+            shader_params,
+        } = input;
         self.entry = Some(Entry {
             command_count: commands.len(),
             source_instances: source_instances(commands),
@@ -353,11 +360,6 @@ impl RetainedPlan {
             plan,
             limits,
         });
-        &self
-            .entry
-            .as_ref()
-            .expect("the retained plan was just stored")
-            .plan
     }
 
     pub fn bounded(&self) -> bool {

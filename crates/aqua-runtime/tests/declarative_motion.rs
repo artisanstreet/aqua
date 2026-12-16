@@ -397,6 +397,70 @@ fn frame_animation_moves_only_the_edge_that_moved_on_the_render_side() {
 }
 
 #[test]
+fn resizing_a_shadowed_fill_moves_both_layers_but_tints_only_the_fill() {
+    use aqua_ui::style::ShadowLayer;
+
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime.set_viewport(300.0, 200.0, 1.0);
+    let (wide, resize) = runtime.scope().signal(false);
+    runtime
+        .mount_reactive((wide,), |(wide,)| {
+            Container::new()
+                .style(
+                    Style::new()
+                        .axis(Axis::Column)
+                        .width(px(300.0))
+                        .height(px(200.0)),
+                )
+                .child(
+                    Container::new()
+                        .style(
+                            Style::new()
+                                .width(px(if wide { 200.0 } else { 100.0 }))
+                                .height(px(40.0))
+                                .shadows(vec![ShadowLayer {
+                                    dx: 2.0,
+                                    dy: 3.0,
+                                    blur: 4.0,
+                                    spread: 0.0,
+                                    inset: false,
+                                    color: Oklch::BLACK,
+                                }]),
+                        )
+                        .fill(if wide { blue() } else { red() })
+                        .animate(Animate::new().frame(FADE).fill(FADE))
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    let mut rig = Rig::new(runtime);
+    rig.app_frame(0.0);
+    resize.set(true);
+    rig.app_frame(1.0);
+    rig.render_only(1.5);
+    let widths = rig
+        .render
+        .scene()
+        .ordered()
+        .filter_map(|(_, item)| match item {
+            DisplayItem::Rect { bounds, .. } => Some(bounds.w),
+            DisplayItem::Shadow { bounds, layer, .. } => {
+                assert_eq!(layer.color, Oklch::BLACK);
+                Some(bounds.w)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(widths.len(), 2);
+    assert!((widths[0] - 150.0).abs() < 0.1);
+    assert_eq!(widths[0], widths[1]);
+    let fills = rig.fills();
+    assert_eq!(fills.len(), 1);
+    assert!((fills[0].l - red().lerp(blue(), 0.5).l).abs() < 1e-3);
+}
+
+#[test]
 fn translate_and_text_color_changes_are_presented_by_the_render_side() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime.set_viewport(300.0, 200.0, 1.0);

@@ -218,12 +218,12 @@ fn layer(rect: &PixelRect) -> vk::RectLayerKHR {
 }
 
 impl Gpu {
-    fn new(
+    fn from_device(
+        device: Arc<Device>,
         options: &WindowOptions,
         cache: Option<&[u8]>,
         compiler: &RuntimeCompiler,
     ) -> Result<Self, GpuError> {
-        let device = Device::create_presenting(&options.device).map_err(device_error)?;
         let mut renderer = SceneRenderer::new(&device, cache, options.scene, compiler.clone())?;
         renderer.warm(vk::Format::B8G8R8A8_UNORM)?;
         Ok(Self {
@@ -375,8 +375,32 @@ impl WindowBackend {
         options: WindowOptions,
         cache: Option<&[u8]>,
     ) -> Result<Self, GpuError> {
+        let device = Device::create_presenting(&options.device).map_err(device_error)?;
+        Self::from_device(device, options, cache)
+    }
+
+    pub fn when_hardware_available(
+        options: WindowOptions,
+        cache: Option<&[u8]>,
+    ) -> Result<Option<Self>, GpuError> {
+        let hardware = DeviceOptions {
+            preference: crate::hal::selection::AdapterPreference::Hardware,
+            ..options.device.clone()
+        };
+        match Device::create_presenting(&hardware) {
+            Ok(device) => Self::from_device(device, options, cache).map(Some),
+            Err(crate::hal::Error::NoAdapter { .. }) => Ok(None),
+            Err(error) => Err(device_error(error)),
+        }
+    }
+
+    fn from_device(
+        device: Arc<Device>,
+        options: WindowOptions,
+        cache: Option<&[u8]>,
+    ) -> Result<Self, GpuError> {
         let compiler = RuntimeCompiler::load(&options.compiler);
-        let gpu = Gpu::new(&options, cache, &compiler)?;
+        let gpu = Gpu::from_device(device, &options, cache, &compiler)?;
         Ok(Self {
             capabilities: describe(&gpu.device, gpu.renderer.custom_passes()),
             surfaces: HashMap::new(),
@@ -786,7 +810,8 @@ impl WindowBackend {
 
     fn recover_inner(&mut self) -> Result<RecoveryReport, GpuError> {
         let cache = self.pipeline_cache();
-        let gpu = Gpu::new(&self.options, cache.as_deref(), &self.compiler)?;
+        let device = Device::create_presenting(&self.options.device).map_err(device_error)?;
+        let gpu = Gpu::from_device(device, &self.options, cache.as_deref(), &self.compiler)?;
         let surfaces: Vec<(SurfaceId, WindowSurface)> = self.surfaces.drain().collect();
         self.pending.clear();
         let rebuilt = surfaces

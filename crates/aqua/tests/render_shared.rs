@@ -296,6 +296,10 @@ mod native {
 
     pub fn run() {
         #[cfg(target_os = "linux")]
+        unsafe {
+            std::env::set_var("AQUA_RENDERER", "vulkan");
+        }
+        #[cfg(target_os = "linux")]
         let Some(_session) = super::wayland::session("^aqua shared") else {
             return;
         };

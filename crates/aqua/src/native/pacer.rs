@@ -4,7 +4,7 @@ use aqua_gpu_vulkan::window::pacing::{FrameWait, PacerError, Presentation, Surfa
 use aqua_graph::Extent;
 use aqua_shell_wayland::{Presented, SurfaceLease};
 
-pub struct LeasePacer(pub SurfaceLease);
+pub struct LeasePacer(pub std::rc::Rc<SurfaceLease>);
 
 impl SurfacePacer for LeasePacer {
     fn before_present(&mut self, buffer: Extent) {

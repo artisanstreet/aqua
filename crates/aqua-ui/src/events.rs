@@ -1,4 +1,4 @@
-use crate::tree::{ActionEvent, ActionKind, NodeKind, UiTree};
+use crate::tree::{ActionEvent, ActionKind, NodeKind, UiTree, VisualSpace};
 use aqua_core::{
     DeletionUnit, Direction, EditCommand, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, Motion,
     NamedKey, NodeId, Point, PointerButton, Rect, ScrollDelta,
@@ -6,16 +6,20 @@ use aqua_core::{
 
 #[must_use]
 pub fn hit_test(tree: &UiTree, at: Point) -> Option<NodeId> {
+    tree.hit_at(at, || find_target(tree, at))
+}
+
+fn find_target(tree: &UiTree, at: Point) -> Option<NodeId> {
     for &portal in tree.portal_roots_in_paint_order().iter().rev() {
         if hit_test_excluded(tree, portal) {
             continue;
         }
-        if let Some(hit) = hit_node(tree, portal, at, None) {
+        if let Some(hit) = hit_node(tree, portal, at, None, VisualSpace::ROOT) {
             return Some(hit);
         }
     }
     let root = tree.root()?;
-    hit_node(tree, root, at, None)
+    hit_node(tree, root, at, None, VisualSpace::ROOT)
 }
 
 fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
@@ -33,37 +37,40 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
     }
 }
 
-fn hit_node(tree: &UiTree, id: NodeId, at: Point, clip: Option<Rect>) -> Option<NodeId> {
-    tree.rect(id)?;
-    let rec = tree.get(id)?;
-    if rec.hit_test_excluded {
+fn hit_node(
+    tree: &UiTree,
+    id: NodeId,
+    at: Point,
+    clip: Option<Rect>,
+    mut space: VisualSpace,
+) -> Option<NodeId> {
+    let record = tree.get(id)?;
+    if record.hit_test_excluded {
         return None;
     }
-    let clip = if tree.is_portal(id) { None } else { clip };
-    let clips = matches!(&rec.kind, NodeKind::Box(b) if b.paint_ref().clip)
-        || matches!(rec.kind, NodeKind::Scroll(_));
+    let bounds = record.bounds?;
+    let (transform, clips) = space.enter(record, bounds);
+    let local = Rect::from_edges(0.0, 0.0, bounds.w, bounds.h);
     let child_clip = if clips {
-        let rect = tree.visual_rect(id)?;
-        Some(clip.map_or(rect, |parent| parent.intersect(rect)))
+        let rect = local.transform(transform);
+        let visible = clip.map_or(rect, |parent| parent.intersect(rect));
+        if !visible.contains(at) {
+            return None;
+        }
+        Some(visible)
     } else {
         clip
     };
-    if child_clip.is_some_and(|clip| !clip.contains(at)) {
-        return None;
-    }
-    for &child in rec.children.iter().rev() {
-        if tree.is_portal(child) {
-            continue;
-        }
-        if let Some(hit) = hit_node(tree, child, at, child_clip) {
+    for &child in record.children.iter().rev() {
+        if !tree.is_portal(child)
+            && let Some(hit) = hit_node(tree, child, at, child_clip, space)
+        {
             return Some(hit);
         }
     }
-    let local = crate::input::local_position(tree, id, at)?;
-    let layout = tree.rect(id)?;
-    (Rect::from_edges(0.0, 0.0, layout.w, layout.h).contains(local)
-        && child_clip.is_none_or(|clip| clip.contains(at)))
-    .then_some(id)
+    local
+        .contains(crate::input::unproject(transform, at)?)
+        .then_some(id)
 }
 
 #[must_use]

@@ -48,92 +48,34 @@ fn opens_clip(item: &DisplayItem) -> bool {
     )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum MotionSlot {
-    Opacity,
-    Translate,
-    Fill,
-    Border,
-    TextColor,
-    Frame,
-}
-
-fn slot_for(property: Property) -> MotionSlot {
-    match property {
-        Property::Opacity => MotionSlot::Opacity,
-        Property::Translate => MotionSlot::Translate,
-        Property::Fill => MotionSlot::Fill,
-        Property::BorderColor => MotionSlot::Border,
-        Property::TextColor => MotionSlot::TextColor,
-        Property::Edge(_) => MotionSlot::Frame,
-    }
-}
-
-pub(super) type MotionKeys = HashMap<(NodeId, MotionSlot), Vec<SceneKey>>;
-
-pub(super) fn forget_motion_node(keys: &mut MotionKeys, node: NodeId) {
-    if keys.is_empty() {
-        return;
-    }
-    for slot in [
-        MotionSlot::Opacity,
-        MotionSlot::Translate,
-        MotionSlot::Fill,
-        MotionSlot::Border,
-        MotionSlot::TextColor,
-        MotionSlot::Frame,
-    ] {
-        keys.remove(&(node, slot));
-    }
-}
-
-pub(super) fn note_motion_item(
-    keys: &mut MotionKeys,
-    node: NodeId,
-    key: SceneKey,
-    item: &DisplayItem,
-) {
-    let mut first = |slot: MotionSlot| {
-        let entry = keys.entry((node, slot)).or_default();
-        if entry.is_empty() {
-            entry.push(key);
-        }
-    };
-    let frame =
-        |keys: &mut MotionKeys| keys.entry((node, MotionSlot::Frame)).or_default().push(key);
-    match item {
-        DisplayItem::PushOpacity(_) => first(MotionSlot::Opacity),
-        DisplayItem::PushTransform(_) => first(MotionSlot::Translate),
-        DisplayItem::Text { .. } => first(MotionSlot::TextColor),
-        DisplayItem::Rect {
-            fill,
-            border_width,
-            shadow,
-            ..
-        } => {
-            let carrier = shadow.is_some() && fill.alpha <= 0.0 && *border_width <= 0.0;
-            if !carrier {
-                first(MotionSlot::Fill);
-                if *border_width > 0.0 {
-                    first(MotionSlot::Border);
-                }
-            }
-            frame(keys);
-        }
-        DisplayItem::Quad { border_widths, .. } => {
+fn accepts_motion(item: &DisplayItem, property: Property) -> bool {
+    match (item, property) {
+        (DisplayItem::PushOpacity(_), Property::Opacity)
+        | (DisplayItem::PushTransform(_), Property::Translate)
+        | (DisplayItem::Text { .. }, Property::TextColor)
+        | (
+            DisplayItem::Rect { .. } | DisplayItem::Quad { .. } | DisplayItem::Shadow { .. },
+            Property::Edge(_),
+        ) => true,
+        (
+            DisplayItem::Rect {
+                fill,
+                border_width,
+                shadow,
+                ..
+            },
+            Property::Fill,
+        ) => !(shadow.is_some() && fill.alpha <= 0.0 && *border_width <= 0.0),
+        (DisplayItem::Rect { border_width, .. }, Property::BorderColor) => *border_width > 0.0,
+        (DisplayItem::Quad { border_widths, .. }, Property::Fill | Property::BorderColor) => {
             let widest = border_widths
                 .left
                 .max(border_widths.top)
                 .max(border_widths.right)
                 .max(border_widths.bottom);
-            match widest > 0.0 {
-                true => first(MotionSlot::Border),
-                false => first(MotionSlot::Fill),
-            }
-            frame(keys);
+            (widest > 0.0) == matches!(property, Property::BorderColor)
         }
-        DisplayItem::Shadow { .. } => frame(keys),
-        _ => {}
+        _ => false,
     }
 }
 
@@ -179,14 +121,21 @@ impl Runtime {
     }
 
     fn scene_targets(&self, binding: Binding) -> Vec<(NodeId, f32)> {
-        let shift = 0.0;
-        self.motion_keys
-            .get(&(binding.node, slot_for(binding.property)))
-            .into_iter()
-            .flatten()
-            .filter_map(|key| self.scene_map.get(key).copied())
-            .map(|scene| (scene, shift))
-            .collect()
+        let mut targets = Vec::new();
+        if let Some(slots) = self.fragment_slots.get(&binding.node) {
+            for &index in slots {
+                let (key, item) = &self.cached_scene[index];
+                if matches!(key, SceneKey::Tree { .. }) && accepts_motion(item, binding.property) {
+                    if let Some(&scene) = self.scene_map.get(key) {
+                        targets.push((scene, 0.0));
+                    }
+                    if !matches!(binding.property, Property::Edge(_)) {
+                        break;
+                    }
+                }
+            }
+        }
+        targets
     }
 
     fn route_motion(&mut self, drained: Vec<MotionCommand>) -> Vec<MotionCommand> {
@@ -255,6 +204,9 @@ impl Runtime {
             .popup_wraps()
             .filter(|(_, property, _)| slot_of(*property).is_some())
             .collect();
+        if wraps.is_empty() && !items.iter().any(|(_, item)| opens_clip(item)) {
+            return items;
+        }
         let mut out = Vec::with_capacity(items.len() + 2 * wraps.len());
         let mut scrolls_open: HashSet<NodeId> = HashSet::new();
         let mut scrolls_done: HashSet<NodeId> = HashSet::new();

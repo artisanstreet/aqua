@@ -53,10 +53,10 @@ pub(crate) fn lookup_graph(id: RuntimeId) -> Option<GraphRef> {
 pub(crate) fn lookup_cell<T: 'static>(
     runtime: RuntimeId,
     node: NodeId,
+    slot: Slot,
 ) -> Option<Rc<RefCell<ValueCell<T>>>> {
-    let graph = lookup_graph(runtime)?;
-    let values = graph.values.upgrade()?;
-    let any = values.borrow().get(&node).cloned()?;
+    let values = RUNTIMES.with(|map| map.borrow().get(&runtime)?.values.upgrade())?;
+    let any = values.borrow().get(slot, node)?.clone();
     Rc::downcast::<RefCell<ValueCell<T>>>(any).ok()
 }
 
@@ -137,11 +137,41 @@ pub(crate) enum Thunk {
     Effect(Box<dyn FnMut() -> bool>),
 }
 
-type ValueMap = HashMap<NodeId, Rc<dyn Any>>;
+struct Slots<T>(Vec<Option<(NodeId, T)>>);
+
+impl<T> Slots<T> {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn insert(&mut self, slot: Slot, id: NodeId, value: T) {
+        let index = slot as usize;
+        if index >= self.0.len() {
+            self.0.resize_with(index + 1, || None);
+        }
+        debug_assert!(self.0[index].is_none());
+        self.0[index] = Some((id, value));
+    }
+
+    fn get(&self, slot: Slot, id: NodeId) -> Option<&T> {
+        let (stored, value) = self.0.get(slot as usize)?.as_ref()?;
+        (*stored == id).then_some(value)
+    }
+
+    fn remove(&mut self, slot: Slot, id: NodeId) -> Option<T> {
+        self.0
+            .get_mut(slot as usize)?
+            .take_if(|(stored, _)| *stored == id)
+            .map(|(_, value)| value)
+    }
+}
+
+type ValueMap = Slots<Rc<dyn Any>>;
+type Thunks = Slots<Thunk>;
 
 type Upgraded = (
     Rc<RefCell<Inner>>,
-    Rc<RefCell<HashMap<NodeId, Thunk>>>,
+    Rc<RefCell<Thunks>>,
     Rc<RefCell<Vec<EdgeOp>>>,
     Rc<RefCell<Config>>,
 );
@@ -150,7 +180,7 @@ type Upgraded = (
 struct Shared {
     runtime_id: RuntimeId,
     inner: Rc<RefCell<Inner>>,
-    thunks: Rc<RefCell<HashMap<NodeId, Thunk>>>,
+    thunks: Rc<RefCell<Thunks>>,
     edge_ops: Rc<RefCell<Vec<EdgeOp>>>,
     config: Rc<RefCell<Config>>,
     values: Rc<RefCell<ValueMap>>,
@@ -160,10 +190,10 @@ struct Shared {
 pub(crate) struct GraphRef {
     pub(crate) runtime_id: RuntimeId,
     pub(crate) inner: Weak<RefCell<Inner>>,
-    pub(crate) thunks: Weak<RefCell<HashMap<NodeId, Thunk>>>,
+    thunks: Weak<RefCell<Thunks>>,
     pub(crate) edge_ops: Weak<RefCell<Vec<EdgeOp>>>,
     pub(crate) config: Weak<RefCell<Config>>,
-    pub(crate) values: Weak<RefCell<ValueMap>>,
+    values: Weak<RefCell<ValueMap>>,
 }
 
 impl GraphRef {
@@ -180,9 +210,9 @@ impl GraphRef {
         ))
     }
 
-    fn insert_value<T: 'static>(&self, node: NodeId, cell: Rc<RefCell<ValueCell<T>>>) {
+    fn insert_value<T: 'static>(&self, node: NodeId, slot: Slot, cell: Rc<RefCell<ValueCell<T>>>) {
         if let Some(values) = self.values.upgrade() {
-            values.borrow_mut().insert(node, cell);
+            values.borrow_mut().insert(slot, node, cell);
         }
     }
 
@@ -224,14 +254,16 @@ impl GraphRef {
     /// topological order, then queue dependent effects. Called after every
     /// committed source write and after every effect-driven write.
     pub fn note_changed(&self, start: NodeId) {
-        let Some((inner, _, _, _)) = self.upgrade_all() else {
+        let Some((inner, thunks, edge_ops, _)) = self.upgrade_all() else {
             return;
         };
         let mut order = inner.borrow_mut().take_order_buffer();
         inner.borrow_mut().topo_into(start, &mut order);
         for slot in order.iter().copied() {
-            self.run_derive(slot);
-            self.drain_edge_ops();
+            Self::run_derive(&inner, &thunks, slot);
+            if !edge_ops.borrow().is_empty() {
+                self.drain_edge_ops();
+            }
         }
         let mut newly_queued = 0usize;
         {
@@ -286,15 +318,7 @@ impl GraphRef {
         }
     }
 
-    /// Run one derived node's recompute outside any graph borrow. Sets the
-    /// purity guard so writes from derived computations are rejected. On
-    /// panic, the thunk is restored and dependency bookkeeping is untouched
-    /// (the thunk only commits its new versions after user code succeeds),
-    /// then the panic continues.
-    fn run_derive(&self, slot: Slot) {
-        let Some((inner, thunks, _, _)) = self.upgrade_all() else {
-            return;
-        };
+    fn run_derive(inner: &RefCell<Inner>, thunks: &RefCell<Thunks>, slot: Slot) {
         let id = {
             let guard = inner.borrow();
             match guard.record(slot) {
@@ -306,11 +330,11 @@ impl GraphRef {
             let mut guard = inner.borrow_mut();
             guard.derive_depth += 1;
         }
-        let thunk = thunks.borrow_mut().remove(&id);
+        let thunk = thunks.borrow_mut().remove(slot, id);
         let mut thunk = match thunk {
             Some(Thunk::Derive(f)) => f,
             Some(other) => {
-                thunks.borrow_mut().insert(id, other);
+                thunks.borrow_mut().insert(slot, id, other);
                 inner.borrow_mut().derive_depth -= 1;
                 return;
             }
@@ -320,14 +344,11 @@ impl GraphRef {
             }
         };
         let result = std::panic::catch_unwind(AssertUnwindSafe(&mut thunk));
-        // Restore only when the slot still names this node as a live derive:
-        // disposal — or slot recycling — drops the thunk instead.
         let still_live = inner.borrow().handle_live(id, slot)
             && matches!(inner.borrow().kind_of(slot), Some(NodeKind::Derived));
         if still_live {
-            thunks.borrow_mut().insert(id, Thunk::Derive(thunk));
+            thunks.borrow_mut().insert(slot, id, Thunk::Derive(thunk));
         }
-        // If the node was disposed mid-computation the thunk is dropped.
         inner.borrow_mut().derive_depth -= 1;
         if let Err(payload) = result {
             resume_unwind(payload);
@@ -398,12 +419,6 @@ impl GraphRef {
         }
     }
 
-    /// Dispose one node and cascade to its dependents. Disposal detaches
-    /// edges, marks typed cells, drops thunks, purges queued entries, and
-    /// **removes map entries** — no tombstone accumulation under keyed-list
-    /// churn. Dependent nodes are disposed too: a computation over a dead
-    /// input cannot produce meaningful values, and silent freezing is worse
-    /// than an explicit, diagnosable death.
     pub fn dispose_node(&self, id: NodeId) {
         let Some((inner, thunks, _, _)) = self.upgrade_all() else {
             return;
@@ -420,11 +435,11 @@ impl GraphRef {
                     continue;
                 };
                 stack.extend(det.dependents);
-                if let Some(t) = thunks.borrow_mut().remove(&cur) {
+                if let Some(t) = thunks.borrow_mut().remove(det.slot, cur) {
                     drop_thunks.push(t);
                 }
                 if let Some(ref values) = values_table
-                    && let Some(v) = values.borrow_mut().remove(&cur)
+                    && let Some(v) = values.borrow_mut().remove(det.slot, cur)
                 {
                     drop_values.push(v);
                 }
@@ -483,14 +498,14 @@ impl Runtime {
             shared: Shared {
                 runtime_id,
                 inner: Rc::new(RefCell::new(Inner::new())),
-                thunks: Rc::new(RefCell::new(HashMap::new())),
+                thunks: Rc::new(RefCell::new(Thunks::new())),
                 edge_ops: Rc::new(RefCell::new(Vec::new())),
                 config: Rc::new(RefCell::new(Config {
                     auto_flush: true,
                     flush_limit: 1024,
                     wake: None,
                 })),
-                values: Rc::new(RefCell::new(HashMap::new())),
+                values: Rc::new(RefCell::new(ValueMap::new())),
             },
         };
         let gref = rt.graph_ref();
@@ -620,11 +635,11 @@ impl Runtime {
                 report.skipped += 1;
                 continue;
             }
-            let thunk = self.shared.thunks.borrow_mut().remove(&id);
+            let thunk = self.shared.thunks.borrow_mut().remove(slot, id);
             let mut thunk = match thunk {
                 Some(Thunk::Effect(f)) => f,
                 Some(other) => {
-                    self.shared.thunks.borrow_mut().insert(id, other);
+                    self.shared.thunks.borrow_mut().insert(slot, id, other);
                     report.skipped += 1;
                     continue;
                 }
@@ -634,8 +649,6 @@ impl Runtime {
                 }
             };
             let result = std::panic::catch_unwind(AssertUnwindSafe(&mut thunk));
-            // Restore before observing the outcome: a disposed-during-run
-            // node — or a recycled slot — drops the thunk instead.
             let still_live = self.shared.inner.borrow().handle_live(id, slot)
                 && matches!(
                     self.shared.inner.borrow().kind_of(slot),
@@ -645,7 +658,7 @@ impl Runtime {
                 self.shared
                     .thunks
                     .borrow_mut()
-                    .insert(id, Thunk::Effect(thunk));
+                    .insert(slot, id, Thunk::Effect(thunk));
             }
             match result {
                 Ok(true) => report.ran += 1,
@@ -982,7 +995,7 @@ impl Scope {
                 cell_clone.borrow_mut().disposed = true;
             })),
         );
-        self.graph.insert_value(node, cell);
+        self.graph.insert_value(node, slot, cell);
         (
             ReadSignal {
                 runtime: self.graph.runtime_id,
@@ -1014,7 +1027,7 @@ impl Scope {
                 cell_clone.borrow_mut().disposed = true;
             })),
         );
-        self.graph.insert_value(node, cell);
+        self.graph.insert_value(node, slot, cell);
         Stored {
             runtime: self.graph.runtime_id,
             node,
@@ -1068,9 +1081,9 @@ impl Scope {
                 cell_clone.borrow_mut().disposed = true;
             })),
         );
-        self.graph.insert_value(node, cell);
+        self.graph.insert_value(node, slot, cell);
         if let Some((_, thunks, _, _)) = self.graph.upgrade_all() {
-            thunks.borrow_mut().insert(node, thunk);
+            thunks.borrow_mut().insert(slot, node, thunk);
         }
         for dep in dep_ids {
             self.link(dep, node, "Scope::derive");
@@ -1114,7 +1127,7 @@ impl Scope {
         }
         let graph = self.graph.clone();
         if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
-            thunks.borrow_mut().insert(node, thunk);
+            thunks.borrow_mut().insert(slot, node, thunk);
             {
                 let mut guard = inner.borrow_mut();
                 guard.set_queued(slot, true);
@@ -1217,9 +1230,9 @@ impl Scope {
                 cell_clone.borrow_mut().disposed = true;
             })),
         );
-        self.graph.insert_value(node, cell);
+        self.graph.insert_value(node, slot, cell);
         if let Some((_, thunks, _, _)) = self.graph.upgrade_all() {
-            thunks.borrow_mut().insert(node, thunk);
+            thunks.borrow_mut().insert(slot, node, thunk);
         }
         for dep in dep_ids {
             self.link(dep, node, "Scope::derive");
@@ -1296,7 +1309,7 @@ impl Scope {
         }
         let graph = self.graph.clone();
         if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
-            thunks.borrow_mut().insert(node, thunk);
+            thunks.borrow_mut().insert(slot, node, thunk);
             {
                 let mut guard = inner.borrow_mut();
                 guard.set_queued(slot, true);
@@ -1342,21 +1355,20 @@ impl Scope {
         self.graph.ensure_scope(self.id, "Scope::bind");
         self.ensure_inputs(&(*source,), "Scope::bind");
         let needs_initial = delivered != source.try_version();
-        let source = *source;
         let dependency = source.node_id();
+        let source = Rc::downgrade(&source.cell().expect("the binding source is live"));
         let mut last = delivered;
         let thunk = Thunk::Effect(Box::new(move || {
-            let Some(version) = source.try_version() else {
+            let Some(cell) = source.upgrade() else {
                 return false;
             };
-            if last == Some(version) {
+            let cell = cell.borrow();
+            let version = cell.version;
+            if cell.disposed || last == Some(version) {
                 return false;
             }
-            let Some(cell) = source.cell() else {
-                return false;
-            };
             sink.write(
-                &cell.borrow().value,
+                &cell.value,
                 crate::BindingCause {
                     source: dependency,
                     version,
@@ -1369,7 +1381,7 @@ impl Scope {
         self.link(dependency, node, "Scope::bind");
         let graph = self.graph.clone();
         if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
-            thunks.borrow_mut().insert(node, thunk);
+            thunks.borrow_mut().insert(slot, node, thunk);
             if needs_initial {
                 let mut guard = inner.borrow_mut();
                 guard.set_queued(slot, true);
@@ -1571,9 +1583,9 @@ impl Scope {
             })),
         );
         *self_id_holder.borrow_mut() = Some(node);
-        self.graph.insert_value(node, cell);
+        self.graph.insert_value(node, slot, cell);
         if let Some((_, thunks, _, _)) = self.graph.upgrade_all() {
-            thunks.borrow_mut().insert(node, thunk);
+            thunks.borrow_mut().insert(slot, node, thunk);
         }
         self.link(key_node, node, "Scope::select");
         self.link(cur_node, node, "Scope::select");

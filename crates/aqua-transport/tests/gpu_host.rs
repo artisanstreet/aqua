@@ -59,6 +59,7 @@ struct Probe {
     inner: RefBackend,
     log: Log,
     fail_next_execute: bool,
+    defer_next_slot: bool,
     hints: Vec<PresentHint>,
     wait_hints: Vec<PresentHint>,
 }
@@ -69,6 +70,7 @@ impl Probe {
             inner: RefBackend::new(),
             log,
             fail_next_execute: false,
+            defer_next_slot: false,
             hints: Vec::new(),
             wait_hints: Vec::new(),
         }
@@ -126,6 +128,10 @@ impl GpuBackend for Probe {
     fn wait_for_frame_slot(&mut self, _surface: SurfaceId) -> Result<(), GpuError> {
         self.log.push("wait");
         Ok(())
+    }
+
+    fn defer_unavailable_frame(&mut self, _surface: SurfaceId) -> bool {
+        std::mem::take(&mut self.defer_next_slot)
     }
 }
 
@@ -200,6 +206,58 @@ fn a_frame_waits_for_the_slot_once_then_executes_and_presents() {
     assert_eq!(log.take(), vec!["execute", "present"]);
     assert_eq!(host.counters().plans_built, 1);
     assert_eq!(host.counters().plans_reused, 1);
+}
+
+#[test]
+fn an_unavailable_slot_preserves_the_scene_without_reporting_a_presentation() {
+    let log = Log::default();
+    let mut host = host(&log, SharedClock::default());
+    let mut side = RenderSide::new();
+    setup(&mut side, vec![(node(0), rect_item(0.0, color("#ff0000")))]);
+    host.execute(&mut side, 1);
+    log.take();
+
+    setup(&mut side, vec![(node(0), rect_item(0.0, color("#00ff00")))]);
+    host.backend_mut().defer_next_slot = true;
+    host.wait_frame();
+    assert!(host.execute(&mut side, 2).is_empty());
+    assert_eq!(log.take(), ["wait"]);
+    assert_eq!(pixel(&mut host, 8, 8), [255, 0, 0, 255]);
+    assert_eq!(host.counters().presented, 1);
+
+    host.wait_frame();
+    assert_eq!(host.execute(&mut side, 2), [Feedback::Presented(2)]);
+    assert_eq!(log.take(), ["wait", "execute", "present"]);
+    assert_eq!(pixel(&mut host, 8, 8), [0, 255, 0, 255]);
+}
+
+#[test]
+fn first_draw_and_resized_draw_reacquire_the_correct_surface_before_lowering() {
+    let log = Log::default();
+    let mut host = host(&log, SharedClock::default());
+    let mut side = RenderSide::new();
+    setup(&mut side, vec![(node(0), rect_item(0.0, color("#ff0000")))]);
+    host.backend_mut().defer_next_slot = true;
+    assert!(host.execute(&mut side, 1).is_empty());
+    assert_eq!(log.take(), ["create", "wait"]);
+    assert_eq!(host.counters().plans_built, 0);
+    assert_eq!(host.execute(&mut side, 1), [Feedback::Presented(1)]);
+    assert_eq!(log.take(), ["wait", "execute", "present"]);
+    host.wait_frame();
+    assert_eq!(log.take(), ["wait"]);
+    side.step(input(
+        vec![RenderCommand::Viewport {
+            size: Size::new(40.0, 16.0),
+            scale: 1.0,
+        }],
+        0.01,
+    ));
+    host.backend_mut().defer_next_slot = true;
+    assert!(host.execute(&mut side, 2).is_empty());
+    assert_eq!(log.take().last().copied(), Some("wait"));
+    assert_eq!(host.counters().presented, 1);
+    assert_eq!(host.execute(&mut side, 2), [Feedback::Presented(2)]);
+    assert_eq!(pixel(&mut host, 8, 8), [255, 0, 0, 255]);
 }
 
 #[test]

@@ -544,6 +544,13 @@ impl FontManager {
         self.shape_buffer = None;
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn prefetch_system_fonts(&mut self) {
+        if self.system_fonts == SystemFonts::Deferred {
+            self.database.prefetch_system();
+        }
+    }
+
     fn ensure_system_fonts(&mut self) {
         if self.system_fonts != SystemFonts::Deferred {
             return;

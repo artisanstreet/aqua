@@ -1087,6 +1087,7 @@ pub struct NodeRecord {
     pub(crate) plain_bindings: bool,
     pub(crate) keyboard_release_activation: bool,
     pub(crate) hit_test_excluded: bool,
+    pub(crate) bounds: Option<Rect>,
     pub focusable: bool,
     pub kind: NodeKind,
     pub(crate) style_identity: Option<Rc<LayoutStyle>>,
@@ -1309,7 +1310,54 @@ struct TimelineRun {
     done: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct VisualSpace {
+    offset: Point,
+    world: Transform2D,
+}
+
+impl VisualSpace {
+    pub(crate) const ROOT: Self = Self {
+        offset: Point::ZERO,
+        world: Transform2D::IDENTITY,
+    };
+
+    pub(crate) fn enter(&mut self, record: &NodeRecord, bounds: Rect) -> (Transform2D, bool) {
+        let rect = bounds.translate(self.offset.x, self.offset.y);
+        let (transform, clips) = match &record.kind {
+            NodeKind::Box(content) => match &content.paint {
+                crate::style::PaintValue::Styled(paint) => (paint.transform, paint.clip),
+                _ => (None, false),
+            },
+            NodeKind::Scroll(scroll) => {
+                self.offset.x -= scroll.offset.x;
+                self.offset.y -= scroll.offset.y;
+                (record.paint().transform, true)
+            }
+            _ => (record.paint().transform, false),
+        };
+        if let Some(transform) = transform {
+            let anchored = Transform2D::translate(-rect.x, -rect.y)
+                .then(transform)
+                .then(Transform2D::translate(rect.x, rect.y));
+            self.world = anchored.then(self.world);
+        }
+        (
+            Transform2D::translate(rect.x, rect.y).then(self.world),
+            clips,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PointerHit {
+    at: Point,
+    revision: u64,
+    target: Option<NodeId>,
+}
+
 pub struct UiTree {
+    last_hit: std::cell::Cell<Option<PointerHit>>,
     timelines: HashMap<NodeId, TimelineRun>,
     timeline_clock: f64,
     timelines_reduced: bool,
@@ -1331,9 +1379,9 @@ pub struct UiTree {
     motion_groups: HashMap<NodeId, MotionGroups>,
     hoist_guards: Vec<(taffy::NodeId, taffy::NodeId)>,
     motion_declared: bool,
-    paint_changes: HashSet<NodeId>,
+    paint_changes: HashSet<NodeId, aqua_core::hash::FastBuild>,
     paint_coverage: crate::incremental::PaintCoverage,
-    own_paint_changes: HashSet<NodeId>,
+    own_paint_changes: HashSet<NodeId, aqua_core::hash::FastBuild>,
     update_log: crate::program::UpdateLog,
     regions: crate::region::Regions,
     region_errors: Vec<String>,
@@ -1356,10 +1404,7 @@ pub struct UiTree {
     layout_styles_dirty: bool,
     key_index: RefCell<Option<HashMap<KeyHash, KeySlot>>>,
     structure_epoch: u64,
-    /// UI node (raw id) to Taffy node.
-    tmap: HashMap<RawId, taffy::NodeId>,
-    /// Committed absolute rects, refreshed by [`UiTree::compute_layout`].
-    rects: HashMap<RawId, Rect>,
+    tmap: aqua_core::hash::FastMap<RawId, taffy::NodeId>,
     /// Scroll content extents per scroll node.
     content: HashMap<RawId, Size>,
     /// Currently focused node.
@@ -1427,7 +1472,6 @@ impl UiTree {
         let dirty = tree.collect_dirty_layout(root);
         tree.sync_layout_styles(&dirty)?;
         let troot = tree.tmap[&root.raw()];
-        let epoch = measurer.memo_epoch();
         tree.taffy
             .compute_layout_with_measure(
                 troot,
@@ -1435,19 +1479,7 @@ impl UiTree {
                     width: AvailableSpace::MaxContent,
                     height: AvailableSpace::MaxContent,
                 },
-                |input: LayoutInput, _, ctx, style| {
-                    taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known, available| match scale {
-                            Some(scale) => {
-                                measure_leaf_encoded(known, available, ctx, measurer, scale, epoch)
-                            }
-                            None => measure_leaf(known, available, ctx, measurer, epoch),
-                        },
-                    )
-                },
+                leaf_measure(measurer, scale, &mut 0),
             )
             .map_err(|error| format!("taffy layout failed: {error:?}"))?;
         let width = tree
@@ -1483,6 +1515,7 @@ impl UiTree {
             fill_base: 0,
             non_fill_version: 0,
             encoded_paint: false,
+            last_hit: std::cell::Cell::default(),
             portal_roots: std::collections::HashSet::new(),
             follow_caret_queue: Vec::new(),
             portal_order: Vec::new(),
@@ -1496,9 +1529,9 @@ impl UiTree {
             timelines: HashMap::new(),
             timeline_clock: 0.0,
             timelines_reduced: false,
-            paint_changes: HashSet::new(),
+            paint_changes: HashSet::default(),
             paint_coverage: crate::incremental::PaintCoverage::Sparse,
-            own_paint_changes: HashSet::new(),
+            own_paint_changes: HashSet::default(),
             update_log: crate::program::UpdateLog::default(),
             regions: HashMap::new(),
             region_errors: Vec::new(),
@@ -1521,8 +1554,7 @@ impl UiTree {
             layout_styles_dirty: false,
             key_index: RefCell::new(None),
             structure_epoch: 0,
-            tmap: HashMap::new(),
-            rects: HashMap::new(),
+            tmap: Default::default(),
             content: HashMap::new(),
             focused: None,
             focus_generation: 0,
@@ -1610,7 +1642,9 @@ impl UiTree {
         for &node in self.tmap.values() {
             let _ = self.taffy.mark_dirty(node);
         }
-        self.rects.clear();
+        for (_, node) in self.nodes.iter_mut() {
+            node.bounds = None;
+        }
         self.content.clear();
         self.bump_layout();
     }
@@ -2363,10 +2397,9 @@ impl UiTree {
         self.pending_keyboard_activation = None;
     }
 
-    /// Committed absolute rect from the last [`UiTree::compute_layout`].
     #[must_use]
     pub fn rect(&self, id: NodeId) -> Option<Rect> {
-        self.rects.get(&id.raw()).copied()
+        self.get(id)?.bounds
     }
 
     /// Scroll content size from the last layout.
@@ -2382,13 +2415,20 @@ impl UiTree {
     }
 
     #[must_use]
+    pub fn has_text(&self) -> bool {
+        self.nodes.iter().any(
+            |(_, record)| matches!(&record.kind, NodeKind::Text(text) if !text.text().is_empty()),
+        )
+    }
+
+    #[must_use]
     pub fn footprint(&self) -> TreeFootprint {
         TreeFootprint {
             nodes: self.nodes.len(),
             arena_slots: self.nodes.capacity_slots(),
             arena_slot_bytes: std::mem::size_of::<NodeRecord>(),
             taffy_nodes: self.taffy.total_node_count(),
-            layout_slots: self.tmap.capacity() + self.rects.capacity() + self.content.capacity(),
+            layout_slots: self.tmap.capacity() + self.content.capacity(),
             interaction_entries: self.interaction.entry_capacity(),
             canvas_painters: self.painters.len(),
         }
@@ -2579,9 +2619,33 @@ impl UiTree {
         })
     }
 
+    pub(crate) fn hit_at(
+        &self,
+        at: Point,
+        find: impl FnOnce() -> Option<NodeId>,
+    ) -> Option<NodeId> {
+        let revision = self.content_version;
+        if let Some(hit) = self.last_hit.get()
+            && hit.at == at
+            && hit.revision == revision
+        {
+            return hit.target;
+        }
+        let target = find();
+        self.last_hit.set(Some(PointerHit {
+            at,
+            revision,
+            target,
+        }));
+        target
+    }
+
     pub fn set_hit_test_excluded(&mut self, node: NodeId, excluded: bool) {
-        if let Some(record) = self.nodes.get_mut(node.raw()) {
+        if let Some(record) = self.nodes.get_mut(node.raw())
+            && record.hit_test_excluded != excluded
+        {
             record.hit_test_excluded = excluded;
+            self.last_hit.take();
         }
     }
 
@@ -2650,9 +2714,7 @@ impl UiTree {
         style.flex_grow = 0.0;
         style.flex_shrink = 0.0;
         self.set_style(node, style);
-        if let Some(record) = self.nodes.get_mut(node.raw()) {
-            record.hit_test_excluded = true;
-        }
+        self.set_hit_test_excluded(node, true);
         self.exiting.insert(node);
         true
     }
@@ -2672,13 +2734,6 @@ impl UiTree {
 
     pub fn finish_exit(&mut self, node: NodeId) -> bool {
         self.exiting.contains(&node) && self.remove(node)
-    }
-
-    fn paint_transform(&self, id: NodeId) -> Option<Option<Transform2D>> {
-        self.get(id).map(|rec| match &rec.kind {
-            NodeKind::Box(b) => b.paint_ref().transform,
-            _ => rec.paint().transform,
-        })
     }
 
     pub fn visual_transform(&self, node: NodeId) -> Option<Transform2D> {
@@ -2702,27 +2757,13 @@ impl UiTree {
             }
             current = self.get(id)?.parent;
         }
-        let mut offset = Point::ZERO;
-        let mut world = Transform2D::IDENTITY;
-        let mut origin = Point::ZERO;
+        let mut space = VisualSpace::ROOT;
+        let mut transform = Transform2D::IDENTITY;
         for &id in path.iter().rev() {
             let record = self.get(id)?;
-            let rect = self.rect(id)?.translate(offset.x, offset.y);
-            origin = rect.origin();
-            if let Some(transform) = self.paint_transform(id)? {
-                let anchored = Transform2D::translate(-rect.x, -rect.y)
-                    .then(transform)
-                    .then(Transform2D::translate(rect.x, rect.y));
-                world = anchored.then(world);
-            }
-            if id != node
-                && let NodeKind::Scroll(scroll) = &record.kind
-            {
-                offset.x -= scroll.offset.x;
-                offset.y -= scroll.offset.y;
-            }
+            (transform, _) = space.enter(record, record.bounds?);
         }
-        Some(Transform2D::translate(origin.x, origin.y).then(world))
+        Some(transform)
     }
 
     pub fn pre_transform_rect(&self, node: NodeId) -> Option<Rect> {
@@ -2757,6 +2798,7 @@ impl UiTree {
             return false;
         }
         self.portal_order.push(node);
+        self.last_hit.take();
         true
     }
 
@@ -2857,10 +2899,8 @@ impl UiTree {
                     if let Some(&i) = old_index.get(&id.raw()) {
                         reused[i] = true;
                     }
-                    if self.exiting.remove(&id)
-                        && let Some(record) = self.nodes.get_mut(id.raw())
-                    {
-                        record.hit_test_excluded = false;
+                    if self.exiting.remove(&id) {
+                        self.set_hit_test_excluded(id, false);
                     }
                     self.update_spec(id, spec);
                     out.push(Some(id));
@@ -3166,6 +3206,7 @@ impl UiTree {
         let paint_slot = (!matches!(&kind, NodeKind::Box(_)) && paint != Paint::default())
             .then(|| Box::new(paint));
         let id = NodeId::from_raw(self.nodes.insert(NodeRecord {
+            bounds: None,
             plain_bindings: false,
             style_identity: None,
             control,
@@ -3433,7 +3474,6 @@ impl UiTree {
             {
                 *slot = None;
             }
-            self.rects.remove(&n.raw());
             self.content.remove(&n.raw());
             self.actions.retain(|(raw, _), _| *raw != n.raw());
             self.prepaints.remove(&n.raw());
@@ -3569,7 +3609,6 @@ impl UiTree {
             current.opacity.is_some() == paint.opacity.is_some()
                 && current.fill.is_some() == paint.fill.is_some()
                 && normalized == paint
-                && (!self.paint_changes.contains(&id) || self.own_paint_changes.contains(&id))
         };
         let border = |paint: &Paint| {
             paint.hsla_border.map(|border| border.widths).or_else(|| {
@@ -3591,11 +3630,18 @@ impl UiTree {
         if layout_changed {
             self.mark_layout_dirty(id);
         }
+        self.invalidate_paint(id, own_only);
+        true
+    }
+
+    fn invalidate_paint(&mut self, id: NodeId, own_only: bool) {
+        let local = own_only
+            && self.paint_coverage == crate::incremental::PaintCoverage::Sparse
+            && (!self.paint_changes.contains(&id) || self.own_paint_changes.contains(&id));
         self.touch_paint(id);
-        if own_only && self.paint_coverage == crate::incremental::PaintCoverage::Sparse {
+        if local && self.paint_coverage == crate::incremental::PaintCoverage::Sparse {
             self.own_paint_changes.insert(id);
         }
-        true
     }
 
     pub fn set_fill(&mut self, id: NodeId, fill: Option<Oklch>) -> bool {
@@ -3880,6 +3926,7 @@ impl UiTree {
     }
 
     pub fn mark_layout_dirty(&mut self, mut id: NodeId) {
+        let changed = id;
         self.note_paint_change(id);
         self.bump_layout();
         loop {
@@ -3894,8 +3941,20 @@ impl UiTree {
             if let Some(&node) = self.tmap.get(&id.raw()) {
                 let _ = self.taffy.mark_dirty(node);
             }
-            if self.layout_boundaries.contains(&id) && self.rects.contains_key(&id.raw()) {
+            let fixed = |length| matches!(length, crate::style::Length::Px(px) if px.is_finite() && px >= 0.0);
+            let contained = id != changed
+                && rec.style.absolute.is_some()
+                && fixed(rec.style.width)
+                && fixed(rec.style.height)
+                && matches!(rec.kind, NodeKind::Box(_))
+                && rec.parent.is_some()
+                && self.layout_pixel_scale.is_none()
+                && self.hoist_guards.is_empty();
+            if rec.bounds.is_some() && (contained || self.layout_boundaries.contains(&id)) {
                 self.pending_boundaries.insert(id);
+                if contained && !self.region_layouts.is_empty() {
+                    self.invalidate_region_layout(id);
+                }
                 return;
             }
             match rec.parent {
@@ -4405,6 +4464,7 @@ impl UiTree {
         device_scale: f32,
         origin: Point,
     ) -> (usize, usize) {
+        self.last_hit.take();
         let mut committed = 0usize;
         let mut visited = 0usize;
         let mut stack = vec![(root, origin.x, origin.y)];
@@ -4429,7 +4489,10 @@ impl UiTree {
                     Size::new(layout.size.width, layout.size.height),
                 ),
             };
-            let moved = self.rects.insert(id.raw(), rect) != Some(rect);
+            let Some(record) = self.nodes.get_mut(id.raw()) else {
+                continue;
+            };
+            let moved = record.bounds.replace(rect) != Some(rect);
             if moved {
                 self.note_paint_change(id);
             }
@@ -4511,10 +4574,9 @@ impl UiTree {
         self.drain_commands();
         let dirty = self.collect_dirty_layout(root);
         self.sync_layout_styles(&dirty)?;
-        let measured = std::cell::Cell::new(0usize);
+        let mut nodes_measured = 0;
         let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
-        let epoch = measurer.memo_epoch();
         self.taffy
             .compute_layout_with_measure(
                 troot,
@@ -4522,36 +4584,10 @@ impl UiTree {
                     width: AvailableSpace::Definite(viewport.w * device_scale),
                     height: AvailableSpace::Definite(viewport.h * device_scale),
                 },
-                |input: LayoutInput, _node, ctx, style| {
-                    measured.set(measured.get() + 1);
-                    aqua_core::checkpoint::reach();
-                    taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known_dimensions, available_space| match scale {
-                            Some(scale) => measure_leaf_encoded(
-                                known_dimensions,
-                                available_space,
-                                ctx,
-                                measurer,
-                                scale,
-                                epoch,
-                            ),
-                            None => measure_leaf(
-                                known_dimensions,
-                                available_space,
-                                ctx,
-                                measurer,
-                                epoch,
-                            ),
-                        },
-                    )
-                },
+                leaf_measure(measurer, scale, &mut nodes_measured),
             )
             .map_err(|e| format!("taffy layout failed: {e:?}"))?;
         self.release_hoist_guards();
-        let nodes_measured = measured.get();
         let (committed, commit_visited) =
             self.commit_layout(root, &dirty, scale, device_scale, Point::ZERO);
         self.layout_visited
@@ -4587,11 +4623,12 @@ impl UiTree {
         let before = self.layout_visited.get();
         let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
-        let epoch = measurer.memo_epoch();
         let roots_count = roots.len();
         for root in roots {
             let node = self.tmap[&root.raw()];
-            let rect = self.rects[&root.raw()];
+            let rect = self
+                .rect(root)
+                .expect("layout boundaries have committed bounds");
             let position = self
                 .taffy
                 .layout(node)
@@ -4604,20 +4641,10 @@ impl UiTree {
             let dirty = self.collect_dirty_layout(root);
             self.sync_layout_styles(&dirty)?;
             self.taffy
-                .compute_contained_layout_with_measure(node, |input: LayoutInput, _, ctx, style| {
-                    measured += 1;
-                    taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known, available| match scale {
-                            Some(scale) => {
-                                measure_leaf_encoded(known, available, ctx, measurer, scale, epoch)
-                            }
-                            None => measure_leaf(known, available, ctx, measurer, epoch),
-                        },
-                    )
-                })
+                .compute_contained_layout_with_measure(
+                    node,
+                    leaf_measure(measurer, scale, &mut measured),
+                )
                 .map_err(|error| error.to_string())?;
             let (count, visited) = self.commit_layout(root, &dirty, scale, device_scale, origin);
             committed += count;
@@ -4665,12 +4692,14 @@ impl UiTree {
         self.emission_contexts
             .borrow_mut()
             .resize(self.nodes.capacity_slots(), None);
-        for node in self.traverse() {
-            if let Some(callback) = self.prepaints.get(&node.raw()) {
-                callback(self, node);
+        if !self.prepaints.is_empty() {
+            for node in self.traverse() {
+                if let Some(callback) = self.prepaints.get(&node.raw()) {
+                    callback(self, node);
+                }
             }
         }
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.last_stats.scene_ops);
         let generation = self.emit_generation.get() + 1;
         self.emit_generation.set(generation);
         if let Some(root) = self.root {
@@ -4994,7 +5023,7 @@ impl UiTree {
             });
         }
         self.visited.set(self.visited.get() + 1);
-        let Some(rect) = self.rects.get(&id.raw()).copied() else {
+        let Some(rect) = rec.bounds else {
             return;
         };
         let paint = match &rec.kind {
@@ -5622,6 +5651,7 @@ impl UiTree {
     }
 
     fn structure_changed(&mut self) {
+        self.last_hit.take();
         self.structure_epoch += 1;
         self.key_index.get_mut().take();
     }
@@ -5683,6 +5713,33 @@ impl UiTree {
         }
         self.visited.set(self.visited.get() + out.len());
         out
+    }
+}
+
+fn leaf_measure<'a>(
+    measurer: &'a dyn TextMeasurer,
+    scale: Option<f32>,
+    measured: &'a mut usize,
+) -> impl FnMut(
+    LayoutInput,
+    taffy::NodeId,
+    Option<&mut LeafCtx>,
+    &taffy::Style,
+) -> taffy::tree::LayoutOutput
+       + 'a {
+    let epoch = measurer.memo_epoch();
+    move |input, _, ctx, style| {
+        *measured += 1;
+        aqua_core::checkpoint::reach();
+        taffy::compute_leaf_layout(
+            input,
+            style,
+            |_, _| 0.0,
+            |known, available| match scale {
+                Some(scale) => measure_leaf_encoded(known, available, ctx, measurer, scale, epoch),
+                None => measure_leaf(known, available, ctx, measurer, epoch),
+            },
+        )
     }
 }
 

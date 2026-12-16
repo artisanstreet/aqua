@@ -438,9 +438,9 @@ impl Inner {
             scope_rec.members.retain(|m| *m != id);
         }
         self.free.push(slot);
-        // Node removal can lower longest-path ranks of survivors.
         self.ranks_dirty = true;
         Some(Detached {
+            slot,
             dependents: dependents
                 .iter()
                 .filter_map(|s| {
@@ -524,6 +524,7 @@ impl Inner {
 /// The result of detaching one node: dependents to cascade to, and the
 /// typed-cell disposer to run outside any borrow.
 pub(crate) struct Detached {
+    pub slot: Slot,
     pub dependents: Vec<NodeId>,
     pub on_dispose: Option<Box<dyn Fn()>>,
 }

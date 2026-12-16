@@ -111,6 +111,30 @@ fn svg_masks_full_color_and_external_resources_have_explicit_contracts() {
 }
 
 #[test]
+fn embedded_images_are_budgeted_before_scaling_to_the_output_rect() {
+    let source = VectorSource::svg(concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2" height="1">"#,
+        r#"<image width="2" height="1" xlink:href="data:image/png;base64,"#,
+        "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAEklEQVR4nGP4z8DwHxkzoAsAAA8hD/EEN8afAAAAAElFTkSuQmCC",
+        r#""/></svg>"#,
+    ));
+    let budget = |max_pixels| VectorBudget {
+        max_pixels,
+        ..VectorBudget::default()
+    };
+    assert!(matches!(
+        rasterize(&source, 2, 1, budget(7)),
+        Err(VectorError::ExternalResource)
+    ));
+    let image = rasterize(&source, 2, 1, budget(8)).unwrap();
+    let (pixels, remaining) = image.pixels.as_chunks::<4>();
+    assert!(remaining.is_empty());
+    assert!(pixels
+        .iter()
+        .all(|pixel| pixel[0] > 0 && pixel[0] == pixel[3]));
+}
+
+#[test]
 fn arcs_cubic_ribbons_stroke_dashes_and_radial_fills_rasterize_geometry() {
     use aqua_core::vector::{LineCap, Stroke};
     let white = Brush::Solid(Oklch::WHITE);

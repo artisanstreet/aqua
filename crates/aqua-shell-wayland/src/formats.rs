@@ -109,9 +109,18 @@ fn encode_png(image: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
 }
 
 pub(crate) fn decode_png(bytes: &[u8]) -> Result<ClipboardImage, ClipboardError> {
-    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-        .map_err(|error| ClipboardError::Os(format!("decoding the clipboard PNG: {error}")))?
-        .into_rgba8();
+    use image::ImageDecoder;
+
+    let mut limits = image::Limits::default();
+    let decoded =
+        image::codecs::png::PngDecoder::with_limits(std::io::Cursor::new(bytes), limits.clone())
+            .and_then(|mut png| {
+                limits.reserve(png.total_bytes())?;
+                png.set_limits(limits)?;
+                image::DynamicImage::from_decoder(png)
+            })
+            .map_err(|error| ClipboardError::Os(format!("decoding the clipboard PNG: {error}")))?
+            .into_rgba8();
     let (width, height) = decoded.dimensions();
     ClipboardImage::new(width as usize, height as usize, decoded.into_raw())
 }

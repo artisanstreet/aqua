@@ -68,6 +68,22 @@ impl RasterizedVector {
     }
 }
 
+fn embedded_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    use image::codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder};
+    use image::{ImageDecoder, ImageFormat};
+
+    let reader = std::io::Cursor::new(bytes);
+    Some(match image::guess_format(bytes).ok()? {
+        ImageFormat::Png => PngDecoder::with_limits(reader, image::Limits::default())
+            .ok()?
+            .dimensions(),
+        ImageFormat::Jpeg => JpegDecoder::new(reader).ok()?.dimensions(),
+        ImageFormat::Gif => GifDecoder::new(reader).ok()?.dimensions(),
+        ImageFormat::WebP => WebPDecoder::new(reader).ok()?.dimensions(),
+        _ => return None,
+    })
+}
+
 pub fn rasterize(
     source: &VectorSource,
     width: u32,
@@ -109,13 +125,8 @@ pub fn rasterize(
                         None
                     }),
                     resolve_data: Box::new(move |mime, data, options| {
-                        let dimensions =
-                            image::ImageReader::new(std::io::Cursor::new(data.as_slice()))
-                                .with_guessed_format()
-                                .ok()
-                                .and_then(|reader| reader.into_dimensions().ok());
                         if data.len() > budget.max_source_bytes
-                            || dimensions.is_some_and(|(width, height)| {
+                            || embedded_dimensions(&data).is_some_and(|(width, height)| {
                                 u64::from(width) * u64::from(height) > budget.max_pixels
                             })
                         {

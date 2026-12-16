@@ -86,6 +86,7 @@ pub(super) enum TooltipState {
 pub(super) struct BoundPopup {
     pub(super) view: View,
     owner: Option<NodeId>,
+    kind: aqua_ui::overlay::OverlayKind,
     on_close: Option<Rc<dyn Fn(CloseReason)>>,
     pending: aqua_ui::popup::PendingPopup,
 }
@@ -149,10 +150,16 @@ impl Runtime {
         }
         let content = match options.kind {
             aqua_ui::overlay::OverlayKind::Menu if control_owner.is_some() => content,
-            aqua_ui::overlay::OverlayKind::Menu => content.role(Role::Menu),
-            aqua_ui::overlay::OverlayKind::Dialog => content.role(Role::Dialog),
-            aqua_ui::overlay::OverlayKind::Tooltip => content.role(Role::Tooltip),
-            aqua_ui::overlay::OverlayKind::Popover => content,
+            aqua_ui::overlay::OverlayKind::Menu => {
+                content.popup_defaults(options.kind).role(Role::Menu)
+            }
+            aqua_ui::overlay::OverlayKind::Dialog => {
+                content.popup_defaults(options.kind).role(Role::Dialog)
+            }
+            aqua_ui::overlay::OverlayKind::Tooltip => {
+                content.popup_defaults(options.kind).role(Role::Tooltip)
+            }
+            aqua_ui::overlay::OverlayKind::Popover => content.popup_defaults(options.kind),
         };
         let mut specs =
             lower_specs(&content).map_err(|error| PopupError::Content(error.to_string()))?;
@@ -281,6 +288,7 @@ impl Runtime {
             BoundPopup {
                 view,
                 owner: control_owner,
+                kind: options.kind,
                 on_close: options.on_close,
                 pending,
             },
@@ -314,7 +322,9 @@ impl Runtime {
                 "popup refresh must preserve its root kind".to_owned(),
             ));
         }
-        let content = content.role(self.tree.get(root).unwrap().semantics.role);
+        let content = content
+            .popup_defaults(popup.kind)
+            .role(self.tree.get(root).unwrap().semantics.role);
         popup
             .view
             .set_content(&mut self.tree, vec![content])
@@ -527,15 +537,15 @@ impl Runtime {
                     let width = self
                         .tree
                         .rect(owner)
-                        .map_or(240.0, |rect| rect.w.max(120.0));
+                        .map_or(240.0, |rect| rect.w.max(144.0));
                     let height =
-                        (options.len() as f32 * 32.0).min((self.viewport.h - 16.0).max(32.0));
-                    let background = self
+                        (options.len() as f32 * 32.0 + 8.0).min((self.viewport.h - 16.0).max(32.0));
+                    let surface = self
                         .tree
                         .get(owner)
                         .and_then(|record| record.paint().fill)
-                        .filter(|fill| fill.alpha >= 1.0)
-                        .unwrap_or(SELECT_FALLBACK_SURFACE);
+                        .filter(|fill| fill.alpha >= 1.0);
+                    let background = surface.unwrap_or_else(|| self.tree.control_theme().popover());
                     let inherited_foreground = self
                         .tree
                         .get(owner)
@@ -547,49 +557,61 @@ impl Runtime {
                         })
                         .unwrap_or(aqua_core::Oklch::WHITE);
                     let foreground = accessible_select_foreground(inherited_foreground, background);
+                    let use_defaults =
+                        surface.is_none() && foreground == self.tree.control_theme().foreground();
                     let items = options
                         .iter()
                         .enumerate()
                         .map(|(index, option)| {
                             let sink = sink.clone();
+                            let mut label = ui::Text::new(option.label.clone());
+                            let mut row = Style::new();
+                            if !use_defaults {
+                                label = label.color(foreground);
+                                row = row
+                                    .background(aqua_core::Oklch::TRANSPARENT)
+                                    .focus_ring(1.5, foreground);
+                            }
                             ui::Button::builder()
+                                .style(row)
                                 .style(
                                     Style::new()
-                                        .width(px(width))
+                                        .width(px(width - 8.0))
                                         .height(px(32.0))
-                                        .padding(px(7.0))
-                                        .focus_ring(1.5, foreground)
+                                        .justify(aqua_ui::style::Justify::Start.into())
+                                        .radius(px(6.0))
+                                        .padding(px(6.0))
                                         .flex_shrink(0.0),
                                 )
                                 .on_activate(move || {
                                     sink.push(UiCommand::ChooseOption { node: owner, index })
                                 })
-                                .child(
-                                    ui::Text::builder()
-                                        .arg(option.label.clone())
-                                        .style(Style::new().text_color(if option.disabled {
-                                            foreground.lerp(background, 0.55)
-                                        } else {
-                                            foreground
-                                        }))
-                                        .build(),
-                                )
+                                .child(label.build())
                                 .build()
-                                .role(Role::Option)
+                                .select_option()
                                 .disabled(option.disabled)
                                 .aria_label(option.label.clone())
                         })
                         .collect::<Vec<_>>();
+                    let panel = match surface {
+                        Some(color) => Style::new()
+                            .background(color)
+                            .border_of(1.0, self.tree.control_theme().border()),
+                        None => Style::new(),
+                    };
                     let content = ui::Scroll::new()
+                        .style(panel)
                         .style(
                             Style::new()
                                 .width(px(width))
                                 .height(px(height))
-                                .background(background)
+                                .radius(px(8.0))
+                                .padding(px(4.0))
                                 .axis(Axis::Column),
                         )
                         .children(items)
                         .build()
+                        .popup_defaults(aqua_ui::overlay::OverlayKind::Menu)
                         .role(Role::ListBox);
                     match self.open_bound_popup(
                         owner,
@@ -775,8 +797,6 @@ impl Runtime {
         }
     }
 }
-
-const SELECT_FALLBACK_SURFACE: aqua_core::Oklch = aqua_core::Oklch::new(0.24, 0.008, 255.0);
 
 fn relative_luminance(color: aqua_core::Oklch) -> f32 {
     let [r, g, b, _] = color.to_srgb8();

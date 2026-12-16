@@ -1396,9 +1396,14 @@ impl<T> TableSource<T> {
 
     fn cell_box(&self, col_index: usize, width: f32, inner: Element) -> Element {
         let col = &self.columns[col_index];
-        outer_cell(width, col.min_width, col.max_width, &self.cell_styles)
-            .child(inner)
-            .build()
+        let mut cell = outer_cell(width, col.min_width, col.max_width, &self.cell_styles);
+        if self.cell_styles.is_empty()
+            && self.header_styles.is_empty()
+            && self.row_styles.is_empty()
+        {
+            cell = cell.padding(8).align(crate::style::Align::Center);
+        }
+        cell.child(inner).build()
     }
 }
 
@@ -1447,7 +1452,7 @@ impl<T> CollectionSource for TableSource<T> {
             let cell = self.cell_box(i, width, inner).role(Role::Cell);
             row = row.child(cell);
         }
-        row.build().role(Role::Row)
+        row.build().part(crate::theme::Part::Row).role(Role::Row)
     }
 
     fn header(&self, layout: &CollectionLayout) -> Option<Element> {
@@ -1465,7 +1470,7 @@ impl<T> CollectionSource for TableSource<T> {
                 .role(Role::ColumnHeader);
             bar = bar.child(cell);
         }
-        Some(bar.build().role(Role::Row))
+        Some(bar.build().part(crate::theme::Part::Header).role(Role::Row))
     }
 
     fn role(&self) -> CollectionRole {

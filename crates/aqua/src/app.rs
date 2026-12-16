@@ -231,6 +231,7 @@ impl App {
         let mut ui = UiApp::new(aqua.fonts().clone(), aqua.runs().clone());
         ui.set_motion_policy(prefs.reduce_motion.is_on() || resolved.runtime.reduced_motion);
         ui.set_text_scale(prefs.text_scale.factor());
+        ui.set_appearance(resolved.runtime.window.theme, prefs.theme);
         crate::services::install(ui.scope(), &resolved, prefs);
         let images = crate::images::ImageAssets::default();
         images.set_fonts(aqua.fonts().clone());

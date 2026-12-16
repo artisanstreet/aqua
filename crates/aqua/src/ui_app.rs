@@ -59,6 +59,7 @@ pub struct UiApp {
     binding: RootBinding,
     extra: HashMap<AquaWindowId, Slot>,
     factory: Option<WindowFactory>,
+    appearance: aqua_protocol::ColorScheme,
 }
 
 impl UiApp {
@@ -72,6 +73,30 @@ impl UiApp {
             binding: RootBinding::Unbound,
             extra: HashMap::new(),
             factory: None,
+            appearance: aqua_protocol::ColorScheme::Unknown,
+        }
+    }
+
+    pub(crate) fn set_appearance(
+        &mut self,
+        requested: aqua_protocol::ColorScheme,
+        system: aqua_protocol::ColorScheme,
+    ) {
+        use aqua_protocol::ColorScheme;
+        use aqua_ui::theme::ControlTheme;
+        self.appearance = requested;
+        let scheme = if requested == ColorScheme::Unknown {
+            system
+        } else {
+            requested
+        };
+        let theme = match scheme {
+            ColorScheme::Light => ControlTheme::Light,
+            ColorScheme::Dark | ColorScheme::Unknown => ControlTheme::Dark,
+        };
+        self.root.runtime.tree_mut().set_control_theme(theme);
+        for slot in self.extra.values_mut() {
+            slot.runtime.tree_mut().set_control_theme(theme);
         }
     }
 
@@ -155,6 +180,9 @@ impl UiApp {
             Ok(mut runtime) => {
                 runtime.set_editing_conventions(self.root.runtime.editing_conventions());
                 runtime.set_text_scale(self.root.runtime.text_scale());
+                runtime
+                    .tree_mut()
+                    .set_control_theme(self.root.runtime.tree().control_theme());
                 let reduced = self.root.runtime.host().motion().reduced_motion()
                     == aqua_ui::motion::ReducedMotion::Reduce;
                 runtime.set_motion_policy(reduced);
@@ -423,7 +451,9 @@ impl Application for UiApp {
         };
         match event {
             WindowEvent::Destroyed(_) => self.retire(id),
+            WindowEvent::ThemeChanged(_, scheme) => self.set_appearance(self.appearance, *scheme),
             WindowEvent::PreferencesChanged(_, prefs) => {
+                self.set_appearance(self.appearance, prefs.theme);
                 let mut os_prefs = aqua_protocol::OsPreferences::from(prefs);
                 os_prefs.reduced_motion |= ctx.force_reduced_motion;
                 if let Some(slot) = self.claim(id) {
@@ -551,6 +581,7 @@ impl Aqua {
     ) -> Result<(), String> {
         let mut app =
             UiApp::new(self.fonts().clone(), self.runs().clone()).with_window_factory(windows);
+        app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
         app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
@@ -564,6 +595,7 @@ impl Aqua {
 
     pub fn run_ui(self, factory: impl FnOnce(&Scope) -> Element) -> Result<(), String> {
         let mut app = UiApp::new(self.fonts().clone(), self.runs().clone());
+        app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
         app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
@@ -578,6 +610,7 @@ impl Aqua {
         F: FnMut(D::Values) -> Element + 'static,
     {
         let mut app = UiApp::new(self.fonts().clone(), self.runs().clone());
+        app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
         let (deps, render) = setup(app.scope());

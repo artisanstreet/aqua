@@ -769,7 +769,7 @@ impl View {
             let Some(index) = kids.iter().position(|kid| *kid == pair[1]) else {
                 return Ok(false);
             };
-            inherited = inherited.child(&current.typo_chain());
+            inherited = current.typography_in(&inherited, &current.typo_chain());
             let Some(next) = current.flat_children_mut().into_iter().nth(index) else {
                 return Ok(false);
             };
@@ -1934,8 +1934,17 @@ fn bind_new(
     el: &mut Element,
     inherited: &TypoChain,
 ) -> Result<(), MountError> {
+    if let Some(part) = el.part {
+        let mut paint = el.base_paint();
+        let skin = part.skin(&paint);
+        skin.apply(tree.control_theme(), &mut paint);
+        tree.set_paint(id, paint);
+        tree.control_skins.insert(id, skin);
+    } else if !tree.control_skins.is_empty() {
+        tree.control_skins.remove(&id);
+    }
     let local_typography = el.typo_chain();
-    let own = inherited.child(&local_typography);
+    let own = el.typography_in(inherited, &local_typography);
     if el.is_collection() {
         tree.queue_interaction_binding(id, false);
         sink.interaction(
@@ -2032,6 +2041,7 @@ fn bind_new(
         return Ok(());
     }
     let kids = tree.content_children(id);
+    let checked = el.part == Some(crate::theme::Part::Check(true));
     let mut flat = el.flat_children_mut();
     debug_assert_eq!(
         kids.len(),
@@ -2044,6 +2054,9 @@ fn bind_new(
         bind_new(scope, sink, bound, collections, tree, *kid, child, &own)?;
     }
     crate::controls::initialize_node(tree, id);
+    if checked && tree.control_theme() == crate::theme::ControlTheme::Light {
+        tree.tint_check(id);
+    }
     Ok(())
 }
 
@@ -2268,9 +2281,13 @@ fn apply_bindings(
     tree.clear_canvas_observer(id);
     tree.clear_canvas_painter(id);
     tree.reset_binding_metadata(id);
-    let styled = bindings
-        .iter()
-        .any(|binding| matches!(binding, ElementBinding::InteractionStyle { .. }));
+    let styled = tree
+        .control_skins
+        .get(&id)
+        .is_some_and(|skin| skin.interactive())
+        || bindings
+            .iter()
+            .any(|binding| matches!(binding, ElementBinding::InteractionStyle { .. }));
     tree.queue_interaction_binding(id, styled);
     apply_access_bindings(tree, id, &bindings);
     sink.interaction(

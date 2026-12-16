@@ -1440,6 +1440,8 @@ pub struct UiTree {
     full_layout: bool,
     layout_work: crate::incremental::LayoutWork,
     emission_contexts: RefCell<Vec<Option<crate::incremental::CachedEmissionContext>>>,
+    pub(crate) control_theme: crate::theme::ControlTheme,
+    pub(crate) control_skins: HashMap<NodeId, crate::theme::Skin>,
     pub(crate) control_router: crate::controls::ControlRouter,
     pub(crate) input: crate::input::InputRouter,
     nodes: Arena<NodeRecord>,
@@ -1592,6 +1594,8 @@ impl UiTree {
             full_layout: true,
             layout_work: crate::incremental::LayoutWork::default(),
             emission_contexts: RefCell::new(Vec::new()),
+            control_theme: crate::theme::ControlTheme::default(),
+            control_skins: HashMap::default(),
             control_router: crate::controls::ControlRouter::default(),
             input: crate::input::InputRouter::default(),
             nodes: Arena::new(),
@@ -3708,6 +3712,7 @@ impl UiTree {
         });
         self.remove_interaction(n);
         self.control_router.remove_node(n);
+        self.control_skins.remove(&n);
         self.cancel_input_node(n);
         self.text_index.candidates.remove(&n);
         if self.text_index.viewport.remove(&n) {

@@ -1120,6 +1120,58 @@ fn open_select_popup(runtime: &mut Runtime, owner: NodeId) -> NodeId {
 }
 
 #[test]
+fn switching_themes_preserves_authored_colors_and_font_families() {
+    use aqua_text::{FontFamily, TextStyle};
+    use aqua_ui::theme::ControlTheme;
+    let family = FontFamily::Named("App Font".into());
+    let style = TextStyle {
+        families: vec![family.clone()],
+        ..Default::default()
+    };
+    let mut runtime = mounted(
+        ui::Container::column()
+            .style(Style::new().text_style(style))
+            .child(ui::Button::new("Default").build())
+            .child(
+                ui::Button::new("Custom")
+                    .style(
+                        Style::new()
+                            .background(aqua_core::Oklch::BLACK)
+                            .text_color(aqua_core::Oklch::WHITE),
+                    )
+                    .build(),
+            )
+            .build(),
+    );
+    let default = text_node(&runtime, "Default");
+    let custom = text_node(&runtime, "Custom");
+    for theme in [ControlTheme::Dark, ControlTheme::Light, ControlTheme::Dark] {
+        runtime.tree_mut().set_control_theme(theme);
+        runtime.build_frame().unwrap();
+        for (node, fill, ink) in [
+            (default, theme.primary(), theme.on_primary()),
+            (custom, aqua_core::Oklch::BLACK, aqua_core::Oklch::WHITE),
+        ] {
+            let record = runtime.tree().get(node).unwrap();
+            let NodeKind::Text(label) = &record.kind else {
+                panic!("missing button label")
+            };
+            assert_eq!(label.text_style.families, [family.clone()]);
+            assert_eq!(label.color, ink);
+            assert_eq!(
+                runtime
+                    .tree()
+                    .get(record.parent.unwrap())
+                    .unwrap()
+                    .paint()
+                    .fill,
+                Some(fill)
+            );
+        }
+    }
+}
+
+#[test]
 fn default_dropdown_and_select_popup_meet_wcag_contrast() {
     let mut runtime = mounted(
         ui::Dropdown::new("Engine")
@@ -1142,7 +1194,9 @@ fn default_dropdown_and_select_popup_meet_wcag_contrast() {
     let NodeKind::Text(trigger_text) = &runtime.tree().get(trigger_text_node).unwrap().kind else {
         panic!("expected dropdown label text");
     };
-    assert!(contrast_ratio(trigger_text.color, trigger_fill) >= 4.5);
+    let surface = runtime.tree().control_theme().background();
+    let effective = surface.lerp(trigger_fill, trigger_fill.alpha);
+    assert!(contrast_ratio(trigger_text.color, effective) >= 4.5);
 
     let menu = open_select_popup(&mut runtime, owner);
     let menu_bg = runtime
@@ -1164,6 +1218,17 @@ fn default_dropdown_and_select_popup_meet_wcag_contrast() {
     };
     assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
     assert!(contrast_ratio(focus_ring.color, menu_bg) >= 3.0);
+    let theme = aqua_ui::theme::ControlTheme::Light;
+    runtime.tree_mut().set_control_theme(theme);
+    runtime.build_frame().unwrap();
+    assert_eq!(
+        runtime.tree().get(menu).unwrap().paint().fill,
+        Some(theme.popover())
+    );
+    let NodeKind::Text(label) = &runtime.tree().get(item_label_node).unwrap().kind else {
+        panic!("expected the open menu label to survive the switch");
+    };
+    assert!(contrast_ratio(label.color, theme.popover()) >= 4.5);
 }
 
 #[test]
@@ -1222,7 +1287,10 @@ fn select_popup_contrast_fallback_and_edge_cases() {
         .paint()
         .fill
         .unwrap();
-    assert_eq!(menu_bg, aqua_core::Oklch::new(0.24, 0.008, 255.0));
+    assert_eq!(
+        menu_bg,
+        translucent_runtime.tree().control_theme().popover()
+    );
     assert_eq!(menu_bg.alpha, 1.0);
     let item = translucent_runtime.tree().get(menu).unwrap().children[0];
     let NodeKind::Text(item_label) = &translucent_runtime
@@ -1291,54 +1359,54 @@ fn default_checkbox_and_slider_meet_non_text_contrast_and_keep_accessible_names(
         .find(|node| node.role == aqua_core::Role::Slider)
         .expect("slider semantic node");
 
-    let checkbox_indicator = runtime.tree().get(checkbox_sem.node).unwrap().children[0];
-    let checked_fill = runtime
-        .tree()
-        .get(checkbox_indicator)
-        .unwrap()
-        .paint()
-        .fill
-        .expect("checked checkbox indicator fill");
-    assert!(contrast_ratio(checked_fill, aqua_core::Oklch::WHITE) >= 3.0);
-    assert!(contrast_ratio(checked_fill, aqua_core::Oklch::BLACK) >= 3.0);
-    let checkmark_node = runtime.tree().get(checkbox_indicator).unwrap().children[0];
-    let scene = runtime.tree_mut().emit_scene();
-    let checkmark_color = scene
-        .iter()
-        .find_map(|(node, item)| {
-            if *node != checkmark_node {
-                return None;
-            }
-            match item {
-                aqua_core::DisplayItem::Vector {
-                    source: aqua_core::vector::VectorSource::Drawing(drawing),
-                    ..
-                } => match drawing.paths.first()?.stroke.as_ref()?.brush {
-                    aqua_core::vector::Brush::Solid(color) => Some(color),
+    use aqua_ui::theme::ControlTheme;
+    for theme in [ControlTheme::Dark, ControlTheme::Light, ControlTheme::Dark] {
+        runtime.tree_mut().set_control_theme(theme);
+        let checkbox_indicator = runtime.tree().get(checkbox_sem.node).unwrap().children[0];
+        let checked_fill = runtime
+            .tree()
+            .get(checkbox_indicator)
+            .unwrap()
+            .paint()
+            .fill
+            .expect("checked checkbox indicator fill");
+        assert!(contrast_ratio(checked_fill, theme.background()) >= 3.0);
+        let checkmark_node = runtime.tree().get(checkbox_indicator).unwrap().children[0];
+        let scene = runtime.tree_mut().emit_scene();
+        let checkmark_color = scene
+            .iter()
+            .find_map(|(node, item)| {
+                if *node != checkmark_node {
+                    return None;
+                }
+                match item {
+                    aqua_core::DisplayItem::Vector {
+                        source: aqua_core::vector::VectorSource::Drawing(drawing),
+                        ..
+                    } => match drawing.paths.first()?.stroke.as_ref()?.brush {
+                        aqua_core::vector::Brush::Solid(color) => Some(color),
+                        _ => None,
+                    },
                     _ => None,
-                },
-                _ => None,
-            }
-        })
-        .expect("checked checkbox emits white checkmark vector");
-    assert_eq!(checkmark_color, aqua_core::Oklch::WHITE);
-    assert!(contrast_ratio(checkmark_color, checked_fill) >= 3.0);
+                }
+            })
+            .expect("checked checkbox emits checkmark vector");
+        assert_eq!(checkmark_color, theme.on_primary());
+        assert!(contrast_ratio(checkmark_color, checked_fill) >= 3.0);
 
-    let slider_track_paint = runtime.tree().get(slider_sem.node).unwrap().paint().clone();
-    let track_fill = slider_track_paint.fill.expect("slider track fill");
-    let track_border = slider_track_paint.border.expect("slider track border");
-    let bar_node = runtime.tree().get(slider_sem.node).unwrap().children[0];
-    let bar_fill = runtime
-        .tree()
-        .get(bar_node)
-        .unwrap()
-        .paint()
-        .fill
-        .expect("slider active bar fill");
-    assert!(contrast_ratio(track_border.color, aqua_core::Oklch::WHITE) >= 3.0);
-    assert!(contrast_ratio(track_border.color, aqua_core::Oklch::BLACK) >= 3.0);
-    assert!(contrast_ratio(bar_fill, track_fill) >= 3.0);
-    assert!(contrast_ratio(bar_fill, aqua_core::Oklch::WHITE) >= 3.0);
+        let track = runtime.tree().get(slider_sem.node).unwrap().children[0];
+        let slider_track_paint = runtime.tree().get(track).unwrap().paint().clone();
+        let track_fill = slider_track_paint.fill.expect("slider track fill");
+        let bar_node = runtime.tree().get(track).unwrap().children[0];
+        let bar_fill = runtime
+            .tree()
+            .get(bar_node)
+            .unwrap()
+            .paint()
+            .fill
+            .expect("slider active bar fill");
+        assert!(contrast_ratio(bar_fill, track_fill) >= 3.0);
+    }
 }
 
 #[test]
@@ -1404,8 +1472,8 @@ fn default_controls_meet_minimum_24px_target_size() {
     let checkbox_rect = runtime.tree().rect(checkbox).unwrap();
     let indicator = runtime.tree().get(checkbox).unwrap().children[0];
     let indicator_rect = runtime.tree().rect(indicator).unwrap();
-    assert_eq!(indicator_rect.w, 18.0);
-    assert_eq!(indicator_rect.h, 18.0);
+    assert_eq!(indicator_rect.w, 16.0);
+    assert_eq!(indicator_rect.h, 16.0);
     let expected_offset = (checkbox_rect.h - indicator_rect.h) / 2.0;
     assert!(
         ((indicator_rect.y - checkbox_rect.y) - expected_offset).abs() < 0.5,

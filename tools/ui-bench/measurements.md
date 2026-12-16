@@ -24,6 +24,54 @@ The other columns show medians. The single-click result pools 448 isolated click
 
 [All metrics](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/charts/wide/04-results.png) · [Per-launch data](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/rounds.csv) · [Distributions](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/summary.csv) · [Raw trials](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/trials.jsonl.gz) · [Build and run details](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/method.json) · [Reproduce on macOS](#reproduce-on-macos)
 
+### Where GPUI used fewer resources
+
+These follow-up tests used the same Mac, GPUI 0.3.0 and temporary variants of Aqua 87589c84. The table above and the promo charts use the original builds. The [diagnostic trials](https://raw.githubusercontent.com/artisanstreet/aqua/f5e4a69b5d2b597a78deaec8d9870cd2956bc371/diagnostics/trials.csv) identify each experiment and include its warmup as round zero. Medians below exclude warmups unless specified.
+
+#### Binary size
+
+Both release executables were stripped. GPUI shipped 8,443,152 bytes and Aqua 11,918,608. The Mach-O machine code section alone was 5,544,872 versus 8,657,576 bytes.
+
+The Apple linker traced a live path from Aqua's window draw through [managed images](../../crates/aqua/src/images/application.rs) to the [playback worker](../../crates/aqua/src/images/playback/workers.rs), animated AVIF and rav1d. The grid uses no images, but a running view can request an animation. GPUI's executable contained no rav1d symbols. In a size-only build, disconnecting the worker from frame decoding reduced Aqua to **9,931,984 bytes**. That accounts for **57% of the gap**. This variant cannot play streamed animations.
+
+The [link map totals by crate](https://raw.githubusercontent.com/artisanstreet/aqua/f5e4a69b5d2b597a78deaec8d9870cd2956bc371/diagnostics/link-map.csv) show 1,248,200 fewer bytes from rav1d, 302,317 from aqua-media and 241,349 from oxideav-heif in the disconnected build (`noplay`). The remaining 1.42 MiB reflects many differences. For example, that build still linked 5.23 MiB of Aqua crates versus 2.48 MiB of GPUI crates, excluding the benchmark clients. GPUI linked more regex and SVG parsing code. These are live symbol sizes. File sizes also include alignment and Mach-O metadata.
+
+#### Active memory
+
+GPUI writes glyph pixels directly into CPU-accessible Metal textures in [metal_atlas.rs](https://docs.rs/crate/gpui_platform_apple/0.3.0/source/src/metal_atlas.rs). Aqua [clears a private texture and stages updates through a Metal blit encoder](../../crates/aqua-gpu-metal/src/scene/persistent.rs). A blit copies pixels from an upload buffer into the texture. In the first 12 traced command buffer commits Aqua created 11 blit encoders and GPUI created none.
+
+We changed one step at a time for Aqua's single-channel glyph texture. Each row gives the median of **three** [vmmap snapshots](https://raw.githubusercontent.com/artisanstreet/aqua/f5e4a69b5d2b597a78deaec8d9870cd2956bc371/diagnostics/snapshots.csv) including warmup, taken during separate 144 clicks/s launches in the `factor` experiment. The column measures dirty memory in macOS's “owned unmapped (graphics)” category. It excludes the display surfaces and the application heap.
+
+| Variant | Storage | Clear | Upload | Graphics MiB |
+|---|---|---|---|---:|
+| control | Private | GPU | Blit | 43.8 |
+| shared | Shared | GPU | Blit | 43.5 |
+| clear | Shared | CPU | Blit | 39.5 |
+| cpu | Shared | CPU | Direct write | 29.5 |
+
+GPUI measured 29.8 MiB in both separate `full` snapshots. The difference varied with each launch. There was no single extra 16 MiB texture. Aqua used a 512 × 512 glyph texture and two drawable slots. GPUI used 1024 × 1024 and three slots. Giving Aqua a third slot increased its surface memory.
+
+The `confirm` experiment ran without vmmap. Each cell is the median process footprint over three scored launches, in MiB.
+
+| Clicks/s | Aqua control | Aqua direct writes | GPUI |
+|---|---:|---:|---:|
+| 60 | 107.3 | 95.7 | 97.3 |
+| 144 | 107.8 | 96.3 | 92.7 |
+
+The direct-write variant showed all 432 changes in the scored 144 clicks/s display check. A production implementation would need to synchronize writes with in-flight reads, especially when reusing atlas regions. The experiment only tested this workload.
+
+The [heap comparison](https://raw.githubusercontent.com/artisanstreet/aqua/f5e4a69b5d2b597a78deaec8d9870cd2956bc371/diagnostics/heap.csv) also found a cost to retaining each cell's background binding. Aqua [creates a derived value for each cell](aqua/src/main.rs). GPUI [rebuilds the cells from a sample counter](gpui/src/main.rs) and clears its element arena after drawing. Across two launches per condition, fixing Aqua's cell colors at their initial values reduced live allocations by about 10,000 and live bytes by 1.20 MiB. With the full initial grid, Aqua held 14.64 MiB of live allocations and GPUI 12.08 MiB. Removing the cells left 10.19 and 8.63 MiB respectively. These are settled heap measurements. They cannot be added to active process footprint.
+
+#### Startup and idle CPU
+
+GPUI mapped its window first in 9 of 14 original pairs and 16 of 24 additional unmodified pairs. In the latter test the medians were 280.2 ms for GPUI and 287.4 ms for Aqua. The paired differences ranged from Aqua leading by 23.1 ms to trailing by 50.5 ms. The timer stops when macOS lists an onscreen window of the requested size.
+
+Aqua called `makeKeyAndOrderFront` before AppKit finished launching. GPUI called it afterward. In ten paired Aqua launches, deferring that call until after launch changed the median from 275.6 to 275.2 ms and won five pairs. This timing difference does not establish a startup bottleneck. The first observed grid in the original 144 clicks/s test appeared at 319.9 ms for Aqua and 410.0 ms for GPUI, including capture setup.
+
+The original idle CPU gap was about **0.4 ms of CPU time over eight seconds**. In [three longer pairs](https://raw.githubusercontent.com/artisanstreet/aqua/f5e4a69b5d2b597a78deaec8d9870cd2956bc371/diagnostics/idle.csv), Aqua shed 8–10 threads while GPUI shed two during the original idle interval. Process CPU time in samples where the thread count fell totaled 0.58–0.68 ms for Aqua and 0.25–0.31 ms for GPUI. The difference is consistent with worker cleanup. The counters cannot identify the exact work done by each exiting thread.
+
+A separate cost appeared after the published idle interval. Aqua's [visible-window trim](../../crates/aqua-transport/src/trim.rs) [requests a frame](../../crates/aqua/src/render/host.rs) after ten seconds. The second drawable arrived 10.005–10.009 seconds after the first in all three scored launches. Moving the trim to four seconds moved the second drawable to 4.006 seconds. GPUI drew twice during startup and stayed quiet afterward. Over 12.5 seconds the median CPU times were 12.22 ms for Aqua and 1.89 ms for GPUI.
+
 ## Earlier Apple silicon results for 15 December 2026
 
 The 15 December 2026 run used an Apple M6 Mac mini with 16 GiB of memory, a 12-core GPU and macOS 27.2.1. The display stayed at 144 Hz and 2× scale. The driver sends 60 or 144 clicks per second. Each client draws the same 1024 × 720 service monitor, with 16 rows of 48 cells, 57 labels and a button.

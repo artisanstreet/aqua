@@ -69,19 +69,74 @@ impl RasterizedVector {
 }
 
 fn embedded_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    use image::codecs::{gif::GifDecoder, jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder};
-    use image::{ImageDecoder, ImageFormat};
-
-    let reader = std::io::Cursor::new(bytes);
-    Some(match image::guess_format(bytes).ok()? {
-        ImageFormat::Png => PngDecoder::with_limits(reader, image::Limits::default())
-            .ok()?
-            .dimensions(),
-        ImageFormat::Jpeg => JpegDecoder::new(reader).ok()?.dimensions(),
-        ImageFormat::Gif => GifDecoder::new(reader).ok()?.dimensions(),
-        ImageFormat::WebP => WebPDecoder::new(reader).ok()?.dimensions(),
-        _ => return None,
-    })
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
+        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
+        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
+        return Some((w, h));
+    }
+    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
+        let w = u32::from(u16::from_le_bytes(bytes[6..8].try_into().ok()?));
+        let h = u32::from(u16::from_le_bytes(bytes[8..10].try_into().ok()?));
+        return Some((w, h));
+    }
+    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+        match &bytes[12..16] {
+            b"VP8X" => {
+                let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+                let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+                return Some((w, h));
+            }
+            b"VP8 " if bytes.len() >= 30 && &bytes[23..26] == b"\x9d\x01\x2a" => {
+                let w = u32::from(u16::from_le_bytes(bytes[26..28].try_into().ok()?) & 0x3fff);
+                let h = u32::from(u16::from_le_bytes(bytes[28..30].try_into().ok()?) & 0x3fff);
+                return Some((w, h));
+            }
+            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f => {
+                let bits = u32::from_le_bytes(bytes[21..25].try_into().ok()?);
+                let w = 1 + (bits & 0x3fff);
+                let h = 1 + ((bits >> 14) & 0x3fff);
+                return Some((w, h));
+            }
+            _ => return None,
+        }
+    }
+    if bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 {
+        let mut i = 2;
+        while i + 4 <= bytes.len() {
+            while i < bytes.len() && bytes[i] != 0xff {
+                i += 1;
+            }
+            while i < bytes.len() && bytes[i] == 0xff {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if matches!(marker, 0xd8 | 0xd9 | 0x01 | 0xd0..=0xd7) {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+            if len < 2 || i + len > bytes.len() {
+                break;
+            }
+            if matches!(
+                marker,
+                0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+            ) && len >= 7
+            {
+                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                return Some((w, h));
+            }
+            i += len;
+        }
+    }
+    None
 }
 
 pub fn rasterize(

@@ -1,7 +1,12 @@
+use super::activation::Activation;
+use super::store::{
+    claim_activation, generate_token, now_secs, remove_current, ActiveEntry, TokenStore,
+    DEFAULT_TTL_SECS,
+};
 use super::{
     native_tag, AppIdentity, Notification, NotificationError, NotificationResponse, ResponseHandler,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use windows::core::{h, IInspectable, Interface, HSTRING};
 use windows::Data::Xml::Dom::XmlDocument;
@@ -12,7 +17,7 @@ use windows::UI::Notifications::{
     ToastNotificationManager, ToastNotifier,
 };
 
-type Active = Arc<Mutex<HashMap<String, (u64, ToastNotification)>>>;
+type Active = Arc<Mutex<HashMap<String, ActiveEntry<ToastNotification>>>>;
 
 struct Native {
     notifier: ToastNotifier,
@@ -24,6 +29,7 @@ pub struct NotificationCenter {
     identity: HSTRING,
     native: Option<Native>,
     active: Active,
+    store: TokenStore,
     generation: u64,
     response: ResponseHandler,
     _receiver: super::activation::Receiver,
@@ -50,27 +56,6 @@ fn native_error(error: impl std::fmt::Display) -> NotificationError {
     NotificationError::Native(error.to_string())
 }
 
-fn remove_current<T>(
-    active: &Arc<Mutex<HashMap<String, (u64, T)>>>,
-    tag: &str,
-    generation: u64,
-) -> bool {
-    let removed = {
-        let mut active = active.lock().unwrap_or_else(|error| error.into_inner());
-        if active
-            .get(tag)
-            .is_some_and(|(current, _)| *current == generation)
-        {
-            active.remove(tag)
-        } else {
-            None
-        }
-    };
-    let matched = removed.is_some();
-    drop(removed);
-    matched
-}
-
 impl NotificationCenter {
     pub fn new(
         identity: AppIdentity,
@@ -83,8 +68,28 @@ impl NotificationCenter {
             .map_err(native_error)?;
         let exe = std::env::current_exe().map_err(native_error)?;
         super::activation::register_protocol(&exe)?;
+        let active: Active = Arc::new(Mutex::new(HashMap::new()));
+        let store = TokenStore::for_identifier(identity.identifier());
+        let validate_active = Arc::clone(&active);
+        let validate_store = store.clone();
+        let validate = Arc::new(move |activation: &Activation| {
+            let claimed = claim_activation(
+                &validate_active,
+                &activation.response.tag,
+                &activation.token,
+                activation.response.action_id.as_deref(),
+            );
+            if claimed {
+                let _ = validate_store.remove_token(
+                    &activation.response.tag,
+                    &activation.token,
+                    now_secs(),
+                );
+            }
+            claimed
+        });
         let receiver =
-            super::activation::Receiver::create(identity.identifier(), response.clone())?;
+            super::activation::Receiver::create(identity.identifier(), response.clone(), validate)?;
         let app = identity.clone();
         let identity = HSTRING::from(identity.identifier());
         unsafe { SetCurrentProcessExplicitAppUserModelID(&identity) }.map_err(native_error)?;
@@ -92,7 +97,8 @@ impl NotificationCenter {
             app,
             identity,
             native: None,
-            active: Arc::new(Mutex::new(HashMap::new())),
+            active,
+            store,
             generation: 0,
             response,
             _receiver: receiver,
@@ -116,7 +122,13 @@ impl NotificationCenter {
     }
 
     pub fn show(&mut self, notification: Notification) -> Result<(), NotificationError> {
-        let xml = notification.xml_for(Some(&self.app))?;
+        let token = generate_token()?;
+        let xml = notification.xml_for(Some((&self.app, &token)))?;
+        let actions: HashSet<String> = notification
+            .actions
+            .iter()
+            .map(|action| action.id.clone())
+            .collect();
         let notifier = self.notifier()?;
         if let Ok(key) = windows_registry::CURRENT_USER.create(registry_path(self.app.identifier()))
         {
@@ -148,6 +160,8 @@ impl NotificationCenter {
 
         let active = Arc::downgrade(&self.active);
         let tag = notification.tag.clone();
+        let token_for_activated = token.clone();
+        let store_for_activated = self.store.clone();
         let response = self.response.clone();
         toast
             .Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
@@ -158,6 +172,8 @@ impl NotificationCenter {
                     if !current {
                         return Ok(());
                     }
+                    let _ =
+                        store_for_activated.remove_token(&tag, &token_for_activated, now_secs());
                     let action_id = arguments
                         .as_ref()
                         .and_then(|arguments| arguments.cast::<ToastActivatedEventArgs>().ok())
@@ -175,13 +191,18 @@ impl NotificationCenter {
 
         let active = Arc::downgrade(&self.active);
         let tag = notification.tag.clone();
+        let token_for_dismissed = token.clone();
+        let store_for_dismissed = self.store.clone();
         toast
             .Dismissed(&TypedEventHandler::<
                 ToastNotification,
                 ToastDismissedEventArgs,
             >::new(move |_, _| {
-                if let Some(active) = active.upgrade() {
-                    remove_current(&active, &tag, generation);
+                if let Some(active) = active.upgrade()
+                    && remove_current(&active, &tag, generation)
+                {
+                    let _ =
+                        store_for_dismissed.remove_token(&tag, &token_for_dismissed, now_secs());
                 }
                 Ok(())
             }))
@@ -189,11 +210,15 @@ impl NotificationCenter {
 
         let active = Arc::downgrade(&self.active);
         let tag = notification.tag.clone();
+        let token_for_failed = token.clone();
+        let store_for_failed = self.store.clone();
         toast
             .Failed(
                 &TypedEventHandler::<ToastNotification, ToastFailedEventArgs>::new(move |_, _| {
-                    if let Some(active) = active.upgrade() {
-                        remove_current(&active, &tag, generation);
+                    if let Some(active) = active.upgrade()
+                        && remove_current(&active, &tag, generation)
+                    {
+                        let _ = store_for_failed.remove_token(&tag, &token_for_failed, now_secs());
                     }
                     Ok(())
                 }),
@@ -205,15 +230,33 @@ impl NotificationCenter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(&notification.tag);
-        if let Some((_, toast)) = previous {
-            notifier.Hide(&toast).map_err(native_error)?;
+        if let Some(entry) = previous {
+            notifier.Hide(&entry.toast).map_err(native_error)?;
         }
         self.active
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .insert(notification.tag.clone(), (generation, toast.clone()));
+            .insert(
+                notification.tag.clone(),
+                ActiveEntry {
+                    generation,
+                    token: token.clone(),
+                    actions: actions.clone(),
+                    toast: toast.clone(),
+                },
+            );
+        let _ = self.store.record(
+            &notification.tag,
+            &token,
+            &actions,
+            now_secs(),
+            DEFAULT_TTL_SECS,
+        );
         if let Err(error) = notifier.Show(&toast) {
             remove_current(&self.active, &notification.tag, generation);
+            let _ = self
+                .store
+                .remove_token(&notification.tag, &token, now_secs());
             return Err(native_error(error));
         }
         Ok(())
@@ -225,6 +268,7 @@ impl NotificationCenter {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .remove(tag);
+        let _ = self.store.remove_tag(tag, now_secs());
         if !needs_history_clear(
             self.native.is_some(),
             previous.is_some(),
@@ -233,7 +277,7 @@ impl NotificationCenter {
             return Ok(());
         }
         let hidden = match previous {
-            Some((_, toast)) => self.notifier()?.Hide(&toast),
+            Some(entry) => self.notifier()?.Hide(&entry.toast),
             None => Ok(()),
         };
         let history = ToastNotificationManager::History().and_then(|history| {
@@ -246,7 +290,3 @@ impl NotificationCenter {
         hidden.and(history).map_err(native_error)
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/notifications/native.rs"]
-mod tests;

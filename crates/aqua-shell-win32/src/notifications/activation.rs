@@ -4,13 +4,17 @@ pub use aqua_shell::notifications::activation::{
 };
 
 #[cfg(windows)]
-pub use host::{handle_launch, register_protocol, unregister_protocol, Receiver};
+pub use host::{
+    handle_launch, register_protocol, unregister_protocol, ActivationValidator, Receiver,
+};
 
 #[cfg(windows)]
 mod host {
     use super::{parse_activation_url, Activation, Launch, ACTIVATION_FLAG, SCHEME};
+    use crate::notifications::store::{now_secs, TokenStore};
     use crate::notifications::{NotificationError, ResponseHandler};
     use std::path::Path;
+    use std::sync::Arc;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::DataExchange::COPYDATASTRUCT;
@@ -23,6 +27,8 @@ mod host {
 
     const CLASS: &str = "AquaToastReceiver";
     const MAGIC: usize = 0x4151_5441;
+
+    pub type ActivationValidator = Arc<dyn Fn(&Activation) -> bool + Send + Sync>;
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -59,6 +65,7 @@ mod host {
     struct Sink {
         identifier: String,
         handler: ResponseHandler,
+        validate: ActivationValidator,
     }
 
     unsafe extern "system" fn receive(
@@ -84,7 +91,8 @@ mod host {
         let activation = std::str::from_utf8(bytes)
             .ok()
             .and_then(|text| parse_activation_url(text).ok())
-            .filter(|activation| activation.identifier == sink.identifier);
+            .filter(|activation| activation.identifier == sink.identifier)
+            .filter(|activation| (sink.validate)(activation));
         match activation {
             Some(activation) => {
                 (sink.handler)(activation.response);
@@ -103,6 +111,7 @@ mod host {
         pub fn create(
             identifier: &str,
             handler: ResponseHandler,
+            validate: ActivationValidator,
         ) -> Result<Self, NotificationError> {
             let instance = unsafe { GetModuleHandleW(None) }.map_err(native_error)?;
             let class = wide(CLASS);
@@ -134,6 +143,7 @@ mod host {
             let sink = Box::into_raw(Box::new(Sink {
                 identifier: identifier.to_owned(),
                 handler,
+                validate,
             }));
             unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, sink as isize) };
             Ok(Self { hwnd, sink })
@@ -190,7 +200,19 @@ mod host {
         };
         match parse_activation_url(&url) {
             Ok(activation) if forward(&activation, &url) => Launch::Handled,
-            Ok(activation) => Launch::Cold(activation),
+            Ok(activation) => {
+                let store = TokenStore::for_identifier(&activation.identifier);
+                if store.verify_and_consume(
+                    &activation.response.tag,
+                    &activation.token,
+                    activation.response.action_id.as_deref(),
+                    now_secs(),
+                ) {
+                    Launch::Cold(activation)
+                } else {
+                    Launch::Handled
+                }
+            }
             Err(_) => Launch::Handled,
         }
     }

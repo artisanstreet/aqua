@@ -123,18 +123,28 @@ impl Notification {
         self.xml_for(None)
     }
 
-    pub fn xml_for(&self, identity: Option<&AppIdentity>) -> Result<String, NotificationError> {
+    pub fn xml_for(
+        &self,
+        protocol: Option<(&AppIdentity, &str)>,
+    ) -> Result<String, NotificationError> {
         self.validate()?;
+        if let Some((_, token)) = protocol
+            && token.is_empty()
+        {
+            return Err(NotificationError::InvalidContent);
+        }
         let mut writer = xmlwriter::XmlWriter::new(xmlwriter::Options {
             indent: xmlwriter::Indent::None,
             ..Default::default()
         });
         writer.start_element("toast");
-        if let Some(identity) = identity {
+        if let Some((identity, token)) = protocol {
             writer.write_attribute("activationType", "protocol");
             writer.write_attribute(
                 "launch",
-                &xml_content(&activation::activation_url(identity, &self.tag, None)),
+                &xml_content(&activation::activation_url(
+                    identity, token, &self.tag, None,
+                )),
             );
         }
         writer.start_element("visual");
@@ -152,13 +162,14 @@ impl Notification {
             for action in &self.actions {
                 writer.start_element("action");
                 writer.write_attribute("content", &xml_content(&action.label));
-                match identity {
-                    Some(identity) => {
+                match protocol {
+                    Some((identity, token)) => {
                         writer.write_attribute("activationType", "protocol");
                         writer.write_attribute(
                             "arguments",
                             &xml_content(&activation::activation_url(
                                 identity,
+                                token,
                                 &self.tag,
                                 Some(&action.id),
                             )),

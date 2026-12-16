@@ -1440,6 +1440,8 @@ pub struct UiTree {
     full_layout: bool,
     layout_work: crate::incremental::LayoutWork,
     emission_contexts: RefCell<Vec<Option<crate::incremental::CachedEmissionContext>>>,
+    pub(crate) control_theme: crate::theme::ControlTheme,
+    pub(crate) control_skins: HashMap<NodeId, crate::theme::Skin>,
     pub(crate) control_router: crate::controls::ControlRouter,
     pub(crate) input: crate::input::InputRouter,
     nodes: Arena<NodeRecord>,
@@ -1592,6 +1594,8 @@ impl UiTree {
             full_layout: true,
             layout_work: crate::incremental::LayoutWork::default(),
             emission_contexts: RefCell::new(Vec::new()),
+            control_theme: crate::theme::ControlTheme::default(),
+            control_skins: HashMap::default(),
             control_router: crate::controls::ControlRouter::default(),
             input: crate::input::InputRouter::default(),
             nodes: Arena::new(),
@@ -1772,7 +1776,7 @@ impl UiTree {
         }
     }
 
-    fn touch_paint(&mut self, id: NodeId) {
+    pub(crate) fn touch_paint(&mut self, id: NodeId) {
         self.last_hit.take();
         self.note_paint_change(id);
         if self
@@ -3708,6 +3712,7 @@ impl UiTree {
         });
         self.remove_interaction(n);
         self.control_router.remove_node(n);
+        self.control_skins.remove(&n);
         self.cancel_input_node(n);
         self.text_index.candidates.remove(&n);
         if self.text_index.viewport.remove(&n) {
@@ -6045,20 +6050,28 @@ impl UiTree {
                     emit_ring(out, rect, corners, paint.radius, ring);
                 }
                 crate::style::FocusRing::Auto if self.is_focus_visible(id) => {
-                    let outer = crate::style::DEFAULT_FOCUS_RING_OUTER;
-                    let inner = crate::style::DEFAULT_FOCUS_RING_INNER;
-                    emit_ring(out, rect, corners, paint.radius, outer);
-                    let inner_rect = rect.inset(aqua_core::Insets::uniform(outer.width));
-                    if !inner_rect.is_empty() {
-                        let inner_corners = aqua_core::CornerRadii {
-                            top_left: (corners.top_left - outer.width).max(0.0),
-                            top_right: (corners.top_right - outer.width).max(0.0),
-                            bottom_right: (corners.bottom_right - outer.width).max(0.0),
-                            bottom_left: (corners.bottom_left - outer.width).max(0.0),
-                        };
-                        let inner_radius = (paint.radius - outer.width).max(0.0);
-                        emit_ring(out, inner_rect, inner_corners, inner_radius, inner);
-                    }
+                    let ring = self.control_theme.focus_ring();
+                    let (bounds, radius, corners) = if self
+                        .control_skins
+                        .get(&id)
+                        .is_some_and(|skin| skin.is_checkbox())
+                        && let Some(indicator) =
+                            rec.children.first().and_then(|child| self.get(*child))
+                        && let Some(bounds) = indicator.bounds
+                    {
+                        let radius = indicator.paint().radius;
+                        (bounds, radius, aqua_core::CornerRadii::uniform(radius))
+                    } else {
+                        (rect, paint.radius, corners)
+                    };
+                    let expand = |radius: f32| radius + ring.width;
+                    let outer = aqua_core::CornerRadii {
+                        top_left: expand(corners.top_left),
+                        top_right: expand(corners.top_right),
+                        bottom_left: expand(corners.bottom_left),
+                        bottom_right: expand(corners.bottom_right),
+                    };
+                    emit_ring(out, bounds.inflate(ring.width), outer, expand(radius), ring);
                 }
                 crate::style::FocusRing::Auto | crate::style::FocusRing::None => {}
             }

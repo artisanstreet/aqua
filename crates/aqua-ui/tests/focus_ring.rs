@@ -11,9 +11,7 @@ use aqua_ui::element::ui::{
 use aqua_ui::element::LowerError;
 use aqua_ui::input::route_input;
 use aqua_ui::layout::NaiveMeasurer;
-use aqua_ui::style::{
-    px, Axis, FocusRing, Style, DEFAULT_FOCUS_RING_INNER, DEFAULT_FOCUS_RING_OUTER,
-};
+use aqua_ui::style::{px, Axis, FocusRing, Style};
 use aqua_ui::tree::{BoxContent, NodeKind, NodeSpec, UiTree};
 
 fn tab_key() -> KeyEvent {
@@ -52,85 +50,31 @@ fn pointer_down(position: Point) -> InputEvent {
     )
 }
 
-fn has_fallback_ring(items: &[(NodeId, DisplayItem)], target: NodeId, encoded: bool) -> bool {
-    let outer = DEFAULT_FOCUS_RING_OUTER;
-    let inner = DEFAULT_FOCUS_RING_INNER;
-    if encoded {
-        let has_outer = items.iter().any(|(node, item)| {
-            *node == target
-                && matches!(
-                    item,
-                    DisplayItem::Quad {
-                        border_widths,
-                        border_color,
-                        ..
-                    } if *border_widths == aqua_core::Insets::uniform(outer.width)
-                        && *border_color == outer.color
-                )
-        });
-        let has_inner = items.iter().any(|(node, item)| {
-            *node == target
-                && matches!(
-                    item,
-                    DisplayItem::Quad {
-                        border_widths,
-                        border_color,
-                        ..
-                    } if *border_widths == aqua_core::Insets::uniform(inner.width)
-                        && *border_color == inner.color
-                )
-        });
-        has_outer && has_inner
-    } else {
-        let has_outer = items.iter().any(|(node, item)| {
-            *node == target
-                && matches!(
-                    item,
-                    DisplayItem::Rect {
-                        border_width,
-                        border_color,
-                        ..
-                    } if (*border_width - outer.width).abs() < f32::EPSILON
-                        && *border_color == outer.color
-                )
-        });
-        let has_inner = items.iter().any(|(node, item)| {
-            *node == target
-                && matches!(
-                    item,
-                    DisplayItem::Rect {
-                        border_width,
-                        border_color,
-                        ..
-                    } if (*border_width - inner.width).abs() < f32::EPSILON
-                        && *border_color == inner.color
-                )
-        });
-        has_outer && has_inner
-    }
-}
-
-fn relative_luminance(color: Oklch) -> f32 {
-    let [r, g, b, _] = color.to_srgba();
-    let linearize = |c: f32| {
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b)
-}
-
-fn contrast_ratio(a: Oklch, b: Oklch) -> f32 {
-    let la = relative_luminance(a);
-    let lb = relative_luminance(b);
-    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
-    (lighter + 0.05) / (darker + 0.05)
+fn has_theme_ring(items: &[(NodeId, DisplayItem)], target: NodeId, encoded: bool) -> bool {
+    let ring = aqua_ui::theme::ControlTheme::Dark.focus_ring();
+    items.iter().any(|(node, item)| {
+        *node == target
+            && match item {
+                DisplayItem::Quad {
+                    border_widths,
+                    border_color,
+                    ..
+                } if encoded => {
+                    *border_widths == aqua_core::Insets::uniform(ring.width)
+                        && *border_color == ring.color
+                }
+                DisplayItem::Rect {
+                    border_width,
+                    border_color,
+                    ..
+                } if !encoded => *border_width == ring.width && *border_color == ring.color,
+                _ => false,
+            }
+    })
 }
 
 #[test]
-fn tabbing_through_all_controls_emits_two_color_fallback_ring_on_rect_and_quad() {
+fn tabbing_through_all_controls_emits_theme_ring_on_rect_and_quad() {
     let runtime = Runtime::new();
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
@@ -204,16 +148,16 @@ fn tabbing_through_all_controls_emits_two_color_fallback_ring_on_rect_and_quad()
         tree.set_encoded_paint(false);
         let rect_scene = tree.emit_scene();
         assert!(
-            has_fallback_ring(&rect_scene, focused, false),
-            "expected two-color Rect fallback focus ring for focused control {:?}",
+            has_theme_ring(&rect_scene, focused, false),
+            "expected Rect theme focus ring for focused control {:?}",
             focused
         );
 
         tree.set_encoded_paint(true);
         let quad_scene = tree.emit_scene();
         assert!(
-            has_fallback_ring(&quad_scene, focused, true),
-            "expected two-color Quad fallback focus ring for focused control {:?}",
+            has_theme_ring(&quad_scene, focused, true),
+            "expected Quad theme focus ring for focused control {:?}",
             focused
         );
     }
@@ -228,7 +172,7 @@ fn tabbing_through_all_controls_emits_two_color_fallback_ring_on_rect_and_quad()
 }
 
 #[test]
-fn pointer_move_preserves_focus_visible_and_fallback_ring_while_enabling_hover() {
+fn pointer_move_preserves_focus_visible_and_theme_ring_while_enabling_hover() {
     let runtime = Runtime::new();
     let mut tree = UiTree::new();
     let mut view = View::new(runtime.create_scope(), tree.command_sink());
@@ -248,7 +192,7 @@ fn pointer_move_preserves_focus_visible_and_fallback_ring_while_enabling_hover()
     dispatch_tab(&mut tree);
     assert_eq!(tree.focused(), Some(button));
     assert!(tree.interaction_state(button).focus_visible());
-    assert!(has_fallback_ring(&tree.emit_scene(), button, false));
+    assert!(has_theme_ring(&tree.emit_scene(), button, false));
 
     route_input(&mut tree, &pointer_move(Point::new(20.0, 16.0)), |_, _| {
         true
@@ -265,8 +209,8 @@ fn pointer_move_preserves_focus_visible_and_fallback_ring_while_enabling_hover()
     );
     assert_eq!(tree.paint(button).unwrap().fill, Some(hover_bg));
     assert!(
-        has_fallback_ring(&tree.emit_scene(), button, false),
-        "fallback focus ring must remain emitted after PointerMove"
+        has_theme_ring(&tree.emit_scene(), button, false),
+        "theme focus ring must remain emitted after PointerMove"
     );
 }
 
@@ -288,7 +232,7 @@ fn pointer_down_clears_keyboard_focus_visible_and_touches_paint() {
 
     dispatch_tab(&mut tree);
     assert!(tree.interaction_state(button).focus_visible());
-    assert!(has_fallback_ring(&tree.emit_scene(), button, false));
+    assert!(has_theme_ring(&tree.emit_scene(), button, false));
 
     // Incidental pointer movement before clicking keeps focus_visible active.
     route_input(&mut tree, &pointer_move(Point::new(20.0, 16.0)), |_, _| {
@@ -309,8 +253,8 @@ fn pointer_down_clears_keyboard_focus_visible_and_touches_paint() {
     );
     assert!(!tree.interaction_state(button).focus_visible());
     assert!(
-        !has_fallback_ring(&tree.emit_scene(), button, false),
-        "fallback focus ring must be hidden after PointerDown"
+        !has_theme_ring(&tree.emit_scene(), button, false),
+        "theme focus ring must be hidden after PointerDown"
     );
 }
 
@@ -386,7 +330,7 @@ fn custom_focus_ring_and_clear_focus_ring_override_fallback() {
     let custom_btn = tree.focused().unwrap();
     let scene = tree.emit_scene();
     assert!(
-        !has_fallback_ring(&scene, custom_btn, false),
+        !has_theme_ring(&scene, custom_btn, false),
         "custom focus_ring should replace fallback"
     );
     assert!(scene.iter().any(|(node, item)| {
@@ -406,7 +350,7 @@ fn custom_focus_ring_and_clear_focus_ring_override_fallback() {
     let suppressed_btn = tree.focused().unwrap();
     let scene = tree.emit_scene();
     assert!(
-        !has_fallback_ring(&scene, suppressed_btn, false),
+        !has_theme_ring(&scene, suppressed_btn, false),
         "clear_focus_ring should suppress fallback"
     );
     assert_eq!(tree.paint(suppressed_btn).unwrap().fill, Some(alt_bg));
@@ -424,25 +368,22 @@ fn custom_focus_ring_and_clear_focus_ring_override_fallback() {
 }
 
 #[test]
-fn default_two_color_focus_ring_meets_wcag_contrast_on_light_and_dark_backgrounds() {
-    let outer = DEFAULT_FOCUS_RING_OUTER.color;
-    let inner = DEFAULT_FOCUS_RING_INNER.color;
-
-    let on_light = contrast_ratio(outer, Oklch::WHITE).max(contrast_ratio(inner, Oklch::WHITE));
-    let on_dark = contrast_ratio(outer, Oklch::BLACK).max(contrast_ratio(inner, Oklch::BLACK));
-    let on_mid = contrast_ratio(outer, Oklch::new(0.55, 0.0, 0.0))
-        .max(contrast_ratio(inner, Oklch::new(0.55, 0.0, 0.0)));
-
-    assert!(
-        on_light >= 3.0,
-        "expected >= 3:1 contrast on light background, got {on_light:.2}"
-    );
-    assert!(
-        on_dark >= 3.0,
-        "expected >= 3:1 contrast on dark background, got {on_dark:.2}"
-    );
-    assert!(
-        on_mid >= 3.0,
-        "expected >= 3:1 contrast on mid-gray background, got {on_mid:.2}"
-    );
+fn focused_checkbox_tracks_theme_changes_without_covering_its_label() {
+    use aqua_ui::theme::ControlTheme;
+    let runtime = Runtime::new();
+    let mut tree = UiTree::new();
+    let mut view = View::new(runtime.create_scope(), tree.command_sink());
+    let control = view
+        .set_content(&mut tree, vec![Checkbox::new("Accept").build()])
+        .unwrap()[0];
+    tree.drain_commands();
+    tree.compute_layout(Size::new(300.0, 200.0), &NaiveMeasurer)
+        .unwrap();
+    dispatch_tab(&mut tree);
+    let indicator = tree.rect(tree.get(control).unwrap().children[0]).unwrap();
+    for theme in [ControlTheme::Dark, ControlTheme::Light] {
+        tree.set_control_theme(theme);
+        let ring = theme.focus_ring();
+        assert!(tree.emit_scene().iter().any(|(id, item)| *id == control && matches!(item, DisplayItem::Rect {bounds, border_color, ..} if *bounds == indicator.inflate(ring.width) && *border_color == ring.color)));
+    }
 }

@@ -166,7 +166,12 @@ impl super::UiTree {
         base_layout: &LayoutStyle,
         base_paint: &Paint,
     ) -> bool {
-        let (layout, paint) = styles.resolve(state, base_layout, base_paint);
+        let mut paint = base_paint.clone();
+        if let Some(skin) = self.control_skins.get(&node) {
+            skin.interact(self.control_theme, state, &mut paint);
+        }
+        let mut layout = base_layout.clone();
+        styles.refinement(state).apply_to(&mut layout, &mut paint);
         let layout_changed = self.get(node).is_some_and(|record| record.style != layout)
             && self.set_style(node, layout);
         let paint_changed = self.set_paint(node, paint);
@@ -561,6 +566,9 @@ impl super::UiTree {
         node: aqua_core::NodeId,
         fill: aqua_core::Oklch,
     ) {
+        if let Some(skin) = self.control_skins.get_mut(&node) {
+            skin.fill = false;
+        }
         if self
             .interaction
             .nodes
@@ -821,7 +829,12 @@ impl super::UiTree {
                     entry.own_hsla_color = own_encoded;
                     entry.own_source_color = own_source;
                 }
-                if self.has_interaction_color(&store, node) {
+                if self.has_interaction_color(&store, node)
+                    || (self.control_theme == crate::theme::ControlTheme::Light
+                        && self
+                            .get(node)
+                            .is_some_and(|r| matches!(r.kind, super::NodeKind::Text(_))))
+                {
                     color_root = Some(node);
                 }
             }
@@ -881,16 +894,23 @@ impl super::UiTree {
     fn has_interaction_color(&self, store: &InteractionStore, node: aqua_core::NodeId) -> bool {
         let mut current = Some(node);
         while let Some(id) = current {
-            if store
-                .nodes
-                .get(&id)
-                .is_some_and(|entry| style_colors(&entry.refinement()) != (None, None, None))
+            if self.control_skins.contains_key(&id)
+                || store
+                    .nodes
+                    .get(&id)
+                    .is_some_and(|entry| style_colors(&entry.refinement()) != (None, None, None))
             {
                 return true;
             }
             current = self.get(id).and_then(|record| record.parent);
         }
         false
+    }
+
+    pub(crate) fn refresh_theme_colors(&mut self, root: aqua_core::NodeId) {
+        let store = std::mem::take(&mut self.interaction);
+        self.refresh_interaction_colors(&store, root);
+        self.interaction = store;
     }
 
     fn refresh_interaction_colors(&mut self, store: &InteractionStore, root: aqua_core::NodeId) {
@@ -900,7 +920,10 @@ impl super::UiTree {
             ancestors.push(node);
             current = self.get(node).and_then(|record| record.parent);
         }
-        let resolve = |node: aqua_core::NodeId,
+
+        let theme = self.control_theme;
+        let resolve = |tree: &Self,
+                       node: aqua_core::NodeId,
                        inherited: (
             aqua_core::Oklch,
             Option<aqua_core::Hsla>,
@@ -909,7 +932,14 @@ impl super::UiTree {
             store.nodes.get(&node).map_or(inherited, |entry| {
                 let (color, hsla_color, source_color) = style_colors(&entry.refinement());
                 (
-                    color.or(entry.own_color).unwrap_or(inherited.0),
+                    color
+                        .or(entry.own_color)
+                        .or_else(|| {
+                            tree.control_skins
+                                .get(&node)
+                                .and_then(|skin| skin.ink(theme))
+                        })
+                        .unwrap_or(inherited.0),
                     hsla_color.or(entry.own_hsla_color).unwrap_or(inherited.1),
                     source_color
                         .or(entry.own_source_color)
@@ -917,13 +947,17 @@ impl super::UiTree {
                 )
             })
         };
-        let mut inherited = (aqua_core::Oklch::WHITE, None, None);
+        let foreground = match theme {
+            crate::theme::ControlTheme::Dark => aqua_core::Oklch::WHITE,
+            crate::theme::ControlTheme::Light => theme.foreground(),
+        };
+        let mut inherited = (foreground, None, None);
         for node in ancestors.into_iter().rev() {
-            inherited = resolve(node, inherited);
+            inherited = resolve(self, node, inherited);
         }
         let mut pending = vec![(root, inherited)];
         while let Some((node, parent_color)) = pending.pop() {
-            let color = resolve(node, parent_color);
+            let color = resolve(self, node, parent_color);
             let Some(record) = self.get(node) else {
                 continue;
             };
@@ -952,6 +986,7 @@ impl super::UiTree {
                 text.color = color.0;
                 text.text_style.hsla_color = hsla_color;
                 text.text_style.hsl_color = source_color;
+                self.touch_paint(node);
             }
         }
     }

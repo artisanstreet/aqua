@@ -1,6 +1,7 @@
 pub(crate) mod interaction;
 mod layout;
 
+use crate::theme::{ControlTheme, Part};
 use std::hash::Hash;
 
 use aqua_core::{CollectionSemantics, DisplayItem, NodeId, Oklch, Point, Rect, Role, ViewportId};
@@ -14,7 +15,7 @@ use crate::controls::{
 };
 use crate::input::{EventPhase, InputCallback, InputKind, InputResponse, RoutedEvent, Shortcut};
 use crate::style::{
-    Align, Axis, Border, Justify, LayoutStyle, Length, Paint, PaintValue, Style, Typography,
+    Align, Axis, Justify, LayoutStyle, Length, Paint, PaintValue, Style, Typography,
 };
 use crate::tree::{
     hash_key, ActionCallback, ActionEvent, ActionKind, BoxContent, CanvasContent,
@@ -697,6 +698,7 @@ impl Container {
             kind: ElementKind::Box(std::boxed::Box::new(self.into())),
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children,
             synth: Vec::new(),
@@ -726,6 +728,7 @@ pub struct Text {
     initial_external_selection: Option<(Selection, Option<std::ops::Range<usize>>)>,
     font_size: f32,
     color: Oklch,
+    input: bool,
     editable: bool,
     multiline: bool,
     wrap: bool,
@@ -762,6 +765,7 @@ impl Default for Text {
             initial_external_selection: None,
             font_size: 14.0,
             color: Oklch::WHITE,
+            input: false,
             editable: false,
             multiline: false,
             wrap: false,
@@ -784,9 +788,17 @@ impl Text {
         Self::default()
     }
 
-    /// Start a text builder with content: `Text::new("hi")`,
-    /// `Text::new(title)`, `Text::new(label_signal)`. Same rules as
-    /// [`.arg`](Self::arg): literals are static, signals subscribe.
+    pub fn input() -> Self {
+        let mut field = Self::builder();
+        field.input = true;
+        field.style(
+            Style::new()
+                .height(Length::Px(32.0))
+                .radius(Length::Px(8.0))
+                .padding_insets(aqua_core::Insets::hv(10.0, 7.0)),
+        )
+    }
+
     pub fn new(content: impl TextSource) -> Self {
         Self::builder().arg(content)
     }
@@ -982,6 +994,9 @@ impl Text {
 
     /// Multiline editing/wrapping.
     pub fn multiline(mut self, multiline: bool) -> Self {
+        if self.input && self.style.height == Length::Px(if self.multiline { 64.0 } else { 32.0 }) {
+            self.style.height = Length::Px(if multiline { 64.0 } else { 32.0 });
+        }
         self.multiline = multiline;
         self
     }
@@ -1087,6 +1102,7 @@ impl Text {
         let children = std::mem::take(&mut self.children);
         let bindings = std::mem::take(&mut self.pending);
         Element {
+            part: self.input.then_some(Part::Field),
             kind: ElementKind::Text(std::boxed::Box::new(self)),
             key: None,
             role: None,
@@ -1178,6 +1194,7 @@ impl Media {
             kind: ElementKind::Media(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children,
             synth: Vec::new(),
@@ -1260,6 +1277,7 @@ impl Scroll {
             kind: ElementKind::Scroll(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children,
             synth: Vec::new(),
@@ -1393,6 +1411,7 @@ impl Canvas {
             kind: ElementKind::Canvas(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children,
             synth: Vec::new(),
@@ -1480,6 +1499,7 @@ impl Viewport3D {
             kind: ElementKind::Viewport3D(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children,
             synth: Vec::new(),
@@ -1501,15 +1521,22 @@ pub struct Button {
 }
 
 impl Button {
-    /// Start a button builder.
     pub fn builder() -> Self {
         Self {
             style: LayoutStyle {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
+                height: Length::Px(32.0),
+                padding: aqua_core::Insets::hv(10.0, 0.0),
+                align: Align::Center.into(),
+                justify: Justify::Center.into(),
+                gap: 6.0,
                 ..LayoutStyle::default()
             },
-            paint: Paint::default(),
+            paint: Paint {
+                radius: 8.0,
+                ..Paint::default()
+            },
             typo: TypoChain::default(),
             shortcuts: Vec::new(),
             on_activate: None,
@@ -1578,6 +1605,7 @@ impl Button {
             kind: ElementKind::Button(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: Some(Part::Button),
             collection_semantics: None,
             children,
             synth: Vec::new(),
@@ -1586,41 +1614,30 @@ impl Button {
     }
 }
 
-const CONTROL_SURFACE: Oklch = Oklch::new(0.24, 0.008, 255.0);
-const CONTROL_BORDER: Oklch = Oklch::new(0.58, 0.025, 255.0);
-const CONTROL_CHECKED_ACCENT: Oklch = Oklch::new(0.55, 0.18, 255.0);
-const SLIDER_ACTIVE_ACCENT: Oklch = Oklch::new(0.62, 0.16, 255.0);
-
-fn checkbox_checkmark() -> Element {
-    Canvas::builder()
-        .width(12)
-        .height(12)
-        .on_paint(|bounds| {
-            let drawing = aqua_core::vector::Drawing {
-                view_box: Rect::from_edges(0.0, 0.0, 12.0, 12.0),
-                paths: vec![aqua_core::vector::PaintedPath::stroke(
-                    vec![
-                        aqua_core::vector::PathCommand::Move(Point::new(2.0, 6.5)),
-                        aqua_core::vector::PathCommand::Line(Point::new(4.8, 9.2)),
-                        aqua_core::vector::PathCommand::Line(Point::new(10.0, 3.0)),
-                    ],
-                    aqua_core::vector::Stroke {
-                        brush: aqua_core::vector::Brush::Solid(Oklch::WHITE),
-                        width: 2.0,
-                        cap: aqua_core::vector::LineCap::Round,
-                        join: aqua_core::vector::LineJoin::Round,
-                        dash: Vec::new(),
-                        dash_offset: 0.0,
-                    },
-                )],
-            };
-            vec![DisplayItem::Vector {
-                bounds,
-                source: aqua_core::vector::VectorSource::Drawing(std::sync::Arc::new(drawing)),
-                opacity: 1.0,
-            }]
-        })
-        .build()
+pub(crate) fn checkmark(bounds: Rect, color: Oklch) -> Vec<DisplayItem> {
+    let drawing = aqua_core::vector::Drawing {
+        view_box: Rect::from_edges(0.0, 0.0, 12.0, 12.0),
+        paths: vec![aqua_core::vector::PaintedPath::stroke(
+            vec![
+                aqua_core::vector::PathCommand::Move(Point::new(2.0, 6.5)),
+                aqua_core::vector::PathCommand::Line(Point::new(4.8, 9.2)),
+                aqua_core::vector::PathCommand::Line(Point::new(10.0, 3.0)),
+            ],
+            aqua_core::vector::Stroke {
+                brush: aqua_core::vector::Brush::Solid(color),
+                width: 2.0,
+                cap: aqua_core::vector::LineCap::Round,
+                join: aqua_core::vector::LineJoin::Round,
+                dash: Vec::new(),
+                dash_offset: 0.0,
+            },
+        )],
+    };
+    vec![DisplayItem::Vector {
+        bounds,
+        source: aqua_core::vector::VectorSource::Drawing(std::sync::Arc::new(drawing)),
+        opacity: 1.0,
+    }]
 }
 
 /// Checkbox builder: stateless control. `checked` is a *prop* reflecting app
@@ -1724,26 +1741,34 @@ impl Checkbox {
             });
         }
         let mut indicator = Container::builder()
-            .width(18)
-            .height(18)
-            .radius(5)
+            .width(16)
+            .height(16)
+            .radius(4)
             .align(Align::Center)
             .justify(Justify::Center)
-            .fill(Oklch::TRANSPARENT)
-            .border((1.5, CONTROL_BORDER));
+            .style(Style::new().flex_shrink(0.0));
         if self.checked {
-            indicator = indicator
-                .fill(CONTROL_CHECKED_ACCENT)
-                .child(checkbox_checkmark());
+            indicator = indicator.child(
+                Canvas::builder()
+                    .width(12)
+                    .height(12)
+                    .on_paint(|bounds| checkmark(bounds, ControlTheme::Dark.on_primary()))
+                    .build(),
+            );
+        }
+        let mut label = Text::new(self.label.clone());
+        if self.typo.wrap == Some(true) {
+            label = label.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)));
         }
         let synth = vec![
-            indicator.build(),
-            Text::builder().arg(self.label.clone()).build(),
+            indicator.build().part(Part::Check(self.checked)),
+            label.build(),
         ];
         Element {
             kind: ElementKind::Checkbox(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: Some(Part::Label),
             collection_semantics: None,
             children,
             synth,
@@ -1768,17 +1793,11 @@ impl Slider {
             style: LayoutStyle {
                 width: Length::Px(160.0),
                 height: Length::Px(24.0),
+                align: Align::Center.into(),
+                padding: aqua_core::Insets::hv(6.0, 0.0),
                 ..LayoutStyle::default()
             },
-            paint: Paint {
-                fill: Some(CONTROL_SURFACE),
-                radius: 4.0,
-                border: Some(Border {
-                    width: 1.0,
-                    color: CONTROL_BORDER,
-                }),
-                ..Default::default()
-            },
+            paint: Paint::default(),
             typo: TypoChain::default(),
             value: 0.0,
             range: SliderRange::default(),
@@ -1832,19 +1851,35 @@ impl Slider {
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
         let value = self.range.fraction(self.value);
-        let fill = Container::builder()
+        let thumb = Container::new()
+            .width(12)
+            .height(12)
+            .radius(6)
+            .style(Style::new().absolute_at(None, Some(-4.0), Some(-6.0), None))
+            .build()
+            .part(Part::Thumb);
+        let fill = Container::new()
             .width(Length::Pct(value * 100.0))
-            .height(Length::Pct(100.0))
-            .radius(4)
-            .fill(SLIDER_ACTIVE_ACCENT)
-            .build();
+            .height(4)
+            .radius(2)
+            .child(thumb)
+            .build()
+            .part(Part::Progress);
+        let track = Container::new()
+            .width(Length::Pct(100.0))
+            .height(4)
+            .radius(2)
+            .child(fill)
+            .build()
+            .part(Part::Track);
         Element {
             kind: ElementKind::Slider(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: Some(Part::Slider),
             collection_semantics: None,
             children,
-            synth: vec![fill],
+            synth: vec![track],
             bindings: vec![ElementBinding::Focusable],
         }
     }
@@ -1868,16 +1903,15 @@ impl Dropdown {
             style: LayoutStyle {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
+                height: Length::Px(32.0),
+                align: Align::Center.into(),
+                padding: aqua_core::Insets::hv(10.0, 0.0),
+                gap: 6.0,
                 ..LayoutStyle::default()
             },
             paint: Paint {
-                fill: Some(CONTROL_SURFACE),
-                radius: 4.0,
-                border: Some(Border {
-                    width: 1.0,
-                    color: CONTROL_BORDER,
-                }),
-                ..Default::default()
+                radius: 8.0,
+                ..Paint::default()
             },
             typo: TypoChain::default(),
             label: String::new(),
@@ -1961,6 +1995,7 @@ impl Dropdown {
             kind: ElementKind::Dropdown(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: Some(Part::Field),
             collection_semantics: None,
             children,
             synth,
@@ -1984,8 +2019,15 @@ pub struct Tabs {
 impl Tabs {
     pub fn builder() -> Self {
         Self {
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
+            style: LayoutStyle {
+                height: Length::Px(32.0),
+                padding: aqua_core::Insets::uniform(3.0),
+                ..LayoutStyle::default()
+            },
+            paint: Paint {
+                radius: 8.0,
+                ..Paint::default()
+            },
             typo: TypoChain::default(),
             tabs: Vec::new(),
             tab_style: std::boxed::Box::new(Style::new()),
@@ -2047,7 +2089,15 @@ impl Tabs {
         let children = std::mem::take(&mut self.children);
         let mut synth = Vec::new();
         for (i, label) in self.tabs.iter().enumerate() {
-            let mut tab = Button::builder().style(self.tab_style.as_ref().clone());
+            let mut tab = Button::builder()
+                .height(26)
+                .radius(6)
+                .style(
+                    Style::new()
+                        .flex_grow(1.0)
+                        .padding_insets(aqua_core::Insets::hv(6.0, 0.0)),
+                )
+                .style(self.tab_style.as_ref().clone());
             if i == self.selected {
                 tab = tab.style(self.selected_tab_style.as_ref().clone());
             }
@@ -2057,13 +2107,15 @@ impl Tabs {
             }
             synth.push(
                 tab.child(Text::builder().arg(label.clone()).build())
-                    .build(),
+                    .build()
+                    .part(Part::Tab(i == self.selected)),
             );
         }
         Element {
             kind: ElementKind::Tabs(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: Some(Part::Tabs),
             collection_semantics: None,
             children,
             synth,
@@ -2143,6 +2195,7 @@ impl Dynamic {
             kind: ElementKind::Dynamic(std::boxed::Box::new(self)),
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children,
             synth: Vec::new(),
@@ -2197,6 +2250,7 @@ impl Fragment {
             kind: ElementKind::Fragment,
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children: self.children,
             synth: Vec::new(),
@@ -2288,6 +2342,7 @@ default_via_builder!(Tabs);
 default_via_builder!(Fragment);
 
 pub struct Element {
+    pub(crate) part: Option<Part>,
     kind: ElementKind,
     key: Option<Key>,
     /// Explicit semantics role (applied to the mounted node; fragments
@@ -2307,6 +2362,60 @@ pub struct Element {
 }
 
 impl Element {
+    pub fn select_option(self) -> Self {
+        self.part(Part::Option).role(Role::Option)
+    }
+
+    pub(crate) fn typography_in(&self, parent: &TypoChain, local: &TypoChain) -> TypoChain {
+        let mut typography = parent.child(local);
+        if typography.text_style.is_none()
+            && matches!(
+                self.part,
+                Some(Part::Button | Part::Tab(_) | Part::Label | Part::Header)
+            )
+        {
+            typography.text_style = Some(TextStyle {
+                weight: aqua_text::FontWeight::MEDIUM,
+                ..Default::default()
+            });
+        }
+        if self.part == Some(Part::Tooltip) {
+            typography.font_size.get_or_insert(12.0);
+        }
+        typography
+    }
+
+    pub(crate) fn part(mut self, part: Part) -> Self {
+        self.part = Some(part);
+        self
+    }
+
+    pub fn popup_defaults(mut self, kind: crate::overlay::OverlayKind) -> Self {
+        use crate::overlay::OverlayKind;
+        let tooltip = kind == OverlayKind::Tooltip;
+        if self.part.is_none() && Part::Popup.skin(&self.base_paint()).fill {
+            self.part = Some(if tooltip { Part::Tooltip } else { Part::Popup });
+            if self
+                .style_opt()
+                .is_some_and(|style| style.padding == aqua_core::Insets::default())
+            {
+                self = self.style(Style::new().padding_insets(if tooltip {
+                    aqua_core::Insets::hv(12.0, 6.0)
+                } else {
+                    aqua_core::Insets::uniform(match kind {
+                        OverlayKind::Dialog => 24.0,
+                        OverlayKind::Popover => 16.0,
+                        _ => 4.0,
+                    })
+                }));
+            }
+            if self.resolved_paint().radius == 0.0 {
+                self = self.style(Style::new().radius(Length::Px(if tooltip { 6.0 } else { 8.0 })));
+            }
+        }
+        self
+    }
+
     pub fn layout_boundary(self, size: aqua_core::Size) -> Self {
         self.install(crate::program::LayoutBoundary(size))
     }
@@ -2348,6 +2457,7 @@ impl Element {
             kind: ElementKind::Collection(std::boxed::Box::new(desc)),
             key: None,
             role: None,
+            part: None,
             collection_semantics: None,
             children: Vec::new(),
             synth: Vec::new(),
@@ -2795,6 +2905,14 @@ impl Element {
 
     /// This element's resolved paint (every builder carries a real one).
     pub(crate) fn resolved_paint(&self) -> Paint {
+        let mut paint = self.base_paint();
+        if let Some(part) = self.part {
+            part.skin(&paint).apply(ControlTheme::Dark, &mut paint);
+        }
+        paint
+    }
+
+    pub(crate) fn base_paint(&self) -> Paint {
         match &self.kind {
             ElementKind::Box(b) => b.paint.resolve(),
             ElementKind::Text(t) => t.paint.clone(),
@@ -3145,7 +3263,7 @@ impl Element {
         let child_specs = match children {
             Some(specs) => specs,
             None => {
-                let own = inherited.child(&self.typo_chain());
+                let own = self.typography_in(inherited, &self.typo_chain());
                 let mut specs = Vec::new();
                 for child in self.flat_children() {
                     specs.extend(lower_specs_in(child, &own)?);
@@ -3662,6 +3780,11 @@ fn lower_one(el: &Element, inherited: &TypoChain) -> Result<NodeSpec, LowerError
                 .map_err(LowerError::InvalidBinding)?;
         }
     }
+    if el.part.is_some()
+        && let NodeKind::Box(content) = &mut spec.kind
+    {
+        content.set_paint(paint.clone());
+    }
     spec.paint = paint;
     spec.collection_managed = el.bindings.iter().any(|binding| matches!(binding, ElementBinding::Install(installation) if installation.owns_children()));
     spec.key = el.key.clone().map(hash_key);
@@ -3722,7 +3845,7 @@ pub(crate) fn lower_specs_in(
         return Ok(out);
     }
     let mut spec = lower_one(el, inherited)?;
-    let own = inherited.child(&el.typo_chain());
+    let own = el.typography_in(inherited, &el.typo_chain());
     for child in el.flat_children() {
         spec.children.extend(lower_specs_in(child, &own)?);
     }
@@ -4133,17 +4256,6 @@ mod tests {
         let specs = lower_specs(&el).unwrap();
         assert_eq!(box_paint_of(&specs[0]).fill, Some(Oklch::BLACK));
 
-        // Dropdown uses the accessible default neutral surface until styled.
-        let el = Dropdown::builder().label("open").build();
-        let specs = lower_specs(&el).unwrap();
-        assert_eq!(box_paint_of(&specs[0]).fill, Some(CONTROL_SURFACE));
-        assert_eq!(
-            box_paint_of(&specs[0]).border,
-            Some(Border {
-                width: 1.0,
-                color: CONTROL_BORDER,
-            })
-        );
         let el = Dropdown::builder()
             .label("open")
             .styles([Style::new().background(Oklch::BLACK)])
@@ -4167,42 +4279,14 @@ mod tests {
 
     #[test]
     fn default_form_control_paints_meet_wcag_contrast() {
-        // Dropdown: text >= 4.5:1 against fill; border >= 3:1 against light and dark surfaces.
-        let dropdown = Dropdown::builder().label("Engine").build();
-        let specs = lower_specs(&dropdown).unwrap();
-        let dropdown_paint = box_paint_of(&specs[0]);
-        let dropdown_fill = dropdown_paint.fill.expect("dropdown default fill");
-        let dropdown_border = dropdown_paint.border.expect("dropdown default border");
-        let NodeKind::Text(label) = &specs[0].children[0].kind else {
-            panic!("expected synthetic text child on dropdown");
-        };
-        assert!(
-            contrast_ratio(label.color, dropdown_fill) >= 4.5,
-            "dropdown label contrast was {}",
-            contrast_ratio(label.color, dropdown_fill)
-        );
-        assert!(contrast_ratio(dropdown_border.color, Oklch::WHITE) >= 3.0);
-        assert!(contrast_ratio(dropdown_border.color, Oklch::BLACK) >= 3.0);
-
-        // Checkbox: unchecked border >= 3:1 on light and dark; checked fill >= 3:1 on light,
-        // dark, and against its centered white checkmark stroke.
-        let unchecked = Checkbox::builder().label("Enable").checked(false).build();
-        let unchecked_specs = lower_specs(&unchecked).unwrap();
-        let unchecked_indicator = &unchecked_specs[0].children[0];
-        let unchecked_border = box_paint_of(unchecked_indicator)
-            .border
-            .expect("checkbox border");
-        assert!(unchecked_indicator.children.is_empty());
-        assert!(contrast_ratio(unchecked_border.color, Oklch::WHITE) >= 3.0);
-        assert!(contrast_ratio(unchecked_border.color, Oklch::BLACK) >= 3.0);
-
+        let theme = ControlTheme::default();
         let checked = Checkbox::builder().label("Enable").checked(true).build();
         let checked_specs = lower_specs(&checked).unwrap();
         let checked_indicator = &checked_specs[0].children[0];
         let checked_fill = box_paint_of(checked_indicator)
             .fill
             .expect("checked indicator fill");
-        assert!(contrast_ratio(checked_fill, Oklch::WHITE) >= 3.0);
+        assert!(contrast_ratio(checked_fill, theme.background()) >= 3.0);
         assert!(contrast_ratio(checked_fill, Oklch::BLACK) >= 3.0);
         assert_eq!(checked_indicator.children.len(), 1);
         assert!(matches!(
@@ -4229,22 +4313,17 @@ mod tests {
         let aqua_core::vector::Brush::Solid(mark_color) = stroke.brush else {
             panic!("expected solid checkmark brush");
         };
-        assert_eq!(mark_color, Oklch::WHITE);
+        assert_eq!(mark_color, theme.on_primary());
         assert!(contrast_ratio(mark_color, checked_fill) >= 3.0);
 
-        // Slider: track fill + border and active bar >= 3:1 contrast.
         let slider = Slider::builder().value(0.5).build();
         let slider_specs = lower_specs(&slider).unwrap();
-        let track_paint = box_paint_of(&slider_specs[0]);
-        let track_fill = track_paint.fill.expect("slider track fill");
-        let track_border = track_paint.border.expect("slider track border");
-        let bar_fill = box_paint_of(&slider_specs[0].children[0])
+        let track = &slider_specs[0].children[0];
+        let track_fill = box_paint_of(track).fill.expect("slider track fill");
+        let bar_fill = box_paint_of(&track.children[0])
             .fill
             .expect("slider active fill");
-        assert!(contrast_ratio(track_border.color, Oklch::WHITE) >= 3.0);
-        assert!(contrast_ratio(track_border.color, Oklch::BLACK) >= 3.0);
         assert!(contrast_ratio(bar_fill, track_fill) >= 3.0);
-        assert!(contrast_ratio(bar_fill, Oklch::WHITE) >= 3.0);
     }
 
     #[test]

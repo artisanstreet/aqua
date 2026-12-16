@@ -598,9 +598,11 @@ impl ManagedUiApp {
             images_plotted: None,
         }
     }
-    fn sync_chrome(&self, ctx: &mut AppCtx, id: AquaWindowId) {
+    fn sync_chrome(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
         if let Some(chrome) = self.chrome {
             let preference = chrome.0.get().preference();
+            self.ui
+                .set_appearance(preference, ctx.system_preferences().theme);
             ctx.request_window(aqua_protocol::WindowRequest::SetAppearance(id, preference))
                 .expect("invariant: a typed appearance request is valid");
         }

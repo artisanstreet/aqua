@@ -102,6 +102,7 @@ host_export!(aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer});
 host_export!(aqua_ui::ActivationSource);
 
 pub mod ui {
+    pub use aqua_ui::theme::ControlTheme;
     pub struct TextInput;
     impl TextInput {
         #[expect(
@@ -114,7 +115,7 @@ pub mod ui {
                 aqua_reactive::WriteSignal<String>,
             ),
         ) -> Text {
-            Text::builder().bind(value)
+            Text::input().bind(value)
         }
     }
     pub use aqua_ui::collection::{fr, Column, ColumnBuilder, ColumnWidth, List, Table};

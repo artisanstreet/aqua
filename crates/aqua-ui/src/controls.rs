@@ -356,6 +356,8 @@ impl UiTree {
                 && let Some(fill) = self
                     .get(node)
                     .and_then(|record| record.children.first())
+                    .and_then(|track| self.get(*track))
+                    .and_then(|record| record.children.first())
                     .copied()
             {
                 let mut style = self.get(fill).unwrap().style.clone();
@@ -707,6 +709,7 @@ fn tabs_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
         return true;
     }
     for (index, node) in children.iter().copied().enumerate() {
+        tree.style_tab(node, index == next);
         if let Some(record) = tree.get_mut(node) {
             record.focusable = true;
             record.tab_index = if index == next { 0 } else { -1 };
@@ -942,7 +945,7 @@ fn resize_step_popup(
     increase_label: &str,
 ) -> crate::element::Element {
     use crate::element::{Button, Container, Text};
-    use crate::style::{px, Align, Border, Justify, Style};
+    use crate::style::{px, Align, Justify, Style};
     use crate::tree::UiCommand;
 
     let decrease_sink = sink.clone();
@@ -953,7 +956,8 @@ fn resize_step_popup(
         .min_height(px(24.0))
         .align(Align::Center.into())
         .justify(Justify::Center.into())
-        .radius(px(4.0));
+        .padding(px(0.0))
+        .radius(px(6.0));
     let decrease = Button::builder()
         .style(button_style.clone())
         .on_activate(move || {
@@ -984,17 +988,13 @@ fn resize_step_popup(
                 .padding(px(4.0))
                 .width(px(68.0))
                 .height(px(36.0))
-                .radius(px(6.0))
-                .background(aqua_core::Oklch::new(0.24, 0.008, 255.0))
-                .border(Border {
-                    width: 1.0,
-                    color: aqua_core::Oklch::new(0.45, 0.015, 255.0),
-                }),
+                .radius(px(6.0)),
         )
         .control(Control::ResizePopup(owner))
         .child(decrease)
         .child(increase)
         .build()
+        .part(crate::theme::Part::Popup)
 }
 
 pub struct ResizeHandle {

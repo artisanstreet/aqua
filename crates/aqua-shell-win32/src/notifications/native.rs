@@ -79,14 +79,13 @@ impl NotificationCenter {
                 &activation.token,
                 activation.response.action_id.as_deref(),
             );
-            if claimed {
-                let _ = validate_store.remove_token(
+            claimed
+                && validate_store.verify_and_consume(
                     &activation.response.tag,
                     &activation.token,
+                    activation.response.action_id.as_deref(),
                     now_secs(),
-                );
-            }
-            claimed
+                )
         });
         let receiver =
             super::activation::Receiver::create(identity.identifier(), response.clone(), validate)?;
@@ -172,14 +171,20 @@ impl NotificationCenter {
                     if !current {
                         return Ok(());
                     }
-                    let _ =
-                        store_for_activated.remove_token(&tag, &token_for_activated, now_secs());
                     let action_id = arguments
                         .as_ref()
                         .and_then(|arguments| arguments.cast::<ToastActivatedEventArgs>().ok())
                         .and_then(|arguments| arguments.Arguments().ok())
                         .filter(|arguments| !arguments.is_empty())
                         .map(|arguments| arguments.to_string());
+                    if !store_for_activated.verify_and_consume(
+                        &tag,
+                        &token_for_activated,
+                        action_id.as_deref(),
+                        now_secs(),
+                    ) {
+                        return Ok(());
+                    }
                     response(NotificationResponse {
                         tag: tag.clone(),
                         action_id,
@@ -233,6 +238,15 @@ impl NotificationCenter {
         if let Some(entry) = previous {
             notifier.Hide(&entry.toast).map_err(native_error)?;
         }
+        self.store
+            .record(
+                &notification.tag,
+                &token,
+                &actions,
+                now_secs(),
+                DEFAULT_TTL_SECS,
+            )
+            .map_err(native_error)?;
         self.active
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -245,13 +259,6 @@ impl NotificationCenter {
                     toast: toast.clone(),
                 },
             );
-        let _ = self.store.record(
-            &notification.tag,
-            &token,
-            &actions,
-            now_secs(),
-            DEFAULT_TTL_SECS,
-        );
         if let Err(error) = notifier.Show(&toast) {
             remove_current(&self.active, &notification.tag, generation);
             let _ = self

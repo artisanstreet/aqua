@@ -261,3 +261,21 @@ fn persisted_token_store_authenticates_cold_launch_and_rejects_forgery_replay_an
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn concurrent_cold_activations_claim_a_token_once() {
+    let (dir, store) = temp_store("concurrent");
+    store
+        .record("thread", "secret", &HashSet::new(), 1, 30)
+        .unwrap();
+    let results = std::thread::scope(|scope| {
+        let jobs: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| store.verify_and_consume("thread", "secret", None, 2)))
+            .collect();
+        jobs.into_iter()
+            .filter_map(|job| job.join().unwrap().then_some(()))
+            .count()
+    });
+    assert_eq!(results, 1);
+    fs::remove_dir_all(dir).unwrap();
+}

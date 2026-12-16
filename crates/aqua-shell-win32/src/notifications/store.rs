@@ -123,6 +123,19 @@ impl TokenStore {
         &self.path
     }
 
+    fn lock(&self) -> std::io::Result<fs::File> {
+        if let Some(parent) = self.path.parent() {
+            create_private_dir(parent)?;
+        }
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"))?;
+        file.lock()?;
+        Ok(file)
+    }
+
     pub(crate) fn record(
         &self,
         tag: &str,
@@ -131,6 +144,7 @@ impl TokenStore {
         now: u64,
         ttl_secs: u64,
     ) -> std::io::Result<()> {
+        let _lock = self.lock()?;
         let mut entries = self.load_entries(now);
         entries.insert(
             tag.to_owned(),
@@ -155,12 +169,14 @@ impl TokenStore {
     }
 
     pub(crate) fn remove_tag(&self, tag: &str, now: u64) -> std::io::Result<()> {
+        let _lock = self.lock()?;
         let mut entries = self.load_entries(now);
         entries.remove(tag);
         self.write_entries(&entries)
     }
 
     pub(crate) fn remove_token(&self, tag: &str, token: &str, now: u64) -> std::io::Result<()> {
+        let _lock = self.lock()?;
         let mut entries = self.load_entries(now);
         if entries
             .get(tag)
@@ -178,6 +194,7 @@ impl TokenStore {
         action_id: Option<&str>,
         now: u64,
     ) -> bool {
+        let Ok(_lock) = self.lock() else { return false };
         let (mut entries, pruned) = self.load_entries_with_pruned(now);
         let valid = entries.get(tag).is_some_and(|entry| {
             constant_time_eq(entry.token.as_bytes(), token.as_bytes())
@@ -185,8 +202,7 @@ impl TokenStore {
         });
         if valid {
             entries.remove(tag);
-            let _ = self.write_entries(&entries);
-            true
+            self.write_entries(&entries).is_ok()
         } else {
             if pruned {
                 let _ = self.write_entries(&entries);

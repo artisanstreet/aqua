@@ -173,7 +173,13 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
     if let Some(description) = &item.semantic.description {
         node.set_description(description.clone());
     }
-    let descriptions: Vec<_> = item.semantic.described_by.iter().filter(|id| items.iter().any(|node| node.semantic.node == **id)).map(|id| pack_node_id(*id)).collect();
+    let descriptions: Vec<_> = item
+        .semantic
+        .described_by
+        .iter()
+        .filter(|id| items.iter().any(|node| node.semantic.node == **id))
+        .map(|id| pack_node_id(*id))
+        .collect();
     if !descriptions.is_empty() {
         node.set_described_by(descriptions);
     }

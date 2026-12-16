@@ -30,6 +30,7 @@ pub const MANAGED_ATTRIBUTES: &[&str] = &[
     "aria-setsize",
     "aria-live",
     "aria-activedescendant",
+    "aria-describedby",
     "aria-modal",
     "aria-busy",
     "lang",
@@ -307,6 +308,18 @@ pub fn project_dom_node(node: &A11yNode) -> DomElementSpec {
         Some(LiveRegion::Polite) => attributes.push(("aria-live", "polite".to_owned())),
         Some(LiveRegion::Assertive) => attributes.push(("aria-live", "assertive".to_owned())),
         None => {}
+    }
+    if !semantic.described_by.is_empty() {
+        attributes.push((
+            "aria-describedby",
+            semantic
+                .described_by
+                .iter()
+                .copied()
+                .map(dom_node_id)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ));
     }
     if let Some(active) = semantic.active_descendant {
         attributes.push(("aria-activedescendant", dom_node_id(active)));

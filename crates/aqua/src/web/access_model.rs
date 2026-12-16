@@ -23,7 +23,7 @@ pub(crate) const fn tag_for_role(role: &Role) -> &'static str {
         | Role::TextField
         | Role::PasswordField
         | Role::Slider => "input",
-        Role::ComboBox => "select",
+        Role::ComboBox => "button",
         Role::Image
         | Role::Option
         | Role::Separator
@@ -63,7 +63,7 @@ pub(crate) fn is_void_tag(tag: &str) -> bool {
 }
 
 pub(crate) fn is_natively_focusable_tag(tag: &str) -> bool {
-    matches!(tag, "button" | "input" | "select" | "a")
+    matches!(tag, "button" | "input" | "a")
 }
 
 pub(crate) const fn is_interactive_role(role: &Role) -> bool {
@@ -100,8 +100,8 @@ pub(crate) const fn aria_role(role: &Role, disabled: bool) -> Option<&'static st
         | Role::RadioButton
         | Role::TextField
         | Role::PasswordField
-        | Role::Slider
-        | Role::ComboBox => None,
+        | Role::Slider => None,
+        Role::ComboBox => Some("combobox"),
         Role::Link => {
             if disabled {
                 Some("link")
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(tag_for_role(&Role::RadioButton), "input");
         assert_eq!(input_type_for_role(&Role::RadioButton), Some("radio"));
         assert_eq!(tag_for_role(&Role::Link), "a");
-        assert_eq!(tag_for_role(&Role::ComboBox), "select");
+        assert_eq!(tag_for_role(&Role::ComboBox), "button");
         assert!(is_void_tag("input"));
         assert!(!is_void_tag("button"));
 

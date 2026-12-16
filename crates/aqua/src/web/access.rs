@@ -2,6 +2,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use aqua_a11y::{
+    dom_action_for_click, dom_node_key, parse_dom_node_key, project_dom_node, DOM_LINK_ATTRIBUTE,
+    DOM_NODE_ATTRIBUTE as NODE_ATTRIBUTE,
+};
 use aqua_core::{Key, LiveRegion, Modifiers, NodeId, NumericRangeSemantics, Rect};
 use aqua_graph::Extent;
 use aqua_protocol::{
@@ -10,7 +14,7 @@ use aqua_protocol::{
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
     AddEventListenerOptions, CanvasRenderingContext2d, Document, Element, Event, FocusOptions,
-    HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlSelectElement, InputEvent, MouseEvent,
+    HtmlCanvasElement, HtmlElement, HtmlInputElement, InputEvent, MouseEvent,
 };
 
 use super::viewport::client_scale;
@@ -22,7 +26,7 @@ use crate::web_access_model::{
 };
 
 const REFRESH_SECONDS: f64 = 0.25;
-const NODE_ATTRIBUTE: &str = "data-aqua-node";
+
 const SCROLL_ATTRIBUTE: &str = "data-aqua-scroll";
 const SPACER_ATTRIBUTE: &str = "data-aqua-spacer";
 
@@ -45,7 +49,7 @@ struct Mirror {
     announcer: HtmlElement,
     measure: CanvasRenderingContext2d,
     elements: HashMap<NodeId, Element>,
-    applied: HashMap<NodeId, (A11yNode, bool)>,
+    applied: HashMap<NodeId, (A11yNode, bool, Origin, (f64, f64))>,
     cached_numeric: Rc<RefCell<HashMap<NodeId, NumericRangeSemantics>>>,
     cached_text: Rc<RefCell<HashMap<NodeId, String>>>,
     cached_scroll: Rc<RefCell<HashMap<NodeId, (f64, f64)>>>,
@@ -165,6 +169,16 @@ impl DomMirror {
                 if suppress_click.replace(false) {
                     return;
                 }
+                if let Some(index) = event
+                    .target()
+                    .and_then(|target| target.dyn_into::<Element>().ok())
+                    .and_then(|element| element.get_attribute(DOM_LINK_ATTRIBUTE))
+                {
+                    if let Some(request) = dom_action_for_click(&dom_node_key(node), Some(&index)) {
+                        actions.borrow_mut().push(request);
+                    }
+                    return;
+                }
                 let expanded = element.get_attribute("aria-expanded");
                 let action = classify_click_action(expanded.as_deref());
                 actions.borrow_mut().push(A11yActionRequest {
@@ -261,20 +275,6 @@ impl DomMirror {
                             });
                         }
                     }
-                } else if let Ok(select) = element.dyn_into::<HtmlSelectElement>() {
-                    let value = select.value();
-                    let unchanged = cached_text
-                        .borrow()
-                        .get(&node)
-                        .is_some_and(|prev| prev == &value);
-                    if !unchanged {
-                        cached_text.borrow_mut().insert(node, value.clone());
-                        actions.borrow_mut().push(A11yActionRequest {
-                            node,
-                            action: A11yAction::SetValue,
-                            data: A11yActionData::Value(value),
-                        });
-                    }
                 }
             }
         });
@@ -327,7 +327,7 @@ impl DomMirror {
                 }
                 let Some(node) = element
                     .get_attribute(NODE_ATTRIBUTE)
-                    .and_then(|key| parse_node(&key))
+                    .and_then(|key| parse_dom_node_key(&key))
                 else {
                     return;
                 };
@@ -487,7 +487,7 @@ impl MirrorHandle {
         };
         let Some(node) = scroll_el
             .get_attribute(NODE_ATTRIBUTE)
-            .and_then(|key| parse_node(&key))
+            .and_then(|key| parse_dom_node_key(&key))
         else {
             return false;
         };
@@ -607,13 +607,21 @@ impl Mirror {
                 y: bounds.y,
             });
             let in_modal_domain = !outside_modal.contains(&id);
-            let changed = self
-                .applied
-                .get(&id)
-                .is_none_or(|(prev, prev_domain)| prev != *node || *prev_domain != in_modal_domain);
-            if changed {
+            let changed =
+                self.applied
+                    .get(&id)
+                    .is_none_or(|(prev, prev_domain, old_origin, scale)| {
+                        prev != *node
+                            || *prev_domain != in_modal_domain
+                            || *old_origin != origin
+                            || *scale != (scale_x, scale_y)
+                    });
+            if changed || is_void_tag(tag_for_role(&node.semantic.role)) {
                 self.paint(&element, node, origin, in_modal_domain, (scale_x, scale_y))?;
-                self.applied.insert(id, ((*node).clone(), in_modal_domain));
+                self.applied.insert(
+                    id,
+                    ((*node).clone(), in_modal_domain, origin, (scale_x, scale_y)),
+                );
             }
             if node.semantic.live.is_some() {
                 self.announce_live(id, node, changed);
@@ -720,7 +728,7 @@ impl Mirror {
             return Ok(existing.clone());
         }
         let element = self.document.create_element(tag)?;
-        element.set_attribute(NODE_ATTRIBUTE, &node_key(id))?;
+        element.set_attribute(NODE_ATTRIBUTE, &dom_node_key(id))?;
         if let Some(previous) = self.elements.insert(id, element.clone()) {
             previous.replace_with_with_node_1(&element)?;
             self.applied.remove(&id);
@@ -764,7 +772,17 @@ impl Mirror {
         };
         element.set_attribute("style", &style)?;
 
-        for (name, value) in attributes_for_node(semantic, in_modal_domain) {
+        let spec = project_dom_node(node);
+        let attributes = attributes_for_node(semantic, in_modal_domain);
+        for (name, value) in spec.attribute_updates() {
+            if !attributes.iter().any(|(key, _)| *key == name) && name != "readonly" {
+                match value {
+                    Some(value) => element.set_attribute(name, value)?,
+                    None => element.remove_attribute(name)?,
+                }
+            }
+        }
+        for (name, value) in attributes {
             match value {
                 Some(value) => element.set_attribute(name, &value)?,
                 None => element.remove_attribute(name)?,
@@ -805,19 +823,8 @@ impl Mirror {
                 }
                 _ => {}
             }
-        } else if let Ok(select) = element.clone().dyn_into::<HtmlSelectElement>()
-            && let Some(value) = semantic.value_text.as_deref()
-        {
-            if select.value() != value {
-                select.set_value(value);
-            }
-            self.cached_text
-                .borrow_mut()
-                .insert(semantic.node, value.to_owned());
         }
-
-        // Skip text runs and spacers for void/select elements.
-        if is_void_tag(tag) || tag == "select" {
+        if is_void_tag(tag) {
             return Ok(());
         }
 
@@ -865,7 +872,7 @@ impl Mirror {
         }
 
         let runs = runs_of(node);
-        if runs == 0 {
+        if runs == 0 && spec.links.is_empty() {
             return Ok(());
         }
         let own = node.bounds.unwrap_or(Rect {
@@ -879,6 +886,27 @@ impl Mirror {
             span.set_text_content(Some(&run.text));
             span.set_attribute("style", &self.run_style(&run.text, run.bounds, own))?;
             element.insert_before(&span, anchor.as_ref().map(AsRef::as_ref))?;
+        }
+        for link in &spec.links {
+            let anchor_element = self.document.create_element(link.tag)?;
+            if in_modal_domain && !semantic.disabled {
+                anchor_element.set_attribute("href", "#")?;
+                anchor_element.set_attribute("tabindex", "-1")?;
+            }
+            for (name, value) in &link.attributes {
+                anchor_element.set_attribute(name, value)?;
+            }
+            anchor_element.set_attribute(
+                "style",
+                &format!(
+                    "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0",
+                    link.bounds.x - own.x,
+                    link.bounds.y - own.y,
+                    link.bounds.w.max(0.0),
+                    link.bounds.h.max(0.0),
+                ),
+            )?;
+            element.insert_before(&anchor_element, anchor.as_ref().map(AsRef::as_ref))?;
         }
         Ok(())
     }
@@ -931,7 +959,7 @@ impl Mirror {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Origin {
     x: f32,
     y: f32,
@@ -939,7 +967,7 @@ struct Origin {
 
 fn runs_of(node: &A11yNode) -> usize {
     let tag = tag_for_role(&node.semantic.role);
-    if is_void_tag(tag) || tag == "select" {
+    if is_void_tag(tag) {
         return 0;
     }
     node.text.as_ref().map_or(0, |text| text.runs.len())
@@ -947,11 +975,11 @@ fn runs_of(node: &A11yNode) -> usize {
 
 fn prefix_children(node: &A11yNode) -> usize {
     let tag = tag_for_role(&node.semantic.role);
-    if is_void_tag(tag) || tag == "select" {
+    if is_void_tag(tag) {
         return 0;
     }
     let spacer = usize::from(node.semantic.scroll.is_some());
-    spacer + runs_of(node)
+    spacer + runs_of(node) + node.text.as_ref().map_or(0, |text| text.links.len())
 }
 
 fn spoken(node: &A11yNode) -> String {
@@ -979,7 +1007,7 @@ fn resolve_node(event: &Event) -> Option<(Element, NodeId)> {
         })?;
     let node = element
         .get_attribute(NODE_ATTRIBUTE)
-        .and_then(|key| parse_node(&key))?;
+        .and_then(|key| parse_dom_node_key(&key))?;
     Some((element, node))
 }
 
@@ -995,19 +1023,6 @@ fn focus_without_scroll(element: &HtmlElement, syncing_focus: &Cell<bool>) {
 
 fn px(value: f64) -> String {
     format!("{value}px")
-}
-
-fn node_key(id: NodeId) -> String {
-    let raw = id.raw();
-    format!("{}.{}", raw.index, raw.generation)
-}
-
-fn parse_node(key: &str) -> Option<NodeId> {
-    let (index, generation) = key.split_once('.')?;
-    Some(NodeId::from_raw(aqua_core::RawId {
-        index: index.parse().ok()?,
-        generation: generation.parse().ok()?,
-    }))
 }
 
 fn now_seconds() -> f64 {

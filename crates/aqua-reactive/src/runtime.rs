@@ -551,8 +551,8 @@ impl Runtime {
             crate::graph::ScopeRecord {
                 contexts: Default::default(),
                 parent: None,
-                children: Vec::new(),
-                members: Vec::new(),
+                children: crate::indexed_set::IndexedSet::new(),
+                members: crate::indexed_set::IndexedSet::new(),
                 cleanups: Vec::new(),
                 disposed: false,
                 invalidation_counter: None,
@@ -918,15 +918,15 @@ impl Scope {
             .get(&self.id)
             .and_then(|parent| parent.invalidation_counter.clone());
         if let Some(parent) = guard.scopes.get_mut(&self.id) {
-            parent.children.push(id);
+            parent.children.insert(id);
         }
         guard.scopes.insert(
             id,
             crate::graph::ScopeRecord {
                 contexts: Default::default(),
                 parent: Some(self.id),
-                children: Vec::new(),
-                members: Vec::new(),
+                children: crate::indexed_set::IndexedSet::new(),
+                members: crate::indexed_set::IndexedSet::new(),
                 cleanups: Vec::new(),
                 disposed: false,
                 invalidation_counter,
@@ -975,11 +975,7 @@ impl Scope {
             while let Some(c) = rec.cleanups.pop() {
                 cleanups.push(c);
             }
-            (
-                std::mem::take(&mut rec.members),
-                std::mem::take(&mut rec.children),
-                cleanups,
-            )
+            (rec.members.take(), rec.children.take(), cleanups)
         };
         for child in children {
             Scope {
@@ -998,7 +994,7 @@ impl Scope {
             if let Some(p) = parent
                 && let Some(ps) = guard.scopes.get_mut(&p)
             {
-                ps.children.retain(|c| *c != self.id);
+                ps.children.remove(&self.id);
             }
             guard.scopes.remove(&self.id);
         }
@@ -1649,7 +1645,7 @@ impl Scope {
         let mut guard = inner.borrow_mut();
         let (id, slot) = guard.alloc_node(self.id, kind, on_dispose);
         if let Some(scope) = guard.scopes.get_mut(&self.id) {
-            scope.members.push(id);
+            scope.members.insert(id);
         }
         (id, slot)
     }

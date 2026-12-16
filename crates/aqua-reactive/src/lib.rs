@@ -2,6 +2,7 @@
 
 pub mod collection;
 mod graph;
+mod indexed_set;
 pub mod read_check;
 mod resource;
 mod runtime;

@@ -1,11 +1,8 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
-
 use aqua_core::vector::{Brush, Drawing, FillRule, LineCap, LineJoin, PathCommand, VectorSource};
 use aqua_core::{Oklch, Point};
 use tiny_skia::{Paint, PathBuilder, Pixmap, Shader, Transform};
+
+use crate::svg::{SvgError, SvgLimits};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VectorError {
@@ -68,75 +65,27 @@ impl RasterizedVector {
     }
 }
 
-fn embedded_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") && &bytes[12..16] == b"IHDR" {
-        let w = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
-        let h = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
-        return Some((w, h));
+pub(super) fn svg_limits(budget: VectorBudget, allow_embedded_images: bool) -> SvgLimits {
+    SvgLimits {
+        max_source_bytes: budget.max_source_bytes,
+        max_nodes: budget.max_commands,
+        max_embedded_bytes: budget.max_source_bytes,
+        max_embedded_dim: budget.max_side,
+        max_embedded_pixels: budget.max_pixels,
+        max_embedded_decoded_bytes: budget.max_pixels.saturating_mul(4),
+        allow_embedded_images,
     }
-    if bytes.len() >= 10 && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")) {
-        let w = u32::from(u16::from_le_bytes(bytes[6..8].try_into().ok()?));
-        let h = u32::from(u16::from_le_bytes(bytes[8..10].try_into().ok()?));
-        return Some((w, h));
-    }
-    if bytes.len() >= 30 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
-        match &bytes[12..16] {
-            b"VP8X" => {
-                let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
-                let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
-                return Some((w, h));
-            }
-            b"VP8 " if bytes.len() >= 30 && &bytes[23..26] == b"\x9d\x01\x2a" => {
-                let w = u32::from(u16::from_le_bytes(bytes[26..28].try_into().ok()?) & 0x3fff);
-                let h = u32::from(u16::from_le_bytes(bytes[28..30].try_into().ok()?) & 0x3fff);
-                return Some((w, h));
-            }
-            b"VP8L" if bytes.len() >= 25 && bytes[20] == 0x2f => {
-                let bits = u32::from_le_bytes(bytes[21..25].try_into().ok()?);
-                let w = 1 + (bits & 0x3fff);
-                let h = 1 + ((bits >> 14) & 0x3fff);
-                return Some((w, h));
-            }
-            _ => return None,
+}
+
+pub(super) fn svg_error(error: SvgError) -> VectorError {
+    match error {
+        SvgError::TooLarge | SvgError::EmbeddedImageOverBudget => VectorError::TooLarge,
+        SvgError::Invalid(message) => VectorError::InvalidSvg(message),
+        SvgError::ExternalResource => VectorError::ExternalResource,
+        SvgError::EmbeddedImageInvalid => {
+            VectorError::InvalidSvg("invalid embedded SVG image".into())
         }
     }
-    if bytes.len() >= 4 && bytes[0] == 0xff && bytes[1] == 0xd8 {
-        let mut i = 2;
-        while i + 4 <= bytes.len() {
-            while i < bytes.len() && bytes[i] != 0xff {
-                i += 1;
-            }
-            while i < bytes.len() && bytes[i] == 0xff {
-                i += 1;
-            }
-            if i >= bytes.len() {
-                break;
-            }
-            let marker = bytes[i];
-            i += 1;
-            if matches!(marker, 0xd8 | 0xd9 | 0x01 | 0xd0..=0xd7) {
-                continue;
-            }
-            if i + 2 > bytes.len() {
-                break;
-            }
-            let len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
-            if len < 2 || i + len > bytes.len() {
-                break;
-            }
-            if matches!(
-                marker,
-                0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
-            ) && len >= 7
-            {
-                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
-                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
-                return Some((w, h));
-            }
-            i += len;
-        }
-    }
-    None
 }
 
 pub fn rasterize(
@@ -150,58 +99,8 @@ pub fn rasterize(
     match source {
         VectorSource::Drawing(drawing) => render_drawing(drawing, &mut pixmap, budget)?,
         VectorSource::Svg(svg) => {
-            if svg.source.len() > budget.max_source_bytes {
-                return Err(VectorError::TooLarge);
-            }
-            let document = roxmltree::Document::parse(&svg.source)
-                .map_err(|error| VectorError::InvalidSvg(error.to_string()))?;
-            if document.descendants().count() > budget.max_commands {
-                return Err(VectorError::TooLarge);
-            }
-            if document
-                .descendants()
-                .flat_map(|node| node.attributes())
-                .any(|attribute| {
-                    attribute.name() == "href"
-                        && !attribute.value().starts_with('#')
-                        && !attribute.value().starts_with("data:")
-                })
-            {
-                return Err(VectorError::ExternalResource);
-            }
-            let rejected = Arc::new(AtomicBool::new(false));
-            let external = rejected.clone();
-            let embedded = rejected.clone();
-            let default_data = resvg::usvg::ImageHrefResolver::default_data_resolver();
-            let options = resvg::usvg::Options {
-                image_href_resolver: resvg::usvg::ImageHrefResolver {
-                    resolve_string: Box::new(move |_, _| {
-                        external.store(true, Ordering::Relaxed);
-                        None
-                    }),
-                    resolve_data: Box::new(move |mime, data, options| {
-                        if data.len() > budget.max_source_bytes
-                            || embedded_dimensions(&data).is_some_and(|(width, height)| {
-                                u64::from(width) * u64::from(height) > budget.max_pixels
-                            })
-                        {
-                            embedded.store(true, Ordering::Relaxed);
-                            return None;
-                        }
-                        let result = default_data(mime, data, options);
-                        if result.is_none() {
-                            embedded.store(true, Ordering::Relaxed);
-                        }
-                        result
-                    }),
-                },
-                ..Default::default()
-            };
-            let tree = resvg::usvg::Tree::from_str(&svg.source, &options)
-                .map_err(|error| VectorError::InvalidSvg(error.to_string()))?;
-            if rejected.load(Ordering::Relaxed) {
-                return Err(VectorError::ExternalResource);
-            }
+            let tree = crate::svg::parse_tree(&svg.source, &svg_limits(budget, true))
+                .map_err(svg_error)?;
             let scale =
                 (width as f32 / tree.size().width()).min(height as f32 / tree.size().height());
             let translate = Transform::from_translate(

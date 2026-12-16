@@ -489,6 +489,13 @@ fn seek(tree: &mut UiTree, node: NodeId, pointer: Point, capture: Capture) {
                 + (slider.range.max - slider.range.min)
                     * ((pointer.x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0) as f64
         }),
+        Some(Control::Resize(_))
+            if !capture.dragged
+                && (pointer.x - capture.origin.x).hypot(pointer.y - capture.origin.y)
+                    < RESIZE_DRAG_THRESHOLD =>
+        {
+            None
+        }
         Some(Control::Resize(resize)) => Some(
             capture.value
                 + match resize.axis {

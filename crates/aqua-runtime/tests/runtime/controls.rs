@@ -1177,7 +1177,9 @@ fn resize_handle_single_click_opens_step_popup_steps_without_closing_and_respect
     assert!(handle_rect.w >= 24.0 && handle_rect.h >= 24.0);
     let click_at = Point::new(handle_rect.x + 12.0, handle_rect.y + 12.0);
     runtime.handle_input(&pointer(click_at, true, 1));
-    runtime.handle_input(&pointer(click_at, false, 1));
+    let release = Point::new(click_at.x + 2.0, click_at.y);
+    runtime.handle_input(&pointer(release, false, 1));
+    assert!(changes.borrow().is_empty());
     runtime.build_frame().unwrap();
     assert!(!runtime.host().render_plan().is_empty());
 

@@ -2,10 +2,13 @@ use crate::formats::{Bytes, Encoded};
 use crate::globals::Globals;
 use crate::state::Shell;
 use aqua_shell::services::ClipboardError;
-use std::io::Write;
+use rustix::event::{poll, PollFd, PollFlags};
+use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
+use rustix::io::Errno;
 use std::os::fd::{BorrowedFd, OwnedFd};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
@@ -363,27 +366,178 @@ impl Shell {
     }
 }
 
+const WRITE_LIMIT: Duration = Duration::from_secs(2);
+const MAX_CONCURRENT_SENDS: usize = 8;
+const DROP_LOG_INTERVAL_NANOS: u64 = 5_000_000_000;
+
+static SENDERS: OnceLock<Arc<SenderLimiter>> = OnceLock::new();
+static LAST_DROP_LOG_NANOS: AtomicU64 = AtomicU64::new(0);
+static DROPPED_SINCE_LOG: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, PartialEq, Eq)]
+enum WriteError {
+    TimedOut,
+    BrokenPipe,
+    Os(Errno),
+}
+
+struct SenderLimiter {
+    active: AtomicUsize,
+    limit: usize,
+}
+
+struct SenderGuard(Arc<SenderLimiter>);
+
+impl SenderLimiter {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            active: AtomicUsize::new(0),
+            limit,
+        })
+    }
+
+    fn try_acquire(self: &Arc<Self>) -> Option<SenderGuard> {
+        let mut current = self.active.load(Ordering::Acquire);
+        loop {
+            if current >= self.limit {
+                return None;
+            }
+            match self.active.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(SenderGuard(Arc::clone(self))),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn active(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for SenderGuard {
+    fn drop(&mut self) {
+        self.0.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn senders() -> &'static Arc<SenderLimiter> {
+    SENDERS.get_or_init(|| SenderLimiter::new(MAX_CONCURRENT_SENDS))
+}
+
+fn log_dropped_send(limit: usize) {
+    let now = crate::clock::now().as_nanos().max(1);
+    let last = LAST_DROP_LOG_NANOS.load(Ordering::Relaxed);
+    if (last == 0 || now.saturating_sub(last) >= DROP_LOG_INTERVAL_NANOS)
+        && LAST_DROP_LOG_NANOS
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        let suppressed = DROPPED_SINCE_LOG.swap(0, Ordering::Relaxed);
+        if suppressed > 0 {
+            eprintln!(
+                "aqua: clipboard: dropping selection send (all {limit} sender slots busy; {suppressed} suppressed)"
+            );
+        } else {
+            eprintln!("aqua: clipboard: dropping selection send (all {limit} sender slots busy)");
+        }
+    } else {
+        DROPPED_SINCE_LOG.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn write_pipe(fd: OwnedFd, bytes: &[u8], limit: Duration) -> Result<(), WriteError> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let flags = fcntl_getfl(&fd).map_err(WriteError::Os)?;
+    if !flags.contains(OFlags::NONBLOCK) {
+        fcntl_setfl(&fd, flags | OFlags::NONBLOCK).map_err(WriteError::Os)?;
+    }
+
+    let deadline = Instant::now() + limit;
+    let mut written = 0;
+    while written < bytes.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(WriteError::TimedOut);
+        }
+        let timeout = crate::clock::timespec(remaining);
+        let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+        match poll(&mut fds, Some(&timeout)) {
+            Ok(0) => return Err(WriteError::TimedOut),
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(WriteError::Os(error)),
+        }
+        let revents = fds[0].revents();
+        if revents.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL) {
+            return Err(WriteError::BrokenPipe);
+        }
+        if !revents.contains(PollFlags::OUT) {
+            continue;
+        }
+        match rustix::io::write(&fd, &bytes[written..]) {
+            Ok(0) => return Err(WriteError::BrokenPipe),
+            Ok(n) => written += n,
+            Err(Errno::INTR | Errno::AGAIN) => continue,
+            Err(Errno::PIPE) => return Err(WriteError::BrokenPipe),
+            Err(error) => return Err(WriteError::Os(error)),
+        }
+    }
+    Ok(())
+}
+
+fn serve_with(
+    limiter: &Arc<SenderLimiter>,
+    limit: Duration,
+    bytes: Bytes,
+    fd: OwnedFd,
+) -> Option<std::thread::JoinHandle<()>> {
+    let Some(guard) = limiter.try_acquire() else {
+        drop(fd);
+        log_dropped_send(limiter.limit);
+        return None;
+    };
+    let spawned = std::thread::Builder::new()
+        .name("aqua-selection-send".into())
+        .spawn(move || {
+            let _guard = guard;
+            match write_pipe(fd, &bytes, limit) {
+                Ok(()) | Err(WriteError::BrokenPipe) => {}
+                Err(WriteError::TimedOut) => {
+                    eprintln!(
+                        "aqua: clipboard: writing {} bytes timed out after {limit:?}",
+                        bytes.len()
+                    );
+                }
+                Err(WriteError::Os(error)) => {
+                    eprintln!(
+                        "aqua: clipboard: writing {} bytes failed: {error}",
+                        bytes.len()
+                    );
+                }
+            }
+        });
+    match spawned {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!("aqua: clipboard: no thread to serve a paste: {error}");
+            None
+        }
+    }
+}
+
 fn serve(payload: &Encoded, mime: &str, fd: OwnedFd) {
     let Some(bytes) = payload.bytes(mime) else {
         return;
     };
-    let write = move |bytes: Bytes, fd: OwnedFd| {
-        let mut file = std::fs::File::from(fd);
-        if let Err(error) = file.write_all(&bytes)
-            && error.kind() != std::io::ErrorKind::BrokenPipe
-        {
-            eprintln!(
-                "aqua: clipboard: writing {} bytes failed: {error}",
-                bytes.len()
-            );
-        }
-    };
-    let spawned = std::thread::Builder::new()
-        .name("aqua-selection-send".into())
-        .spawn(move || write(bytes, fd));
-    if let Err(error) = spawned {
-        eprintln!("aqua: clipboard: no thread to serve a paste: {error}");
-    }
+    let _ = serve_with(senders(), WRITE_LIMIT, bytes, fd);
 }
 
 pub(crate) struct Settle {
@@ -530,5 +684,117 @@ impl Dispatch<ZwpPrimarySelectionSourceV1, SourceData> for Shell {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    fn pipe() -> (OwnedFd, OwnedFd) {
+        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap()
+    }
+
+    #[test]
+    fn write_pipe_transfers_multi_chunk_payload_intact() {
+        let (reader, writer) = pipe();
+        let payload: Vec<u8> = (0..(512 * 1024)).map(|i| (i % 251) as u8).collect();
+        let expected = payload.clone();
+
+        let reader_handle = std::thread::spawn(move || {
+            let mut file = std::fs::File::from(reader);
+            let mut received = Vec::new();
+            file.read_to_end(&mut received).unwrap();
+            received
+        });
+
+        write_pipe(writer, &payload, WRITE_LIMIT).unwrap();
+        let received = reader_handle.join().unwrap();
+        assert_eq!(received, expected);
+    }
+
+    #[test]
+    fn write_pipe_times_out_on_stalled_undrained_pipe() {
+        let (reader, writer) = pipe();
+        // Exceed the default Linux pipe capacity (typically 64 KiB) so the write must block.
+        let payload = vec![b'A'; 512 * 1024];
+        let limit = Duration::from_millis(150);
+
+        let started = Instant::now();
+        let result = write_pipe(writer, &payload, limit);
+        let elapsed = started.elapsed();
+
+        assert_eq!(result, Err(WriteError::TimedOut));
+        assert!(
+            elapsed >= limit,
+            "write_pipe timed out too early: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_millis(600),
+            "write_pipe exceeded total deadline: {elapsed:?}"
+        );
+        // Dropping writer inside write_pipe must close the pipe so draining reaches EOF.
+        let mut file = std::fs::File::from(reader);
+        let mut drained = Vec::new();
+        file.read_to_end(&mut drained).unwrap();
+        assert!(drained.len() < payload.len());
+    }
+
+    #[test]
+    fn write_pipe_returns_broken_pipe_when_reader_closes() {
+        let (reader, writer) = pipe();
+        drop(reader);
+
+        let payload = vec![b'B'; 4096];
+        let result = write_pipe(writer, &payload, WRITE_LIMIT);
+        assert_eq!(result, Err(WriteError::BrokenPipe));
+    }
+
+    #[test]
+    fn serve_with_enforces_concurrency_cap_and_releases_slots() {
+        let limiter = SenderLimiter::new(2);
+        let limit = Duration::from_millis(150);
+        let stalled_payload: Bytes = Arc::from(vec![b'Z'; 512 * 1024]);
+
+        let (r1, w1) = pipe();
+        let (r2, w2) = pipe();
+        let (r3, w3) = pipe();
+
+        let h1 = serve_with(&limiter, limit, stalled_payload.clone(), w1)
+            .expect("first slot should be acquired");
+        let h2 = serve_with(&limiter, limit, stalled_payload.clone(), w2)
+            .expect("second slot should be acquired");
+        assert_eq!(limiter.active(), 2);
+
+        // Third concurrent request must be dropped immediately without spawning a thread.
+        let h3 = serve_with(&limiter, limit, stalled_payload, w3);
+        assert!(h3.is_none(), "third request should be rejected at cap");
+        assert_eq!(limiter.active(), 2);
+
+        // Because w3 was closed immediately on rejection, reading r3 reaches EOF with 0 bytes.
+        let mut r3_file = std::fs::File::from(r3);
+        let mut buf = Vec::new();
+        r3_file.read_to_end(&mut buf).unwrap();
+        assert!(buf.is_empty());
+
+        // Wait for the two stalled senders to time out and release their slots.
+        h1.join().unwrap();
+        h2.join().unwrap();
+        drop(r1);
+        drop(r2);
+        assert_eq!(limiter.active(), 0);
+
+        // Subsequent request succeeds once slots are released.
+        let (r4, w4) = pipe();
+        let small: Bytes = Arc::from(b"hello wayland".as_slice());
+        let h4 = serve_with(&limiter, WRITE_LIMIT, small, w4)
+            .expect("slot should be available after previous senders exit");
+        let mut r4_file = std::fs::File::from(r4);
+        let mut received = Vec::new();
+        r4_file.read_to_end(&mut received).unwrap();
+        h4.join().unwrap();
+        assert_eq!(received, b"hello wayland");
+        assert_eq!(limiter.active(), 0);
     }
 }

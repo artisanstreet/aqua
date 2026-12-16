@@ -1773,6 +1773,7 @@ impl UiTree {
     }
 
     fn touch_paint(&mut self, id: NodeId) {
+        self.last_hit.take();
         self.note_paint_change(id);
         if self
             .get(id)

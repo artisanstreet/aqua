@@ -77,3 +77,15 @@ fn sequence_pairs_each_color_sample_with_its_alpha_track() {
         assert!((120..=135).contains(&pixel(&image, 4, 4)[3]));
     }
 }
+
+#[test]
+fn sequence_rejects_zero_pixel_limit_without_decoding() {
+    let bytes = include_bytes!("fixtures/motion-alpha.avif");
+    assert!(aqua_avif::sequence(bytes, 1, 10)
+        .and_then(|mut frames| frames.next().transpose())
+        .is_err());
+    assert_eq!(
+        aqua_avif::sequence(bytes, 0, 10).map(|_| ()),
+        Err(AvifError::TooManyPixels(0))
+    );
+}

@@ -114,10 +114,9 @@ impl OpenTarget {
     }
 
     pub fn execute_on(&self, bus: &Bus, origin: &Origin) -> Result<(), OpenError> {
-        self.dispatch(bus, origin, None)
+        self.execute_on_wait(bus, origin, CALL_TIMEOUT * 3)
     }
 
-    #[cfg(feature = "testing")]
     pub fn execute_on_wait(
         &self,
         bus: &Bus,
@@ -125,7 +124,9 @@ impl OpenTarget {
         timeout: Duration,
     ) -> Result<(), OpenError> {
         let (sender, receiver) = std::sync::mpsc::channel();
-        self.dispatch(bus, origin, Some(sender))?;
+        self.dispatch(bus, origin, move |result| {
+            let _ = sender.send(result);
+        })?;
         receiver
             .recv_timeout(timeout)
             .map_err(|error| OpenError::Desktop(error.to_string()))?
@@ -145,23 +146,27 @@ impl OpenTarget {
         }
     }
 
-    fn dispatch(
+    pub fn dispatch(
         &self,
         bus: &Bus,
         origin: &Origin,
-        completion: Option<std::sync::mpsc::Sender<Result<(), OpenError>>>,
+        completion: impl FnOnce(Result<(), OpenError>) + Send + 'static,
     ) -> Result<(), OpenError> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static PENDING: AtomicUsize = AtomicUsize::new(0);
         let prepared = self.prepare()?;
+        #[allow(deprecated)]
+        PENDING
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < 256).then_some(n + 1)
+            })
+            .map_err(|_| OpenError::Desktop("too many pending desktop requests".into()))?;
         let bus = bus.clone();
         let origin = origin.clone();
         spawn(async move {
             let result = execute_async(&bus, prepared, &origin).await;
-            if let Err(error) = &result {
-                eprintln!("aqua: open target failed: {error}");
-            }
-            if let Some(sender) = completion {
-                let _ = sender.send(result);
-            }
+            PENDING.fetch_sub(1, Ordering::Relaxed);
+            completion(result);
         });
         Ok(())
     }

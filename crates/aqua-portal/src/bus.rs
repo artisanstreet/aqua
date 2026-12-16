@@ -15,64 +15,18 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const EMIT_TIMEOUT: Duration = Duration::from_secs(3);
 const SUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(3);
 
-type Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 pub(crate) type SignalStream = Pin<Box<dyn Stream<Item = zbus::Result<Message>> + Send>>;
 
-struct Worker {
-    sender: async_channel::Sender<Task>,
-}
-
-static WORKER: OnceLock<Worker> = OnceLock::new();
-
-fn worker() -> &'static Worker {
-    WORKER.get_or_init(|| {
-        let (sender, receiver) = async_channel::unbounded::<Task>();
+pub(crate) fn spawn(task: impl Future<Output = ()> + Send + 'static) {
+    static EXECUTOR: async_executor::Executor<'static> = async_executor::Executor::new();
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
         std::thread::Builder::new()
             .name("aqua-portal-worker".into())
-            .spawn(move || drive(receiver))
+            .spawn(|| zbus::block_on(EXECUTOR.run(future::pending::<()>())))
             .unwrap_or_else(|error| panic!("aqua: cannot start the portal worker: {error}"));
-        Worker { sender }
-    })
-}
-
-fn drive(receiver: async_channel::Receiver<Task>) {
-    let mut tasks: Vec<Task> = Vec::new();
-    let mut incoming = Box::pin(receiver.recv());
-    let mut closed = false;
-    zbus::block_on(future::poll_fn(|cx| {
-        while !closed {
-            match incoming.as_mut().poll(cx) {
-                Poll::Ready(Ok(task)) => {
-                    tasks.push(task);
-                    incoming = Box::pin(receiver.recv());
-                }
-                Poll::Ready(Err(_)) => {
-                    closed = true;
-                }
-                Poll::Pending => break,
-            }
-        }
-        let mut index = 0;
-        while index < tasks.len() {
-            match tasks[index].as_mut().poll(cx) {
-                Poll::Ready(()) => {
-                    drop(tasks.swap_remove(index));
-                }
-                Poll::Pending => {
-                    index += 1;
-                }
-            }
-        }
-        if closed && tasks.is_empty() {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    }));
-}
-
-pub(crate) fn spawn(task: impl Future<Output = ()> + Send + 'static) {
-    let _ = worker().sender.try_send(Box::pin(task));
+    });
+    EXECUTOR.spawn(task).detach();
 }
 
 async fn join_all<F, T>(futures: Vec<F>) -> Vec<T>

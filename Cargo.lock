@@ -413,6 +413,7 @@ dependencies = [
  "aqua-protocol",
  "aqua-shell",
  "async-channel",
+ "async-executor",
  "async-io",
  "futures-lite",
  "rustix",

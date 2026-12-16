@@ -165,12 +165,12 @@ fn hung_open_uri_returns_immediately_and_does_not_block_setting_signals() {
     let started = Instant::now();
     OpenTarget::url("https://example.com/slow")
         .unwrap()
-        .execute_on(&session, &Origin::default())
+        .dispatch(&session, &Origin::default(), |_| {})
         .unwrap();
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_millis(10),
-        "execute_on blocked the UI thread for {elapsed:?}"
+        "dispatch blocked the UI thread for {elapsed:?}"
     );
 
     // Wait until the hung OpenURI call is actually in flight on the mock portal.

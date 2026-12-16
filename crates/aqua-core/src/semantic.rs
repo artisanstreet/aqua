@@ -94,6 +94,7 @@ pub struct SemanticNode {
     pub language: Option<String>,
     pub scroll: Option<ScrollSemantics>,
     pub active_descendant: Option<NodeId>,
+    pub described_by: Vec<NodeId>,
 }
 
 impl SemanticNode {
@@ -122,6 +123,7 @@ impl SemanticNode {
             language: None,
             scroll: None,
             active_descendant: None,
+            described_by: Vec::new(),
         }
     }
 }

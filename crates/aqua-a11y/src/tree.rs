@@ -83,7 +83,7 @@ pub fn build_tree_update(root: NodeId, focus: NodeId, items: &[A11yNode]) -> Tre
     A11yTree::default().build(root, focus, items)
 }
 
-fn build_base_node(item: &A11yNode, parent_origin: Point) -> (AkNodeId, Node) {
+fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) -> (AkNodeId, Node) {
     let id = pack_node_id(item.semantic.node);
     let mut node = Node::new(map_role(&item.semantic.role));
     if item.semantic.role == CoreRole::ScrollRegion {
@@ -172,6 +172,10 @@ fn build_base_node(item: &A11yNode, parent_origin: Point) -> (AkNodeId, Node) {
     }
     if let Some(description) = &item.semantic.description {
         node.set_description(description.clone());
+    }
+    let descriptions: Vec<_> = item.semantic.described_by.iter().filter(|id| items.iter().any(|node| node.semantic.node == **id)).map(|id| pack_node_id(*id)).collect();
+    if !descriptions.is_empty() {
+        node.set_described_by(descriptions);
     }
     if item.semantic.disabled {
         node.set_disabled();
@@ -269,7 +273,7 @@ pub(crate) fn build_base_tree_update(
             .get(&item.semantic.node)
             .copied()
             .unwrap_or_default();
-        let (id, node) = build_base_node(item, parent_origin);
+        let (id, node) = build_base_node(item, parent_origin, items);
         if item.semantic.focused || item.semantic.node == focus {
             focus_id = id;
         }
@@ -394,7 +398,7 @@ impl A11yTree {
                 .get(&item.semantic.node)
                 .copied()
                 .unwrap_or_default();
-            nodes.push(build_base_node(item, parent_origin));
+            nodes.push(build_base_node(item, parent_origin, items));
         }
         for (dirty_pos, &(item_index, input_changed)) in dirty_items.iter().enumerate() {
             let item = &items[item_index];

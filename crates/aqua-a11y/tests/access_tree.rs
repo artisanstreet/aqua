@@ -862,3 +862,52 @@ fn checkbox_heading_and_listbox_semantics_map_to_accesskit() {
     assert_eq!(node(ids[5]).role(), AkRole::ListBoxOption);
     assert_eq!(node(ids[5]).is_selected(), Some(true));
 }
+
+#[test]
+fn described_by_forwards_to_accesskit_on_open_and_clears_on_close() {
+    let mut root = plain(1, Role::Group);
+    let mut trigger = plain(2, Role::Button);
+    let mut tooltip = plain(3, Role::Tooltip);
+    let stale_id = NodeId::from_raw(RawId {
+        index: 99,
+        generation: 1,
+    });
+    trigger.semantic.label = "Save".into();
+    tooltip.semantic.label = "Save document".into();
+    trigger.semantic.described_by = vec![tooltip.semantic.node, stale_id];
+    root.children = vec![trigger.semantic.node, tooltip.semantic.node];
+
+    let mut tree = A11yTree::default();
+    let open = tree.build(
+        root.semantic.node,
+        trigger.semantic.node,
+        &[root.clone(), trigger.clone(), tooltip.clone()],
+    );
+    let ak_trigger = open
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == pack_node_id(trigger.semantic.node))
+        .map(|(_, node)| node)
+        .expect("trigger node in AccessKit update");
+    assert_eq!(
+        ak_trigger.described_by(),
+        &[pack_node_id(tooltip.semantic.node)]
+    );
+
+    // Closing the tooltip clears described_by.
+    trigger.semantic.described_by.clear();
+    root.children = vec![trigger.semantic.node];
+    let closed = tree.build(root.semantic.node, trigger.semantic.node, &[root, trigger]);
+    let ak_trigger = closed
+        .nodes
+        .iter()
+        .find(|(id, _)| {
+            *id == pack_node_id(NodeId::from_raw(RawId {
+                index: 2,
+                generation: 1,
+            }))
+        })
+        .map(|(_, node)| node)
+        .expect("trigger node in closed AccessKit update");
+    assert!(ak_trigger.described_by().is_empty());
+}

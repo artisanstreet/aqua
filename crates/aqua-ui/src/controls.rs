@@ -227,8 +227,16 @@ pub enum ControlRequest {
     ArmTooltip {
         owner: NodeId,
         tooltip: crate::popup::Tooltip,
+        trigger: crate::popup::TooltipTrigger,
     },
     HideTooltip {
+        owner: NodeId,
+        trigger: crate::popup::TooltipTrigger,
+    },
+    TooltipPortalEnter {
+        owner: NodeId,
+    },
+    TooltipPortalLeave {
         owner: NodeId,
     },
     OpenSelect {
@@ -275,7 +283,9 @@ impl ControlRouter {
             | ControlRequest::HighlightSelect { owner, .. }
             | ControlRequest::OpenPopup { owner, .. }
             | ControlRequest::ArmTooltip { owner, .. }
-            | ControlRequest::HideTooltip { owner } => *owner != node,
+            | ControlRequest::HideTooltip { owner, .. }
+            | ControlRequest::TooltipPortalEnter { owner }
+            | ControlRequest::TooltipPortalLeave { owner } => *owner != node,
         });
     }
 }

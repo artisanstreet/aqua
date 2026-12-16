@@ -464,8 +464,268 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
         position: Point::new(400.0, 200.0),
         buttons: 0,
     }));
-    assert!(runtime.host().render_plan().is_empty());
+    // Stays open during the 200ms grace window after pointer leave.
+    assert!(!runtime.host().render_plan().is_empty());
+    let closing = support::frame(&mut runtime, 1.7);
+    assert_eq!(closing.wake_at, Some(Instant::from_secs_f64(1.8)));
+    assert!(!runtime.host().render_plan().is_empty());
     assert_eq!(support::frame(&mut runtime, 2.0).wake_at, None);
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
+fn keyboard_focus_opens_tooltip_anchored_to_trigger_preserves_focus_callback_and_closes_on_blur() {
+    use crate::support;
+    use aqua_core::Role;
+
+    let focus_events = Rc::new(RefCell::new(Vec::new()));
+    let recorded = focus_events.clone();
+    let mut runtime = mounted(
+        ui::Container::new()
+            .style(Style::new().axis(Axis::Column))
+            .child(
+                ui::Button::builder()
+                    .style(Style::new().width(px(120.0)).height(px(32.0)))
+                    .child(ui::Text::builder().arg("usage").build())
+                    .build()
+                    .on_focus_change(move |focused| recorded.borrow_mut().push(focused))
+                    .pointer_tooltip(|| {
+                        ui::Container::new()
+                            .style(Style::new().width(px(200.0)).height(px(40.0)))
+                            .child(ui::Text::builder().arg("remaining quota").build())
+                            .build()
+                    }),
+            )
+            .child(
+                ui::Button::builder()
+                    .style(Style::new().width(px(120.0)).height(px(32.0)))
+                    .child(ui::Text::builder().arg("next").build())
+                    .build(),
+            )
+            .build(),
+    );
+
+    let root = runtime.tree().root().unwrap();
+    let children = runtime.tree().get(root).unwrap().children.clone();
+    let trigger = children[0];
+    let next_button = children[1];
+
+    // Place pointer far away from the trigger to prove focus ignores pointer_anchored.
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(400.0, 300.0),
+        buttons: 0,
+    }));
+
+    // Focus trigger via Tab.
+    runtime.handle_input(&key(NamedKey::Tab));
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    assert_eq!(*focus_events.borrow(), vec![true]);
+
+    support::frame(&mut runtime, 1.6);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    let plan = runtime.host().render_plan();
+    assert_eq!(plan.len(), 1);
+    let trigger_rect = runtime.tree().rect(trigger).unwrap();
+    let tooltip_bounds = plan[0].bounds;
+    // Anchored below the trigger (within 10px of trigger bottom), not near pointer (400, 300).
+    assert!(
+        (tooltip_bounds.y - (trigger_rect.bottom() + 4.0)).abs() < 2.0,
+        "expected tooltip anchored below trigger rect {trigger_rect:?}, got {tooltip_bounds:?}"
+    );
+    assert!(tooltip_bounds.x < 250.0);
+
+    // Semantic tree exposes tooltip text on Role::Tooltip and links trigger.described_by.
+    let semantics = runtime.tree().emit_semantics();
+    let tooltip_sem = semantics
+        .iter()
+        .find(|node| node.role == Role::Tooltip)
+        .expect("tooltip semantic node should be present");
+    assert_eq!(tooltip_sem.label, "remaining quota");
+    let trigger_sem = semantics
+        .iter()
+        .find(|node| node.node == trigger)
+        .expect("trigger semantic node should be present");
+    assert_eq!(trigger_sem.described_by, vec![tooltip_sem.node]);
+
+    // Moving focus away closes immediately and clears described_by.
+    runtime.handle_input(&key(NamedKey::Tab));
+    assert_eq!(runtime.tree().focused(), Some(next_button));
+    assert_eq!(*focus_events.borrow(), vec![true, false]);
+    assert!(runtime.host().render_plan().is_empty());
+    let semantics = runtime.tree().emit_semantics();
+    let trigger_sem = semantics.iter().find(|node| node.node == trigger).unwrap();
+    assert!(trigger_sem.described_by.is_empty());
+
+    // Focusing via UiTree::set_focused also opens the tooltip, and window blur closes immediately.
+    runtime.advance_clock(2.0);
+    runtime.tree_mut().set_focused(Some(trigger));
+    support::frame(&mut runtime, 2.05);
+    support::frame(&mut runtime, 2.6);
+    assert_eq!(runtime.host().render_plan().len(), 1);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    runtime.handle_input(&InputEvent::Focused(false));
+    assert!(runtime.host().render_plan().is_empty());
+    let semantics = runtime.tree().emit_semantics();
+    let trigger_sem = semantics.iter().find(|node| node.node == trigger).unwrap();
+    assert!(trigger_sem.described_by.is_empty());
+}
+
+#[test]
+fn pointer_crossing_gap_onto_tooltip_keeps_it_open_and_leaving_both_closes_after_grace() {
+    use crate::support;
+    use aqua_protocol::Instant;
+
+    let mut runtime = mounted(
+        ui::Button::builder()
+            .style(Style::new().width(px(120.0)).height(px(32.0)))
+            .child(ui::Text::builder().arg("usage").build())
+            .build()
+            .tooltip(0.5, || {
+                ui::Container::new()
+                    .style(Style::new().width(px(120.0)).height(px(40.0)))
+                    .child(ui::Text::builder().arg("remaining quota").build())
+                    .build()
+            }),
+    );
+
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 16.0),
+        buttons: 0,
+    }));
+    support::frame(&mut runtime, 1.6);
+    let plan = runtime.host().render_plan();
+    assert_eq!(plan.len(), 1);
+    let tooltip_bounds = plan[0].bounds;
+
+    // Move into the 4px gap between trigger (y=0..32) and tooltip (y=36..76).
+    runtime.advance_clock(1.65);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(20.0, 34.0),
+        buttons: 0,
+    }));
+    let closing = support::frame(&mut runtime, 1.7);
+    assert_eq!(closing.wake_at, Some(Instant::from_secs_f64(1.65 + 0.2)));
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
+    // Enter tooltip portal before the 200ms grace deadline expires.
+    runtime.advance_clock(1.75);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(tooltip_bounds.x + 10.0, tooltip_bounds.y + 10.0),
+        buttons: 0,
+    }));
+    let open = support::frame(&mut runtime, 1.9);
+    assert_eq!(open.wake_at, None);
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
+    // Leave both surfaces -> grace period starts, closes after 200ms.
+    runtime.advance_clock(2.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(400.0, 300.0),
+        buttons: 0,
+    }));
+    let closing_again = support::frame(&mut runtime, 2.1);
+    assert_eq!(closing_again.wake_at, Some(Instant::from_secs_f64(2.2)));
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
+    let closed = support::frame(&mut runtime, 2.25);
+    assert_eq!(closed.wake_at, None);
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
+fn escape_closes_only_tooltip_inside_modal_dialog_and_modifiers_keep_tooltip_open() {
+    use crate::support;
+    use aqua_runtime::PopupOptions;
+
+    let mut runtime = mounted(
+        ui::Container::new()
+            .style(Style::new().width(px(400.0)).height(px(300.0)))
+            .build(),
+    );
+    let root = runtime.tree().root().unwrap();
+    let dialog = runtime
+        .open_popup(
+            root,
+            ui::Container::new()
+                .style(Style::new().width(px(240.0)).height(px(120.0)))
+                .child(
+                    ui::Button::builder()
+                        .style(Style::new().width(px(120.0)).height(px(32.0)))
+                        .child(ui::Text::builder().arg("confirm").build())
+                        .build()
+                        .tooltip(0.2, || {
+                            ui::Container::new()
+                                .style(Style::new().width(px(160.0)).height(px(32.0)))
+                                .child(ui::Text::builder().arg("apply changes").build())
+                                .build()
+                        }),
+                )
+                .build(),
+            PopupOptions::dialog(),
+        )
+        .unwrap();
+
+    // Dialog auto-focuses the first focusable button inside it, arming its tooltip.
+    let trigger = runtime.tree().focused().expect("dialog button focused");
+    support::frame(&mut runtime, 0.05);
+    support::frame(&mut runtime, 0.3);
+    assert_eq!(runtime.host().render_plan().len(), 2);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+
+    // Pressing Shift, Control, Alt, or non-Escape keys does not dismiss the open tooltip.
+    for modifiers in [Modifiers::SHIFT, Modifiers::CONTROL, Modifiers::ALT] {
+        runtime.handle_input(&InputEvent::ModifiersChanged(modifiers));
+        runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
+            key: Key::Named(NamedKey::Down),
+            modifiers,
+            repeat: false,
+        }));
+        assert_eq!(
+            runtime.host().render_plan().len(),
+            2,
+            "modifier {modifiers:?} should not dismiss tooltip"
+        );
+    }
+
+    // Pressing Escape closes only the tooltip, returns consumed = true, keeps dialog open & trigger focused.
+    let consumed = runtime.handle_input(&key(NamedKey::Escape));
+    assert!(consumed);
+    let plan = runtime.host().render_plan();
+    assert_eq!(plan.len(), 1);
+    assert_eq!(plan[0].id, dialog);
+    assert_eq!(runtime.tree().focused(), Some(trigger));
+    let semantics = runtime.tree().emit_semantics();
+    let trigger_sem = semantics.iter().find(|node| node.node == trigger).unwrap();
+    assert!(trigger_sem.described_by.is_empty());
+
+    // Hovering trigger arms tooltip; pressing Escape before delay cancels the Armed tooltip.
+    let trigger_rect = runtime.tree().rect(trigger).unwrap();
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(trigger_rect.x + 10.0, trigger_rect.y + 10.0),
+        buttons: 0,
+    }));
+    let armed = support::frame(&mut runtime, 1.05);
+    assert!(armed.wake_at.is_some());
+    // Escape cancels the armed tooltip (and closes the modal since no tooltip overlay is open yet).
+    runtime.handle_input(&key(NamedKey::Escape));
+    let after = support::frame(&mut runtime, 1.3);
+    assert_eq!(after.wake_at, None);
+    assert!(runtime.host().render_plan().is_empty());
 }
 
 #[test]

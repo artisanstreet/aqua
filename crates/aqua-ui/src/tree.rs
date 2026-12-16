@@ -880,8 +880,16 @@ pub enum UiCommand {
     ArmTooltip {
         node: NodeId,
         tooltip: crate::popup::Tooltip,
+        trigger: crate::popup::TooltipTrigger,
     },
     HideTooltip {
+        node: NodeId,
+        trigger: crate::popup::TooltipTrigger,
+    },
+    TooltipPortalEnter {
+        node: NodeId,
+    },
+    TooltipPortalLeave {
         node: NodeId,
     },
     ChooseOption {
@@ -1104,6 +1112,7 @@ pub struct NodeRecord {
     pub tab_index: i32,
     pub description: Option<String>,
     pub debug_selector: Option<String>,
+    pub(crate) tooltip: Option<crate::popup::Tooltip>,
     pub semantics: NodeSemantics,
 }
 
@@ -1447,6 +1456,7 @@ pub struct UiTree {
     /// scene re-emission on this (no per-frame whole-tree walks).
     content_version: u64,
     semantics_version: u64,
+    described_by: HashMap<NodeId, Vec<NodeId>>,
     scroll_patches: u64,
     scroll_state: RefCell<HashMap<RawId, ScrollSlot>>,
     scroll_active: RefCell<Vec<RawId>>,
@@ -1580,6 +1590,7 @@ impl UiTree {
             committed_layout: 0,
             content_version: 0,
             semantics_version: 0,
+            described_by: HashMap::new(),
             scroll_patches: 0,
             scroll_state: RefCell::new(HashMap::new()),
             scroll_active: RefCell::new(Vec::new()),
@@ -1866,6 +1877,9 @@ impl UiTree {
                 record.keyboard_release_activation = false;
             }
         }
+        if let Some(record) = self.nodes.get_mut(id.raw()) {
+            record.tooltip = None;
+        }
     }
 
     /// Currently focused node.
@@ -1908,6 +1922,25 @@ impl UiTree {
         self.pending_keyboard_activation = None;
         self.link_focus = None;
         self.queue_interaction_focus(previous, id);
+        if let Some(prev) = previous
+            && self
+                .get(prev)
+                .is_some_and(|record| record.tooltip.is_some())
+        {
+            self.sink.push(UiCommand::HideTooltip {
+                node: prev,
+                trigger: crate::popup::TooltipTrigger::Focus,
+            });
+        }
+        if let Some(next) = id
+            && let Some(tooltip) = self.get(next).and_then(|record| record.tooltip.clone())
+        {
+            self.sink.push(UiCommand::ArmTooltip {
+                node: next,
+                tooltip,
+                trigger: crate::popup::TooltipTrigger::Focus,
+            });
+        }
         for (node, focused) in [(previous, false), (id, true)] {
             if let Some(node) = node {
                 self.invalidate_region_layout(node);
@@ -1948,6 +1981,35 @@ impl UiTree {
         {
             let _ = self.set_focused(None);
         }
+        true
+    }
+
+    pub fn add_described_by(&mut self, node: NodeId, target: NodeId) -> bool {
+        if !self.nodes.contains(node.raw()) || !self.nodes.contains(target.raw()) {
+            return false;
+        }
+        let targets = self.described_by.entry(node).or_default();
+        if targets.contains(&target) {
+            return false;
+        }
+        targets.push(target);
+        self.semantics_version = self.semantics_version.wrapping_add(1);
+        true
+    }
+
+    pub fn remove_described_by(&mut self, node: NodeId, target: NodeId) -> bool {
+        let Some(targets) = self.described_by.get_mut(&node) else {
+            return false;
+        };
+        let before = targets.len();
+        targets.retain(|existing| *existing != target);
+        if targets.len() == before {
+            return false;
+        }
+        if targets.is_empty() {
+            self.described_by.remove(&node);
+        }
+        self.semantics_version = self.semantics_version.wrapping_add(1);
         true
     }
 
@@ -2197,6 +2259,7 @@ impl UiTree {
         let mut out = Vec::new();
         let gate = self.access_gate();
         let visible = self.accessible_nodes(&gate);
+        let visible_set: HashSet<NodeId> = visible.iter().copied().collect();
         let modal = self.active_modal_scope();
         let active_descendant = visible.iter().copied().find(|id| {
             self.nodes
@@ -2221,6 +2284,7 @@ impl UiTree {
                             | Role::MenuItem
                             | Role::ComboBox
                             | Role::Option
+                            | Role::Tooltip
                     ) =>
                     {
                         let mut pending = rec.children.iter().rev().copied().collect::<Vec<_>>();
@@ -2348,6 +2412,7 @@ impl UiTree {
                     }
                 }),
                 active_descendant: node_active_descendant,
+                described_by: self.described_by.get(&id).into_iter().flatten().copied().filter(|target| visible_set.contains(target)).collect(),
             });
         }
         out
@@ -2361,12 +2426,19 @@ impl UiTree {
             return false;
         };
         rec.focusable = focusable;
+        let had_tooltip = rec.tooltip.is_some();
         let fallback = rec.parent;
         if !focusable && self.focused == Some(id) {
             self.focused = fallback;
             self.focus_generation = self.focus_generation.wrapping_add(1);
             self.pending_keyboard_activation = None;
             self.queue_interaction_focus(Some(id), fallback);
+            if had_tooltip {
+                self.sink.push(UiCommand::HideTooltip {
+                    node: id,
+                    trigger: crate::popup::TooltipTrigger::Focus,
+                });
+            }
         }
         true
     }
@@ -2621,16 +2693,30 @@ impl UiTree {
                             content,
                             options,
                         }),
-                    UiCommand::ArmTooltip { node, tooltip } => {
+                    UiCommand::ArmTooltip {
+                        node,
+                        tooltip,
+                        trigger,
+                    } => self
+                        .control_router
+                        .request(crate::controls::ControlRequest::ArmTooltip {
+                            owner: node,
+                            tooltip,
+                            trigger,
+                        }),
+                    UiCommand::HideTooltip { node, trigger } => {
                         self.control_router
-                            .request(crate::controls::ControlRequest::ArmTooltip {
+                            .request(crate::controls::ControlRequest::HideTooltip {
                                 owner: node,
-                                tooltip,
+                                trigger,
                             })
                     }
-                    UiCommand::HideTooltip { node } => self
-                        .control_router
-                        .request(crate::controls::ControlRequest::HideTooltip { owner: node }),
+                    UiCommand::TooltipPortalEnter { node } => self.control_router.request(
+                        crate::controls::ControlRequest::TooltipPortalEnter { owner: node },
+                    ),
+                    UiCommand::TooltipPortalLeave { node } => self.control_router.request(
+                        crate::controls::ControlRequest::TooltipPortalLeave { owner: node },
+                    ),
                     UiCommand::ChooseOption { node, index } => {
                         self.choose_control_option(node, index);
                     }
@@ -3352,6 +3438,7 @@ impl UiTree {
             keyboard_release_activation: false,
             description: None,
             debug_selector: None,
+            tooltip: None,
             hit_test_excluded: false,
             key,
             semantics: NodeSemantics::default(),
@@ -3580,6 +3667,11 @@ impl UiTree {
         if !self.portal_order.is_empty() {
             self.portal_order.retain(|node| *node != n);
         }
+        self.described_by.remove(&n);
+        self.described_by.retain(|_, targets| {
+            targets.retain(|target| *target != n);
+            !targets.is_empty()
+        });
         self.remove_interaction(n);
         self.control_router.remove_node(n);
         self.cancel_input_node(n);

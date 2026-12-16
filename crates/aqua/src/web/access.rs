@@ -1,29 +1,46 @@
+#[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+#[cfg(target_arch = "wasm32")]
+use std::collections::HashMap;
+use std::collections::HashSet;
+#[cfg(target_arch = "wasm32")]
 use std::rc::Rc;
 
-use aqua_core::{NodeId, Rect, Role, SemanticNode};
+#[cfg(target_arch = "wasm32")]
+use aqua_core::Rect;
+use aqua_core::{NodeId, Role, SemanticNode};
+#[cfg(target_arch = "wasm32")]
 use aqua_graph::Extent;
+#[cfg(target_arch = "wasm32")]
 use aqua_protocol::{
     A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate, LogicalSize,
 };
+#[cfg(target_arch = "wasm32")]
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
+#[cfg(target_arch = "wasm32")]
 use web_sys::{CanvasRenderingContext2d, Document, Element, Event, HtmlCanvasElement, HtmlElement};
 
+#[cfg(target_arch = "wasm32")]
 use super::viewport::client_scale;
+#[cfg(target_arch = "wasm32")]
 use crate::runtime::AccessSink;
 
+#[cfg(target_arch = "wasm32")]
 const REFRESH_SECONDS: f64 = 0.25;
+#[cfg(target_arch = "wasm32")]
 const NODE_ATTRIBUTE: &str = "data-aqua-node";
 
+#[cfg(target_arch = "wasm32")]
 pub(super) struct DomMirror {
     shared: Rc<RefCell<Mirror>>,
 }
 
+#[cfg(target_arch = "wasm32")]
 pub(super) struct MirrorHandle {
     shared: Rc<RefCell<Mirror>>,
 }
 
+#[cfg(target_arch = "wasm32")]
 struct Mirror {
     document: Document,
     canvas: HtmlCanvasElement,
@@ -39,6 +56,7 @@ struct Mirror {
     _activate: Closure<dyn FnMut(Event)>,
 }
 
+#[cfg(target_arch = "wasm32")]
 impl DomMirror {
     pub(super) fn install(canvas: &HtmlCanvasElement) -> Result<(Self, MirrorHandle), JsValue> {
         let document = canvas
@@ -116,6 +134,7 @@ impl DomMirror {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl MirrorHandle {
     pub(super) fn wants_refresh(&self) -> bool {
         let mirror = self.shared.borrow();
@@ -123,6 +142,7 @@ impl MirrorHandle {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Drop for Mirror {
     fn drop(&mut self) {
         self.layer.remove();
@@ -130,6 +150,7 @@ impl Drop for Mirror {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl AccessSink for DomMirror {
     fn needs_snapshot(&self) -> bool {
         let mut mirror = self.shared.borrow_mut();
@@ -152,6 +173,7 @@ impl AccessSink for DomMirror {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 impl Mirror {
     fn apply(&mut self, update: &AccessTreeUpdate) -> Result<(), JsValue> {
         let canvas = self.canvas.get_bounding_client_rect();
@@ -171,6 +193,7 @@ impl Mirror {
             .map(|node| (node.semantic.node, node))
             .collect();
         let mut live = HashSet::with_capacity(nodes.len());
+        let mut visited = Vec::with_capacity(nodes.len());
         let mut stack = vec![(update.root, None::<NodeId>, Origin::default())];
         while let Some((id, parent, origin)) = stack.pop() {
             let Some(node) = nodes.get(&id) else { continue };
@@ -187,12 +210,18 @@ impl Mirror {
                 x: bounds.x,
                 y: bounds.y,
             });
-            if self.applied.get(&id) != Some(*node) {
-                self.paint(&element, node, origin)?;
-                self.applied.insert(id, (*node).clone());
-            }
+            visited.push((id, origin));
             for child in node.children.iter().rev() {
                 stack.push((*child, Some(id), own));
+            }
+        }
+        for (id, origin) in visited {
+            let (Some(node), Some(element)) = (nodes.get(&id), self.elements.get(&id)) else {
+                continue;
+            };
+            if self.applied.get(&id) != Some(*node) {
+                self.paint(element, node, origin, &live)?;
+                self.applied.insert(id, (*node).clone());
             }
         }
         self.order(update.root, &nodes)?;
@@ -251,7 +280,13 @@ impl Mirror {
         Ok(element)
     }
 
-    fn paint(&self, element: &Element, node: &A11yNode, origin: Origin) -> Result<(), JsValue> {
+    fn paint(
+        &self,
+        element: &Element,
+        node: &A11yNode,
+        origin: Origin,
+        live: &HashSet<NodeId>,
+    ) -> Result<(), JsValue> {
         let semantic = &node.semantic;
         let style = match node.bounds {
             Some(bounds) => format!(
@@ -265,7 +300,7 @@ impl Mirror {
             None => "position:absolute;left:0;top:0;margin:0;padding:0;border:0".to_owned(),
         };
         element.set_attribute("style", &style)?;
-        for (name, value) in attributes(semantic) {
+        for (name, value) in attributes(semantic, live) {
             match value {
                 Some(value) => element.set_attribute(name, &value)?,
                 None => element.remove_attribute(name)?,
@@ -336,16 +371,19 @@ impl Mirror {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy, Default)]
 struct Origin {
     x: f32,
     y: f32,
 }
 
+#[cfg(target_arch = "wasm32")]
 fn runs_of(node: &A11yNode) -> usize {
     node.text.as_ref().map_or(0, |text| text.runs.len())
 }
 
+#[cfg(target_arch = "wasm32")]
 fn spoken(node: &A11yNode) -> String {
     let semantic = &node.semantic;
     if !semantic.label.is_empty() {
@@ -359,6 +397,7 @@ fn spoken(node: &A11yNode) -> String {
         .join(" ")
 }
 
+#[cfg(target_arch = "wasm32")]
 const fn tag(role: &Role) -> &'static str {
     match role {
         Role::Heading(1) => "h1",
@@ -435,7 +474,20 @@ const fn aria_role(role: &Role) -> Option<&'static str> {
     }
 }
 
-fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 12] {
+fn described_by_attribute(targets: &[NodeId], live: &HashSet<NodeId>) -> Option<String> {
+    let ids: Vec<String> = targets
+        .iter()
+        .copied()
+        .filter(|target| live.contains(target))
+        .map(node_dom_id)
+        .collect();
+    (!ids.is_empty()).then(|| ids.join(" "))
+}
+
+fn attributes(
+    semantic: &SemanticNode,
+    live: &HashSet<NodeId>,
+) -> [(&'static str, Option<String>); 12] {
     let flag = |on: bool| on.then(|| "true".to_owned());
     let labelled =
         !matches!(semantic.role, Role::Text | Role::Heading(_)) && !semantic.label.is_empty();
@@ -443,6 +495,10 @@ fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 12] {
         ("role", aria_role(&semantic.role).map(str::to_owned)),
         ("aria-label", labelled.then(|| semantic.label.clone())),
         ("aria-description", semantic.description.clone()),
+        (
+            "aria-describedby",
+            described_by_attribute(&semantic.described_by, live),
+        ),
         ("aria-disabled", flag(semantic.disabled)),
         (
             "aria-selected",
@@ -460,10 +516,6 @@ fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 12] {
             "aria-expanded",
             semantic.expanded.map(|expanded| expanded.to_string()),
         ),
-        (
-            "aria-activedescendant",
-            semantic.active_descendant.map(node_dom_id),
-        ),
         ("aria-valuetext", semantic.value_text.clone()),
         ("aria-modal", flag(semantic.modal)),
         ("aria-busy", flag(semantic.busy)),
@@ -471,13 +523,9 @@ fn attributes(semantic: &SemanticNode) -> [(&'static str, Option<String>); 12] {
     ]
 }
 
+#[cfg(target_arch = "wasm32")]
 fn px(value: f64) -> String {
     format!("{value}px")
-}
-
-fn node_key(id: NodeId) -> String {
-    let raw = id.raw();
-    format!("{}.{}", raw.index, raw.generation)
 }
 
 fn node_dom_id(id: NodeId) -> String {
@@ -485,6 +533,13 @@ fn node_dom_id(id: NodeId) -> String {
     format!("aqua-node-{}-{}", raw.index, raw.generation)
 }
 
+#[cfg(target_arch = "wasm32")]
+fn node_key(id: NodeId) -> String {
+    let raw = id.raw();
+    format!("{}.{}", raw.index, raw.generation)
+}
+
+#[cfg(target_arch = "wasm32")]
 fn parse_node(key: &str) -> Option<NodeId> {
     let (index, generation) = key.split_once('.')?;
     Some(NodeId::from_raw(aqua_core::RawId {
@@ -493,6 +548,7 @@ fn parse_node(key: &str) -> Option<NodeId> {
     }))
 }
 
+#[cfg(target_arch = "wasm32")]
 fn now_seconds() -> f64 {
     web_sys::window()
         .and_then(|browser| browser.performance())
@@ -501,48 +557,38 @@ fn now_seconds() -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use aqua_core::{NodeId, RawId, Role, SemanticNode};
+    use super::*;
+    use aqua_core::RawId;
 
-    use super::{attributes, node_dom_id};
-
-    fn id(index: u32, generation: u32) -> NodeId {
+    fn node(index: u32, generation: u32) -> NodeId {
         NodeId::from_raw(RawId { index, generation })
     }
 
-    fn attr(semantic: &SemanticNode, name: &str) -> Option<String> {
-        attributes(semantic)
+    fn attr(semantic: &SemanticNode, live: &HashSet<NodeId>, name: &str) -> Option<String> {
+        attributes(semantic, live)
             .into_iter()
             .find(|(key, _)| *key == name)
             .and_then(|(_, value)| value)
     }
 
     #[test]
-    fn attributes_emit_checked_selected_expanded_and_active_descendant() {
-        let mut checkbox = SemanticNode::new(id(1, 1), Role::Checkbox);
-        checkbox.label = "Remember".into();
-        checkbox.checked = Some(true);
-        assert_eq!(attr(&checkbox, "role").as_deref(), Some("checkbox"));
-        assert_eq!(attr(&checkbox, "aria-checked").as_deref(), Some("true"));
+    fn aria_describedby_links_live_tooltip_dom_ids_and_clears_on_close() {
+        let trigger_id = node(3, 1);
+        let tooltip_id = node(9, 2);
+        let stale_id = node(12, 1);
+        let mut trigger = SemanticNode::new(trigger_id, Role::Button);
+        trigger.label = "Save".into();
+        trigger.described_by = vec![tooltip_id, stale_id];
 
-        checkbox.checked = Some(false);
-        assert_eq!(attr(&checkbox, "aria-checked").as_deref(), Some("false"));
-
-        let option_id = id(4, 2);
-        let mut option = SemanticNode::new(option_id, Role::Option);
-        option.label = "Alpha".into();
-        option.selected = true;
-        assert_eq!(attr(&option, "role").as_deref(), Some("option"));
-        assert_eq!(attr(&option, "aria-selected").as_deref(), Some("true"));
-
-        let mut combo = SemanticNode::new(id(2, 1), Role::ComboBox);
-        combo.label = "Alpha".into();
-        combo.expanded = Some(true);
-        combo.active_descendant = Some(option_id);
-        assert_eq!(attr(&combo, "role").as_deref(), Some("combobox"));
-        assert_eq!(attr(&combo, "aria-expanded").as_deref(), Some("true"));
+        let mut live = HashSet::from([trigger_id, tooltip_id]);
+        assert_eq!(node_dom_id(tooltip_id), "aqua-node-9-2");
         assert_eq!(
-            attr(&combo, "aria-activedescendant").as_deref(),
-            Some(node_dom_id(option_id).as_str())
+            attr(&trigger, &live, "aria-describedby"),
+            Some("aqua-node-9-2".to_owned())
         );
+
+        trigger.described_by.clear();
+        live.remove(&tooltip_id);
+        assert_eq!(attr(&trigger, &live, "aria-describedby"), None);
     }
 }

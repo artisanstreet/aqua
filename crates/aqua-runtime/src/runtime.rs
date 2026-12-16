@@ -359,8 +359,7 @@ pub struct Runtime {
     selection_ink: Option<aqua_core::Hsla>,
     motion_seen: Option<(u64, u64, u32, u32)>,
     motion_sent: HashMap<aqua_motion::TrackId, Vec<(NodeId, f32)>>,
-    tooltip_pending: Option<overlays::PendingTooltip>,
-    tooltip_popup: Option<(NodeId, aqua_ui::overlay::OverlayId)>,
+    tooltip_state: overlays::TooltipState,
     bound_popups: HashMap<aqua_ui::overlay::OverlayId, overlays::BoundPopup>,
     select_popups: HashMap<NodeId, aqua_ui::overlay::OverlayId>,
     tree: UiTree,
@@ -509,8 +508,7 @@ impl Runtime {
             selection_ink: None,
             motion_seen: None,
             motion_sent: HashMap::new(),
-            tooltip_pending: None,
-            tooltip_popup: None,
+            tooltip_state: overlays::TooltipState::Idle,
             bound_popups: HashMap::new(),
             select_popups: HashMap::new(),
             tree: UiTree::new(),
@@ -604,8 +602,7 @@ impl Runtime {
             popup.view.dispose();
         }
         self.select_popups.clear();
-        self.tooltip_pending = None;
-        self.tooltip_popup = None;
+        self.tooltip_state = overlays::TooltipState::Idle;
         if let Some(view) = self.view.take() {
             view.dispose();
         }
@@ -1168,11 +1165,15 @@ impl Runtime {
         }
         if matches!(
             event,
-            CoreInputEvent::PointerDown(..)
-                | CoreInputEvent::KeyDown(_)
-                | CoreInputEvent::Focused(false)
+            CoreInputEvent::PointerDown(..) | CoreInputEvent::Focused(false)
         ) {
             self.dismiss_tooltip();
+        } else if matches!(
+            event,
+            CoreInputEvent::KeyDown(key)
+                if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+        ) {
+            self.cancel_armed_tooltip();
         }
         let host = &self.host;
         aqua_ui::controls::cancel_blocked(&mut self.tree, |tree, node| {

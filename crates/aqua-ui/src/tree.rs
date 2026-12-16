@@ -1888,7 +1888,9 @@ impl UiTree {
 
     pub fn set_focused(&mut self, id: Option<NodeId>) -> bool {
         if id.is_some_and(|node| {
-            self.get(node).is_none_or(|record| !record.focusable) || self.is_disabled(node)
+            self.get(node).is_none_or(|record| !record.focusable)
+                || self.is_disabled(node)
+                || self.is_access_hidden(node)
         }) {
             return false;
         }
@@ -1932,6 +1934,12 @@ impl UiTree {
         }
         record.semantics = semantics;
         self.semantics_version = self.semantics_version.wrapping_add(1);
+        if self
+            .focused
+            .is_some_and(|focused| self.is_access_hidden(focused))
+        {
+            let _ = self.set_focused(None);
+        }
         true
     }
 
@@ -1943,6 +1951,13 @@ impl UiTree {
         if changed {
             self.content_version += 1;
             self.invalidate_fill_changes();
+            if hidden
+                && self
+                    .focused
+                    .is_some_and(|focused| self.is_access_hidden(focused))
+            {
+                let _ = self.set_focused(None);
+            }
         }
     }
 
@@ -2090,14 +2105,26 @@ impl UiTree {
             })
     }
 
-    #[must_use]
-    pub fn is_access_hidden(&self, node: NodeId) -> bool {
+    fn is_node_access_hidden(&self, node: NodeId) -> bool {
         self.exiting.contains(&node)
             || self.access_hidden.contains(&node)
             || self
                 .nodes
                 .get(node.raw())
                 .is_some_and(|record| record.semantics.hidden)
+    }
+
+    #[must_use]
+    pub fn is_access_hidden(&self, mut node: NodeId) -> bool {
+        loop {
+            if self.is_node_access_hidden(node) {
+                return true;
+            }
+            match self.nodes.get(node.raw()).and_then(|record| record.parent) {
+                Some(parent) => node = parent,
+                None => return false,
+            }
+        }
     }
 
     fn access_gate(&self) -> AccessGate {
@@ -2118,7 +2145,7 @@ impl UiTree {
     }
 
     fn access_child_visible(&self, gate: &AccessGate, parent: NodeId, child: NodeId) -> bool {
-        if self.is_access_hidden(child) {
+        if self.is_node_access_hidden(child) {
             return false;
         }
         match gate {
@@ -2140,7 +2167,7 @@ impl UiTree {
         let mut out = Vec::new();
         let mut stack = self
             .root
-            .filter(|root| !self.is_access_hidden(*root))
+            .filter(|root| !self.is_node_access_hidden(*root))
             .map_or(Vec::new(), |root| vec![root]);
         while let Some(id) = stack.pop() {
             out.push(id);

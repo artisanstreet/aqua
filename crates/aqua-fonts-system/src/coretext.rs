@@ -66,6 +66,51 @@ pub(crate) fn family_font(family: &str) -> Option<CFRetained<CTFont>> {
     found.eq_ignore_ascii_case(family).then_some(font)
 }
 
+pub(crate) fn family_files(family: &str) -> Vec<PathBuf> {
+    let name = CFString::from_str(family);
+    let key = unsafe { kCTFontFamilyNameAttribute };
+    let attributes = CFDictionary::<CFString, CFString>::from_slices(&[key], &[&name]);
+    let descriptor = unsafe { CTFontDescriptor::with_attributes(attributes.as_ref()) };
+    let mut paths = Vec::new();
+    if let Some(matches) = unsafe { descriptor.matching_font_descriptors(None) } {
+        for element in elements(&matches) {
+            let Ok(desc) = element.downcast::<CTFontDescriptor>() else {
+                continue;
+            };
+            let Some(url) = (unsafe { desc.attribute(kCTFontURLAttribute) })
+                .and_then(|v| v.downcast::<CFURL>().ok())
+            else {
+                continue;
+            };
+            if let Some(path) = url.to_file_path().filter(|p| is_font_file(p))
+                && !paths.contains(&path)
+            {
+                paths.push(path);
+            }
+        }
+    }
+    if paths.is_empty()
+        && let Some(font) = family_font(family)
+        && let Some(face) = face_of(&font)
+    {
+        paths.push(face.path().to_path_buf());
+    }
+    paths
+}
+
+pub(crate) fn generic_lead_faces(generic: Generic) -> Vec<FaceRef> {
+    match lead(generic) {
+        Lead::Interface(kind, _) => interface_font(kind)
+            .and_then(|font| face_of(&font))
+            .into_iter()
+            .collect(),
+        Lead::Families(families) => families
+            .iter()
+            .filter_map(|family| family_font(family).and_then(|font| face_of(&font)))
+            .collect(),
+    }
+}
+
 pub(crate) fn face_of(font: &CTFont) -> Option<FaceRef> {
     let url = unsafe { font.attribute(kCTFontURLAttribute) }?
         .downcast::<CFURL>()

@@ -1982,6 +1982,11 @@ impl Lowering {
         if !walk.recordings.is_empty() {
             walk.laid.extend(laid.iter().cloned());
         }
+        let region = walk.clips.last().copied();
+        if !clean && region.is_none() {
+            self.spans.remove(recording.id);
+            return;
+        }
         let full = walk.out.split_off(recording.out_start);
         let mut starts: Vec<u32> = recording
             .starts
@@ -2005,7 +2010,6 @@ impl Lowering {
                 .map(|_| full.len() as u32)
                 .collect();
         }
-        let region = walk.clips.last().copied();
         let culled = span::replay(&mut walk.out, &full, 0.0, 0.0, region);
         if culled > 0 {
             let after = walk.out.len() as u32;

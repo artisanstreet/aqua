@@ -183,16 +183,16 @@ struct MeasureKey(u64, u64);
 
 struct MeasureCache {
     limit: usize,
-    current: std::collections::HashMap<MeasureKey, Size>,
-    previous: std::collections::HashMap<MeasureKey, Size>,
+    current: aqua_core::hash::FastMap<MeasureKey, Size>,
+    previous: aqua_core::hash::FastMap<MeasureKey, Size>,
 }
 
 impl MeasureCache {
     fn new(limit: usize) -> Self {
         Self {
             limit: limit.max(1),
-            current: std::collections::HashMap::new(),
-            previous: std::collections::HashMap::new(),
+            current: aqua_core::hash::FastMap::default(),
+            previous: aqua_core::hash::FastMap::default(),
         }
     }
 
@@ -216,18 +216,27 @@ impl MeasureCache {
     }
 
     fn clear(&mut self) {
-        self.current = std::collections::HashMap::new();
-        self.previous = std::collections::HashMap::new();
+        self.current = aqua_core::hash::FastMap::default();
+        self.previous = aqua_core::hash::FastMap::default();
     }
 }
+
+const RECENT_LAYOUT_LIMIT: usize = 8192;
 
 thread_local! {
     static MEASURE_CACHE: std::cell::RefCell<MeasureCache> =
         std::cell::RefCell::new(MeasureCache::new(MEASURE_CACHE_LIMIT));
+    static RECENT_LAYOUTS: std::cell::RefCell<aqua_core::hash::FastMap<MeasureKey, TextLayout>> =
+        std::cell::RefCell::new(aqua_core::hash::FastMap::default());
 }
 
 pub fn trim_measure_cache() {
     MEASURE_CACHE.with(|cache| cache.borrow_mut().clear());
+    RECENT_LAYOUTS.with(|cache| cache.borrow_mut().clear());
+}
+
+pub fn clear_measured_layouts() {
+    RECENT_LAYOUTS.with(|cache| cache.borrow_mut().clear());
 }
 
 fn hash_style(hasher: &mut impl std::hash::Hasher, style: &TextStyle) {
@@ -262,28 +271,46 @@ impl ProfiledMeasurer {
     ) -> MeasureKey {
         use std::hash::{Hash, Hasher};
         let revision = self.fonts.lock().font_revision();
-        let mut halves = [0u64; 2];
-        for (seed, half) in halves.iter_mut().enumerate() {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            hasher.write_u8(seed as u8);
-            hasher.write_u64(revision);
-            hasher.write_u32(self.scale.to_bits());
-            hasher.write_u8(u8::from(self.rounded_line_height));
-            hasher.write_u8(u8::from(self.pixel_wrap));
-            hasher.write_u8(u8::from(multiline));
-            hasher.write_u32(max_width.map_or(u32::MAX, f32::to_bits));
-            hasher.write_usize(text.len());
-            hasher.write(text.as_bytes());
-            hash_style(&mut hasher, style);
-            hasher.write_usize(spans.len());
-            for span in spans {
-                span.text.hash(&mut hasher);
-                hash_style(&mut hasher, &span.style);
-                hasher.write_u32(span.inline_cell_width().map_or(u32::MAX, f32::to_bits));
-            }
-            *half = hasher.finish();
+        let mut h1 = aqua_core::hash::FastHasher::default();
+        h1.write_u64(revision);
+        h1.write_u32(self.scale.to_bits());
+        h1.write_u8(u8::from(self.rounded_line_height));
+        h1.write_u8(u8::from(self.pixel_wrap));
+        h1.write_u8(u8::from(multiline));
+        h1.write_u32(max_width.map_or(u32::MAX, f32::to_bits));
+        h1.write_usize(text.len());
+        h1.write(text.as_bytes());
+        hash_style(&mut h1, style);
+        h1.write_usize(spans.len());
+        for span in spans {
+            span.text.hash(&mut h1);
+            hash_style(&mut h1, &span.style);
+            h1.write_u32(span.inline_cell_width().map_or(u32::MAX, f32::to_bits));
         }
-        MeasureKey(halves[0], halves[1])
+        let mut h2 = aqua_core::hash::FastHasher::default();
+        h2.write_u64(0x9e37_79b9_7f4a_7c15 ^ revision);
+        h2.write(text.as_bytes());
+        h2.write_u32(style.size_px.to_bits());
+        h2.write_u32(max_width.map_or(u32::MAX, f32::to_bits));
+        MeasureKey(h1.finish(), h2.finish())
+    }
+
+    pub fn take_measured_layout(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[StyledSpan],
+        max_width: Option<f32>,
+        multiline: bool,
+    ) -> Option<TextLayout> {
+        let key = self.key(
+            text,
+            style,
+            spans,
+            if multiline { max_width } else { None },
+            multiline,
+        );
+        RECENT_LAYOUTS.with(|cache| cache.borrow_mut().remove(&key))
     }
 
     fn cached(&self, key: MeasureKey, measure: impl FnOnce() -> Size) -> Size {
@@ -347,7 +374,8 @@ impl TextMeasurer for ProfiledMeasurer {
         max_width: Option<f32>,
         multiline: bool,
     ) -> Size {
-        let key = self.key(text, style, spans, max_width, multiline);
+        let effective_max = if multiline { max_width } else { None };
+        let key = self.key(text, style, spans, effective_max, multiline);
         self.cached(key, || {
             let mut layout = TextLayout::new();
             layout.set_rounded_line_height(self.rounded_line_height);
@@ -366,10 +394,16 @@ impl TextMeasurer for ProfiledMeasurer {
             } else {
                 WrapMode::None
             });
-            layout.set_max_width(if multiline { max_width } else { None });
+            layout.set_max_width(effective_max);
             layout.set_scale(self.scale);
-            let laid = layout.layout(&mut self.fonts.lock());
-            self.logical_size(laid.size)
+            let size = self.logical_size(layout.layout(&mut self.fonts.lock()).size);
+            RECENT_LAYOUTS.with(|cache| {
+                let mut cache = cache.borrow_mut();
+                if cache.len() < RECENT_LAYOUT_LIMIT {
+                    cache.insert(key, layout);
+                }
+            });
+            size
         })
     }
 }

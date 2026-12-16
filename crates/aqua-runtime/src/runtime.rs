@@ -1380,10 +1380,10 @@ impl Runtime {
         if fill_patched {
             self.cached_version = Some(version);
         }
-        if content_changed && !fill_patched {
+        let patched = fill_patched || (content_changed && self.patch_dirty_scene(version));
+        if content_changed && !patched {
             self.sync_cached_fills();
         }
-        let patched = fill_patched || (content_changed && self.patch_dirty_scene(version));
         if content_changed
             && !patched
             && (!self.cached_text_nodes.is_empty()
@@ -1392,6 +1392,7 @@ impl Runtime {
             let _span = probe::span(Phase::Text);
             self.sync_text_runs();
         }
+        aqua_ui::layout::clear_measured_layouts();
         aqua_core::checkpoint::reach();
         let focused_scroll = |runtime: &Self| {
             runtime
@@ -1727,11 +1728,27 @@ impl Runtime {
             self.tree
                 .trace_work(id, aqua_ui::program::WorkStage::TextShaped);
             let build = || {
+                let srgb = self.color_profile == aqua_core::ColorProfile::EncodedSrgb;
+                if !masked && overflow.is_none() && wrap == multiline {
+                    let measurer = ProfiledMeasurer {
+                        fonts: self.fonts.clone(),
+                        scale: self.scale,
+                        rounded_line_height: srgb,
+                        pixel_wrap: srgb,
+                    };
+                    if let Some(layout) = measurer.take_measured_layout(
+                        &text,
+                        &style,
+                        &spans,
+                        if wrap { Some(width.max(0.0)) } else { None },
+                        multiline,
+                    ) {
+                        return layout;
+                    }
+                }
                 let mut layout = TextLayout::new();
-                layout.set_rounded_line_height(
-                    self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
-                );
-                layout.set_pixel_wrap(self.color_profile == aqua_core::ColorProfile::EncodedSrgb);
+                layout.set_rounded_line_height(srgb);
+                layout.set_pixel_wrap(srgb);
                 match spans.is_empty() {
                     true => layout.set_text(&text, &style),
                     false => layout.set_spans(spans.clone()),
@@ -2050,7 +2067,7 @@ impl Runtime {
                     let NodeKind::Text(text) = &record.kind else {
                         return None;
                     };
-                    if text.is_placeholder() || text.password {
+                    if text.is_placeholder() || text.password || text.inline_paints.is_empty() {
                         return None;
                     }
                     let entry = self.text_runs.get(&node)?;

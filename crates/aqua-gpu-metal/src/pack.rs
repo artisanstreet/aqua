@@ -78,7 +78,10 @@ pub fn pack_quad_with(instance: &QuadInstance, memo: &mut ColorMemo) -> QuadGpu 
             flag,
         ],
         fill: memo.premultiplied(instance.fill),
-        border: memo.straight(instance.border_color),
+        border: match instance.border_width > 0.0 {
+            true => memo.straight(instance.border_color),
+            false => [0.0; 4],
+        },
         gradient,
         stop_a,
         stop_b,

@@ -526,7 +526,11 @@ impl super::UiTree {
         {
             let had_fill = content.paint.fill().is_some();
             if content.set_fill(Some(fill)) {
-                self.invalidate_paint(node, had_fill);
+                if had_fill {
+                    self.touch_fill(node, fill);
+                } else {
+                    self.invalidate_paint(node, had_fill);
+                }
             }
             return;
         }

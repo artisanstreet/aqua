@@ -410,3 +410,60 @@ pub(crate) fn snapshot() -> Result<Snapshot, FontconfigError> {
         sorted,
     })
 }
+
+pub(crate) fn family_files(family: &str) -> Vec<PathBuf> {
+    let Ok(api) = Api::load() else {
+        return Vec::new();
+    };
+    let handle = unsafe { (api.init)() };
+    if handle.is_null() {
+        return Vec::new();
+    }
+    let config = Config { api: &api, handle };
+    let Ok(pattern) = config.pattern() else {
+        return Vec::new();
+    };
+    let Ok(c_family) = std::ffi::CString::new(family) else {
+        return Vec::new();
+    };
+    unsafe {
+        (api.add_string)(pattern.handle, FAMILY.as_ptr(), c_family.as_ptr());
+    }
+    let objects = Objects {
+        api: &api,
+        handle: unsafe { (api.objects_create)() },
+    };
+    if objects.handle.is_null() {
+        return Vec::new();
+    }
+    for object in [FILE, INDEX] {
+        unsafe { (api.objects_add)(objects.handle, object.as_ptr()) };
+    }
+    let listed = unsafe { (api.list)(config.handle, pattern.handle, objects.handle) };
+    let Ok(set) = config.set(listed, "FcFontList") else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = set
+        .patterns()
+        .iter()
+        .filter_map(|pat| config.face(*pat))
+        .map(FaceRef::into_path)
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+pub(crate) fn generic_lead_faces(generic: Generic) -> Vec<FaceRef> {
+    let Ok(api) = Api::load() else {
+        return Vec::new();
+    };
+    let handle = unsafe { (api.init)() };
+    if handle.is_null() {
+        return Vec::new();
+    }
+    let config = Config { api: &api, handle };
+    let mut faces = config.sorted(generic).unwrap_or_default();
+    faces.truncate(4);
+    faces
+}

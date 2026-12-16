@@ -153,9 +153,15 @@ fn window_options() -> WindowOptions {
         gpu_timing: crate::profile::requested(),
         ..options
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
+        ..options
+    };
+    #[cfg(target_os = "macos")]
+    let options = WindowOptions {
+        compiler: gpu::scene::ShaderCompiler::Disabled,
+        readable_surface: false,
         ..options
     };
     #[cfg(windows)]
@@ -671,6 +677,10 @@ impl WindowHandle {
         }
     }
 
+    fn incremental_present(&self) -> bool {
+        self.hub.backend.borrow().incremental_present()
+    }
+
     fn sharers(&self) -> usize {
         Rc::strong_count(&self.hub)
     }
@@ -1100,7 +1110,11 @@ fn window_frames(
     let mut saver = PipelineCacheSaver::default();
     GpuFrames::new(handle, surface, extent, lowering, externals, stats)
         .with_hint(PresentHint::Vsync)
-        .with_damage_if(damage, runs, |backend| backend.driver().is_some())
+        .with_damage_if(damage, runs, |backend| {
+            backend
+                .driver()
+                .is_some_and(WindowHandle::incremental_present)
+        })
         .with_repaint_probe(|backend, surface, damage| backend.repaint_bounds(surface, damage))
         .with_idle_release(WindowDevice::release_idle)
         .with_pressure(|backend| backend.driver().is_some_and(WindowHandle::service_budget))
@@ -1193,7 +1207,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
-                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
+                startup_trim_at: Some(WallInstant::now() + Duration::from_millis(500)),
             };
             target.deliver_composition();
             Ok(Box::new(target) as Box<dyn FrameTarget>)
@@ -1240,7 +1254,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
-                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
+                startup_trim_at: Some(WallInstant::now() + Duration::from_millis(500)),
             };
             Ok(Box::new(target) as Box<dyn FrameTarget>)
         })
@@ -1321,7 +1335,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
-                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
+                startup_trim_at: Some(WallInstant::now() + Duration::from_millis(500)),
             };
             Ok(Box::new(target) as Box<dyn FrameTarget>)
         })

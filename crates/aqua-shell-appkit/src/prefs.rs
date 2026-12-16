@@ -1,5 +1,6 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,13 +70,28 @@ pub fn query() -> SystemPrefs {
     system(MainThreadMarker::new()).with_overrides(|name| std::env::var(name).ok())
 }
 
+thread_local! {
+    static CLICK_SETTINGS: Cell<Option<ClickSettings>> = const { Cell::new(None) };
+}
+
 pub fn click_settings() -> ClickSettings {
+    if let Some(cached) = CLICK_SETTINGS.get() {
+        return cached;
+    }
     let interval = Duration::from_secs_f64(NSEvent::doubleClickInterval().max(0.0));
-    ClickSettings::new(
+    let settings = ClickSettings::new(
         interval,
         Point::new(DOUBLE_CLICK_DISTANCE, DOUBLE_CLICK_DISTANCE),
     )
-    .unwrap_or_default()
+    .unwrap_or_default();
+    CLICK_SETTINGS.set(Some(settings));
+    settings
+}
+
+static CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub fn take_changed() -> bool {
+    CHANGED.swap(false, Ordering::AcqRel)
 }
 
 struct Following {
@@ -88,6 +104,7 @@ thread_local! {
 }
 
 fn changed(mtm: MainThreadMarker) {
+    CLICK_SETTINGS.set(None);
     let wake = FOLLOWING.with_borrow_mut(|following| {
         let following = following
             .as_mut()
@@ -98,6 +115,7 @@ fn changed(mtm: MainThreadMarker) {
         moved.then(|| following.wake.clone())
     });
     if let Some(wake) = wake {
+        CHANGED.store(true, Ordering::Release);
         wake();
     }
 }

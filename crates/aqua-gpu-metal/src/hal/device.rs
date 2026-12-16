@@ -81,6 +81,7 @@ pub struct Device {
     validating: bool,
     lost: AtomicBool,
     errors: Mutex<Vec<String>>,
+    library: Option<Retained<ProtocolObject<dyn MTLLibrary>>>,
     functions: Mutex<HashMap<&'static str, Retained<ProtocolObject<dyn MTLFunction>>>>,
 }
 
@@ -106,8 +107,7 @@ fn fitness(families: Families) -> Fitness {
     }
 }
 
-fn info(device: &ProtocolObject<dyn MTLDevice>) -> DeviceInfo {
-    let families = families(device);
+fn info(device: &ProtocolObject<dyn MTLDevice>, families: Families) -> DeviceInfo {
     DeviceInfo {
         name: device.name().to_string(),
         registry_id: device.registryID(),
@@ -137,20 +137,34 @@ pub(crate) fn describe(error: &NSError) -> String {
 
 fn select(
     preference: &AdapterPreference,
-) -> Result<Retained<ProtocolObject<dyn MTLDevice>>, Error> {
-    let default = MTLCreateSystemDefaultDevice().map(|device| device.registryID());
+) -> Result<(Retained<ProtocolObject<dyn MTLDevice>>, Families), Error> {
+    let default_device = MTLCreateSystemDefaultDevice();
+    if *preference == AdapterPreference::SystemDefault
+        && let Some(device) = default_device.as_ref()
+    {
+        let fam = families(device);
+        if fitness(fam) == Fitness::Usable {
+            return Ok((device.clone(), fam));
+        }
+    }
+    let default = default_device.map(|device| device.registryID());
     let devices = MTLCopyAllDevices();
     let devices: Vec<Retained<ProtocolObject<dyn MTLDevice>>> = devices.iter().collect();
+    let mut device_families = Vec::with_capacity(devices.len());
     let candidates: Vec<Candidate> = devices
         .iter()
-        .map(|device| Candidate {
-            name: device.name().to_string(),
-            system_default: default == Some(device.registryID()),
-            fitness: fitness(families(device)),
+        .map(|device| {
+            let fam = families(device);
+            device_families.push(fam);
+            Candidate {
+                name: device.name().to_string(),
+                system_default: default == Some(device.registryID()),
+                fitness: fitness(fam),
+            }
         })
         .collect();
     match choose(preference, &candidates) {
-        Some(index) => Ok(devices[index].clone()),
+        Some(index) => Ok((devices[index].clone(), device_families[index])),
         None => Err(Error::NoAdapter {
             preference: preference.clone(),
             found: match candidates.is_empty() {
@@ -168,22 +182,58 @@ fn select(
     }
 }
 
+fn load_metallib(
+    device: &ProtocolObject<dyn MTLDevice>,
+    bytes: &[u8],
+) -> Option<Retained<ProtocolObject<dyn MTLLibrary>>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    unsafe extern "C" {
+        fn dispatch_data_create(
+            buffer: *const std::ffi::c_void,
+            size: usize,
+            queue: *mut std::ffi::c_void,
+            destructor: *mut std::ffi::c_void,
+        ) -> *mut AnyObject;
+        fn dispatch_release(object: *mut AnyObject);
+    }
+    let data = unsafe {
+        dispatch_data_create(
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if data.is_null() {
+        return None;
+    }
+    let mut err: *mut NSError = std::ptr::null_mut();
+    let library: Option<Retained<ProtocolObject<dyn MTLLibrary>>> =
+        unsafe { objc2::msg_send![device, newLibraryWithData: data, error: &mut err] };
+    unsafe { dispatch_release(data) };
+    library
+}
+
 impl Device {
     pub fn create(options: &DeviceOptions) -> Result<Arc<Self>, Error> {
-        let raw = select(&options.preference)?;
+        let (raw, fam) = select(&options.preference)?;
         let queue = raw.newCommandQueue().ok_or(Error::Unavailable {
             call: "newCommandQueue",
         })?;
         let validating = [class_name(raw.as_ref()), class_name(queue.as_ref())]
             .iter()
             .any(|name| name.contains("Debug"));
+        let library = load_metallib(&raw, aqua_shaders::METALLIB);
         Ok(Arc::new(Self {
-            info: info(&raw),
+            info: info(&raw, fam),
             raw,
             queue,
             validating,
             lost: AtomicBool::new(false),
             errors: Mutex::new(Vec::new()),
+            library,
             functions: Mutex::new(HashMap::new()),
         }))
     }
@@ -235,16 +285,21 @@ impl Device {
         label: &'static str,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, Error> {
         self.check(label)?;
-        let descriptor = MTLCommandBufferDescriptor::new();
-        descriptor.setErrorOptions(MTLCommandBufferErrorOption::EncoderExecutionStatus);
-        let command =
-            self.queue
+        if self.validating || cfg!(debug_assertions) {
+            let descriptor = MTLCommandBufferDescriptor::new();
+            descriptor.setErrorOptions(MTLCommandBufferErrorOption::EncoderExecutionStatus);
+            let command = self
+                .queue
                 .commandBufferWithDescriptor(&descriptor)
                 .ok_or(Error::Unavailable {
                     call: "commandBufferWithDescriptor",
                 })?;
-        command.setLabel(Some(&NSString::from_str(label)));
-        Ok(command)
+            command.setLabel(Some(&NSString::from_str(label)));
+            return Ok(command);
+        }
+        self.queue.commandBuffer().ok_or(Error::Unavailable {
+            call: "commandBuffer",
+        })
     }
 
     pub(crate) fn settle(
@@ -290,6 +345,12 @@ impl Device {
             return Ok(function.clone());
         }
         let blob = aqua_shaders::find_msl(entry).ok_or(Error::MissingShader { entry })?;
+        if let Some(library) = &self.library
+            && let Some(function) = library.newFunctionWithName(&NSString::from_str(blob.symbol))
+        {
+            lock(&self.functions).insert(entry, function.clone());
+            return Ok(function);
+        }
         let source = std::str::from_utf8(blob.bytes)
             .unwrap_or_else(|_| panic!("invariant: aqua-shaders writes {entry} as UTF-8 MSL"));
         let options = MTLCompileOptions::new();

@@ -1,14 +1,15 @@
 use aqua_shell::services::{Clipboard, ClipboardError, ClipboardImage};
-use image::ImageEncoder;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
-use objc2::ClassType;
+use objc2::{AnyThread, ClassType};
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG,
-    NSPasteboardTypeString, NSPasteboardTypeTIFF, NSPasteboardURLReadingFileURLsOnlyKey,
-    NSPasteboardWriting,
+    NSBitmapFormat, NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace,
+    NSGraphicsContext, NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSPasteboardTypeTIFF, NSPasteboardURLReadingFileURLsOnlyKey, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSString, NSURL};
+use objc2_foundation::{
+    NSArray, NSData, NSDictionary, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL,
+};
 use std::path::{Path, PathBuf};
 
 pub const PASTEBOARD_VARIABLE: &str = "AQUA_MAC_PASTEBOARD";
@@ -61,69 +62,108 @@ fn os(step: &str) -> ClipboardError {
     ClipboardError::Os(format!("NSPasteboard refused to {step}"))
 }
 
-fn decode_png(bytes: &[u8]) -> Result<ClipboardImage, ClipboardError> {
-    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
-        .map_err(|error| {
-            ClipboardError::Os(format!("the pasteboard PNG does not decode: {error}"))
-        })?
-        .to_rgba8();
-    let (width, height) = decoded.dimensions();
-    ClipboardImage::new(width as usize, height as usize, decoded.into_raw())
+fn decode_bitmap(data: &NSData) -> Result<ClipboardImage, ClipboardError> {
+    let rep = NSBitmapImageRep::imageRepWithData(data)
+        .ok_or_else(|| ClipboardError::Os("the pasteboard image does not decode".into()))?;
+    let width = usize::try_from(rep.pixelsWide()).unwrap_or(0);
+    let height = usize::try_from(rep.pixelsHigh()).unwrap_or(0);
+    if width == 0 || height == 0 {
+        return Err(ClipboardError::Os("the pasteboard image is empty".into()));
+    }
+    let mut out = vec![0u8; width * height * 4];
+    let mut plane = out.as_mut_ptr();
+    let target = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            &mut plane,
+            width as isize,
+            height as isize,
+            8,
+            4,
+            true,
+            false,
+            NSCalibratedRGBColorSpace,
+            NSBitmapFormat::AlphaNonpremultiplied,
+            (width * 4) as isize,
+            32,
+        )
+    }
+    .ok_or_else(|| ClipboardError::Os("failed to allocate target bitmap rep".into()))?;
+    let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&target)
+        .ok_or_else(|| ClipboardError::Os("failed to create graphics context".into()))?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&context));
+    rep.drawInRect(NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(width as f64, height as f64),
+    ));
+    NSGraphicsContext::restoreGraphicsState_class();
+    ClipboardImage::new(width, height, out)
 }
 
 fn encode_png(image: &ClipboardImage) -> Result<Vec<u8>, ClipboardError> {
-    let mut bytes = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut bytes)
-        .write_image(
-            image.rgba(),
-            image.width() as u32,
-            image.height() as u32,
-            image::ExtendedColorType::Rgba8,
+    let width = image.width() as isize;
+    let height = image.height() as isize;
+    let mut rgba = image.rgba().to_vec();
+    let mut plane = rgba.as_mut_ptr();
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            &mut plane,
+            width,
+            height,
+            8,
+            4,
+            true,
+            false,
+            NSCalibratedRGBColorSpace,
+            NSBitmapFormat::AlphaNonpremultiplied,
+            width * 4,
+            32,
         )
-        .map_err(|error| {
-            ClipboardError::Os(format!("the image does not encode as PNG: {error}"))
-        })?;
-    Ok(bytes)
-}
-
-fn tiff_as_png(tiff: &NSData) -> Result<Vec<u8>, ClipboardError> {
-    let rep = NSBitmapImageRep::imageRepWithData(tiff).ok_or(ClipboardError::Os(
-        "the pasteboard TIFF is not a bitmap".into(),
-    ))?;
+    }
+    .ok_or_else(|| ClipboardError::Os("failed to build bitmap rep for PNG".into()))?;
     let png = unsafe {
         rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
     }
-    .ok_or(ClipboardError::Os(
-        "the pasteboard TIFF does not convert to PNG".into(),
-    ))?;
+    .ok_or_else(|| ClipboardError::Os("the image does not encode as PNG".into()))?;
     Ok(png.to_vec())
 }
 
 pub struct SystemClipboard {
-    board: Retained<NSPasteboard>,
+    name: PasteboardName,
+    board: Option<Retained<NSPasteboard>>,
 }
 
 impl SystemClipboard {
     pub fn open(name: &PasteboardName) -> SystemClipboard {
-        SystemClipboard { board: open(name) }
+        SystemClipboard {
+            name: name.clone(),
+            board: None,
+        }
     }
 
-    fn replace(&self) {
-        self.board.clearContents();
+    fn board(&mut self) -> &NSPasteboard {
+        let name = &self.name;
+        self.board.get_or_insert_with(|| open(name))
+    }
+
+    fn replace(&mut self) {
+        self.board().clearContents();
     }
 }
 
 impl Clipboard for SystemClipboard {
     fn get_text(&mut self) -> Result<Option<String>, ClipboardError> {
         Ok(self
-            .board
+            .board()
             .stringForType(unsafe { NSPasteboardTypeString })
             .map(|text| text.to_string()))
     }
 
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError> {
         self.replace();
-        self.board
+        self.board()
             .setString_forType(&NSString::from_str(&text), unsafe {
                 NSPasteboardTypeString
             })
@@ -139,25 +179,20 @@ impl Clipboard for SystemClipboard {
     fn get_image(&mut self) -> Result<Option<ClipboardImage>, ClipboardError> {
         let png = unsafe { NSPasteboardTypePNG };
         let tiff = unsafe { NSPasteboardTypeTIFF };
-        let offered = self
-            .board
-            .availableTypeFromArray(&NSArray::from_slice(&[png, tiff]));
-        let bytes = match offered {
+        let board = self.board();
+        let offered = board.availableTypeFromArray(&NSArray::from_slice(&[png, tiff]));
+        let data = match offered {
             None => return Ok(None),
-            Some(kind) if &*kind == png => self.board.dataForType(png).map(|data| data.to_vec()),
-            Some(_) => self
-                .board
-                .dataForType(tiff)
-                .map(|data| tiff_as_png(&data))
-                .transpose()?,
+            Some(kind) if &*kind == png => board.dataForType(png),
+            Some(_) => board.dataForType(tiff),
         };
-        bytes.map(|bytes| decode_png(&bytes)).transpose()
+        data.map(|data| decode_bitmap(&data)).transpose()
     }
 
     fn set_image(&mut self, image: ClipboardImage) -> Result<(), ClipboardError> {
         let png = encode_png(&image)?;
         self.replace();
-        self.board
+        self.board()
             .setData_forType(Some(&NSData::with_bytes(&png)), unsafe {
                 NSPasteboardTypePNG
             })
@@ -166,7 +201,7 @@ impl Clipboard for SystemClipboard {
     }
 
     fn get_files(&mut self) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        let paths = file_paths(&self.board);
+        let paths = file_paths(self.board());
         Ok((!paths.is_empty()).then_some(paths))
     }
 
@@ -179,7 +214,7 @@ impl Clipboard for SystemClipboard {
             .iter()
             .map(|path| ProtocolObject::from_retained(file_url(path)))
             .collect();
-        self.board
+        self.board()
             .writeObjects(&NSArray::from_retained_slice(&urls))
             .then_some(())
             .ok_or_else(|| os("take the file URLs"))

@@ -207,10 +207,15 @@ fn place_paragraph(
     wrap: WrapMode,
     limit: Option<f32>,
 ) -> PlacedParagraph {
-    let breaks = paragraph.breaks.get_or_init(|| {
-        lines::break_opportunities(&display[paragraph.start..paragraph.end], paragraph.start)
-    });
-    let ranges = lines::break_lines(&paragraph.clusters, breaks, wrap, limit);
+    let ranges = match limit.filter(|_| wrap != WrapMode::None) {
+        Some(_) => {
+            let breaks = paragraph.breaks.get_or_init(|| {
+                lines::break_opportunities(&display[paragraph.start..paragraph.end], paragraph.start)
+            });
+            lines::break_lines(&paragraph.clusters, breaks, wrap, limit)
+        }
+        None => vec![0..paragraph.clusters.len()],
+    };
     let last = ranges.len() - 1;
     let lines: Vec<PendingLine> = ranges
         .into_iter()

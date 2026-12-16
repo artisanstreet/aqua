@@ -52,7 +52,11 @@ pub(crate) fn shape_run(
     } else {
         harfrust::Direction::LeftToRight
     });
-    if let Some(script) = text_script(text).and_then(harfrust_script) {
+    if text.is_ascii() {
+        if text.bytes().any(|b| b.is_ascii_alphabetic()) {
+            buffer.set_script(harfrust::script::LATIN);
+        }
+    } else if let Some(script) = text_script(text).and_then(harfrust_script) {
         buffer.set_script(script);
     }
     buffer.guess_segment_properties();
@@ -66,19 +70,28 @@ pub(crate) fn shape_run(
         false => 0.0,
     };
     let shaped = entry.with_shaper(|shaper| {
-        let plan = match language {
-            None => Some(entry.shape_plan(
+        let fast_plan = language.is_none()
+            && params.features.is_empty()
+            && direction == harfrust::Direction::LeftToRight
+            && script == harfrust::script::LATIN;
+        let cached_plan;
+        let plan_ref = if fast_plan {
+            Some(entry.ltr_latin_plan(shaper).as_ref())
+        } else if language.is_none() {
+            cached_plan = entry.shape_plan(
                 shaper,
                 PlanKey::new(direction, script, params.features),
                 params.features,
-            )),
-            Some(_) => None,
+            );
+            Some(cached_plan.as_ref())
+        } else {
+            None
         };
         let glyphs = shaper.shape(
             buffer,
             harfrust::ShapeOptions::new()
                 .features(params.features)
-                .plan(plan.as_deref()),
+                .plan(plan_ref),
         );
         let mut out = Vec::with_capacity(glyphs.len());
         for (info, position) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {

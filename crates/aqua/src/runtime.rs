@@ -678,7 +678,9 @@ impl Aqua {
         let (clipboard, clipboard_backend) = app_clipboard();
         let primary = crate::paste::PrimarySelection::platform();
         crate::native::startup_mark("clipboard_ready");
-        eprintln!("aqua: clipboard backend: {clipboard_backend:?}");
+        if crate::profile::enabled() {
+            eprintln!("aqua: clipboard backend: {clipboard_backend:?}");
+        }
         let smoke_frames = std::env::var("AQUA_SMOKE_FRAMES")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())

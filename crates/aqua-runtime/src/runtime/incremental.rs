@@ -45,6 +45,9 @@ impl Runtime {
         let Some(fragments) = self.tree.emit_dirty_fragments() else {
             return false;
         };
+        if !self.apply_pending_fills() {
+            return false;
+        }
         for node in &fragments.nodes {
             if self
                 .tree

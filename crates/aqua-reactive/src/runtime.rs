@@ -326,32 +326,47 @@ impl GraphRef {
                 _ => return,
             }
         };
-        {
-            let mut guard = inner.borrow_mut();
-            guard.derive_depth += 1;
-        }
         let thunk = thunks.borrow_mut().remove(slot, id);
-        let mut thunk = match thunk {
+        let thunk = match thunk {
             Some(Thunk::Derive(f)) => f,
             Some(other) => {
                 thunks.borrow_mut().insert(slot, id, other);
-                inner.borrow_mut().derive_depth -= 1;
                 return;
             }
-            None => {
-                inner.borrow_mut().derive_depth -= 1;
-                return;
-            }
+            None => return,
         };
-        let result = std::panic::catch_unwind(AssertUnwindSafe(&mut thunk));
-        let still_live = inner.borrow().handle_live(id, slot)
-            && matches!(inner.borrow().kind_of(slot), Some(NodeKind::Derived));
-        if still_live {
-            thunks.borrow_mut().insert(slot, id, Thunk::Derive(thunk));
+        struct DeriveRestore<'a> {
+            inner: &'a RefCell<Inner>,
+            thunks: &'a RefCell<Thunks>,
+            slot: Slot,
+            id: NodeId,
+            thunk: Option<Box<dyn FnMut() -> bool>>,
         }
-        inner.borrow_mut().derive_depth -= 1;
-        if let Err(payload) = result {
-            resume_unwind(payload);
+        impl Drop for DeriveRestore<'_> {
+            fn drop(&mut self) {
+                let still_live = {
+                    let guard = self.inner.borrow();
+                    guard.handle_live(self.id, self.slot)
+                        && matches!(guard.kind_of(self.slot), Some(NodeKind::Derived))
+                };
+                if still_live && let Some(thunk) = self.thunk.take() {
+                    self.thunks
+                        .borrow_mut()
+                        .insert(self.slot, self.id, Thunk::Derive(thunk));
+                }
+                self.inner.borrow_mut().derive_depth -= 1;
+            }
+        }
+        inner.borrow_mut().derive_depth += 1;
+        let mut restore = DeriveRestore {
+            inner,
+            thunks,
+            slot,
+            id,
+            thunk: Some(thunk),
+        };
+        if let Some(f) = restore.thunk.as_mut() {
+            f();
         }
     }
 
@@ -636,7 +651,7 @@ impl Runtime {
                 continue;
             }
             let thunk = self.shared.thunks.borrow_mut().remove(slot, id);
-            let mut thunk = match thunk {
+            let thunk = match thunk {
                 Some(Thunk::Effect(f)) => f,
                 Some(other) => {
                     self.shared.thunks.borrow_mut().insert(slot, id, other);
@@ -648,28 +663,40 @@ impl Runtime {
                     continue;
                 }
             };
-            let result = std::panic::catch_unwind(AssertUnwindSafe(&mut thunk));
-            let still_live = self.shared.inner.borrow().handle_live(id, slot)
-                && matches!(
-                    self.shared.inner.borrow().kind_of(slot),
-                    Some(NodeKind::Effect { .. })
-                );
-            if still_live {
-                self.shared
-                    .thunks
-                    .borrow_mut()
-                    .insert(slot, id, Thunk::Effect(thunk));
+            struct EffectRestore<'a> {
+                inner: &'a RefCell<Inner>,
+                thunks: &'a RefCell<Thunks>,
+                slot: Slot,
+                id: NodeId,
+                thunk: Option<Box<dyn FnMut() -> bool>>,
             }
-            match result {
-                Ok(true) => report.ran += 1,
-                Ok(false) => report.skipped += 1,
-                Err(payload) => {
-                    // The flushing flag is reset by `_reset`; the remaining
-                    // queue is preserved for a later flush. Versions were only
-                    // committed after user code succeeded, so the failed
-                    // effect retries cleanly.
-                    resume_unwind(payload);
+            impl Drop for EffectRestore<'_> {
+                fn drop(&mut self) {
+                    let still_live = {
+                        let guard = self.inner.borrow();
+                        guard.handle_live(self.id, self.slot)
+                            && matches!(guard.kind_of(self.slot), Some(NodeKind::Effect { .. }))
+                    };
+                    if still_live && let Some(thunk) = self.thunk.take() {
+                        self.thunks
+                            .borrow_mut()
+                            .insert(self.slot, self.id, Thunk::Effect(thunk));
+                    }
                 }
+            }
+            let mut restore = EffectRestore {
+                inner: &self.shared.inner,
+                thunks: &self.shared.thunks,
+                slot,
+                id,
+                thunk: Some(thunk),
+            };
+            let ran = restore.thunk.as_mut().is_some_and(|f| f());
+            drop(restore);
+            if ran {
+                report.ran += 1;
+            } else {
+                report.skipped += 1;
             }
         }
         report

@@ -31,15 +31,27 @@ type VariedKey = (FaceKey, Vec<([u8; 4], u32)>);
 pub struct Impl {
     faces: HashMap<FaceKey, (FaceBytes, CFRetained<CTFontDescriptor>)>,
     varied: HashMap<VariedKey, CFRetained<CTFontDescriptor>>,
+    plain_fonts: HashMap<(FaceKey, u32), CFRetained<CTFont>>,
     srgb: CFRetained<CGColorSpace>,
+    black: CFRetained<CGColor>,
+    white: CFRetained<CGColor>,
+    band_colors: [CFRetained<CGColor>; 5],
 }
 
 impl Impl {
     pub fn new() -> Option<Self> {
+        let band_colors = std::array::from_fn(|index| {
+            let level = ink_grey(Ink::Band(index as u8));
+            CGColor::new_srgb(level, level, level, 1.0)
+        });
         Some(Self {
             faces: HashMap::new(),
             varied: HashMap::new(),
+            plain_fonts: HashMap::new(),
             srgb: CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?,
+            black: CGColor::new_srgb(0.0, 0.0, 0.0, 1.0),
+            white: CGColor::new_srgb(1.0, 1.0, 1.0, 1.0),
+            band_colors,
         })
     }
 
@@ -74,16 +86,24 @@ impl Impl {
                     .1
             }
         };
-        let desc = match req.variations {
-            [] => desc.clone(),
-            variations => self
-                .varied
-                .entry((key, variation_key(variations)))
-                .or_insert_with(|| vary(desc, variations))
-                .clone(),
+        let font = match req.variations {
+            [] => {
+                let font_key = (key, req.size_px.to_bits());
+                self.plain_fonts
+                    .entry(font_key)
+                    .or_insert_with(|| unsafe {
+                        CTFont::with_font_descriptor(desc, f64::from(req.size_px), ptr::null())
+                    })
+                    .clone()
+            }
+            variations => {
+                let desc = self
+                    .varied
+                    .entry((key, variation_key(variations)))
+                    .or_insert_with(|| vary(desc, variations));
+                unsafe { CTFont::with_font_descriptor(desc, f64::from(req.size_px), ptr::null()) }
+            }
         };
-        let font =
-            unsafe { CTFont::with_font_descriptor(&desc, f64::from(req.size_px), ptr::null()) };
         let glyph = NonNull::from(&req.glyph_id);
         let bounds = unsafe {
             font.bounding_rects_for_glyphs(CTFontOrientation::Horizontal, glyph, ptr::null_mut(), 1)
@@ -115,15 +135,22 @@ impl Impl {
                 CGImageAlphaInfo::NoneSkipLast.0,
             )
         }?;
-        let gray = |level: f64| CGColor::new_srgb(level, level, level, 1.0);
-        CGContext::set_fill_color_with_color(Some(&context), Some(&gray(paper)));
+        let paper_color = match ink > 0.5 {
+            true => &self.black,
+            false => &self.white,
+        };
+        let ink_color = match req.ink {
+            Ink::Any => &self.band_colors[self.band_colors.len() - 1],
+            Ink::Band(band) => &self.band_colors[usize::from(band)],
+        };
+        CGContext::set_fill_color_with_color(Some(&context), Some(paper_color));
         CGContext::fill_rect(
             Some(&context),
             CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
         );
         CGContext::set_allows_font_smoothing(Some(&context), true);
         CGContext::set_should_smooth_fonts(Some(&context), true);
-        CGContext::set_fill_color_with_color(Some(&context), Some(&gray(ink)));
+        CGContext::set_fill_color_with_color(Some(&context), Some(ink_color));
         let position = CGPoint::new(x - f64::from(left), -f64::from(bottom));
         unsafe {
             font.draw_glyphs(glyph, NonNull::from(&position), 1, &context);

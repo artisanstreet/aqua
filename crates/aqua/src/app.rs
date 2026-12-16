@@ -315,10 +315,6 @@ impl Prepared {
         if resolved.runtime.headless {
             return run_headless_one_frame(&mut ui, &resolved);
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if ui.tree().has_text() {
-            aqua.fonts().lock().prefetch_system_fonts();
-        }
         aqua.run(crate::images::ManagedUiApp::new(ui, images))
             .map_err(Error::Runtime)?;
         Ok(())

@@ -134,6 +134,7 @@ pub struct Layer {
     extent: Extent,
     sized: Option<Extent>,
     alpha: Alpha,
+    framebuffer_only: bool,
     feedback: Arc<Feedback>,
 }
 
@@ -150,14 +151,15 @@ impl Layer {
         device: &ProtocolObject<dyn MTLDevice>,
         extent: Extent,
         alpha: Alpha,
+        framebuffer_only: bool,
     ) -> Self {
         let colorspace = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }));
         transaction(|| {
             raw.setDevice(Some(device));
             raw.setPixelFormat(FORMAT);
-            raw.setFramebufferOnly(false);
+            raw.setFramebufferOnly(framebuffer_only);
             raw.setMaximumDrawableCount(DRAWABLES);
-            raw.setDisplaySyncEnabled(true);
+            raw.setDisplaySyncEnabled(false);
             raw.setAllowsNextDrawableTimeout(true);
             raw.setPresentsWithTransaction(false);
             raw.setWantsExtendedDynamicRangeContent(false);
@@ -169,7 +171,15 @@ impl Layer {
             extent,
             sized: None,
             alpha,
+            framebuffer_only,
             feedback: Arc::default(),
+        }
+    }
+
+    pub fn set_framebuffer_only(&mut self, framebuffer_only: bool) {
+        if self.framebuffer_only != framebuffer_only {
+            transaction(|| self.raw.setFramebufferOnly(framebuffer_only));
+            self.framebuffer_only = framebuffer_only;
         }
     }
 

@@ -123,41 +123,110 @@ pub(crate) fn place_line(
     last_in_paragraph: bool,
 ) -> PlacedLine {
     let clusters = &paragraph.clusters[range.clone()];
-    let mut widths = Vec::with_capacity(clusters.len());
+    let count = clusters.len();
+    let trailing = clusters.iter().rev().take_while(|c| c.blank).count();
+    let content_end = count - trailing;
+    let glyph_count: usize = clusters
+        .iter()
+        .map(|cluster| {
+            if cluster.tab {
+                1
+            } else {
+                cluster.glyphs().len()
+            }
+        })
+        .sum();
+    let mut glyphs = Vec::with_capacity(glyph_count);
+
+    if !paragraph.base_rtl && clusters.iter().all(|c| c.level == 0) {
+        let mut x = 0.0f32;
+        let mut trailing_width = 0.0f32;
+        let mut pen = 0.0f32;
+        let mut blank_count = 0usize;
+        for (position, cluster) in clusters.iter().enumerate() {
+            let width = tab_aware_width(cluster, x);
+            x += width;
+            if position >= content_end {
+                trailing_width += width;
+            } else if cluster.blank {
+                blank_count += 1;
+            }
+            let run = &paragraph.runs[cluster.run()];
+            let indices = cluster.glyphs();
+            if cluster.tab {
+                glyphs.push(PlacedGlyph {
+                    cluster: range.start + position,
+                    glyph: indices.start,
+                    x: pen,
+                    advance: width,
+                    level: 0,
+                });
+                pen += width;
+                continue;
+            }
+            for glyph_index in indices {
+                let glyph = &run.glyphs[glyph_index];
+                glyphs.push(PlacedGlyph {
+                    cluster: range.start + position,
+                    glyph: glyph_index,
+                    x: pen,
+                    advance: glyph.advance,
+                    level: 0,
+                });
+                pen += glyph.advance;
+            }
+        }
+        let content_width = if last_in_paragraph {
+            x
+        } else {
+            x - trailing_width
+        };
+        return PlacedLine {
+            clusters: range,
+            glyphs,
+            content_width,
+            rtl: false,
+            blank_count,
+            trailing_blanks: trailing,
+            last_in_paragraph,
+        };
+    }
+
+    let mut widths = Vec::with_capacity(count);
     let mut x = 0.0f32;
     for cluster in clusters {
         let width = tab_aware_width(cluster, x);
         widths.push(width);
         x += width;
     }
-    let trailing = clusters.iter().rev().take_while(|c| c.blank).count();
-    let base_level = u8::from(paragraph.base_rtl);
-    let mut levels: Vec<u8> = clusters.iter().map(|c| c.level).collect();
-    let count = levels.len();
-    for level in &mut levels[count - trailing..] {
-        *level = base_level;
-    }
-    let order: Vec<usize> = if levels.iter().all(|level| *level == 0) {
-        (0..count).collect()
+    let base_level = if paragraph.base_rtl {
+        Level::rtl()
     } else {
-        let bidi_levels: Vec<Level> = levels
-            .iter()
-            .map(|level| Level::new(*level).unwrap_or_else(|_| Level::ltr()))
-            .collect();
-        ParagraphBidiInfo::reorder_visual(&bidi_levels)
+        Level::ltr()
     };
-    let trailing_width: f32 = widths[count - trailing..].iter().sum();
-    let total: f32 = widths.iter().sum();
+    let bidi_levels: Vec<Level> = clusters
+        .iter()
+        .enumerate()
+        .map(|(index, c)| {
+            if index >= content_end {
+                base_level
+            } else {
+                Level::new(c.level).unwrap_or_else(|_| Level::ltr())
+            }
+        })
+        .collect();
+    let order = ParagraphBidiInfo::reorder_visual(&bidi_levels);
+    let trailing_width: f32 = widths[content_end..].iter().sum();
     let content_width = if last_in_paragraph {
-        total
+        x
     } else {
-        total - trailing_width
+        x - trailing_width
     };
-    let mut glyphs = Vec::new();
     let mut pen = 0.0f32;
-    for &position in &order {
+    for position in order {
         let cluster = &clusters[position];
         let width = widths[position];
+        let level = bidi_levels[position].number();
         let run = &paragraph.runs[cluster.run()];
         let indices = cluster.glyphs();
         if cluster.tab {
@@ -166,7 +235,7 @@ pub(crate) fn place_line(
                 glyph: indices.start,
                 x: pen,
                 advance: width,
-                level: levels[position],
+                level,
             });
             pen += width;
             continue;
@@ -178,15 +247,12 @@ pub(crate) fn place_line(
                 glyph: glyph_index,
                 x: pen,
                 advance: glyph.advance,
-                level: levels[position],
+                level,
             });
             pen += glyph.advance;
         }
     }
-    let blank_count = clusters[..count - trailing]
-        .iter()
-        .filter(|c| c.blank)
-        .count();
+    let blank_count = clusters[..content_end].iter().filter(|c| c.blank).count();
     PlacedLine {
         clusters: range,
         glyphs,
@@ -221,8 +287,12 @@ pub(crate) fn alignment_offset(line: &PlacedLine, align: TextAlign, container: f
     }
 }
 
+pub(crate) fn can_justify(line: &PlacedLine, container: f32) -> bool {
+    !line.last_in_paragraph && line.blank_count > 0 && line.content_width < container
+}
+
 pub(crate) fn justify(line: &mut PlacedLine, paragraph: &ShapedParagraph, container: f32) -> bool {
-    if line.last_in_paragraph || line.blank_count == 0 || line.content_width >= container {
+    if !can_justify(line, container) {
         return false;
     }
     let extra = (container - line.content_width) / line.blank_count as f32;
@@ -307,5 +377,138 @@ mod tests {
         assert_eq!(tab_aware_width(&tab, 0.0), 80.0);
         assert_eq!(tab_aware_width(&tab, 30.0), 50.0);
         assert_eq!(tab_aware_width(&tab, 80.0), 80.0);
+    }
+
+    fn test_paragraph(base_rtl: bool, specs: &[(f32, u8, bool, bool)]) -> ShapedParagraph {
+        use crate::shape::{RunGlyph, ShapedRun};
+
+        let mut glyphs = Vec::with_capacity(specs.len());
+        let mut clusters = Vec::with_capacity(specs.len());
+        for (i, &(advance, level, blank, tab)) in specs.iter().enumerate() {
+            glyphs.push(RunGlyph {
+                glyph_id: (i + 1) as u16,
+                advance,
+                x_offset: 0.0,
+                y_offset: 0.0,
+            });
+            clusters.push(Cluster::new(
+                i..i + 1,
+                advance,
+                0,
+                i..i + 1,
+                level,
+                blank,
+                tab,
+            ));
+        }
+        ShapedParagraph {
+            start: 0,
+            end: specs.len(),
+            base_rtl,
+            clusters,
+            runs: vec![ShapedRun {
+                entry: None,
+                size_px: 16.0,
+                line_height: 20.0,
+                glyphs,
+            }],
+            empty_line_height: 20.0,
+            empty_ascent: 14.0,
+            empty_descent: 4.0,
+            breaks: std::sync::OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn place_line_pure_ltr_handles_tabs_and_trailing_blanks() {
+        let paragraph = test_paragraph(
+            false,
+            &[
+                (10.0, 0, false, false),
+                (40.0, 0, false, true),
+                (10.0, 0, false, false),
+                (5.0, 0, true, false),
+                (5.0, 0, true, false),
+            ],
+        );
+
+        let wrapped = place_line(&paragraph, 0..5, false);
+        assert!(!wrapped.rtl);
+        assert_eq!(wrapped.trailing_blanks, 2);
+        assert_eq!(wrapped.blank_count, 0);
+        assert_eq!(wrapped.content_width, 50.0);
+        assert_eq!(wrapped.glyphs.len(), 5);
+        assert_eq!(wrapped.glyphs.capacity(), 5);
+        assert_eq!(wrapped.glyphs[1].x, 10.0);
+        assert_eq!(wrapped.glyphs[1].advance, 30.0);
+        assert_eq!(wrapped.glyphs[2].x, 40.0);
+        assert!(wrapped.glyphs.iter().all(|g| g.level == 0));
+
+        let last = place_line(&paragraph, 0..5, true);
+        assert_eq!(last.content_width, 60.0);
+    }
+
+    #[test]
+    fn place_line_pure_ltr_justify_preconditions_and_expansion() {
+        let paragraph = test_paragraph(
+            false,
+            &[
+                (10.0, 0, false, false),
+                (5.0, 0, true, false),
+                (15.0, 0, false, false),
+                (5.0, 0, true, false),
+            ],
+        );
+
+        let mut line = place_line(&paragraph, 0..4, false);
+        assert_eq!(line.blank_count, 1);
+        assert_eq!(line.trailing_blanks, 1);
+        assert_eq!(line.content_width, 30.0);
+        assert!(can_justify(&line, 50.0));
+        assert!(!can_justify(&line, 30.0));
+        assert!(justify(&mut line, &paragraph, 50.0));
+        assert_eq!(line.glyphs[1].advance, 25.0);
+        assert_eq!(line.glyphs[2].x, 35.0);
+        assert_eq!(line.glyphs[3].advance, 5.0);
+        assert_eq!(line.content_width, 55.0);
+
+        let last = place_line(&paragraph, 0..4, true);
+        assert!(!can_justify(&last, 50.0));
+    }
+
+    #[test]
+    fn place_line_bidi_reorders_visual_order_and_resets_trailing_blanks() {
+        let mixed = test_paragraph(
+            false,
+            &[
+                (10.0, 0, false, false),
+                (10.0, 1, false, false),
+                (10.0, 1, false, false),
+                (5.0, 1, true, false),
+            ],
+        );
+        let placed = place_line(&mixed, 0..4, false);
+        assert!(!placed.rtl);
+        assert_eq!(placed.trailing_blanks, 1);
+        assert_eq!(placed.content_width, 30.0);
+        let order: Vec<usize> = placed.glyphs.iter().map(|g| g.cluster).collect();
+        assert_eq!(order, vec![0, 2, 1, 3]);
+        assert_eq!(placed.glyphs[3].level, 0);
+
+        let rtl = test_paragraph(
+            true,
+            &[
+                (10.0, 1, false, false),
+                (10.0, 1, false, false),
+                (5.0, 0, true, false),
+            ],
+        );
+        let placed_rtl = place_line(&rtl, 0..3, false);
+        assert!(placed_rtl.rtl);
+        assert_eq!(placed_rtl.trailing_blanks, 1);
+        assert_eq!(placed_rtl.content_width, 20.0);
+        let rtl_order: Vec<usize> = placed_rtl.glyphs.iter().map(|g| g.cluster).collect();
+        assert_eq!(rtl_order, vec![2, 1, 0]);
+        assert_eq!(placed_rtl.glyphs[0].level, 1);
     }
 }

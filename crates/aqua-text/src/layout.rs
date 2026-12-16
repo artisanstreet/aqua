@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -185,9 +186,10 @@ struct FinishKey {
     colors: u64,
 }
 
-struct FinishedParagraph {
+struct FinishedSlice {
     key: FinishKey,
-    lines: Vec<LaidLine>,
+    line_range: std::ops::Range<usize>,
+    y_offset: f32,
     height: f32,
     max_width: f32,
 }
@@ -198,7 +200,7 @@ struct PlacedParagraph {
     limit_bits: Option<u32>,
     lines: Vec<PendingLine>,
     content_width: f32,
-    finished: Option<FinishedParagraph>,
+    finished: Option<FinishedSlice>,
 }
 
 fn place_paragraph(
@@ -245,32 +247,43 @@ fn place_paragraph(
     }
 }
 
-fn finish_paragraph(
+#[allow(clippy::too_many_arguments)]
+fn finish_paragraph_into(
     paragraph: &ShapedParagraph,
+    paragraph_index: usize,
+    y_offset: f32,
     pending: &[PendingLine],
-    key: FinishKey,
+    key: &FinishKey,
     container: f32,
     cluster_map: &[(usize, usize)],
     colors: &SpanColors,
     needs_background_metrics: bool,
-) -> FinishedParagraph {
-    let mut lines_out = Vec::with_capacity(pending.len());
+    lines_out: &mut Vec<LaidLine>,
+    first_baseline_y: &mut Option<f32>,
+) -> (f32, f32) {
     let mut max_w = 0.0f32;
     let mut total_h = 0.0f32;
     for line in pending {
-        let mut line = line.clone();
-        if key.justify {
-            lines::justify(&mut line.placed, paragraph, container);
-        }
-        let offset = lines::alignment_offset(&line.placed, key.align, container);
-        let y_top = total_h;
-        let baseline_y = y_top + (line.height - (line.ascent + line.descent)) / 2.0 + line.ascent;
-        let mut glyphs = Vec::with_capacity(line.placed.glyphs.len());
-        for placed in &line.placed.glyphs {
-            let cluster = &paragraph.clusters[placed.cluster];
+        let placed = if key.justify && lines::can_justify(&line.placed, container) {
+            let mut owned = line.placed.clone();
+            lines::justify(&mut owned, paragraph, container);
+            Cow::Owned(owned)
+        } else {
+            Cow::Borrowed(&line.placed)
+        };
+        let offset = lines::alignment_offset(&placed, key.align, container);
+        let local_y_top = total_h;
+        let local_baseline_y =
+            local_y_top + (line.height - (line.ascent + line.descent)) / 2.0 + line.ascent;
+        let y_top = local_y_top + y_offset;
+        let baseline_y = local_baseline_y + y_offset;
+        first_baseline_y.get_or_insert(baseline_y);
+        let mut glyphs = Vec::with_capacity(placed.glyphs.len());
+        for placed_glyph in &placed.glyphs {
+            let cluster = &paragraph.clusters[placed_glyph.cluster];
             let run = &paragraph.runs[cluster.run()];
             let Some(entry) = &run.entry else { continue };
-            let glyph = &run.glyphs[placed.glyph];
+            let glyph = &run.glyphs[placed_glyph.glyph];
             if glyph.glyph_id == 3 && entry.is_emoji() {
                 continue;
             }
@@ -289,12 +302,12 @@ fn finish_paragraph(
                 font_optical_size: entry.optical_size(),
                 glyph_id: glyph.glyph_id,
                 font_size_px: run.size_px,
-                x: offset + placed.x,
+                x: offset + placed_glyph.x,
                 y: 0.0,
                 x_offset: glyph.x_offset,
                 y_offset: glyph.y_offset,
-                w: placed.advance,
-                bidi_level: placed.level,
+                w: placed_glyph.advance,
+                bidi_level: placed_glyph.level,
                 color_srgb,
                 color_hsla,
                 source_color_hsla,
@@ -303,32 +316,27 @@ fn finish_paragraph(
                     .filter(|width| *width > 0.0),
             });
         }
-        let display_range = match line.placed.clusters.is_empty() {
+        let display_range = match placed.clusters.is_empty() {
             true => paragraph.start..paragraph.start,
             false => {
-                paragraph.clusters[line.placed.clusters.start].start()
-                    ..paragraph.clusters[line.placed.clusters.end - 1].end()
+                paragraph.clusters[placed.clusters.start].start()
+                    ..paragraph.clusters[placed.clusters.end - 1].end()
             }
         };
-        max_w = max_w.max(line.placed.content_width);
-        total_h = y_top + line.height;
+        max_w = max_w.max(placed.content_width);
+        total_h = local_y_top + line.height;
         lines_out.push(LaidLine {
-            paragraph: 0,
+            paragraph: paragraph_index,
             display_range,
             y_top,
             height: line.height,
             baseline_y,
-            width: line.placed.content_width,
-            rtl: line.placed.rtl,
+            width: placed.content_width,
+            rtl: placed.rtl,
             glyphs,
         });
     }
-    FinishedParagraph {
-        key,
-        lines: lines_out,
-        height: total_h,
-        max_width: max_w,
-    }
+    (total_h, max_w)
 }
 
 fn color_signature(colors: &SpanColors, start: usize, end: usize) -> u64 {
@@ -732,6 +740,7 @@ impl TextLayout {
         self.overflow_source = Some((result.source, position));
         self.last_key = None;
         let remapped = Arc::new(remapped);
+        self.placed.clear();
         self.cached = Some(Arc::clone(&remapped));
         remapped
     }
@@ -762,6 +771,7 @@ impl TextLayout {
             self.para_starts = para_starts_for(&laid);
             self.last_key = Some(key);
             self.fonts_rev_seen = fonts_rev;
+            self.placed.clear();
             self.cached = Some(Arc::clone(&laid));
             return laid;
         }
@@ -940,65 +950,85 @@ impl TextLayout {
             colors: color_signature(&colors, paragraph.start, paragraph.end),
         };
 
-        let mut lines_out = Vec::new();
+        let total_lines: usize = placed_paragraphs
+            .iter()
+            .map(|entry| entry.lines.len())
+            .sum();
+        let mut lines_out = Vec::with_capacity(total_lines);
         let mut max_w = 0.0f32;
         let mut total_h = 0.0f32;
         let mut first_baseline_y = None;
         let retain_placed = placed_paragraphs.len() > 1;
+        let pixel_wrap_active = self.pixel_wrap
+            && self.line_mode == LineMode::Multi
+            && self.wrap != WrapMode::None
+            && width_px.is_some();
+        let store_finished = retain_placed && cacheable && !pixel_wrap_active;
+        let previous_cached = self.cached.as_deref();
         for (paragraph_index, entry) in placed_paragraphs.iter_mut().enumerate() {
-            let paragraph = Arc::clone(&entry.paragraph);
-            let key = finish_key(&paragraph);
-            let reusable = cacheable
-                && entry
-                    .finished
-                    .as_ref()
-                    .is_some_and(|finished| finished.key == key);
-            if !reusable {
-                let finished = finish_paragraph(
-                    &paragraph,
+            let key = finish_key(&entry.paragraph);
+            let start = lines_out.len();
+            let reused_slice = cacheable
+                .then_some(entry.finished.as_ref())
+                .flatten()
+                .filter(|slice| slice.key == key)
+                .and_then(|slice| {
+                    previous_cached
+                        .and_then(|laid| laid.lines.get(slice.line_range.clone()))
+                        .map(|lines| (slice.y_offset, slice.height, slice.max_width, lines))
+                });
+            let (para_h, para_w) = match reused_slice {
+                Some((old_y_offset, height, max_width, cached_lines)) => {
+                    let dy = total_h - old_y_offset;
+                    for cached_line in cached_lines {
+                        let mut line = cached_line.clone();
+                        line.paragraph = paragraph_index;
+                        if dy != 0.0 {
+                            line.y_top += dy;
+                            line.baseline_y += dy;
+                        }
+                        first_baseline_y.get_or_insert(line.baseline_y);
+                        lines_out.push(line);
+                    }
+                    (height, max_width)
+                }
+                None => finish_paragraph_into(
+                    &entry.paragraph,
+                    paragraph_index,
+                    total_h,
                     &entry.lines,
-                    key,
+                    &key,
                     container,
                     &cluster_map,
                     &colors,
                     needs_background_metrics,
-                );
-                entry.finished = Some(finished);
-            }
-            let finished = entry.finished.as_mut().expect("finished paragraph present");
-            match retain_placed {
-                true => {
-                    for line in &finished.lines {
-                        let mut line = line.clone();
-                        line.paragraph = paragraph_index;
-                        line.y_top += total_h;
-                        line.baseline_y += total_h;
-                        first_baseline_y.get_or_insert(line.baseline_y);
-                        lines_out.push(line);
-                    }
-                }
-                false => {
-                    first_baseline_y = finished.lines.first().map(|line| line.baseline_y);
-                    lines_out = std::mem::take(&mut finished.lines);
-                }
-            }
-            max_w = max_w.max(finished.max_width);
-            total_h += finished.height;
+                    &mut lines_out,
+                    &mut first_baseline_y,
+                ),
+            };
+            entry.finished = store_finished.then_some(FinishedSlice {
+                key,
+                line_range: start..lines_out.len(),
+                y_offset: total_h,
+                height: para_h,
+                max_width: para_w,
+            });
+            max_w = max_w.max(para_w);
+            total_h += para_h;
         }
-        self.placed = match retain_placed {
-            true => placed_paragraphs
-                .into_iter()
-                .map(|entry| (Arc::as_ptr(&entry.paragraph) as usize, entry))
-                .collect(),
-            false => HashMap::new(),
-        };
+        if retain_placed {
+            previous.clear();
+            previous.reserve(placed_paragraphs.len());
+            for entry in placed_paragraphs {
+                previous.insert(Arc::as_ptr(&entry.paragraph) as usize, entry);
+            }
+            self.placed = previous;
+        } else {
+            self.placed.clear();
+        }
 
         let mut lines = lines_out;
-        if self.pixel_wrap
-            && self.line_mode == LineMode::Multi
-            && self.wrap != WrapMode::None
-            && let Some(width) = width_px
-        {
+        if pixel_wrap_active && let Some(width) = width_px {
             lines = pixel_wrapped_lines(lines, &display, width);
             max_w = lines.iter().map(|line| line.width).fold(0.0, f32::max);
             total_h = lines.last().map_or(0.0, |line| line.y_top + line.height);

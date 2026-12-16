@@ -2836,12 +2836,13 @@ impl Runtime {
             return;
         }
         let live: HashSet<_> = items.iter().map(|(key, _)| *key).collect();
-        for (key, id) in self.scene_order.drain(..) {
-            if !live.contains(&key) {
-                self.scene_map.remove(&key);
-                self.scene.remove(id);
+        self.scene.remove_batch(self.scene_order.drain(..).filter_map(|(key, id)| {
+            if live.contains(&key) {
+                return None;
             }
-        }
+            self.scene_map.remove(&key);
+            Some(id)
+        }));
         let mut ids = Vec::with_capacity(items.len());
         self.scene_order.reserve(items.len());
         for (key, item) in items {

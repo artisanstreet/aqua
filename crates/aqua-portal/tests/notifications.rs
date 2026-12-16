@@ -111,6 +111,7 @@ fn a_notification_action_invocation_reaches_the_respond_callback() {
             action_id: None,
         }
     );
+    center.flush(WAIT).unwrap();
     assert_eq!(center.route(), Some(Route::Portal));
 }
 
@@ -178,6 +179,7 @@ fn without_a_notification_portal_the_freedesktop_service_is_used() {
     else {
         panic!("the notification server receives Notify");
     };
+    center.flush(WAIT).unwrap();
     assert_eq!(center.route(), Some(Route::Freedesktop));
     assert_eq!(summary, "Build finished");
     assert_eq!(desktop_entry.as_deref(), Some("com.artisanstreet.Test"));
@@ -214,9 +216,62 @@ fn body_markup_is_escaped_for_servers_that_parse_it() {
 fn without_any_notification_service_show_reports_unsupported() {
     let Some(bus) = support::bus() else { return };
     let (mut center, _) = center(&bus, Route::Portal);
-    assert_eq!(
-        center.show(message("lost", "Nobody listens")),
-        Err(NotificationError::Unsupported)
-    );
+    center.show(message("lost", "Nobody listens")).unwrap();
+    assert_eq!(center.flush(WAIT), Err(NotificationError::Unsupported));
     assert_eq!(center.route(), None);
+}
+
+#[test]
+fn hung_notification_services_do_not_block_the_caller_thread() {
+    let Some(bus) = support::bus() else { return };
+    let (_portal, _portal_events) = desktop(
+        &bus,
+        Desktop {
+            notifications: true,
+            hung_notifications: true,
+            ..Desktop::default()
+        },
+    );
+    let (_fdo, _fdo_events) = support::freedesktop_notifications_hung(&bus);
+
+    let started = std::time::Instant::now();
+    let (mut center, _) = center(&bus, Route::Freedesktop);
+    center.show(message("hung-1", "Still responsive")).unwrap();
+    center.withdraw("hung-1").unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(10),
+        "notification calls blocked the UI thread for {elapsed:?}"
+    );
+}
+
+#[test]
+fn validation_and_active_limit_are_checked_synchronously() {
+    let Some(bus) = support::bus() else { return };
+    let (_portal, _) = desktop(
+        &bus,
+        Desktop {
+            notifications: true,
+            hung_notifications: true,
+            ..Desktop::default()
+        },
+    );
+    let (mut center, _) = center(&bus, Route::Portal);
+    let invalid = Notification {
+        tag: String::new(),
+        title: String::new(),
+        body: String::new(),
+        actions: Vec::new(),
+    };
+    assert!(center.show(invalid).is_err());
+
+    for index in 0..256 {
+        center
+            .show(message(&format!("tag-{index}"), "Queued"))
+            .unwrap();
+    }
+    assert_eq!(
+        center.show(message("tag-256", "Over limit")),
+        Err(NotificationError::TooManyActive)
+    );
 }

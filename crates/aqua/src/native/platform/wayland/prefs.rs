@@ -19,7 +19,9 @@ fn preferences() -> &'static Preferences {
 }
 
 pub fn follow_changes(waker: Waker) {
-    let _ = WAKER.set(waker);
+    if WAKER.set(waker).is_ok() {
+        waker.wake();
+    }
     preferences();
 }
 

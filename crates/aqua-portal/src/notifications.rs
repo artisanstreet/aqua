@@ -4,10 +4,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use futures_lite::future;
 use zbus::message::Message;
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::bus::{Listener, Signal};
+use crate::bus::{spawn, spawn_stream, Listener, Signal};
 use crate::{Bus, Method, PortalError};
 
 pub use aqua_shell::notifications::{
@@ -103,10 +104,20 @@ enum Shown {
     Freedesktop(u32),
 }
 
-type Active = Arc<Mutex<HashMap<String, Shown>>>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Pending(usize),
+    Shown(Shown),
+}
 
-fn lock(active: &Mutex<HashMap<String, Shown>>) -> MutexGuard<'_, HashMap<String, Shown>> {
+type Active = Arc<Mutex<HashMap<String, Entry>>>;
+
+fn lock(active: &Mutex<HashMap<String, Entry>>) -> MutexGuard<'_, HashMap<String, Entry>> {
     active.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+fn lock_routing(routing: &Mutex<Routing>) -> MutexGuard<'_, Routing> {
+    routing.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 fn action_key(id: &str) -> String {
@@ -145,10 +156,25 @@ fn claim(active: &Active, shown: &Shown) -> Option<String> {
     let mut active = lock(active);
     let tag = active
         .iter()
-        .find(|(_, current)| *current == shown)
+        .find(|(_, current)| matches!(current, Entry::Shown(current) if current == shown))
         .map(|(tag, _)| tag.clone())?;
     active.remove(&tag);
     Some(tag)
+}
+
+fn release_pending(active: &Active, tag: &str) {
+    let mut active = lock(active);
+    let remove = match active.get_mut(tag) {
+        Some(Entry::Pending(count)) if *count > 1 => {
+            *count -= 1;
+            false
+        }
+        Some(Entry::Pending(_)) => true,
+        _ => false,
+    };
+    if remove {
+        active.remove(tag);
+    }
 }
 
 fn dispatch(active: &Active, respond: &ResponseHandler, message: &Message) {
@@ -182,12 +208,17 @@ fn dispatch(active: &Active, respond: &ResponseHandler, message: &Message) {
     }
 }
 
+enum Command {
+    Show(Notification),
+    Withdraw(String),
+    #[cfg(feature = "testing")]
+    Flush(std::sync::mpsc::Sender<Result<(), NotificationError>>),
+}
+
 pub struct NotificationCenter {
-    app: AppIdentity,
-    bus: Bus,
-    routing: Routing,
-    markup: Option<bool>,
+    routing: Arc<Mutex<Routing>>,
     active: Active,
+    commands: async_channel::Sender<Command>,
     _listener: Listener,
 }
 
@@ -207,24 +238,35 @@ impl NotificationCenter {
         first: Route,
     ) -> Result<Self, NotificationError> {
         let active: Active = Arc::new(Mutex::new(HashMap::new()));
-        let shared = active.clone();
-        let listener = bus
-            .listen("notifications", SIGNALS, move |message| {
-                dispatch(&shared, &response, message)
-            })
-            .map_err(native_error)?;
+        let routing = Arc::new(Mutex::new(Routing::Untried { first }));
+        let (commands, queue) = async_channel::unbounded();
+        let (listener, stopped) = Listener::channel();
+
+        let worker_active = active.clone();
+        let worker_routing = routing.clone();
+        spawn(async move {
+            run_center(
+                bus,
+                identity,
+                response,
+                worker_active,
+                worker_routing,
+                queue,
+                stopped,
+            )
+            .await;
+        });
+
         Ok(Self {
-            app: identity,
-            bus,
-            routing: Routing::Untried { first },
-            markup: None,
+            routing,
             active,
+            commands,
             _listener: listener,
         })
     }
 
     pub fn route(&self) -> Option<Route> {
-        match self.routing {
+        match *lock_routing(&self.routing) {
             Routing::Untried { .. } => None,
             Routing::Settled(route) => Some(route),
         }
@@ -232,38 +274,183 @@ impl NotificationCenter {
 
     pub fn show(&mut self, notification: Notification) -> Result<(), NotificationError> {
         notification.validate()?;
-        let previous = {
-            let active = lock(&self.active);
+        {
+            let mut active = lock(&self.active);
             if active.len() >= ACTIVE_LIMIT && !active.contains_key(&notification.tag) {
                 return Err(NotificationError::TooManyActive);
             }
-            active.get(&notification.tag).cloned()
+            match active.get_mut(&notification.tag) {
+                Some(Entry::Pending(count)) => *count += 1,
+                Some(Entry::Shown(_)) => {}
+                None => {
+                    active.insert(notification.tag.clone(), Entry::Pending(1));
+                }
+            }
+        }
+        self.commands
+            .try_send(Command::Show(notification))
+            .map_err(|_| NotificationError::Native("notification worker stopped".to_owned()))
+    }
+
+    pub fn withdraw(&mut self, tag: &str) -> Result<(), NotificationError> {
+        self.commands
+            .try_send(Command::Withdraw(tag.to_owned()))
+            .map_err(|_| NotificationError::Native("notification worker stopped".to_owned()))
+    }
+
+    #[cfg(feature = "testing")]
+    pub fn flush(&self, timeout: Duration) -> Result<(), NotificationError> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.commands
+            .try_send(Command::Flush(sender))
+            .map_err(|_| NotificationError::Native("notification worker stopped".to_owned()))?;
+        receiver
+            .recv_timeout(timeout)
+            .map_err(|error| NotificationError::Native(error.to_string()))?
+    }
+}
+
+struct CenterWorker {
+    app: AppIdentity,
+    bus: Bus,
+    routing: Arc<Mutex<Routing>>,
+    markup: Option<bool>,
+    active: Active,
+}
+
+async fn run_center(
+    bus: Bus,
+    app: AppIdentity,
+    response: ResponseHandler,
+    active: Active,
+    routing: Arc<Mutex<Routing>>,
+    queue: async_channel::Receiver<Command>,
+    stopped: async_channel::Receiver<()>,
+) {
+    let mut subscribed = false;
+    if let Some(Ok(connection)) = future::or(async { Some(bus.connection().await) }, async {
+        let _ = stopped.recv().await;
+        None
+    })
+    .await
+    {
+        match future::or(
+            async { Some(Bus::subscribe(&connection, SIGNALS).await) },
+            async {
+                let _ = stopped.recv().await;
+                None
+            },
+        )
+        .await
+        {
+            Some(Ok(stream)) => {
+                subscribed = true;
+                let shared = active.clone();
+                let respond = response.clone();
+                spawn_stream(stream, stopped.clone(), move |message| {
+                    dispatch(&shared, &respond, message);
+                });
+            }
+            Some(Err(error)) => {
+                eprintln!("aqua: notification actions are not followed: {error}");
+            }
+            None => return,
+        }
+    } else if stopped.is_closed() {
+        return;
+    }
+
+    let mut worker = CenterWorker {
+        app,
+        bus,
+        routing,
+        markup: None,
+        active,
+    };
+    #[cfg(feature = "testing")]
+    let mut last_result: Result<(), NotificationError> = Ok(());
+
+    while let Some(Ok(command)) = future::or(async { Some(queue.recv().await) }, async {
+        let _ = stopped.recv().await;
+        None
+    })
+    .await
+    {
+        if !subscribed
+            && let Ok(connection) = worker.bus.connection().await
+            && let Ok(stream) = Bus::subscribe(&connection, SIGNALS).await
+        {
+            subscribed = true;
+            let shared = worker.active.clone();
+            let respond = response.clone();
+            spawn_stream(stream, stopped.clone(), move |message| {
+                dispatch(&shared, &respond, message);
+            });
+        }
+        match command {
+            Command::Show(notification) => {
+                let result = worker.show(notification).await;
+                if let Err(error) = &result {
+                    eprintln!("aqua: notification delivery failed: {error}");
+                }
+                #[cfg(feature = "testing")]
+                {
+                    last_result = result;
+                }
+            }
+            Command::Withdraw(tag) => {
+                let result = worker.withdraw(&tag).await;
+                if let Err(error) = &result {
+                    eprintln!("aqua: notification withdraw failed: {error}");
+                }
+                #[cfg(feature = "testing")]
+                {
+                    last_result = result;
+                }
+            }
+            #[cfg(feature = "testing")]
+            Command::Flush(sender) => {
+                let _ = sender.send(std::mem::replace(&mut last_result, Ok(())));
+            }
+        }
+    }
+}
+
+impl CenterWorker {
+    async fn show(&mut self, notification: Notification) -> Result<(), NotificationError> {
+        let previous = match lock(&self.active).get(&notification.tag) {
+            Some(Entry::Shown(shown)) => Some(shown.clone()),
+            _ => None,
         };
-        let routes = match self.routing {
+        let routes = match *lock_routing(&self.routing) {
             Routing::Untried { first } => vec![first, first.other()],
             Routing::Settled(route) => vec![route],
         };
         let mut failure = None;
         for route in routes {
             let shown = match route {
-                Route::Portal => self.show_portal(&notification),
-                Route::Freedesktop => self.show_freedesktop(&notification, previous.as_ref()),
+                Route::Portal => self.show_portal(&notification).await,
+                Route::Freedesktop => {
+                    self.show_freedesktop(&notification, previous.as_ref())
+                        .await
+                }
             };
             match shown {
                 Ok(shown) => {
-                    self.routing = Routing::Settled(route);
-                    lock(&self.active).insert(notification.tag, shown);
+                    *lock_routing(&self.routing) = Routing::Settled(route);
+                    lock(&self.active).insert(notification.tag, Entry::Shown(shown));
                     return Ok(());
                 }
                 Err(error) => failure = Some(error),
             }
         }
+        release_pending(&self.active, &notification.tag);
         Err(native_error(failure.unwrap_or_else(|| {
             panic!("aqua: a notification was shown through no route")
         })))
     }
 
-    fn show_portal(&self, notification: &Notification) -> Result<Shown, PortalError> {
+    async fn show_portal(&self, notification: &Notification) -> Result<Shown, PortalError> {
         let id = notification.native_tag();
         let buttons: Vec<HashMap<&str, Value<'_>>> = notification
             .actions
@@ -284,23 +471,25 @@ impl NotificationCenter {
             content.insert("buttons", Value::from(buttons));
         }
         self.bus
-            .call::<_, ()>(ADD, &(id.as_str(), content), CALL_TIMEOUT)?;
+            .call_async::<_, ()>(ADD, &(id.as_str(), content), CALL_TIMEOUT)
+            .await?;
         Ok(Shown::Portal(id))
     }
 
-    fn markup(&mut self) -> bool {
+    async fn markup(&mut self) -> bool {
         if let Some(markup) = self.markup {
             return markup;
         }
         let markup = self
             .bus
-            .call::<_, Vec<String>>(CAPABILITIES, &(), CALL_TIMEOUT)
+            .call_async::<_, Vec<String>>(CAPABILITIES, &(), CALL_TIMEOUT)
+            .await
             .is_ok_and(|capabilities| capabilities.iter().any(|name| name == "body-markup"));
         self.markup = Some(markup);
         markup
     }
 
-    fn show_freedesktop(
+    async fn show_freedesktop(
         &mut self,
         notification: &Notification,
         previous: Option<&Shown>,
@@ -309,7 +498,7 @@ impl NotificationCenter {
             Some(Shown::Freedesktop(id)) => *id,
             _ => 0,
         };
-        let body = match self.markup() {
+        let body = match self.markup().await {
             true => escape_markup(&notification.body),
             false => notification.body.clone(),
         };
@@ -324,36 +513,47 @@ impl NotificationCenter {
             .collect();
         let hints: HashMap<&str, Value<'_>> =
             HashMap::from([("desktop-entry", Value::from(self.app.identifier()))]);
-        let id = self.bus.call::<_, u32>(
-            NOTIFY,
-            &(
-                self.app.name(),
-                replaces,
-                "",
-                notification.title.as_str(),
-                body.as_str(),
-                actions,
-                hints,
-                -1i32,
-            ),
-            CALL_TIMEOUT,
-        )?;
+        let id = self
+            .bus
+            .call_async::<_, u32>(
+                NOTIFY,
+                &(
+                    self.app.name(),
+                    replaces,
+                    "",
+                    notification.title.as_str(),
+                    body.as_str(),
+                    actions,
+                    hints,
+                    -1i32,
+                ),
+                CALL_TIMEOUT,
+            )
+            .await?;
         Ok(Shown::Freedesktop(id))
     }
 
-    pub fn withdraw(&mut self, tag: &str) -> Result<(), NotificationError> {
-        let shown = lock(&self.active).remove(tag);
-        let withdrawn = match (shown, self.routing) {
+    async fn withdraw(&mut self, tag: &str) -> Result<(), NotificationError> {
+        let shown = match lock(&self.active).remove(tag) {
+            Some(Entry::Shown(shown)) => Some(shown),
+            _ => None,
+        };
+        let routing = *lock_routing(&self.routing);
+        let withdrawn = match (shown, routing) {
             (Some(Shown::Portal(id)), _) => {
                 self.bus
-                    .call::<_, ()>(REMOVE, &(id.as_str(),), CALL_TIMEOUT)
+                    .call_async::<_, ()>(REMOVE, &(id.as_str(),), CALL_TIMEOUT)
+                    .await
             }
             (None, Routing::Settled(Route::Portal)) => {
                 self.bus
-                    .call::<_, ()>(REMOVE, &(native_tag(tag).as_str(),), CALL_TIMEOUT)
+                    .call_async::<_, ()>(REMOVE, &(native_tag(tag).as_str(),), CALL_TIMEOUT)
+                    .await
             }
             (Some(Shown::Freedesktop(id)), _) => {
-                self.bus.call::<_, ()>(CLOSE, &(id,), CALL_TIMEOUT)
+                self.bus
+                    .call_async::<_, ()>(CLOSE, &(id,), CALL_TIMEOUT)
+                    .await
             }
             (None, _) => Ok(()),
         };

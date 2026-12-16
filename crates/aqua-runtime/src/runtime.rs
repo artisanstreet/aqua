@@ -1392,7 +1392,7 @@ impl Runtime {
             let _span = probe::span(Phase::Text);
             self.sync_text_runs();
         }
-        aqua_layout::clear_measured_layouts();
+        aqua_ui::layout::clear_measured_layouts();
         aqua_core::checkpoint::reach();
         let focused_scroll = |runtime: &Self| {
             runtime
@@ -1730,7 +1730,7 @@ impl Runtime {
             let build = || {
                 let srgb = self.color_profile == aqua_core::ColorProfile::EncodedSrgb;
                 if !masked && overflow.is_none() && wrap == multiline {
-                    let measurer = aqua_layout::ProfiledMeasurer {
+                    let measurer = ProfiledMeasurer {
                         fonts: self.fonts.clone(),
                         scale: self.scale,
                         rounded_line_height: srgb,

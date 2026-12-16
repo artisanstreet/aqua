@@ -244,19 +244,17 @@ pub fn compile_wgsl(
                 per_entry_point_map,
                 ..Default::default()
             };
-            let pipeline = msl::PipelineOptions::default();
+            let pipeline = msl::PipelineOptions {
+                entry_point: Some((stage, entry.to_owned())),
+                ..Default::default()
+            };
             let (msl_source, translation) = msl::write_string(&module, &info, &options, &pipeline)
                 .map_err(|e| BuildError::Msl {
                     name: name.to_owned(),
                     entry: entry.to_owned(),
                     message: e.to_string(),
                 })?;
-            let index = module
-                .entry_points
-                .iter()
-                .position(|ep| ep.name == entry)
-                .expect("invariant: the WGSL entry was validated");
-            native_entry = translation.entry_point_names[index]
+            native_entry = translation.entry_point_names[0]
                 .clone()
                 .map_err(|error| BuildError::Msl {
                     name: name.into(),

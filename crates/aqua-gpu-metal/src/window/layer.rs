@@ -159,7 +159,7 @@ impl Layer {
             raw.setPixelFormat(FORMAT);
             raw.setFramebufferOnly(framebuffer_only);
             raw.setMaximumDrawableCount(DRAWABLES);
-            raw.setDisplaySyncEnabled(true);
+            raw.setDisplaySyncEnabled(false);
             raw.setAllowsNextDrawableTimeout(true);
             raw.setPresentsWithTransaction(false);
             raw.setWantsExtendedDynamicRangeContent(false);

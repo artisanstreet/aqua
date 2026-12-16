@@ -81,6 +81,7 @@ pub struct Device {
     validating: bool,
     lost: AtomicBool,
     errors: Mutex<Vec<String>>,
+    library: Option<Retained<ProtocolObject<dyn MTLLibrary>>>,
     functions: Mutex<HashMap<&'static str, Retained<ProtocolObject<dyn MTLFunction>>>>,
 }
 
@@ -181,6 +182,40 @@ fn select(
     }
 }
 
+fn load_metallib(
+    device: &ProtocolObject<dyn MTLDevice>,
+    bytes: &[u8],
+) -> Option<Retained<ProtocolObject<dyn MTLLibrary>>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    unsafe extern "C" {
+        fn dispatch_data_create(
+            buffer: *const std::ffi::c_void,
+            size: usize,
+            queue: *mut std::ffi::c_void,
+            destructor: *mut std::ffi::c_void,
+        ) -> *mut AnyObject;
+        fn dispatch_release(object: *mut AnyObject);
+    }
+    let data = unsafe {
+        dispatch_data_create(
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if data.is_null() {
+        return None;
+    }
+    let mut err: *mut NSError = std::ptr::null_mut();
+    let library: Option<Retained<ProtocolObject<dyn MTLLibrary>>> =
+        unsafe { objc2::msg_send![device, newLibraryWithData: data, error: &mut err] };
+    unsafe { dispatch_release(data) };
+    library
+}
+
 impl Device {
     pub fn create(options: &DeviceOptions) -> Result<Arc<Self>, Error> {
         let (raw, fam) = select(&options.preference)?;
@@ -190,6 +225,7 @@ impl Device {
         let validating = [class_name(raw.as_ref()), class_name(queue.as_ref())]
             .iter()
             .any(|name| name.contains("Debug"));
+        let library = load_metallib(&raw, aqua_shaders::METALLIB);
         Ok(Arc::new(Self {
             info: info(&raw, fam),
             raw,
@@ -197,6 +233,7 @@ impl Device {
             validating,
             lost: AtomicBool::new(false),
             errors: Mutex::new(Vec::new()),
+            library,
             functions: Mutex::new(HashMap::new()),
         }))
     }
@@ -308,6 +345,12 @@ impl Device {
             return Ok(function.clone());
         }
         let blob = aqua_shaders::find_msl(entry).ok_or(Error::MissingShader { entry })?;
+        if let Some(library) = &self.library
+            && let Some(function) = library.newFunctionWithName(&NSString::from_str(blob.symbol))
+        {
+            lock(&self.functions).insert(entry, function.clone());
+            return Ok(function);
+        }
         let source = std::str::from_utf8(blob.bytes)
             .unwrap_or_else(|_| panic!("invariant: aqua-shaders writes {entry} as UTF-8 MSL"));
         let options = MTLCompileOptions::new();

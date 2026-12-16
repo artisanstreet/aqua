@@ -556,6 +556,7 @@ impl Runtime {
                                         .width(px(width))
                                         .height(px(32.0))
                                         .padding(px(7.0))
+                                        .focus_ring(1.5, foreground)
                                         .flex_shrink(0.0),
                                 )
                                 .on_activate(move || {

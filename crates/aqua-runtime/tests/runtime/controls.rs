@@ -1106,7 +1106,7 @@ fn open_select_popup(runtime: &mut Runtime, owner: NodeId) -> NodeId {
         .tree()
         .traverse()
         .into_iter()
-        .find(|node| runtime.tree().get(*node).unwrap().semantics.role == aqua_core::Role::Menu)
+        .find(|node| runtime.tree().get(*node).unwrap().semantics.role == aqua_core::Role::ListBox)
         .expect("opened select menu popup")
 }
 

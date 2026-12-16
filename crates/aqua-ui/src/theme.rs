@@ -34,12 +34,12 @@ impl ControlTheme {
         self.tone(0.97, 0.269)
     }
     pub const fn ring(self) -> Oklch {
-        self.tone(0.708, 0.556)
+        self.tone(0.45, 0.76)
     }
     pub const fn focus_ring(self) -> Border {
         Border {
             width: 3.0,
-            color: self.ring().with_alpha(0.5),
+            color: self.ring(),
         }
     }
     pub const fn primary(self) -> Oklch {
@@ -49,16 +49,10 @@ impl ControlTheme {
         self.tone(0.985, 0.205)
     }
     pub const fn border(self) -> Oklch {
-        match self {
-            Self::Light => neutral(0.922),
-            Self::Dark => Oklch::WHITE.with_alpha(0.10),
-        }
+        self.tone(0.62, 0.58)
     }
     fn input(self) -> Oklch {
-        match self {
-            Self::Light => neutral(0.922),
-            Self::Dark => Oklch::WHITE.with_alpha(0.15),
-        }
+        self.tone(0.60, 0.62)
     }
     fn field(self) -> Oklch {
         match self {
@@ -253,6 +247,211 @@ impl UiTree {
             let theme = self.control_theme;
             self.apply_bound_style(id, |_, paint| skin.apply(theme, paint));
             self.refresh_theme_colors(id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tree::interaction::{InputModality, InteractionState};
+
+    const WCAG_NON_TEXT_MIN: f32 = 3.0;
+
+    fn srgb_to_linear(channel: f32) -> f32 {
+        let c = channel.clamp(0.0, 1.0);
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn composite_over(fg: Oklch, bg_srgb: [f32; 3]) -> [f32; 3] {
+        let [r, g, b, a] = fg.to_srgba();
+        [
+            r * a + bg_srgb[0] * (1.0 - a),
+            g * a + bg_srgb[1] * (1.0 - a),
+            b * a + bg_srgb[2] * (1.0 - a),
+        ]
+    }
+
+    fn relative_luminance_srgb(rgb: [f32; 3]) -> f32 {
+        0.2126 * srgb_to_linear(rgb[0])
+            + 0.7152 * srgb_to_linear(rgb[1])
+            + 0.0722 * srgb_to_linear(rgb[2])
+    }
+
+    fn contrast_ratio_srgb(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let la = relative_luminance_srgb(a);
+        let lb = relative_luminance_srgb(b);
+        let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+        (lighter + 0.05) / (darker + 0.05)
+    }
+
+    fn opaque_srgb(color: Oklch) -> [f32; 3] {
+        let [r, g, b, a] = color.to_srgba();
+        assert_eq!(a, 1.0, "expected opaque surface color, got {color:?}");
+        [r, g, b]
+    }
+
+    fn assert_non_text_contrast(label: &str, fg: Oklch, bg_srgb: [f32; 3]) {
+        let rendered_fg = composite_over(fg, bg_srgb);
+        let ratio = contrast_ratio_srgb(rendered_fg, bg_srgb);
+        assert!(
+            ratio >= WCAG_NON_TEXT_MIN,
+            "{label} contrast ratio {ratio:.2}:1 is below {WCAG_NON_TEXT_MIN:.1}:1"
+        );
+    }
+
+    #[test]
+    fn control_theme_non_text_tokens_are_opaque_neutral_and_meet_wcag_aa() {
+        for theme in [ControlTheme::Light, ControlTheme::Dark] {
+            let focus = theme.focus_ring();
+            assert_eq!(focus.width, 3.0);
+            assert_eq!(focus.color, theme.ring());
+
+            for (name, token) in [
+                ("ring", theme.ring()),
+                ("focus_ring", focus.color),
+                ("input", theme.input()),
+                ("border", theme.border()),
+            ] {
+                assert_eq!(token.alpha, 1.0, "{theme:?} {name} must be opaque");
+                assert_eq!(token.c, 0.0, "{theme:?} {name} must have zero chroma");
+            }
+
+            let bg = opaque_srgb(theme.background());
+            let popover = opaque_srgb(theme.popover());
+            let muted = opaque_srgb(theme.muted());
+            let field = composite_over(theme.field(), bg);
+
+            for (surface_name, surface) in [
+                ("background", bg),
+                ("popover", popover),
+                ("muted", muted),
+                ("field", field),
+            ] {
+                assert_non_text_contrast(
+                    &format!("{theme:?} focus_ring vs {surface_name}"),
+                    focus.color,
+                    surface,
+                );
+                assert_non_text_contrast(
+                    &format!("{theme:?} ring vs {surface_name}"),
+                    theme.ring(),
+                    surface,
+                );
+                assert_non_text_contrast(
+                    &format!("{theme:?} input vs {surface_name}"),
+                    theme.input(),
+                    surface,
+                );
+            }
+
+            for (surface_name, surface) in [("background", bg), ("popover", popover)] {
+                assert_non_text_contrast(
+                    &format!("{theme:?} border vs {surface_name}"),
+                    theme.border(),
+                    surface,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn skin_control_borders_inherit_recalibrated_tokens_and_meet_wcag_aa() {
+        let keyboard_focus = InteractionState {
+            focused: true,
+            focus_modality: InputModality::Keyboard,
+            ..Default::default()
+        };
+
+        for theme in [ControlTheme::Light, ControlTheme::Dark] {
+            let bg = opaque_srgb(theme.background());
+            let popover = opaque_srgb(theme.popover());
+            let muted = opaque_srgb(theme.muted());
+            let field_surface = composite_over(theme.field(), bg);
+
+            // Part::Field resting & focused borders.
+            let mut field_paint = Paint::default();
+            let field_skin = Part::Field.skin(&field_paint);
+            field_skin.apply(theme, &mut field_paint);
+            let resting_border = field_paint.border.expect("Part::Field resting border");
+            assert_eq!(resting_border.color, theme.input());
+            assert_non_text_contrast(
+                &format!("{theme:?} Part::Field resting border vs background"),
+                resting_border.color,
+                bg,
+            );
+            assert_non_text_contrast(
+                &format!("{theme:?} Part::Field resting border vs field"),
+                resting_border.color,
+                field_surface,
+            );
+
+            field_skin.interact(theme, keyboard_focus, &mut field_paint);
+            let focused_border = field_paint.border.expect("Part::Field focused border");
+            assert_eq!(focused_border.color, theme.ring());
+            assert_non_text_contrast(
+                &format!("{theme:?} Part::Field focused border vs background"),
+                focused_border.color,
+                bg,
+            );
+            assert_non_text_contrast(
+                &format!("{theme:?} Part::Field focused border vs field"),
+                focused_border.color,
+                field_surface,
+            );
+
+            // Part::Check(false) border.
+            let mut check_paint = Paint::default();
+            Part::Check(false)
+                .skin(&check_paint)
+                .apply(theme, &mut check_paint);
+            let check_border = check_paint.border.expect("Part::Check(false) border");
+            assert_eq!(check_border.color, theme.input());
+            assert_non_text_contrast(
+                &format!("{theme:?} Part::Check(false) border vs background"),
+                check_border.color,
+                bg,
+            );
+
+            // Part::Thumb border against background and slider track (muted).
+            let mut thumb_paint = Paint::default();
+            Part::Thumb
+                .skin(&thumb_paint)
+                .apply(theme, &mut thumb_paint);
+            let thumb_border = thumb_paint.border.expect("Part::Thumb border");
+            assert_eq!(thumb_border.color, theme.ring());
+            assert_non_text_contrast(
+                &format!("{theme:?} Part::Thumb border vs background"),
+                thumb_border.color,
+                bg,
+            );
+            assert_non_text_contrast(
+                &format!("{theme:?} Part::Thumb border vs track"),
+                thumb_border.color,
+                muted,
+            );
+
+            // Part::Popup, Part::Header, and Part::Row borders.
+            for (part, surface_name, surface) in [
+                (Part::Popup, "background", bg),
+                (Part::Popup, "popover", popover),
+                (Part::Header, "background", bg),
+                (Part::Row, "background", bg),
+            ] {
+                let mut paint = Paint::default();
+                part.skin(&paint).apply(theme, &mut paint);
+                let border = paint.border.expect("part border");
+                assert_eq!(border.color, theme.border());
+                assert_non_text_contrast(
+                    &format!("{theme:?} {part:?} border vs {surface_name}"),
+                    border.color,
+                    surface,
+                );
+            }
         }
     }
 }

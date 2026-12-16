@@ -158,8 +158,8 @@ fn bound_background_updates_patch_only_the_containers_paint_slot() {
     let work = runtime.frame_work();
     assert!(runtime.frame_stats().layout_skipped);
     assert_eq!(work.text_nodes_checked, 0);
-    assert_eq!(work.tree_nodes_visited, 1);
-    assert_eq!(work.tree_scene_ops_emitted, 1);
+    assert_eq!(work.tree_nodes_visited, 0);
+    assert_eq!(work.tree_scene_ops_emitted, 0);
     assert_eq!(work.scene_items_reconciled, 1);
     let expected: Vec<_> = runtime
         .scene()

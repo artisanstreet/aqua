@@ -823,3 +823,257 @@ fn select_typeahead_matches_unicode_case_and_cycles_repeated_characters() {
     }
     assert_eq!(*changes.borrow(), vec![0, 1, 0]);
 }
+
+fn relative_luminance(color: aqua_core::Oklch) -> f32 {
+    let [r, g, b, _] = color.to_srgb8();
+    let [rl, gl, bl] = aqua_core::color::srgb8_to_linear([r, g, b]);
+    0.2126 * rl + 0.7152 * gl + 0.0722 * bl
+}
+
+fn contrast_ratio(a: aqua_core::Oklch, b: aqua_core::Oklch) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (lighter, darker) = if la >= lb { (la, lb) } else { (lb, la) };
+    (lighter + 0.05) / (darker + 0.05)
+}
+
+fn open_select_popup(runtime: &mut Runtime, owner: NodeId) -> NodeId {
+    runtime.tree_mut().set_focused(Some(owner));
+    runtime.handle_input(&key(NamedKey::Enter));
+    runtime.build_frame().unwrap();
+    assert!(runtime.tree().select_options(owner).unwrap().is_open());
+    runtime
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|node| runtime.tree().get(*node).unwrap().semantics.role == aqua_core::Role::Menu)
+        .expect("opened select menu popup")
+}
+
+#[test]
+fn default_dropdown_and_select_popup_meet_wcag_contrast() {
+    let mut runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![
+                SelectOption::new("a", "Alpha"),
+                SelectOption::new("b", "Beta"),
+            ])
+            .selected(0)
+            .build(),
+    );
+    let owner = runtime.tree().root().unwrap();
+    let trigger_fill = runtime
+        .tree()
+        .get(owner)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("default dropdown fill");
+    let trigger_text_node = runtime.tree().get(owner).unwrap().children[0];
+    let NodeKind::Text(trigger_text) = &runtime.tree().get(trigger_text_node).unwrap().kind else {
+        panic!("expected dropdown label text");
+    };
+    assert!(contrast_ratio(trigger_text.color, trigger_fill) >= 4.5);
+
+    let menu = open_select_popup(&mut runtime, owner);
+    let menu_bg = runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("menu background");
+    let item = runtime.tree().get(menu).unwrap().children[0];
+    let focus_ring = runtime
+        .tree()
+        .get(item)
+        .unwrap()
+        .paint()
+        .focus_ring
+        .expect("menu item focus ring");
+    let item_label_node = runtime.tree().get(item).unwrap().children[0];
+    let NodeKind::Text(item_label) = &runtime.tree().get(item_label_node).unwrap().kind else {
+        panic!("expected menu item label text");
+    };
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+    assert!(contrast_ratio(focus_ring.color, menu_bg) >= 3.0);
+}
+
+#[test]
+fn select_popup_contrast_fallback_and_edge_cases() {
+    // 1. Light trigger background without text color override falls back to black text + focus ring.
+    let mut light_runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .selected(0)
+            .style(Style::new().background(aqua_core::Oklch::WHITE))
+            .build(),
+    );
+    let owner = light_runtime.tree().root().unwrap();
+    let menu = open_select_popup(&mut light_runtime, owner);
+    let menu_bg = light_runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .unwrap();
+    assert_eq!(menu_bg, aqua_core::Oklch::WHITE);
+    let item = light_runtime.tree().get(menu).unwrap().children[0];
+    let focus_ring = light_runtime
+        .tree()
+        .get(item)
+        .unwrap()
+        .paint()
+        .focus_ring
+        .unwrap();
+    let NodeKind::Text(item_label) = &light_runtime
+        .tree()
+        .get(light_runtime.tree().get(item).unwrap().children[0])
+        .unwrap()
+        .kind
+    else {
+        panic!("expected menu item label text");
+    };
+    assert_eq!(item_label.color, aqua_core::Oklch::BLACK);
+    assert_eq!(focus_ring.color, aqua_core::Oklch::BLACK);
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+    assert!(contrast_ratio(focus_ring.color, menu_bg) >= 3.0);
+
+    // 2. Semi-transparent trigger background falls back to the opaque dark surface.
+    let mut translucent_runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .selected(0)
+            .style(Style::new().background(aqua_core::Oklch::WHITE.with_alpha(0.5)))
+            .build(),
+    );
+    let owner = translucent_runtime.tree().root().unwrap();
+    let menu = open_select_popup(&mut translucent_runtime, owner);
+    let menu_bg = translucent_runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .unwrap();
+    assert_eq!(menu_bg, aqua_core::Oklch::new(0.24, 0.008, 255.0));
+    assert_eq!(menu_bg.alpha, 1.0);
+    let item = translucent_runtime.tree().get(menu).unwrap().children[0];
+    let NodeKind::Text(item_label) = &translucent_runtime
+        .tree()
+        .get(translucent_runtime.tree().get(item).unwrap().children[0])
+        .unwrap()
+        .kind
+    else {
+        panic!("expected menu item label text");
+    };
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+
+    // 3. Accessible custom text color (>= 4.5:1) is preserved untouched.
+    let custom_text = aqua_core::Oklch::new(0.92, 0.12, 95.0);
+    let mut custom_runtime = mounted(
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .selected(0)
+            .style(Style::new().text_color(custom_text))
+            .build(),
+    );
+    let owner = custom_runtime.tree().root().unwrap();
+    let menu = open_select_popup(&mut custom_runtime, owner);
+    let menu_bg = custom_runtime
+        .tree()
+        .get(menu)
+        .unwrap()
+        .paint()
+        .fill
+        .unwrap();
+    let item = custom_runtime.tree().get(menu).unwrap().children[0];
+    let focus_ring = custom_runtime
+        .tree()
+        .get(item)
+        .unwrap()
+        .paint()
+        .focus_ring
+        .unwrap();
+    let NodeKind::Text(item_label) = &custom_runtime
+        .tree()
+        .get(custom_runtime.tree().get(item).unwrap().children[0])
+        .unwrap()
+        .kind
+    else {
+        panic!("expected menu item label text");
+    };
+    assert_eq!(item_label.color, custom_text);
+    assert_eq!(focus_ring.color, custom_text);
+    assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
+}
+
+#[test]
+fn default_checkbox_and_slider_meet_non_text_contrast_and_keep_accessible_names() {
+    let mut runtime = mounted(
+        ui::Container::column()
+            .child(ui::Checkbox::new("Agree").checked(true).build())
+            .child(ui::Slider::new(0.5).build())
+            .build(),
+    );
+    let snapshot = runtime.tree().emit_semantics();
+    let checkbox_sem = snapshot
+        .iter()
+        .find(|node| node.role == aqua_core::Role::Checkbox)
+        .expect("checkbox semantic node");
+    assert_eq!(checkbox_sem.label, "Agree");
+    let slider_sem = snapshot
+        .iter()
+        .find(|node| node.role == aqua_core::Role::Slider)
+        .expect("slider semantic node");
+
+    let checkbox_indicator = runtime.tree().get(checkbox_sem.node).unwrap().children[0];
+    let checked_fill = runtime
+        .tree()
+        .get(checkbox_indicator)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("checked checkbox indicator fill");
+    assert!(contrast_ratio(checked_fill, aqua_core::Oklch::WHITE) >= 3.0);
+    assert!(contrast_ratio(checked_fill, aqua_core::Oklch::BLACK) >= 3.0);
+    let checkmark_node = runtime.tree().get(checkbox_indicator).unwrap().children[0];
+    let scene = runtime.tree_mut().emit_scene();
+    let checkmark_color = scene
+        .iter()
+        .find_map(|(node, item)| {
+            if *node != checkmark_node {
+                return None;
+            }
+            match item {
+                aqua_core::DisplayItem::Vector {
+                    source: aqua_core::vector::VectorSource::Drawing(drawing),
+                    ..
+                } => match drawing.paths.first()?.stroke.as_ref()?.brush {
+                    aqua_core::vector::Brush::Solid(color) => Some(color),
+                    _ => None,
+                },
+                _ => None,
+            }
+        })
+        .expect("checked checkbox emits white checkmark vector");
+    assert_eq!(checkmark_color, aqua_core::Oklch::WHITE);
+    assert!(contrast_ratio(checkmark_color, checked_fill) >= 3.0);
+
+    let slider_track_paint = runtime.tree().get(slider_sem.node).unwrap().paint().clone();
+    let track_fill = slider_track_paint.fill.expect("slider track fill");
+    let track_border = slider_track_paint.border.expect("slider track border");
+    let bar_node = runtime.tree().get(slider_sem.node).unwrap().children[0];
+    let bar_fill = runtime
+        .tree()
+        .get(bar_node)
+        .unwrap()
+        .paint()
+        .fill
+        .expect("slider active bar fill");
+    assert!(contrast_ratio(track_border.color, aqua_core::Oklch::WHITE) >= 3.0);
+    assert!(contrast_ratio(track_border.color, aqua_core::Oklch::BLACK) >= 3.0);
+    assert!(contrast_ratio(bar_fill, track_fill) >= 3.0);
+    assert!(contrast_ratio(bar_fill, aqua_core::Oklch::WHITE) >= 3.0);
+}

@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use futures_lite::future;
+use futures_lite::{future, StreamExt};
 use zbus::message::Message;
 use zbus::zvariant::{OwnedValue, Value};
 
-use crate::bus::{spawn, spawn_stream, Listener, Signal};
+use crate::bus::{spawn, Listener, Signal};
 use crate::{Bus, Method, PortalError};
 
 pub use aqua_shell::notifications::{
@@ -209,9 +209,9 @@ fn dispatch(active: &Active, respond: &ResponseHandler, message: &Message) {
 }
 
 enum Command {
+    Signal(Message),
     Show(Notification),
     Withdraw(String),
-    #[cfg(feature = "testing")]
     Flush(std::sync::mpsc::Sender<Result<(), NotificationError>>),
 }
 
@@ -239,7 +239,7 @@ impl NotificationCenter {
     ) -> Result<Self, NotificationError> {
         let active: Active = Arc::new(Mutex::new(HashMap::new()));
         let routing = Arc::new(Mutex::new(Routing::Untried { first }));
-        let (commands, queue) = async_channel::unbounded();
+        let (commands, queue) = async_channel::bounded(ACTIVE_LIMIT * 2);
         let (listener, stopped) = Listener::channel();
 
         let worker_active = active.clone();
@@ -289,21 +289,26 @@ impl NotificationCenter {
         }
         self.commands
             .try_send(Command::Show(notification))
-            .map_err(|_| NotificationError::Native("notification worker stopped".to_owned()))
+            .map_err(|error| {
+                let message = error.to_string();
+                if let Command::Show(notification) = error.into_inner() {
+                    release_pending(&self.active, &notification.tag);
+                }
+                NotificationError::Native(message)
+            })
     }
 
     pub fn withdraw(&mut self, tag: &str) -> Result<(), NotificationError> {
         self.commands
             .try_send(Command::Withdraw(tag.to_owned()))
-            .map_err(|_| NotificationError::Native("notification worker stopped".to_owned()))
+            .map_err(|error| NotificationError::Native(error.to_string()))
     }
 
-    #[cfg(feature = "testing")]
     pub fn flush(&self, timeout: Duration) -> Result<(), NotificationError> {
         let (sender, receiver) = std::sync::mpsc::channel();
         self.commands
             .try_send(Command::Flush(sender))
-            .map_err(|_| NotificationError::Native("notification worker stopped".to_owned()))?;
+            .map_err(|error| NotificationError::Native(error.to_string()))?;
         receiver
             .recv_timeout(timeout)
             .map_err(|error| NotificationError::Native(error.to_string()))?
@@ -327,7 +332,7 @@ async fn run_center(
     queue: async_channel::Receiver<Command>,
     stopped: async_channel::Receiver<()>,
 ) {
-    let mut subscribed = false;
+    let mut signals = None;
     if let Some(Ok(connection)) = future::or(async { Some(bus.connection().await) }, async {
         let _ = stopped.recv().await;
         None
@@ -343,14 +348,7 @@ async fn run_center(
         )
         .await
         {
-            Some(Ok(stream)) => {
-                subscribed = true;
-                let shared = active.clone();
-                let respond = response.clone();
-                spawn_stream(stream, stopped.clone(), move |message| {
-                    dispatch(&shared, &respond, message);
-                });
-            }
+            Some(Ok(stream)) => signals = Some(stream),
             Some(Err(error)) => {
                 eprintln!("aqua: notification actions are not followed: {error}");
             }
@@ -367,34 +365,43 @@ async fn run_center(
         markup: None,
         active,
     };
-    #[cfg(feature = "testing")]
     let mut last_result: Result<(), NotificationError> = Ok(());
 
-    while let Some(Ok(command)) = future::or(async { Some(queue.recv().await) }, async {
-        let _ = stopped.recv().await;
-        None
-    })
-    .await
-    {
-        if !subscribed
+    loop {
+        let next = async {
+            if let Some(stream) = signals.as_mut() {
+                match stream.next().await {
+                    Some(Ok(message)) => return Some(Command::Signal(message)),
+                    Some(Err(_)) | None => signals = None,
+                }
+            }
+            future::pending().await
+        };
+        let Some(command) = future::or(
+            async {
+                let _ = stopped.recv().await;
+                None
+            },
+            future::or(next, async { queue.recv().await.ok() }),
+        )
+        .await
+        else {
+            break;
+        };
+        if signals.is_none()
             && let Ok(connection) = worker.bus.connection().await
             && let Ok(stream) = Bus::subscribe(&connection, SIGNALS).await
         {
-            subscribed = true;
-            let shared = worker.active.clone();
-            let respond = response.clone();
-            spawn_stream(stream, stopped.clone(), move |message| {
-                dispatch(&shared, &respond, message);
-            });
+            signals = Some(stream);
         }
         match command {
+            Command::Signal(message) => dispatch(&worker.active, &response, &message),
             Command::Show(notification) => {
                 let result = worker.show(notification).await;
                 if let Err(error) = &result {
                     eprintln!("aqua: notification delivery failed: {error}");
                 }
-                #[cfg(feature = "testing")]
-                {
+                if last_result.is_ok() {
                     last_result = result;
                 }
             }
@@ -403,12 +410,10 @@ async fn run_center(
                 if let Err(error) = &result {
                     eprintln!("aqua: notification withdraw failed: {error}");
                 }
-                #[cfg(feature = "testing")]
-                {
+                if last_result.is_ok() {
                     last_result = result;
                 }
             }
-            #[cfg(feature = "testing")]
             Command::Flush(sender) => {
                 let _ = sender.send(std::mem::replace(&mut last_result, Ok(())));
             }

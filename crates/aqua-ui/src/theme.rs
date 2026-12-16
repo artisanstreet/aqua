@@ -36,6 +36,12 @@ impl ControlTheme {
     pub const fn ring(self) -> Oklch {
         self.tone(0.708, 0.556)
     }
+    pub const fn focus_ring(self) -> Border {
+        Border {
+            width: 3.0,
+            color: self.ring().with_alpha(0.5),
+        }
+    }
     pub const fn primary(self) -> Oklch {
         self.tone(0.205, 0.922)
     }
@@ -99,6 +105,10 @@ impl Part {
 }
 
 impl Skin {
+    pub(crate) fn is_checkbox(self) -> bool {
+        self.part == Part::Label
+    }
+
     pub(crate) fn interactive(self) -> bool {
         matches!(
             self.part,
@@ -156,12 +166,6 @@ impl Skin {
 
     pub(crate) fn apply(self, theme: ControlTheme, paint: &mut Paint) {
         use Part::*;
-        if self.part == Option && self.fill {
-            paint.focus_ring = crate::style::FocusRing::Custom(Border {
-                width: 1.5,
-                color: theme.foreground(),
-            });
-        }
         if self.fill {
             paint.fill = match self.part {
                 Button | Check(true) | Progress => Some(theme.primary()),
@@ -208,6 +212,9 @@ impl UiTree {
             return;
         }
         self.control_theme = theme;
+        if let Some(focused) = self.focused() {
+            self.touch_paint(focused);
+        }
         let entries: Vec<_> = self
             .control_skins
             .iter()

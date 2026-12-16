@@ -138,34 +138,11 @@ pub struct Border {
     pub color: Oklch,
 }
 
-/// Default outer stroke for the two-color fallback focus ring (WCAG C40).
-///
-/// Paired with [`DEFAULT_FOCUS_RING_INNER`] so the focus indicator maintains at
-/// least a 3:1 contrast ratio on both light and dark backgrounds.
-pub const DEFAULT_FOCUS_RING_OUTER: Border = Border {
-    width: 2.0,
-    color: Oklch::new(0.18, 0.03, 260.0),
-};
-
-/// Default inner halo for the two-color fallback focus ring (WCAG C40).
-pub const DEFAULT_FOCUS_RING_INNER: Border = Border {
-    width: 1.0,
-    color: Oklch::new(0.98, 0.005, 260.0),
-};
-
-/// Policy for rendering a node's focus indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum FocusRing {
-    /// Draw the default two-color fallback focus ring when keyboard focus is visible.
     #[default]
     Auto,
-    /// Draw an author-supplied focus ring instead of the default fallback.
     Custom(Border),
-    /// Explicitly suppress the default focus ring.
-    ///
-    /// To avoid WCAG 2.2 Failure F78, only suppress the focus ring when an
-    /// alternative visible focus indicator is provided via `focus_visible_style`
-    /// (WCAG Technique G195).
     None,
 }
 

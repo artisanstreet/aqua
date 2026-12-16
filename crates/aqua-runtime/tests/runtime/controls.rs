@@ -1123,6 +1123,7 @@ fn open_select_popup(runtime: &mut Runtime, owner: NodeId) -> NodeId {
 fn switching_themes_preserves_authored_colors_and_font_families() {
     use aqua_text::{FontFamily, TextStyle};
     use aqua_ui::theme::ControlTheme;
+    let accent = aqua_core::Oklch::new(0.72, 0.1, 230.0);
     let family = FontFamily::Named("App Font".into());
     let style = TextStyle {
         families: vec![family.clone()],
@@ -1137,6 +1138,8 @@ fn switching_themes_preserves_authored_colors_and_font_families() {
                     .style(
                         Style::new()
                             .background(aqua_core::Oklch::BLACK)
+                            .border_of(1.0, accent)
+                            .focus_ring(1.5, accent)
                             .text_color(aqua_core::Oklch::WHITE),
                     )
                     .build(),
@@ -1158,15 +1161,18 @@ fn switching_themes_preserves_authored_colors_and_font_families() {
             };
             assert_eq!(label.text_style.families, [family.clone()]);
             assert_eq!(label.color, ink);
-            assert_eq!(
-                runtime
-                    .tree()
-                    .get(record.parent.unwrap())
-                    .unwrap()
-                    .paint()
-                    .fill,
-                Some(fill)
-            );
+            let paint = runtime.tree().get(record.parent.unwrap()).unwrap().paint();
+            assert_eq!(paint.fill, Some(fill));
+            if node == custom {
+                assert_eq!(paint.border.unwrap().color, accent);
+                assert_eq!(
+                    paint.focus_ring,
+                    aqua_ui::style::FocusRing::Custom(aqua_ui::style::Border {
+                        width: 1.5,
+                        color: accent
+                    })
+                );
+            }
         }
     }
 }
@@ -1207,17 +1213,16 @@ fn default_dropdown_and_select_popup_meet_wcag_contrast() {
         .fill
         .expect("menu background");
     let item = runtime.tree().get(menu).unwrap().children[0];
-    let aqua_ui::style::FocusRing::Custom(focus_ring) =
-        runtime.tree().get(item).unwrap().paint().focus_ring
-    else {
-        panic!("missing menu focus ring")
-    };
+    assert_eq!(runtime.tree().focused(), Some(item));
+    assert_eq!(
+        runtime.tree().get(item).unwrap().paint().fill,
+        Some(runtime.tree().control_theme().muted())
+    );
     let item_label_node = runtime.tree().get(item).unwrap().children[0];
     let NodeKind::Text(item_label) = &runtime.tree().get(item_label_node).unwrap().kind else {
         panic!("expected menu item label text");
     };
     assert!(contrast_ratio(item_label.color, menu_bg) >= 4.5);
-    assert!(contrast_ratio(focus_ring.color, menu_bg) >= 3.0);
     let theme = aqua_ui::theme::ControlTheme::Light;
     runtime.tree_mut().set_control_theme(theme);
     runtime.build_frame().unwrap();

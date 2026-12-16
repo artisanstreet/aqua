@@ -10,7 +10,7 @@ use aqua_text::layout::LaidOut;
 
 pub const SLACK: f32 = 128.0;
 pub const MIN_COMMANDS: usize = 16;
-const ENTRY_LIMIT: usize = 16;
+const ENTRY_LIMIT: usize = 256;
 const BYTES_LIMIT: usize = 4 << 20;
 const EDGE_PAD: f32 = 2.0;
 const SHADOW_SIGMAS: f32 = 3.0;
@@ -235,6 +235,10 @@ pub fn replay(
     dy: f32,
     region: Option<Rect>,
 ) -> u32 {
+    if dx == 0.0 && dy == 0.0 && region.is_none() {
+        out.extend(commands.iter().cloned());
+        return 0;
+    }
     let mut dropped = 0;
     let hidden = |rect: Rect, pad: f32| region.is_some_and(|region| outside(rect, region, pad));
     for command in commands {

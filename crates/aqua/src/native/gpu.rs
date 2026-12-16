@@ -677,6 +677,10 @@ impl WindowHandle {
         }
     }
 
+    fn incremental_present(&self) -> bool {
+        self.hub.backend.borrow().incremental_present()
+    }
+
     fn sharers(&self) -> usize {
         Rc::strong_count(&self.hub)
     }
@@ -1106,7 +1110,11 @@ fn window_frames(
     let mut saver = PipelineCacheSaver::default();
     GpuFrames::new(handle, surface, extent, lowering, externals, stats)
         .with_hint(PresentHint::Vsync)
-        .with_damage_if(damage, runs, |backend| backend.driver().is_some())
+        .with_damage_if(damage, runs, |backend| {
+            backend
+                .driver()
+                .is_some_and(WindowHandle::incremental_present)
+        })
         .with_repaint_probe(|backend, surface, damage| backend.repaint_bounds(surface, damage))
         .with_idle_release(WindowDevice::release_idle)
         .with_pressure(|backend| backend.driver().is_some_and(WindowHandle::service_budget))

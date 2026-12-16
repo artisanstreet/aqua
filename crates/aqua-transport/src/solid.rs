@@ -43,6 +43,21 @@ impl Solids {
         if scene.is_empty() {
             return None;
         }
+        let all_solid = scene.ordered().all(|(_, item)| {
+            matches!(
+                item,
+                DisplayItem::Rect {
+                    radius: 0.0,
+                    border_width: 0.0,
+                    border_color,
+                    shadow: None,
+                    ..
+                } if border_color.alpha == 0.0
+            ) || matches!(item, DisplayItem::SrgbaRect { .. })
+        });
+        if !all_solid {
+            return None;
+        }
         let mut instances = Vec::with_capacity(scene.len());
         let mut slots = Vec::new();
         for (node, item) in scene.ordered() {

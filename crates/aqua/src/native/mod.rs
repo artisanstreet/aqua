@@ -41,7 +41,18 @@ pub use priority::{opt_out_of_throttling, raise_thread_priority};
 #[cfg(not(windows))]
 pub fn opt_out_of_throttling() {}
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn raise_thread_priority() {
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    unsafe {
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn raise_thread_priority() {}
 
 #[cfg(target_os = "macos")]

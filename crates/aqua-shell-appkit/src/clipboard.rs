@@ -100,30 +100,39 @@ fn tiff_as_png(tiff: &NSData) -> Result<Vec<u8>, ClipboardError> {
 }
 
 pub struct SystemClipboard {
-    board: Retained<NSPasteboard>,
+    name: PasteboardName,
+    board: Option<Retained<NSPasteboard>>,
 }
 
 impl SystemClipboard {
     pub fn open(name: &PasteboardName) -> SystemClipboard {
-        SystemClipboard { board: open(name) }
+        SystemClipboard {
+            name: name.clone(),
+            board: None,
+        }
     }
 
-    fn replace(&self) {
-        self.board.clearContents();
+    fn board(&mut self) -> &NSPasteboard {
+        let name = &self.name;
+        self.board.get_or_insert_with(|| open(name))
+    }
+
+    fn replace(&mut self) {
+        self.board().clearContents();
     }
 }
 
 impl Clipboard for SystemClipboard {
     fn get_text(&mut self) -> Result<Option<String>, ClipboardError> {
         Ok(self
-            .board
+            .board()
             .stringForType(unsafe { NSPasteboardTypeString })
             .map(|text| text.to_string()))
     }
 
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError> {
         self.replace();
-        self.board
+        self.board()
             .setString_forType(&NSString::from_str(&text), unsafe {
                 NSPasteboardTypeString
             })
@@ -139,14 +148,12 @@ impl Clipboard for SystemClipboard {
     fn get_image(&mut self) -> Result<Option<ClipboardImage>, ClipboardError> {
         let png = unsafe { NSPasteboardTypePNG };
         let tiff = unsafe { NSPasteboardTypeTIFF };
-        let offered = self
-            .board
-            .availableTypeFromArray(&NSArray::from_slice(&[png, tiff]));
+        let board = self.board();
+        let offered = board.availableTypeFromArray(&NSArray::from_slice(&[png, tiff]));
         let bytes = match offered {
             None => return Ok(None),
-            Some(kind) if &*kind == png => self.board.dataForType(png).map(|data| data.to_vec()),
-            Some(_) => self
-                .board
+            Some(kind) if &*kind == png => board.dataForType(png).map(|data| data.to_vec()),
+            Some(_) => board
                 .dataForType(tiff)
                 .map(|data| tiff_as_png(&data))
                 .transpose()?,
@@ -157,7 +164,7 @@ impl Clipboard for SystemClipboard {
     fn set_image(&mut self, image: ClipboardImage) -> Result<(), ClipboardError> {
         let png = encode_png(&image)?;
         self.replace();
-        self.board
+        self.board()
             .setData_forType(Some(&NSData::with_bytes(&png)), unsafe {
                 NSPasteboardTypePNG
             })
@@ -166,7 +173,7 @@ impl Clipboard for SystemClipboard {
     }
 
     fn get_files(&mut self) -> Result<Option<Vec<PathBuf>>, ClipboardError> {
-        let paths = file_paths(&self.board);
+        let paths = file_paths(self.board());
         Ok((!paths.is_empty()).then_some(paths))
     }
 
@@ -179,7 +186,7 @@ impl Clipboard for SystemClipboard {
             .iter()
             .map(|path| ProtocolObject::from_retained(file_url(path)))
             .collect();
-        self.board
+        self.board()
             .writeObjects(&NSArray::from_retained_slice(&urls))
             .then_some(())
             .ok_or_else(|| os("take the file URLs"))

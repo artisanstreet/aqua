@@ -53,7 +53,10 @@ define_class!(
         #[unsafe(method(applicationDidFinishLaunching:))]
         #[allow(deprecated)]
         fn did_finish_launching(&self, _notification: &NSNotification) {
-            shared(MainThreadMarker::from(self)).activateIgnoringOtherApps(true);
+            let mtm = MainThreadMarker::from(self);
+            let app = shared(mtm);
+            install_menu(mtm, &app);
+            app.activateIgnoringOtherApps(true);
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
@@ -237,7 +240,6 @@ pub(crate) fn ensure(mtm: MainThreadMarker) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let delegate = AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    install_menu(mtm, &app);
     DELEGATE.set(Some(delegate));
     crate::looping::install(mtm);
 }

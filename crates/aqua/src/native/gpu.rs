@@ -1254,7 +1254,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
-                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
+                startup_trim_at: Some(WallInstant::now() + Duration::from_millis(500)),
             };
             Ok(Box::new(target) as Box<dyn FrameTarget>)
         })
@@ -1335,7 +1335,7 @@ pub fn factory(
                 announced: false,
                 viewport: None,
                 settle_at: None,
-                startup_trim_at: Some(WallInstant::now() + Duration::from_secs(3)),
+                startup_trim_at: Some(WallInstant::now() + Duration::from_millis(500)),
             };
             Ok(Box::new(target) as Box<dyn FrameTarget>)
         })

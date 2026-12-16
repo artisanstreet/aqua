@@ -293,3 +293,20 @@ fn high_fanout_mount_and_individual_disposal_returns_to_baseline() {
     set_shared.set(3);
     assert_eq!(*hits.borrow(), 0);
 }
+
+#[test]
+fn removing_a_sibling_preserves_child_cleanup_order() {
+    let rt = Runtime::new();
+    let parent = rt.create_scope();
+    let first = parent.child();
+    let order = Rc::new(RefCell::new(Vec::new()));
+    for index in 1..5 {
+        let output = order.clone();
+        parent
+            .child()
+            .on_cleanup(move || output.borrow_mut().push(index));
+    }
+    first.dispose();
+    parent.dispose();
+    assert_eq!(*order.borrow(), [1, 2, 3, 4]);
+}

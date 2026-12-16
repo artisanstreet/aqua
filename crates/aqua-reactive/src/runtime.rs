@@ -977,6 +977,8 @@ impl Scope {
             }
             (rec.members.take(), rec.children.take(), cleanups)
         };
+        let mut children = children;
+        children.sort_unstable();
         for child in children {
             Scope {
                 graph: self.graph.clone(),

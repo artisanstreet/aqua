@@ -18,4 +18,8 @@ pub mod prefs {
     pub fn click_settings() -> ClickSettings {
         aqua_shell_appkit::prefs::click_settings()
     }
+
+    pub fn take_changed() -> bool {
+        aqua_shell_appkit::prefs::take_changed()
+    }
 }

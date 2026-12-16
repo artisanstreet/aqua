@@ -1392,6 +1392,7 @@ impl Runtime {
             let _span = probe::span(Phase::Text);
             self.sync_text_runs();
         }
+        aqua_layout::clear_measured_layouts();
         aqua_core::checkpoint::reach();
         let focused_scroll = |runtime: &Self| {
             runtime
@@ -1727,11 +1728,27 @@ impl Runtime {
             self.tree
                 .trace_work(id, aqua_ui::program::WorkStage::TextShaped);
             let build = || {
+                let srgb = self.color_profile == aqua_core::ColorProfile::EncodedSrgb;
+                if !masked && overflow.is_none() && wrap == multiline {
+                    let measurer = aqua_layout::ProfiledMeasurer {
+                        fonts: self.fonts.clone(),
+                        scale: self.scale,
+                        rounded_line_height: srgb,
+                        pixel_wrap: srgb,
+                    };
+                    if let Some(layout) = measurer.take_measured_layout(
+                        &text,
+                        &style,
+                        &spans,
+                        if wrap { Some(width.max(0.0)) } else { None },
+                        multiline,
+                    ) {
+                        return layout;
+                    }
+                }
                 let mut layout = TextLayout::new();
-                layout.set_rounded_line_height(
-                    self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
-                );
-                layout.set_pixel_wrap(self.color_profile == aqua_core::ColorProfile::EncodedSrgb);
+                layout.set_rounded_line_height(srgb);
+                layout.set_pixel_wrap(srgb);
                 match spans.is_empty() {
                     true => layout.set_text(&text, &style),
                     false => layout.set_spans(spans.clone()),

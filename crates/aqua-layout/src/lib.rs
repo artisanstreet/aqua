@@ -8,5 +8,6 @@ pub mod measure;
 
 pub use mapping::to_taffy;
 pub use measure::{
-    trim_measure_cache, NaiveMeasurer, ProfiledMeasurer, ShapedMeasurer, TextMeasurer,
+    clear_measured_layouts, trim_measure_cache, NaiveMeasurer, ProfiledMeasurer, ShapedMeasurer,
+    TextMeasurer,
 };

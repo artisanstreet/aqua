@@ -624,9 +624,13 @@ impl WindowBackend {
             FrameState::Rendered { drawable, command } => {
                 let in_flight = entry.in_flight();
                 entry.layer.watch(&drawable);
+                let min_duration = entry.interval().as_secs_f64() * 0.25;
                 match command {
                     Some((slot, command)) => {
-                        command.presentDrawable(drawable.as_drawable());
+                        command.presentDrawable_afterMinimumDuration(
+                            drawable.as_drawable(),
+                            min_duration,
+                        );
                         command.commit();
                         self.gpu.frames.track(slot, command);
                     }
@@ -636,7 +640,10 @@ impl WindowBackend {
                             .device
                             .command_buffer(PRESENT_LABEL)
                             .map_err(device_error)?;
-                        command.presentDrawable(drawable.as_drawable());
+                        command.presentDrawable_afterMinimumDuration(
+                            drawable.as_drawable(),
+                            min_duration,
+                        );
                         command.commit();
                     }
                 }

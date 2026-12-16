@@ -52,7 +52,18 @@ pub fn raise_thread_priority() {
     }
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+pub fn raise_thread_priority() {
+    unsafe extern "C" {
+        fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+    }
+    const PRIO_PROCESS: i32 = 0;
+    unsafe {
+        setpriority(PRIO_PROCESS, 0, -5);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub fn raise_thread_priority() {}
 
 #[cfg(target_os = "macos")]

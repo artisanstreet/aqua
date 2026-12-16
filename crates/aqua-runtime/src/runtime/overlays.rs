@@ -38,6 +38,26 @@ impl fmt::Display for PopupError {
 
 impl std::error::Error for PopupError {}
 
+#[derive(Default, Clone, Copy)]
+pub(super) struct TooltipSources {
+    focus: bool,
+    pointer: bool,
+    portal: bool,
+}
+
+impl TooltipSources {
+    fn set(&mut self, trigger: TooltipTrigger, value: bool) {
+        match trigger {
+            TooltipTrigger::Pointer => self.pointer = value,
+            TooltipTrigger::Focus => self.focus = value,
+        }
+    }
+
+    fn active(self) -> bool {
+        self.focus || self.pointer || self.portal
+    }
+}
+
 #[derive(Default)]
 pub(super) enum TooltipState {
     #[default]
@@ -46,19 +66,19 @@ pub(super) enum TooltipState {
         owner: NodeId,
         show_at: f64,
         tooltip: aqua_ui::popup::Tooltip,
-        source: TooltipTrigger,
+        source: TooltipSources,
     },
     Open {
         owner: NodeId,
         overlay: OverlayId,
         root: NodeId,
-        source: TooltipTrigger,
+        source: TooltipSources,
     },
     Closing {
         owner: NodeId,
         overlay: OverlayId,
         root: NodeId,
-        source: TooltipTrigger,
+        source: TooltipSources,
         close_at: f64,
     },
 }
@@ -395,123 +415,105 @@ impl Runtime {
                     owner,
                     tooltip,
                     trigger,
-                } => match std::mem::take(&mut self.tooltip_state) {
+                } => match &mut self.tooltip_state {
+                    TooltipState::Armed {
+                        owner: current,
+                        source,
+                        ..
+                    }
+                    | TooltipState::Open {
+                        owner: current,
+                        source,
+                        ..
+                    } if *current == owner => source.set(trigger, true),
                     TooltipState::Closing {
                         owner: current,
                         overlay,
                         root,
                         source,
                         ..
-                    } if current == owner => {
+                    } if *current == owner => {
+                        source.set(trigger, true);
                         self.tooltip_state = TooltipState::Open {
-                            owner: current,
-                            overlay,
-                            root,
-                            source,
+                            owner,
+                            overlay: *overlay,
+                            root: *root,
+                            source: *source,
                         };
                     }
-                    state @ TooltipState::Open { owner: current, .. }
-                    | state @ TooltipState::Armed { owner: current, .. }
-                        if current == owner =>
-                    {
-                        self.tooltip_state = state;
-                    }
-                    previous => {
-                        self.tooltip_state = previous;
+                    _ => {
                         self.dismiss_tooltip();
                         let delay = if tooltip.delay.is_finite() {
                             tooltip.delay.max(0.0)
                         } else {
                             0.5
                         };
+                        let mut source = TooltipSources::default();
+                        source.set(trigger, true);
                         self.tooltip_state = TooltipState::Armed {
                             owner,
                             show_at: self.clock + delay,
                             tooltip,
-                            source: trigger,
+                            source,
                         };
                     }
                 },
-                ControlRequest::HideTooltip { owner, trigger } => match self.tooltip_state {
+                ControlRequest::HideTooltip { owner, trigger } => match &mut self.tooltip_state {
                     TooltipState::Armed {
                         owner: current,
                         source,
                         ..
-                    } if current == owner
-                        && (trigger == TooltipTrigger::Pointer
-                            || source == TooltipTrigger::Focus) =>
-                    {
-                        self.tooltip_state = TooltipState::Idle;
                     }
-                    TooltipState::Open {
-                        owner: current,
-                        overlay,
-                        root,
-                        source,
-                    } if current == owner => match trigger {
-                        TooltipTrigger::Focus if source == TooltipTrigger::Focus => {
-                            self.dismiss_tooltip();
-                        }
-                        TooltipTrigger::Pointer => {
-                            self.tooltip_state = TooltipState::Closing {
-                                owner: current,
-                                overlay,
-                                root,
-                                source,
-                                close_at: self.clock + TOOLTIP_CLOSE_GRACE,
-                            };
-                        }
-                        TooltipTrigger::Focus => {}
-                    },
-                    TooltipState::Closing {
+                    | TooltipState::Open {
                         owner: current,
                         source,
                         ..
-                    } if current == owner
-                        && trigger == TooltipTrigger::Focus
-                        && source == TooltipTrigger::Focus =>
-                    {
-                        self.dismiss_tooltip();
+                    } if *current == owner => {
+                        source.set(trigger, false);
+                        if !source.active() {
+                            self.finish_tooltip_trigger(trigger);
+                        }
                     }
                     _ => {}
                 },
-                ControlRequest::TooltipPortalEnter { owner } => {
-                    if let TooltipState::Closing {
+                ControlRequest::TooltipPortalEnter { owner } => match &mut self.tooltip_state {
+                    TooltipState::Closing {
                         owner: current,
                         overlay,
                         root,
                         source,
                         ..
-                    } = self.tooltip_state
-                        && current == owner
-                    {
-                        self.tooltip_state = TooltipState::Open {
-                            owner: current,
-                            overlay,
-                            root,
-                            source,
-                        };
                     }
-                }
-                ControlRequest::TooltipPortalLeave { owner } => {
-                    if let TooltipState::Open {
+                    | TooltipState::Open {
                         owner: current,
                         overlay,
                         root,
                         source,
-                    } = self.tooltip_state
-                        && current == owner
-                    {
-                        self.tooltip_state = TooltipState::Closing {
-                            owner: current,
-                            overlay,
-                            root,
-                            source,
-                            close_at: self.clock + TOOLTIP_CLOSE_GRACE,
+                    } if *current == owner => {
+                        source.portal = true;
+                        self.tooltip_state = TooltipState::Open {
+                            owner,
+                            overlay: *overlay,
+                            root: *root,
+                            source: *source,
                         };
                     }
+                    _ => {}
+                },
+                ControlRequest::TooltipPortalLeave { owner } => {
+                    if let TooltipState::Open {
+                        owner: current,
+                        source,
+                        ..
+                    } = &mut self.tooltip_state
+                        && *current == owner
+                    {
+                        source.portal = false;
+                        if !source.active() {
+                            self.finish_tooltip_trigger(TooltipTrigger::Pointer);
+                        }
+                    }
                 }
-
                 ControlRequest::OpenSelect { owner } => {
                     if self.select_popups.contains_key(&owner) {
                         continue;
@@ -648,6 +650,27 @@ impl Runtime {
         }
     }
 
+    fn finish_tooltip_trigger(&mut self, trigger: TooltipTrigger) {
+        if trigger == TooltipTrigger::Pointer
+            && let TooltipState::Open {
+                owner,
+                overlay,
+                root,
+                source,
+            } = self.tooltip_state
+        {
+            self.tooltip_state = TooltipState::Closing {
+                owner,
+                overlay,
+                root,
+                source,
+                close_at: self.clock + TOOLTIP_CLOSE_GRACE,
+            };
+        } else {
+            self.dismiss_tooltip();
+        }
+    }
+
     fn advance_tooltip(&mut self) {
         match &self.tooltip_state {
             TooltipState::Armed { show_at, .. } if *show_at <= self.clock => {
@@ -664,7 +687,7 @@ impl Runtime {
                     && !self.tree.is_disabled(owner)
                     && self.host.input_allowed(&self.tree, owner)
                 {
-                    let pointer = (source == TooltipTrigger::Pointer && tooltip.pointer_anchored)
+                    let pointer = (source.pointer && !source.focus && tooltip.pointer_anchored)
                         .then(|| self.tree.pointer_position())
                         .flatten();
                     let result = if let Some(pointer) = pointer {

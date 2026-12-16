@@ -443,8 +443,7 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
                     .build()
             }),
     );
-    let owner = runtime.tree().root().unwrap();
-    runtime.tree_mut().set_focused(Some(owner));
+    let focus = runtime.tree().focused();
     runtime.advance_clock(1.0);
     runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
         contact: 0,
@@ -457,7 +456,7 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
     assert!(runtime.host().render_plan().is_empty());
     support::frame(&mut runtime, 1.6);
     assert!(!runtime.host().render_plan().is_empty());
-    assert_eq!(runtime.tree().focused(), Some(owner));
+    assert_eq!(runtime.tree().focused(), focus);
     runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
         contact: 0,
         kind: PointerKind::Mouse,
@@ -550,7 +549,17 @@ fn keyboard_focus_opens_tooltip_anchored_to_trigger_preserves_focus_callback_and
         .expect("trigger semantic node should be present");
     assert_eq!(trigger_sem.described_by, vec![tooltip_sem.node]);
 
-    // Moving focus away closes immediately and clears described_by.
+    for position in [Point::new(5.0, 8.0), Point::new(400.0, 300.0)] {
+        runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
+            contact: 0,
+            kind: PointerKind::Mouse,
+            position,
+            buttons: 0,
+        }));
+    }
+    support::frame(&mut runtime, 1.95);
+    assert_eq!(runtime.host().render_plan().len(), 1);
+
     runtime.handle_input(&key(NamedKey::Tab));
     assert_eq!(runtime.tree().focused(), Some(next_button));
     assert_eq!(*focus_events.borrow(), vec![true, false]);

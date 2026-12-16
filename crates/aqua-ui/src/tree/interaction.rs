@@ -846,6 +846,7 @@ impl super::UiTree {
                                 && entry.semantics.expanded != value
                             {
                                 entry.semantics.expanded = value;
+                                self.bump_semantics_version();
                                 self.touch_paint(node);
                             }
                         }
@@ -854,6 +855,7 @@ impl super::UiTree {
                                 && entry.semantics.level != value
                             {
                                 entry.semantics.level = value;
+                                self.bump_semantics_version();
                                 self.touch_paint(node);
                             }
                         }
@@ -862,6 +864,7 @@ impl super::UiTree {
                                 && entry.semantics.checked != value
                             {
                                 entry.semantics.checked = value;
+                                self.bump_semantics_version();
                                 self.touch_paint(node);
                             }
                         }

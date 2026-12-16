@@ -1929,6 +1929,10 @@ impl UiTree {
         true
     }
 
+    pub(crate) fn bump_semantics_version(&mut self) {
+        self.semantics_version = self.semantics_version.wrapping_add(1);
+    }
+
     pub fn set_semantics(&mut self, id: NodeId, semantics: NodeSemantics) -> bool {
         let Some(record) = self.nodes.get_mut(id.raw()) else {
             return false;
@@ -1937,7 +1941,7 @@ impl UiTree {
             return false;
         }
         record.semantics = semantics;
-        self.semantics_version = self.semantics_version.wrapping_add(1);
+        self.bump_semantics_version();
         if self
             .focused
             .is_some_and(|focused| self.is_access_hidden(focused))
@@ -1994,7 +1998,7 @@ impl UiTree {
                 .retain(|scope| scope.node != node || scope.origin != origin),
             _ => return,
         }
-        self.semantics_version = self.semantics_version.wrapping_add(1);
+        self.bump_semantics_version();
         self.content_version += 1;
     }
 
@@ -2211,7 +2215,12 @@ impl UiTree {
                     NodeKind::Text(text) if !text.password => label = text.text().to_owned(),
                     _ if matches!(
                         rec.semantics.role,
-                        Role::Button | Role::Checkbox | Role::Tab | Role::MenuItem
+                        Role::Button
+                            | Role::Checkbox
+                            | Role::Tab
+                            | Role::MenuItem
+                            | Role::ComboBox
+                            | Role::Option
                     ) =>
                     {
                         let mut pending = rec.children.iter().rev().copied().collect::<Vec<_>>();
@@ -2267,6 +2276,42 @@ impl UiTree {
                         Some(crate::controls::Control::Select(control)) => Some(control.is_open()),
                         _ => None,
                     });
+            let level = self
+                .interaction_semantics(id)
+                .level
+                .or_else(|| match rec.semantics.role {
+                    Role::Heading(level) => Some(usize::from(level)),
+                    _ => None,
+                });
+            let node_active_descendant = match rec.control.as_deref() {
+                Some(crate::controls::Control::SelectPopup(_)) => {
+                    rec.children.iter().copied().find(|child| {
+                        self.access_child_visible(&gate, id, *child)
+                            && self
+                                .nodes
+                                .get(child.raw())
+                                .is_some_and(|record| record.semantics.active_descendant)
+                    })
+                }
+                Some(crate::controls::Control::Select(control)) if control.is_open() => {
+                    active_descendant.filter(|active| {
+                        self.nodes
+                            .get(active.raw())
+                            .and_then(|record| record.parent)
+                            .and_then(|parent| self.nodes.get(parent.raw()))
+                            .is_some_and(|parent| {
+                                matches!(
+                                    parent.control.as_deref(),
+                                    Some(crate::controls::Control::SelectPopup(owner))
+                                        if *owner == id
+                                )
+                            })
+                    })
+                }
+                _ => active_descendant
+                    .filter(|_| self.focused == Some(id))
+                    .filter(|active| *active != id),
+            };
             out.push(SemanticNode {
                 node: id,
                 role: rec.semantics.role,
@@ -2279,7 +2324,7 @@ impl UiTree {
                 value_text,
                 numeric_range,
                 expanded,
-                level: self.interaction_semantics(id).level,
+                level,
                 children: rec
                     .children
                     .iter()
@@ -2302,9 +2347,7 @@ impl UiTree {
                         y_max: f64::from(limit.y),
                     }
                 }),
-                active_descendant: active_descendant
-                    .filter(|_| self.focused == Some(id))
-                    .filter(|active| *active != id),
+                active_descendant: node_active_descendant,
             });
         }
         out

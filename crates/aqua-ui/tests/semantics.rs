@@ -257,4 +257,218 @@ mod scoped {
         assert_eq!(focus_next(&mut tree), Some(first));
         assert_eq!(focus_prev(&mut tree), Some(last));
     }
+
+    #[test]
+    fn checkbox_emits_checked_state_for_both_true_and_false() {
+        use aqua_ui::element::ui::Checkbox;
+
+        let runtime = Runtime::new();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        render(
+            &mut view,
+            &mut tree,
+            Container::new()
+                .child(Checkbox::builder().label("Enabled").checked(true).build())
+                .child(Checkbox::builder().label("Disabled").checked(false).build())
+                .build(),
+        );
+        let nodes = tree.emit_semantics();
+        let on = named(&nodes, "Enabled").unwrap();
+        assert_eq!(on.role, Role::Checkbox);
+        assert_eq!(on.checked, Some(true));
+        let off = named(&nodes, "Disabled").unwrap();
+        assert_eq!(off.role, Role::Checkbox);
+        assert_eq!(off.checked, Some(false));
+    }
+
+    #[test]
+    fn heading_role_derives_level_and_allows_explicit_override() {
+        let runtime = Runtime::new();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        render(
+            &mut view,
+            &mut tree,
+            Container::new()
+                .child(
+                    Text::builder()
+                        .arg("Section")
+                        .build()
+                        .role(Role::Heading(2)),
+                )
+                .child(
+                    Text::builder()
+                        .arg("Override")
+                        .build()
+                        .role(Role::Heading(2))
+                        .aria_level(4),
+                )
+                .build(),
+        );
+        let nodes = tree.emit_semantics();
+        let section = named(&nodes, "Section").unwrap();
+        assert_eq!(section.role, Role::Heading(2));
+        assert_eq!(section.level, Some(2));
+        let overridden = named(&nodes, "Override").unwrap();
+        assert_eq!(overridden.role, Role::Heading(2));
+        assert_eq!(overridden.level, Some(4));
+    }
+
+    #[test]
+    fn combobox_and_option_derive_labels_from_child_text() {
+        use aqua_ui::controls::SelectOption;
+        use aqua_ui::element::ui::Dropdown;
+
+        let runtime = Runtime::new();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        render(
+            &mut view,
+            &mut tree,
+            Container::new()
+                .child(
+                    Dropdown::new("Engine")
+                        .options(vec![SelectOption::new("a", "Alpha")])
+                        .selected(0)
+                        .build(),
+                )
+                .child(
+                    Container::new()
+                        .child(Text::builder().arg("Choice One").build())
+                        .build()
+                        .role(Role::Option),
+                )
+                .build(),
+        );
+        let nodes = tree.emit_semantics();
+        let combo = nodes
+            .iter()
+            .find(|node| node.role == Role::ComboBox)
+            .unwrap();
+        assert_eq!(combo.label, "Alpha");
+        let option = nodes.iter().find(|node| node.role == Role::Option).unwrap();
+        assert_eq!(option.label, "Choice One");
+    }
+
+    #[test]
+    fn interaction_semantics_mutations_bump_access_revision() {
+        use aqua_ui::tree::interaction::{InteractionCommand, InteractionSemantic};
+
+        let runtime = Runtime::new();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        render(
+            &mut view,
+            &mut tree,
+            Container::new()
+                .child(
+                    Container::new()
+                        .build()
+                        .role(Role::Checkbox)
+                        .aria_label("Toggle")
+                        .aria_checked(false)
+                        .aria_expanded(false)
+                        .aria_level(2),
+                )
+                .build(),
+        );
+        let node = named(&tree.emit_semantics(), "Toggle").unwrap().node;
+        for semantic in [
+            InteractionSemantic::Checked(Some(true)),
+            InteractionSemantic::Expanded(Some(true)),
+            InteractionSemantic::Level(Some(3)),
+        ] {
+            let before = tree.access_revision();
+            tree.command_sink()
+                .interaction(InteractionCommand::Semantics {
+                    node,
+                    value: semantic,
+                });
+            tree.drain_commands();
+            assert_ne!(tree.access_revision(), before);
+        }
+    }
+
+    #[test]
+    fn tabs_keyboard_navigation_skips_disabled_tabs_and_preserves_single_enabled_tab() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+        use aqua_ui::controls::{dispatch, Control};
+        use aqua_ui::element::ui::Tabs;
+
+        let key = |named: NamedKey| {
+            InputEvent::KeyDown(KeyEvent {
+                key: Key::Named(named),
+                modifiers: Modifiers::NONE,
+                repeat: false,
+            })
+        };
+
+        let runtime = Runtime::new();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        let selected = Rc::new(RefCell::new(Vec::new()));
+        let recorded = selected.clone();
+        render(
+            &mut view,
+            &mut tree,
+            Tabs::new()
+                .tabs(vec![
+                    "First".into(),
+                    "Second".into(),
+                    "Third".into(),
+                    "Fourth".into(),
+                ])
+                .on_select(move |index| recorded.borrow_mut().push(index))
+                .build(),
+        );
+        let tabs = tree
+            .traverse()
+            .into_iter()
+            .find(|node| matches!(tree.control(*node), Some(Control::Tabs(_))))
+            .unwrap();
+        let children = tree.get(tabs).unwrap().children.clone();
+        tree.get_mut(children[0]).unwrap().semantics.disabled = true;
+        tree.get_mut(children[2]).unwrap().semantics.disabled = true;
+        tree.get_mut(children[1]).unwrap().tab_index = 0;
+        tree.get_mut(children[0]).unwrap().tab_index = -1;
+        assert!(tree.set_focused(Some(children[1])));
+
+        let rev_before = tree.access_revision();
+        assert!(dispatch(&mut tree, &key(NamedKey::Right)));
+        assert_eq!(tree.focused(), Some(children[3]));
+        assert_eq!(tree.get(children[3]).unwrap().tab_index, 0);
+        assert_eq!(tree.get(children[1]).unwrap().tab_index, -1);
+        assert_ne!(tree.access_revision(), rev_before);
+
+        assert!(dispatch(&mut tree, &key(NamedKey::Home)));
+        assert_eq!(tree.focused(), Some(children[1]));
+        assert_eq!(tree.get(children[1]).unwrap().tab_index, 0);
+
+        assert!(dispatch(&mut tree, &key(NamedKey::End)));
+        assert_eq!(tree.focused(), Some(children[3]));
+        assert_eq!(tree.get(children[3]).unwrap().tab_index, 0);
+
+        assert!(dispatch(&mut tree, &key(NamedKey::Left)));
+        assert_eq!(tree.focused(), Some(children[1]));
+        assert_eq!(*selected.borrow(), vec![3, 1, 3, 1]);
+
+        // Disable the only other enabled tab so only children[1] remains enabled.
+        tree.get_mut(children[3]).unwrap().semantics.disabled = true;
+        selected.borrow_mut().clear();
+        for nav in [
+            NamedKey::Right,
+            NamedKey::Left,
+            NamedKey::Home,
+            NamedKey::End,
+        ] {
+            assert!(dispatch(&mut tree, &key(nav)));
+            assert_eq!(tree.focused(), Some(children[1]));
+            assert_eq!(tree.get(children[1]).unwrap().tab_index, 0);
+        }
+        assert!(selected.borrow().is_empty());
+    }
 }

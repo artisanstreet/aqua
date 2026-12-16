@@ -127,18 +127,31 @@ impl SelectControl {
     }
 
     fn next(&self, from: Option<usize>, forward: bool) -> Option<usize> {
-        let len = self.options.len();
-        let start = from.unwrap_or(if forward { len.saturating_sub(1) } else { 0 });
-        (1..=len)
-            .map(|offset| {
-                if forward {
-                    (start + offset) % len
-                } else {
-                    (start + len - offset % len) % len
-                }
-            })
-            .find(|index| !self.options[*index].disabled)
+        step_enabled(self.options.len(), from, forward, |index| {
+            !self.options[index].disabled
+        })
     }
+}
+
+fn step_enabled(
+    len: usize,
+    from: Option<usize>,
+    forward: bool,
+    is_enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let start = from.unwrap_or(if forward { len.saturating_sub(1) } else { 0 });
+    (1..=len)
+        .map(|offset| {
+            if forward {
+                (start + offset) % len
+            } else {
+                (start + len - offset % len) % len
+            }
+        })
+        .find(|index| is_enabled(*index))
 }
 
 #[derive(Clone)]
@@ -395,6 +408,7 @@ impl UiTree {
         semantics.value_text = Some(label);
         self.set_semantics(owner, semantics);
         if close {
+            self.bump_semantics_version();
             self.control_router
                 .requests
                 .push(ControlRequest::CloseSelect { owner });
@@ -432,15 +446,21 @@ impl UiTree {
                 .requests
                 .push(ControlRequest::CloseSelect { owner });
         }
+        self.bump_semantics_version();
         true
     }
 
     pub fn close_control_select(&mut self, owner: NodeId) {
+        let mut changed = false;
         if let Some(record) = self.get_mut(owner)
             && let Some(Control::Select(control)) = record.control.as_deref_mut()
         {
+            changed = control.open;
             control.open = false;
             control.prefix.clear();
+        }
+        if changed {
+            self.bump_semantics_version();
         }
     }
 }
@@ -536,12 +556,14 @@ fn select_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
         select.highlighted = focused_option.or(select.highlighted);
     }
     let mut choose = None;
+    let mut semantics_changed = false;
     let consumed = match key.key {
         Key::Named(NamedKey::Enter) | Key::Char(' ') => {
             if select.open {
                 choose = select.highlighted;
             } else {
                 select.open = true;
+                semantics_changed = true;
                 select.highlighted = select.selected.or_else(|| select.next(None, true));
                 tree.control_router
                     .requests
@@ -551,6 +573,7 @@ fn select_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
         }
         Key::Named(NamedKey::Escape) if select.open => {
             select.open = false;
+            semantics_changed = true;
             tree.control_router
                 .requests
                 .push(ControlRequest::CloseSelect { owner });
@@ -628,6 +651,9 @@ fn select_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
         _ => false,
     };
     tree.get_mut(owner).unwrap().control = Some(control);
+    if semantics_changed {
+        tree.bump_semantics_version();
+    }
     if let Some(index) = choose {
         tree.choose_control_option(owner, index);
     }
@@ -645,23 +671,31 @@ fn tabs_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
     if count == 0 {
         return false;
     }
-    let focused = tree
-        .focused()
-        .and_then(|focused| {
-            tree.get(owner).unwrap().children[..count]
-                .iter()
-                .position(|node| *node == focused)
-        })
-        .unwrap_or(tabs.selected.min(count - 1));
-    let next = match key.key {
-        Key::Named(NamedKey::Right | NamedKey::Down) => (focused + 1) % count,
-        Key::Named(NamedKey::Left | NamedKey::Up) => (focused + count - 1) % count,
-        Key::Named(NamedKey::Home) => 0,
-        Key::Named(NamedKey::End) => count - 1,
-        _ => return false,
-    };
+    let selected = tabs.selected;
     let callback = tabs.on_select.clone();
     let children = tree.get(owner).unwrap().children[..count].to_vec();
+    let focused = tree
+        .focused()
+        .and_then(|focused| children.iter().position(|node| *node == focused))
+        .unwrap_or(selected.min(count - 1));
+    let is_enabled = |index: usize| !tree.is_disabled(children[index]);
+    let next = match key.key {
+        Key::Named(NamedKey::Right | NamedKey::Down) => {
+            step_enabled(count, Some(focused), true, is_enabled)
+        }
+        Key::Named(NamedKey::Left | NamedKey::Up) => {
+            step_enabled(count, Some(focused), false, is_enabled)
+        }
+        Key::Named(NamedKey::Home) => (0..count).find(|index| is_enabled(*index)),
+        Key::Named(NamedKey::End) => (0..count).rev().find(|index| is_enabled(*index)),
+        _ => return false,
+    };
+    let Some(next) = next else {
+        return true;
+    };
+    if next == focused && selected == next && tree.focused() == Some(children[next]) {
+        return true;
+    }
     for (index, node) in children.iter().copied().enumerate() {
         if let Some(record) = tree.get_mut(node) {
             record.focusable = true;
@@ -676,6 +710,7 @@ fn tabs_key(tree: &mut UiTree, owner: NodeId, key: &KeyEvent) -> bool {
     {
         tabs.selected = next;
     }
+    tree.bump_semantics_version();
     tree.set_focused(Some(children[next]));
     if let Some(callback) = callback {
         callback(next);

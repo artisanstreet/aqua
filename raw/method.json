@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/artisanstreet/aqua",
+  "commit": "87589c8483056d31bc19ab62ee9993a7832be191",
+  "started_utc": "2026-12-16T06:57:19Z",
+  "host": "Mac mini, Apple M6, 12 CPU cores, 12 GPU cores, 16 GiB",
+  "os": "macOS 27.2.1 (26B131)",
+  "display": "3840x2160, 1920x1080 logical, 2x, 144 Hz",
+  "build": "tools/ui-bench/justfile build-macos recipes run via bash",
+  "tools": ["Xcode 27.2 (27B52)", "rustc 1.100.1", "node 26.15.0", "pnpm 12.29.0", "Vulkan SDK 1.4.363.1"],
+  "clients": ["Aqua 87589c84", "GPUI 0.3.0", "Rune 757067e9de7f1f176fe6e4bb83c684444b0f804d", "Electron 45.7.0", "Tauri 2.13.1"],
+  "command": "caffeinate -di target/release/ui-bench-macos --trials 14 --rates 60,144 --seconds 3 --clicks 16 --idle-ms 8000 --out results/mac-five",
+  "aggregation": "Round zero excluded. Medians across rounds except isolated clicks pooled across both Display conditions. Quantiles use linear interpolation at (n-1)p. Bytes divided by 1048576.",
+  "rates": "Distinct verified changes divided by the greater of 3 seconds and time from first release to last update. seen and deadline columns use all inputs as denominator. Delay quantiles include only visible changes. Gap quantiles are between consecutive displayed changes.",
+  "timing": "Click release to ScreenCaptureKit presentation timestamp in ms. Window time ends when listed onscreen. First grid includes observer setup.",
+  "resources": "CPU percent of one core. Physical footprint in MiB, median across active samples or last 20 idle samples, including helpers. CPU ms/change pairs separate Resources and Display launches by program, rate and round. Peak is the median of launch maxima."
+}

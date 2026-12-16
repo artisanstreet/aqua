@@ -1756,9 +1756,13 @@ impl Checkbox {
                     .build(),
             );
         }
+        let mut label = Text::new(self.label.clone());
+        if self.typo.wrap == Some(true) {
+            label = label.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)));
+        }
         let synth = vec![
             indicator.build().part(Part::Check(self.checked)),
-            Text::builder().arg(self.label.clone()).build(),
+            label.build(),
         ];
         Element {
             kind: ElementKind::Checkbox(std::boxed::Box::new(self)),

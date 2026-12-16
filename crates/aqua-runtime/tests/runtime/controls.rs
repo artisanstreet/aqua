@@ -1144,13 +1144,11 @@ fn default_dropdown_and_select_popup_meet_wcag_contrast() {
         .fill
         .expect("menu background");
     let item = runtime.tree().get(menu).unwrap().children[0];
-    let focus_ring = runtime
-        .tree()
-        .get(item)
-        .unwrap()
-        .paint()
-        .focus_ring
-        .expect("menu item focus ring");
+    let aqua_ui::style::FocusRing::Custom(focus_ring) =
+        runtime.tree().get(item).unwrap().paint().focus_ring
+    else {
+        panic!("missing menu focus ring")
+    };
     let item_label_node = runtime.tree().get(item).unwrap().children[0];
     let NodeKind::Text(item_label) = &runtime.tree().get(item_label_node).unwrap().kind else {
         panic!("expected menu item label text");
@@ -1180,13 +1178,11 @@ fn select_popup_contrast_fallback_and_edge_cases() {
         .unwrap();
     assert_eq!(menu_bg, aqua_core::Oklch::WHITE);
     let item = light_runtime.tree().get(menu).unwrap().children[0];
-    let focus_ring = light_runtime
-        .tree()
-        .get(item)
-        .unwrap()
-        .paint()
-        .focus_ring
-        .unwrap();
+    let aqua_ui::style::FocusRing::Custom(focus_ring) =
+        light_runtime.tree().get(item).unwrap().paint().focus_ring
+    else {
+        panic!("missing menu focus ring")
+    };
     let NodeKind::Text(item_label) = &light_runtime
         .tree()
         .get(light_runtime.tree().get(item).unwrap().children[0])
@@ -1249,13 +1245,11 @@ fn select_popup_contrast_fallback_and_edge_cases() {
         .fill
         .unwrap();
     let item = custom_runtime.tree().get(menu).unwrap().children[0];
-    let focus_ring = custom_runtime
-        .tree()
-        .get(item)
-        .unwrap()
-        .paint()
-        .focus_ring
-        .unwrap();
+    let aqua_ui::style::FocusRing::Custom(focus_ring) =
+        custom_runtime.tree().get(item).unwrap().paint().focus_ring
+    else {
+        panic!("missing menu focus ring")
+    };
     let NodeKind::Text(item_label) = &custom_runtime
         .tree()
         .get(custom_runtime.tree().get(item).unwrap().children[0])

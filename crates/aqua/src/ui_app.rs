@@ -415,7 +415,7 @@ impl Application for UiApp {
             .for_each(|slot| slot.runtime.set_click_settings(settings));
     }
 
-    fn on_window_event(&mut self, _ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent) {
+    fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent) {
         let resized = |slot: &Slot| match event {
             WindowEvent::Resized(_, size) => Some((size.as_core_size(), slot.runtime.scale())),
             WindowEvent::ScaleChanged(_, scale) => Some((slot.runtime.viewport(), *scale as f32)),
@@ -424,12 +424,11 @@ impl Application for UiApp {
         match event {
             WindowEvent::Destroyed(_) => self.retire(id),
             WindowEvent::PreferencesChanged(_, prefs) => {
-                let os_prefs = aqua_protocol::OsPreferences::from(prefs);
-                self.root
-                    .drive(RuntimeInput::Shell(ShellEvent::Preferences(os_prefs)));
-                self.extra.values_mut().for_each(|slot| {
+                let mut os_prefs = aqua_protocol::OsPreferences::from(prefs);
+                os_prefs.reduced_motion |= ctx.force_reduced_motion;
+                if let Some(slot) = self.claim(id) {
                     slot.drive(RuntimeInput::Shell(ShellEvent::Preferences(os_prefs)));
-                });
+                }
             }
             _ => {
                 if let Some(slot) = self.claim(id)

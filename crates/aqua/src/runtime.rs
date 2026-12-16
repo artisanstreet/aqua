@@ -189,6 +189,7 @@ pub struct AppCtx<'a> {
     dialogs: &'a mut VecDeque<(AquaWindowId, RequestId, DialogSpec)>,
     next_request: &'a mut u64,
     prefs: &'a OsPreferences,
+    pub(crate) force_reduced_motion: bool,
 }
 
 impl AppCtx<'_> {
@@ -1220,6 +1221,7 @@ impl Aqua {
             dialogs: &mut self.dialogs,
             next_request: &mut self.next_request,
             prefs: &self.prefs,
+            force_reduced_motion: self.config.reduced_motion,
         };
         f(&mut ctx)
     }

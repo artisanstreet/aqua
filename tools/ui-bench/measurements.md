@@ -1,6 +1,30 @@
 # Desktop UI performance
 
-## Measuring native windows on Apple silicon
+## Mac mini results for 16 December 2026
+
+At **144 clicks per second**, Aqua showed **all 6,048 requested changes** in the service monitor. The other four apps also reached the correct final state in each run. Some intermediate changes never appeared as distinct updates.
+
+![Distinct changes shown out of 6,048 at 144 clicks per second](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/charts/wide/01-changes.png)
+
+[Download the chart pack](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/aqua-m6.zip) · [16:9 slides](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/charts/aqua-wide.pdf) · [4:5 social cards](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/charts/aqua-social.pdf) · [Results CSV](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/overview.csv)
+
+Each client drew the same 1024 × 720 window with 768 cells, 57 labels and one button. We tested [Aqua 87589c84](https://github.com/artisanstreet/aqua/commit/87589c8483056d31bc19ab62ee9993a7832be191) on an Apple M6 Mac mini with 16 GiB of memory, macOS 27.2.1 and a 144 Hz display at 2× scale. All 25 warmups and 350 scored launches succeeded without retries.
+
+| Client | Changes shown out of 6,048 | Updates/s ↑ | Single click (ms) ↓ | CPU (% of one core) ↓ | Active memory (MiB) ↓ |
+|---|---:|---:|---:|---:|---:|
+| Aqua | 6,048 | 143.5 | 14.8 | 41.6 | 107.6 |
+| GPUI | 5,660 | 138.0 | 17.7 | 48.2 | 92.6 |
+| Electron | 5,586 | 136.8 | 21.3 | 74.5 | 212.2 |
+| Tauri | 3,031 | 71.7 | 25.7 | 69.3 | 140.2 |
+| Rune | 2,325 | 52.1 | 34.7 | 44.5 | 112.7 |
+
+The counts total 14 three-second runs of 432 clicks each. The rate uses the longer of three seconds and the time from the first release until the final change appears. That last change can take the rate below 144 updates/s even when every change appears. Aqua led GPUI in 13 of 14 paired rounds and ranged from 143.3 to 143.7 updates/s.
+
+The other columns show medians. The single-click result pools 448 isolated clicks per app and measures release to the ScreenCaptureKit presentation timestamp. It excludes hardware input and panel scanout. CPU and memory include helpers and come from separate runs at 144 clicks/s. GPUI used the least active memory. Rune opened its window first on median and Tauri shipped the smallest app. These results describe this workload on one machine.
+
+[All metrics](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/charts/wide/04-results.png) · [Per-launch data](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/rounds.csv) · [Distributions](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/summary.csv) · [Raw trials](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/trials.jsonl.gz) · [Build and run details](https://raw.githubusercontent.com/artisanstreet/aqua/a82638600dc8b9906d6a8127d8d2c798772403f0/raw/method.json) · [Reproduce on macOS](#reproduce-on-macos)
+
+## Earlier Apple silicon results for 15 December 2026
 
 The 15 December 2026 run used an Apple M6 Mac mini with 16 GiB of memory, a 12-core GPU and macOS 27.2.1. The display stayed at 144 Hz and 2× scale. The driver sends 60 or 144 clicks per second. Each client draws the same 1024 × 720 service monitor, with 16 rows of 48 cells, 57 labels and a button.
 

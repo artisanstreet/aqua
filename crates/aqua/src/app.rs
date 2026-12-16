@@ -315,7 +315,7 @@ impl Prepared {
         if resolved.runtime.headless {
             return run_headless_one_frame(&mut ui, &resolved);
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         if ui.tree().has_text() {
             aqua.fonts().lock().prefetch_system_fonts();
         }

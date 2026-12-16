@@ -695,6 +695,28 @@ impl FontManager {
         let found = match found {
             Some(id) => Some(id),
             None if self.system_fonts == SystemFonts::Deferred => {
+                #[cfg(target_os = "macos")]
+                {
+                    let on_demand = match family {
+                        FontFamily::Named(name) => {
+                            self.database.load_macos_family(name);
+                            self.query_name(name, weight, stretch, slant)
+                        }
+                        generic => {
+                            self.database.load_macos_generic(generic_of(generic));
+                            self.database
+                                .configured_families(generic_of(generic))
+                                .iter()
+                                .map(String::as_str)
+                                .chain(built_in.iter().copied())
+                                .find_map(|name| self.query_name(name, weight, stretch, slant))
+                        }
+                    };
+                    if let Some(id) = on_demand {
+                        self.family_cache.insert(key, Some(id));
+                        return Some(id);
+                    }
+                }
                 self.ensure_system_fonts();
                 let retry: Vec<&str> = match family {
                     FontFamily::Named(name) => vec![name.as_str()],

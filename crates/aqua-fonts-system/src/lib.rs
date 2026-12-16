@@ -353,6 +353,55 @@ impl FontDatabase {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn load_macos_family(&mut self, family: &str) -> bool {
+        let mut loaded = false;
+        for path in coretext::family_files(family) {
+            let already = self
+                .records
+                .iter()
+                .any(|record| matches!(&record.info.source, Source::File(known) if *known == path));
+            if !already && self.load_file(&path).is_ok() {
+                loaded = true;
+            }
+        }
+        loaded
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn load_macos_generic(&mut self, generic: Generic) -> bool {
+        let faces = coretext::generic_lead_faces(generic);
+        let mut loaded = false;
+        for face in &faces {
+            let path = face.path();
+            let already = self
+                .records
+                .iter()
+                .any(|record| matches!(&record.info.source, Source::File(known) if known == path));
+            if !already && self.load_file(path).is_ok() {
+                loaded = true;
+            }
+        }
+        let families = self.families_of(&faces);
+        if !families.is_empty() {
+            if let Some((_, existing)) = self
+                .configured
+                .iter_mut()
+                .find(|(kind, _)| *kind == generic)
+            {
+                for name in families {
+                    if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
+                        existing.push(name);
+                    }
+                }
+            } else {
+                self.configured.push((generic, families));
+            }
+            return true;
+        }
+        loaded
+    }
+
     pub fn load_system(&mut self) {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(worker) = self.pending.take()

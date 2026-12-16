@@ -82,6 +82,10 @@ impl SpanCache {
         self.entries.get(&id)
     }
 
+    pub fn get_mut(&mut self, id: aqua_core::NodeId) -> Option<&mut Entry> {
+        self.entries.get_mut(&id)
+    }
+
     pub fn insert(&mut self, id: aqua_core::NodeId, entry: Entry) {
         if entry.bytes > BYTES_LIMIT {
             return;
@@ -388,4 +392,57 @@ pub fn replay_around(
     let from = entry.starts[next] as usize;
     dropped += replay(out, &entry.commands[from..], dx, dy, outer);
     dropped
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dummy_entry(revision: u64, bytes: usize) -> Entry {
+        Entry {
+            starts: Vec::new(),
+            contexts: Vec::new(),
+            matching: Vec::new(),
+            segment: false,
+            len: 0,
+            ids: Vec::new(),
+            revision,
+            origin: (0.0, 0.0),
+            environment: Environment {
+                scale: 1.0_f32.to_bits(),
+                surface: (100, 100),
+                clip: None,
+                open: 0,
+                blurred: false,
+                parent: [0; 4],
+            },
+            stamp: Stamp {
+                epoch: 0,
+                fonts: 0,
+                slug: 0,
+            },
+            commands: Vec::new(),
+            tally: Tally::default(),
+            pages: Vec::new(),
+            laid: Vec::new(),
+            paths: Vec::new(),
+            bytes,
+        }
+    }
+
+    #[test]
+    fn get_mut_updates_entry_without_changing_bytes() {
+        let mut cache = SpanCache::default();
+        let id = aqua_core::NodeId::from_raw(aqua_core::id::RawId {
+            index: 1,
+            generation: 0,
+        });
+        cache.insert(id, dummy_entry(10, 512));
+        assert_eq!(cache.bytes, 512);
+
+        let entry = cache.get_mut(id).expect("entry present");
+        entry.revision = 42;
+        assert_eq!(cache.bytes, 512);
+        assert_eq!(cache.get(id).unwrap().revision, 42);
+    }
 }

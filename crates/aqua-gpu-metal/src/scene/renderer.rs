@@ -83,7 +83,7 @@ pub struct SceneOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneStats {
     pub passes: u32,
-    pub render_passes: u32;
+    pub render_passes: u32,
     pub instances: u32,
     pub draws: u32,
     pub upload_bytes: u64,
@@ -560,7 +560,7 @@ impl SceneRenderer {
 
 #[derive(Default)]
 struct ActivePass {
-    count: u32;
+    count: u32,
     open: Option<(
         TextureRef,
         Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,

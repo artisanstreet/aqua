@@ -255,6 +255,7 @@ impl Desktop {
             reduce_motion: either(self.reduced_motion, self.animations.map(|on| !on)),
             reduce_transparency: PrefState::Unknown,
             high_contrast: either(self.contrast, self.high_contrast),
+            forced_colors: PrefState::Unknown,
             text_scale: self.text_scale.unwrap_or(TextScale::NORMAL),
             theme: self.scheme.unwrap_or(ColorScheme::Unknown),
             source: PreferenceSource::Portal,

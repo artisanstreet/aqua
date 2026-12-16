@@ -859,10 +859,26 @@ impl Runtime {
         &mut self.host
     }
 
+    pub fn set_motion_policy(&mut self, reduced: bool) {
+        let mode = if reduced {
+            ReducedMotion::Reduce
+        } else {
+            ReducedMotion::Full
+        };
+        self.host.set_reduced_motion(mode, 0.0);
+    }
+
     pub fn apply_startup_motion_policy(&mut self, reduced: bool) {
-        if reduced {
-            self.host.set_reduced_motion(ReducedMotion::Reduce, 0.0);
-        }
+        self.set_motion_policy(reduced);
+    }
+
+    #[must_use]
+    pub fn text_scale(&self) -> f32 {
+        self.tree.text_scale()
+    }
+
+    pub fn set_text_scale(&mut self, scale: f32) -> bool {
+        self.tree.set_text_scale(scale)
     }
 
     #[must_use]
@@ -1722,11 +1738,12 @@ impl Runtime {
                 .trace_work(id, aqua_ui::program::WorkStage::TextInspected);
             let width = self.text_rect(id).map(|r| r.w).unwrap_or(0.0);
 
+            let text_scale = self.tree.text_scale();
             let multiline = t.multiline();
             if self.text_runs.get(&id).is_some_and(|entry| {
                 entry.fonts_revision == fonts_revision
                     && entry.paint_revision == rec.paint_rev
-                    && entry.size_bits == t.font_size.to_bits()
+                    && entry.size_bits == (t.font_size * text_scale).to_bits()
                     && entry.wrap == (t.wrap || multiline)
                     && entry.line_multi == multiline
                     && entry.masked == (t.password && !t.is_placeholder())
@@ -1743,9 +1760,9 @@ impl Runtime {
             jobs.push(TextJob {
                 node: id,
                 text,
-                style: t.effective_text_style(),
+                style: t.effective_text_style_scaled(text_scale),
                 source_style: t.text_style.clone(),
-                spans: t.shaping_spans().to_vec(),
+                spans: t.shaping_spans_scaled(text_scale),
                 wrap: t.wrap || multiline,
                 multiline,
                 masked,
@@ -2276,6 +2293,7 @@ impl Runtime {
         if let Some(e) = self.text_runs.get(&node) {
             return (e.run, e.registry_rev);
         }
+        let text_scale = self.tree.text_scale();
         let (
             text,
             style,
@@ -2289,13 +2307,13 @@ impl Runtime {
             paint_revision,
         ) = match self.tree.get(node).and_then(|r| match &r.kind {
             NodeKind::Text(t) => {
-                let style = t.effective_text_style();
+                let style = t.effective_text_style_scaled(text_scale);
                 let (display, masked) = shaping_source(t);
                 Some((
                     display,
                     style,
                     t.text_style.clone(),
-                    t.shaping_spans().to_vec(),
+                    t.shaping_spans_scaled(text_scale),
                     t.wrap || t.multiline(),
                     t.multiline(),
                     masked,

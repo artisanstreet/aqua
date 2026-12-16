@@ -229,9 +229,8 @@ impl App {
         let aqua = Aqua::new_with_preferences(resolved.runtime.clone(), prefs.clone())
             .map_err(Error::Init)?;
         let mut ui = UiApp::new(aqua.fonts().clone(), aqua.runs().clone());
-        ui.apply_startup_motion_policy(
-            prefs.reduce_motion.is_on() || resolved.runtime.reduced_motion,
-        );
+        ui.set_motion_policy(prefs.reduce_motion.is_on() || resolved.runtime.reduced_motion);
+        ui.set_text_scale(prefs.text_scale.factor());
         crate::services::install(ui.scope(), &resolved, prefs);
         let images = crate::images::ImageAssets::default();
         images.set_fonts(aqua.fonts().clone());
@@ -640,5 +639,86 @@ mod tests {
             });
         assert!(matches!(result, Err(Error::Config(_))));
         assert!(!ran.get());
+    }
+
+    #[test]
+    fn preferences_changed_updates_signals_text_scale_and_motion_policy() {
+        use aqua_protocol::prefs::{PreferenceSource, TextScale};
+        use aqua_protocol::{ColorScheme, LogicalSize, ObservedWindowState, WindowEvent};
+        use aqua_ui::motion::ReducedMotion;
+
+        let initial = OsPreferences::fallback();
+        let mut prepared = App::prepare(Config::default().window(test_window()), &initial, |cx| {
+            let prefs = cx
+                .scope()
+                .context::<crate::services::Platform>()
+                .expect("platform service installed")
+                .preferences();
+            assert!(!prefs.high_contrast().get());
+            assert!(!prefs.forced_colors().get());
+            assert!(!prefs.reduce_motion().get());
+            assert_eq!(prefs.text_scale().get(), TextScale::NORMAL);
+            hello_box("prefs-live")
+        })
+        .expect("prepare succeeds");
+
+        let prefs_handle = prepared
+            .ui
+            .scope()
+            .context::<crate::services::Platform>()
+            .expect("platform service installed")
+            .preferences();
+        let id = prepared.aqua.alloc_id();
+        prepared.aqua.add_headless_window(ObservedWindowState::new(
+            id,
+            "prefs-live".to_string(),
+            LogicalSize::new(760.0, 560.0),
+        ));
+        let mut managed = crate::images::ManagedUiApp::new(prepared.ui, prepared.images);
+
+        let updated = OsPreferences {
+            reduce_motion: PrefState::On,
+            reduce_transparency: PrefState::Off,
+            high_contrast: PrefState::On,
+            forced_colors: PrefState::On,
+            text_scale: TextScale::from_percent(200),
+            theme: ColorScheme::Dark,
+            source: PreferenceSource::Browser,
+        };
+        prepared.aqua.dispatch_window_event(
+            &mut managed,
+            id,
+            &WindowEvent::PreferencesChanged(id, updated.clone()),
+        );
+
+        assert_eq!(prepared.aqua.preferences(), &updated);
+        assert!(prepared.aqua.motion_reduced());
+        assert!(prefs_handle.high_contrast().get());
+        assert!(prefs_handle.forced_colors().get());
+        assert!(prefs_handle.reduce_motion().get());
+        assert_eq!(prefs_handle.text_scale().get().percent(), 200);
+        assert_eq!(prefs_handle.appearance().get(), crate::Appearance::Dark);
+        assert_eq!(managed.ui().text_scale(), 2.0);
+        assert_eq!(
+            managed.ui().host().motion().reduced_motion(),
+            ReducedMotion::Reduce
+        );
+
+        // Toggle reduced_motion back off
+        let relaxed = OsPreferences {
+            reduce_motion: PrefState::Off,
+            ..updated
+        };
+        prepared.aqua.dispatch_window_event(
+            &mut managed,
+            id,
+            &WindowEvent::PreferencesChanged(id, relaxed),
+        );
+        assert!(!prepared.aqua.motion_reduced());
+        assert!(!prefs_handle.reduce_motion().get());
+        assert_eq!(
+            managed.ui().host().motion().reduced_motion(),
+            ReducedMotion::Full
+        );
     }
 }

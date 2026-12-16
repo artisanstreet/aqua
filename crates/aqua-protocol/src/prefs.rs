@@ -61,6 +61,7 @@ pub enum PreferenceSource {
     WindowsSystem,
     Portal,
     AppKit,
+    Browser,
     Fallback,
 }
 
@@ -69,6 +70,7 @@ pub struct SystemPrefs {
     pub reduce_motion: PrefState,
     pub reduce_transparency: PrefState,
     pub high_contrast: PrefState,
+    pub forced_colors: PrefState,
     pub text_scale: TextScale,
     pub theme: ColorScheme,
     pub source: PreferenceSource,
@@ -105,6 +107,7 @@ impl SystemPrefs {
             reduce_motion: PrefState::Unknown,
             reduce_transparency: PrefState::Unknown,
             high_contrast: PrefState::Unknown,
+            forced_colors: PrefState::Unknown,
             text_scale: TextScale::NORMAL,
             theme: ColorScheme::Unknown,
             source: PreferenceSource::Fallback,
@@ -120,6 +123,7 @@ impl SystemPrefs {
                 "AQUA_PREF_REDUCED_TRANSPARENCY",
             ),
             (&mut self.high_contrast, "AQUA_PREF_HIGH_CONTRAST"),
+            (&mut self.forced_colors, "AQUA_PREF_FORCED_COLORS"),
         ] {
             if let Some(state) = lookup(name).and_then(|v| PrefState::parse_override(&v)) {
                 *slot = state;
@@ -142,5 +146,5 @@ pub fn should_reduce_motion(prefs: &SystemPrefs) -> bool {
 }
 
 pub fn prefers_opaque_frame(prefs: &SystemPrefs) -> bool {
-    prefs.high_contrast.is_on() || prefs.reduce_transparency.is_on()
+    prefs.high_contrast.is_on() || prefs.forced_colors.is_on() || prefs.reduce_transparency.is_on()
 }

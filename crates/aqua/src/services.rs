@@ -157,11 +157,36 @@ impl WindowState {
 #[derive(Clone, Copy)]
 pub struct Preferences {
     appearance: ReadSignal<Appearance>,
+    high_contrast: ReadSignal<bool>,
+    forced_colors: ReadSignal<bool>,
+    reduce_motion: ReadSignal<bool>,
+    reduce_transparency: ReadSignal<bool>,
+    text_scale: ReadSignal<aqua_protocol::prefs::TextScale>,
 }
 
 impl Preferences {
     pub fn appearance(self) -> ReadSignal<Appearance> {
         self.appearance
+    }
+
+    pub fn high_contrast(self) -> ReadSignal<bool> {
+        self.high_contrast
+    }
+
+    pub fn forced_colors(self) -> ReadSignal<bool> {
+        self.forced_colors
+    }
+
+    pub fn reduce_motion(self) -> ReadSignal<bool> {
+        self.reduce_motion
+    }
+
+    pub fn reduce_transparency(self) -> ReadSignal<bool> {
+        self.reduce_transparency
+    }
+
+    pub fn text_scale(self) -> ReadSignal<aqua_protocol::prefs::TextScale> {
+        self.text_scale
     }
 }
 
@@ -169,6 +194,11 @@ impl Preferences {
 pub struct Platform {
     preferences: Preferences,
     set_appearance: WriteSignal<Appearance>,
+    set_high_contrast: WriteSignal<bool>,
+    set_forced_colors: WriteSignal<bool>,
+    set_reduce_motion: WriteSignal<bool>,
+    set_reduce_transparency: WriteSignal<bool>,
+    set_text_scale: WriteSignal<aqua_protocol::prefs::TextScale>,
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     notifications: Stored<Notifications>,
     dialogs: Stored<Rc<RefCell<Dialogs>>>,
@@ -343,6 +373,16 @@ impl Platform {
     pub(crate) fn update(self, scheme: aqua_protocol::window::ThemePreference) {
         self.set_appearance.set(appearance(scheme));
     }
+
+    pub(crate) fn update_preferences(self, prefs: &aqua_protocol::prefs::SystemPrefs) {
+        self.set_appearance.set(appearance(prefs.theme));
+        self.set_high_contrast.set(prefs.high_contrast.is_on());
+        self.set_forced_colors.set(prefs.forced_colors.is_on());
+        self.set_reduce_motion.set(prefs.reduce_motion.is_on());
+        self.set_reduce_transparency
+            .set(prefs.reduce_transparency.is_on());
+        self.set_text_scale.set(prefs.text_scale);
+    }
 }
 
 fn appearance(scheme: aqua_protocol::window::ThemePreference) -> Appearance {
@@ -360,6 +400,12 @@ pub(crate) fn install(
     prefs: &aqua_protocol::prefs::SystemPrefs,
 ) {
     let (appearance, set_appearance) = scope.signal(appearance(prefs.theme));
+    let (high_contrast, set_high_contrast) = scope.signal(prefs.high_contrast.is_on());
+    let (forced_colors, set_forced_colors) = scope.signal(prefs.forced_colors.is_on());
+    let (reduce_motion, set_reduce_motion) = scope.signal(prefs.reduce_motion.is_on());
+    let (reduce_transparency, set_reduce_transparency) =
+        scope.signal(prefs.reduce_transparency.is_on());
+    let (text_scale, set_text_scale) = scope.signal(prefs.text_scale);
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let identity = config
         .runtime
@@ -368,8 +414,20 @@ pub(crate) fn install(
         .ok_or(NotificationError::InvalidIdentity)
         .and_then(|id| AppIdentity::new(id.as_str(), &config.runtime.window.title));
     let platform = Platform {
-        preferences: Preferences { appearance },
+        preferences: Preferences {
+            appearance,
+            high_contrast,
+            forced_colors,
+            reduce_motion,
+            reduce_transparency,
+            text_scale,
+        },
         set_appearance,
+        set_high_contrast,
+        set_forced_colors,
+        set_reduce_motion,
+        set_reduce_transparency,
+        set_text_scale,
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         notifications: scope.stored(Notifications {
             identity,

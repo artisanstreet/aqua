@@ -154,6 +154,10 @@ impl UiApp {
         match built {
             Ok(mut runtime) => {
                 runtime.set_editing_conventions(self.root.runtime.editing_conventions());
+                runtime.set_text_scale(self.root.runtime.text_scale());
+                let reduced = self.root.runtime.host().motion().reduced_motion()
+                    == aqua_ui::motion::ReducedMotion::Reduce;
+                runtime.set_motion_policy(reduced);
                 self.extra.insert(id, Slot::new(runtime));
             }
             Err(error) => eprintln!("aqua: window {id:?} mount failed: {error}"),
@@ -419,6 +423,14 @@ impl Application for UiApp {
         };
         match event {
             WindowEvent::Destroyed(_) => self.retire(id),
+            WindowEvent::PreferencesChanged(_, prefs) => {
+                let os_prefs = aqua_protocol::OsPreferences::from(prefs);
+                self.root
+                    .drive(RuntimeInput::Shell(ShellEvent::Preferences(os_prefs)));
+                self.extra.values_mut().for_each(|slot| {
+                    slot.drive(RuntimeInput::Shell(ShellEvent::Preferences(os_prefs)));
+                });
+            }
             _ => {
                 if let Some(slot) = self.claim(id)
                     && let Some((size, scale)) = resized(slot)
@@ -540,7 +552,8 @@ impl Aqua {
     ) -> Result<(), String> {
         let mut app =
             UiApp::new(self.fonts().clone(), self.runs().clone()).with_window_factory(windows);
-        app.apply_startup_motion_policy(self.motion_reduced());
+        app.set_motion_policy(self.motion_reduced());
+        app.set_text_scale(self.preferences().text_scale.factor());
         app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
@@ -552,7 +565,8 @@ impl Aqua {
 
     pub fn run_ui(self, factory: impl FnOnce(&Scope) -> Element) -> Result<(), String> {
         let mut app = UiApp::new(self.fonts().clone(), self.runs().clone());
-        app.apply_startup_motion_policy(self.motion_reduced());
+        app.set_motion_policy(self.motion_reduced());
+        app.set_text_scale(self.preferences().text_scale.factor());
         app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
@@ -565,7 +579,8 @@ impl Aqua {
         F: FnMut(D::Values) -> Element + 'static,
     {
         let mut app = UiApp::new(self.fonts().clone(), self.runs().clone());
-        app.apply_startup_motion_policy(self.motion_reduced());
+        app.set_motion_policy(self.motion_reduced());
+        app.set_text_scale(self.preferences().text_scale.factor());
         let (deps, render) = setup(app.scope());
         app.mount_reactive(deps, render)
             .map_err(|e| format!("ui mount failed: {e}"))?;

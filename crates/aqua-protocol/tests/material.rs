@@ -92,3 +92,39 @@ fn text_size_overrides_stay_within_what_windows_offers() {
     assert_eq!(scaled("400").percent(), 225);
     assert_eq!(scaled("big").percent(), 100);
 }
+
+#[test]
+fn forced_colors_forces_opaque_frame_and_browser_source_round_trips() {
+    use aqua_protocol::prefs::{PreferenceSource, TextScale};
+    use aqua_protocol::{AquaWindowId, ColorScheme, OsPreferences, WindowEvent};
+
+    let forced = SystemPrefs {
+        forced_colors: PrefState::On,
+        source: PreferenceSource::Browser,
+        theme: ColorScheme::Dark,
+        reduce_motion: PrefState::On,
+        text_scale: TextScale::from_percent(200),
+        ..SystemPrefs::fallback()
+    };
+    assert!(prefers_opaque_frame(&forced));
+    assert!(matches!(
+        decide(WindowMaterial::Acrylic, Some(22631), &forced),
+        MaterialDecision::Fallback(_)
+    ));
+
+    let env = SystemPrefs::fallback()
+        .with_overrides(|name| (name == "AQUA_PREF_FORCED_COLORS").then(|| "true".to_owned()));
+    assert_eq!(env.forced_colors, PrefState::On);
+    assert!(prefers_opaque_frame(&env));
+
+    let os = OsPreferences::from(&forced);
+    assert_eq!(os.scheme, ColorScheme::Dark);
+    assert!(os.reduced_motion);
+    assert!(os.forced_colors);
+    assert!(!os.high_contrast);
+    assert_eq!(os.text_scale.percent(), 200);
+
+    let id = AquaWindowId::new(1).unwrap();
+    let event = WindowEvent::PreferencesChanged(id, forced.clone());
+    assert_eq!(event, WindowEvent::PreferencesChanged(id, forced));
+}

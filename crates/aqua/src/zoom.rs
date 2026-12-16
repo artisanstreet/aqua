@@ -67,6 +67,7 @@ impl Zoom {
             | WindowEvent::Focused(..)
             | WindowEvent::Occluded(..)
             | WindowEvent::ThemeChanged(..)
+            | WindowEvent::PreferencesChanged(..)
             | WindowEvent::DisplayChanged(..)
             | WindowEvent::RedrawRequested(_)
             | WindowEvent::Destroyed(_) => event.clone(),

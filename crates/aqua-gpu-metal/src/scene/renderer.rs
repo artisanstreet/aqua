@@ -83,6 +83,7 @@ pub struct SceneOptions {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneStats {
     pub passes: u32,
+    pub render_passes: u32;
     pub instances: u32,
     pub draws: u32,
     pub upload_bytes: u64,
@@ -548,6 +549,7 @@ impl SceneRenderer {
             )?;
         }
         active.close();
+        stats.render_passes = active.count;
         aqua_protocol::probe::count(
             aqua_protocol::probe::Metric::UploadBytes,
             stats.upload_bytes,
@@ -558,6 +560,7 @@ impl SceneRenderer {
 
 #[derive(Default)]
 struct ActivePass {
+    count: u32;
     open: Option<(
         TextureRef,
         Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
@@ -591,6 +594,7 @@ impl ActivePass {
         }
         self.close();
         let encoder = frame.render_pass(out, clear)?;
+        self.count += 1;
         encoder.setViewport(MTLViewport {
             originX: 0.0,
             originY: 0.0,

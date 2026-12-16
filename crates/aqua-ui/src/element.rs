@@ -1504,7 +1504,11 @@ impl Button {
     /// Start a button builder.
     pub fn builder() -> Self {
         Self {
-            style: LayoutStyle::default(),
+            style: LayoutStyle {
+                min_width: Length::Px(24.0),
+                min_height: Length::Px(24.0),
+                ..LayoutStyle::default()
+            },
             paint: Paint::default(),
             typo: TypoChain::default(),
             shortcuts: Vec::new(),
@@ -1638,6 +1642,9 @@ impl Checkbox {
     pub fn builder() -> Self {
         Self {
             style: LayoutStyle {
+                min_width: Length::Px(24.0),
+                min_height: Length::Px(24.0),
+                align: Align::Center.into(),
                 gap: 8.0,
                 ..LayoutStyle::default()
             },
@@ -1855,7 +1862,11 @@ pub struct Dropdown {
 impl Dropdown {
     pub fn builder() -> Self {
         Self {
-            style: LayoutStyle::default(),
+            style: LayoutStyle {
+                min_width: Length::Px(24.0),
+                min_height: Length::Px(24.0),
+                ..LayoutStyle::default()
+            },
             paint: Paint {
                 fill: Some(CONTROL_SURFACE),
                 radius: 4.0,

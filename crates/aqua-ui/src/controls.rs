@@ -163,6 +163,7 @@ pub enum Control {
     SelectPopup(NodeId),
     Tabs(TabsControl),
     Resize(ResizeControl),
+    ResizePopup(NodeId),
 }
 
 impl fmt::Debug for Control {
@@ -185,6 +186,7 @@ impl fmt::Debug for Control {
                 .debug_tuple("Resize")
                 .field(&control.value)
                 .finish(),
+            Self::ResizePopup(owner) => formatter.debug_tuple("ResizePopup").field(owner).finish(),
         }
     }
 }
@@ -228,12 +230,16 @@ pub enum ControlRequest {
     },
 }
 
+const RESIZE_DRAG_THRESHOLD: f32 = 3.0;
+const RESIZE_CLICK_STEP: f64 = 10.0;
+
 #[derive(Clone, Copy)]
 struct Capture {
     node: NodeId,
     down: aqua_core::PointerEvent,
     origin: Point,
     value: f64,
+    dragged: bool,
 }
 
 #[derive(Default)]
@@ -343,6 +349,18 @@ impl UiTree {
         changed
     }
 
+    pub fn step_control_value(&mut self, node: NodeId, delta: f64) -> bool {
+        if self.is_disabled(node) || !delta.is_finite() {
+            return false;
+        }
+        let next = match self.control(node) {
+            Some(Control::Resize(resize)) => resize.value + delta,
+            Some(Control::Slider(slider)) => slider.value + delta,
+            _ => return false,
+        };
+        self.set_control_value(node, next)
+    }
+
     pub fn choose_control_option(&mut self, owner: NodeId, index: usize) -> bool {
         if self.is_disabled(owner) {
             return false;
@@ -432,6 +450,7 @@ fn owner(tree: &UiTree, mut node: NodeId) -> Option<NodeId> {
         let record = tree.get(node)?;
         match record.control.as_deref() {
             Some(Control::SelectPopup(owner)) => return tree.get(*owner).map(|_| *owner),
+            Some(Control::ResizePopup(_)) => return None,
             Some(_) => return Some(node),
             None => node = record.parent?,
         }
@@ -442,7 +461,7 @@ fn pointer_owner(tree: &UiTree, mut node: NodeId) -> Option<NodeId> {
     loop {
         let record = tree.get(node)?;
         match record.control.as_deref() {
-            Some(Control::SelectPopup(_)) => return None,
+            Some(Control::SelectPopup(_) | Control::ResizePopup(_)) => return None,
             Some(_) => return Some(node),
             None => node = record.parent?,
         }
@@ -678,6 +697,7 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
                 down: *pointer,
                 origin: pointer.position,
                 value,
+                dragged: false,
             };
             tree.control_router
                 .captures
@@ -712,6 +732,12 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
                 tree.control_router.captures.remove(&pointer.contact);
                 return false;
             }
+            if (pointer.position.x - capture.origin.x).hypot(pointer.position.y - capture.origin.y)
+                >= RESIZE_DRAG_THRESHOLD
+                && let Some(entry) = tree.control_router.captures.get_mut(&pointer.contact)
+            {
+                entry.dragged = true;
+            }
             seek(tree, capture.node, pointer.position, capture);
             true
         }
@@ -723,6 +749,34 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
                 return true;
             }
             seek(tree, capture.node, pointer.position, capture);
+            if let Some(Control::Resize(resize)) = tree.control(capture.node) {
+                let axis = resize.axis;
+                let moved = (pointer.position.x - capture.origin.x)
+                    .hypot(pointer.position.y - capture.origin.y);
+                if !capture.dragged
+                    && moved < RESIZE_DRAG_THRESHOLD
+                    && hit_test(tree, pointer.position).and_then(|hit| pointer_owner(tree, hit))
+                        == Some(capture.node)
+                {
+                    let (decrease_label, increase_label) = match axis {
+                        Axis::Row => ("Decrease width", "Increase width"),
+                        Axis::Column => ("Decrease height", "Increase height"),
+                    };
+                    let popup = resize_step_popup(
+                        capture.node,
+                        tree.command_sink(),
+                        decrease_label,
+                        increase_label,
+                    );
+                    let mut options = crate::popup::PopupOptions::menu();
+                    options.kind = crate::overlay::OverlayKind::Popover;
+                    tree.control_router.request(ControlRequest::OpenPopup {
+                        owner: capture.node,
+                        content: Box::new(popup),
+                        options,
+                    });
+                }
+            }
             if matches!(tree.control(capture.node), Some(Control::Select(_)))
                 && (pointer.kind != aqua_core::PointerKind::Touch
                     || tree.interaction_tap_count(pointer.contact).is_some())
@@ -829,6 +883,68 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
     }
 }
 
+fn resize_step_popup(
+    owner: NodeId,
+    sink: crate::tree::CommandSink,
+    decrease_label: &str,
+    increase_label: &str,
+) -> crate::element::Element {
+    use crate::element::{Button, Container, Text};
+    use crate::style::{px, Align, Border, Justify, Style};
+    use crate::tree::UiCommand;
+
+    let decrease_sink = sink.clone();
+    let button_style = Style::new()
+        .width(px(28.0))
+        .height(px(28.0))
+        .min_width(px(24.0))
+        .min_height(px(24.0))
+        .align(Align::Center.into())
+        .justify(Justify::Center.into())
+        .radius(px(4.0));
+    let decrease = Button::builder()
+        .style(button_style.clone())
+        .on_activate(move || {
+            decrease_sink.push(UiCommand::StepControlValue {
+                node: owner,
+                delta: -RESIZE_CLICK_STEP,
+            });
+        })
+        .child(Text::new("-"))
+        .build()
+        .aria_label(decrease_label);
+    let increase = Button::builder()
+        .style(button_style)
+        .on_activate(move || {
+            sink.push(UiCommand::StepControlValue {
+                node: owner,
+                delta: RESIZE_CLICK_STEP,
+            });
+        })
+        .child(Text::new("+"))
+        .build()
+        .aria_label(increase_label);
+    Container::new()
+        .style(
+            Style::new()
+                .axis(Axis::Row)
+                .gap(4.0)
+                .padding(px(4.0))
+                .width(px(68.0))
+                .height(px(36.0))
+                .radius(px(6.0))
+                .background(aqua_core::Oklch::new(0.24, 0.008, 255.0))
+                .border(Border {
+                    width: 1.0,
+                    color: aqua_core::Oklch::new(0.45, 0.015, 255.0),
+                }),
+        )
+        .control(Control::ResizePopup(owner))
+        .child(decrease)
+        .child(increase)
+        .build()
+}
+
 pub struct ResizeHandle {
     style: crate::style::Style,
     control: ResizeControl,
@@ -839,11 +955,15 @@ impl ResizeHandle {
         Self {
             style: match axis {
                 Axis::Row => crate::style::Style::new()
-                    .width(crate::style::px(6.0))
-                    .height(Length::Pct(100.0)),
+                    .width(crate::style::px(24.0))
+                    .height(Length::Pct(100.0))
+                    .min_width(crate::style::px(24.0))
+                    .min_height(crate::style::px(24.0)),
                 Axis::Column => crate::style::Style::new()
                     .width(Length::Pct(100.0))
-                    .height(crate::style::px(6.0)),
+                    .height(crate::style::px(24.0))
+                    .min_width(crate::style::px(24.0))
+                    .min_height(crate::style::px(24.0)),
             },
             control: ResizeControl {
                 axis,
@@ -910,7 +1030,7 @@ pub(crate) fn initialize_node(tree: &mut UiTree, node: NodeId) {
             None,
         ),
         Control::Tabs(tabs) => (None, Some((tabs.count, tabs.selected))),
-        Control::SelectPopup(_) => (None, None),
+        Control::SelectPopup(_) | Control::ResizePopup(_) => (None, None),
     };
     if let Some(value) = value
         && tree

@@ -892,6 +892,10 @@ pub enum UiCommand {
         node: NodeId,
         value: f64,
     },
+    StepControlValue {
+        node: NodeId,
+        delta: f64,
+    },
     FollowTextCaret {
         node: NodeId,
     },
@@ -2589,6 +2593,9 @@ impl UiTree {
                     }
                     UiCommand::SetControlValue { node, value } => {
                         self.set_control_value(node, value);
+                    }
+                    UiCommand::StepControlValue { node, delta } => {
+                        self.step_control_value(node, delta);
                     }
                     UiCommand::FollowTextCaret { node } => {
                         if let Some(record) = self.get_mut(node)

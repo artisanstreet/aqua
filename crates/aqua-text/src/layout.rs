@@ -434,7 +434,7 @@ fn line_metrics(paragraph: &ShapedParagraph, range: &std::ops::Range<usize>) -> 
     (height, ascent, descent)
 }
 
-fn paragraph_ranges(display: &str) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn paragraph_ranges(display: &str) -> Vec<std::ops::Range<usize>> {
     let bytes = display.as_bytes();
     let mut ranges = Vec::new();
     let mut start = 0;
@@ -865,15 +865,26 @@ impl TextLayout {
                 rounded_line_height: self.rounded_line_height,
                 inline_cells: self.mask.is_none(),
             };
+            let mut span_cursor = 0;
             let paragraphs = paragraph_ranges(&display)
                 .into_iter()
                 .map(|range| {
-                    let key = paragraph_key(&context, &display, &range, fonts_rev);
+                    while span_cursor < span_ranges.len()
+                        && span_ranges[span_cursor].range.end <= range.start
+                    {
+                        span_cursor += 1;
+                    }
+                    let key = paragraph_key(&context, &display, &range, span_cursor, fonts_rev);
                     match fonts.shapes_mut().get(&key) {
                         Some(hit) => hit,
                         None => {
-                            let shaped =
-                                Arc::new(shape_paragraph(fonts, &context, &display, range));
+                            let shaped = Arc::new(shape_paragraph(
+                                fonts,
+                                &context,
+                                &display,
+                                range,
+                                span_cursor,
+                            ));
                             fonts.shapes_mut().insert(key, Arc::clone(&shaped));
                             shaped
                         }

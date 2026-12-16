@@ -10,8 +10,8 @@ use skrifa::{FontRef, MetadataProvider};
 
 #[cfg(target_os = "macos")]
 mod coretext;
-#[cfg(target_os = "macos")]
-#[path = "segment_macos.rs"]
+#[cfg(any(target_os = "macos", windows))]
+#[path = "segment_icu.rs"]
 pub mod segment;
 mod discovery;
 #[cfg(target_os = "linux")]

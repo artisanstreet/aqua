@@ -4,7 +4,8 @@ const UBRK_WORD: c_int = 1;
 const UBRK_LINE: c_int = 2;
 const UBRK_DONE: i32 = -1;
 
-#[link(name = "icucore")]
+#[cfg_attr(target_os = "macos", link(name = "icucore"))]
+#[cfg_attr(windows, link(name = "icu"))]
 unsafe extern "C" {
     fn ubrk_open(
         kind: c_int,

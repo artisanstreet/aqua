@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 use icu_segmenter::{options::WordBreakInvariantOptions, WordSegmenter};
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -61,9 +61,9 @@ fn splits_word(text: &str, offset: usize, character: char) -> bool {
 }
 
 fn word_breaks(text: &str) -> Vec<usize> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut breaks = aqua_fonts_system::segment::word_breaks(text);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     let mut breaks: Vec<usize> = WordSegmenter::new_dictionary(WordBreakInvariantOptions::default())
         .segment_str(text)
         .collect();

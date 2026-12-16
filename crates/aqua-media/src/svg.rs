@@ -116,13 +116,14 @@ pub(crate) fn parse_usvg_tree(source: &str, limits: &SvgLimits) -> Result<usvg::
                     };
                     let pixels = u64::from(width) * u64::from(height);
                     let decoded_bytes = pixels.saturating_mul(4);
+                    #[allow(deprecated)]
                     if width == 0
                         || height == 0
                         || width > embedded_limits.max_embedded_dim
                         || height > embedded_limits.max_embedded_dim
                         || pixels > embedded_limits.max_embedded_pixels
                         || remaining
-                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
+                            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |bytes| {
                                 bytes.checked_sub(decoded_bytes)
                             })
                             .is_err()

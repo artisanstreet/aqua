@@ -722,15 +722,15 @@ impl FontManager {
         let found = match found {
             Some(id) => Some(id),
             None if self.system_fonts == SystemFonts::Deferred => {
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                 {
                     let on_demand = match family {
                         FontFamily::Named(name) => {
-                            self.database.load_macos_family(name);
+                            self.database.load_platform_family(name);
                             self.query_name(name, weight, stretch, slant)
                         }
                         generic => {
-                            self.database.load_macos_generic(generic_of(generic));
+                            self.database.load_platform_generic(generic_of(generic));
                             self.database
                                 .configured_families(generic_of(generic))
                                 .iter()

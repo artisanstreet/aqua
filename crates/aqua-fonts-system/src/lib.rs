@@ -10,6 +10,8 @@ use skrifa::{FontRef, MetadataProvider};
 
 #[cfg(target_os = "macos")]
 mod coretext;
+#[cfg(windows)]
+mod dwrite;
 #[cfg(any(target_os = "macos", windows))]
 #[path = "segment_icu.rs"]
 pub mod segment;
@@ -356,10 +358,16 @@ impl FontDatabase {
         }
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn load_macos_family(&mut self, family: &str) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn load_platform_family(&mut self, family: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        let paths = coretext::family_files(family);
+        #[cfg(target_os = "linux")]
+        let paths = fontconfig::family_files(family);
+        #[cfg(windows)]
+        let paths = dwrite::family_files(family);
         let mut loaded = false;
-        for path in coretext::family_files(family) {
+        for path in paths {
             let already = self
                 .records
                 .iter()
@@ -371,38 +379,54 @@ impl FontDatabase {
         loaded
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn load_macos_generic(&mut self, generic: Generic) -> bool {
-        let faces = coretext::generic_lead_faces(generic);
-        let mut loaded = false;
-        for face in &faces {
-            let path = face.path();
-            let already = self
-                .records
-                .iter()
-                .any(|record| matches!(&record.info.source, Source::File(known) if known == path));
-            if !already && self.load_file(path).is_ok() {
-                loaded = true;
-            }
-        }
-        let families = self.families_of(&faces);
-        if !families.is_empty() {
-            if let Some((_, existing)) = self
-                .configured
-                .iter_mut()
-                .find(|(kind, _)| *kind == generic)
-            {
-                for name in families {
-                    if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
-                        existing.push(name);
-                    }
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    pub fn load_platform_generic(&mut self, generic: Generic) -> bool {
+        #[cfg(windows)]
+        {
+            let mut loaded = false;
+            for name in dwrite::generic_lead_families(generic) {
+                if self.load_platform_family(name) {
+                    loaded = true;
+                    break;
                 }
-            } else {
-                self.configured.push((generic, families));
             }
-            return true;
+            return loaded;
         }
-        loaded
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            #[cfg(target_os = "macos")]
+            let faces = coretext::generic_lead_faces(generic);
+            #[cfg(target_os = "linux")]
+            let faces = fontconfig::generic_lead_faces(generic);
+            let mut loaded = false;
+            for face in &faces {
+                let path = face.path();
+                let already = self.records.iter().any(
+                    |record| matches!(&record.info.source, Source::File(known) if known == path),
+                );
+                if !already && self.load_file(path).is_ok() {
+                    loaded = true;
+                }
+            }
+            let families = self.families_of(&faces);
+            if !families.is_empty() {
+                if let Some((_, existing)) = self
+                    .configured
+                    .iter_mut()
+                    .find(|(kind, _)| *kind == generic)
+                {
+                    for name in families {
+                        if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
+                            existing.push(name);
+                        }
+                    }
+                } else {
+                    self.configured.push((generic, families));
+                }
+                return true;
+            }
+            loaded
+        }
     }
 
     pub fn load_system(&mut self) {

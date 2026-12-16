@@ -116,9 +116,5 @@ pub fn spawn_prewarm(fonts: SharedFonts, styles: Vec<TextStyle>) -> Option<JoinH
 
 pub fn start_text_services(fonts: &SharedFonts) -> Option<JoinHandle<usize>> {
     attach_fallback_index(fonts);
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
-        None
-    } else {
-        spawn_prewarm(fonts.clone(), prewarm_styles())
-    }
+    None
 }

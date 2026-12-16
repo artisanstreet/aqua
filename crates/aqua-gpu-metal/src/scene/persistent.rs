@@ -212,7 +212,7 @@ impl PersistentTextures {
                     if extent.width == 0 || extent.height == 0 {
                         continue;
                     }
-                    let offset = frame.stream.push(STAGING_ALIGNMENT, data);
+                    let offset = frame.push(STAGING_ALIGNMENT, data);
                     let row = extent.width as u64 * bytes;
                     let encoder = match blit {
                         Some(open) => open,

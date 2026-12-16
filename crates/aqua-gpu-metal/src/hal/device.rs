@@ -106,8 +106,7 @@ fn fitness(families: Families) -> Fitness {
     }
 }
 
-fn info(device: &ProtocolObject<dyn MTLDevice>) -> DeviceInfo {
-    let families = families(device);
+fn info(device: &ProtocolObject<dyn MTLDevice>, families: Families) -> DeviceInfo {
     DeviceInfo {
         name: device.name().to_string(),
         registry_id: device.registryID(),
@@ -137,20 +136,34 @@ pub(crate) fn describe(error: &NSError) -> String {
 
 fn select(
     preference: &AdapterPreference,
-) -> Result<Retained<ProtocolObject<dyn MTLDevice>>, Error> {
-    let default = MTLCreateSystemDefaultDevice().map(|device| device.registryID());
+) -> Result<(Retained<ProtocolObject<dyn MTLDevice>>, Families), Error> {
+    let default_device = MTLCreateSystemDefaultDevice();
+    if *preference == AdapterPreference::SystemDefault
+        && let Some(device) = default_device.as_ref()
+    {
+        let fam = families(device);
+        if fitness(fam) == Fitness::Usable {
+            return Ok((device.clone(), fam));
+        }
+    }
+    let default = default_device.map(|device| device.registryID());
     let devices = MTLCopyAllDevices();
     let devices: Vec<Retained<ProtocolObject<dyn MTLDevice>>> = devices.iter().collect();
+    let mut device_families = Vec::with_capacity(devices.len());
     let candidates: Vec<Candidate> = devices
         .iter()
-        .map(|device| Candidate {
-            name: device.name().to_string(),
-            system_default: default == Some(device.registryID()),
-            fitness: fitness(families(device)),
+        .map(|device| {
+            let fam = families(device);
+            device_families.push(fam);
+            Candidate {
+                name: device.name().to_string(),
+                system_default: default == Some(device.registryID()),
+                fitness: fitness(fam),
+            }
         })
         .collect();
     match choose(preference, &candidates) {
-        Some(index) => Ok(devices[index].clone()),
+        Some(index) => Ok((devices[index].clone(), device_families[index])),
         None => Err(Error::NoAdapter {
             preference: preference.clone(),
             found: match candidates.is_empty() {
@@ -170,7 +183,7 @@ fn select(
 
 impl Device {
     pub fn create(options: &DeviceOptions) -> Result<Arc<Self>, Error> {
-        let raw = select(&options.preference)?;
+        let (raw, fam) = select(&options.preference)?;
         let queue = raw.newCommandQueue().ok_or(Error::Unavailable {
             call: "newCommandQueue",
         })?;
@@ -178,7 +191,7 @@ impl Device {
             .iter()
             .any(|name| name.contains("Debug"));
         Ok(Arc::new(Self {
-            info: info(&raw),
+            info: info(&raw, fam),
             raw,
             queue,
             validating,
@@ -235,16 +248,21 @@ impl Device {
         label: &'static str,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, Error> {
         self.check(label)?;
-        let descriptor = MTLCommandBufferDescriptor::new();
-        descriptor.setErrorOptions(MTLCommandBufferErrorOption::EncoderExecutionStatus);
-        let command =
-            self.queue
+        if self.validating || cfg!(debug_assertions) {
+            let descriptor = MTLCommandBufferDescriptor::new();
+            descriptor.setErrorOptions(MTLCommandBufferErrorOption::EncoderExecutionStatus);
+            let command = self
+                .queue
                 .commandBufferWithDescriptor(&descriptor)
                 .ok_or(Error::Unavailable {
                     call: "commandBufferWithDescriptor",
                 })?;
-        command.setLabel(Some(&NSString::from_str(label)));
-        Ok(command)
+            command.setLabel(Some(&NSString::from_str(label)));
+            return Ok(command);
+        }
+        self.queue.commandBuffer().ok_or(Error::Unavailable {
+            call: "commandBuffer",
+        })
     }
 
     pub(crate) fn settle(

@@ -3,13 +3,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aqua_core::geometry::Rect;
-use aqua_graph::{Extent, FramePlan};
+use aqua_graph::{Extent, FramePlan, TextureRef};
 use aqua_protocol::{
     DeviceStatus, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError, GpuReadback,
     PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfacePixels, SurfaceTarget,
     UploadBatch, WindowId,
 };
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLCommandBuffer;
 use objc2_quartz_core::CAMetalLayer;
 
@@ -26,11 +27,23 @@ use crate::scene::{
 
 const PRESENT_LABEL: &str = "aqua present";
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct WindowOptions {
     pub device: DeviceOptions,
     pub scene: SceneOptions,
     pub compiler: ShaderCompiler,
+    pub readable_surface: bool,
+}
+
+impl Default for WindowOptions {
+    fn default() -> Self {
+        Self {
+            device: DeviceOptions::default(),
+            scene: SceneOptions::default(),
+            compiler: ShaderCompiler::default(),
+            readable_surface: true,
+        }
+    }
 }
 
 impl WindowOptions {
@@ -39,6 +52,7 @@ impl WindowOptions {
             device: DeviceOptions::from_env(),
             scene: SceneOptions::default(),
             compiler: ShaderCompiler::from_env(),
+            readable_surface: true,
         }
     }
 }
@@ -106,7 +120,10 @@ impl MemoryBreakdown {
 enum FrameState {
     Idle,
     Acquired(Drawable),
-    Rendered(Drawable),
+    Rendered {
+        drawable: Drawable,
+        command: Option<(usize, Retained<ProtocolObject<dyn MTLCommandBuffer>>)>,
+    },
     Unavailable,
 }
 
@@ -278,7 +295,13 @@ impl WindowBackend {
             id,
             WindowSurface {
                 window,
-                layer: Layer::new(layer, &self.gpu.device.raw, extent, alpha),
+                layer: Layer::new(
+                    layer,
+                    &self.gpu.device.raw,
+                    extent,
+                    alpha,
+                    !self.options.readable_surface,
+                ),
                 frame: FrameState::Idle,
                 slot: FrameSlot::default(),
                 pacing: Pacer::default(),
@@ -498,7 +521,9 @@ impl WindowBackend {
         surface: SurfaceId,
     ) -> Result<FrameReport, GpuError> {
         let started = Instant::now();
-        aqua_graph::validate(plan)?;
+        if self.gpu.device.validating() || cfg!(debug_assertions) {
+            aqua_graph::validate(plan)?;
+        }
         let validated = started.elapsed();
         let entry = self
             .surfaces
@@ -511,19 +536,27 @@ impl WindowBackend {
                 surface: extent,
             });
         }
+        let needs_read = self.options.readable_surface
+            || plan
+                .passes
+                .iter()
+                .any(|pass| pass.reads.contains(&TextureRef::Surface));
+        entry.layer.set_framebuffer_only(!needs_read);
         let gpu = &mut self.gpu;
         gpu.device.check("frame execute").map_err(device_error)?;
+        let record_started = Instant::now();
+        let ring = gpu.renderer.prepare(plan) + staging_bytes(&self.pending);
+        let mut frame = gpu.frames.begin(ring).map_err(device_error)?;
+        let pending = std::mem::take(&mut self.pending);
+        let uploaded = gpu.textures.apply(&mut frame, &pending);
+        let upload_bytes = gpu.renderer.pack(&mut frame, plan);
         let acquire_started = Instant::now();
         entry.acquire();
         let acquired_in = acquire_started.elapsed();
         let drawable = match std::mem::replace(&mut entry.frame, FrameState::Idle) {
-            FrameState::Acquired(drawable) | FrameState::Rendered(drawable) => drawable,
+            FrameState::Acquired(drawable) | FrameState::Rendered { drawable, .. } => drawable,
             FrameState::Unavailable => {
                 entry.frame = FrameState::Unavailable;
-                let ring = staging_bytes(&self.pending);
-                let mut frame = gpu.frames.begin(ring).map_err(device_error)?;
-                let pending = std::mem::take(&mut self.pending);
-                let uploaded = gpu.textures.apply(&mut frame, &pending);
                 frame.submit();
                 uploaded?;
                 self.stats.unavailable += 1;
@@ -539,34 +572,45 @@ impl WindowBackend {
             }
             FrameState::Idle => unreachable!("acquire leaves a surface with a drawable or none"),
         };
-        let record_started = Instant::now();
-        let ring = gpu.renderer.prepare(plan) + staging_bytes(&self.pending);
-        let mut frame = gpu.frames.begin(ring).map_err(device_error)?;
-        let pending = std::mem::take(&mut self.pending);
-        let recorded = gpu.textures.apply(&mut frame, &pending).and_then(|_| {
+        let recorded = uploaded.and_then(|_| {
             gpu.renderer
-                .record(&mut frame, plan, drawable.view(), &gpu.textures)
+                .record_packed(&mut frame, plan, drawable.view(), &gpu.textures, upload_bytes)
         });
-        frame.submit();
-        entry.frame = FrameState::Rendered(drawable);
-        let stats = recorded?;
-        self.phases = PhaseTimes {
-            validate: validated,
-            acquire: acquired_in,
-            record: record_started.elapsed(),
-            ..self.phases
-        };
-        self.stats.frames += 1;
-        self.stats.last_repaint_area = i64::from(extent.width) * i64::from(extent.height);
-        Ok(FrameReport {
-            passes: stats.passes,
-            instances: stats.instances,
-            cpu_time: started.elapsed(),
-            device: DeviceStatus::Healthy,
-            barriers: 0,
-            transient_bytes: gpu.renderer.transient_bytes(),
-            gpu_time: gpu.frames.gpu_time(),
-        })
+        let (slot, command) = frame.finish();
+        match recorded {
+            Ok(stats) => {
+                entry.frame = FrameState::Rendered {
+                    drawable,
+                    command: Some((slot, command)),
+                };
+                self.phases = PhaseTimes {
+                    validate: validated,
+                    acquire: acquired_in,
+                    record: record_started.elapsed(),
+                    ..self.phases
+                };
+                self.stats.frames += 1;
+                self.stats.last_repaint_area = i64::from(extent.width) * i64::from(extent.height);
+                Ok(FrameReport {
+                    passes: stats.passes,
+                    instances: stats.instances,
+                    cpu_time: started.elapsed(),
+                    device: DeviceStatus::Healthy,
+                    barriers: 0,
+                    transient_bytes: gpu.renderer.transient_bytes(),
+                    gpu_time: gpu.frames.gpu_time(),
+                })
+            }
+            Err(error) => {
+                command.commit();
+                gpu.frames.track(slot, command);
+                entry.frame = FrameState::Rendered {
+                    drawable,
+                    command: None,
+                };
+                Err(error.into())
+            }
+        }
     }
 
     fn present_frame(&mut self, surface: SurfaceId) -> Result<PresentTimes, GpuError> {
@@ -577,16 +621,25 @@ impl WindowBackend {
             .get_mut(&surface)
             .ok_or(GpuError::UnknownSurface(surface))?;
         match std::mem::replace(&mut entry.frame, FrameState::Idle) {
-            FrameState::Rendered(drawable) => {
-                let command = self
-                    .gpu
-                    .device
-                    .command_buffer(PRESENT_LABEL)
-                    .map_err(device_error)?;
+            FrameState::Rendered { drawable, command } => {
                 let in_flight = entry.in_flight();
                 entry.layer.watch(&drawable);
-                command.presentDrawable(drawable.as_drawable());
-                command.commit();
+                match command {
+                    Some((slot, command)) => {
+                        command.presentDrawable(drawable.as_drawable());
+                        command.commit();
+                        self.gpu.frames.track(slot, command);
+                    }
+                    None => {
+                        let command = self
+                            .gpu
+                            .device
+                            .command_buffer(PRESENT_LABEL)
+                            .map_err(device_error)?;
+                        command.presentDrawable(drawable.as_drawable());
+                        command.commit();
+                    }
+                }
                 let now = Instant::now();
                 entry
                     .layer
@@ -639,13 +692,18 @@ impl WindowBackend {
     fn read_drawable(&mut self, surface: SurfaceId) -> Result<SurfacePixels, GpuError> {
         let entry = self
             .surfaces
-            .get(&surface)
+            .get_mut(&surface)
             .ok_or(GpuError::UnknownSurface(surface))?;
-        let FrameState::Rendered(drawable) = &entry.frame else {
+        let FrameState::Rendered { drawable, command } = &mut entry.frame else {
             return Err(GpuError::DeviceFailure(
                 "surface has no unpresented frame".into(),
             ));
         };
+        if let Some((slot, cmd)) = command.take() {
+            cmd.commit();
+            self.gpu.frames.track(slot, cmd);
+            self.gpu.frames.settle_slot(slot).map_err(device_error)?;
+        }
         let extent = drawable.extent();
         let format = SurfaceFormat::Bgra8Unorm;
         let bytes = self
@@ -792,7 +850,10 @@ impl GpuBackend for WindowBackend {
             entry.slot.resolve(Instant::now(), outcome, interval);
         }
         entry.observe_presentations();
-        entry.acquire();
+        self.gpu.frames.reap_completed();
+        if !entry.drawable_free() && matches!(entry.frame, FrameState::Idle) {
+            entry.frame = FrameState::Unavailable;
+        }
         self.phases.slot_wait = started.elapsed();
         Ok(())
     }

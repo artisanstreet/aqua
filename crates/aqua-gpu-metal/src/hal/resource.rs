@@ -124,15 +124,34 @@ impl Buffer {
     }
 
     pub fn write(&self, bytes: &[u8]) {
+        self.write_at(0, bytes);
+    }
+
+    pub fn write_at(&self, offset: u64, bytes: &[u8]) {
         assert!(
-            bytes.len() as u64 <= self.capacity,
-            "invariant: {} bytes are written into a buffer of {} bytes",
+            offset + bytes.len() as u64 <= self.capacity,
+            "invariant: {} bytes at {offset} exceed a buffer of {} bytes",
             bytes.len(),
             self.capacity
         );
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), self.contents().as_ptr(), bytes.len())
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.contents().as_ptr().add(offset as usize),
+                bytes.len(),
+            )
         };
+    }
+
+    pub fn slice_mut(&self, offset: u64, length: usize) -> &mut [u8] {
+        assert!(
+            offset + length as u64 <= self.capacity,
+            "invariant: {length} bytes at {offset} exceed a buffer of {} bytes",
+            self.capacity
+        );
+        unsafe {
+            std::slice::from_raw_parts_mut(self.contents().as_ptr().add(offset as usize), length)
+        }
     }
 
     pub fn read(&self, length: usize) -> Vec<u8> {

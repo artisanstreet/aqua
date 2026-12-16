@@ -153,9 +153,15 @@ fn window_options() -> WindowOptions {
         gpu_timing: crate::profile::requested(),
         ..options
     };
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
+        ..options
+    };
+    #[cfg(target_os = "macos")]
+    let options = WindowOptions {
+        compiler: gpu::scene::ShaderCompiler::Disabled,
+        readable_surface: false,
         ..options
     };
     #[cfg(windows)]

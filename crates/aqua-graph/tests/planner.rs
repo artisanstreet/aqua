@@ -1076,3 +1076,26 @@ fn validation_handles_sparse_duplicate_and_zero_byte_transients() {
     zero_byte.textures.push(empty);
     assert_eq!(validate(&zero_byte), Ok(()));
 }
+
+#[test]
+fn descending_heap_offsets_detect_reuse_of_an_older_range() {
+    let mut plan = many_layered_plan(257);
+    let mut offset = 0;
+    for texture in plan.textures.iter_mut().rev() {
+        texture.heap_offset = offset;
+        offset += texture.bytes().next_multiple_of(256);
+    }
+    plan.heap_bytes = offset;
+    for pass in &mut plan.passes {
+        pass.barriers
+            .retain(|barrier| !matches!(barrier, Barrier::Alias { .. }));
+    }
+    assert_eq!(validate(&plan), Ok(()));
+    plan.textures[256].heap_offset = plan.textures[17].heap_offset;
+    assert_eq!(
+        validate(&plan),
+        Err(PlanError::MissingAliasBarrier {
+            texture: plan.textures[256].id
+        })
+    );
+}

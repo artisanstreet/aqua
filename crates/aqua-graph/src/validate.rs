@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::analysis::{align_up, transient_of, Lifetime};
 use crate::plan::{
@@ -397,18 +397,77 @@ struct SweepEvent {
     position: usize,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ActiveRange {
-    start: u64,
-    end: u64,
-    position: usize,
-    id: TransientId,
+#[derive(Default, Clone, Copy)]
+struct RangeSummary {
+    active_end: u64,
+    ended_end: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct HeapRange {
-    start: u64,
-    end: u64,
+#[derive(Default)]
+struct HeapSweep {
+    offsets: Vec<u64>,
+    owners: Vec<usize>,
+    ranges: Vec<RangeSummary>,
+}
+
+impl HeapSweep {
+    fn prepare(&mut self) {
+        if self.offsets.is_empty() {
+            return;
+        }
+        self.offsets.sort_unstable();
+        self.offsets.dedup();
+        self.owners.resize(self.offsets.len(), 0);
+        self.ranges.clear();
+        self.ranges.resize(
+            self.offsets.len().next_power_of_two() * 2,
+            RangeSummary::default(),
+        );
+    }
+
+    fn overlap(
+        &self,
+        start: u64,
+        end: u64,
+        maximum: impl Fn(RangeSummary) -> u64,
+    ) -> Option<usize> {
+        if maximum(self.ranges[1]) <= start {
+            return None;
+        }
+        let base = self.ranges.len() / 2;
+        let mut node = 1;
+        while node < base {
+            node *= 2;
+            node += usize::from(maximum(self.ranges[node]) <= start);
+        }
+        let slot = node - base;
+        (self.offsets[slot] < end).then_some(slot)
+    }
+
+    fn update(&mut self, start: u64, end: u64, event: SweepEvent) {
+        let slot = self.offsets.binary_search(&start).unwrap();
+        let mut node = self.ranges.len() / 2 + slot;
+        let leaf = &mut self.ranges[node];
+        match event.kind {
+            SweepKind::Start => {
+                self.owners[slot] = event.position;
+                leaf.active_end = end;
+            }
+            SweepKind::End => {
+                leaf.active_end = 0;
+                leaf.ended_end = leaf.ended_end.max(end);
+            }
+        }
+        while node > 1 {
+            node /= 2;
+            let left = self.ranges[node * 2];
+            let right = self.ranges[node * 2 + 1];
+            self.ranges[node] = RangeSummary {
+                active_end: left.active_end.max(right.active_end),
+                ended_end: left.ended_end.max(right.ended_end),
+            };
+        }
+    }
 }
 
 #[derive(Default)]
@@ -417,8 +476,8 @@ struct ValidationScratch {
     written: Vec<bool>,
     lifetimes: Vec<Option<Lifetime>>,
     events: Vec<SweepEvent>,
-    active: Vec<ActiveRange>,
-    ended: Vec<HeapRange>,
+    heap: HeapSweep,
+    aliases: HashSet<(usize, TransientId)>,
     states: HashMap<TextureRef, ResourceState>,
 }
 
@@ -428,8 +487,8 @@ impl ValidationScratch {
         self.written.clear();
         self.lifetimes.clear();
         self.events.clear();
-        self.active.clear();
-        self.ended.clear();
+        self.heap.offsets.clear();
+        self.aliases.clear();
         self.states.clear();
     }
 }
@@ -515,35 +574,6 @@ fn check_states(
         .ok_or(PlanError::SurfaceNotPresented)
 }
 
-fn insert_ended_range(ended: &mut Vec<HeapRange>, start: u64, end: u64) {
-    let idx = ended.partition_point(|range| range.end < start);
-    let mut merged_start = start;
-    let mut merged_end = end;
-    let mut merge_end_idx = idx;
-    while merge_end_idx < ended.len() && ended[merge_end_idx].start <= merged_end {
-        merged_start = merged_start.min(ended[merge_end_idx].start);
-        merged_end = merged_end.max(ended[merge_end_idx].end);
-        merge_end_idx += 1;
-    }
-    if merge_end_idx == idx {
-        ended.insert(
-            idx,
-            HeapRange {
-                start: merged_start,
-                end: merged_end,
-            },
-        );
-    } else {
-        ended[idx] = HeapRange {
-            start: merged_start,
-            end: merged_end,
-        };
-        if merge_end_idx > idx + 1 {
-            ended.drain((idx + 1)..merge_end_idx);
-        }
-    }
-}
-
 fn validate_with_scratch(
     plan: &FramePlan,
     scratch: &mut ValidationScratch,
@@ -588,6 +618,11 @@ fn validate_with_scratch(
             return Err(PlanError::ReadWriteHazard { pass: index });
         }
         check_kind(plan, index)?;
+        for barrier in &pass.barriers {
+            if let Barrier::Alias { after, .. } = barrier {
+                scratch.aliases.insert((index, *after));
+            }
+        }
         for read in pass.reads.iter().filter_map(transient_of) {
             let idx = scratch.texture_index[&read];
             if !scratch.written[idx] {
@@ -636,6 +671,7 @@ fn validate_with_scratch(
             first_misaligned = Some(texture.id);
         }
         if bytes > 0 {
+            scratch.heap.offsets.push(texture.heap_offset);
             scratch.events.push(SweepEvent {
                 pass: life.first,
                 kind: SweepKind::Start,
@@ -659,60 +695,34 @@ fn validate_with_scratch(
         .events
         .sort_unstable_by_key(|event| (event.pass, event.kind, event.position));
 
+    scratch.heap.prepare();
     let mut missing_alias: Option<(usize, TransientId)> = None;
     for &event in &scratch.events {
         let texture = &plan.textures[event.position];
         let start = texture.heap_offset;
         let end = start + texture.bytes();
-        match event.kind {
-            SweepKind::Start => {
-                let active_idx = scratch.active.partition_point(|range| range.end <= start);
-                if let Some(other) = scratch.active.get(active_idx)
-                    && other.start < end
-                {
-                    let (first, second) = if other.position < event.position {
-                        (other.id, texture.id)
-                    } else {
-                        (texture.id, other.id)
-                    };
-                    return Err(PlanError::AliasOverlap { first, second });
-                }
-                scratch.active.insert(
-                    active_idx,
-                    ActiveRange {
-                        start,
-                        end,
-                        position: event.position,
-                        id: texture.id,
-                    },
-                );
-
-                if missing_alias.is_none_or(|(prev_pos, _)| event.position < prev_pos) {
-                    let ended_idx = scratch.ended.partition_point(|range| range.end <= start);
-                    let overlaps_ended = scratch
-                        .ended
-                        .get(ended_idx)
-                        .is_some_and(|range| range.start < end);
-                    if overlaps_ended {
-                        let covered = plan.passes[event.pass].barriers.iter().any(|barrier| {
-                            matches!(barrier, Barrier::Alias { after, .. } if *after == texture.id)
-                        });
-                        if !covered {
-                            missing_alias = Some((event.position, texture.id));
-                        }
-                    }
-                }
+        if event.kind == SweepKind::Start {
+            if let Some(slot) = scratch.heap.overlap(start, end, |range| range.active_end) {
+                let position = scratch.heap.owners[slot];
+                let other = plan.textures[position].id;
+                let (first, second) = if position < event.position {
+                    (other, texture.id)
+                } else {
+                    (texture.id, other)
+                };
+                return Err(PlanError::AliasOverlap { first, second });
             }
-            SweepKind::End => {
-                let active_idx = scratch.active.partition_point(|range| range.start < start);
-                debug_assert!(scratch
-                    .active
-                    .get(active_idx)
-                    .is_some_and(|range| range.position == event.position));
-                scratch.active.remove(active_idx);
-                insert_ended_range(&mut scratch.ended, start, end);
+            if missing_alias.is_none_or(|(prev_pos, _)| event.position < prev_pos)
+                && scratch
+                    .heap
+                    .overlap(start, end, |range| range.ended_end)
+                    .is_some()
+                && !scratch.aliases.contains(&(event.pass, texture.id))
+            {
+                missing_alias = Some((event.position, texture.id));
             }
         }
+        scratch.heap.update(start, end, event);
     }
     if let Some((_, texture)) = missing_alias {
         return Err(PlanError::MissingAliasBarrier { texture });

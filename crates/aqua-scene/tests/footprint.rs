@@ -260,3 +260,48 @@ fn fading_unmeasured_text_redraws_the_frame() {
     let after = Footprints::of_scene(&scene, &no_ink);
     assert!(damage(&before, &after).full);
 }
+
+#[test]
+fn incremental_patch_updates_leaf_and_lazily_recomputes_dirty_group_extent() {
+    let mut rig = rig(3);
+    rig.scene.update(
+        rig.push,
+        DisplayItem::PushTransform(Transform2D::translate(50.0, 20.0)),
+    );
+    let mut committed = Footprints::of_scene(&rig.scene, &no_ink);
+    let rev = rig.scene.revision();
+
+    // Move a leaf inside the group further right so the group's extent expands.
+    rig.scene.update(rig.inner[2], quad(120.0, 10.0));
+    let mut dirty = Vec::new();
+    assert!(rig.scene.changed_since(rev, |pos| dirty.push(pos)));
+    let patch = committed
+        .prepare_patch(&rig.scene, &dirty, &mut |run| no_ink(run))
+        .expect("leaf update inside closed group is incrementally patchable");
+
+    let mut tracker = DamageTracker::new(1.0);
+    tracker.set_frame_size(400.0, 300.0);
+    tracker.record_patch(&patch);
+    let inc_set = tracker.take();
+
+    let fresh = Footprints::of_scene(&rig.scene, &no_ink);
+    let full_set = damage(&committed, &fresh);
+    assert_eq!(inc_set.full, full_set.full);
+    assert_eq!(inc_set.bounding_box(), full_set.bounding_box());
+
+    // Applying the patch marks the group dirty; querying group() recomputes the exact extent.
+    committed.apply_patch(patch);
+    assert_eq!(committed.item(rig.inner[2]), fresh.item(rig.inner[2]));
+    assert_eq!(committed.group(rig.push), fresh.group(rig.push));
+
+    // A subsequent group translation diffing against `committed` must use the recomputed extent.
+    rig.scene.update(
+        rig.push,
+        DisplayItem::PushTransform(Transform2D::translate(10.0, 5.0)),
+    );
+    let after_move = Footprints::of_scene(&rig.scene, &no_ink);
+    let from_patched = damage(&committed, &after_move);
+    let from_fresh = damage(&fresh, &after_move);
+    assert_eq!(from_patched.full, from_fresh.full);
+    assert_eq!(from_patched.bounding_box(), from_fresh.bounding_box());
+}

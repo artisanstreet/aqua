@@ -425,3 +425,79 @@ fn a_spinner_that_later_content_overlaps_turns_inside_the_frame() {
 
     assert!(lowering.last_report().spinning);
 }
+
+#[test]
+fn incremental_lift_updates_when_later_content_covers_and_uncovers_a_pulse() {
+    let mut s = Scene::new();
+    s.insert(background());
+    let pulse_id = s.insert(DisplayItem::PushQuadPulse(QuadPulse {
+        start_ms: 0,
+        period_ms: 1600,
+        min_opacity: 0.4,
+    }));
+    s.insert(quad(dot(), "#33cc66"));
+    s.insert(DisplayItem::PopQuadPulse);
+    let sibling = s.insert(quad(
+        Rect {
+            x: 120.0,
+            y: 60.0,
+            w: 30.0,
+            h: 20.0,
+        },
+        "#202020",
+    ));
+
+    let mut lowering = lifting();
+    let expected = aqua_transport::LayerKey {
+        index: pulse_id.raw().index,
+        generation: pulse_id.raw().generation,
+    };
+
+    // Initially lifted.
+    assert_eq!(lowering.lifted_pulses(&s), vec![expected]);
+
+    // Non-overlapping sibling edit keeps pulse lifted via incremental skip.
+    s.update(
+        sibling,
+        quad(
+            Rect {
+                x: 130.0,
+                y: 60.0,
+                w: 30.0,
+                h: 20.0,
+            },
+            "#303030",
+        ),
+    );
+    assert_eq!(lowering.lifted_pulses(&s), vec![expected]);
+
+    // Moving sibling onto the pulse reach must drop the pulse from lifted_pulses.
+    s.update(
+        sibling,
+        quad(
+            Rect {
+                x: 18.0,
+                y: 28.0,
+                w: 30.0,
+                h: 20.0,
+            },
+            "#404040",
+        ),
+    );
+    assert!(lowering.lifted_pulses(&s).is_empty());
+
+    // Moving sibling back away from the pulse reach must re-lift the pulse.
+    s.update(
+        sibling,
+        quad(
+            Rect {
+                x: 140.0,
+                y: 60.0,
+                w: 30.0,
+                h: 20.0,
+            },
+            "#505050",
+        ),
+    );
+    assert_eq!(lowering.lifted_pulses(&s), vec![expected]);
+}

@@ -192,7 +192,9 @@ pub struct FontEntry {
     space: f32,
     color: bool,
     postscript_name: String,
+    ascii_glyphs: [u16; 96],
     glyphs: Mutex<HashMap<char, u16>>,
+    ltr_latin_plan: std::sync::OnceLock<Arc<harfrust::ShapePlan>>,
     plans: Mutex<HashMap<PlanKey, Arc<harfrust::ShapePlan>>>,
 }
 
@@ -246,8 +248,15 @@ impl FontEntry {
                 }),
             )
         });
-        let space = font
-            .charmap()
+        let charmap = font.charmap();
+        let mut ascii_glyphs = [0u16; 96];
+        for (index, slot) in ascii_glyphs.iter_mut().enumerate() {
+            let ch = char::from((index as u8) + 0x20);
+            if let Some(glyph) = charmap.map(ch) {
+                *slot = glyph.to_u32() as u16;
+            }
+        }
+        let space = charmap
             .map(' ')
             .and_then(|glyph| {
                 font.glyph_metrics(skrifa::instance::Size::unscaled(), &location)
@@ -286,7 +295,9 @@ impl FontEntry {
             space,
             color,
             postscript_name,
+            ascii_glyphs,
             glyphs: Mutex::new(HashMap::new()),
+            ltr_latin_plan: std::sync::OnceLock::new(),
             plans: Mutex::new(HashMap::new()),
             bytes,
         })
@@ -377,6 +388,10 @@ impl FontEntry {
     }
 
     pub fn glyph_for(&self, character: char) -> u16 {
+        let code = character as u32;
+        if (0x20..0x80).contains(&code) {
+            return self.ascii_glyphs[(code - 0x20) as usize];
+        }
         let mut cache = self.glyphs.lock().expect("glyph cache lock poisoned");
         if let Some(found) = cache.get(&character) {
             return *found;
@@ -404,6 +419,18 @@ impl FontEntry {
             .instance(self.shaper_instance.as_ref())
             .build();
         Some(run(&shaper))
+    }
+
+    pub(crate) fn ltr_latin_plan(&self, shaper: &harfrust::Shaper<'_>) -> &Arc<harfrust::ShapePlan> {
+        self.ltr_latin_plan.get_or_init(|| {
+            Arc::new(harfrust::ShapePlan::new(
+                shaper,
+                harfrust::Direction::LeftToRight,
+                Some(harfrust::script::LATIN),
+                None,
+                &[],
+            ))
+        })
     }
 
     pub(crate) fn shape_plan(

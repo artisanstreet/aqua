@@ -460,7 +460,7 @@ fn write_pipe(fd: OwnedFd, bytes: &[u8], limit: Duration) -> Result<(), WriteErr
         fcntl_setfl(&fd, flags | OFlags::NONBLOCK).map_err(WriteError::Os)?;
     }
 
-    let deadline = Instant::now() + limit;
+    let mut deadline = Instant::now() + limit;
     let mut written = 0;
     while written < bytes.len() {
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -484,7 +484,10 @@ fn write_pipe(fd: OwnedFd, bytes: &[u8], limit: Duration) -> Result<(), WriteErr
         }
         match rustix::io::write(&fd, &bytes[written..]) {
             Ok(0) => return Err(WriteError::BrokenPipe),
-            Ok(n) => written += n,
+            Ok(n) => {
+                written += n;
+                deadline = Instant::now() + limit;
+            }
             Err(Errno::INTR | Errno::AGAIN) => continue,
             Err(Errno::PIPE) => return Err(WriteError::BrokenPipe),
             Err(error) => return Err(WriteError::Os(error)),
@@ -512,7 +515,7 @@ fn serve_with(
                 Ok(()) | Err(WriteError::BrokenPipe) => {}
                 Err(WriteError::TimedOut) => {
                     eprintln!(
-                        "aqua: clipboard: writing {} bytes timed out after {limit:?}",
+                        "aqua: clipboard: writing {} bytes stalled for {limit:?}",
                         bytes.len()
                     );
                 }

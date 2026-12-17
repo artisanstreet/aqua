@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use aqua_protocol::{ViewInsets, WindowId};
 use aqua_shell::ShellEvent;
@@ -21,6 +21,7 @@ use objc2_ui_kit::{
 struct Ivars {
     window: WindowId,
     probe: Retained<UIView>,
+    latest_move: Cell<u64>,
     link: RefCell<Option<Retained<CADisplayLink>>>,
 }
 
@@ -60,6 +61,7 @@ impl KeyboardObserver {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             window,
             probe,
+            latest_move: Cell::new(0),
             link: RefCell::new(None),
         });
         unsafe { msg_send![super(this), init] }
@@ -98,10 +100,14 @@ impl KeyboardObserver {
         };
         let duration = duration.map_or(0.0, |duration| duration.as_f64());
         let curve = curve.map_or(0, |curve| curve.as_usize());
+        let this_move = self.ivars().latest_move.get() + 1;
+        self.ivars().latest_move.set(this_move);
         let probe = self.ivars().probe.clone();
         let mut target = probe.frame();
         target.size.height = height;
         if duration <= 0.0 {
+            self.stop();
+            probe.layer().removeAllAnimations();
             probe.setFrame(target);
             self.report_height(height);
             return;
@@ -109,8 +115,8 @@ impl KeyboardObserver {
         self.start();
         let moved = block2::RcBlock::new(move || probe.setFrame(target));
         let observer = objc2::Message::retain(self);
-        let settled = block2::RcBlock::new(move |finished: objc2::runtime::Bool| {
-            if finished.as_bool() {
+        let settled = block2::RcBlock::new(move |_finished: objc2::runtime::Bool| {
+            if observer.ivars().latest_move.get() == this_move {
                 observer.stop();
                 observer.report_height(height);
             }

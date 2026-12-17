@@ -8,7 +8,7 @@ pub enum BarEdge {
 pub struct ControlBar {
     pub edge: BarEdge,
     pub width: f64,
-    pub clear_from: f64,
+    pub clear: Band,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,8 +37,33 @@ pub struct Posture {
 
 impl Band {
     #[must_use]
-    pub fn middle(self) -> f64 {
-        f64::midpoint(self.start, self.end)
+    pub fn longest_clear_of(self, covered: &[Self]) -> Self {
+        let mut covered = covered.to_vec();
+        covered.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let mut cursor = self.start;
+        let mut longest = Self {
+            start: self.start,
+            end: self.start,
+        };
+        let end = Self {
+            start: self.end,
+            end: self.end,
+        };
+        for cover in covered.into_iter().chain([end]) {
+            let gap = Self {
+                start: cursor,
+                end: cover.start.min(self.end),
+            };
+            if gap.length() > longest.length() {
+                longest = gap;
+            }
+            cursor = cursor.max(cover.end);
+        }
+        longest
+    }
+
+    fn length(self) -> f64 {
+        self.end - self.start
     }
 
     fn scaled(self, factor: f64) -> Self {
@@ -60,7 +85,7 @@ impl Posture {
         Self {
             bar: self.bar.map(|bar| ControlBar {
                 width: bar.width * factor,
-                clear_from: bar.clear_from * factor,
+                clear: bar.clear.scaled(factor),
                 ..bar
             }),
             fold: self.fold.map(|fold| match fold {

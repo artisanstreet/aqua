@@ -70,19 +70,23 @@ fn bar(view: &UIView) -> Option<ControlBar> {
             (right - width, right)
         }
     };
-    let clear_from = regions(view, Kind::Occlusion)
+    let covered: Vec<Band> = regions(view, Kind::Occlusion)
         .into_iter()
         .filter(|region| {
             let left = region.frame.origin.x;
             region.active && left < span.1 && left + region.frame.size.width > span.0
         })
-        .map(|region| region.frame.origin.y + region.frame.size.height)
-        .fold(safe.top, f64::max);
-    Some(ControlBar {
-        edge,
-        width,
-        clear_from,
-    })
+        .map(|region| Band {
+            start: region.frame.origin.y,
+            end: region.frame.origin.y + region.frame.size.height,
+        })
+        .collect();
+    let clear = Band {
+        start: safe.top,
+        end: view.bounds().size.height - safe.bottom,
+    }
+    .longest_clear_of(&covered);
+    Some(ControlBar { edge, width, clear })
 }
 
 fn fold(view: &UIView) -> Option<Fold> {

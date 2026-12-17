@@ -18,7 +18,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Ole::{IDropTarget, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetPropW, PostMessageW, SendMessageW, WM_APP, WM_DPICHANGED, WM_POINTERDOWN, WM_POINTERUPDATE,
+    GetPropW, GetWindowRect, PostMessageW, SendMessageW, WM_APP, WM_DPICHANGED, WM_POINTERDOWN,
+    WM_POINTERUPDATE,
 };
 
 type Log = Rc<RefCell<Vec<(WindowId, ShellEvent)>>>;
@@ -150,6 +151,44 @@ fn runtime_dpi_change_updates_scale_regions_and_size() {
     assert!(resize_after, "resize must follow the scale change");
     let (w, h) = window.inner_size();
     assert!(w > before.0 && h > before.1, "{:?} -> {:?}", before, (w, h));
+    window.destroy();
+}
+
+#[test]
+fn a_dpi_change_that_keeps_the_pixel_size_still_reports_the_size() {
+    let log: Log = Default::default();
+    let window = Window::create(&hidden()).expect("window");
+    let (width, height) = window.inner_size();
+    let mut outer = RECT::default();
+    unsafe { GetWindowRect(hwnd(window), &mut outer) }.expect("window bounds");
+    let (dpi, scale) = match window.scale() {
+        2.0 => (120u32, 1.25),
+        _ => (192u32, 2.0),
+    };
+    let mut sent = false;
+    let probe = log.clone();
+    let resized = move |log: &Log| {
+        log.borrow()
+            .iter()
+            .skip_while(|(_, event)| *event != ShellEvent::ScaleChanged { scale })
+            .any(|(_, event)| *event == ShellEvent::Resized { width, height })
+    };
+    drive(
+        log,
+        vec![Box::new(move |_| {
+            if !std::mem::replace(&mut sent, true) {
+                unsafe {
+                    SendMessageW(
+                        hwnd(window),
+                        WM_DPICHANGED,
+                        Some(WPARAM(dpi as usize | ((dpi as usize) << 16))),
+                        Some(LPARAM(&outer as *const RECT as isize)),
+                    )
+                };
+            }
+            resized(&probe)
+        })],
+    );
     window.destroy();
 }
 

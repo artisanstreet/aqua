@@ -272,6 +272,18 @@ pub fn place_overlay_uncontained(anchor: Rect, size: Size, placement: &Placement
     }
 }
 
+fn nearest_area(area: Rect, beside: Option<Rect>, anchor: Rect, placement: &Placement) -> Rect {
+    let center = Point::new(anchor.x + anchor.w * 0.5, anchor.y + anchor.h * 0.5);
+    let distance = |area: Rect| {
+        let x = center.x - center.x.clamp(area.x, area.right().max(area.x));
+        let y = center.y - center.y.clamp(area.y, area.bottom().max(area.y));
+        x.hypot(y)
+    };
+    beside
+        .filter(|beside| !placement.centered && distance(*beside) < distance(area))
+        .unwrap_or(area)
+}
+
 /// Clamp a cross-axis origin so `[pos, pos + len]` stays in
 /// `[lo + margin, hi - margin]` when it fits; otherwise pin to the margin edge.
 fn clamp_cross(pos: f32, len: f32, lo: f32, hi: f32, margin: f32) -> f32 {
@@ -456,6 +468,7 @@ pub struct OverlayService {
     /// Open overlays bottom → top (stacking order within the overlay host).
     order: Vec<RawId>,
     viewport: Rect,
+    beside: Option<Rect>,
 }
 
 impl Default for OverlayService {
@@ -474,26 +487,26 @@ impl OverlayService {
             arena: Arena::new(),
             order: Vec::new(),
             viewport,
+            beside: None,
         }
     }
 
-    /// Update the viewport (resize, scale-driven reflow): all open overlays
-    /// are re-anchored against their stored anchor/size. Returns the ids
-    /// whose bounds changed.
     pub fn set_viewport(&mut self, viewport: Rect) -> Vec<OverlayId> {
-        self.viewport = viewport;
-        // Anchors are not retained (the tree owns layout); without a fresh
-        // anchor we re-clamp current bounds into the new viewport. Full
-        // re-placement happens via `reposition` when the tree reports the
-        // anchor's new committed rect.
+        self.set_areas(viewport, None)
+    }
+
+    pub fn set_areas(&mut self, area: Rect, beside: Option<Rect>) -> Vec<OverlayId> {
+        self.viewport = area;
+        self.beside = beside;
         let mut moved = Vec::new();
         for raw in self.order.clone() {
             if let Some(record) = self.arena.get_mut(raw) {
                 if record.uncontained {
                     continue;
                 }
+                let nearest = nearest_area(area, beside, record.bounds, &record.placement);
                 let clamped =
-                    clamp_origin(record.bounds, viewport, record.placement.margin.max(0.0));
+                    clamp_origin(record.bounds, nearest, record.placement.margin.max(0.0));
                 if clamped != record.bounds {
                     record.bounds = clamped;
                     moved.push(OverlayId(raw));
@@ -516,7 +529,12 @@ impl OverlayService {
             return Err(OverlayError::UnknownParent);
         }
         let placed = place_overlay(
-            self.viewport,
+            nearest_area(
+                self.viewport,
+                self.beside,
+                request.anchor,
+                &request.placement,
+            ),
             request.anchor,
             request.size,
             &request.placement,
@@ -630,7 +648,8 @@ impl OverlayService {
         let placed = if record.uncontained {
             place_overlay_uncontained(anchor, record.size, &record.placement)
         } else {
-            place_overlay(self.viewport, anchor, record.size, &record.placement)
+            let area = nearest_area(self.viewport, self.beside, anchor, &record.placement);
+            place_overlay(area, anchor, record.size, &record.placement)
         };
         record.bounds = placed.bounds;
         record.side_used = placed.side;

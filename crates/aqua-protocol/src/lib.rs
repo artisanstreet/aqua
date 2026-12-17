@@ -10,6 +10,7 @@ pub mod ime;
 pub mod machine;
 pub mod material;
 pub mod monitor;
+pub mod posture;
 pub mod prefs;
 pub mod probe;
 pub mod render;
@@ -42,6 +43,7 @@ pub use machine::{
 };
 pub use material::MaterialCapability;
 pub use monitor::DisplayInfo;
+pub use posture::{Band, BarEdge, Bend, ControlBar, Fold, Posture};
 pub use render::{
     Feedback, FrameId, GpuEvent, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake,
     SceneDiff,

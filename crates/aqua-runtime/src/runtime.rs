@@ -371,6 +371,7 @@ pub struct Runtime {
     runs: SharedRuns,
     viewport: Rect,
     overlay_insets: Insets,
+    overlay_beside: Option<Insets>,
     scale: f32,
     scene_map: HashMap<SceneKey, NodeId>,
     scene_order: Vec<(SceneKey, NodeId)>,
@@ -521,6 +522,7 @@ impl Runtime {
             runs,
             viewport: Rect::ZERO,
             overlay_insets: Insets::default(),
+            overlay_beside: None,
             scale: 1.0,
             fill_slots: Vec::new(),
             cached_fills_dirty: false,
@@ -890,12 +892,16 @@ impl Runtime {
 
     #[must_use]
     pub fn overlay_area(&self) -> Rect {
+        self.inside(self.overlay_insets)
+    }
+
+    fn inside(&self, insets: Insets) -> Rect {
         let Insets {
             left,
             right,
             top,
             bottom,
-        } = self.overlay_insets;
+        } = insets;
         Rect {
             x: left,
             y: top,
@@ -905,11 +911,21 @@ impl Runtime {
     }
 
     pub fn set_overlay_insets(&mut self, insets: Insets) {
-        if insets != self.overlay_insets {
+        self.set_overlay_insets_beside(insets, None);
+    }
+
+    pub fn set_overlay_insets_beside(&mut self, insets: Insets, beside: Option<Insets>) {
+        if insets != self.overlay_insets || beside != self.overlay_beside {
             self.overlay_insets = insets;
-            let area = self.overlay_area();
-            self.host.set_area(&mut self.tree, area);
+            self.overlay_beside = beside;
+            self.place_overlay_areas();
         }
+    }
+
+    fn place_overlay_areas(&mut self) {
+        let area = self.overlay_area();
+        let beside = self.overlay_beside.map(|insets| self.inside(insets));
+        self.host.set_areas(&mut self.tree, area, beside);
     }
 
     #[must_use]
@@ -922,8 +938,7 @@ impl Runtime {
         if rect != self.viewport {
             self.viewport = rect;
             self.host.set_viewport(&mut self.tree, rect);
-            let area = self.overlay_area();
-            self.host.set_area(&mut self.tree, area);
+            self.place_overlay_areas();
         }
         self.scale = scale.max(0.125);
     }

@@ -104,6 +104,7 @@ fn message_label(event: &ShellEvent) -> &'static str {
     match event {
         ShellEvent::Resized { .. } => "resized",
         ShellEvent::InsetsChanged(_) => "insets",
+        ShellEvent::PostureChanged(_) => "posture",
         ShellEvent::OpenUrl(_) => "open-url",
         ShellEvent::TextDismissed => "text-dismissed",
         ShellEvent::Moved { .. } => "moved",
@@ -466,6 +467,9 @@ impl<A: Application + 'static> Handler for Host<A> {
             }
             ShellEvent::InsetsChanged(insets) => {
                 self.window_event(id, WindowEvent::InsetsChanged(id, insets))
+            }
+            ShellEvent::PostureChanged(posture) => {
+                self.window_event(id, WindowEvent::PostureChanged(id, posture))
             }
             ShellEvent::OpenUrl(url) => self.aqua.dispatch_open_url(&mut self.app, id, &url),
             ShellEvent::TextDismissed => {

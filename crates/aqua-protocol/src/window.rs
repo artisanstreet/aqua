@@ -224,6 +224,7 @@ pub enum WindowEvent {
     CloseRequested(AquaWindowId),
     Resized(AquaWindowId, LogicalSize),
     InsetsChanged(AquaWindowId, ViewInsets),
+    PostureChanged(AquaWindowId, crate::posture::Posture),
     ScaleChanged(AquaWindowId, f64),
     Focused(AquaWindowId, bool),
     Occluded(AquaWindowId, bool),

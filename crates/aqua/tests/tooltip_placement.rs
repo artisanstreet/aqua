@@ -125,3 +125,48 @@ fn menus_stay_clear_of_the_notch_and_move_when_the_keyboard_arrives() {
     assert!(bounds(&app, bottom).bottom() <= 464.0);
     assert_eq!(bounds(&app, top).y, 47.0);
 }
+
+#[test]
+fn a_menu_opens_on_the_side_of_the_fold_its_button_is_on() {
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        Container::new()
+            .width(951.0)
+            .height(669.0)
+            .build()
+            .with_key("page")
+            .focusable(true)
+    })
+    .unwrap();
+    app.set_viewport(951.0, 669.0, 1.0);
+    let side = |left, right| Insets {
+        left,
+        right,
+        top: 0.0,
+        bottom: 34.0,
+    };
+    app.build_frame().unwrap();
+    assert!(app.focus_key("page"));
+    let owner = app.tree().focused().unwrap();
+    let mut open = |app: &mut UiApp, x: f32, centered: bool| {
+        let mut options = PopupOptions::dialog();
+        options.at = Some(Point::new(x, 300.0));
+        options.placement = Placement::below();
+        options.placement.margin = 0.0;
+        options.placement.centered = centered;
+        let menu = Container::new().width(300.0).height(200.0).build();
+        app.open_popup_measured(owner, menu, options).unwrap()
+    };
+    let bounds = |app: &UiApp, overlay| app.host().service().bounds(overlay).unwrap();
+    let spanning = open(&mut app, 400.0, false);
+    assert!(bounds(&app, spanning).right() > 455.0);
+    app.set_overlay_insets_beside(side(495.0, 84.0), Some(side(0.0, 496.0)));
+    let on_one_side = |rect: Rect| rect.right() <= 455.0 || rect.x >= 495.0;
+    assert!(on_one_side(bounds(&app, spanning)));
+    let left = open(&mut app, 40.0, false);
+    let right = open(&mut app, 600.0, false);
+    let dialog = open(&mut app, 40.0, true);
+    assert!(bounds(&app, left).right() <= 455.0);
+    assert!(bounds(&app, right).x >= 495.0);
+    assert!(bounds(&app, dialog).x >= 495.0);
+}

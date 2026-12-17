@@ -220,6 +220,46 @@ mod scoped {
     }
 
     #[test]
+    fn focus_returns_when_its_hidden_subtree_is_shown_again_unless_it_moved_on() {
+        let runtime = Runtime::new();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        let build = |hidden: bool, row: bool| {
+            let list = Container::new()
+                .children(row.then(|| button("Row")))
+                .build()
+                .with_key("list")
+                .aria_label("List")
+                .focusable(true);
+            Container::new()
+                .child(button("Elsewhere"))
+                .child(if hidden { list.aria_hidden() } else { list })
+                .build()
+        };
+        let node = |tree: &UiTree, name: &str| named(&tree.emit_semantics(), name).unwrap().node;
+
+        render(&mut view, &mut tree, build(false, true));
+        let row = node(&tree, "Row");
+        let list = node(&tree, "List");
+        assert!(tree.set_focused(Some(row)));
+        render(&mut view, &mut tree, build(true, true));
+        assert_eq!(tree.focused(), None);
+        render(&mut view, &mut tree, build(false, true));
+        assert_eq!(tree.focused(), Some(row));
+
+        render(&mut view, &mut tree, build(true, true));
+        render(&mut view, &mut tree, build(true, false));
+        render(&mut view, &mut tree, build(false, false));
+        assert_eq!(tree.focused(), Some(list));
+
+        render(&mut view, &mut tree, build(true, false));
+        let elsewhere = node(&tree, "Elsewhere");
+        assert!(tree.set_focused(Some(elsewhere)));
+        render(&mut view, &mut tree, build(false, false));
+        assert_eq!(tree.focused(), Some(elsewhere));
+    }
+
+    #[test]
     fn aria_hidden_subtree_is_excluded_from_focus_and_clears_focus_when_hidden() {
         let runtime = Runtime::new();
         let mut tree = UiTree::new();

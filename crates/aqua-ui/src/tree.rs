@@ -1459,6 +1459,7 @@ pub struct UiTree {
     content: HashMap<RawId, Size>,
     /// Currently focused node.
     focused: Option<NodeId>,
+    hidden_focus: Option<NodeId>,
     pub(crate) focus_generation: u64,
     pub(crate) pending_keyboard_activation: Option<(NodeId, u64)>,
     /// Pending binding commands, drained before layout. Shared cloneably
@@ -1611,6 +1612,7 @@ impl UiTree {
             tmap: Default::default(),
             content: HashMap::new(),
             focused: None,
+            hidden_focus: None,
             focus_generation: 0,
             pending_keyboard_activation: None,
             sink: CommandSink::new(),
@@ -1953,6 +1955,7 @@ impl UiTree {
         }) {
             return false;
         }
+        self.hidden_focus = None;
         let previous = self.focused;
         if previous == id {
             return true;
@@ -2015,13 +2018,31 @@ impl UiTree {
         }
         record.semantics = semantics;
         self.bump_semantics_version();
-        if self
-            .focused
-            .is_some_and(|focused| self.is_access_hidden(focused))
-        {
-            let _ = self.set_focused(None);
-        }
+        self.follow_hidden_focus();
         true
+    }
+
+    fn follow_hidden_focus(&mut self) {
+        if let Some(focused) = self.focused {
+            if self.is_access_hidden(focused) {
+                self.set_focused(None);
+                self.hidden_focus = Some(focused);
+            }
+            return;
+        }
+        let Some(mut node) = self
+            .hidden_focus
+            .filter(|node| !self.is_access_hidden(*node))
+        else {
+            return;
+        };
+        self.hidden_focus = None;
+        while !self.set_focused(Some(node)) {
+            match self.get(node).and_then(|record| record.parent) {
+                Some(parent) => node = parent,
+                None => return,
+            }
+        }
     }
 
     pub fn add_described_by(&mut self, node: NodeId, target: NodeId) -> bool {
@@ -2061,13 +2082,7 @@ impl UiTree {
         if changed {
             self.content_version += 1;
             self.invalidate_fill_changes();
-            if hidden
-                && self
-                    .focused
-                    .is_some_and(|focused| self.is_access_hidden(focused))
-            {
-                let _ = self.set_focused(None);
-            }
+            self.follow_hidden_focus();
         }
     }
 
@@ -3695,6 +3710,9 @@ impl UiTree {
         if self.focused == Some(n) {
             self.focused = focus_fallback;
         }
+        if self.hidden_focus == Some(n) {
+            self.hidden_focus = focus_fallback;
+        }
         if !self.modal_scopes.is_empty() {
             self.modal_scopes.retain(|scope| scope.node != n);
         }
@@ -3836,6 +3854,12 @@ impl UiTree {
             && !self.nodes.contains(focused.raw())
         {
             self.focused = Some(parent);
+        }
+        if self
+            .hidden_focus
+            .is_some_and(|node| !self.nodes.contains(node.raw()))
+        {
+            self.hidden_focus = Some(parent);
         }
         if !self.press_captures.is_empty() {
             self.press_captures

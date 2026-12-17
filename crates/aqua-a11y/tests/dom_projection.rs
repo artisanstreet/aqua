@@ -1,7 +1,9 @@
 use accesskit::{Live as AkLive, Role as AkRole, Toggled};
 use aqua_a11y::{
-    dom_action_for_click, dom_inline_child_count, dom_node_id, dom_node_key, dom_tag, pack_node_id,
-    parse_dom_node_key, project_dom_node, A11yTree, DOM_LINK_ATTRIBUTE, MANAGED_ATTRIBUTES,
+    dom_action_for_click, dom_inline_child_count, dom_node_id, dom_node_key, dom_tag,
+    dom_tag_with_options, pack_node_id, parse_dom_node_key, project_dom_node,
+    project_dom_node_with_options, A11yTree, DomProjectionOptions, DOM_LINK_ATTRIBUTE,
+    MANAGED_ATTRIBUTES,
 };
 use aqua_core::{
     CollectionSemantics, LiveRegion, NodeId, NumericRangeSemantics, Point, RawId, Rect, Role,
@@ -712,6 +714,156 @@ fn parity_with_accesskit_tree_across_all_roles_states_and_inline_links() {
                 MANAGED_ATTRIBUTES.contains(name),
                 "unmanaged attribute {name} emitted for role {:?}",
                 item.semantic.role
+            );
+        }
+    }
+}
+
+#[test]
+fn web_mirror_options_project_native_controls_modal_tabindex_and_suppress_aria_live() {
+    let options = DomProjectionOptions::web_mirror(true);
+    let outside_modal = DomProjectionOptions::web_mirror(false);
+
+    // Native button with modal domain tabindex gating
+    let mut button = node(1, Role::Button);
+    button.semantic.label = "Submit".into();
+    button.semantic.focusable = true;
+    let spec = project_dom_node_with_options(&button, options);
+    assert_eq!(spec.tag, "button");
+    assert_eq!(dom_tag_with_options(&Role::Button, options), "button");
+    assert_eq!(spec.attribute("type"), Some("button"));
+    assert_eq!(spec.attribute("role"), None);
+    assert_eq!(spec.attribute("tabindex"), Some("0"));
+    assert_eq!(spec.attribute("aria-label"), Some("Submit"));
+    assert_eq!(spec.input_checked, None);
+    assert_eq!(spec.input_value, None);
+
+    let outside_spec = project_dom_node_with_options(&button, outside_modal);
+    assert_eq!(outside_spec.attribute("tabindex"), Some("-1"));
+
+    // Label-only heading preserves aria-label in native mode
+    let mut heading = node(2, Role::Heading(3));
+    heading.semantic.label = "Details".into();
+    let heading_spec = project_dom_node_with_options(&heading, options);
+    assert_eq!(heading_spec.tag, "h3");
+    assert_eq!(heading_spec.attribute("aria-label"), Some("Details"));
+
+    // Switch and RadioButton fall back to semantic.selected and drive input_checked
+    let mut switch = node(3, Role::Switch);
+    switch.semantic.label = "Dark mode".into();
+    switch.semantic.selected = true;
+    let switch_spec = project_dom_node_with_options(&switch, options);
+    assert_eq!(switch_spec.tag, "button");
+    assert_eq!(switch_spec.attribute("type"), Some("button"));
+    assert_eq!(switch_spec.attribute("role"), Some("switch"));
+    assert_eq!(switch_spec.attribute("aria-checked"), Some("true"));
+    assert_eq!(switch_spec.input_checked, None);
+
+    let mut radio = node(4, Role::RadioButton);
+    radio.semantic.label = "Option A".into();
+    radio.semantic.selected = true;
+    let radio_spec = project_dom_node_with_options(&radio, options);
+    assert_eq!(radio_spec.tag, "input");
+    assert_eq!(radio_spec.attribute("type"), Some("radio"));
+    assert_eq!(radio_spec.attribute("role"), None);
+    assert_eq!(radio_spec.attribute("aria-checked"), Some("true"));
+    assert_eq!(radio_spec.input_checked, Some(true));
+
+    // Slider clamps and validates numeric range for both ARIA and native HTML attributes/value
+    let mut slider = node(5, Role::Slider);
+    slider.semantic.label = "Volume".into();
+    slider.semantic.focusable = true;
+    slider.semantic.numeric_range = Some(NumericRangeSemantics {
+        min: 0.0,
+        max: 100.0,
+        value: 140.0,
+        step: 5.0,
+    });
+    let slider_spec = project_dom_node_with_options(&slider, options);
+    assert_eq!(slider_spec.tag, "input");
+    assert_eq!(slider_spec.attribute("type"), Some("range"));
+    assert_eq!(slider_spec.attribute("role"), None);
+    assert_eq!(slider_spec.attribute("min"), Some("0"));
+    assert_eq!(slider_spec.attribute("max"), Some("100"));
+    assert_eq!(slider_spec.attribute("step"), Some("5"));
+    assert_eq!(slider_spec.attribute("aria-valuemin"), Some("0"));
+    assert_eq!(slider_spec.attribute("aria-valuemax"), Some("100"));
+    assert_eq!(slider_spec.attribute("aria-valuenow"), Some("100"));
+    assert_eq!(slider_spec.input_value.as_deref(), Some("100"));
+
+    // Invalid slider range omits min/max/step and input_value
+    slider.semantic.numeric_range = Some(NumericRangeSemantics {
+        min: 0.0,
+        max: 100.0,
+        value: f64::NAN,
+        step: 5.0,
+    });
+    let invalid_slider = project_dom_node_with_options(&slider, options);
+    assert_eq!(invalid_slider.attribute("min"), None);
+    assert_eq!(invalid_slider.attribute("max"), None);
+    assert_eq!(invalid_slider.attribute("step"), None);
+    assert_eq!(invalid_slider.attribute("aria-valuenow"), None);
+    assert_eq!(invalid_slider.input_value, None);
+
+    // PasswordField in native mode omits readonly and populates input_value
+    let mut pw = node(6, Role::PasswordField);
+    pw.semantic.focusable = true;
+    pw.semantic.value_text = Some("secret".into());
+    let pw_spec = project_dom_node_with_options(&pw, options);
+    assert_eq!(pw_spec.tag, "input");
+    assert_eq!(pw_spec.attribute("type"), Some("password"));
+    assert_eq!(pw_spec.attribute("readonly"), None);
+    assert_eq!(pw_spec.attribute("tabindex"), Some("0"));
+    assert_eq!(pw_spec.input_value.as_deref(), Some("secret"));
+
+    // Link emits href="#" when enabled and role="link" without href when disabled
+    let mut link = node(7, Role::Link);
+    link.semantic.label = "Docs".into();
+    link.semantic.focusable = true;
+    let enabled_link = project_dom_node_with_options(&link, options);
+    assert_eq!(enabled_link.tag, "a");
+    assert_eq!(enabled_link.attribute("href"), Some("#"));
+    assert_eq!(enabled_link.attribute("role"), None);
+    assert_eq!(enabled_link.attribute("tabindex"), Some("0"));
+
+    link.semantic.disabled = true;
+    let disabled_link = project_dom_node_with_options(&link, options);
+    assert_eq!(disabled_link.attribute("href"), None);
+    assert_eq!(disabled_link.attribute("role"), Some("link"));
+    assert_eq!(disabled_link.attribute("tabindex"), Some("-1"));
+
+    // Decorative image omits role="img" and sets aria-hidden="true" in native mode
+    let image = node(8, Role::Image);
+    let image_spec = project_dom_node_with_options(&image, options);
+    assert_eq!(image_spec.attribute("role"), None);
+    assert_eq!(image_spec.attribute("aria-hidden"), Some("true"));
+
+    // Live region suppresses aria-live when emit_aria_live is false
+    let mut status = node(9, Role::Text);
+    status.semantic.live = Some(LiveRegion::Assertive);
+    let status_spec = project_dom_node_with_options(&status, options);
+    assert_eq!(status_spec.attribute("aria-live"), None);
+    assert!(status_spec
+        .attribute_updates()
+        .any(|(name, value)| name == "aria-live" && value.is_none()));
+
+    // Every attribute emitted in native mode is tracked in MANAGED_ATTRIBUTES
+    for spec in [
+        &spec,
+        &heading_spec,
+        &switch_spec,
+        &radio_spec,
+        &slider_spec,
+        &pw_spec,
+        &enabled_link,
+        &disabled_link,
+        &image_spec,
+        &status_spec,
+    ] {
+        for (name, _) in &spec.attributes {
+            assert!(
+                MANAGED_ATTRIBUTES.contains(name),
+                "native attribute {name} missing from MANAGED_ATTRIBUTES"
             );
         }
     }

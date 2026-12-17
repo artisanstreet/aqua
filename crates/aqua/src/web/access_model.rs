@@ -1,69 +1,23 @@
 use std::collections::{HashMap, HashSet};
 
+use aqua_a11y::{
+    dom_tag_with_options, project_dom_node_with_options, DomElementSpec, DomProjectionOptions,
+};
 use aqua_core::{
     Key, LiveRegion, Modifiers, NamedKey, NodeId, NumericRangeSemantics, Role, SemanticNode,
 };
-use aqua_protocol::{A11yAction, A11yActionData, A11yScroll, AccessTreeUpdate};
+use aqua_protocol::{A11yAction, A11yActionData, A11yNode, A11yScroll, AccessTreeUpdate};
 
 pub(crate) const fn tag_for_role(role: &Role) -> &'static str {
-    match role {
-        Role::Heading(1) => "h1",
-        Role::Heading(2) => "h2",
-        Role::Heading(3) => "h3",
-        Role::Heading(4) => "h4",
-        Role::Heading(5) => "h5",
-        Role::Heading(_) => "h6",
-        Role::Text => "span",
-        Role::Link => "a",
-        Role::List => "ul",
-        Role::ListItem => "li",
-        Role::Button | Role::Switch => "button",
-        Role::Checkbox
-        | Role::RadioButton
-        | Role::TextField
-        | Role::PasswordField
-        | Role::Slider => "input",
-        Role::ComboBox => "button",
-        Role::Image
-        | Role::Option
-        | Role::Separator
-        | Role::Tooltip
-        | Role::Group
-        | Role::ListBox
-        | Role::RadioGroup
-        | Role::Tree
-        | Role::TreeItem
-        | Role::Table
-        | Role::Row
-        | Role::ColumnHeader
-        | Role::Cell
-        | Role::ProgressIndicator
-        | Role::TabList
-        | Role::Tab
-        | Role::ScrollRegion
-        | Role::Dialog
-        | Role::Menu
-        | Role::MenuItem => "div",
-    }
+    dom_tag_with_options(role, DomProjectionOptions::web_mirror(true))
 }
 
-pub(crate) const fn input_type_for_role(role: &Role) -> Option<&'static str> {
-    match role {
-        Role::Checkbox => Some("checkbox"),
-        Role::RadioButton => Some("radio"),
-        Role::TextField => Some("text"),
-        Role::PasswordField => Some("password"),
-        Role::Slider => Some("range"),
-        _ => None,
-    }
+pub(crate) fn project_web_node(node: &A11yNode, in_modal_domain: bool) -> DomElementSpec {
+    project_dom_node_with_options(node, DomProjectionOptions::web_mirror(in_modal_domain))
 }
 
 pub(crate) fn is_void_tag(tag: &str) -> bool {
     tag.eq_ignore_ascii_case("input")
-}
-
-pub(crate) fn is_natively_focusable_tag(tag: &str) -> bool {
-    matches!(tag, "button" | "input" | "a")
 }
 
 pub(crate) const fn is_interactive_role(role: &Role) -> bool {
@@ -87,49 +41,6 @@ pub(crate) const fn is_interactive_role(role: &Role) -> bool {
 
 pub(crate) fn is_interactive_node(semantic: &SemanticNode) -> bool {
     semantic.focusable || is_interactive_role(&semantic.role) || semantic.scroll.is_some()
-}
-
-pub(crate) const fn aria_role(role: &Role, disabled: bool) -> Option<&'static str> {
-    match role {
-        Role::Text
-        | Role::Heading(_)
-        | Role::List
-        | Role::ListItem
-        | Role::Button
-        | Role::Checkbox
-        | Role::RadioButton
-        | Role::TextField
-        | Role::PasswordField
-        | Role::Slider => None,
-        Role::ComboBox => Some("combobox"),
-        Role::Link => {
-            if disabled {
-                Some("link")
-            } else {
-                None
-            }
-        }
-        Role::Switch => Some("switch"),
-        Role::Option => Some("option"),
-        Role::Separator => Some("separator"),
-        Role::Tooltip => Some("tooltip"),
-        Role::Group | Role::ScrollRegion => Some("group"),
-        Role::ListBox => Some("listbox"),
-        Role::RadioGroup => Some("radiogroup"),
-        Role::Tree => Some("tree"),
-        Role::TreeItem => Some("treeitem"),
-        Role::Table => Some("table"),
-        Role::Row => Some("row"),
-        Role::ColumnHeader => Some("columnheader"),
-        Role::Cell => Some("cell"),
-        Role::ProgressIndicator => Some("progressbar"),
-        Role::TabList => Some("tablist"),
-        Role::Tab => Some("tab"),
-        Role::Image => Some("img"),
-        Role::Dialog => Some("dialog"),
-        Role::Menu => Some("menu"),
-        Role::MenuItem => Some("menuitem"),
-    }
 }
 
 /// Detects whether an `AccessTreeUpdate` has an active modal scope and returns
@@ -163,100 +74,72 @@ pub(crate) fn compute_modal_domain(update: &AccessTreeUpdate) -> (bool, HashSet<
     (true, ancestors)
 }
 
-pub(crate) fn tab_index_for_node(
-    semantic: &SemanticNode,
-    tag: &str,
-    in_modal_domain: bool,
-) -> Option<&'static str> {
-    if semantic.focusable && !semantic.disabled && in_modal_domain {
-        Some("0")
-    } else if is_natively_focusable_tag(tag) {
-        Some("-1")
-    } else {
-        None
-    }
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LiveAnnouncementFlush {
+    pub(crate) polite: Vec<String>,
+    pub(crate) assertive: Vec<String>,
 }
 
-pub(crate) fn attributes_for_node(
-    semantic: &SemanticNode,
-    in_modal_domain: bool,
-) -> Vec<(&'static str, Option<String>)> {
-    let tag = tag_for_role(&semantic.role);
-    let flag = |on: bool| on.then(|| "true".to_owned());
-    let labelled =
-        !matches!(semantic.role, Role::Text | Role::Heading(_)) && !semantic.label.is_empty();
-    let input_type = input_type_for_role(&semantic.role).map(str::to_owned);
-    let button_type = (tag == "button").then(|| "button".to_owned());
-    let type_attr = input_type.or(button_type);
-    let href = (semantic.role == Role::Link && !semantic.disabled).then(|| "#".to_owned());
-    let tabindex = tab_index_for_node(semantic, tag, in_modal_domain).map(str::to_owned);
-    let numeric = semantic.numeric_range;
-    let is_range_input = semantic.role == Role::Slider;
-    let live = semantic.live.map(|politeness| match politeness {
-        LiveRegion::Polite => "polite".to_owned(),
-        LiveRegion::Assertive => "assertive".to_owned(),
-    });
-    vec![
-        (
-            "role",
-            aria_role(&semantic.role, semantic.disabled).map(str::to_owned),
-        ),
-        ("type", type_attr),
-        ("href", href),
-        ("tabindex", tabindex),
-        ("aria-label", labelled.then(|| semantic.label.clone())),
-        ("aria-description", semantic.description.clone()),
-        ("aria-disabled", flag(semantic.disabled)),
-        (
-            "aria-selected",
-            matches!(
-                semantic.role,
-                Role::Option | Role::Tab | Role::TreeItem | Role::Row | Role::Cell
-            )
-            .then(|| semantic.selected.to_string()),
-        ),
-        (
-            "aria-checked",
-            semantic.checked.map(|checked| checked.to_string()),
-        ),
-        (
-            "aria-expanded",
-            semantic.expanded.map(|expanded| expanded.to_string()),
-        ),
-        ("aria-valuetext", semantic.value_text.clone()),
-        ("aria-valuemin", numeric.map(|range| range.min.to_string())),
-        ("aria-valuemax", numeric.map(|range| range.max.to_string())),
-        (
-            "aria-valuenow",
-            numeric.map(|range| range.value.to_string()),
-        ),
-        (
-            "min",
-            is_range_input
-                .then_some(numeric)
-                .flatten()
-                .map(|range| range.min.to_string()),
-        ),
-        (
-            "max",
-            is_range_input
-                .then_some(numeric)
-                .flatten()
-                .map(|range| range.max.to_string()),
-        ),
-        (
-            "step",
-            is_range_input
-                .then_some(numeric)
-                .flatten()
-                .filter(|range| range.step > 0.0)
-                .map(|range| range.step.to_string()),
-        ),
-        ("aria-modal", flag(semantic.modal)),
-        ("aria-busy", flag(semantic.busy)),
-        ("aria-live", live),
-        ("lang", semantic.language.clone()),
-    ]
+#[derive(Debug, Default)]
+pub(crate) struct LiveAnnouncementTracker {
+    last_announced: HashMap<NodeId, (LiveRegion, String)>,
+    pending_polite: Vec<String>,
+    pending_assertive: Vec<String>,
+}
+
+impl LiveAnnouncementTracker {
+    pub(crate) fn begin_frame(&mut self) {
+        self.pending_polite.clear();
+        self.pending_assertive.clear();
+    }
+
+    pub(crate) fn has_pending_announcement(
+        &self,
+        id: NodeId,
+        politeness: LiveRegion,
+        message: &str,
+    ) -> bool {
+        !message.is_empty()
+            && self
+                .last_announced
+                .get(&id)
+                .is_none_or(|(prev_politeness, prev_msg)| {
+                    *prev_politeness != politeness || prev_msg != message
+                })
+    }
+
+    pub(crate) fn observe(&mut self, id: NodeId, politeness: LiveRegion, message: String) {
+        if message.is_empty() {
+            self.last_announced.remove(&id);
+            return;
+        }
+        if self
+            .last_announced
+            .get(&id)
+            .is_some_and(|(prev_politeness, prev_msg)| {
+                *prev_politeness == politeness && prev_msg == &message
+            })
+        {
+            return;
+        }
+        self.last_announced
+            .insert(id, (politeness, message.clone()));
+        match politeness {
+            LiveRegion::Polite => self.pending_polite.push(message),
+            LiveRegion::Assertive => self.pending_assertive.push(message),
+        }
+    }
+
+    pub(crate) fn remove(&mut self, id: NodeId) {
+        self.last_announced.remove(&id);
+    }
+
+    pub(crate) fn flush(&mut self) -> LiveAnnouncementFlush {
+        LiveAnnouncementFlush {
+            polite: std::mem::take(&mut self.pending_polite),
+            assertive: std::mem::take(&mut self.pending_assertive),
+        }
+    }
 }
 
 pub(crate) fn classify_click_action(aria_expanded: Option<&str>) -> A11yAction {
@@ -335,8 +218,8 @@ pub(crate) fn classify_scroll_key(key: &Key, modifiers: Modifiers) -> Option<A11
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aqua_core::{Point, RawId};
-    use aqua_protocol::A11yNode;
+    use aqua_core::{Point, RawId, Rect};
+    use aqua_protocol::{A11yText, A11yTextRun};
 
     fn id(index: u32) -> NodeId {
         NodeId::from_raw(RawId {
@@ -345,32 +228,70 @@ mod tests {
         })
     }
 
-    fn attr<'a>(attrs: &'a [(&'static str, Option<String>)], name: &str) -> Option<&'a str> {
-        attrs
-            .iter()
-            .find(|(k, _)| *k == name)
-            .and_then(|(_, v)| v.as_deref())
+    fn make_node(semantic: SemanticNode) -> A11yNode {
+        A11yNode {
+            children: semantic.children.clone(),
+            semantic,
+            text: None,
+            bounds: None,
+            scroll: Point::new(0.0, 0.0),
+        }
+    }
+
+    fn sample_run(text: &str) -> A11yTextRun {
+        let char_lengths: Vec<u8> = text.chars().map(|ch| ch.len_utf8() as u8).collect();
+        let count = char_lengths.len();
+        A11yTextRun {
+            text: text.to_owned(),
+            byte_start: 0,
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 80.0,
+                h: 20.0,
+            },
+            character_lengths: char_lengths,
+            word_starts: vec![0],
+            character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
+            character_widths: vec![8.0; count],
+            rtl: false,
+        }
     }
 
     #[test]
     fn native_tags_map_interactive_roles() {
         assert_eq!(tag_for_role(&Role::Button), "button");
         assert_eq!(tag_for_role(&Role::TextField), "input");
-        assert_eq!(input_type_for_role(&Role::TextField), Some("text"));
         assert_eq!(tag_for_role(&Role::PasswordField), "input");
-        assert_eq!(input_type_for_role(&Role::PasswordField), Some("password"));
         assert_eq!(tag_for_role(&Role::Slider), "input");
-        assert_eq!(input_type_for_role(&Role::Slider), Some("range"));
         assert_eq!(tag_for_role(&Role::Checkbox), "input");
-        assert_eq!(input_type_for_role(&Role::Checkbox), Some("checkbox"));
         assert_eq!(tag_for_role(&Role::RadioButton), "input");
-        assert_eq!(input_type_for_role(&Role::RadioButton), Some("radio"));
         assert_eq!(tag_for_role(&Role::Link), "a");
         assert_eq!(tag_for_role(&Role::ComboBox), "button");
         assert!(is_void_tag("input"));
         assert!(!is_void_tag("button"));
 
-        let mut btn = SemanticNode::new(id(1), Role::Button);
+        let spec_text =
+            project_web_node(&make_node(SemanticNode::new(id(1), Role::TextField)), true);
+        assert_eq!(spec_text.attribute("type"), Some("text"));
+        let spec_pw = project_web_node(
+            &make_node(SemanticNode::new(id(2), Role::PasswordField)),
+            true,
+        );
+        assert_eq!(spec_pw.attribute("type"), Some("password"));
+        assert_eq!(spec_pw.attribute("readonly"), None);
+        let spec_slider =
+            project_web_node(&make_node(SemanticNode::new(id(3), Role::Slider)), true);
+        assert_eq!(spec_slider.attribute("type"), Some("range"));
+        let spec_cb = project_web_node(&make_node(SemanticNode::new(id(4), Role::Checkbox)), true);
+        assert_eq!(spec_cb.attribute("type"), Some("checkbox"));
+        let spec_radio = project_web_node(
+            &make_node(SemanticNode::new(id(5), Role::RadioButton)),
+            true,
+        );
+        assert_eq!(spec_radio.attribute("type"), Some("radio"));
+
+        let mut btn = SemanticNode::new(id(6), Role::Button);
         assert!(is_interactive_node(&btn));
         btn.role = Role::Group;
         assert!(!is_interactive_node(&btn));
@@ -383,16 +304,31 @@ mod tests {
         let mut button = SemanticNode::new(id(1), Role::Button);
         button.focusable = true;
 
-        assert_eq!(tab_index_for_node(&button, "button", true), Some("0"));
-        assert_eq!(tab_index_for_node(&button, "button", false), Some("-1"));
+        assert_eq!(
+            project_web_node(&make_node(button.clone()), true).attribute("tabindex"),
+            Some("0")
+        );
+        assert_eq!(
+            project_web_node(&make_node(button.clone()), false).attribute("tabindex"),
+            Some("-1")
+        );
 
         button.disabled = true;
-        assert_eq!(tab_index_for_node(&button, "button", true), Some("-1"));
+        assert_eq!(
+            project_web_node(&make_node(button), true).attribute("tabindex"),
+            Some("-1")
+        );
 
         let mut tab = SemanticNode::new(id(2), Role::Tab);
         tab.focusable = true;
-        assert_eq!(tab_index_for_node(&tab, "div", true), Some("0"));
-        assert_eq!(tab_index_for_node(&tab, "div", false), None);
+        assert_eq!(
+            project_web_node(&make_node(tab.clone()), true).attribute("tabindex"),
+            Some("0")
+        );
+        assert_eq!(
+            project_web_node(&make_node(tab), false).attribute("tabindex"),
+            None
+        );
     }
 
     #[test]
@@ -412,17 +348,15 @@ mod tests {
         let mut s_btn = SemanticNode::new(modal_btn, Role::Button);
         s_btn.focusable = true;
 
-        let make = |semantic: SemanticNode| A11yNode {
-            children: semantic.children.clone(),
-            semantic,
-            text: None,
-            bounds: None,
-            scroll: Point::new(0.0, 0.0),
-        };
         let update = AccessTreeUpdate {
             root,
             focus: modal_btn,
-            nodes: vec![make(s_root), make(s_container), make(s_modal), make(s_btn)],
+            nodes: vec![
+                make_node(s_root),
+                make_node(s_container),
+                make_node(s_modal),
+                make_node(s_btn),
+            ],
         };
 
         let (has_modal, outside) = compute_modal_domain(&update);
@@ -434,27 +368,48 @@ mod tests {
     }
 
     #[test]
-    fn slider_attributes_and_numeric_action_classification() {
+    fn slider_attributes_clamping_and_numeric_action_classification() {
         let mut slider = SemanticNode::new(id(10), Role::Slider);
         slider.focusable = true;
         slider.label = "Volume".to_owned();
         slider.numeric_range = Some(NumericRangeSemantics {
             min: 0.0,
             max: 100.0,
-            value: 50.0,
+            value: 150.0,
             step: 5.0,
         });
 
-        let attrs = attributes_for_node(&slider, true);
-        assert_eq!(attr(&attrs, "type"), Some("range"));
-        assert_eq!(attr(&attrs, "aria-valuemin"), Some("0"));
-        assert_eq!(attr(&attrs, "aria-valuemax"), Some("100"));
-        assert_eq!(attr(&attrs, "aria-valuenow"), Some("50"));
-        assert_eq!(attr(&attrs, "min"), Some("0"));
-        assert_eq!(attr(&attrs, "max"), Some("100"));
-        assert_eq!(attr(&attrs, "step"), Some("5"));
-        assert_eq!(attr(&attrs, "tabindex"), Some("0"));
+        let spec = project_web_node(&make_node(slider.clone()), true);
+        assert_eq!(spec.tag, "input");
+        assert_eq!(spec.attribute("type"), Some("range"));
+        assert_eq!(spec.attribute("role"), None);
+        assert_eq!(spec.attribute("aria-valuemin"), Some("0"));
+        assert_eq!(spec.attribute("aria-valuemax"), Some("100"));
+        assert_eq!(spec.attribute("aria-valuenow"), Some("100"));
+        assert_eq!(spec.attribute("min"), Some("0"));
+        assert_eq!(spec.attribute("max"), Some("100"));
+        assert_eq!(spec.attribute("step"), Some("5"));
+        assert_eq!(spec.attribute("tabindex"), Some("0"));
+        assert_eq!(spec.input_value.as_deref(), Some("100"));
 
+        // Invalid range is rejected cleanly
+        slider.numeric_range = Some(NumericRangeSemantics {
+            min: 100.0,
+            max: 0.0,
+            value: 50.0,
+            step: 5.0,
+        });
+        let invalid_spec = project_web_node(&make_node(slider.clone()), true);
+        assert_eq!(invalid_spec.attribute("aria-valuemin"), None);
+        assert_eq!(invalid_spec.attribute("min"), None);
+        assert_eq!(invalid_spec.input_value, None);
+
+        slider.numeric_range = Some(NumericRangeSemantics {
+            min: 0.0,
+            max: 100.0,
+            value: 50.0,
+            step: 5.0,
+        });
         assert_eq!(
             classify_numeric_action(slider.numeric_range, 55.0),
             Some((A11yAction::Increment, A11yActionData::None))
@@ -468,6 +423,142 @@ mod tests {
             Some((A11yAction::SetValue, A11yActionData::Numeric(80.0)))
         );
         assert_eq!(classify_numeric_action(slider.numeric_range, 50.0), None);
+    }
+
+    #[test]
+    fn unified_web_projection_preserves_headings_switch_radio_decorative_images_and_suppresses_live(
+    ) {
+        // Label-only heading emits aria-label; heading with runs omits it
+        let mut heading = SemanticNode::new(id(20), Role::Heading(2));
+        heading.label = "Overview".to_owned();
+        let heading_node = make_node(heading);
+        let label_only = project_web_node(&heading_node, true);
+        assert_eq!(label_only.tag, "h2");
+        assert_eq!(label_only.attribute("aria-label"), Some("Overview"));
+
+        let mut heading_with_runs = heading_node;
+        heading_with_runs.text = Some(A11yText {
+            runs: vec![sample_run("Overview")],
+            selection: None,
+            selection_enabled: false,
+            links: Vec::new(),
+        });
+        assert_eq!(
+            project_web_node(&heading_with_runs, true).attribute("aria-label"),
+            None
+        );
+
+        // Switch and RadioButton fall back to semantic.selected for aria-checked and input_checked
+        let mut switch = SemanticNode::new(id(21), Role::Switch);
+        switch.selected = true;
+        let switch_spec = project_web_node(&make_node(switch), true);
+        assert_eq!(switch_spec.tag, "button");
+        assert_eq!(switch_spec.attribute("role"), Some("switch"));
+        assert_eq!(switch_spec.attribute("aria-checked"), Some("true"));
+        assert_eq!(switch_spec.input_checked, None);
+
+        let mut radio = SemanticNode::new(id(22), Role::RadioButton);
+        radio.selected = true;
+        let radio_spec = project_web_node(&make_node(radio), true);
+        assert_eq!(radio_spec.tag, "input");
+        assert_eq!(radio_spec.attribute("type"), Some("radio"));
+        assert_eq!(radio_spec.attribute("role"), None);
+        assert_eq!(radio_spec.attribute("aria-checked"), Some("true"));
+        assert_eq!(radio_spec.input_checked, Some(true));
+
+        // Decorative image is aria-hidden without role="img"
+        let decorative = SemanticNode::new(id(23), Role::Image);
+        let decorative_spec = project_web_node(&make_node(decorative), true);
+        assert_eq!(decorative_spec.attribute("role"), None);
+        assert_eq!(decorative_spec.attribute("aria-hidden"), Some("true"));
+
+        // Labeled image keeps role="img" without aria-hidden
+        let mut labeled_img = SemanticNode::new(id(24), Role::Image);
+        labeled_img.label = "Diagram".to_owned();
+        let labeled_spec = project_web_node(&make_node(labeled_img), true);
+        assert_eq!(labeled_spec.attribute("role"), Some("img"));
+        assert_eq!(labeled_spec.attribute("aria-hidden"), None);
+
+        // Mirrored nodes suppress aria-live so centralized announcers avoid duplicates
+        let mut status = SemanticNode::new(id(25), Role::Text);
+        status.live = Some(LiveRegion::Polite);
+        let status_spec = project_web_node(&make_node(status), true);
+        assert_eq!(status_spec.attribute("aria-live"), None);
+        assert!(status_spec
+            .attribute_updates()
+            .any(|(k, v)| k == "aria-live" && v.is_none()));
+    }
+
+    #[test]
+    fn live_announcement_tracker_queues_per_channel_and_deduplicates() {
+        let mut tracker = LiveAnnouncementTracker::default();
+        let status_a = id(1);
+        let status_b = id(2);
+        let alert_a = id(3);
+
+        // Two polite updates + one assertive update in the same frame all flush without dropping
+        tracker.begin_frame();
+        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
+        tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
+        tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
+        tracker.observe(alert_a, LiveRegion::Assertive, "Disk full".to_owned());
+        let flush = tracker.flush();
+        assert_eq!(
+            flush,
+            LiveAnnouncementFlush {
+                polite: vec!["Saved".to_owned(), "3 items synced".to_owned()],
+                assertive: vec!["Disk full".to_owned()],
+            }
+        );
+
+        // Unchanged messages on the next frame do not re-announce
+        tracker.begin_frame();
+        assert!(!tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
+        tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
+        tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
+        tracker.observe(alert_a, LiveRegion::Assertive, "Disk full".to_owned());
+        assert_eq!(tracker.flush(), LiveAnnouncementFlush::default());
+
+        // Clearing via empty message allows the same text to re-announce later
+        tracker.begin_frame();
+        tracker.observe(status_a, LiveRegion::Polite, String::new());
+        assert_eq!(tracker.flush(), LiveAnnouncementFlush::default());
+
+        tracker.begin_frame();
+        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
+        tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
+        assert_eq!(
+            tracker.flush(),
+            LiveAnnouncementFlush {
+                polite: vec!["Saved".to_owned()],
+                assertive: Vec::new(),
+            }
+        );
+
+        // Escalating politeness re-announces on the assertive channel
+        tracker.begin_frame();
+        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Assertive, "Saved"));
+        tracker.observe(status_a, LiveRegion::Assertive, "Saved".to_owned());
+        assert_eq!(
+            tracker.flush(),
+            LiveAnnouncementFlush {
+                polite: Vec::new(),
+                assertive: vec!["Saved".to_owned()],
+            }
+        );
+
+        // Removing a stale node allows it to re-announce if re-mounted later
+        tracker.remove(status_b);
+        tracker.begin_frame();
+        assert!(tracker.has_pending_announcement(status_b, LiveRegion::Polite, "3 items synced"));
+        tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
+        assert_eq!(
+            tracker.flush(),
+            LiveAnnouncementFlush {
+                polite: vec!["3 items synced".to_owned()],
+                assertive: Vec::new(),
+            }
+        );
     }
 
     #[test]

@@ -98,6 +98,19 @@ pub fn category_identifier(actions: &[NotificationAction]) -> String {
     format!("{CATEGORY_PREFIX}{}", native_tag(&joined))
 }
 
+static LAUNCHED_WITH: Mutex<Option<NotificationResponse>> = Mutex::new(None);
+
+pub fn launched_with(response: &UNNotificationResponse) {
+    *lock(&LAUNCHED_WITH) = answered(response);
+}
+
+fn answered(response: &UNNotificationResponse) -> Option<NotificationResponse> {
+    let tag = response.notification().request().identifier().to_string();
+    let action = response.actionIdentifier().to_string();
+    let default_action = unsafe { UNNotificationDefaultActionIdentifier }.to_string();
+    response_of(tag, &action, &default_action)
+}
+
 type Active = Arc<Mutex<HashSet<String>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -160,10 +173,7 @@ define_class!(
             response: &UNNotificationResponse,
             done: &DynBlock<dyn Fn()>,
         ) {
-            let tag = response.notification().request().identifier().to_string();
-            let action = response.actionIdentifier().to_string();
-            let default_action = unsafe { UNNotificationDefaultActionIdentifier }.to_string();
-            if let Some(answer) = response_of(tag, &action, &default_action) {
+            if let Some(answer) = answered(response) {
                 lock(&self.ivars().active).remove(&answer.tag);
                 (self.ivars().response)(answer);
             }
@@ -201,6 +211,9 @@ impl NotificationCenter {
         }
         let center = UNUserNotificationCenter::currentNotificationCenter();
         let active: Active = Arc::default();
+        if let Some(answer) = lock(&LAUNCHED_WITH).take() {
+            response(answer);
+        }
         let delegate = Delegate::new(DelegateState {
             response,
             active: active.clone(),
@@ -283,7 +296,9 @@ impl NotificationCenter {
     pub fn show(&mut self, notification: Notification) -> Result<(), NotificationError> {
         notification.validate()?;
         match self.authorization() {
-            Authorization::Denied => return Err(native("macOS denied notifications for this app")),
+            Authorization::Denied => {
+                return Err(native("the system denied notifications for this app"))
+            }
             Authorization::Failed(reason) => return Err(native(reason)),
             Authorization::Pending | Authorization::Granted => {}
         }

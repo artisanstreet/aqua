@@ -9,6 +9,7 @@ fn document(text: &str, selection: (u32, u32)) -> ImeDocument {
         text: text.to_string(),
         selection: Utf16Range::new(selection.0, selection.1),
         selection_reversed: false,
+        traits: aqua_protocol::ImeTraits::default(),
         area: Rect {
             x: 10.0,
             y: 20.0,

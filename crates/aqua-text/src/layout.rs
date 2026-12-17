@@ -212,7 +212,10 @@ fn place_paragraph(
     let ranges = match limit.filter(|_| wrap != WrapMode::None) {
         Some(_) => {
             let breaks = paragraph.breaks.get_or_init(|| {
-                lines::break_opportunities(&display[paragraph.start..paragraph.end], paragraph.start)
+                lines::break_opportunities(
+                    &display[paragraph.start..paragraph.end],
+                    paragraph.start,
+                )
             });
             lines::break_lines(&paragraph.clusters, breaks, wrap, limit)
         }

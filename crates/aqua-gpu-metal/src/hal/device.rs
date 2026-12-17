@@ -6,11 +6,13 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2_foundation::{NSError, NSString};
+#[cfg(target_os = "macos")]
+use objc2_metal::MTLCopyAllDevices;
 use objc2_metal::{
     MTLCommandBuffer, MTLCommandBufferDescriptor, MTLCommandBufferError,
     MTLCommandBufferErrorOption, MTLCommandBufferStatus, MTLCommandQueue, MTLCompileOptions,
-    MTLCopyAllDevices, MTLCreateSystemDefaultDevice, MTLDevice, MTLFunction, MTLGPUFamily,
-    MTLLanguageVersion, MTLLibrary,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLFunction, MTLGPUFamily, MTLLanguageVersion,
+    MTLLibrary,
 };
 
 use super::budget::MemoryBudget;
@@ -100,9 +102,12 @@ fn families(device: &ProtocolObject<dyn MTLDevice>) -> Families {
     }
 }
 
+const SIMULATED: bool = cfg!(target_abi = "sim");
+
 fn fitness(families: Families) -> Fitness {
     match families.common {
         Some(3) => Fitness::Usable,
+        Some(_) if SIMULATED => Fitness::Usable,
         _ => Fitness::Lacks("the Common3 GPU family"),
     }
 }
@@ -148,8 +153,12 @@ fn select(
         }
     }
     let default = default_device.map(|device| device.registryID());
-    let devices = MTLCopyAllDevices();
-    let devices: Vec<Retained<ProtocolObject<dyn MTLDevice>>> = devices.iter().collect();
+    #[cfg(target_os = "macos")]
+    let devices: Vec<Retained<ProtocolObject<dyn MTLDevice>>> =
+        MTLCopyAllDevices().iter().collect();
+    #[cfg(not(target_os = "macos"))]
+    let devices: Vec<Retained<ProtocolObject<dyn MTLDevice>>> =
+        MTLCreateSystemDefaultDevice().into_iter().collect();
     let mut device_families = Vec::with_capacity(devices.len());
     let candidates: Vec<Candidate> = devices
         .iter()
@@ -288,12 +297,12 @@ impl Device {
         if self.validating || cfg!(debug_assertions) {
             let descriptor = MTLCommandBufferDescriptor::new();
             descriptor.setErrorOptions(MTLCommandBufferErrorOption::EncoderExecutionStatus);
-            let command = self
-                .queue
-                .commandBufferWithDescriptor(&descriptor)
-                .ok_or(Error::Unavailable {
-                    call: "commandBufferWithDescriptor",
-                })?;
+            let command =
+                self.queue
+                    .commandBufferWithDescriptor(&descriptor)
+                    .ok_or(Error::Unavailable {
+                        call: "commandBufferWithDescriptor",
+                    })?;
             command.setLabel(Some(&NSString::from_str(label)));
             return Ok(command);
         }

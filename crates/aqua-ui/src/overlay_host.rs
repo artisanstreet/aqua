@@ -470,7 +470,11 @@ impl OverlayHost {
 
     pub fn set_viewport(&mut self, tree: &mut UiTree, viewport: Rect) -> Vec<OverlayId> {
         self.viewport = viewport;
-        let moved = self.service.set_viewport(viewport);
+        self.set_area(tree, viewport)
+    }
+
+    pub fn set_area(&mut self, tree: &mut UiTree, area: Rect) -> Vec<OverlayId> {
+        let moved = self.service.set_viewport(area);
         for id in &moved {
             if let Some(root) = self.mounts.get(&id.raw()).copied()
                 && let (Some(bounds), Some(rec)) = (self.service.bounds(*id), tree.get(root))

@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use aqua_gpu_metal::window::pacing::SurfacePacer;
-use aqua_shell_appkit::{from_media_time, LayerLease};
+use super::platform::shell::{from_media_time, LayerLease};
 
 pub struct LayerPacer(pub LayerLease);
 

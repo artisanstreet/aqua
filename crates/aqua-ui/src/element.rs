@@ -734,6 +734,7 @@ pub struct Text {
     wrap: bool,
     selectable: bool,
     password: bool,
+    purpose: aqua_core::TextPurpose,
     placeholder: String,
     overflow: Option<aqua_text::overflow::OverflowMode>,
     placeholder_color: Option<Oklch>,
@@ -771,6 +772,7 @@ impl Default for Text {
             wrap: false,
             selectable: false,
             password: false,
+            purpose: aqua_core::TextPurpose::Plain,
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
@@ -1018,6 +1020,12 @@ impl Text {
     /// Password masking (bullets for measure/display).
     pub fn password(mut self, password: bool) -> Self {
         self.password = password;
+        self
+    }
+
+    #[must_use]
+    pub fn purpose(mut self, purpose: aqua_core::TextPurpose) -> Self {
+        self.purpose = purpose;
         self
     }
 
@@ -3345,6 +3353,7 @@ impl Element {
             tc.selectable = t.selectable;
             tc.wrap = eff.wrap || t.multiline;
             tc.password = t.password;
+            tc.purpose = t.purpose;
             tc.placeholder = t.placeholder.clone();
             tc.overflow = t.overflow;
             tc.placeholder_color = t.placeholder_color;
@@ -3876,6 +3885,7 @@ fn text_content(t: &Text, eff: &Typography) -> TextContent {
     tc.selectable = t.selectable;
     tc.wrap = eff.wrap || t.multiline;
     tc.password = t.password;
+    tc.purpose = t.purpose;
     tc.placeholder = t.placeholder.clone();
     tc.overflow = t.overflow;
     tc.placeholder_color = t.placeholder_color;

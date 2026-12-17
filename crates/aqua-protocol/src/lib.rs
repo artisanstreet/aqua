@@ -34,7 +34,7 @@ pub use gpu::{
 };
 pub use ime::{
     ImeBackend, ImeBounds, ImeCommand, ImeDocument, ImeEvent, ImeGeometry, ImeHit, ImeLine,
-    ImeStop, Utf16Range,
+    ImeStop, ImeTraits, Utf16Range,
 };
 pub use machine::{
     first_divergence, replay, Input as RuntimeInput, Machine, Output as RuntimeOutput, Recorded,
@@ -53,6 +53,6 @@ pub use shell::{
 };
 pub use time::Instant;
 pub use window::{
-    FrameReason, ObservedWindowState, ThemePreference, Titlebar, WindowError, WindowEvent,
-    WindowId, WindowOptions, WindowRequest,
+    FrameReason, ObservedWindowState, ThemePreference, Titlebar, ViewInsets, WindowError,
+    WindowEvent, WindowId, WindowOptions, WindowRequest,
 };

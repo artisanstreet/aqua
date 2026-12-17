@@ -55,9 +55,9 @@ pub struct MemoryPressure {
     source: linux::Source,
     #[cfg(target_os = "linux")]
     strain: Strain,
-    #[cfg(target_os = "macos")]
-    source: aqua_shell_appkit::pressure::PressureSource,
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
+    source: crate::native::platform::shell::pressure::PressureSource,
+    #[cfg(target_vendor = "apple")]
     strain: Strain,
 }
 
@@ -183,7 +183,7 @@ fn signalled(handle: windows::Win32::Foundation::HANDLE) -> bool {
 }
 
 impl MemoryPressure {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     pub fn new() -> Self {
         Self {
             last_poll: None,
@@ -197,13 +197,13 @@ impl MemoryPressure {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn new() -> Self {
-        Self::on(aqua_shell_appkit::pressure::PressureSource::system(None))
+        Self::on(crate::native::platform::shell::pressure::PressureSource::system(None))
     }
 
-    #[cfg(target_os = "macos")]
-    pub fn on(source: aqua_shell_appkit::pressure::PressureSource) -> Self {
+    #[cfg(target_vendor = "apple")]
+    pub fn on(source: crate::native::platform::shell::pressure::PressureSource) -> Self {
         Self {
             last_poll: None,
             low: false,
@@ -234,13 +234,13 @@ impl MemoryPressure {
         SIMULATED.load(Ordering::Acquire) || self.strain.low()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn sample(&mut self, now: Instant) -> bool {
         self.strain = self.strain.observe(now, self.source.take_elevated());
         SIMULATED.load(Ordering::Acquire) || self.strain.low()
     }
 
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
     fn sample(&mut self, _now: Instant) -> bool {
         SIMULATED.load(Ordering::Acquire)
     }

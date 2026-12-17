@@ -73,14 +73,14 @@ impl Backdrop {
                 _ => self.fallback,
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             match self.macos {
                 MacosBackdrop::Solid(color) => color,
                 MacosBackdrop::Vibrancy(_) => self.fallback,
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_vendor = "apple")))]
         {
             let LinuxBackdrop::Solid(color) = self.linux;
             color
@@ -98,14 +98,14 @@ impl Backdrop {
                 WindowsBackdrop::Acrylic => WindowMaterial::Acrylic,
             }
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             match self.macos {
                 MacosBackdrop::Solid(_) => WindowMaterial::Solid,
                 MacosBackdrop::Vibrancy(material) => WindowMaterial::Vibrancy(material),
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
+        #[cfg(not(any(windows, target_vendor = "apple")))]
         {
             WindowMaterial::Solid
         }

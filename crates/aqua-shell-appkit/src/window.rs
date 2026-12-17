@@ -1,5 +1,4 @@
 use crate::access::AccessHooks;
-use crate::lease::{self, LayerGeometry, LayerLease};
 use crate::looping::{emit, Waker};
 use crate::model::drop::DropTarget;
 use crate::model::presence::{Change, Occlusion};
@@ -12,6 +11,7 @@ use crate::window_class::{occlusion_of, AquaWindow, WindowDelegate};
 use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::{DragRegions, MaterialCapability, WindowId, WindowMaterial};
 use aqua_shell::{Chrome, ShellError, ShellEvent, WindowKind, WindowOptions};
+use aqua_shell_apple::lease::{self, LayerGeometry, LayerLease};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::runtime::ProtocolObject;
@@ -317,7 +317,7 @@ impl Window {
     }
 
     pub fn waker(self) -> Waker {
-        Waker::new()
+        Waker::installed()
     }
 
     pub fn scale(self) -> f64 {

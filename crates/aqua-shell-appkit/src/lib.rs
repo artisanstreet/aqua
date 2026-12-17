@@ -16,19 +16,13 @@ pub mod dock;
 #[cfg(target_os = "macos")]
 pub mod icon;
 #[cfg(target_os = "macos")]
-pub mod notifications;
-#[cfg(target_os = "macos")]
 pub mod open;
 #[cfg(target_os = "macos")]
 pub mod prefs;
 #[cfg(target_os = "macos")]
-pub mod pressure;
-#[cfg(target_os = "macos")]
 pub mod services;
 #[cfg(all(target_os = "macos", feature = "testing"))]
 pub mod testing;
-#[cfg(target_os = "macos")]
-pub mod wake_trace;
 
 #[cfg(target_os = "macos")]
 mod access;
@@ -39,15 +33,11 @@ mod chrome;
 #[cfg(target_os = "macos")]
 mod clipboard;
 #[cfg(target_os = "macos")]
-mod clock;
-#[cfg(target_os = "macos")]
 mod cursor;
 #[cfg(target_os = "macos")]
 mod drop;
 #[cfg(target_os = "macos")]
 mod input;
-#[cfg(target_os = "macos")]
-mod lease;
 #[cfg(target_os = "macos")]
 mod looping;
 #[cfg(target_os = "macos")]
@@ -68,11 +58,15 @@ mod window_class;
 #[cfg(target_os = "macos")]
 pub use access::AccessHooks;
 #[cfg(target_os = "macos")]
-pub use clock::{from_media_time, now, since_process_start};
+pub use aqua_shell_apple::lease::{LayerGeometry, LayerLease};
 #[cfg(target_os = "macos")]
-pub use lease::{LayerGeometry, LayerLease};
+pub use aqua_shell_apple::looping::{pump_sent_messages, quit, schedule, Waker};
 #[cfg(target_os = "macos")]
-pub use looping::{pump_sent_messages, quit, run, schedule, Waker};
+pub use aqua_shell_apple::{
+    from_media_time, notifications, now, pressure, since_process_start, wake_trace,
+};
+#[cfg(target_os = "macos")]
+pub use looping::run;
 #[cfg(target_os = "macos")]
 pub use output::Monitor;
 #[cfg(target_os = "macos")]

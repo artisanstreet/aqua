@@ -1,10 +1,10 @@
 use std::ops::Range;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 use std::sync::LazyLock;
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 use icu_segmenter::options::LineBreakOptions;
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use unicode_bidi::{Level, ParagraphBidiInfo};
 
@@ -13,16 +13,16 @@ use crate::style::{TextAlign, WrapMode};
 
 const FIT_EPSILON: f32 = 0.001;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_vendor = "apple", windows))]
 pub(crate) fn break_opportunities(text: &str, offset: usize) -> Vec<usize> {
     aqua_fonts_system::segment::line_breaks(text, offset)
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 static LINE_SEGMENTER: LazyLock<LineSegmenterBorrowed<'static>> =
     LazyLock::new(|| LineSegmenter::new_dictionary(LineBreakOptions::default()));
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_vendor = "apple", windows)))]
 pub(crate) fn break_opportunities(text: &str, offset: usize) -> Vec<usize> {
     LINE_SEGMENTER
         .segment_str(text)
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(placed_rtl.glyphs[0].level, 1);
     }
 
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_vendor = "apple", windows)))]
     #[test]
     fn cached_line_segmenter_matches_fresh_across_scripts_and_threads() {
         let samples = [

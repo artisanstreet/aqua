@@ -1,5 +1,4 @@
 use crate::access::AccessHooks;
-use crate::lease::{self, LayerGeometry};
 use crate::looping::emit;
 use crate::model::drop::DropTarget;
 use crate::model::presence::{Change, Presence};
@@ -9,6 +8,7 @@ use crate::window_class::{AquaWindow, WindowDelegate};
 use aqua_core::CursorIcon;
 use aqua_protocol::{DragRegions, WindowId};
 use aqua_shell::{Chrome, ShellEvent, WindowKind};
+use aqua_shell_apple::lease::{self, LayerGeometry};
 use objc2::rc::Retained;
 use objc2_quartz_core::CAMetalLayer;
 use std::cell::RefCell;

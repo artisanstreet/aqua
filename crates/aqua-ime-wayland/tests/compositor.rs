@@ -67,6 +67,7 @@ impl Field {
             text: self.text.clone(),
             selection: Utf16Range::new(self.caret, self.caret),
             selection_reversed: false,
+            traits: aqua_protocol::ImeTraits::default(),
             area: Rect {
                 x: 40.0 + 10.0 * self.caret as f32,
                 y: 60.0,

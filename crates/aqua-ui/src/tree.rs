@@ -222,6 +222,7 @@ pub struct TextContent {
     pub wrap: bool,
     /// Password masking (masked bullets for measure/display).
     pub password: bool,
+    pub purpose: aqua_core::TextPurpose,
     /// Placeholder hint shown when an editable node is empty. Display-only:
     /// committed text stays empty, caret/selection indexes are unaffected,
     /// and the placeholder never enters input copy/submit paths. Ignored for
@@ -338,6 +339,7 @@ impl TextContent {
             selection: None,
             wrap: false,
             password: false,
+            purpose: aqua_core::TextPurpose::Plain,
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
@@ -381,6 +383,7 @@ impl TextContent {
             selection: None,
             wrap: multiline,
             password: false,
+            purpose: aqua_core::TextPurpose::Plain,
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
@@ -2449,7 +2452,14 @@ impl UiTree {
                     }
                 }),
                 active_descendant: node_active_descendant,
-                described_by: self.described_by.get(&id).into_iter().flatten().copied().filter(|target| visible_set.contains(target)).collect(),
+                described_by: self
+                    .described_by
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|target| visible_set.contains(target))
+                    .collect(),
             });
         }
         out
@@ -3289,6 +3299,7 @@ impl UiTree {
                             cur.selectable = t.selectable;
                             cur.wrap = t.wrap;
                             cur.password = t.password;
+                            cur.purpose = t.purpose;
                             cur.placeholder = t.placeholder;
                             cur.overflow = t.overflow;
                             cur.placeholder_color = t.placeholder_color;

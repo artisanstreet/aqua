@@ -573,8 +573,13 @@ impl WindowBackend {
             FrameState::Idle => unreachable!("acquire leaves a surface with a drawable or none"),
         };
         let recorded = uploaded.and_then(|_| {
-            gpu.renderer
-                .record_packed(&mut frame, plan, drawable.view(), &gpu.textures, upload_bytes)
+            gpu.renderer.record_packed(
+                &mut frame,
+                plan,
+                drawable.view(),
+                &gpu.textures,
+                upload_bytes,
+            )
         });
         let (slot, command) = frame.finish();
         match recorded {
@@ -623,14 +628,10 @@ impl WindowBackend {
         match std::mem::replace(&mut entry.frame, FrameState::Idle) {
             FrameState::Rendered { drawable, command } => {
                 let in_flight = entry.in_flight();
-                entry.layer.watch(&drawable);
                 let min_duration = entry.interval().as_secs_f64() * 0.25;
                 match command {
                     Some((slot, command)) => {
-                        command.presentDrawable_afterMinimumDuration(
-                            drawable.as_drawable(),
-                            min_duration,
-                        );
+                        entry.layer.present(&drawable, &command, min_duration);
                         command.commit();
                         self.gpu.frames.track(slot, command);
                     }
@@ -640,10 +641,7 @@ impl WindowBackend {
                             .device
                             .command_buffer(PRESENT_LABEL)
                             .map_err(device_error)?;
-                        command.presentDrawable_afterMinimumDuration(
-                            drawable.as_drawable(),
-                            min_duration,
-                        );
+                        entry.layer.present(&drawable, &command, min_duration);
                         command.commit();
                     }
                 }

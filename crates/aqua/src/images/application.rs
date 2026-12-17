@@ -788,6 +788,12 @@ impl Application for ManagedUiApp {
     fn cursor_for(&self, id: AquaWindowId) -> Option<aqua_core::CursorIcon> {
         self.ui.cursor_for(id)
     }
+    fn touch_target(&self, id: AquaWindowId, at: aqua_core::Point) -> aqua_core::TouchTarget {
+        self.ui.touch_target(id, at)
+    }
+    fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {
+        self.ui.edit_menu(id)
+    }
     fn a11y_nodes_for(
         &self,
         id: AquaWindowId,

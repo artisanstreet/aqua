@@ -320,6 +320,27 @@ fn ime_follows_the_focused_editor() {
 }
 
 #[test]
+fn the_ime_document_claims_no_space_beyond_its_field() {
+    let mut runtime = mounted();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    let focused = runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let Some(ImeCommand::Enable(document)) = focused.ime.first() else {
+        panic!("focus enables the ime");
+    };
+    let field = runtime
+        .tree()
+        .focused()
+        .expect("the press focuses the field");
+    let visible = runtime.tree().visual_rect(field).unwrap();
+    assert_eq!(
+        document.geometry.clip.intersect(visible),
+        document.geometry.clip
+    );
+    assert!(document.geometry.clip.w > 0.0);
+}
+
+#[test]
 fn ime_document_locates_each_character_rather_than_the_caret() {
     let mut runtime = mounted();
     runtime.step(resized_input());

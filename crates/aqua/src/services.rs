@@ -6,15 +6,15 @@ use std::rc::Rc;
 
 use aqua_protocol::{DialogKind, DialogOutcome, DialogSpec, RequestId, WindowMaterial};
 use aqua_reactive::{ReadSignal, Scope as ReactiveScope, Stored, WriteSignal};
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 use aqua_shell::notifications::AppIdentity;
 use aqua_shell::notifications::{Notification, NotificationError};
 use aqua_shell::services::ClipboardError;
 
+#[cfg(target_vendor = "apple")]
+use crate::native::platform::shell::notifications::NotificationCenter;
 #[cfg(target_os = "linux")]
 use aqua_portal::notifications::NotificationCenter;
-#[cfg(target_os = "macos")]
-use aqua_shell_appkit::notifications::NotificationCenter;
 #[cfg(windows)]
 use aqua_shell_win32::notifications::NotificationCenter;
 
@@ -199,27 +199,27 @@ pub struct Platform {
     set_reduce_motion: WriteSignal<bool>,
     set_reduce_transparency: WriteSignal<bool>,
     set_text_scale: WriteSignal<aqua_protocol::prefs::TextScale>,
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     notifications: Stored<Notifications>,
     dialogs: Stored<Rc<RefCell<Dialogs>>>,
 }
 
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 pub struct Notifications {
     identity: Result<AppIdentity, NotificationError>,
     center: Option<NotificationCenter>,
 }
 
 #[derive(Clone, Copy)]
-#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 pub struct NotificationService(Stored<Notifications>);
 
 #[derive(Clone, Copy)]
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
 pub struct NotificationService;
 
 impl NotificationService {
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     pub fn send(self, notification: Notification) -> Result<(), NotificationError> {
         self.0.update(|state| {
             if state.center.is_none() {
@@ -237,7 +237,7 @@ impl NotificationService {
         })
     }
 
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
     pub fn send(self, _notification: Notification) -> Result<(), NotificationError> {
         Err(NotificationError::Unsupported)
     }
@@ -330,11 +330,11 @@ impl Platform {
     pub fn clipboard(self) -> ClipboardService {
         ClipboardService
     }
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     pub fn notifications(self) -> NotificationService {
         NotificationService(self.notifications)
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
     pub fn notifications(self) -> NotificationService {
         NotificationService
     }
@@ -406,7 +406,7 @@ pub(crate) fn install(
     let (reduce_transparency, set_reduce_transparency) =
         scope.signal(prefs.reduce_transparency.is_on());
     let (text_scale, set_text_scale) = scope.signal(prefs.text_scale);
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     let identity = config
         .runtime
         .app_id
@@ -428,7 +428,7 @@ pub(crate) fn install(
         set_reduce_motion,
         set_reduce_transparency,
         set_text_scale,
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
         notifications: scope.stored(Notifications {
             identity,
             center: None,

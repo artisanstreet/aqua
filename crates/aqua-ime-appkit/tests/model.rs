@@ -31,6 +31,7 @@ fn document(text: &str, selection: Utf16Range) -> ImeDocument {
         text: text.into(),
         selection,
         selection_reversed: false,
+        traits: aqua_protocol::ImeTraits::default(),
         area: rect(0.0, 0.0, 300.0, 32.0),
         geometry: ImeGeometry {
             clip: rect(0.0, 0.0, 300.0, 200.0),

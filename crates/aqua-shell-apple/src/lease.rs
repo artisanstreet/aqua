@@ -24,7 +24,7 @@ unsafe impl Send for LayerLease {}
 unsafe impl Sync for LayerLease {}
 
 impl LayerLease {
-    pub(crate) fn new(
+    pub fn new(
         window: WindowId,
         layer: Retained<CAMetalLayer>,
         geometry: Arc<Mutex<LayerGeometry>>,
@@ -52,7 +52,7 @@ impl LayerLease {
     }
 }
 
-pub(crate) fn update(geometry: &Mutex<LayerGeometry>, change: impl FnOnce(&mut LayerGeometry)) {
+pub fn update(geometry: &Mutex<LayerGeometry>, change: impl FnOnce(&mut LayerGeometry)) {
     change(
         &mut geometry
             .lock()

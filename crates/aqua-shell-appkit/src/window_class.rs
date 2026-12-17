@@ -1,8 +1,8 @@
 use crate::looping::{callback_done, emit};
 use crate::model::presence::{Change, Occlusion};
-use crate::wake_trace::{self, Source};
 use aqua_protocol::WindowId;
 use aqua_shell::ShellEvent;
+use aqua_shell_apple::wake_trace::{self, Source};
 use objc2::rc::Retained;
 use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{

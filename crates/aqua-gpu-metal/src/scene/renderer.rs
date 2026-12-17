@@ -27,9 +27,7 @@ use crate::hal::{Device, Error as DeviceError, Texture, TextureDesc, View};
 use crate::ledger::Kind as LedgerKind;
 use crate::lifetimes::Precision;
 use crate::memo::ColorMemo;
-use crate::pack::{
-    pack_quad_with, pack_shadow_with, QUAD_STRIDE, SHADOW_STRIDE, SOLID_STRIDE,
-};
+use crate::pack::{pack_quad_with, pack_shadow_with, QUAD_STRIDE, SHADOW_STRIDE, SOLID_STRIDE};
 use crate::sprite::{pack_glyph_with, pack_image, pack_slug_with, SPRITE_STRIDE};
 
 pub const CONSTANT_FLOATS: usize = 36;
@@ -92,11 +90,27 @@ pub struct SceneStats {
 #[derive(Clone, Copy)]
 enum Upload {
     None,
-    Quads { offset: u64, count: u32 },
-    Solids { offset: u64, count: u32 },
-    Srgba { bounds: u64, offset: u64, count: u32 },
-    Shadows { offset: u64, count: u32 },
-    Sprites { offset: u64, count: u32 },
+    Quads {
+        offset: u64,
+        count: u32,
+    },
+    Solids {
+        offset: u64,
+        count: u32,
+    },
+    Srgba {
+        bounds: u64,
+        offset: u64,
+        count: u32,
+    },
+    Shadows {
+        offset: u64,
+        count: u32,
+    },
+    Sprites {
+        offset: u64,
+        count: u32,
+    },
 }
 
 #[derive(Default)]

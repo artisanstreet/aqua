@@ -6,7 +6,7 @@ use crate::Generic;
 pub(crate) enum FaceRef {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Indexed { path: PathBuf, index: u32 },
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     Named {
         path: PathBuf,
         post_script_name: String,
@@ -66,7 +66,7 @@ fn flat_files(directory: &Path) -> Vec<PathBuf> {
     paths
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 fn nested_files(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
     let mut files = Vec::new();
@@ -104,7 +104,7 @@ pub(crate) fn discover() -> Discovery {
 
 #[cfg(not(any(
     target_os = "linux",
-    target_os = "macos",
+    target_vendor = "apple",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 pub(crate) fn discover() -> Discovery {
@@ -187,7 +187,7 @@ pub(crate) fn discover() -> Discovery {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn apple_directories() -> Vec<PathBuf> {
     let user = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
@@ -201,7 +201,7 @@ fn apple_directories() -> Vec<PathBuf> {
     .collect()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn discover() -> Discovery {
     use std::sync::Once;
 

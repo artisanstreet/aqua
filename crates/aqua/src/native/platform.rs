@@ -9,5 +9,9 @@ pub(crate) mod shell;
 #[path = "platform/appkit.rs"]
 pub(crate) mod shell;
 
-#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "ios")]
+#[path = "platform/uikit.rs"]
+pub(crate) mod shell;
+
+#[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
 pub(crate) use aqua_shell::fallback as shell;

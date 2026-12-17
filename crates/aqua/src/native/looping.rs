@@ -17,6 +17,8 @@ use aqua_shell::{
 
 #[cfg(target_os = "macos")]
 use super::attach_appkit::Desktop;
+#[cfg(target_os = "ios")]
+use super::attach_uikit::Desktop;
 #[cfg(target_os = "linux")]
 use super::attach_wayland::Desktop;
 use super::gpu;
@@ -45,7 +47,7 @@ pub(super) struct Host<A: Application> {
     displays: HashMap<AquaWindowId, aqua_protocol::monitor::DisplayInfo>,
     wakes: Option<WakeLedger>,
     file_drop_pending: Vec<AquaWindowId>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub(super) desktop: Desktop,
 }
 
@@ -101,6 +103,9 @@ fn shell_options(options: &WindowOptions, aqua: &Aqua) -> ShellOptions {
 fn message_label(event: &ShellEvent) -> &'static str {
     match event {
         ShellEvent::Resized { .. } => "resized",
+        ShellEvent::InsetsChanged(_) => "insets",
+        ShellEvent::OpenUrl(_) => "open-url",
+        ShellEvent::TextDismissed => "text-dismissed",
         ShellEvent::Moved { .. } => "moved",
         ShellEvent::ScaleChanged { .. } => "scale",
         ShellEvent::DisplayChanged => "display",
@@ -161,7 +166,7 @@ impl<A: Application + 'static> Host<A> {
         };
         #[cfg(windows)]
         let native: Rc<dyn crate::native_window::NativeWindow> = Rc::new(Win32Window { window });
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let native = self.native_window(window);
         self.aqua.add_native_window(
             observed.clone(),
@@ -406,7 +411,7 @@ impl<A: Application + 'static> Host<A> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 impl<A: Application + 'static> Host<A> {
     fn follow_preferences(&mut self) {
         if !self.desktop.preferences_changed() {
@@ -459,6 +464,14 @@ impl<A: Application + 'static> Handler for Host<A> {
                 self.window_event(id, WindowEvent::ScaleChanged(id, scale));
                 self.observe_display(id);
             }
+            ShellEvent::InsetsChanged(insets) => {
+                self.window_event(id, WindowEvent::InsetsChanged(id, insets))
+            }
+            ShellEvent::OpenUrl(url) => self.aqua.dispatch_open_url(&mut self.app, id, &url),
+            ShellEvent::TextDismissed => {
+                self.aqua
+                    .dispatch_text_exit(&mut self.app, id, aqua_core::TextExit::Dismissed);
+            }
             ShellEvent::Moved { .. } | ShellEvent::DisplayChanged => self.observe_display(id),
             ShellEvent::CloseRequested => self.window_event(id, WindowEvent::CloseRequested(id)),
             ShellEvent::Destroyed => {
@@ -503,7 +516,7 @@ impl<A: Application + 'static> Handler for Host<A> {
             ledger.woken();
         }
         self.flush_pending();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         self.follow_preferences();
         self.aqua.pump_inbox(&mut self.app);
     }
@@ -516,6 +529,7 @@ impl<A: Application + 'static> Handler for Host<A> {
         self.dispatch_resizes(Some(now));
         aqua_core::checkpoint::reach();
         self.aqua.drain_text(&mut self.app);
+        self.aqua.advance_touches(&mut self.app, now);
         aqua_core::checkpoint::reach();
         self.aqua.draw_input_frames(&mut self.app, now);
         aqua_core::checkpoint::reach();
@@ -567,11 +581,7 @@ impl<A: Application + 'static> Handler for Host<A> {
     }
 }
 
-pub fn run<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<(), String> {
-    #[cfg(windows)]
-    if shell::dialogs::run_helper_if_requested() {
-        return Ok(());
-    }
+fn start<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<Host<A>, String> {
     gpu::prewarm();
     aqua_core::checkpoint::install(shell::pump_sent_messages);
     super::opt_out_of_throttling();
@@ -580,7 +590,7 @@ pub fn run<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<(), Strin
     let inbox = aqua.inbox();
     aqua.align_clock(shell::now());
     let options = aqua.config().window.clone();
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     let app_id = aqua.config().app_id.clone();
     let mut host = Host {
         aqua,
@@ -594,7 +604,7 @@ pub fn run<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<(), Strin
         displays: HashMap::new(),
         wakes: wakes::enabled().then(|| WakeLedger::new(inbox)),
         file_drop_pending: Vec::new(),
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         desktop: Desktop::new(app_id),
     };
     host.app.on_editing_conventions(crate::keys::conventions());
@@ -608,5 +618,19 @@ pub fn run<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<(), Strin
             .on_window_request_error(&WindowRequest::Create(options), &error);
         return Err(format!("startup window failed: {message}"));
     }
-    shell::run(host).map_err(|error| error.to_string())
+    Ok(host)
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn run<A: Application + 'static>(aqua: Aqua, app: A) -> Result<(), String> {
+    #[cfg(windows)]
+    if shell::dialogs::run_helper_if_requested() {
+        return Ok(());
+    }
+    shell::run(start(aqua, app)?).map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "ios")]
+pub fn run<A: Application + 'static>(aqua: Aqua, app: A) -> Result<(), String> {
+    shell::launch(move || start(aqua, app))
 }

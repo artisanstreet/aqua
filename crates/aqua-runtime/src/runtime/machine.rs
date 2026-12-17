@@ -7,8 +7,8 @@ use aqua_core::{
 use aqua_protocol::{
     AccessAction, AccessTreeUpdate, DialogOutcome, DialogSpec, DragRegions, FileDropEvent, FrameId,
     FrameReason, FrameReport, GpuEvent, ImeCommand, ImeDocument, ImeEvent, ImeGeometry, ImeLine,
-    ImeStop, Instant, Machine, OsPreferences, RenderCommand, RenderEvent, RequestId, RuntimeInput,
-    RuntimeOutput, ShellCommand, ShellEvent, Utf16Range, WindowId, WindowSpec,
+    ImeStop, ImeTraits, Instant, Machine, OsPreferences, RenderCommand, RenderEvent, RequestId,
+    RuntimeInput, RuntimeOutput, ShellCommand, ShellEvent, Utf16Range, WindowId, WindowSpec,
 };
 use aqua_ui::input::{ClipboardPaste, ExternalFileDragEvent};
 use aqua_ui::tree::{NodeKind, TextBacking};
@@ -577,6 +577,7 @@ impl Runtime {
             text: surroundings.text,
             selection: Utf16Range::new(surroundings.selection.0, surroundings.selection.1),
             selection_reversed: surroundings.reversed,
+            traits: self.ime_traits(surroundings.node),
             area: area.unwrap_or(Rect {
                 x: 0.0,
                 y: 0.0,
@@ -584,6 +585,19 @@ impl Runtime {
                 h: 0.0,
             }),
         })
+    }
+
+    fn ime_traits(&self, node: NodeId) -> ImeTraits {
+        match self.tree.get(node).map(|record| &record.kind) {
+            Some(NodeKind::Text(text)) => ImeTraits {
+                purpose: match text.password {
+                    true => aqua_core::TextPurpose::Password,
+                    false => text.purpose,
+                },
+                multiline: text.multiline(),
+            },
+            _ => ImeTraits::default(),
+        }
     }
 
     fn ime_geometry(&self, node: NodeId, window: std::ops::Range<u32>) -> ImeGeometry {
@@ -645,8 +659,12 @@ impl Runtime {
                 (!stops.is_empty()).then_some(ImeLine { top, bottom, stops })
             })
             .collect();
+        let clip = self.tree.observe_clip(node);
         ImeGeometry {
-            clip: self.tree.observe_clip(node),
+            clip: self
+                .tree
+                .visual_rect(node)
+                .map_or(clip, |rect| clip.intersect(rect)),
             lines,
         }
     }

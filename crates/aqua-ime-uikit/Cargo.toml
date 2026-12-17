@@ -1,0 +1,15 @@
+[package]
+name = "aqua-ime-uikit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Aqua UITextInput IME adapter: the software keyboard, autocorrection, dictation, marked text and system selection over Aqua's UTF-16 document windows"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+aqua-core = { path = "../aqua-core" }
+aqua-ime-appkit = { path = "../aqua-ime-appkit" }
+aqua-protocol = { path = "../aqua-protocol" }
+aqua-shell-apple = { path = "../aqua-shell-apple" }
+aqua-shell-uikit = { path = "../aqua-shell-uikit" }
+thiserror = "2"

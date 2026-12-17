@@ -1,6 +1,8 @@
 use aqua_protocol::Instant;
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -27,7 +29,7 @@ fn clock() -> &'static Clock {
         let status = unsafe { mach_timebase_info(&mut timebase) };
         assert!(
             status == 0 && timebase.denom != 0,
-            "invariant: mach_timebase_info answers on every Mac (status {status})"
+            "invariant: mach_timebase_info answers on every Apple device (status {status})"
         );
         let ticks = unsafe { mach_absolute_time() };
         Clock {
@@ -53,6 +55,7 @@ pub fn from_media_time(seconds: f64) -> Instant {
     Instant::from_nanos(nanos.saturating_sub(clock().origin))
 }
 
+#[cfg(target_os = "macos")]
 pub fn since_process_start() -> Option<Duration> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
@@ -73,4 +76,9 @@ pub fn since_process_start() -> Option<Duration> {
         .duration_since(UNIX_EPOCH)
         .ok()?
         .checked_sub(started)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn since_process_start() -> Option<Duration> {
+    Some(now().since_origin())
 }

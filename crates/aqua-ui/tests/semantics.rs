@@ -229,8 +229,7 @@ mod scoped {
                 .children(row.then(|| button("Row")))
                 .build()
                 .with_key("list")
-                .aria_label("List")
-                .focusable(true);
+                .aria_label("List");
             Container::new()
                 .child(button("Elsewhere"))
                 .child(if hidden { list.aria_hidden() } else { list })

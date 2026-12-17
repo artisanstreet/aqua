@@ -2030,18 +2030,17 @@ impl UiTree {
             }
             return;
         }
-        let Some(mut node) = self
+        let Some(node) = self
             .hidden_focus
             .filter(|node| !self.is_access_hidden(*node))
         else {
             return;
         };
         self.hidden_focus = None;
-        while !self.set_focused(Some(node)) {
-            match self.get(node).and_then(|record| record.parent) {
-                Some(parent) => node = parent,
-                None => return,
-            }
+        if !self.set_focused(Some(node)) {
+            self.focused = Some(node);
+            self.focus_generation = self.focus_generation.wrapping_add(1);
+            self.queue_interaction_focus(None, self.focused);
         }
     }
 

@@ -81,9 +81,8 @@ pub(super) fn svg_error(error: SvgError) -> VectorError {
     match error {
         SvgError::TooLarge => VectorError::TooLarge,
         SvgError::Invalid(message) => VectorError::InvalidSvg(message),
-        SvgError::ExternalResource | SvgError::EmbeddedImageOverBudget => {
-            VectorError::ExternalResource
-        }
+        SvgError::ExternalResource => VectorError::ExternalResource,
+        SvgError::EmbeddedImageOverBudget => VectorError::OverBudget,
         SvgError::EmbeddedImageInvalid => {
             VectorError::InvalidSvg("invalid embedded SVG image".into())
         }

@@ -15,7 +15,7 @@ fn main() {
 mod cases {
     use super::support::{self, case, Case};
     use aqua_shell_appkit::services::{
-        app_clipboard, Clipboard, ClipboardBackend, ClipboardImage, PasteboardName,
+        app_clipboard, Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, PasteboardName,
     };
     use aqua_shell_appkit::testing::pasteboard;
     use image::ImageEncoder;
@@ -25,13 +25,21 @@ mod cases {
     pub const PEER: &str = "AQUA_PASTEBOARD_PEER";
     const ARGUMENT: &str = "AQUA_PASTEBOARD_PEER_ARGUMENT";
 
-    pub const ALL: [Case; 4] = [
+    pub const ALL: [Case; 6] = [
         case("copied_text_is_read_back_by_another_process_and_back", text),
         case(
             "an_image_round_trips_through_another_process_as_straight_rgba",
             image_round_trip,
         ),
         case("a_tiff_only_image_from_another_app_is_readable", tiff_only),
+        case(
+            "oversized_png_on_pasteboard_is_rejected",
+            oversized_png_rejected,
+        ),
+        case(
+            "oversized_tiff_on_pasteboard_is_rejected",
+            oversized_tiff_rejected,
+        ),
         case(
             "copied_files_paste_as_paths_in_another_process_and_back",
             files,
@@ -83,6 +91,76 @@ mod cases {
             .write_image(&rgba, 2, 2, image::ExtendedColorType::Rgba8)
             .expect("the test PNG encodes");
         bytes
+    }
+
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &byte in bytes {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+            }
+        }
+        !crc
+    }
+
+    fn png_header_only(width: u32, height: u32, bit_depth: u8) -> Vec<u8> {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(17);
+        ihdr.extend_from_slice(b"IHDR");
+        ihdr.extend_from_slice(&width.to_be_bytes());
+        ihdr.extend_from_slice(&height.to_be_bytes());
+        ihdr.extend_from_slice(&[bit_depth, 6, 0, 0, 0]);
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(&ihdr);
+        png.extend_from_slice(&crc32(&ihdr).to_be_bytes());
+        let idat = b"IDAT\x00";
+        png.extend_from_slice(&1u32.to_be_bytes());
+        png.extend_from_slice(idat);
+        png.extend_from_slice(&crc32(idat).to_be_bytes());
+        let iend = b"IEND";
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(iend);
+        png.extend_from_slice(&crc32(iend).to_be_bytes());
+        png
+    }
+
+    fn tiff_header_only(width: u32, height: u32, bits_per_sample: u16) -> Vec<u8> {
+        const ENTRY_COUNT: u16 = 9;
+        let ifd_offset: u32 = 8;
+        let bps_offset: u32 = ifd_offset + 2 + u32::from(ENTRY_COUNT) * 12 + 4;
+        let strip_offset: u32 = bps_offset + 8;
+
+        let mut tiff = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&ifd_offset.to_le_bytes());
+        tiff.extend_from_slice(&ENTRY_COUNT.to_le_bytes());
+
+        let mut push_entry = |tag: u16, kind: u16, count: u32, value: u32| {
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&kind.to_le_bytes());
+            tiff.extend_from_slice(&count.to_le_bytes());
+            tiff.extend_from_slice(&value.to_le_bytes());
+        };
+        push_entry(256, 4, 1, width);
+        push_entry(257, 4, 1, height);
+        push_entry(258, 3, 4, bps_offset);
+        push_entry(259, 3, 1, 1);
+        push_entry(262, 3, 1, 2);
+        push_entry(273, 4, 1, strip_offset);
+        push_entry(277, 3, 1, 4);
+        push_entry(278, 4, 1, height);
+        push_entry(279, 4, 1, 1);
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+
+        for _ in 0..4 {
+            tiff.extend_from_slice(&bits_per_sample.to_le_bytes());
+        }
+        tiff.push(0);
+        tiff
     }
 
     fn encode(image: &ClipboardImage) -> String {
@@ -201,6 +279,70 @@ mod cases {
             .into_raw();
         assert_eq!((image.width(), image.height()), (2, 2));
         assert_eq!(image.rgba(), expected.as_slice());
+    }
+
+    fn oversized_png_rejected() {
+        if !support::appkit() {
+            return;
+        }
+        let name = PasteboardName::from_environment();
+        let mut clipboard = system();
+
+        pasteboard::write_raw_png(&name, &png_header_only(8193, 1, 8));
+        let wide_err = clipboard
+            .get_image()
+            .expect_err("oversized PNG width must be rejected");
+        assert!(
+            matches!(
+                wide_err,
+                ClipboardError::InvalidImage | ClipboardError::Os(_)
+            ),
+            "expected InvalidImage or Os error for oversized PNG, got {wide_err:?}"
+        );
+
+        pasteboard::write_raw_png(&name, &png_header_only(8192, 8192, 16));
+        let alloc_err = clipboard
+            .get_image()
+            .expect_err("16-bit 8192x8192 PNG must be rejected");
+        assert!(
+            matches!(
+                alloc_err,
+                ClipboardError::InvalidImage | ClipboardError::Os(_)
+            ),
+            "expected InvalidImage or Os error for 16-bit 8192x8192 PNG, got {alloc_err:?}"
+        );
+    }
+
+    fn oversized_tiff_rejected() {
+        if !support::appkit() {
+            return;
+        }
+        let name = PasteboardName::from_environment();
+        let mut clipboard = system();
+
+        pasteboard::write_raw_tiff(&name, &tiff_header_only(8193, 1, 8));
+        let wide_err = clipboard
+            .get_image()
+            .expect_err("oversized TIFF width must be rejected");
+        assert!(
+            matches!(
+                wide_err,
+                ClipboardError::InvalidImage | ClipboardError::Os(_)
+            ),
+            "expected InvalidImage or Os error for oversized TIFF, got {wide_err:?}"
+        );
+
+        pasteboard::write_raw_tiff(&name, &tiff_header_only(8192, 8192, 16));
+        let bpp_err = clipboard
+            .get_image()
+            .expect_err("16-bit 8192x8192 TIFF must be rejected");
+        assert!(
+            matches!(
+                bpp_err,
+                ClipboardError::InvalidImage | ClipboardError::Os(_)
+            ),
+            "expected InvalidImage or Os error for 16-bit 8192x8192 TIFF, got {bpp_err:?}"
+        );
     }
 
     fn files() {

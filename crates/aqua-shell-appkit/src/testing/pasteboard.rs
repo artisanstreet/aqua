@@ -1,5 +1,5 @@
 use crate::services::PasteboardName;
-use objc2_app_kit::{NSBitmapImageRep, NSPasteboard, NSPasteboardTypeTIFF};
+use objc2_app_kit::{NSBitmapImageRep, NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeTIFF};
 use objc2_foundation::{NSData, NSString};
 
 fn board(name: &PasteboardName) -> objc2::rc::Retained<NSPasteboard> {
@@ -18,5 +18,27 @@ pub fn write_tiff_only(name: &PasteboardName, png: &[u8]) {
     assert!(
         board.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF }),
         "the pasteboard takes the TIFF"
+    );
+}
+
+pub fn write_raw_png(name: &PasteboardName, png: &[u8]) {
+    let board = board(name);
+    board.clearContents();
+    assert!(
+        board.setData_forType(Some(&NSData::with_bytes(png)), unsafe {
+            NSPasteboardTypePNG
+        }),
+        "the pasteboard takes the raw PNG"
+    );
+}
+
+pub fn write_raw_tiff(name: &PasteboardName, tiff: &[u8]) {
+    let board = board(name);
+    board.clearContents();
+    assert!(
+        board.setData_forType(Some(&NSData::with_bytes(tiff)), unsafe {
+            NSPasteboardTypeTIFF
+        }),
+        "the pasteboard takes the raw TIFF"
     );
 }

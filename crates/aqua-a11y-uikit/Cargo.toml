@@ -1,0 +1,14 @@
+[package]
+name = "aqua-a11y-uikit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Aqua UIAccessibility provider: AccessKit's iOS adapter answering VoiceOver for the UIKit view, fed from the shared bridge"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+accesskit_ios = "0.3.0"
+aqua-a11y = { path = "../aqua-a11y" }
+aqua-protocol = { path = "../aqua-protocol" }
+aqua-shell-uikit = { path = "../aqua-shell-uikit" }
+objc2-foundation-legacy = { package = "objc2-foundation", version = "0.2", features = ["NSGeometry"] }

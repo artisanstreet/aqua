@@ -313,7 +313,11 @@ impl<T: 'static, P: Property<T>> BindingSink<T> for PropertySink<T, P> {
 pub(crate) fn apply(tree: &mut UiTree, update: PropertyUpdate) {
     let tracing = tree.update_log().enabled();
     let _cause = tracing.then(|| tree.update_log().enter(update.cause));
-    let before = if tracing { tree.invalidation_epoch() } else { 0 };
+    let before = if tracing {
+        tree.invalidation_epoch()
+    } else {
+        0
+    };
     let node = update.node;
     let property = match update.value {
         PropertyValue::Text(value) => {

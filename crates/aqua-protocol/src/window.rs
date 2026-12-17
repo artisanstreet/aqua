@@ -145,6 +145,41 @@ pub enum WindowRequest {
     SetZoom(AquaWindowId, f64),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ViewInsets {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+    pub keyboard: f64,
+}
+
+impl ViewInsets {
+    pub const NONE: Self = Self {
+        top: 0.0,
+        right: 0.0,
+        bottom: 0.0,
+        left: 0.0,
+        keyboard: 0.0,
+    };
+
+    #[must_use]
+    pub fn bottom_edge(self) -> f64 {
+        self.bottom.max(self.keyboard)
+    }
+
+    #[must_use]
+    pub fn scaled(self, factor: f64) -> Self {
+        Self {
+            top: self.top * factor,
+            right: self.right * factor,
+            bottom: self.bottom * factor,
+            left: self.left * factor,
+            keyboard: self.keyboard * factor,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservedWindowState {
     pub id: AquaWindowId,
@@ -188,6 +223,7 @@ pub enum Titlebar {
 pub enum WindowEvent {
     CloseRequested(AquaWindowId),
     Resized(AquaWindowId, LogicalSize),
+    InsetsChanged(AquaWindowId, ViewInsets),
     ScaleChanged(AquaWindowId, f64),
     Focused(AquaWindowId, bool),
     Occluded(AquaWindowId, bool),

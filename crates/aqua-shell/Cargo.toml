@@ -16,7 +16,7 @@ dunce = "1"
 xmlwriter = "0.1"
 thiserror = "2"
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios")))'.dependencies]
 rfd = "0.18"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

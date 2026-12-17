@@ -61,6 +61,7 @@ pub enum PreferenceSource {
     WindowsSystem,
     Portal,
     AppKit,
+    UIKit,
     Browser,
     Fallback,
 }

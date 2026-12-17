@@ -151,6 +151,7 @@ pub(crate) struct WindowRecord {
     pub(crate) access_published: Option<(u64, u64)>,
     pub(crate) zoom: Zoom,
     pub(crate) chrome: Option<NativeChrome>,
+    pub(crate) touch: crate::touch::TouchGestures,
 }
 
 impl WindowRecord {
@@ -172,6 +173,7 @@ impl WindowRecord {
             access_published: None,
             zoom: Zoom::ACTUAL,
             chrome: None,
+            touch: crate::touch::TouchGestures::default(),
         }
     }
 }
@@ -398,6 +400,16 @@ pub trait Application {
 
     fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent);
     fn on_input(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &CoreInputEvent);
+    fn on_open_url(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _url: &str) {}
+    fn touch_target(&self, _id: AquaWindowId, _at: aqua_core::Point) -> aqua_core::TouchTarget {
+        aqua_core::TouchTarget::Scroll
+    }
+    fn edit_menu(&self, _id: AquaWindowId) -> Option<aqua_core::EditMenu> {
+        None
+    }
+    fn leave_text(&mut self, _id: AquaWindowId, _exit: aqua_core::TextExit) -> bool {
+        false
+    }
     fn on_files_dropped(
         &mut self,
         _ctx: &mut AppCtx,
@@ -492,7 +504,9 @@ const RESIZE_IDLE_RATIO: f64 = 1.5;
 pub fn frame_reason(event: &WindowEvent) -> Option<FrameReason> {
     match event {
         WindowEvent::RedrawRequested(_) => Some(FrameReason::EXPLICIT),
-        WindowEvent::Resized(..) | WindowEvent::ScaleChanged(..) => Some(FrameReason::RESIZE),
+        WindowEvent::Resized(..)
+        | WindowEvent::ScaleChanged(..)
+        | WindowEvent::InsetsChanged(..) => Some(FrameReason::RESIZE),
         WindowEvent::Focused(..) => Some(FrameReason::INPUT),
         WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
             Some(FrameReason::MATERIAL)
@@ -636,7 +650,7 @@ pub struct Aqua {
     pub(crate) frames_presented: u64,
     frame_stats: Option<FrameStats>,
     input_latency: Option<crate::latency::InputLatency>,
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     pub(crate) smoke_deadline: Option<WallInstant>,
     epoch: WallInstant,
     pub(crate) wakeups: u64,
@@ -691,13 +705,13 @@ impl Aqua {
         if let Some(n) = smoke_frames {
             eprintln!("aqua: smoke mode — exiting after {n} presented frames");
         }
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
         let smoke_deadline = std::env::var("AQUA_SMOKE_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&ms| ms > 0)
             .map(|ms| WallInstant::now() + Duration::from_millis(ms));
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
         if let Some(deadline) = smoke_deadline {
             eprintln!("aqua: time-bounded smoke — exiting at {deadline:?}");
         }
@@ -723,7 +737,7 @@ impl Aqua {
             window_requests: VecDeque::new(),
             dialogs: VecDeque::new(),
             next_request: 1,
-            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
             smoke_deadline,
             epoch: WallInstant::now(),
             wakeups: 0,
@@ -762,14 +776,14 @@ impl Aqua {
         })
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     pub(crate) fn align_clock(&mut self, shell_now: Instant) {
         self.epoch = WallInstant::now()
             .checked_sub(shell_now.since_origin())
             .unwrap_or_else(WallInstant::now);
     }
 
-    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     pub(crate) fn mark_native_loop(&mut self) {
         self.native_loop = true;
     }
@@ -1237,7 +1251,7 @@ impl Aqua {
     #[cfg(any(
         windows,
         target_os = "linux",
-        target_os = "macos",
+        target_vendor = "apple",
         target_arch = "wasm32",
         test
     ))]
@@ -1417,6 +1431,14 @@ impl Aqua {
         self.with_ctx(|ctx| app.on_window_event(ctx, id, &ev));
         self.flush_output(app, id);
         if let WindowEvent::Focused(_, focused) = event {
+            if !focused {
+                let interrupted = self
+                    .windows
+                    .get_mut(&id)
+                    .map(|record| record.touch.interrupt())
+                    .unwrap_or_default();
+                self.dispatch_recognized(app, id, interrupted);
+            }
             self.dispatch_app_input(app, id, &CoreInputEvent::Focused(*focused));
         }
         let close = match event {
@@ -1444,7 +1466,83 @@ impl Aqua {
         }
         self.scheduler.request_frame(id, FrameReason::INPUT);
         let zoomed = self.zoom_of(id).input(event);
-        self.dispatch_app_input(app, id, &zoomed)
+        if !crate::touch::TouchGestures::wants(&zoomed) {
+            return self.dispatch_app_input(app, id, &zoomed);
+        }
+        let now = self.clock();
+        let recognized = self.windows.get_mut(&id).map(|record| {
+            record
+                .touch
+                .input(&zoomed, now, |at| app.touch_target(id, at))
+        });
+        let consumed = self.dispatch_recognized(app, id, recognized.unwrap_or_default());
+        let exit = self
+            .windows
+            .get_mut(&id)
+            .and_then(|record| record.touch.take_text_exit());
+        if let Some(exit) = exit {
+            self.dispatch_text_exit(app, id, exit);
+        }
+        self.offer_edit_menu(app, id);
+        consumed
+    }
+
+    fn offer_edit_menu(&mut self, app: &impl Application, id: AquaWindowId) {
+        let Some(record) = self.windows.get_mut(&id) else {
+            return;
+        };
+        let Some(at) = record.touch.take_edit_menu() else {
+            return;
+        };
+        if let (Some(menu), Some(native)) = (app.edit_menu(id), record.native.as_ref()) {
+            native.show_edit_menu(record.zoom.outward_point(at), menu);
+        }
+    }
+
+    pub(crate) fn dispatch_text_exit(
+        &mut self,
+        app: &mut impl Application,
+        id: AquaWindowId,
+        exit: aqua_core::TextExit,
+    ) {
+        if app.leave_text(id, exit) {
+            self.scheduler.request_frame(id, FrameReason::INPUT);
+            self.flush_output(app, id);
+        }
+    }
+
+    fn dispatch_recognized(
+        &mut self,
+        app: &mut impl Application,
+        id: AquaWindowId,
+        events: Vec<CoreInputEvent>,
+    ) -> bool {
+        events.iter().fold(false, |consumed, event| {
+            self.dispatch_app_input(app, id, event) | consumed
+        })
+    }
+
+    pub(crate) fn advance_touches(&mut self, app: &mut impl Application, now: Instant) {
+        let due: Vec<(AquaWindowId, Vec<CoreInputEvent>)> = self
+            .windows
+            .iter_mut()
+            .map(|(id, record)| (*id, record.touch.advance(now)))
+            .filter(|(_, events)| !events.is_empty())
+            .collect();
+        for (id, events) in due {
+            self.scheduler.request_frame(id, FrameReason::INPUT);
+            self.dispatch_recognized(app, id, events);
+        }
+    }
+
+    pub(crate) fn dispatch_open_url(
+        &mut self,
+        app: &mut impl Application,
+        id: AquaWindowId,
+        url: &str,
+    ) {
+        self.with_ctx(|ctx| app.on_open_url(ctx, id, url));
+        self.flush_output(app, id);
     }
 
     pub(crate) fn dispatch_app_input(
@@ -1599,6 +1697,7 @@ impl Aqua {
             }
             WindowEvent::CloseRequested(_)
             | WindowEvent::DisplayChanged(..)
+            | WindowEvent::InsetsChanged(..)
             | WindowEvent::Destroyed(_)
             | WindowEvent::RedrawRequested(_) => {}
         }
@@ -1694,7 +1793,12 @@ impl Aqua {
     }
 
     pub fn next_wake(&self, now: Instant) -> Option<Instant> {
-        self.scheduler.next_wakeup(now)
+        let touch = self
+            .windows
+            .values()
+            .filter_map(|record| record.touch.deadline())
+            .min();
+        self.scheduler.next_wakeup(now).into_iter().chain(touch).min()
     }
 
     pub fn pump_inbox(&mut self, app: &mut impl Application) {

@@ -149,12 +149,39 @@ fn stage_ident(stage: Stage) -> &'static str {
     }
 }
 
-fn compile_metallib(out: &Path, msl_rows: &[(String, Stage, PathBuf, String)]) -> Option<PathBuf> {
+struct MetalSdk {
+    name: &'static str,
+    standard: &'static str,
+}
+
+fn metal_sdk(target_os: &str, target_abi: &str) -> Option<MetalSdk> {
+    match (target_os, target_abi) {
+        ("macos", _) => Some(MetalSdk {
+            name: "macosx",
+            standard: "-std=macos-metal2.4",
+        }),
+        ("ios", "sim") => Some(MetalSdk {
+            name: "iphonesimulator",
+            standard: "-std=ios-metal2.4",
+        }),
+        ("ios", _) => Some(MetalSdk {
+            name: "iphoneos",
+            standard: "-std=ios-metal2.4",
+        }),
+        _ => None,
+    }
+}
+
+fn compile_metallib(
+    out: &Path,
+    sdk: &MetalSdk,
+    msl_rows: &[(String, Stage, PathBuf, String)],
+) -> Option<PathBuf> {
     if msl_rows.is_empty() {
         return None;
     }
     let has_metal = Command::new("xcrun")
-        .args(["-sdk", "macosx", "--find", "metal"])
+        .args(["-sdk", sdk.name, "--find", "metal"])
         .output()
         .is_ok_and(|out| out.status.success());
     if !has_metal {
@@ -166,9 +193,9 @@ fn compile_metallib(out: &Path, msl_rows: &[(String, Stage, PathBuf, String)]) -
         let status = Command::new("xcrun")
             .args([
                 "-sdk",
-                "macosx",
+                sdk.name,
                 "metal",
-                "-std=macos-metal2.4",
+                sdk.standard,
                 "-fno-fast-math",
                 "-O2",
                 "-c",
@@ -185,7 +212,7 @@ fn compile_metallib(out: &Path, msl_rows: &[(String, Stage, PathBuf, String)]) -
     }
     let lib = out.join("aqua.metallib");
     let mut cmd = Command::new("xcrun");
-    cmd.args(["-sdk", "macosx", "metallib"]);
+    cmd.args(["-sdk", sdk.name, "metallib"]);
     for air in &airs {
         cmd.arg(air);
     }
@@ -271,7 +298,7 @@ fn main() {
     let native = match (skip, target_os.as_str()) {
         (false, "windows") => Some(&mut dxbc_rows),
         (false, "linux") => Some(&mut spirv_rows),
-        (false, "macos") => Some(&mut msl_rows),
+        (false, "macos" | "ios") => Some(&mut msl_rows),
         _ => None,
     };
     let mut native = native;
@@ -309,9 +336,9 @@ fn main() {
     generated.push_str("];\n");
     write_table(&mut generated, "DXBC", &dxbc_rows);
     write_table(&mut generated, "SPIRV", &spirv_rows);
-    let metallib = (target_os == "macos")
-        .then(|| compile_metallib(&out, &msl_rows))
-        .flatten();
+    let target_abi = env::var("CARGO_CFG_TARGET_ABI").unwrap_or_default();
+    let metallib =
+        metal_sdk(&target_os, &target_abi).and_then(|sdk| compile_metallib(&out, &sdk, &msl_rows));
     write_metallib_table(&mut generated, &msl_rows, metallib.as_deref());
     fs::write(out.join("blobs.rs"), generated).unwrap();
 }

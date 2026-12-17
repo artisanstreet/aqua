@@ -10,5 +10,5 @@ pub mod pool;
 pub mod sprite;
 pub mod window;
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub mod scene;

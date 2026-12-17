@@ -22,7 +22,8 @@ pub(crate) fn generic_lead_families(generic: Generic) -> &'static [&'static str]
 }
 
 pub(crate) fn family_files(family: &str) -> Vec<PathBuf> {
-    let Ok(factory) = (unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) })
+    let Ok(factory) =
+        (unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) })
     else {
         return Vec::new();
     };

@@ -97,6 +97,7 @@ impl<A: Application> State<A> {
             "invariant: the browser has no native window loop"
         );
         let now = self.aqua.clock();
+        self.aqua.advance_touches(&mut self.app, now);
         self.aqua.draw_ready(&mut self.app, now);
         self.aqua.render_browser_frame();
         self.aqua.pump_inbox(&mut self.app);

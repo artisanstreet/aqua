@@ -20,7 +20,7 @@ use crate::emitter::emit_scene_diff;
 use interaction::TextInteraction;
 
 use aqua_core::{
-    DisplayItem, InputEvent as CoreInputEvent, NodeId, Oklch, Point, Rect, Size, TextRun,
+    DisplayItem, InputEvent as CoreInputEvent, Insets, NodeId, Oklch, Point, Rect, Size, TextRun,
 };
 use aqua_protocol::{
     A11yAction, A11yActionData, A11yActionRequest, A11yNode, DragRegions, FrameReason,
@@ -370,6 +370,7 @@ pub struct Runtime {
     fonts: SharedFonts,
     runs: SharedRuns,
     viewport: Rect,
+    overlay_insets: Insets,
     scale: f32,
     scene_map: HashMap<SceneKey, NodeId>,
     scene_order: Vec<(SceneKey, NodeId)>,
@@ -519,6 +520,7 @@ impl Runtime {
             fonts,
             runs,
             viewport: Rect::ZERO,
+            overlay_insets: Insets::default(),
             scale: 1.0,
             fill_slots: Vec::new(),
             cached_fills_dirty: false,
@@ -887,6 +889,30 @@ impl Runtime {
     }
 
     #[must_use]
+    pub fn overlay_area(&self) -> Rect {
+        let Insets {
+            left,
+            right,
+            top,
+            bottom,
+        } = self.overlay_insets;
+        Rect {
+            x: left,
+            y: top,
+            w: (self.viewport.w - left - right).max(0.0),
+            h: (self.viewport.h - top - bottom).max(0.0),
+        }
+    }
+
+    pub fn set_overlay_insets(&mut self, insets: Insets) {
+        if insets != self.overlay_insets {
+            self.overlay_insets = insets;
+            let area = self.overlay_area();
+            self.host.set_area(&mut self.tree, area);
+        }
+    }
+
+    #[must_use]
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -896,6 +922,8 @@ impl Runtime {
         if rect != self.viewport {
             self.viewport = rect;
             self.host.set_viewport(&mut self.tree, rect);
+            let area = self.overlay_area();
+            self.host.set_area(&mut self.tree, area);
         }
         self.scale = scale.max(0.125);
     }
@@ -3180,13 +3208,14 @@ impl Runtime {
             return;
         }
         let live: HashSet<_> = items.iter().map(|(key, _)| *key).collect();
-        self.scene.remove_batch(self.scene_order.drain(..).filter_map(|(key, id)| {
-            if live.contains(&key) {
-                return None;
-            }
-            self.scene_map.remove(&key);
-            Some(id)
-        }));
+        self.scene
+            .remove_batch(self.scene_order.drain(..).filter_map(|(key, id)| {
+                if live.contains(&key) {
+                    return None;
+                }
+                self.scene_map.remove(&key);
+                Some(id)
+            }));
         let mut ids = Vec::with_capacity(items.len());
         self.scene_order.reserve(items.len());
         for (key, item) in items {

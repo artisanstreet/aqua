@@ -1,0 +1,43 @@
+[package]
+name = "aqua-shell-uikit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Aqua UIKit shell: scene lifecycle, a Metal-backed view, safe areas and the software keyboard, touch, hardware keyboard and pointer input, UITextInput routing, pasteboard, document and photo pickers, preferences and links"
+
+[dependencies]
+aqua-core = { path = "../aqua-core" }
+aqua-protocol = { path = "../aqua-protocol" }
+aqua-shell = { path = "../aqua-shell" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+aqua-shell-apple = { path = "../aqua-shell-apple" }
+block2 = "0.6.2"
+dispatch2 = { version = "0.3.1", default-features = false, features = ["std", "block2"] }
+objc2 = "0.6.5"
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "CGBitmapContext",
+  "CGColorSpace",
+  "CGContext",
+  "CGImage",
+] }
+objc2-foundation = "0.3.2"
+objc2-photos-ui = { version = "0.3.2", default-features = false, features = ["std", "PHPicker"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+  "std",
+  "objc2-core-foundation",
+  "objc2-metal",
+  "CADisplayLink",
+  "CALayer",
+  "CAMetalLayer",
+] }
+objc2-ui-kit = { version = "0.3.2", features = ["objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = "0.3.2"
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "UNNotificationResponse"] }
+objc2-authentication-services = { version = "0.3.2", features = ["block2"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+url = "2"
+thiserror = "2"

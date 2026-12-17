@@ -116,6 +116,7 @@ impl Rig {
             text: text.to_string(),
             selection: Utf16Range::new(selection.0, selection.1),
             selection_reversed: false,
+            traits: aqua_protocol::ImeTraits::default(),
             area: AREA,
             geometry: aqua_protocol::ImeGeometry::UNAVAILABLE,
         }))

@@ -1036,7 +1036,7 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[path = "raster/core_text.rs"]
 mod platform;
 
@@ -1047,7 +1047,7 @@ mod platform;
 #[cfg(not(any(
     windows,
     target_os = "linux",
-    target_os = "macos",
+    target_vendor = "apple",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 mod platform {

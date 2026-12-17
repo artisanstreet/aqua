@@ -8,17 +8,17 @@ use skrifa::raw::FileRef;
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod coretext;
+mod discovery;
 #[cfg(windows)]
 mod dwrite;
-#[cfg(any(target_os = "macos", windows))]
-#[path = "segment_icu.rs"]
-pub mod segment;
-mod discovery;
 #[cfg(target_os = "linux")]
 mod fontconfig;
 pub mod raster;
+#[cfg(any(target_vendor = "apple", windows))]
+#[path = "segment_icu.rs"]
+pub mod segment;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -45,7 +45,7 @@ pub enum Generic {
     Emoji,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     Everything,
@@ -62,7 +62,7 @@ impl Generic {
         Generic::Emoji,
     ];
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn fallback_scope(self) -> Scope {
         match self {
             Generic::Emoji => Scope::Preferred,
@@ -167,7 +167,7 @@ pub struct FontDatabase {
     records: Vec<Record>,
     fingerprints: HashMap<ID, Option<FaceFingerprint>>,
     configured: Vec<(Generic, Vec<String>)>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pending: Option<std::thread::JoinHandle<Self>>,
 }
 
@@ -192,7 +192,7 @@ pub fn default_fallback_index_path() -> Option<PathBuf> {
 
 #[cfg(not(any(
     target_os = "linux",
-    target_os = "macos",
+    target_vendor = "apple",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 pub fn default_fallback_index_path() -> Option<PathBuf> {
@@ -200,14 +200,14 @@ pub fn default_fallback_index_path() -> Option<PathBuf> {
     Some(base.join("aqua").join("font-fallback.index"))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub fn default_fallback_index_path() -> Option<PathBuf> {
     let absolute = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let user_cache = if cfg!(target_os = "macos") {
+    let user_cache = if cfg!(target_vendor = "apple") {
         ["Library", "Caches"].iter().collect::<PathBuf>()
     } else {
         PathBuf::from(".cache")
@@ -337,7 +337,7 @@ impl FontDatabase {
             records: Vec::new(),
             fingerprints: HashMap::new(),
             configured: Vec::new(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_vendor = "apple"))]
             pending: None,
         }
     }
@@ -348,7 +348,7 @@ impl FontDatabase {
         database
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub fn prefetch_system(&mut self) {
         if self.pending.is_none() && self.records.is_empty() {
             self.pending = std::thread::Builder::new()
@@ -358,9 +358,9 @@ impl FontDatabase {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
     pub fn load_platform_family(&mut self, family: &str) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let paths = coretext::family_files(family);
         #[cfg(target_os = "linux")]
         let paths = fontconfig::family_files(family);
@@ -379,7 +379,7 @@ impl FontDatabase {
         loaded
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
     pub fn load_platform_generic(&mut self, generic: Generic) -> bool {
         #[cfg(windows)]
         {
@@ -392,9 +392,9 @@ impl FontDatabase {
             }
             return loaded;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             let faces = coretext::generic_lead_faces(generic);
             #[cfg(target_os = "linux")]
             let faces = fontconfig::generic_lead_faces(generic);
@@ -430,7 +430,7 @@ impl FontDatabase {
     }
 
     pub fn load_system(&mut self) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         if let Some(worker) = self.pending.take()
             && self.records.is_empty()
             && let Ok(database) = worker.join()

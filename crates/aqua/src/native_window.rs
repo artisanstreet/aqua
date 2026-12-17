@@ -22,6 +22,7 @@ pub trait NativeWindow {
     fn center(&self);
     fn set_cursor(&self, cursor: CursorIcon);
     fn set_drag_regions(&self, regions: &DragRegions);
+    fn show_edit_menu(&self, _at: aqua_core::Point, _menu: aqua_core::EditMenu) {}
     fn click_settings(&self) -> ClickSettings;
     fn display(&self) -> Option<DisplayInfo>;
     fn set_badge(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError>;

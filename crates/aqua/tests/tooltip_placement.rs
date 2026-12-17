@@ -1,5 +1,5 @@
 use aqua::{ui::Container, UiApp};
-use aqua_core::Rect;
+use aqua_core::{Insets, Point, Rect};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
     overlay::{Align, Placement, Side},
@@ -79,4 +79,49 @@ fn measured_popup_can_reposition_without_clamping_and_switch_sides() {
     assert!(app
         .set_popup_placement(overlay, Placement::below())
         .is_none());
+}
+
+#[test]
+fn menus_stay_clear_of_the_notch_and_move_when_the_keyboard_arrives() {
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        Container::new()
+            .width(400.0)
+            .height(800.0)
+            .build()
+            .with_key("page")
+            .focusable(true)
+    })
+    .unwrap();
+    app.set_viewport(400.0, 800.0, 1.0);
+    app.set_overlay_insets(Insets {
+        left: 0.0,
+        right: 0.0,
+        top: 47.0,
+        bottom: 34.0,
+    });
+    app.build_frame().unwrap();
+    assert!(app.focus_key("page"));
+    let owner = app.tree().focused().unwrap();
+    let mut open_at = |y: f32| {
+        let mut options = PopupOptions::dialog();
+        options.at = Some(Point::new(10.0, y));
+        options.placement = Placement::below();
+        options.placement.margin = 0.0;
+        let menu = Container::new().width(100.0).height(200.0).build();
+        app.open_popup_measured(owner, menu, options).unwrap()
+    };
+    let top = open_at(0.0);
+    let bottom = open_at(700.0);
+    let bounds = |app: &UiApp, overlay| app.host().service().bounds(overlay).unwrap();
+    assert_eq!(bounds(&app, top).y, 47.0);
+    assert!(bounds(&app, bottom).bottom() <= 766.0);
+    app.set_overlay_insets(Insets {
+        left: 0.0,
+        right: 0.0,
+        top: 47.0,
+        bottom: 336.0,
+    });
+    assert!(bounds(&app, bottom).bottom() <= 464.0);
+    assert_eq!(bounds(&app, top).y, 47.0);
 }

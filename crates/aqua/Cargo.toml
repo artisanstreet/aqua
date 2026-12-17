@@ -52,12 +52,19 @@ aqua-ime-wayland = { path = "../aqua-ime-wayland" }
 aqua-a11y-atspi = { path = "../aqua-a11y-atspi" }
 aqua-portal = { path = "../aqua-portal" }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = "0.6.5"
+aqua-gpu-metal = { path = "../aqua-gpu-metal" }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+aqua-ime-uikit = { path = "../aqua-ime-uikit" }
+aqua-shell-uikit = { path = "../aqua-shell-uikit" }
+aqua-a11y-uikit = { path = "../aqua-a11y-uikit" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 aqua-ime-appkit = { path = "../aqua-ime-appkit" }
 aqua-shell-appkit = { path = "../aqua-shell-appkit" }
 aqua-a11y-ax = { path = "../aqua-a11y-ax" }
-aqua-gpu-metal = { path = "../aqua-gpu-metal" }
 
 [features]
 host = []

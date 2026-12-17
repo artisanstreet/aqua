@@ -1120,6 +1120,19 @@ pub(crate) fn initialize_node(tree: &mut UiTree, node: NodeId) {
     }
 }
 
+#[must_use]
+pub fn drags_at(tree: &UiTree, at: Point) -> bool {
+    hit_test(tree, at)
+        .and_then(|hit| pointer_owner(tree, hit))
+        .filter(|owner| !tree.is_disabled(*owner))
+        .is_some_and(|owner| {
+            matches!(
+                tree.control(owner),
+                Some(Control::Slider(_) | Control::Resize(_))
+            )
+        })
+}
+
 pub fn pointer_capture(tree: &UiTree, contact: u64) -> Option<NodeId> {
     tree.control_router
         .captures

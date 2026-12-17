@@ -605,7 +605,7 @@ fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Optio
     })
 }
 
-fn activatable_ancestor(tree: &UiTree, mut id: NodeId) -> Option<NodeId> {
+pub fn activatable_ancestor(tree: &UiTree, mut id: NodeId) -> Option<NodeId> {
     loop {
         let rec = tree.get(id)?;
         if rec.semantics.disabled {

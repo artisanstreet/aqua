@@ -421,7 +421,10 @@ impl FontEntry {
         Some(run(&shaper))
     }
 
-    pub(crate) fn ltr_latin_plan(&self, shaper: &harfrust::Shaper<'_>) -> &Arc<harfrust::ShapePlan> {
+    pub(crate) fn ltr_latin_plan(
+        &self,
+        shaper: &harfrust::Shaper<'_>,
+    ) -> &Arc<harfrust::ShapePlan> {
         self.ltr_latin_plan.get_or_init(|| {
             Arc::new(harfrust::ShapePlan::new(
                 shaper,
@@ -571,7 +574,7 @@ impl FontManager {
         self.shape_buffer = None;
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub fn prefetch_system_fonts(&mut self) {
         if self.system_fonts == SystemFonts::Deferred {
             self.database.prefetch_system();
@@ -722,7 +725,7 @@ impl FontManager {
         let found = match found {
             Some(id) => Some(id),
             None if self.system_fonts == SystemFonts::Deferred => {
-                #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
                 {
                     let on_demand = match family {
                         FontFamily::Named(name) => {
@@ -1271,10 +1274,10 @@ pub fn select_cluster(
 #[cfg(all(test, windows))]
 pub(crate) const TEST_FONT_FILE: &str = r"C:\Windows\Fonts\arial.ttf";
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, target_vendor = "apple"))]
 pub(crate) const TEST_FONT_FILE: &str = "/System/Library/Fonts/Supplemental/Arial.ttf";
 
-#[cfg(all(test, not(any(windows, target_os = "macos"))))]
+#[cfg(all(test, not(any(windows, target_vendor = "apple"))))]
 pub(crate) const TEST_FONT_FILE: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 
 #[cfg(test)]

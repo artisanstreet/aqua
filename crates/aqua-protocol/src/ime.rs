@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Point, Rect};
+use aqua_core::{ImeEvent as Composition, Point, Rect, TextPurpose};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Utf16Range {
@@ -20,6 +20,12 @@ impl Utf16Range {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImeTraits {
+    pub purpose: TextPurpose,
+    pub multiline: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImeDocument {
     pub window_start: u32,
@@ -29,6 +35,7 @@ pub struct ImeDocument {
     pub selection_reversed: bool,
     pub area: Rect,
     pub geometry: ImeGeometry,
+    pub traits: ImeTraits,
 }
 
 #[derive(Clone, Debug, PartialEq)]

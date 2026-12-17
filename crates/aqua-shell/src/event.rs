@@ -1,6 +1,6 @@
 use crate::AppId;
 use aqua_core::{InputEvent, Point};
-use aqua_protocol::{CaptionControl, WindowId, WindowMaterial};
+use aqua_protocol::{CaptionControl, ViewInsets, WindowId, WindowMaterial};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +22,9 @@ pub enum FileDrag {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellEvent {
     Resized { width: u32, height: u32 },
+    InsetsChanged(ViewInsets),
+    OpenUrl(String),
+    TextDismissed,
     Moved { x: i32, y: i32 },
     ScaleChanged { scale: f64 },
     DisplayChanged,
@@ -126,6 +129,7 @@ pub enum ShellError {
     Win32(&'static str, i32),
     Wayland(&'static str, String),
     AppKit(&'static str, String),
+    UIKit(&'static str, String),
     ClipboardBusy,
     ClipboardUnavailable,
     LoopAlreadyRunning,
@@ -137,7 +141,9 @@ impl std::fmt::Display for ShellError {
         match self {
             ShellError::Win32(call, code) => write!(f, "{call} failed with {code:#x}"),
             ShellError::Wayland(request, reason) => write!(f, "{request} failed: {reason}"),
-            ShellError::AppKit(call, reason) => write!(f, "{call} failed: {reason}"),
+            ShellError::AppKit(call, reason) | ShellError::UIKit(call, reason) => {
+                write!(f, "{call} failed: {reason}")
+            }
             ShellError::ClipboardBusy => write!(f, "clipboard is held by another process"),
             ShellError::ClipboardUnavailable => write!(f, "clipboard has no unicode text"),
             ShellError::LoopAlreadyRunning => write!(f, "message loop already running"),

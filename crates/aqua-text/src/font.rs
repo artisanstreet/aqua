@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aqua_fonts_system::{FaceBytes, FontDatabase, Generic, Query, Stretch, Style, Weight, ID};
+use aqua_media::hash::FastMap;
 use skrifa::raw::TableProvider;
 use skrifa::MetadataProvider;
 use unicode_segmentation::UnicodeSegmentation;
@@ -474,16 +475,78 @@ const CANDIDATE_CACHE_LIMIT: usize = 512;
 const COVERAGE_CACHE_LIMIT: usize = 16_384;
 const SCAN_CACHE_LIMIT: usize = 8_192;
 
-pub(crate) fn insert_bounded<K: std::hash::Hash + Eq, V>(
-    map: &mut HashMap<K, V>,
+pub(crate) struct GenerationalCache<K, V> {
+    current: FastMap<K, V>,
+    previous: FastMap<K, V>,
     limit: usize,
-    key: K,
-    value: V,
-) {
-    if map.len() >= limit && !map.contains_key(&key) {
-        map.clear();
+}
+
+impl<K: std::hash::Hash + Eq, V> GenerationalCache<K, V> {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            current: FastMap::default(),
+            previous: FastMap::default(),
+            limit,
+        }
     }
-    map.insert(key, value);
+
+    fn generation_limit(&self) -> usize {
+        self.limit / 2
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
+        if self.current.contains_key(key) {
+            return self.current.get(key);
+        }
+        let (promoted_key, promoted_value) = self.previous.remove_entry(key)?;
+        let gen_limit = self.generation_limit();
+        if gen_limit > 0 && self.current.len() >= gen_limit {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        Some(
+            self.current
+                .entry(promoted_key)
+                .insert_entry(promoted_value)
+                .into_mut(),
+        )
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        if self.limit == 0 {
+            return;
+        }
+        if self.limit == 1 {
+            if !self.current.contains_key(&key) {
+                self.current.clear();
+            }
+            self.current.insert(key, value);
+            return;
+        }
+        if let Some(existing) = self.current.get_mut(&key) {
+            *existing = value;
+            return;
+        }
+        self.previous.remove(&key);
+        if self.current.len() >= self.generation_limit() {
+            self.previous = std::mem::take(&mut self.current);
+        }
+        self.current.insert(key, value);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.current.clear();
+        self.previous.clear();
+    }
+
+    pub(crate) fn retain(&mut self, mut predicate: impl FnMut(&K, &mut V) -> bool) {
+        self.current.retain(|k, v| predicate(k, v));
+        self.previous.retain(|k, v| predicate(k, v));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.current.len() + self.previous.len()
+    }
 }
 
 type CandidateKey = (Vec<FontFamily>, u16, FontStretch, FontSlant, u32);
@@ -502,10 +565,11 @@ pub struct FontManager {
     entries: HashMap<EntryKey, Option<Arc<FontEntry>>>,
     family_cache: HashMap<(FontFamily, u16, FontStretch, FontSlant), Option<ID>>,
     formation_cache: HashMap<(ID, String), bool>,
-    scan_cache: HashMap<char, Option<ID>>,
-    face_coverage: HashMap<(ID, char), bool>,
+    scan_cache: GenerationalCache<char, Option<ID>>,
+    face_coverage: GenerationalCache<(ID, char), bool>,
     sized_faces: HashMap<ID, bool>,
-    candidate_cache: HashMap<CandidateKey, Vec<Arc<FontEntry>>>,
+    candidate_cache: GenerationalCache<CandidateKey, Vec<Arc<FontEntry>>>,
+    ranked_faces: HashMap<u16, Arc<Vec<ID>>>,
     shape_buffer: Option<harfrust::UnicodeBuffer>,
     fallback_index: Option<FallbackIndex>,
     shapes: ShapeCache,
@@ -533,10 +597,11 @@ impl FontManager {
             entries: HashMap::new(),
             family_cache: HashMap::new(),
             formation_cache: HashMap::new(),
-            scan_cache: HashMap::new(),
-            face_coverage: HashMap::new(),
+            scan_cache: GenerationalCache::new(SCAN_CACHE_LIMIT),
+            face_coverage: GenerationalCache::new(COVERAGE_CACHE_LIMIT),
             sized_faces: HashMap::new(),
-            candidate_cache: HashMap::new(),
+            candidate_cache: GenerationalCache::new(CANDIDATE_CACHE_LIMIT),
+            ranked_faces: HashMap::new(),
             shape_buffer: None,
             fallback_index: None,
             shapes: ShapeCache::default(),
@@ -567,6 +632,7 @@ impl FontManager {
         self.face_coverage.clear();
         self.sized_faces.clear();
         self.candidate_cache.clear();
+        self.ranked_faces.clear();
     }
 
     pub fn trim_caches(&mut self) {
@@ -590,6 +656,7 @@ impl FontManager {
         self.family_cache.retain(|_, found| found.is_some());
         self.scan_cache.retain(|_, found| found.is_some());
         self.candidate_cache.clear();
+        self.ranked_faces.clear();
     }
 
     pub fn font_revision(&self) -> u64 {
@@ -729,11 +796,15 @@ impl FontManager {
                 {
                     let on_demand = match family {
                         FontFamily::Named(name) => {
-                            self.database.load_platform_family(name);
+                            if self.database.load_platform_family(name) {
+                                self.ranked_faces.clear();
+                            }
                             self.query_name(name, weight, stretch, slant)
                         }
                         generic => {
-                            self.database.load_platform_generic(generic_of(generic));
+                            if self.database.load_platform_generic(generic_of(generic)) {
+                                self.ranked_faces.clear();
+                            }
                             self.database
                                 .configured_families(generic_of(generic))
                                 .iter()
@@ -931,12 +1002,7 @@ impl FontManager {
             return found.clone();
         }
         let candidates = self.build_fallback_candidates(style);
-        insert_bounded(
-            &mut self.candidate_cache,
-            CANDIDATE_CACHE_LIMIT,
-            key,
-            candidates.clone(),
-        );
+        self.candidate_cache.insert(key, candidates.clone());
         candidates
     }
 
@@ -1043,13 +1109,34 @@ impl FontManager {
                     .is_some()
             })
         });
-        insert_bounded(
-            &mut self.face_coverage,
-            COVERAGE_CACHE_LIMIT,
-            (id, character),
-            covered,
-        );
+        self.face_coverage.insert((id, character), covered);
         covered
+    }
+
+    fn ranked_faces_for(&mut self, weight: u16) -> Arc<Vec<ID>> {
+        if let Some(ranked) = self.ranked_faces.get(&weight) {
+            return Arc::clone(ranked);
+        }
+        let mut ranked: Vec<ID> = Vec::with_capacity(self.database.face_count());
+        ranked.extend(self.database.faces().map(|face| face.id));
+        let database = &self.database;
+        ranked.sort_by(|&a, &b| {
+            let fa = database.face(a).expect("face id came from database");
+            let fb = database.face(b).expect("face id came from database");
+            (
+                fa.style != Style::Normal,
+                fa.weight.0.abs_diff(weight),
+                fa.post_script_name.as_str(),
+            )
+                .cmp(&(
+                    fb.style != Style::Normal,
+                    fb.weight.0.abs_diff(weight),
+                    fb.post_script_name.as_str(),
+                ))
+        });
+        let ranked = Arc::new(ranked);
+        self.ranked_faces.insert(weight, Arc::clone(&ranked));
+        ranked
     }
 
     fn scan_for(&mut self, character: char, style: &TextStyle) -> Option<Arc<FontEntry>> {
@@ -1057,24 +1144,12 @@ impl FontManager {
             return found.and_then(|id| self.entry(id, style));
         }
         self.ensure_system_fonts();
-        let mut ranked: Vec<(ID, u16, bool, String)> = self
-            .database
-            .faces()
-            .map(|face| {
-                (
-                    face.id,
-                    face.weight.0.abs_diff(style.weight.0),
-                    face.style == Style::Normal,
-                    face.post_script_name.clone(),
-                )
-            })
-            .collect();
-        ranked.sort_by(|a, b| (!a.2, a.1, &a.3).cmp(&(!b.2, b.1, &b.3)));
+        let ranked = self.ranked_faces_for(style.weight.0);
         let found = ranked
-            .into_iter()
-            .map(|(id, ..)| id)
-            .find(|id| self.face_covers(*id, character));
-        insert_bounded(&mut self.scan_cache, SCAN_CACHE_LIMIT, character, found);
+            .iter()
+            .copied()
+            .find(|&id| self.face_covers(id, character));
+        self.scan_cache.insert(character, found);
         found.and_then(|id| self.entry(id, style))
     }
 
@@ -1285,13 +1360,108 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bounded_insert_never_exceeds_the_limit_and_keeps_the_newest() {
-        let mut map = HashMap::new();
-        (0..100u32).for_each(|n| insert_bounded(&mut map, 8, n, n));
-        assert!(map.len() <= 8);
-        assert_eq!(map.get(&99), Some(&99));
-        insert_bounded(&mut map, 8, 99, 7);
-        assert_eq!(map.get(&99), Some(&7));
+    fn generational_cache_never_exceeds_limit_and_retains_hot_keys() {
+        let mut cache = GenerationalCache::new(8);
+        for n in 0..100u32 {
+            cache.insert(n, n);
+            assert!(cache.len() <= 8);
+        }
+        assert_eq!(cache.get(&99), Some(&99));
+        cache.insert(99, 7);
+        assert_eq!(cache.get(&99), Some(&7));
+        assert!(cache.len() <= 8);
+
+        // Verify hot key promotion survives generation rotation while cold keys evict.
+        let mut hot_cache = GenerationalCache::new(8);
+        for n in 0..4u32 {
+            hot_cache.insert(n, n * 10);
+        }
+        // Trigger first rotation: 0..4 move to `previous`, 4 enters `current`.
+        hot_cache.insert(4, 40);
+        // Touch hot key `0` so it promotes from `previous` to `current`.
+        assert_eq!(hot_cache.get(&0), Some(&0));
+        // Fill `current` and trigger another rotation, dropping cold keys 1..4.
+        for n in 5..9u32 {
+            hot_cache.insert(n, n * 10);
+            assert!(hot_cache.len() <= 8);
+        }
+        assert_eq!(hot_cache.get(&0), Some(&0));
+        assert_eq!(hot_cache.get(&1), None);
+        assert_eq!(hot_cache.get(&2), None);
+        assert_eq!(hot_cache.get(&3), None);
+
+        // Edge cases: limit 0, 1, and odd limit 7.
+        let mut zero = GenerationalCache::new(0);
+        zero.insert(1u32, 2u32);
+        assert_eq!(zero.len(), 0);
+        assert_eq!(zero.get(&1), None);
+
+        let mut single = GenerationalCache::new(1);
+        single.insert(1u32, 10u32);
+        single.insert(2u32, 20u32);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single.get(&1), None);
+        assert_eq!(single.get(&2), Some(&20));
+
+        let mut odd = GenerationalCache::new(7);
+        for n in 0..30u32 {
+            odd.insert(n, n);
+            assert!(odd.len() <= 7);
+        }
+    }
+
+    #[test]
+    fn ranked_faces_clears_on_font_loads_and_deferred_system_load() {
+        let mut mgr = FontManager::new_without_system_fonts();
+        mgr.load_font_file(TEST_FONT_FILE)
+            .expect("test host needs its platform test font");
+        let _ = mgr.ranked_faces_for(400);
+        assert!(mgr.ranked_faces.contains_key(&400));
+
+        let data = std::fs::read(TEST_FONT_FILE).expect("test host needs its platform test font");
+        mgr.load_font_bytes(data.clone());
+        assert!(mgr.ranked_faces.is_empty());
+
+        let _ = mgr.ranked_faces_for(400);
+        assert!(mgr.ranked_faces.contains_key(&400));
+        let leaked: &'static [u8] = Box::leak(data.into_boxed_slice());
+        mgr.load_font_static(leaked);
+        assert!(mgr.ranked_faces.is_empty());
+
+        let _ = mgr.ranked_faces_for(400);
+        assert!(mgr.ranked_faces.contains_key(&400));
+        mgr.load_font_file(TEST_FONT_FILE)
+            .expect("test host needs its platform test font");
+        assert!(mgr.ranked_faces.is_empty());
+
+        let mut lazy = FontManager::new_lazy();
+        let _ = lazy.ranked_faces_for(400);
+        assert!(lazy.ranked_faces.contains_key(&400));
+        lazy.ensure_system_fonts();
+        assert!(lazy.ranked_faces.is_empty());
+    }
+
+    #[test]
+    fn ranked_faces_matches_baseline_tie_break_order() {
+        let mut mgr = FontManager::new();
+        for weight in [300u16, 400, 700] {
+            let cached = mgr.ranked_faces_for(weight);
+            let mut expected: Vec<(ID, u16, bool, String)> = mgr
+                .database
+                .faces()
+                .map(|face| {
+                    (
+                        face.id,
+                        face.weight.0.abs_diff(weight),
+                        face.style == Style::Normal,
+                        face.post_script_name.clone(),
+                    )
+                })
+                .collect();
+            expected.sort_by(|a, b| (!a.2, a.1, &a.3).cmp(&(!b.2, b.1, &b.3)));
+            let expected_ids: Vec<ID> = expected.into_iter().map(|(id, ..)| id).collect();
+            assert_eq!(cached.as_slice(), expected_ids.as_slice());
+        }
     }
 
     #[test]

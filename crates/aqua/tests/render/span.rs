@@ -516,3 +516,26 @@ impl NodeIdOf {
         scene.ordered().nth(3 + row).map(|(id, _)| id).unwrap()
     }
 }
+
+#[test]
+fn unrelated_edits_past_change_log_limit_keep_cached_spans_replaying() {
+    let mut rig = rig(60);
+    let active = rig.scene.insert(quad(rect(0.0, 0.0, 20.0, 10.0), 1));
+    let mut cached = lowering();
+    frame(&mut cached, &rig.scene, 1.0);
+    for step in 1..=4_200 {
+        rig.scene
+            .update(active, quad(rect(0.0, 0.0, 20.0, 10.0), (step % 250) as u8));
+        let before = cached.span_replays();
+        frame(&mut cached, &rig.scene, 1.0);
+        assert!(
+            cached.span_replays() > before,
+            "cached span should keep replaying at step {step}"
+        );
+    }
+    same(
+        "after 4200 unrelated edits",
+        &frame(&mut cached, &rig.scene, 1.0),
+        &fresh(&rig.scene, 1.0),
+    );
+}

@@ -1871,7 +1871,7 @@ impl Lowering {
                 }
             },
         };
-        let entry = self.spans.get(id)?;
+        let entry = self.spans.get_mut(id)?;
         let current = {
             let guard = self.runs.lock();
             entry.laid.iter().all(|(run, laid)| {
@@ -1897,6 +1897,9 @@ impl Lowering {
         self.path_keys_now.extend(entry.paths.iter().copied());
         if !walk.recordings.is_empty() {
             walk.laid.extend(entry.laid.iter().cloned());
+        }
+        if dirty.is_empty() {
+            entry.revision = scene.revision();
         }
         self.span_replays += 1;
         Some(close)
@@ -4251,5 +4254,147 @@ mod reduced_motion_tests {
         assert!(live_report_t0.shimmering);
         assert!(live_report_t1.animated());
         assert_ne!(live_t0, live_t1);
+    }
+}
+
+#[cfg(test)]
+mod span_revision_tests {
+    use super::*;
+    use aqua_core::geometry::{CornerRadii, Insets, Rect};
+    use aqua_core::{NodeId, Oklch, Size, Transform2D};
+    use aqua_protocol::Instant;
+    use aqua_scene::Scene;
+
+    fn test_quad(x: f32, y: f32, shade: u8) -> DisplayItem {
+        DisplayItem::Quad {
+            bounds: Rect {
+                x,
+                y,
+                w: 16.0,
+                h: 12.0,
+            },
+            corners: CornerRadii::uniform(2.0),
+            fill: Oklch::from_srgb8(shade, 40, 90, 1.0),
+            border_widths: Insets::uniform(1.0),
+            border_color: Oklch::from_srgb8(200, 200, 200, 1.0),
+            dashed: false,
+        }
+    }
+
+    fn build_span_scene(span_count: usize, items_per_span: usize) -> (Scene, NodeId, Vec<(NodeId, Vec<NodeId>)>) {
+        let mut scene = Scene::new();
+        let active = scene.insert(test_quad(0.0, 0.0, 1));
+        let mut spans = Vec::with_capacity(span_count);
+        for s in 0..span_count {
+            let open = scene.insert(DisplayItem::PushTransform(Transform2D::translate(
+                (s % 16) as f32 * 24.0,
+                20.0 + (s / 16) as f32 * 20.0,
+            )));
+            let mut items = Vec::with_capacity(items_per_span);
+            for i in 0..items_per_span {
+                items.push(scene.insert(test_quad(i as f32 * 2.0, 0.0, (i as u8).wrapping_mul(9))));
+            }
+            scene.insert(DisplayItem::PopTransform);
+            spans.push((open, items));
+        }
+        (scene, active, spans)
+    }
+
+    #[test]
+    fn clean_replay_advances_revision_and_avoids_wraparound_misses() {
+        let (mut scene, active, spans) = build_span_scene(8, 20);
+        let size = Size::new(800.0, 600.0);
+        let mut lowering = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+
+        let (cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(cmds);
+        let initial_rev = scene.revision();
+        for &(open, _) in &spans {
+            let entry = lowering.spans.get(open).expect("span cached");
+            assert_eq!(entry.revision, initial_rev);
+        }
+
+        let total_edits = 4_200usize;
+        for step in 1..=total_edits {
+            scene.update(active, test_quad(0.0, 0.0, (step % 250) as u8));
+            let replays_before = lowering.span_replays();
+            let (cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+            lowering.retain_frame(cmds);
+            assert_eq!(
+                lowering.span_replays(),
+                replays_before + spans.len() as u64,
+                "step {step} should replay all unmodified spans"
+            );
+        }
+
+        assert_eq!(
+            lowering.span_misses[6], 0,
+            "unmodified spans must not suffer change-log wraparound misses"
+        );
+        let final_rev = scene.revision();
+        for &(open, _) in &spans {
+            let entry = lowering.spans.get(open).expect("span still cached");
+            assert_eq!(entry.revision, final_rev);
+        }
+
+        let mut fresh = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+        let (expected, _, _) = fresh.commands(&scene, size, 1.0, Instant::ZERO);
+        let (actual, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn patched_replay_preserves_entry_revision_for_subsequent_frames() {
+        let (mut scene, active, spans) = build_span_scene(2, 20);
+        let (patched_span, ref patched_items) = spans[0];
+        let (clean_span, _) = spans[1];
+        let target_leaf = patched_items[5];
+        let size = Size::new(800.0, 600.0);
+        let mut lowering = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+
+        // Record initial spans
+        let (cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(cmds);
+        let recorded_rev = scene.revision();
+        assert_eq!(lowering.spans.get(patched_span).unwrap().revision, recorded_rev);
+        assert_eq!(lowering.spans.get(clean_span).unwrap().revision, recorded_rev);
+
+        // Mutate one leaf inside patched_span; clean_span stays clean
+        scene.update(target_leaf, test_quad(10.0, 4.0, 240));
+        let (patched_cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(patched_cmds.clone());
+
+        assert_eq!(
+            lowering.spans.get(patched_span).unwrap().revision,
+            recorded_rev,
+            "patched replay must keep original entry.revision"
+        );
+        assert_eq!(
+            lowering.spans.get(clean_span).unwrap().revision,
+            scene.revision(),
+            "clean replay must advance entry.revision"
+        );
+
+        let mut fresh = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+        let (expected, _, _) = fresh.commands(&scene, size, 1.0, Instant::ZERO);
+        assert_eq!(patched_cmds, expected);
+
+        // On the next frame, an unrelated edit occurs; patched_span must still detect
+        // target_leaf as dirty and must not replay stale unpatched commands.
+        scene.update(active, test_quad(0.0, 0.0, 99));
+        let (next_cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(next_cmds.clone());
+        assert_eq!(
+            lowering.spans.get(patched_span).unwrap().revision,
+            recorded_rev
+        );
+        assert_eq!(
+            lowering.spans.get(clean_span).unwrap().revision,
+            scene.revision()
+        );
+
+        let mut fresh2 = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+        let (expected2, _, _) = fresh2.commands(&scene, size, 1.0, Instant::ZERO);
+        assert_eq!(next_cmds, expected2);
     }
 }

@@ -1,9 +1,11 @@
+use std::sync::{Arc, MutexGuard};
+
 use aqua_core::geometry::{Point, Transform2D};
 use aqua_core::hash::FastMap;
 use aqua_core::NodeId;
 use aqua_core::{DisplayItem, Rect, Size};
-use aqua_scene::{DamageTracker, Footprints, Scene, TextExtent};
-use aqua_text::{RunId, SharedRuns};
+use aqua_scene::{DamageTracker, FootprintPatch, Footprints, Scene, TextExtent};
+use aqua_text::{RunId, RunRegistry, SharedRuns};
 use aqua_transport::LayerKey;
 
 use super::lift::{layer_key, swept};
@@ -28,30 +30,79 @@ struct Viewport {
     scale: f32,
 }
 
+#[derive(Debug)]
+enum StagedFootprints {
+    Full(Footprints),
+    Patch(FootprintPatch),
+}
+
+#[derive(Debug)]
+struct TraitsPatch {
+    updates: Vec<(NodeId, NodeTrait)>,
+    blurs: Option<Vec<Rect>>,
+}
+
+#[derive(Debug)]
+enum StagedTraits {
+    Full(Box<CachedTraits>),
+    Patch(TraitsPatch),
+}
+
 #[derive(Debug, Default)]
 pub struct DamagePlanner {
     committed: Option<Footprints>,
-    staged: Option<Footprints>,
+    staged: Option<StagedFootprints>,
     viewport: Option<Viewport>,
     staged_viewport: Option<Viewport>,
     committed_revision: Option<u64>,
     staged_revision: Option<u64>,
-    traits: Option<(u64, SceneTraits)>,
+    committed_traits: Option<CachedTraits>,
+    staged_traits: Option<StagedTraits>,
     seen: FastMap<NodeId, u64>,
     lifted: Vec<LayerKey>,
     staged_lifted: Option<Vec<LayerKey>>,
 }
 
-#[derive(Debug, Default)]
-struct SceneTraits {
-    animated: Vec<Rect>,
-    exact_animated: Vec<Rect>,
-    moving: Vec<MotionReach>,
-    shapes: Vec<ShapeReach>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PulseContext {
+    None,
+    Single(LayerKey),
+    Nested,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct ScopeEnv {
+    world: Transform2D,
+    clips: Arc<[Rect]>,
+    pulse: PulseContext,
+    shimmer: Option<Rect>,
+    in_spin: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct NodeTrait {
+    animated: Option<Rect>,
+    exact_animated: Option<Rect>,
+    moving: Option<MotionReach>,
+    shape: Option<Rect>,
     blurs: Vec<Rect>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Default)]
+struct CachedTraits {
+    struct_version: u64,
+    envs: Vec<ScopeEnv>,
+    node_env: Vec<u32>,
+    spin_moving: Vec<MotionReach>,
+    animated: FastMap<NodeId, Rect>,
+    exact_animated: FastMap<NodeId, Rect>,
+    moving: FastMap<NodeId, MotionReach>,
+    shapes: FastMap<NodeId, Rect>,
+    blurs: FastMap<NodeId, Vec<Rect>>,
+    blurs_flat: Vec<Rect>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct MotionReach {
     layer: Option<LayerKey>,
     reach: Rect,
@@ -64,36 +115,232 @@ struct Spinning {
     painted: Option<Rect>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct ShapeReach {
-    id: NodeId,
-    reach: Rect,
+fn push_unique_rect(list: &mut Vec<Rect>, rect: Rect) {
+    if !list.contains(&rect) {
+        list.push(rect);
+    }
 }
 
-impl SceneTraits {
+fn push_blur(list: &mut Vec<Rect>, bounds: Rect, clips: &[Option<Rect>]) {
+    list.push(bounds.inflate(BLUR_EDGE_PAD));
+    for clip in clips.iter().flatten() {
+        push_unique_rect(list, *clip);
+    }
+}
+
+fn push_blur_rects(list: &mut Vec<Rect>, bounds: Rect, clips: &[Rect]) {
+    list.push(bounds.inflate(BLUR_EDGE_PAD));
+    for clip in clips {
+        push_unique_rect(list, *clip);
+    }
+}
+
+fn flatten_blurs(
+    committed: &FastMap<NodeId, Vec<Rect>>,
+    patches: &[(NodeId, NodeTrait)],
+) -> Vec<Rect> {
+    let mut out = Vec::new();
+    for (id, rects) in committed {
+        if patches.iter().any(|(patched, _)| patched == id) {
+            continue;
+        }
+        for &rect in rects {
+            push_unique_rect(&mut out, rect);
+        }
+    }
+    for (_, updated) in patches {
+        for &rect in &updated.blurs {
+            push_unique_rect(&mut out, rect);
+        }
+    }
+    out
+}
+
+impl CachedTraits {
     fn animated(&self, steady: &[LayerKey]) -> Vec<Rect> {
-        self.moving
+        self.spin_moving
+            .iter()
+            .chain(self.moving.values())
+            .filter(|reach| reach.layer.is_none_or(|layer| !steady.contains(&layer)))
+            .map(|reach| reach.reach)
+            .chain(self.animated.values().copied())
+            .collect()
+    }
+
+    fn animated_patched(&self, steady: &[LayerKey], patches: &[(NodeId, NodeTrait)]) -> Vec<Rect> {
+        if patches.is_empty() {
+            return self.animated(steady);
+        }
+        let mut out: Vec<Rect> = self
+            .spin_moving
             .iter()
             .filter(|reach| reach.layer.is_none_or(|layer| !steady.contains(&layer)))
             .map(|reach| reach.reach)
-            .chain(self.animated.iter().copied())
-            .collect()
+            .collect();
+        for (id, reach) in &self.moving {
+            if !patches.iter().any(|(patched, _)| patched == id)
+                && reach.layer.is_none_or(|layer| !steady.contains(&layer))
+            {
+                out.push(reach.reach);
+            }
+        }
+        for (id, &rect) in &self.animated {
+            if !patches.iter().any(|(patched, _)| patched == id) {
+                out.push(rect);
+            }
+        }
+        for (_, updated) in patches {
+            if let Some(reach) = updated.moving
+                && reach.layer.is_none_or(|layer| !steady.contains(&layer))
+            {
+                out.push(reach.reach);
+            }
+            if let Some(rect) = updated.animated {
+                out.push(rect);
+            }
+        }
+        out
+    }
+
+    fn exact_animated_vec(&self) -> Vec<Rect> {
+        self.exact_animated.values().copied().collect()
+    }
+
+    fn exact_animated_patched(&self, patches: &[(NodeId, NodeTrait)]) -> Vec<Rect> {
+        if patches.is_empty() {
+            return self.exact_animated_vec();
+        }
+        let mut out: Vec<Rect> = self
+            .exact_animated
+            .iter()
+            .filter(|(id, _)| !patches.iter().any(|(patched, _)| patched == *id))
+            .map(|(_, &rect)| rect)
+            .collect();
+        for (_, updated) in patches {
+            if let Some(rect) = updated.exact_animated {
+                out.push(rect);
+            }
+        }
+        out
     }
 
     fn moving_shapes(&self, last: LastLowering<'_>) -> Vec<Rect> {
-        self.shapes
+        last.moving_shapes
             .iter()
-            .filter(|shape| last.moving_shapes.contains(&shape.id))
-            .map(|shape| shape.reach)
+            .filter_map(|id| self.shapes.get(id).copied())
             .collect()
     }
 
-    fn blur(&mut self, bounds: Rect, clips: &[Option<Rect>]) {
-        self.blurs.push(bounds.inflate(BLUR_EDGE_PAD));
-        for clip in clips.iter().flatten() {
-            if !self.blurs.contains(clip) {
-                self.blurs.push(*clip);
+    fn moving_shapes_patched(
+        &self,
+        last: LastLowering<'_>,
+        patches: &[(NodeId, NodeTrait)],
+    ) -> Vec<Rect> {
+        if patches.is_empty() {
+            return self.moving_shapes(last);
+        }
+        last.moving_shapes
+            .iter()
+            .filter_map(|id| {
+                if let Some((_, updated)) = patches.iter().find(|(patched, _)| patched == id) {
+                    updated.shape
+                } else {
+                    self.shapes.get(id).copied()
+                }
+            })
+            .collect()
+    }
+
+    fn node_trait(&self, id: NodeId) -> NodeTrait {
+        NodeTrait {
+            animated: self.animated.get(&id).copied(),
+            exact_animated: self.exact_animated.get(&id).copied(),
+            moving: self.moving.get(&id).copied(),
+            shape: self.shapes.get(&id).copied(),
+            blurs: self.blurs.get(&id).cloned().unwrap_or_default(),
+        }
+    }
+
+    fn set_node_trait(&mut self, id: NodeId, updated: NodeTrait) {
+        match updated.animated {
+            Some(rect) => {
+                self.animated.insert(id, rect);
             }
+            None => {
+                self.animated.remove(&id);
+            }
+        }
+        match updated.exact_animated {
+            Some(rect) => {
+                self.exact_animated.insert(id, rect);
+            }
+            None => {
+                self.exact_animated.remove(&id);
+            }
+        }
+        match updated.moving {
+            Some(reach) => {
+                self.moving.insert(id, reach);
+            }
+            None => {
+                self.moving.remove(&id);
+            }
+        }
+        match updated.shape {
+            Some(rect) => {
+                self.shapes.insert(id, rect);
+            }
+            None => {
+                self.shapes.remove(&id);
+            }
+        }
+        if updated.blurs.is_empty() {
+            self.blurs.remove(&id);
+        } else {
+            self.blurs.insert(id, updated.blurs);
+        }
+    }
+
+    fn prepare_patch(
+        &self,
+        scene: &Scene,
+        dirty_positions: &[usize],
+        ink: &mut InkCache<'_>,
+    ) -> Option<TraitsPatch> {
+        if self.struct_version != scene.struct_version() || self.node_env.len() != scene.len() {
+            return None;
+        }
+        let mut updates = Vec::new();
+        let mut blurs_changed = false;
+        for &pos in dirty_positions {
+            let (id, item) = scene.item_at(pos)?;
+            let env_idx = *self.node_env.get(pos)?;
+            if env_idx == u32::MAX || is_scope_item(item) {
+                return None;
+            }
+            let env = &self.envs[env_idx as usize];
+            if env.in_spin {
+                return None;
+            }
+            let new_trait = eval_node_trait(item, env, ink);
+            let old_trait = self.node_trait(id);
+            if new_trait != old_trait {
+                if new_trait.blurs != old_trait.blurs {
+                    blurs_changed = true;
+                }
+                updates.push((id, new_trait));
+            }
+        }
+        let blurs = blurs_changed.then(|| flatten_blurs(&self.blurs, &updates));
+        Some(TraitsPatch { updates, blurs })
+    }
+
+    fn apply_patch(&mut self, updates: Vec<(NodeId, NodeTrait)>, staged_blurs: Option<Vec<Rect>>) {
+        for (id, updated) in updates {
+            self.set_node_trait(id, updated);
+        }
+        if let Some(blurs) = staged_blurs {
+            self.blurs_flat = blurs;
         }
     }
 }
@@ -109,6 +356,26 @@ fn backdrop(item: &DisplayItem) -> Option<Rect> {
         | DisplayItem::PushContentBlur { bounds, .. } => Some(*bounds),
         _ => None,
     }
+}
+
+fn is_scope_item(item: &DisplayItem) -> bool {
+    matches!(
+        item,
+        DisplayItem::PushTransform(_)
+            | DisplayItem::PopTransform
+            | DisplayItem::PushClip { .. }
+            | DisplayItem::PushRoundedClip { .. }
+            | DisplayItem::PushPathClip { .. }
+            | DisplayItem::PushContentMask { .. }
+            | DisplayItem::PopClip
+            | DisplayItem::PushSpin(_)
+            | DisplayItem::PopSpin
+            | DisplayItem::PushQuadPulse(_)
+            | DisplayItem::PopQuadPulse
+            | DisplayItem::PushHslTextColorMap(_)
+            | DisplayItem::PushHslTextShimmer(_)
+            | DisplayItem::PopHslTextColorMap
+    )
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -163,14 +430,6 @@ impl Space {
         }
     }
 
-    fn inside(&self) -> Self {
-        Self {
-            base: self.local().then(self.base),
-            worlds: Vec::new(),
-            clips: self.clips.clone(),
-        }
-    }
-
     fn local(&self) -> Transform2D {
         self.worlds.last().copied().unwrap_or(Transform2D::IDENTITY)
     }
@@ -215,14 +474,93 @@ fn pulsed(item: &DisplayItem) -> bool {
     )
 }
 
-fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTraits {
-    let mut traits = SceneTraits::default();
+fn eval_node_trait(item: &DisplayItem, env: &ScopeEnv, ink: &mut InkCache<'_>) -> NodeTrait {
+    let mut out = NodeTrait::default();
+    match item {
+        DisplayItem::Quad { bounds, .. }
+        | DisplayItem::BackgroundPaint { bounds, .. }
+        | DisplayItem::HslaBorder { bounds, .. }
+            if env.pulse != PulseContext::None =>
+        {
+            out.moving = Some(MotionReach {
+                layer: match (env.pulse, env.in_spin) {
+                    (PulseContext::Single(only), false) => Some(only),
+                    _ => None,
+                },
+                reach: transformed(*bounds, env.world),
+            });
+        }
+        DisplayItem::Shader {
+            bounds,
+            animated: true,
+            ..
+        } => {
+            out.exact_animated = Some(transformed(*bounds, env.world));
+        }
+        DisplayItem::Shape {
+            bounds,
+            damage,
+            program,
+            target,
+            ..
+        } => {
+            let output = (program.paint)(*bounds, *target, &program.parameters);
+            let mut painted = Space {
+                base: env.world,
+                worlds: Vec::new(),
+                clips: env.clips.iter().copied().map(Some).collect(),
+            };
+            for child in &output {
+                if painted.enter(child) {
+                    continue;
+                }
+                if let Some(blurred) = backdrop(child) {
+                    push_blur(&mut out.blurs, painted.place(blurred), &painted.clips);
+                }
+            }
+            let swept = env.shimmer.is_some()
+                && output
+                    .iter()
+                    .any(|child| matches!(child, DisplayItem::Text { .. }));
+            let reach = transformed(bounds.union(*damage), env.world);
+            match swept || (env.pulse != PulseContext::None && output.iter().any(pulsed)) {
+                true => out.animated = Some(reach),
+                false => out.shape = Some(reach),
+            }
+        }
+        DisplayItem::Text { at, run, .. } => {
+            if let Some(map) = env.shimmer {
+                let swept = ink
+                    .get(run.id)
+                    .map_or(map, |extent| transformed(extent.placed(*at), env.world));
+                out.animated = Some(swept);
+            }
+        }
+        other => {
+            if let Some(blurred) = backdrop(other) {
+                push_blur_rects(&mut out.blurs, transformed(blurred, env.world), &env.clips);
+            }
+        }
+    }
+    out
+}
+
+fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
+    let mut traits = CachedTraits {
+        struct_version: scene.struct_version(),
+        node_env: Vec::with_capacity(scene.len()),
+        ..CachedTraits::default()
+    };
     let mut space = Space::of_scene();
     let mut pulses: Vec<LayerKey> = Vec::new();
     let mut spins: Vec<Spinning> = Vec::new();
     let mut maps: Vec<Option<Rect>> = Vec::new();
+    let mut current_env_idx: Option<u32> = None;
+
     for (id, item) in scene.ordered() {
         if space.enter(item) {
+            current_env_idx = None;
+            traits.node_env.push(u32::MAX);
             continue;
         }
         match item {
@@ -232,6 +570,8 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
                     center: space.place_point(spin.center),
                     painted: None,
                 });
+                current_env_idx = None;
+                traits.node_env.push(u32::MAX);
                 continue;
             }
             DisplayItem::PopSpin => {
@@ -244,12 +584,44 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
                             outer.painted =
                                 Some(outer.painted.map_or(reach, |rect| rect.union(reach)));
                         }
-                        None => traits.moving.push(MotionReach {
+                        None => traits.spin_moving.push(MotionReach {
                             layer: pulses.is_empty().then_some(spun.key),
                             reach,
                         }),
                     }
                 }
+                current_env_idx = None;
+                traits.node_env.push(u32::MAX);
+                continue;
+            }
+            DisplayItem::PushQuadPulse(_) => {
+                pulses.push(layer_key(id));
+                current_env_idx = None;
+                traits.node_env.push(u32::MAX);
+                continue;
+            }
+            DisplayItem::PopQuadPulse => {
+                pulses.pop();
+                current_env_idx = None;
+                traits.node_env.push(u32::MAX);
+                continue;
+            }
+            DisplayItem::PushHslTextColorMap(_) => {
+                maps.push(None);
+                current_env_idx = None;
+                traits.node_env.push(u32::MAX);
+                continue;
+            }
+            DisplayItem::PushHslTextShimmer(shimmer) => {
+                maps.push(Some(space.place(shimmer.map.bounds)));
+                current_env_idx = None;
+                traits.node_env.push(u32::MAX);
+                continue;
+            }
+            DisplayItem::PopHslTextColorMap => {
+                maps.pop();
+                current_env_idx = None;
+                traits.node_env.push(u32::MAX);
                 continue;
             }
             _ => {}
@@ -260,109 +632,72 @@ fn traits_of(scene: &Scene, ink: &FastMap<u64, Option<TextExtent>>) -> SceneTrai
             let placed = space.place(bounds);
             spun.painted = Some(spun.painted.map_or(placed, |rect| rect.union(placed)));
         }
-        match item {
-            DisplayItem::PushQuadPulse(_) => pulses.push(layer_key(id)),
-            DisplayItem::PopQuadPulse => {
-                pulses.pop();
-            }
-            DisplayItem::PushHslTextColorMap(_) => maps.push(None),
-            DisplayItem::PushHslTextShimmer(shimmer) => {
-                maps.push(Some(space.place(shimmer.map.bounds)));
-            }
-            DisplayItem::PopHslTextColorMap => {
-                maps.pop();
-            }
-            DisplayItem::Quad { bounds, .. }
-            | DisplayItem::BackgroundPaint { bounds, .. }
-            | DisplayItem::HslaBorder { bounds, .. }
-                if !pulses.is_empty() =>
-            {
-                traits.moving.push(MotionReach {
-                    layer: match (pulses.as_slice(), spins.is_empty()) {
-                        ([only], true) => Some(*only),
-                        _ => None,
+        let env_idx = match current_env_idx {
+            Some(idx) => idx,
+            None => {
+                let env = ScopeEnv {
+                    world: space.local(),
+                    clips: space.clips.iter().flatten().copied().collect(),
+                    pulse: match pulses.as_slice() {
+                        [] => PulseContext::None,
+                        [only] => PulseContext::Single(*only),
+                        _ => PulseContext::Nested,
                     },
-                    reach: space.place(*bounds),
-                });
+                    shimmer: maps.iter().rev().find_map(|map| *map),
+                    in_spin: !spins.is_empty(),
+                };
+                let idx = traits.envs.len() as u32;
+                traits.envs.push(env);
+                current_env_idx = Some(idx);
+                idx
             }
-            DisplayItem::Shader {
-                bounds,
-                animated: true,
-                ..
-            } => {
-                traits.exact_animated.push(space.place(*bounds));
-            }
-            DisplayItem::Shape {
-                bounds,
-                damage,
-                program,
-                target,
-                ..
-            } => {
-                let output = (program.paint)(*bounds, *target, &program.parameters);
-                let mut painted = space.inside();
-                for item in &output {
-                    if painted.enter(item) {
-                        continue;
-                    }
-                    if let Some(blurred) = backdrop(item) {
-                        traits.blur(painted.place(blurred), &painted.clips);
-                    }
-                }
-                let swept = maps.iter().any(Option::is_some)
-                    && output
-                        .iter()
-                        .any(|item| matches!(item, DisplayItem::Text { .. }));
-                let reach = space.place(bounds.union(*damage));
-                match swept || (!pulses.is_empty() && output.iter().any(pulsed)) {
-                    true => traits.animated.push(reach),
-                    false => traits.shapes.push(ShapeReach { id, reach }),
-                }
-            }
-            DisplayItem::Text { at, run, .. } => {
-                if let Some(map) = maps.iter().rev().find_map(|map| *map) {
-                    let swept = ink
-                        .get(&run.id)
-                        .copied()
-                        .flatten()
-                        .map_or(map, |extent| space.place(extent.placed(*at)));
-                    traits.animated.push(swept);
-                }
-            }
-            other => {
-                if let Some(blurred) = backdrop(other) {
-                    traits.blur(space.place(blurred), &space.clips);
-                }
-            }
+        };
+        traits.node_env.push(env_idx);
+        let node_trait = eval_node_trait(item, &traits.envs[env_idx as usize], ink);
+        if node_trait != NodeTrait::default() {
+            traits.set_node_trait(id, node_trait);
         }
     }
+    traits.blurs_flat = flatten_blurs(&traits.blurs, &[]);
     traits
 }
 
-pub(super) fn ink_extents(scene: &Scene, runs: &SharedRuns) -> FastMap<u64, Option<TextExtent>> {
-    let mut extents: FastMap<u64, Option<TextExtent>> = FastMap::default();
-    let guard = runs.lock();
-    for (_, item) in scene.ordered() {
-        let DisplayItem::Text { run, .. } = item else {
-            continue;
-        };
-        extents.entry(run.id).or_insert_with(|| {
-            guard.resolve(RunId(run.id)).and_then(|handle| {
-                let scale = handle.layout.scale();
-                handle.layout.laid_out_shared().map(|laid| {
-                    let (width, height) = (laid.size.0 / scale, laid.size.1 / scale);
-                    let pad = OVERHANG_PAD + OVERHANG_RATIO * height;
-                    TextExtent(Rect {
-                        x: -pad,
-                        y: -pad,
-                        w: width + 2.0 * pad,
-                        h: height + 2.0 * pad,
-                    })
+pub(super) struct InkCache<'a> {
+    runs: &'a SharedRuns,
+    guard: Option<MutexGuard<'a, RunRegistry>>,
+    cache: FastMap<u64, Option<TextExtent>>,
+}
+
+impl<'a> InkCache<'a> {
+    pub(super) fn new(runs: &'a SharedRuns) -> Self {
+        Self {
+            runs,
+            guard: None,
+            cache: FastMap::default(),
+        }
+    }
+
+    pub(super) fn get(&mut self, run_id: u64) -> Option<TextExtent> {
+        if let Some(&cached) = self.cache.get(&run_id) {
+            return cached;
+        }
+        let guard = self.guard.get_or_insert_with(|| self.runs.lock());
+        let extent = guard.resolve(RunId(run_id)).and_then(|handle| {
+            let scale = handle.layout.scale();
+            handle.layout.laid_out_shared().map(|laid| {
+                let (width, height) = (laid.size.0 / scale, laid.size.1 / scale);
+                let pad = OVERHANG_PAD + OVERHANG_RATIO * height;
+                TextExtent(Rect {
+                    x: -pad,
+                    y: -pad,
+                    w: width + 2.0 * pad,
+                    h: height + 2.0 * pad,
                 })
             })
         });
+        self.cache.insert(run_id, extent);
+        extent
     }
-    extents
 }
 
 fn pixel_rect(rect: Rect, frame: Rect, pad: f32) -> Option<Rect> {
@@ -374,6 +709,12 @@ fn pixel_rect(rect: Rect, frame: Rect, pad: f32) -> Option<Rect> {
     );
     let clipped = padded.intersect(frame);
     (clipped.w > 0.0 && clipped.h > 0.0).then_some(clipped)
+}
+
+enum DiffInput<'a> {
+    None,
+    Full(&'a Footprints, &'a Footprints),
+    Patch(&'a FootprintPatch),
 }
 
 impl DamagePlanner {
@@ -409,41 +750,86 @@ impl DamagePlanner {
             && self.committed.is_some()
             && self.viewport == Some(viewport)
             && self.committed_revision == Some(revision);
-        match (unchanged, self.traits.as_ref()) {
-            (true, Some((cached, traits))) if *cached == revision => {
-                self.staged = None;
-                self.staged_viewport = None;
-                self.staged_revision = None;
-                return diff(
-                    None,
-                    viewport,
-                    &traits.blurs,
-                    &traits.animated(&steady),
-                    &traits.exact_animated,
-                    &traits.moving_shapes(last),
-                );
-            }
-            _ => {}
+        if unchanged && let Some(traits) = self.committed_traits.as_ref() {
+            self.staged = None;
+            self.staged_traits = None;
+            self.staged_viewport = None;
+            self.staged_revision = None;
+            return diff(
+                DiffInput::None,
+                viewport,
+                &traits.blurs_flat,
+                &traits.animated(&steady),
+                &traits.exact_animated_vec(),
+                &traits.moving_shapes(last),
+            );
         }
-        let ink = ink_extents(scene, runs);
-        let after = Footprints::of_scene(scene, &|run| ink.get(&run.id).copied().flatten());
-        let traits = traits_of(scene, &ink);
+
+        if last.settled
+            && self.viewport == Some(viewport)
+            && let Some(before) = self.committed.as_ref()
+            && let Some(committed_rev) = self.committed_revision
+            && let Some(committed_traits) = self.committed_traits.as_ref()
+            && before.struct_version() == scene.struct_version()
+            && committed_traits.struct_version == scene.struct_version()
+            && committed_traits.node_env.len() == scene.len()
+        {
+            let mut dirty = Vec::new();
+            if scene.changed_since(committed_rev, |pos| dirty.push(pos)) {
+                dirty.sort_unstable();
+                dirty.dedup();
+                let mut ink = InkCache::new(runs);
+                if let Some(fp_patch) =
+                    before.prepare_patch(scene, &dirty, &mut |run| ink.get(run.id))
+                    && let Some(traits_patch) =
+                        committed_traits.prepare_patch(scene, &dirty, &mut ink)
+                {
+                    let blurs = traits_patch
+                        .blurs
+                        .as_deref()
+                        .unwrap_or(&committed_traits.blurs_flat);
+                    let animated =
+                        committed_traits.animated_patched(&steady, &traits_patch.updates);
+                    let exact_animated =
+                        committed_traits.exact_animated_patched(&traits_patch.updates);
+                    let moving_shapes =
+                        committed_traits.moving_shapes_patched(last, &traits_patch.updates);
+                    let plan = diff(
+                        DiffInput::Patch(&fp_patch),
+                        viewport,
+                        blurs,
+                        &animated,
+                        &exact_animated,
+                        &moving_shapes,
+                    );
+                    self.staged = Some(StagedFootprints::Patch(fp_patch));
+                    self.staged_traits = Some(StagedTraits::Patch(traits_patch));
+                    self.staged_viewport = Some(viewport);
+                    self.staged_revision = Some(revision);
+                    return plan;
+                }
+            }
+        }
+
+        let mut ink = InkCache::new(runs);
+        let after = Footprints::of_scene_mut(scene, &mut |run| ink.get(run.id));
+        let traits = traits_of(scene, &mut ink);
         let plan = match (&self.committed, self.viewport) {
             (Some(before), Some(previous)) if previous == viewport => diff(
-                Some((before, &after)),
+                DiffInput::Full(before, &after),
                 viewport,
-                &traits.blurs,
+                &traits.blurs_flat,
                 &traits.animated(&steady),
-                &traits.exact_animated,
+                &traits.exact_animated_vec(),
                 &traits.moving_shapes(last),
             ),
             (Some(_), Some(_)) => full_because(|| "the viewport changed".to_owned()),
             _ => full_because(|| "no committed baseline: first frame or invalidated".to_owned()),
         };
-        self.staged = Some(after);
+        self.staged = Some(StagedFootprints::Full(after));
+        self.staged_traits = Some(StagedTraits::Full(Box::new(traits)));
         self.staged_viewport = Some(viewport);
         self.staged_revision = Some(revision);
-        self.traits = Some((revision, traits));
         plan
     }
 
@@ -451,8 +837,15 @@ impl DamagePlanner {
         let Some(viewport) = self.staged_viewport.or(self.viewport) else {
             return region;
         };
-        let Some((_, traits)) = &self.traits else {
-            return region;
+        let blurs = match self.staged_traits.as_ref() {
+            Some(StagedTraits::Full(traits)) => &traits.blurs_flat,
+            Some(StagedTraits::Patch(TraitsPatch {
+                blurs: Some(blurs), ..
+            })) => blurs,
+            _ => match self.committed_traits.as_ref() {
+                Some(traits) => &traits.blurs_flat,
+                None => return region,
+            },
         };
         let scale = viewport.scale;
         let frame = Rect {
@@ -461,8 +854,7 @@ impl DamagePlanner {
             w: viewport.width * scale,
             h: viewport.height * scale,
         };
-        let zones: Vec<Rect> = traits
-            .blurs
+        let zones: Vec<Rect> = blurs
             .iter()
             .map(|zone| {
                 Rect::from_edges(
@@ -504,10 +896,31 @@ impl DamagePlanner {
     }
 
     pub fn commit(&mut self) {
-        if let Some(staged) = self.staged.take() {
-            self.committed = Some(staged);
-            self.viewport = self.staged_viewport.take();
-            self.committed_revision = self.staged_revision.take();
+        match self.staged.take() {
+            Some(StagedFootprints::Full(staged)) => {
+                self.committed = Some(staged);
+                self.viewport = self.staged_viewport.take();
+                self.committed_revision = self.staged_revision.take();
+            }
+            Some(StagedFootprints::Patch(patch)) => {
+                if let Some(committed) = self.committed.as_mut() {
+                    committed.apply_patch(patch);
+                }
+                self.viewport = self.staged_viewport.take();
+                self.committed_revision = self.staged_revision.take();
+            }
+            None => {}
+        }
+        match self.staged_traits.take() {
+            Some(StagedTraits::Full(traits)) => {
+                self.committed_traits = Some(*traits);
+            }
+            Some(StagedTraits::Patch(TraitsPatch { updates, blurs })) => {
+                if let Some(committed) = self.committed_traits.as_mut() {
+                    committed.apply_patch(updates, blurs);
+                }
+            }
+            None => {}
         }
         if let Some(lifted) = self.staged_lifted.take() {
             self.lifted = lifted;
@@ -521,7 +934,8 @@ impl DamagePlanner {
         self.staged_viewport = None;
         self.committed_revision = None;
         self.staged_revision = None;
-        self.traits = None;
+        self.committed_traits = None;
+        self.staged_traits = None;
         self.lifted.clear();
         self.staged_lifted = None;
     }
@@ -561,7 +975,7 @@ pub(super) fn full_because(reason: impl FnOnce() -> String) -> Plan {
 }
 
 fn diff(
-    changes: Option<(&Footprints, &Footprints)>,
+    changes: DiffInput<'_>,
     viewport: Viewport,
     blurs: &[Rect],
     animated: &[Rect],
@@ -576,10 +990,13 @@ fn diff(
     };
     let mut tracker = DamageTracker::new(viewport.scale);
     tracker.set_frame_size(physical.w, physical.h);
-    if let Some((before, after)) = changes {
-        tracker.record_scene_diff(before, after);
+    let has_changes = !matches!(changes, DiffInput::None);
+    match changes {
+        DiffInput::None => {}
+        DiffInput::Full(before, after) => tracker.record_scene_diff(before, after),
+        DiffInput::Patch(patch) => tracker.record_patch(patch),
     }
-    let exact_only = changes.is_none()
+    let exact_only = !has_changes
         && animated.is_empty()
         && moving_shapes.is_empty()
         && !exact_animated.is_empty();

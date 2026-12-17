@@ -1663,3 +1663,303 @@ fn opening_and_closing_a_popup_repaints_the_entire_shadow_quad() {
     rig.scene.remove(popup);
     assert!(covers(&settle(&mut rig, scale), quad.covered()));
 }
+
+#[test]
+fn single_node_sibling_edit_does_not_rerun_unchanged_shape_paint_programs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    static UNCHANGED_PAINTS: AtomicUsize = AtomicUsize::new(0);
+    static EDITED_PAINTS: AtomicUsize = AtomicUsize::new(0);
+
+    fn paint_unchanged(bounds: Rect, _target: Rect, _params: &[f32]) -> Vec<DisplayItem> {
+        UNCHANGED_PAINTS.fetch_add(1, Ordering::Relaxed);
+        vec![DisplayItem::Rect {
+            bounds,
+            radius: 0.0,
+            fill: Oklch::WHITE,
+            border_width: 0.0,
+            border_color: Oklch::TRANSPARENT,
+            shadow: None,
+        }]
+    }
+
+    fn paint_edited(bounds: Rect, _target: Rect, _params: &[f32]) -> Vec<DisplayItem> {
+        EDITED_PAINTS.fetch_add(1, Ordering::Relaxed);
+        vec![DisplayItem::Rect {
+            bounds,
+            radius: 0.0,
+            fill: Oklch::WHITE,
+            border_width: 0.0,
+            border_color: Oklch::TRANSPARENT,
+            shadow: None,
+        }]
+    }
+
+    let make_shape = |x: f32, y: f32, paint: fn(Rect, Rect, &[f32]) -> Vec<DisplayItem>| {
+        let bounds = Rect {
+            x,
+            y,
+            w: 30.0,
+            h: 20.0,
+        };
+        DisplayItem::Shape {
+            bounds,
+            damage: bounds,
+            program: Arc::new(aqua_core::shape::ShapeProgram {
+                name: "regression.shape".into(),
+                parameters: Arc::from([]),
+                paint,
+            }),
+            target: bounds,
+            transition: aqua_core::shape::ShapeTransition {
+                duration: std::time::Duration::from_millis(200),
+                easing: [0.0, 0.0, 1.0, 1.0],
+                vertical_reveal: false,
+            },
+        }
+    };
+
+    let mut scene = Scene::new();
+    let runs = SharedRuns::new();
+    let mut planner = DamagePlanner::new();
+    let sibling = scene.insert(block(10.0, 10.0));
+    for i in 0..8 {
+        scene.insert(make_shape(50.0 + i as f32 * 35.0, 40.0, paint_unchanged));
+    }
+    let edited_shape = scene.insert(make_shape(20.0, 120.0, paint_edited));
+
+    // Initial frame runs all shape programs once.
+    planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
+    planner.commit();
+
+    // Editing a sibling rect must invoke ZERO unchanged or edited shape paint programs.
+    let before_unchanged = UNCHANGED_PAINTS.load(Ordering::Relaxed);
+    let before_edited = EDITED_PAINTS.load(Ordering::Relaxed);
+    scene.update(sibling, block(15.0, 10.0));
+    let plan = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
+    planner.commit();
+    assert!(matches!(plan, Plan::Regions(_)), "{plan:?}");
+    assert_eq!(
+        UNCHANGED_PAINTS.load(Ordering::Relaxed) - before_unchanged,
+        0,
+        "unchanged shape paint programs must not run on sibling edit"
+    );
+    assert_eq!(
+        EDITED_PAINTS.load(Ordering::Relaxed) - before_edited,
+        0,
+        "unrelated shape paint program must not run on sibling edit"
+    );
+
+    // Editing one shape must run ONLY that shape's paint program and zero unchanged shapes.
+    let before_unchanged = UNCHANGED_PAINTS.load(Ordering::Relaxed);
+    let before_edited = EDITED_PAINTS.load(Ordering::Relaxed);
+    scene.update(edited_shape, make_shape(24.0, 120.0, paint_edited));
+    let plan = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
+    planner.commit();
+    assert!(matches!(plan, Plan::Regions(_)), "{plan:?}");
+    assert_eq!(
+        UNCHANGED_PAINTS.load(Ordering::Relaxed) - before_unchanged,
+        0,
+        "unchanged shapes must not run when another shape is edited"
+    );
+    assert_eq!(
+        EDITED_PAINTS.load(Ordering::Relaxed) - before_edited,
+        1,
+        "only the edited shape paint program should run"
+    );
+}
+
+#[test]
+fn incremental_planner_matches_full_scan_reference_across_randomized_mutations() {
+    use std::sync::Arc;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0
+        }
+        fn range(&mut self, upper: usize) -> usize {
+            (self.next() as usize) % upper
+        }
+    }
+
+    fn paint_simple(bounds: Rect, _target: Rect, _params: &[f32]) -> Vec<DisplayItem> {
+        vec![DisplayItem::Rect {
+            bounds,
+            radius: 0.0,
+            fill: Oklch::WHITE,
+            border_width: 0.0,
+            border_color: Oklch::TRANSPARENT,
+            shadow: None,
+        }]
+    }
+
+    fn make_item(rng: &mut Rng) -> DisplayItem {
+        let x = (rng.range(320) as f32) + 5.0;
+        let y = (rng.range(240) as f32) + 5.0;
+        let w = 16.0 + (rng.range(24) as f32);
+        let h = 14.0 + (rng.range(20) as f32);
+        let fill = Oklch::from_srgb8(
+            (rng.range(255)) as u8,
+            (rng.range(255)) as u8,
+            (rng.range(255)) as u8,
+            1.0,
+        );
+        match rng.range(5) {
+            0 => DisplayItem::BackdropBlur {
+                bounds: Rect { x, y, w, h },
+                radius: 4.0,
+            },
+            1 => {
+                let bounds = Rect { x, y, w, h };
+                DisplayItem::Shape {
+                    bounds,
+                    damage: bounds,
+                    program: Arc::new(aqua_core::shape::ShapeProgram {
+                        name: "parity.shape".into(),
+                        parameters: Arc::from([]),
+                        paint: paint_simple,
+                    }),
+                    target: bounds,
+                    transition: aqua_core::shape::ShapeTransition {
+                        duration: std::time::Duration::from_millis(200),
+                        easing: [0.0, 0.0, 1.0, 1.0],
+                        vertical_reveal: false,
+                    },
+                }
+            }
+            _ => DisplayItem::Rect {
+                bounds: Rect { x, y, w, h },
+                radius: 0.0,
+                fill,
+                border_width: 0.0,
+                border_color: Oklch::TRANSPARENT,
+                shadow: None,
+            },
+        }
+    }
+
+    let mut rng = Rng(0x5eed_cafe_1234_5678);
+    let mut scene = Scene::new();
+    let runs = SharedRuns::new();
+    let mut nodes: Vec<NodeId> = Vec::new();
+    let group_push = scene.insert(DisplayItem::PushTransform(Transform2D::translate(8.0, 4.0)));
+    for _ in 0..10 {
+        nodes.push(scene.insert(make_item(&mut rng)));
+    }
+    scene.insert(DisplayItem::PopTransform);
+    for _ in 0..14 {
+        nodes.push(scene.insert(make_item(&mut rng)));
+    }
+
+    let mut incremental = DamagePlanner::new();
+    let mut reference = DamagePlanner::new();
+    let mut scale = 1.0_f32;
+
+    let probe = Rect {
+        x: 40.0,
+        y: 40.0,
+        w: 120.0,
+        h: 90.0,
+    };
+
+    for step in 0..200 {
+        match rng.range(10) {
+            0..=3 if !nodes.is_empty() => {
+                let id = nodes[rng.range(nodes.len())];
+                scene.update(id, make_item(&mut rng));
+            }
+            4..=5 if !nodes.is_empty() => {
+                let id = nodes[rng.range(nodes.len())];
+                let fill = Oklch::from_srgb8(
+                    (rng.range(255)) as u8,
+                    (rng.range(255)) as u8,
+                    (rng.range(255)) as u8,
+                    1.0,
+                );
+                scene.update_fill(id, fill);
+            }
+            6 => {
+                let id = scene.insert(make_item(&mut rng));
+                nodes.push(id);
+            }
+            7 if nodes.len() > 4 => {
+                let idx = rng.range(nodes.len());
+                let id = nodes.swap_remove(idx);
+                scene.remove(id);
+            }
+            8 => {
+                // Reorder top-level items or translate the group.
+                if rng.range(2) == 0 {
+                    let dx = (rng.range(30) as f32) - 15.0;
+                    let dy = (rng.range(30) as f32) - 15.0;
+                    scene.update(
+                        group_push,
+                        DisplayItem::PushTransform(Transform2D::translate(dx, dy)),
+                    );
+                } else {
+                    let mut order: Vec<NodeId> = scene.ordered().map(|(id, _)| id).collect();
+                    if order.len() > 2 {
+                        let last = order.len() - 1;
+                        order.swap(last, last - 1);
+                        scene.set_order(&order);
+                    }
+                }
+            }
+            _ => {
+                // Occasionally change scale or invalidate both planners.
+                if step % 37 == 0 {
+                    scale = if (scale - 1.0).abs() < 0.1 { 1.5 } else { 1.0 };
+                } else if step % 53 == 0 {
+                    incremental.invalidate();
+                    reference.invalidate();
+                }
+            }
+        }
+
+        let inc_plan = incremental.plan(&scene, &runs, SIZE, scale, LastLowering::SETTLED);
+        let ref_plan = reference.plan(
+            &scene,
+            &runs,
+            SIZE,
+            scale,
+            LastLowering {
+                settled: false,
+                ..LastLowering::SETTLED
+            },
+        );
+        let normalize = |plan: Plan| match plan {
+            Plan::Full => Plan::Full,
+            Plan::Regions(mut rects) => {
+                rects.sort_by(|a, b| {
+                    a.x.total_cmp(&b.x)
+                        .then_with(|| a.y.total_cmp(&b.y))
+                        .then_with(|| a.w.total_cmp(&b.w))
+                        .then_with(|| a.h.total_cmp(&b.h))
+                });
+                Plan::Regions(rects)
+            }
+        };
+        assert_eq!(
+            normalize(inc_plan),
+            normalize(ref_plan),
+            "plan mismatch at step {step}"
+        );
+        assert_eq!(
+            incremental.repaint_bounds(probe),
+            reference.repaint_bounds(probe),
+            "repaint_bounds mismatch at step {step}"
+        );
+
+        // Exercise uncommitted frames ~15% of the time.
+        if rng.range(7) != 0 {
+            incremental.commit();
+            reference.commit();
+        }
+    }
+}

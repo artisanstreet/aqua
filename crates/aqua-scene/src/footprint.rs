@@ -30,6 +30,7 @@ struct Entry {
     revision: u64,
     kind: Kind,
     groups: Arc<[NodeId]>,
+    world: Transform2D,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,14 +55,39 @@ impl Extent {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GroupInfo {
+    extent: Extent,
+    dirty: bool,
+    start: usize,
+    end: usize,
+    closed: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct EntryPatch {
+    id: NodeId,
+    revision: u64,
+    kind: Kind,
+    old_kind: Kind,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FootprintPatch {
+    updates: Vec<EntryPatch>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Footprints {
+    struct_version: u64,
+    order: Vec<NodeId>,
     entries: FastMap<NodeId, Entry>,
-    groups: FastMap<NodeId, Extent>,
+    groups: FastMap<NodeId, GroupInfo>,
 }
 
 struct Open {
     id: NodeId,
+    start: usize,
     transform: Transform2D,
     extent: Extent,
 }
@@ -129,7 +155,7 @@ fn is_group_close(item: &DisplayItem) -> bool {
     )
 }
 
-fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<TextExtent>) -> Kind {
+fn local_rect(item: &DisplayItem, ink: &mut dyn FnMut(&TextRun) -> Option<TextExtent>) -> Kind {
     match item {
         DisplayItem::Text { at, run, .. } => {
             ink(run).map_or(Kind::Unmeasured, |extent| Kind::Paint(extent.placed(*at)))
@@ -162,14 +188,25 @@ fn local_rect(item: &DisplayItem, ink: &dyn Fn(&TextRun) -> Option<TextExtent>) 
 
 impl Footprints {
     pub fn of_scene(scene: &Scene, ink: &dyn Fn(&TextRun) -> Option<TextExtent>) -> Self {
+        let mut lookup = |run: &TextRun| ink(run);
+        Self::of_scene_mut(scene, &mut lookup)
+    }
+
+    pub fn of_scene_mut(
+        scene: &Scene,
+        ink: &mut dyn FnMut(&TextRun) -> Option<TextExtent>,
+    ) -> Self {
         let mut out = Footprints {
+            struct_version: scene.struct_version(),
+            order: Vec::with_capacity(scene.len()),
             entries: FastMap::with_capacity_and_hasher(scene.len(), Default::default()),
             groups: FastMap::default(),
         };
         let mut stack: Vec<Open> = Vec::new();
         let mut chain: Arc<[NodeId]> = Arc::from([]);
         let mut chain_depth = 0usize;
-        for (id, item) in scene.ordered() {
+        for (pos, (id, item)) in scene.ordered().enumerate() {
+            out.order.push(id);
             let revision = scene.item_revision(id).unwrap_or(0);
             if chain_depth != stack.len()
                 || chain
@@ -192,6 +229,7 @@ impl Footprints {
                     };
                     stack.push(Open {
                         id,
+                        start: pos,
                         transform: own,
                         extent: Extent::Measured(empty()),
                     });
@@ -199,7 +237,16 @@ impl Footprints {
                 }
                 false if is_group_close(item) => {
                     if let Some(open) = stack.pop() {
-                        out.groups.insert(open.id, open.extent);
+                        out.groups.insert(
+                            open.id,
+                            GroupInfo {
+                                extent: open.extent,
+                                dirty: false,
+                                start: open.start,
+                                end: pos,
+                                closed: true,
+                            },
+                        );
                         if let Some(parent) = stack.last_mut() {
                             parent.extent = parent.extent.union(open.extent);
                         }
@@ -229,18 +276,117 @@ impl Footprints {
                     revision,
                     kind,
                     groups: chain,
+                    world,
                 },
             );
         }
+        let end = out.order.len();
         for open in stack.drain(..).rev() {
-            out.groups.insert(open.id, open.extent);
+            out.groups.insert(
+                open.id,
+                GroupInfo {
+                    extent: open.extent,
+                    dirty: false,
+                    start: open.start,
+                    end,
+                    closed: false,
+                },
+            );
         }
         out
     }
 
     #[must_use]
+    pub fn struct_version(&self) -> u64 {
+        self.struct_version
+    }
+
+    pub fn prepare_patch(
+        &self,
+        scene: &Scene,
+        dirty_positions: &[usize],
+        ink: &mut dyn FnMut(&TextRun) -> Option<TextExtent>,
+    ) -> Option<FootprintPatch> {
+        if self.struct_version != scene.struct_version() || self.order.len() != scene.len() {
+            return None;
+        }
+        let mut updates = Vec::with_capacity(dirty_positions.len());
+        for &pos in dirty_positions {
+            let (id, item) = scene.item_at(pos)?;
+            let prior = self.entries.get(&id)?;
+            if !matches!(prior.kind, Kind::Paint(_) | Kind::Unmeasured) {
+                return None;
+            }
+            if is_group_open(item) || is_group_close(item) {
+                return None;
+            }
+            if prior
+                .groups
+                .iter()
+                .any(|group| self.groups.get(group).is_none_or(|info| !info.closed))
+            {
+                return None;
+            }
+            let revision = scene.item_revision(id).unwrap_or(0);
+            if prior.revision == revision {
+                continue;
+            }
+            let kind = match local_rect(item, ink) {
+                Kind::Paint(rect) => Kind::Paint(transformed(rect, prior.world)),
+                Kind::Unmeasured => Kind::Unmeasured,
+                Kind::Group | Kind::Structural | Kind::Pop => return None,
+            };
+            updates.push(EntryPatch {
+                id,
+                revision,
+                kind,
+                old_kind: prior.kind,
+            });
+        }
+        Some(FootprintPatch { updates })
+    }
+
+    pub fn apply_patch(&mut self, patch: FootprintPatch) {
+        for update in patch.updates {
+            let Some(entry) = self.entries.get_mut(&update.id) else {
+                continue;
+            };
+            let bounds_changed = entry.kind != update.kind;
+            entry.revision = update.revision;
+            entry.kind = update.kind;
+            if bounds_changed {
+                for &group_id in entry.groups.iter() {
+                    if let Some(info) = self.groups.get_mut(&group_id) {
+                        info.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_group(&self, id: NodeId) -> Option<Extent> {
+        let info = self.groups.get(&id)?;
+        if !info.dirty {
+            return Some(info.extent);
+        }
+        let mut extent = Extent::Measured(empty());
+        let start = info.start.saturating_add(1).min(self.order.len());
+        let end = info.end.min(self.order.len());
+        for &child_id in &self.order[start..end] {
+            if let Some(entry) = self.entries.get(&child_id) {
+                match entry.kind {
+                    Kind::Paint(rect) => extent = extent.union(Extent::Measured(rect)),
+                    Kind::Unmeasured => return Some(Extent::Unmeasured),
+                    _ => {}
+                }
+            }
+        }
+        Some(extent)
+    }
+
+    #[must_use]
     pub fn group(&self, id: NodeId) -> Option<Rect> {
-        self.groups.get(&id).and_then(|extent| extent.measured())
+        self.resolve_group(id).and_then(Extent::measured)
     }
 
     #[must_use]
@@ -271,12 +417,32 @@ fn covered(entry: &Entry, this: &Footprints, other: &Footprints) -> bool {
 }
 
 impl DamageTracker {
+    pub fn record_patch(&mut self, patch: &FootprintPatch) {
+        for update in &patch.updates {
+            match update.kind {
+                Kind::Unmeasured => {
+                    self.invalidate_full(crate::damage::InvalidationReason::StructuralChanged);
+                }
+                Kind::Paint(rect) => {
+                    let old = match update.old_kind {
+                        Kind::Paint(old) => Some(old),
+                        _ => None,
+                    };
+                    self.record_optional(Some(rect), old);
+                }
+                Kind::Group | Kind::Structural | Kind::Pop => {
+                    self.invalidate_full(crate::damage::InvalidationReason::StructuralChanged);
+                }
+            }
+        }
+    }
+
     pub fn record_scene_diff(&mut self, before: &Footprints, after: &Footprints) {
         for (id, entry) in &after.entries {
             match entry.kind {
                 Kind::Group => {
                     if param_changed(*id, after, before) {
-                        self.record_group(after.groups.get(id), before.groups.get(id));
+                        self.record_group(after.resolve_group(*id), before.resolve_group(*id));
                     }
                 }
                 Kind::Pop => {}
@@ -311,7 +477,7 @@ impl DamageTracker {
                 continue;
             }
             match entry.kind {
-                Kind::Group => self.record_group(None, before.groups.get(id)),
+                Kind::Group => self.record_group(None, before.resolve_group(*id)),
                 Kind::Paint(rect) if !covered(entry, before, after) => {
                     self.record_optional(None, Some(rect));
                 }
@@ -323,14 +489,14 @@ impl DamageTracker {
         }
     }
 
-    fn record_group(&mut self, new: Option<&Extent>, old: Option<&Extent>) {
+    fn record_group(&mut self, new: Option<Extent>, old: Option<Extent>) {
         match (new, old) {
             (Some(Extent::Unmeasured), _) | (_, Some(Extent::Unmeasured)) => {
                 self.invalidate_full(crate::damage::InvalidationReason::EffectParamChanged);
             }
             (new, old) => self.record_optional(
-                new.and_then(|extent| extent.measured()),
-                old.and_then(|extent| extent.measured()),
+                new.and_then(Extent::measured),
+                old.and_then(Extent::measured),
             ),
         }
     }

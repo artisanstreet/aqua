@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use aqua_protocol::{ViewInsets, WindowId};
+use aqua_protocol::{Posture, ViewInsets, WindowId};
 use aqua_shell::ShellEvent;
 use aqua_shell_apple::lease::{self, LayerGeometry};
 use aqua_shell_apple::looping::emit;
@@ -22,6 +22,7 @@ pub(crate) struct Reported {
     pub scale: Option<f64>,
     pub physical: Option<(u32, u32)>,
     pub insets: ViewInsets,
+    pub posture: Posture,
 }
 
 pub(crate) type SharedClient = Rc<RefCell<Box<dyn TextInputClient>>>;

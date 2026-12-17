@@ -1,6 +1,6 @@
 use crate::AppId;
 use aqua_core::{InputEvent, Point};
-use aqua_protocol::{CaptionControl, ViewInsets, WindowId, WindowMaterial};
+use aqua_protocol::{CaptionControl, Posture, ViewInsets, WindowId, WindowMaterial};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +23,7 @@ pub enum FileDrag {
 pub enum ShellEvent {
     Resized { width: u32, height: u32 },
     InsetsChanged(ViewInsets),
+    PostureChanged(Posture),
     OpenUrl(String),
     TextDismissed,
     Moved { x: i32, y: i32 },

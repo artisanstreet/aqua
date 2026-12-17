@@ -53,6 +53,7 @@ define_class!(
             let _: () = unsafe { msg_send![super(self), layoutSubviews] };
             crate::window::refresh_metrics(self.id());
             crate::insets::safe_area(self.id(), self);
+            crate::posture::refresh(self.id(), self);
             callback_done();
         }
 
@@ -60,6 +61,7 @@ define_class!(
         fn safe_area_changed(&self) {
             let _: () = unsafe { msg_send![super(self), safeAreaInsetsDidChange] };
             crate::insets::safe_area(self.id(), self);
+            crate::posture::refresh(self.id(), self);
             callback_done();
         }
 

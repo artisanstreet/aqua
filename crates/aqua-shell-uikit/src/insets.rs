@@ -219,6 +219,7 @@ pub(crate) fn follow(mtm: MainThreadMarker, id: WindowId) {
         );
     }
     OBSERVERS.with_borrow_mut(|observers| observers.insert(id, observer));
+    crate::posture::follow_hinge(id, &view);
 }
 
 pub(crate) fn forget(id: WindowId) {

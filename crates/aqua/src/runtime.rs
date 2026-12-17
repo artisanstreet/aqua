@@ -506,7 +506,8 @@ pub fn frame_reason(event: &WindowEvent) -> Option<FrameReason> {
         WindowEvent::RedrawRequested(_) => Some(FrameReason::EXPLICIT),
         WindowEvent::Resized(..)
         | WindowEvent::ScaleChanged(..)
-        | WindowEvent::InsetsChanged(..) => Some(FrameReason::RESIZE),
+        | WindowEvent::InsetsChanged(..)
+        | WindowEvent::PostureChanged(..) => Some(FrameReason::RESIZE),
         WindowEvent::Focused(..) => Some(FrameReason::INPUT),
         WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
             Some(FrameReason::MATERIAL)
@@ -1698,6 +1699,7 @@ impl Aqua {
             WindowEvent::CloseRequested(_)
             | WindowEvent::DisplayChanged(..)
             | WindowEvent::InsetsChanged(..)
+            | WindowEvent::PostureChanged(..)
             | WindowEvent::Destroyed(_)
             | WindowEvent::RedrawRequested(_) => {}
         }

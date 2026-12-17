@@ -72,6 +72,9 @@ impl Zoom {
             WindowEvent::InsetsChanged(id, insets) => {
                 WindowEvent::InsetsChanged(*id, insets.scaled(1.0 / self.0))
             }
+            WindowEvent::PostureChanged(id, posture) => {
+                WindowEvent::PostureChanged(*id, posture.scaled(1.0 / self.0))
+            }
             WindowEvent::CloseRequested(_)
             | WindowEvent::Focused(..)
             | WindowEvent::Occluded(..)

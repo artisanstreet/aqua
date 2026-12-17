@@ -16,6 +16,9 @@ pub fn sequence(
     max_pixels: u64,
     max_frames: usize,
 ) -> Result<impl Iterator<Item = Result<(Rgba, Duration), AvifError>>, AvifError> {
+    if max_pixels == 0 {
+        return Err(AvifError::TooManyPixels(0));
+    }
     let file = HeifFile::from_data(bytes).map_err(container)?;
     let movie = parse_movie(&file)
         .map_err(container)?

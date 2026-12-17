@@ -268,3 +268,44 @@ fn whole_frames_and_shared_rgba_share_arc_buffers_without_copying() {
     assert!(Arc::ptr_eq(&first, &second));
     assert!(Arc::ptr_eq(&raw, &animation.first().shared_pixels()));
 }
+
+#[test]
+fn sub_pixel_budgets_return_over_budget_before_decoding() {
+    let avif = include_bytes!("../fixtures/motion.avif");
+    for max_bytes in 0..=3 {
+        assert!(
+            matches!(
+                decode_animation(
+                    avif,
+                    AnimationBudget {
+                        max_bytes,
+                        ..Default::default()
+                    }
+                ),
+                Err(MediaError::OverBudget)
+            ),
+            "decode_animation should reject max_bytes={max_bytes}"
+        );
+        assert!(
+            matches!(
+                decode_preview_gif(avif, max_bytes),
+                Err(MediaError::OverBudget)
+            ),
+            "decode_preview_gif should reject max_bytes={max_bytes}"
+        );
+        assert!(
+            matches!(
+                Animation::preview(avif, max_bytes),
+                Err(MediaError::OverBudget)
+            ),
+            "Animation::preview should reject max_bytes={max_bytes}"
+        );
+        assert!(
+            matches!(
+                aqua_media::decode::animation::frame_stream(avif, max_bytes),
+                Err(MediaError::OverBudget)
+            ),
+            "frame_stream should reject max_bytes={max_bytes}"
+        );
+    }
+}

@@ -50,6 +50,9 @@ impl From<DecodedAnimation> for Animation {
 
 impl Animation {
     pub fn preview(bytes: &[u8], budget: u64) -> Result<Self, MediaError> {
+        if budget < 4 {
+            return Err(MediaError::OverBudget);
+        }
         let mut dictionary = HashSet::<Arc<Block>>::new();
         let mut remaining = budget;
         let mut timeline = preview_frames(bytes, budget, 512 * 1024 * 1024, |frame| {

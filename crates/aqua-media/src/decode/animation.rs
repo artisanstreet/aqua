@@ -129,6 +129,9 @@ impl<Frame> DecodedAnimation<Frame> {
 }
 
 pub fn decode_preview_gif(bytes: &[u8], max_bytes: u64) -> Result<DecodedAnimation, MediaError> {
+    if max_bytes < 4 {
+        return Err(MediaError::OverBudget);
+    }
     preview_frames(bytes, max_bytes, max_bytes, Ok)
 }
 
@@ -219,15 +222,22 @@ pub fn frame_stream<'a>(
     bytes: impl AsRef<[u8]> + 'a,
     max_bytes: u64,
 ) -> Result<(AnimationLoops, FrameStream<'a>), MediaError> {
+    if max_bytes < 4 {
+        return Err(MediaError::OverBudget);
+    }
     let format = match super::still::sniff(bytes.as_ref()) {
         Some(super::StillFormat::Gif) => AnimationFormat::Gif,
         Some(super::StillFormat::WebP) => AnimationFormat::WebP,
         Some(super::StillFormat::Png) => AnimationFormat::Png,
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         Some(super::StillFormat::Avif) => {
+            let max_pixels = max_bytes.min(64 * 1024 * 1024) / 4;
+            if max_pixels == 0 {
+                return Err(MediaError::OverBudget);
+            }
             let error = |error: aqua_avif::AvifError| MediaError::Decode(error.to_string());
             let samples = bytes.as_ref().len();
-            let sequence = aqua_avif::sequence(bytes, max_bytes / 4, samples).map_err(error)?;
+            let sequence = aqua_avif::sequence(bytes, max_pixels, samples).map_err(error)?;
             let frames: FrameStream<'_> = Box::new(sequence.map(move |sample| {
                 let (image, delay) = sample.map_err(error)?;
                 Ok(AnimationFrame {
@@ -284,7 +294,7 @@ pub fn decode_animation(
     bytes: &[u8],
     budget: AnimationBudget,
 ) -> Result<DecodedAnimation, MediaError> {
-    if budget.max_frames == 0 || budget.max_bytes == 0 || budget.minimum_delay.is_zero() {
+    if budget.max_frames == 0 || budget.max_bytes < 4 || budget.minimum_delay.is_zero() {
         return Err(MediaError::OverBudget);
     }
     if !is_animated(bytes) {

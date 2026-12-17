@@ -414,6 +414,10 @@ impl WindowBackend {
         self.core.as_ref().map(Core::generation).unwrap_or(0)
     }
 
+    pub const fn incremental_present(&self) -> bool {
+        true
+    }
+
     pub fn stats(&self) -> WindowStats {
         self.stats
     }

@@ -1216,6 +1216,12 @@ impl Runtime {
         if matches!(event, CoreInputEvent::Focused(false)) {
             self.blur_text_interaction();
         }
+        if matches!(
+            event,
+            CoreInputEvent::PointerDown(..) | CoreInputEvent::Focused(false)
+        ) {
+            self.dismiss_tooltip();
+        }
         if self.host.prepare_input(&mut self.tree, event) {
             self.cancel_text_interaction();
             self.tree.drain_commands();
@@ -1223,11 +1229,6 @@ impl Runtime {
             return true;
         }
         if matches!(
-            event,
-            CoreInputEvent::PointerDown(..) | CoreInputEvent::Focused(false)
-        ) {
-            self.dismiss_tooltip();
-        } else if matches!(
             event,
             CoreInputEvent::KeyDown(key)
                 if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)

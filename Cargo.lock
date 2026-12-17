@@ -502,6 +502,7 @@ dependencies = [
  "aqua-runtime",
  "aqua-shell",
  "aqua-shell-appkit",
+ "aqua-shell-apple",
  "block2 0.6.2",
  "dispatch2",
  "image",
@@ -512,9 +513,24 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
- "objc2-user-notifications",
  "thiserror 2.0.21",
  "url",
+]
+
+[[package]]
+name = "aqua-shell-apple"
+version = "0.1.0"
+dependencies = [
+ "aqua-protocol",
+ "aqua-shell",
+ "block2 0.6.2",
+ "dispatch2",
+ "libc",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-user-notifications",
 ]
 
 [[package]]

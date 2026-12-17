@@ -350,9 +350,13 @@ fn cull_instances(graph: &RenderGraph, passes: &mut Vec<Pass>) -> usize {
                     && glyph.color.alpha > 0.0
                     && visible(glyph.bounds, glyph.clip, target)
             }),
-            PassKind::Images { instances } => instances.retain(|image| {
-                image.opacity > 0.0 && visible(image.covered(), image.clip, target)
-            }),
+            PassKind::Images { instances } => {
+                instances.retain(|image| {
+                    image.opacity > 0.0 && visible(image.covered(), image.clip, target)
+                });
+                pass.reads
+                    .retain(|read| instances.iter().any(|image| image.reads(*read)));
+            }
             PassKind::Slug { instances, .. } => instances.retain(|glyph| {
                 glyph.opacity > 0.0
                     && glyph.color.alpha > 0.0

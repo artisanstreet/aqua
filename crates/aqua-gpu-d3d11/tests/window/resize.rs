@@ -169,3 +169,29 @@ fn hidden_surface_settle_preserves_the_other_window() {
         }
     }
 }
+
+#[test]
+fn a_resize_after_taking_the_frame_slot_does_not_wait_for_a_second_one() {
+    use aqua_protocol::{GpuBackend, PresentHint};
+
+    let mut backend = backend(AdapterPreference::HighPerformance);
+    let window = TestWindow::open(520, 340);
+    let (id, extent) = open(&mut backend, &window);
+    backend
+        .wait_for_frame_slot_with_hint(id, PresentHint::Immediate)
+        .expect("slot");
+    let resized = Extent {
+        width: extent.width * 2,
+        height: extent.height * 2,
+    };
+    backend.resize_surface(id, resized).expect("resize");
+    let started = std::time::Instant::now();
+    backend
+        .wait_for_frame_slot_with_hint(id, PresentHint::Immediate)
+        .expect("slot after the resize");
+    let waited = started.elapsed();
+    assert!(
+        waited < std::time::Duration::from_millis(500),
+        "the resized frame was held back for {waited:?}"
+    );
+}

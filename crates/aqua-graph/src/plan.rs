@@ -251,6 +251,10 @@ impl ImageInstance {
     pub fn covered(&self) -> Rect {
         self.linear.cover(self.bounds)
     }
+
+    pub fn reads(&self, texture: TextureRef) -> bool {
+        self.source == texture || self.mask.is_some_and(|mask| mask.source == texture)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,8 +1,8 @@
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::{
-    depth_for, plan_paint, validate, BackdropBlur, Barrier, Blend, BlurDepth, ColorMatrix,
-    Coverage, Extent, Glyph, GlyphRun, LoadOp, PaintCommand, PassKind, PlanError, Quad,
-    ResourceState, ShaderId, TextureHandle, TextureRef,
+    depth_for, plan_paint, validate, BackdropBlur, Barrier, Blend, BlurDepth, BlurMask,
+    ColorMatrix, Coverage, Extent, Glyph, GlyphRun, LoadOp, PaintCommand, PassKind, PlanError,
+    Quad, ResourceState, ShaderId, TextureHandle, TextureRef,
 };
 
 const EXTENT: Extent = Extent {
@@ -1097,5 +1097,33 @@ fn descending_heap_offsets_detect_reuse_of_an_older_range() {
         Err(PlanError::MissingAliasBarrier {
             texture: plan.textures[256].id
         })
+    );
+}
+
+#[test]
+fn a_mask_reads_only_the_tiles_its_content_crosses() {
+    let tile = |index: u16| {
+        let bounds = rect(f32::from(index) * 20.0, 0.0, 20.0, 64.0);
+        BlurMask {
+            source: TextureHandle(u32::from(index)),
+            bounds,
+            texels: bounds,
+        }
+    };
+    let plan = plan(&[
+        clip(0.0, 64.0),
+        PaintCommand::PushMask {
+            bounds: rect(0.0, 0.0, 60.0, 64.0),
+            tiles: (0..3).map(tile).collect(),
+        },
+        quad_at(15.0, 0.0),
+        PaintCommand::PopClip,
+        PaintCommand::PopClip,
+    ]);
+    assert_eq!(validate(&plan), Ok(()));
+    let composite = plan.passes.last().expect("the masked layer is drawn");
+    assert_eq!(
+        composite.reads[1..],
+        [0, 1].map(|index| TextureRef::Persistent(TextureHandle(index)))
     );
 }

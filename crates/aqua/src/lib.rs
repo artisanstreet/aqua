@@ -49,6 +49,7 @@ mod services;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod theme;
+host_module!(touch);
 host_module!(ui_app);
 host_module!(worker);
 #[cfg(target_arch = "wasm32")]
@@ -180,6 +181,8 @@ pub mod input {
 
 pub mod platform {
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
+    #[cfg(target_os = "ios")]
+    pub use crate::native::platform::shell::{device, passkeys, web_sign_in};
     pub use crate::services::{
         Capability, CapabilityError, ClipboardService, DialogService, FileDialog, FileDialogError,
         NotificationService, Platform, Preferences,
@@ -247,6 +250,12 @@ pub mod prelude {
     };
     pub use crate::mailbox::{Mailbox, SendError, Sender};
     pub use crate::native::platform::shell::icon::{file_icon, FileIcon};
+    #[cfg(target_vendor = "apple")]
+    pub use crate::native::platform::shell::notifications::activation::{
+        handle_launch, Activation, Launch,
+    };
+    #[cfg(target_vendor = "apple")]
+    pub use crate::native::platform::shell::notifications::NotificationCenter;
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     pub use crate::{
         auto, fr, pct, provide_theme, px, ui_builders as ui, App, AppCtx, AppTheme, Appearance,
@@ -285,10 +294,6 @@ pub mod prelude {
     };
     pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
     pub use aqua_shell::services::{Clipboard, ClipboardBackend};
-    #[cfg(target_os = "macos")]
-    pub use aqua_shell_appkit::notifications::activation::{handle_launch, Activation, Launch};
-    #[cfg(target_os = "macos")]
-    pub use aqua_shell_appkit::notifications::NotificationCenter;
     #[cfg(windows)]
     pub use aqua_shell_win32::notifications::activation::{handle_launch, Activation, Launch};
     #[cfg(windows)]

@@ -9,6 +9,7 @@ fn document(text: &str, window_start: u32, selection: (u32, u32), reversed: bool
         text: text.to_owned(),
         selection: Utf16Range::new(selection.0, selection.1),
         selection_reversed: reversed,
+        traits: aqua_protocol::ImeTraits::default(),
         area: Rect {
             x: 10.0,
             y: 20.0,

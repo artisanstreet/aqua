@@ -11,7 +11,7 @@ use std::time::Instant as WallInstant;
 use aqua_core::{Oklch, Rect};
 #[cfg(windows)]
 use aqua_gpu_d3d11 as gpu;
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 use aqua_gpu_metal as gpu;
 #[cfg(target_os = "linux")]
 use aqua_gpu_vulkan as gpu;
@@ -92,9 +92,9 @@ fn since_process_start() -> Option<Duration> {
     ))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn since_process_start() -> Option<Duration> {
-    aqua_shell_appkit::since_process_start()
+    crate::native::platform::shell::since_process_start()
 }
 
 static STARTUP_LINES: std::sync::Mutex<Vec<(f64, String)>> = std::sync::Mutex::new(Vec::new());
@@ -158,7 +158,7 @@ fn window_options() -> WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
         ..options
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
         readable_surface: false,
@@ -181,7 +181,7 @@ pub fn prewarm() {
     WindowBackend::begin_early(window_options(), persist::load_pipeline_cache);
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub fn prewarm() {
     startup_mark("prewarm_start");
 }
@@ -198,7 +198,7 @@ fn open_backend() -> Result<WindowBackend, String> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 fn open_backend() -> Result<WindowBackend, String> {
     let cache = persist::load_pipeline_cache();
     WindowBackend::with_pipeline_cache(window_options(), cache.as_deref())
@@ -249,7 +249,7 @@ fn register_hub(mut backend: WindowBackend, device_started: WallInstant) -> Rc<H
     hub
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 struct PipelineCounts {
     compiled: u32,
     loaded: u32,
@@ -306,7 +306,7 @@ impl WindowHandle {
         if let Err(error) = self.hub.backend.borrow_mut().trim(release) {
             eprintln!("aqua: idle release failed: {error}");
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         self.hub.backend.borrow_mut().trim(release);
         self.report_memory();
         if ledger {
@@ -324,7 +324,7 @@ impl WindowHandle {
         if let Err(error) = self.hub.backend.borrow_mut().trim(trim) {
             eprintln!("aqua: driver trim failed: {error}");
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         self.hub.backend.borrow_mut().trim(trim);
     }
 
@@ -334,7 +334,7 @@ impl WindowHandle {
         let usage = backend
             .memory_breakdown()
             .map_or(0, |memory| memory.local_usage);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let usage = backend.memory_breakdown().local_usage;
         eprintln!(
             "aqua-ledger {label} dxgi_usage_mib={:.2} {}",
@@ -370,12 +370,12 @@ impl WindowHandle {
         let resident = backend
             .persistent_stats()
             .map_or(0, |stats| stats.resident_bytes);
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let pipelines = PipelineCounts {
             compiled: backend.pipeline_stats().compiled,
             loaded: 0,
         };
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let resident = backend.persistent_stats().resident_bytes;
         let since =
             self.profile_mark
@@ -393,14 +393,14 @@ impl WindowHandle {
             count(Metric::AtlasGrowthBytes, resident.saturating_sub(before));
         }
         crate::profile::note(|| {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(target_vendor = "apple"))]
             let passes: Vec<String> = backend
                 .gpu_pass_times()
                 .iter()
                 .map(|pass| format!("{}={:.3}", pass.label, pass.duration.as_secs_f64() * 1000.0))
                 .collect();
             let phases = backend.phases();
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             {
                 format!(
                 "metal gpu_ms={:.3} slot_wait_us={} acquire_us={} resize_us={} late_pso={:?} window={:?}",
@@ -471,7 +471,7 @@ impl WindowHandle {
                 }
             }
         }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         {
             self.hub
                 .backend
@@ -497,7 +497,7 @@ impl WindowHandle {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn service_budget(&self) -> bool {
         let mut backend = self.hub.backend.borrow_mut();
         backend.service_budget();
@@ -515,7 +515,7 @@ impl WindowHandle {
         self.hub.backend.borrow().startup_pending()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn startup_pending(&self) -> bool {
         false
     }
@@ -525,7 +525,7 @@ impl WindowHandle {
         self.hub.backend.borrow_mut().startup_step();
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn startup_step(&self) {}
 
     fn pipeline_cache(&self) -> Option<Vec<u8>> {
@@ -539,7 +539,7 @@ impl WindowHandle {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn settle_surfaces(&mut self) {}
 
     #[cfg(target_os = "linux")]
@@ -547,12 +547,12 @@ impl WindowHandle {
         false
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn settle_surface(&mut self, surface: SurfaceId) -> bool {
         self.owed_frame_in(surface).is_some()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn owed_frame_in(&self, surface: SurfaceId) -> Option<Duration> {
         self.hub
             .backend
@@ -561,7 +561,7 @@ impl WindowHandle {
             .expect("invariant: a window target's surface lives as long as the target")
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     fn owed_frame_in(&self, _surface: SurfaceId) -> Option<Duration> {
         None
     }
@@ -608,7 +608,7 @@ impl WindowHandle {
                 ("gpu atlas", memory.atlas_resident_bytes),
             ]);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         {
             let memory = backend.memory_breakdown();
             plot_all(&[
@@ -645,7 +645,7 @@ impl WindowHandle {
         }
         #[cfg(windows)]
         let memory = self.hub.backend.borrow().memory_breakdown().ok();
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let memory = Some(self.hub.backend.borrow().memory_breakdown());
         if let Some(memory) = memory {
             eprintln!(
@@ -665,7 +665,7 @@ impl WindowHandle {
         self.generation
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn inject_removal(&self) {
         self.hub.backend.borrow().inject_device_removal();
     }
@@ -839,7 +839,7 @@ impl GpuBackend for WindowHandle {
         self.hub.backend.borrow_mut().wait_for_frame_slot(surface)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
         self.hub
             .backend
@@ -916,12 +916,12 @@ impl WindowTarget {
         self.composition.is_some()
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn composed(&self) -> bool {
         false
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn deliver_composition(&mut self) {}
 
     #[cfg(windows)]
@@ -1270,10 +1270,10 @@ pub(crate) fn refresh_of(hwnd: isize) -> Option<u64> {
         .filter(|nanos| *nanos > 0)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn factory(
     window: WindowId,
-    lease: aqua_shell_appkit::LayerLease,
+    lease: crate::native::platform::shell::LayerLease,
     extent: Extent,
     fonts: SharedFonts,
     runs: SharedRuns,
@@ -1308,7 +1308,7 @@ pub fn factory(
                 .create_layer_surface(
                     target,
                     alpha,
-                    Box::new(super::pacer_appkit::LayerPacer(lease)),
+                    Box::new(super::pacer_apple::LayerPacer(lease)),
                 )
                 .map_err(|e| e.to_string())?;
             hub.backend

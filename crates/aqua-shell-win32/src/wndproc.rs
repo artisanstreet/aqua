@@ -395,6 +395,20 @@ fn raw_mouse(raw: isize, lparam: LPARAM) {
     }
 }
 
+fn report_client_size(hwnd: HWND, raw: isize) {
+    let mut client = RECT::default();
+    let known = unsafe { GetClientRect(hwnd, &mut client) }.is_ok();
+    if known && client.right > 0 && client.bottom > 0 {
+        state::emit(
+            raw,
+            ShellEvent::Resized {
+                width: client.right as u32,
+                height: client.bottom as u32,
+            },
+        );
+    }
+}
+
 fn min_track(hwnd: HWND, raw: isize) -> Option<(i32, i32)> {
     let (min, scale, chrome, kind) =
         state::window(raw, |w| (w.min_logical, w.scale, w.chrome, w.kind))?;
@@ -589,6 +603,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
+            report_client_size(hwnd, raw);
             Some(LRESULT(0))
         }
         WM_DISPLAYCHANGE => {

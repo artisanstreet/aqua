@@ -57,6 +57,12 @@ pub enum Inserted {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Erased {
+    Key,
+    Taken,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     Reconversion,
 }
@@ -556,5 +562,141 @@ impl Session {
         let active = self.active()?;
         let hit = active.document.geometry.hit(map.to_view(screen))?;
         hit.inside.map(|offset| active.to_virtual(offset))
+    }
+
+    pub fn document(&self) -> Option<&ImeDocument> {
+        self.active().map(|active| &active.document)
+    }
+
+    pub fn total_len(&self) -> u32 {
+        self.active().map_or(0, |active| {
+            active.document.total_len + active.marked().map_or(0, Marked::len)
+        })
+    }
+
+    pub fn select(&mut self, range: Utf16Range) {
+        self.with_active((), |session, active| {
+            if let Input::Composing(marked) = &mut active.input {
+                let whole = marked.range();
+                if range.start >= whole.start && range.end <= whole.end {
+                    marked.selected =
+                        Utf16Range::new(range.start - marked.anchor, range.end - marked.anchor);
+                    session
+                        .events
+                        .push(ImeEvent::Composition(Composition::Update {
+                            marked: marked.text.clone(),
+                            cursor: Some(marked.cursor()),
+                        }));
+                    return;
+                }
+            }
+            if let Input::Composing(marked) = std::mem::replace(&mut active.input, Input::Idle) {
+                session.commit(active, marked.anchor, &marked.text);
+            }
+            let range = clamp(&active.document, range);
+            if active.document.selection != range {
+                active.document.selection = range;
+                active.document.selection_reversed = false;
+                session.events.push(ImeEvent::Select {
+                    range,
+                    reversed: false,
+                });
+            }
+        });
+    }
+
+    pub fn erase_backward(&mut self) -> Erased {
+        let shortened = self.active().and_then(Active::marked).map(|marked| {
+            let mut text = marked.text.clone();
+            text.pop();
+            let end = utf16_len(&text);
+            (text, Utf16Range::new(end, end))
+        });
+        match shortened {
+            Some((text, caret)) => {
+                self.set_marked_text(&text, caret, None);
+                Erased::Taken
+            }
+            None => {
+                self.with_active((), |_, active| {
+                    active.input = Input::Idle;
+                    let selection = active.document.selection;
+                    let erased = match selection.is_empty() {
+                        false => selection,
+                        true => {
+                            let before =
+                                Utf16Range::new(active.document.window_start, selection.start);
+                            let width = in_window(&active.document, before)
+                                .and_then(|local| {
+                                    slice(&active.document.text, local).chars().next_back()
+                                })
+                                .map_or(0, |last| last.len_utf16() as u32);
+                            Utf16Range::new(selection.start - width, selection.start)
+                        }
+                    };
+                    replaced(&mut active.document, erased, "");
+                });
+                Erased::Key
+            }
+        }
+    }
+
+    pub fn caret(&self, offset: u32) -> Option<Rect> {
+        let active = self.active()?;
+        let at = active.to_document(offset);
+        active
+            .document
+            .geometry
+            .range_bounds(Utf16Range::new(at, at))
+            .map(|bounds| bounds.rect)
+            .or_else(|| has_area(active.document.area).then_some(active.document.area))
+    }
+
+    pub fn line_rects(&self, range: Utf16Range) -> Vec<Rect> {
+        let Some(active) = self.active() else {
+            return Vec::new();
+        };
+        let range = active.document_range(range);
+        active
+            .document
+            .geometry
+            .lines
+            .iter()
+            .filter_map(|line| {
+                let covered = line
+                    .stops
+                    .iter()
+                    .filter(|stop| (range.start..=range.end).contains(&stop.offset))
+                    .map(|stop| stop.x);
+                let left = covered.clone().reduce(f32::min)?;
+                let right = covered.reduce(f32::max)?;
+                (right > left).then(|| Rect::from_edges(left, line.top, right, line.bottom))
+            })
+            .collect()
+    }
+
+    pub fn nearest(&self, point: Point) -> Option<u32> {
+        let active = self.active()?;
+        let hit = active.document.geometry.hit(point)?;
+        Some(active.to_virtual(hit.nearest))
+    }
+
+    pub fn line_step(&self, offset: u32, lines: i32) -> Option<u32> {
+        let active = self.active()?;
+        let caret = self.caret(offset)?;
+        let geometry = &active.document.geometry;
+        let current = geometry
+            .lines
+            .iter()
+            .position(|line| line.top <= caret.y && caret.y < line.bottom)?;
+        let target = i32::try_from(current).ok()?.checked_add(lines)?;
+        let line = match usize::try_from(target) {
+            Err(_) => return Some(0),
+            Ok(index) => match geometry.lines.get(index) {
+                Some(line) => line,
+                None => return Some(self.total_len()),
+            },
+        };
+        self.nearest(Point::new(caret.x, (line.top + line.bottom) / 2.0))
     }
 }

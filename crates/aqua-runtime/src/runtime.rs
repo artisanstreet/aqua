@@ -20,7 +20,7 @@ use crate::emitter::emit_scene_diff;
 use interaction::TextInteraction;
 
 use aqua_core::{
-    DisplayItem, InputEvent as CoreInputEvent, NodeId, Oklch, Point, Rect, Size, TextRun,
+    DisplayItem, InputEvent as CoreInputEvent, Insets, NodeId, Oklch, Point, Rect, Size, TextRun,
 };
 use aqua_protocol::{
     A11yAction, A11yActionData, A11yActionRequest, A11yNode, DragRegions, FrameReason,
@@ -370,6 +370,8 @@ pub struct Runtime {
     fonts: SharedFonts,
     runs: SharedRuns,
     viewport: Rect,
+    overlay_insets: Insets,
+    overlay_beside: Option<Insets>,
     scale: f32,
     scene_map: HashMap<SceneKey, NodeId>,
     scene_order: Vec<(SceneKey, NodeId)>,
@@ -519,6 +521,8 @@ impl Runtime {
             fonts,
             runs,
             viewport: Rect::ZERO,
+            overlay_insets: Insets::default(),
+            overlay_beside: None,
             scale: 1.0,
             fill_slots: Vec::new(),
             cached_fills_dirty: false,
@@ -887,6 +891,44 @@ impl Runtime {
     }
 
     #[must_use]
+    pub fn overlay_area(&self) -> Rect {
+        self.inside(self.overlay_insets)
+    }
+
+    fn inside(&self, insets: Insets) -> Rect {
+        let Insets {
+            left,
+            right,
+            top,
+            bottom,
+        } = insets;
+        Rect {
+            x: left,
+            y: top,
+            w: (self.viewport.w - left - right).max(0.0),
+            h: (self.viewport.h - top - bottom).max(0.0),
+        }
+    }
+
+    pub fn set_overlay_insets(&mut self, insets: Insets) {
+        self.set_overlay_insets_beside(insets, None);
+    }
+
+    pub fn set_overlay_insets_beside(&mut self, insets: Insets, beside: Option<Insets>) {
+        if insets != self.overlay_insets || beside != self.overlay_beside {
+            self.overlay_insets = insets;
+            self.overlay_beside = beside;
+            self.place_overlay_areas();
+        }
+    }
+
+    fn place_overlay_areas(&mut self) {
+        let area = self.overlay_area();
+        let beside = self.overlay_beside.map(|insets| self.inside(insets));
+        self.host.set_areas(&mut self.tree, area, beside);
+    }
+
+    #[must_use]
     pub fn scale(&self) -> f32 {
         self.scale
     }
@@ -896,6 +938,7 @@ impl Runtime {
         if rect != self.viewport {
             self.viewport = rect;
             self.host.set_viewport(&mut self.tree, rect);
+            self.place_overlay_areas();
         }
         self.scale = scale.max(0.125);
     }
@@ -1173,6 +1216,12 @@ impl Runtime {
         if matches!(event, CoreInputEvent::Focused(false)) {
             self.blur_text_interaction();
         }
+        if matches!(
+            event,
+            CoreInputEvent::PointerDown(..) | CoreInputEvent::Focused(false)
+        ) {
+            self.dismiss_tooltip();
+        }
         if self.host.prepare_input(&mut self.tree, event) {
             self.cancel_text_interaction();
             self.tree.drain_commands();
@@ -1180,11 +1229,6 @@ impl Runtime {
             return true;
         }
         if matches!(
-            event,
-            CoreInputEvent::PointerDown(..) | CoreInputEvent::Focused(false)
-        ) {
-            self.dismiss_tooltip();
-        } else if matches!(
             event,
             CoreInputEvent::KeyDown(key)
                 if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
@@ -3180,13 +3224,14 @@ impl Runtime {
             return;
         }
         let live: HashSet<_> = items.iter().map(|(key, _)| *key).collect();
-        self.scene.remove_batch(self.scene_order.drain(..).filter_map(|(key, id)| {
-            if live.contains(&key) {
-                return None;
-            }
-            self.scene_map.remove(&key);
-            Some(id)
-        }));
+        self.scene
+            .remove_batch(self.scene_order.drain(..).filter_map(|(key, id)| {
+                if live.contains(&key) {
+                    return None;
+                }
+                self.scene_map.remove(&key);
+                Some(id)
+            }));
         let mut ids = Vec::with_capacity(items.len());
         self.scene_order.reserve(items.len());
         for (key, item) in items {

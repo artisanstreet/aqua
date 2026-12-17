@@ -132,8 +132,15 @@ struct PendingFrame {
     changes: Option<Damage>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameSlot {
+    Free,
+    Held,
+}
+
 struct WindowSurface {
     swapchain: Swapchain,
+    slot: FrameSlot,
     kind: SurfaceKind,
     window: aqua_protocol::WindowId,
     damage: DamageTracker,
@@ -262,6 +269,7 @@ fn new_surface(
     };
     Ok(WindowSurface {
         swapchain,
+        slot: FrameSlot::Free,
         kind,
         window,
         damage: DamageTracker::new(2),
@@ -412,6 +420,10 @@ impl WindowBackend {
 
     pub fn generation(&self) -> u32 {
         self.core.as_ref().map(Core::generation).unwrap_or(0)
+    }
+
+    pub const fn incremental_present(&self) -> bool {
+        true
     }
 
     pub fn stats(&self) -> WindowStats {
@@ -863,6 +875,7 @@ impl WindowBackend {
             stages.mark("present_enter");
         }
         let status = entry.swapchain.present(mode, dirty)?;
+        entry.slot = FrameSlot::Free;
         self.stats.last_present_area = match dirty {
             [] => {
                 let (width, height) = entry.swapchain.extent();
@@ -1145,6 +1158,9 @@ impl GpuBackend for WindowBackend {
             .surfaces
             .get_mut(&surface)
             .ok_or(GpuError::UnknownSurface(surface))?;
+        if entry.slot == FrameSlot::Held {
+            return Ok(());
+        }
         let monitor = timing::monitor_of(owner(entry.window, entry.kind));
         entry.clocked = hint == PresentHint::Vsync
             && !entry.half_rate
@@ -1153,6 +1169,7 @@ impl GpuBackend for WindowBackend {
             true => 0,
             false => FRAME_WAIT_MS,
         });
+        entry.slot = FrameSlot::Held;
         Ok(())
     }
 }

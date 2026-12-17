@@ -830,12 +830,7 @@ struct Emitter {
 
 impl Emitter {
     fn written(&self, target: TextureRef) -> bool {
-        target == TextureRef::Surface
-            || self
-                .graph
-                .passes()
-                .iter()
-                .any(|pass| pass.writes.contains(&target))
+        target == TextureRef::Surface || self.graph.has_writer(target)
     }
 
     fn draw(&mut self, kind: PassKind, reads: Vec<TextureRef>, target: TextureRef) {
@@ -987,31 +982,39 @@ impl Emitter {
         if !self.written(layer) {
             return;
         }
-        let instances = tiles
+        let shown: Vec<(BlurMask, Rect)> = tiles
             .iter()
             .filter_map(|tile| {
-                let shown = intersect(tile.bounds, clip)?;
-                Some(ImageInstance {
-                    source: layer,
-                    bounds: context.local(region.rect),
-                    texels: region.extent.bounds(),
-                    radius: 0.0,
-                    opacity: context.opacity,
-                    clip: Some(context.local(shown)),
-                    clip_radius: 0.0,
-                    blend,
-                    linear: Linear2::IDENTITY,
-                    mask: Some(context.image_mask(*tile)),
-                })
+                intersect(tile.bounds, region.rect)?;
+                Some((*tile, intersect(tile.bounds, clip)?))
             })
-            .collect::<Vec<_>>();
-        if instances.is_empty() {
+            .collect();
+        if shown.is_empty() {
             return;
         }
+        let instances = shown
+            .iter()
+            .map(|(tile, shown)| ImageInstance {
+                source: layer,
+                bounds: context.local(region.rect),
+                texels: region.extent.bounds(),
+                radius: 0.0,
+                opacity: context.opacity,
+                clip: Some(context.local(*shown)),
+                clip_radius: 0.0,
+                blend,
+                linear: Linear2::IDENTITY,
+                mask: Some(context.image_mask(*tile)),
+            })
+            .collect();
         self.draw(
             PassKind::Images { instances },
             std::iter::once(layer)
-                .chain(tiles.iter().map(|tile| TextureRef::Persistent(tile.source)))
+                .chain(
+                    shown
+                        .iter()
+                        .map(|(tile, _)| TextureRef::Persistent(tile.source)),
+                )
                 .collect(),
             context.target,
         );

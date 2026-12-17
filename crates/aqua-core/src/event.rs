@@ -81,6 +81,43 @@ pub struct PointerEvent {
     pub buttons: u8,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextPurpose {
+    #[default]
+    Plain,
+    Prose,
+    Email,
+    Username,
+    Phone,
+    OneTimeCode,
+    Password,
+    Url,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditMenu {
+    Reading,
+    Field {
+        selected: bool,
+        filled: bool,
+        secret: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TextExit {
+    Tapped(Point),
+    PulledDown(Point),
+    Dismissed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TouchTarget {
+    Scroll,
+    Drag,
+    Text,
+}
+
 /// Scroll input in logical units (positive y = scroll down).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScrollDelta {

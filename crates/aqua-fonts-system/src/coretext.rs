@@ -3,9 +3,12 @@ use std::path::PathBuf;
 use objc2_core_foundation::{
     CFArray, CFDictionary, CFLocale, CFRange, CFRetained, CFString, CFType, CFURL,
 };
+#[cfg(not(target_os = "macos"))]
+use objc2_core_text::CTFontCollection;
+#[cfg(target_os = "macos")]
+use objc2_core_text::CTFontManagerCopyAvailableFontURLs;
 use objc2_core_text::{
-    kCTFontFamilyNameAttribute, kCTFontURLAttribute, CTFont, CTFontDescriptor,
-    CTFontManagerCopyAvailableFontURLs, CTFontUIFontType,
+    kCTFontFamilyNameAttribute, kCTFontURLAttribute, CTFont, CTFontDescriptor, CTFontUIFontType,
 };
 
 use crate::discovery::{is_font_file, FaceRef};
@@ -13,7 +16,7 @@ use crate::{Generic, Scope};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CoreTextError {
-    #[error("CTFontManagerCopyAvailableFontURLs listed no font files")]
+    #[error("Core Text listed no font files")]
     NoFontFiles,
     #[error("CTFontCreateUIFontForLanguage has no {0} font")]
     NoInterfaceFont(&'static str),
@@ -190,6 +193,25 @@ fn sorted(generic: Generic) -> Result<Vec<FaceRef>, CoreTextError> {
     Ok(faces)
 }
 
+#[cfg(not(target_os = "macos"))]
+fn available_files() -> Vec<PathBuf> {
+    let collection = unsafe { CTFontCollection::from_available_fonts(None) };
+    let descriptors = unsafe { collection.matching_font_descriptors() };
+    let mut files: Vec<PathBuf> = descriptors
+        .iter()
+        .flat_map(|descriptors| elements(descriptors))
+        .filter_map(|element| element.downcast::<CTFontDescriptor>().ok())
+        .filter_map(|descriptor| unsafe { descriptor.attribute(kCTFontURLAttribute) })
+        .filter_map(|url| url.downcast::<CFURL>().ok())
+        .filter_map(|url| url.to_file_path())
+        .filter(|path| is_font_file(path))
+        .collect();
+    files.sort();
+    files.dedup();
+    files
+}
+
+#[cfg(target_os = "macos")]
 fn available_files() -> Vec<PathBuf> {
     let urls = unsafe { CTFontManagerCopyAvailableFontURLs() };
     elements(&urls)

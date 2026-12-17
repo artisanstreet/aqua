@@ -64,7 +64,7 @@ pub fn process_memory() -> std::io::Result<ProcessMemory> {
     status_memory(&std::fs::read_to_string("/proc/self/status")?)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn process_memory() -> std::io::Result<ProcessMemory> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
@@ -154,7 +154,7 @@ fn trim_working_set() {
     };
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn compact_heap() {
     unsafe extern "C" {
         fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
@@ -164,7 +164,7 @@ pub fn compact_heap() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn return_memory_to_os() {
     compact_heap();
 }
@@ -186,14 +186,14 @@ pub fn return_memory_to_os() {
 
 #[cfg(not(any(
     windows,
-    target_os = "macos",
+    target_vendor = "apple",
     all(target_os = "linux", target_env = "gnu")
 )))]
 pub fn compact_heap() {}
 
 #[cfg(not(any(
     windows,
-    target_os = "macos",
+    target_vendor = "apple",
     all(target_os = "linux", target_env = "gnu")
 )))]
 pub fn return_memory_to_os() {}

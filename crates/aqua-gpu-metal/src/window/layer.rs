@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_core_foundation::CGSize;
 use objc2_core_graphics::{kCGColorSpaceSRGB, CGColorSpace};
-use objc2_metal::{MTLDevice, MTLDrawable, MTLPixelFormat, MTLTexture};
+use objc2_metal::{MTLCommandBuffer, MTLDevice, MTLDrawable, MTLPixelFormat, MTLTexture};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer, CATransaction};
 
 use super::pacing::{FrameWait, InFlight, Queue, Screen, PRESENTS_IN_FLIGHT};
@@ -159,6 +159,7 @@ impl Layer {
             raw.setPixelFormat(FORMAT);
             raw.setFramebufferOnly(framebuffer_only);
             raw.setMaximumDrawableCount(DRAWABLES);
+            #[cfg(target_os = "macos")]
             raw.setDisplaySyncEnabled(false);
             raw.setAllowsNextDrawableTimeout(true);
             raw.setPresentsWithTransaction(false);
@@ -246,12 +247,42 @@ impl Layer {
         })
     }
 
-    pub fn watch(&self, drawable: &Drawable) {
-        let feedback = Arc::clone(&self.feedback);
-        let handler = RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
-            feedback.presented(unsafe { shown.as_ref() }.presentedTime());
-        });
+    pub fn present(
+        &self,
+        drawable: &Drawable,
+        command: &ProtocolObject<dyn MTLCommandBuffer>,
+        minimum_duration: f64,
+    ) {
         self.feedback.presenting(drawable.extent());
-        unsafe { drawable.raw.addPresentedHandler(RcBlock::as_ptr(&handler)) };
+        let feedback = Arc::clone(&self.feedback);
+        schedule(drawable, command, minimum_duration, feedback);
     }
+}
+
+#[cfg(not(target_abi = "sim"))]
+fn schedule(
+    drawable: &Drawable,
+    command: &ProtocolObject<dyn MTLCommandBuffer>,
+    minimum_duration: f64,
+    feedback: Arc<Feedback>,
+) {
+    let handler = RcBlock::new(move |shown: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+        feedback.presented(unsafe { shown.as_ref() }.presentedTime());
+    });
+    unsafe { drawable.raw.addPresentedHandler(RcBlock::as_ptr(&handler)) };
+    command.presentDrawable_afterMinimumDuration(drawable.as_drawable(), minimum_duration);
+}
+
+#[cfg(target_abi = "sim")]
+fn schedule(
+    drawable: &Drawable,
+    command: &ProtocolObject<dyn MTLCommandBuffer>,
+    _minimum_duration: f64,
+    feedback: Arc<Feedback>,
+) {
+    let handler = RcBlock::new(move |_: NonNull<ProtocolObject<dyn MTLCommandBuffer>>| {
+        feedback.presented(objc2_quartz_core::CACurrentMediaTime());
+    });
+    unsafe { command.addCompletedHandler(RcBlock::as_ptr(&handler)) };
+    command.presentDrawable(drawable.as_drawable());
 }

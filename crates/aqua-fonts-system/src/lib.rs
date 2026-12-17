@@ -8,17 +8,17 @@ use skrifa::raw::FileRef;
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod coretext;
+mod discovery;
 #[cfg(windows)]
 mod dwrite;
-#[cfg(any(target_os = "macos", windows))]
-#[path = "segment_icu.rs"]
-pub mod segment;
-mod discovery;
 #[cfg(target_os = "linux")]
 mod fontconfig;
 pub mod raster;
+#[cfg(any(target_vendor = "apple", windows))]
+#[path = "segment_icu.rs"]
+pub mod segment;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -45,7 +45,7 @@ pub enum Generic {
     Emoji,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scope {
     Everything,
@@ -62,7 +62,7 @@ impl Generic {
         Generic::Emoji,
     ];
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn fallback_scope(self) -> Scope {
         match self {
             Generic::Emoji => Scope::Preferred,
@@ -165,9 +165,10 @@ struct Record {
 
 pub struct FontDatabase {
     records: Vec<Record>,
+    path_records: HashMap<PathBuf, Vec<usize>>,
     fingerprints: HashMap<ID, Option<FaceFingerprint>>,
     configured: Vec<(Generic, Vec<String>)>,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pending: Option<std::thread::JoinHandle<Self>>,
 }
 
@@ -192,7 +193,7 @@ pub fn default_fallback_index_path() -> Option<PathBuf> {
 
 #[cfg(not(any(
     target_os = "linux",
-    target_os = "macos",
+    target_vendor = "apple",
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 pub fn default_fallback_index_path() -> Option<PathBuf> {
@@ -200,14 +201,14 @@ pub fn default_fallback_index_path() -> Option<PathBuf> {
     Some(base.join("aqua").join("font-fallback.index"))
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub fn default_fallback_index_path() -> Option<PathBuf> {
     let absolute = |name: &str| {
         std::env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let user_cache = if cfg!(target_os = "macos") {
+    let user_cache = if cfg!(target_vendor = "apple") {
         ["Library", "Caches"].iter().collect::<PathBuf>()
     } else {
         PathBuf::from(".cache")
@@ -335,9 +336,10 @@ impl FontDatabase {
     pub fn empty() -> Self {
         Self {
             records: Vec::new(),
+            path_records: HashMap::new(),
             fingerprints: HashMap::new(),
             configured: Vec::new(),
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            #[cfg(any(target_os = "linux", target_vendor = "apple"))]
             pending: None,
         }
     }
@@ -348,7 +350,7 @@ impl FontDatabase {
         database
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub fn prefetch_system(&mut self) {
         if self.pending.is_none() && self.records.is_empty() {
             self.pending = std::thread::Builder::new()
@@ -358,9 +360,9 @@ impl FontDatabase {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
     pub fn load_platform_family(&mut self, family: &str) -> bool {
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let paths = coretext::family_files(family);
         #[cfg(target_os = "linux")]
         let paths = fontconfig::family_files(family);
@@ -368,18 +370,14 @@ impl FontDatabase {
         let paths = dwrite::family_files(family);
         let mut loaded = false;
         for path in paths {
-            let already = self
-                .records
-                .iter()
-                .any(|record| matches!(&record.info.source, Source::File(known) if *known == path));
-            if !already && self.load_file(&path).is_ok() {
+            if !self.path_records.contains_key(&path) && self.load_file(&path).is_ok() {
                 loaded = true;
             }
         }
         loaded
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+    #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
     pub fn load_platform_generic(&mut self, generic: Generic) -> bool {
         #[cfg(windows)]
         {
@@ -392,19 +390,16 @@ impl FontDatabase {
             }
             return loaded;
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
         {
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             let faces = coretext::generic_lead_faces(generic);
             #[cfg(target_os = "linux")]
             let faces = fontconfig::generic_lead_faces(generic);
             let mut loaded = false;
             for face in &faces {
                 let path = face.path();
-                let already = self.records.iter().any(
-                    |record| matches!(&record.info.source, Source::File(known) if known == path),
-                );
-                if !already && self.load_file(path).is_ok() {
+                if !self.path_records.contains_key(path) && self.load_file(path).is_ok() {
                     loaded = true;
                 }
             }
@@ -430,7 +425,7 @@ impl FontDatabase {
     }
 
     pub fn load_system(&mut self) {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         if let Some(worker) = self.pending.take()
             && self.records.is_empty()
             && let Ok(database) = worker.join()
@@ -448,19 +443,23 @@ impl FontDatabase {
             .map(|(generic, faces)| (*generic, self.families_of(faces)))
             .collect();
         self.records.shrink_to_fit();
+        self.path_records.shrink_to_fit();
     }
 
     fn families_of(&self, faces: &[discovery::FaceRef]) -> Vec<String> {
-        let mut by_path: HashMap<&Path, Vec<&FaceInfo>> = HashMap::new();
-        for face in self.faces() {
-            if let Source::File(path) = &face.source {
-                by_path.entry(path.as_path()).or_default().push(face);
-            }
-        }
         let mut names: Vec<String> = Vec::new();
         for face in faces {
-            let in_file = by_path.get(face.path()).map_or(&[][..], Vec::as_slice);
-            let Some(name) = locate(in_file, face).and_then(|info| info.families.first()) else {
+            let in_file: Vec<&FaceInfo> = self
+                .path_records
+                .get(face.path())
+                .map(|indices| {
+                    indices
+                        .iter()
+                        .map(|&index| &self.records[index].info)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let Some(name) = locate(&in_file, face).and_then(|info| info.families.first()) else {
                 continue;
             };
             if !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
@@ -498,7 +497,14 @@ impl FontDatabase {
             Err(_) => Vec::new(),
         };
         for (_, mut info) in faces {
-            info.id = ID(self.records.len() as u32);
+            let record_index = self.records.len();
+            info.id = ID(record_index as u32);
+            if let Source::File(path) = &info.source {
+                self.path_records
+                    .entry(path.clone())
+                    .or_default()
+                    .push(record_index);
+            }
             self.records.push(Record {
                 info,
                 data: make_data(),
@@ -622,10 +628,14 @@ impl FontDatabase {
                 let file = std::fs::File::open(&path).ok()?;
                 let mapped = unsafe { memmap2::Mmap::map(&file) }.ok()?;
                 let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(Mapped(mapped));
-                for record in &mut self.records {
-                    if matches!(&record.data, RecordData::LazyFile(other) if *other == path) {
-                        record.data = RecordData::Loaded(Arc::clone(&shared));
+                if let Some(indices) = self.path_records.get(&path) {
+                    for &record_index in indices {
+                        if let Some(record) = self.records.get_mut(record_index) {
+                            record.data = RecordData::Loaded(Arc::clone(&shared));
+                        }
                     }
+                } else {
+                    self.records[id.0 as usize].data = RecordData::Loaded(Arc::clone(&shared));
                 }
                 shared
             }
@@ -638,4 +648,86 @@ pub fn weight_distance_order(wanted: u16, candidates: &[u16]) -> Vec<u16> {
     let mut ordered = candidates.to_vec();
     ordered.sort_by_key(|candidate| weight_rank(wanted, *candidate));
     ordered
+}
+
+#[cfg(all(test, not(all(target_arch = "wasm32", target_os = "unknown"))))]
+mod tests {
+    use super::*;
+
+    fn build_two_face_ttc(ttf: &[u8]) -> Vec<u8> {
+        let num_tables = u16::from_be_bytes([ttf[4], ttf[5]]) as usize;
+        let dir_size = 12 + num_tables * 16;
+        let ttc_header_size = 20usize;
+        let data_start = ttc_header_size + dir_size * 2;
+        let offset_delta = (data_start - dir_size) as u32;
+
+        let mut shifted_dir = ttf[..dir_size].to_vec();
+        for i in 0..num_tables {
+            let off_pos = 12 + i * 16 + 8;
+            let orig = u32::from_be_bytes([
+                shifted_dir[off_pos],
+                shifted_dir[off_pos + 1],
+                shifted_dir[off_pos + 2],
+                shifted_dir[off_pos + 3],
+            ]);
+            shifted_dir[off_pos..off_pos + 4].copy_from_slice(&(orig + offset_delta).to_be_bytes());
+        }
+
+        let mut out = Vec::with_capacity(data_start + ttf.len() - dir_size);
+        out.extend_from_slice(b"ttcf");
+        out.extend_from_slice(&1u16.to_be_bytes());
+        out.extend_from_slice(&0u16.to_be_bytes());
+        out.extend_from_slice(&2u32.to_be_bytes());
+        out.extend_from_slice(&(ttc_header_size as u32).to_be_bytes());
+        out.extend_from_slice(&((ttc_header_size + dir_size) as u32).to_be_bytes());
+        out.extend_from_slice(&shifted_dir);
+        out.extend_from_slice(&shifted_dir);
+        out.extend_from_slice(&ttf[dir_size..]);
+        out
+    }
+
+    #[test]
+    fn face_bytes_shares_mapping_across_collection_via_path_index() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/spline-sans-variable.ttf");
+        let ttf = std::fs::read(&fixture).expect("fixture font readable");
+        let ttc_bytes = build_two_face_ttc(&ttf);
+
+        let ttc_path = std::env::temp_dir().join(format!(
+            "aqua-fonts-system-ttc-test-{}.ttc",
+            std::process::id()
+        ));
+        std::fs::write(&ttc_path, &ttc_bytes).expect("write temp ttc");
+
+        let mut db = FontDatabase::empty();
+        db.load_file(&ttc_path).expect("load 2-face ttc");
+        db.load_file(&fixture).expect("load separate ttf");
+
+        assert_eq!(db.face_count(), 3);
+        assert_eq!(
+            db.path_records.get(&ttc_path).map(Vec::as_slice),
+            Some(&[0usize, 1usize][..])
+        );
+        assert_eq!(
+            db.path_records.get(&fixture).map(Vec::as_slice),
+            Some(&[2usize][..])
+        );
+
+        let face0 = db.face_bytes(ID(0)).expect("face 0 bytes");
+        assert_eq!(face0.index(), 0);
+
+        // Both faces from the collection share the exact same Arc mapping,
+        // while the unrelated file record remains lazily unloaded.
+        match (&db.records[0].data, &db.records[1].data) {
+            (RecordData::Loaded(a), RecordData::Loaded(b)) => assert!(Arc::ptr_eq(a, b)),
+            _ => panic!("expected both collection faces to be loaded"),
+        }
+        assert!(matches!(db.records[2].data, RecordData::LazyFile(_)));
+
+        let face1 = db.face_bytes(ID(1)).expect("face 1 bytes");
+        assert_eq!(face1.index(), 1);
+        assert_eq!(face0.bytes().as_ptr(), face1.bytes().as_ptr());
+
+        let _ = std::fs::remove_file(&ttc_path);
+    }
 }

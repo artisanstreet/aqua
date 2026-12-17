@@ -4,8 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use aqua_core::{
-    Direction, EditCommand, InputEvent, Key, KeyEvent, Modifiers, Motion, NamedKey, NodeId, Point,
-    PointerButton, Rect,
+    Direction, EditCommand, EditMenu, InputEvent, Key, KeyEvent, Modifiers, Motion, NamedKey,
+    NodeId, Point, PointerButton, Rect, TextExit, TouchTarget,
 };
 use aqua_text::{
     document::{
@@ -1317,6 +1317,7 @@ impl Runtime {
                     .is_some_and(|gesture| gesture.contact == *contact)
                 {
                     self.interaction.gesture = None;
+                    self.interaction.click = None;
                 }
                 false
             }
@@ -1531,6 +1532,55 @@ impl Runtime {
             |tree, target| host.input_allowed(tree, target),
         );
         self.tree.drain_commands();
+    }
+
+    #[must_use]
+    pub fn touch_target(&self, at: Point) -> TouchTarget {
+        let text = hit_test(&self.tree, at)
+            .is_some_and(|node| self.selectable(node) && self.text_node_allowed(node));
+        match (aqua_ui::controls::drags_at(&self.tree, at), text) {
+            (true, _) => TouchTarget::Drag,
+            (false, true) => TouchTarget::Text,
+            (false, false) => TouchTarget::Scroll,
+        }
+    }
+
+    #[must_use]
+    pub fn edit_menu(&self) -> Option<EditMenu> {
+        let field = self
+            .tree
+            .focused()
+            .filter(|node| self.text_node_allowed(*node) && !self.tree.is_disabled(*node))
+            .and_then(|node| match &self.tree.get(node)?.kind {
+                NodeKind::Text(text) => match &text.backing {
+                    TextBacking::Editable(editor) => Some(EditMenu::Field {
+                        selected: editor.selected_text().is_some_and(|text| !text.is_empty()),
+                        filled: !text.text().is_empty(),
+                        secret: text.password,
+                    }),
+                    _ => None,
+                },
+                _ => None,
+            });
+        field.or_else(|| self.selected_text().map(|_| EditMenu::Reading))
+    }
+
+    pub fn leave_text(&mut self, exit: TextExit) -> bool {
+        let Some(editing) = self.tree.focused().filter(|node| {
+            self.tree.get(*node).is_some_and(
+                |record| matches!(&record.kind, NodeKind::Text(text) if text.is_editable()),
+            )
+        }) else {
+            return false;
+        };
+        let leaves = match exit {
+            TextExit::Dismissed => true,
+            TextExit::PulledDown(at) => hit_test(&self.tree, at) != Some(editing),
+            TextExit::Tapped(at) => hit_test(&self.tree, at).is_none_or(|node| {
+                node != editing && aqua_ui::events::activatable_ancestor(&self.tree, node).is_none()
+            }),
+        };
+        leaves && self.tree.set_focused(None)
     }
 
     fn selectable(&self, node: NodeId) -> bool {

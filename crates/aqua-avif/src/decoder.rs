@@ -50,6 +50,9 @@ fn checked(result: Dav1dResult) -> Result<(), AvifError> {
 }
 
 pub(crate) fn open(max_pixels: u64) -> Result<Context, AvifError> {
+    if max_pixels == 0 {
+        return Err(AvifError::TooManyPixels(0));
+    }
     let mut settings = MaybeUninit::<Dav1dSettings>::uninit();
     let settings = unsafe {
         dav1d_default_settings(NonNull::from(&mut settings).cast());

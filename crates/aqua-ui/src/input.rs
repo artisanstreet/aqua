@@ -460,7 +460,7 @@ impl Shortcut {
     pub const fn primary(key: Key) -> Self {
         Self {
             key,
-            modifiers: if cfg!(target_os = "macos") {
+            modifiers: if cfg!(target_vendor = "apple") {
                 Modifiers::LOGO
             } else {
                 Modifiers::CONTROL

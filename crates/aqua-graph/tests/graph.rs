@@ -1,7 +1,7 @@
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::{
-    validate, Extent, FilterParams, GlyphInstance, Pass, PassKind, PlanError, PlanLimits,
-    QuadInstance, RenderGraph, ShaderId, TextureFormat, TextureHandle, TextureRef,
+    validate, Blend, Extent, FilterParams, GlyphInstance, ImageInstance, Pass, PassKind, PlanError,
+    PlanLimits, QuadInstance, RenderGraph, ShaderId, TextureFormat, TextureHandle, TextureRef,
 };
 
 const EXTENT: Extent = Extent {
@@ -94,6 +94,36 @@ fn passes_feeding_nothing_are_culled() {
     assert_eq!(stats.culled_passes, 1);
     assert!(plan.textures.is_empty());
     assert_eq!(plan.passes.len(), 1);
+}
+
+#[test]
+fn an_image_culled_outside_the_target_is_no_longer_read() {
+    let mut graph = graph();
+    let sources = [0, 1].map(|index| TextureRef::Persistent(TextureHandle(index)));
+    let image = |source: TextureRef, x: f32| {
+        let bounds = quad_instance(x).bounds;
+        ImageInstance {
+            source,
+            bounds,
+            texels: bounds,
+            radius: 0.0,
+            opacity: 1.0,
+            clip: None,
+            clip_radius: 0.0,
+            blend: Blend::Over,
+            linear: aqua_graph::Linear2::IDENTITY,
+            mask: None,
+        }
+    };
+    graph.push(Pass::new(
+        PassKind::Images {
+            instances: vec![image(sources[0], 0.0), image(sources[1], 500.0)],
+        },
+        sources.to_vec(),
+        vec![TextureRef::Surface],
+    ));
+    let plan = graph.plan(PlanLimits::default()).unwrap();
+    assert_eq!(plan.passes.last().unwrap().reads, [sources[0]]);
 }
 
 #[test]

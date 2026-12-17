@@ -254,13 +254,14 @@ pub fn compile_wgsl(
                     entry: entry.to_owned(),
                     message: e.to_string(),
                 })?;
-            native_entry = translation.entry_point_names[0]
-                .clone()
-                .map_err(|error| BuildError::Msl {
-                    name: name.into(),
-                    entry: entry.into(),
-                    message: error.to_string(),
-                })?;
+            native_entry =
+                translation.entry_point_names[0]
+                    .clone()
+                    .map_err(|error| BuildError::Msl {
+                        name: name.into(),
+                        entry: entry.into(),
+                        message: error.to_string(),
+                    })?;
             msl_source.into_bytes()
         }
     };

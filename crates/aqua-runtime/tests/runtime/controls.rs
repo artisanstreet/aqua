@@ -473,6 +473,56 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
 }
 
 #[test]
+fn a_press_beside_an_open_tooltip_closes_it_and_still_reaches_its_target() {
+    use crate::support;
+
+    let presses = Rc::new(RefCell::new(0));
+    let counted = presses.clone();
+    let mut runtime = mounted(
+        ui::Container::new()
+            .style(Style::new().axis(Axis::Row))
+            .child(
+                ui::Container::new()
+                    .style(Style::new().width(px(120.0)).height(px(32.0)))
+                    .build()
+                    .tooltip(0.5, || {
+                        ui::Container::new()
+                            .style(Style::new().width(px(200.0)).height(px(40.0)))
+                            .build()
+                    }),
+            )
+            .child(
+                ui::Button::builder()
+                    .style(Style::new().width(px(60.0)).height(px(32.0)))
+                    .on_activate(move || *counted.borrow_mut() += 1)
+                    .build(),
+            )
+            .build(),
+    );
+    let pointer = |x, buttons| PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position: Point::new(x, 8.0),
+        buttons,
+    };
+    runtime.advance_clock(1.0);
+    runtime.handle_input(&InputEvent::PointerMove(pointer(5.0, 0)));
+    support::frame(&mut runtime, 1.6);
+    assert!(!runtime.host().render_plan().is_empty());
+    runtime.handle_input(&InputEvent::PointerMove(pointer(130.0, 0)));
+    runtime.handle_input(&InputEvent::PointerDown(
+        pointer(130.0, 1),
+        PointerButton::Primary,
+    ));
+    runtime.handle_input(&InputEvent::PointerUp(
+        pointer(130.0, 0),
+        PointerButton::Primary,
+    ));
+    assert_eq!(*presses.borrow(), 1);
+    assert!(runtime.host().render_plan().is_empty());
+}
+
+#[test]
 fn keyboard_focus_opens_tooltip_anchored_to_trigger_preserves_focus_callback_and_closes_on_blur() {
     use crate::support;
     use aqua_core::Role;

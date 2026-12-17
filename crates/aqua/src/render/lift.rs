@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use aqua_core::geometry::{Point, Transform2D};
-use aqua_core::hash::FastMap;
 use aqua_core::{DisplayItem, Rect};
 use aqua_scene::{Scene, TextExtent};
 use aqua_transport::LayerKey;
@@ -166,6 +165,33 @@ pub(super) fn layer_key(id: aqua_core::NodeId) -> LayerKey {
 pub(super) struct Lift {
     pub lifted: HashMap<LayerKey, Lifted>,
     pub verdicts: Vec<(LayerKey, Verdict)>,
+    pub has_motion: bool,
+    pub motion_spans: Vec<(usize, usize)>,
+    pub closed_reaches: Vec<(usize, Rect)>,
+    pub covered_positions: Vec<usize>,
+    pub scope_positions: Vec<usize>,
+    pub transform_spans: Vec<(usize, Transform2D)>,
+}
+
+pub(super) fn is_lift_scope(item: &DisplayItem) -> bool {
+    matches!(
+        item,
+        DisplayItem::PushTransform(_)
+            | DisplayItem::PopTransform
+            | DisplayItem::PushClip { .. }
+            | DisplayItem::PushRoundedClip { .. }
+            | DisplayItem::PushPathClip { .. }
+            | DisplayItem::PushContentMask { .. }
+            | DisplayItem::PopClip
+            | DisplayItem::PushOpacity(_)
+            | DisplayItem::PopOpacity
+            | DisplayItem::PushContentBlur { .. }
+            | DisplayItem::PopContentBlur
+            | DisplayItem::PushQuadPulse(_)
+            | DisplayItem::PopQuadPulse
+            | DisplayItem::PushSpin(_)
+            | DisplayItem::PopSpin
+    )
 }
 
 struct Walk {
@@ -173,6 +199,8 @@ struct Walk {
     scopes: Vec<Scope>,
     pulse: Pulse,
     closed: Vec<(LayerKey, Lifted)>,
+    closed_reaches: Vec<(usize, Rect)>,
+    covered_positions: Vec<usize>,
     verdicts: Vec<(LayerKey, Verdict)>,
 }
 
@@ -232,10 +260,14 @@ impl Walk {
         reach: Option<Rect>,
         opacity: f32,
         rounded: usize,
+        close_pos: usize,
     ) {
         let reach = reach.map(|painted| motion.reach(painted));
         match reach.map(|reach| (reach, self.corner(reach, rounded))) {
-            Some((reach, None)) => self.closed.push((key, Lifted { opacity, reach })),
+            Some((reach, None)) => {
+                self.closed.push((key, Lifted { opacity, reach }));
+                self.closed_reaches.push((close_pos, reach));
+            }
             Some((_, Some(rect))) => self.verdicts.push((key, Verdict::Corner(rect))),
             None => self.verdicts.push((key, Verdict::Empty)),
         }
@@ -279,21 +311,27 @@ impl Walk {
         self.scopes.push(scope);
     }
 
-    fn close(&mut self, kind: u8) {
+    fn close(&mut self, kind: u8) -> bool {
         if self.scopes.last().is_some_and(|scope| scope.kind() == kind) {
             let scope = self.scopes.pop();
             if scope == Some(Scope::Transform) {
                 self.worlds.pop();
+                return true;
             }
         }
+        false
     }
 
     fn cover(&mut self, painted: Rect, position: usize) {
         let verdicts = &mut self.verdicts;
+        let covered_positions = &mut self.covered_positions;
         self.closed.retain(|(key, lifted)| {
             let clear = painted.intersect(lifted.reach).is_empty();
             if !clear {
                 verdicts.push((*key, Verdict::Covered(position)));
+                if covered_positions.last() != Some(&position) {
+                    covered_positions.push(position);
+                }
             }
             clear
         });
@@ -310,25 +348,17 @@ fn clear_of_corners(reach: Rect, rect: Rect, radius: f32) -> bool {
     inside && (between_columns || between_rows)
 }
 
-fn painted_bounds(
+pub(super) fn painted_bounds_of(
     item: &DisplayItem,
-    ink: &mut dyn FnMut() -> FastMap<u64, Option<TextExtent>>,
-    extents: &mut Option<FastMap<u64, Option<TextExtent>>>,
+    ink: &mut dyn FnMut(u64) -> Option<TextExtent>,
 ) -> Option<Rect> {
     match item {
         DisplayItem::Text { at, run, .. } => {
-            let extents = extents.get_or_insert_with(&mut *ink);
             let origin = Rect::from_origin_size(
                 aqua_core::geometry::Point::new(at[0], at[1]),
                 aqua_core::geometry::Size::ZERO,
             );
-            Some(
-                extents
-                    .get(&run.id)
-                    .copied()
-                    .flatten()
-                    .map_or(origin, |extent| extent.placed(*at)),
-            )
+            Some(ink(run.id).map_or(origin, |extent| extent.placed(*at)))
         }
         DisplayItem::SvgMask { bounds, .. } | DisplayItem::TransformedSvg { bounds, .. } => {
             Some(*bounds)
@@ -344,20 +374,30 @@ fn painted_bounds(
 
 pub(super) fn liftable_pulses(
     scene: &Scene,
-    ink: &mut dyn FnMut() -> FastMap<u64, Option<TextExtent>>,
+    ink: &mut dyn FnMut(u64) -> Option<TextExtent>,
 ) -> Lift {
     let mut walk = Walk {
         worlds: Vec::new(),
         scopes: Vec::new(),
         pulse: Pulse::Outside,
         closed: Vec::new(),
+        closed_reaches: Vec::new(),
+        covered_positions: Vec::new(),
         verdicts: Vec::new(),
     };
-    let mut extents = None;
+    let mut has_motion = false;
+    let mut motion_spans: Vec<(usize, usize)> = Vec::new();
+    let mut scope_positions: Vec<usize> = Vec::new();
+    let mut transform_spans: Vec<(usize, Transform2D)> = Vec::new();
     for (position, (id, item)) in scene.ordered().enumerate() {
+        if is_lift_scope(item) {
+            scope_positions.push(position);
+        }
         let key = layer_key(id);
         match (walk.pulse, item, Motion::of_push(item)) {
             (Pulse::Outside, _, Some(motion)) => {
+                has_motion = true;
+                motion_spans.push((position, usize::MAX));
                 walk.pulse = walk.start(key, motion);
                 walk.enter_motion(motion);
                 continue;
@@ -376,13 +416,17 @@ pub(super) fn liftable_pulses(
             ) if motion.closed_by(closing) && inner == Inner::default() => {
                 walk.pulse = Pulse::Outside;
                 walk.leave_motion(motion);
-                walk.finish(key, motion, reach, opacity, rounded);
+                if let Some(span) = motion_spans.last_mut() {
+                    span.1 = position;
+                }
+                walk.finish(key, motion, reach, opacity, rounded, position);
                 continue;
             }
             (Pulse::Collecting { .. }, DisplayItem::PushTransform(local), None)
                 if is_translation(local) =>
             {
                 walk.worlds.push(local.then(walk.world()));
+                transform_spans.push((position, walk.world()));
                 walk.open(Scope::Transform);
                 walk.pulse.nest(|inner| inner.translations += 1);
                 continue;
@@ -390,7 +434,9 @@ pub(super) fn liftable_pulses(
             (Pulse::Collecting { inner, .. }, DisplayItem::PopTransform, None)
                 if inner.translations > 0 =>
             {
-                walk.close(Scope::Transform.kind());
+                if walk.close(Scope::Transform.kind()) {
+                    transform_spans.push((position, walk.world()));
+                }
                 walk.pulse.nest(|inner| inner.translations -= 1);
                 continue;
             }
@@ -411,6 +457,9 @@ pub(super) fn liftable_pulses(
             (Pulse::Rejected(motion), closing, None) if motion.closed_by(closing) => {
                 walk.pulse = Pulse::Outside;
                 walk.leave_motion(motion);
+                if let Some(span) = motion_spans.last_mut() {
+                    span.1 = position;
+                }
                 continue;
             }
             (
@@ -425,7 +474,7 @@ pub(super) fn liftable_pulses(
                 held,
                 None,
             ) if motion.holds(held) => {
-                let placed = painted_bounds(held, ink, &mut extents)
+                let placed = painted_bounds_of(held, ink)
                     .map(|bounds| walk.place(bounds).inflate(REACH_MARGIN));
                 walk.pulse = Pulse::Collecting {
                     key,
@@ -449,9 +498,14 @@ pub(super) fn liftable_pulses(
         match item {
             DisplayItem::PushTransform(local) => {
                 walk.worlds.push(local.then(walk.world()));
+                transform_spans.push((position, walk.world()));
                 walk.open(Scope::Transform);
             }
-            DisplayItem::PopTransform => walk.close(Scope::Transform.kind()),
+            DisplayItem::PopTransform => {
+                if walk.close(Scope::Transform.kind()) {
+                    transform_spans.push((position, walk.world()));
+                }
+            }
             DisplayItem::PushClip { bounds, radius } => walk.open(match *radius > 0.0 {
                 true => Scope::Rounded {
                     rect: walk.place(*bounds),
@@ -469,20 +523,30 @@ pub(super) fn liftable_pulses(
             }),
             DisplayItem::PushPathClip { .. } => walk.open(Scope::Path),
             DisplayItem::PushContentMask { .. } => walk.open(Scope::PlainClip),
-            DisplayItem::PopClip => walk.close(Scope::PlainClip.kind()),
+            DisplayItem::PopClip => {
+                walk.close(Scope::PlainClip.kind());
+            }
             DisplayItem::PushOpacity(opacity) => walk.open(Scope::Opacity(*opacity)),
-            DisplayItem::PopOpacity => walk.close(Scope::Opacity(1.0).kind()),
+            DisplayItem::PopOpacity => {
+                walk.close(Scope::Opacity(1.0).kind());
+            }
             DisplayItem::PushContentBlur { .. } => walk.open(Scope::Blur),
-            DisplayItem::PopContentBlur => walk.close(Scope::Blur.kind()),
+            DisplayItem::PopContentBlur => {
+                walk.close(Scope::Blur.kind());
+            }
             _ => {}
         }
         if walk.closed.is_empty() {
             continue;
         }
-        if let Some(bounds) = painted_bounds(item, ink, &mut extents) {
+        if let Some(bounds) = painted_bounds_of(item, ink) {
             let painted = walk.place(bounds);
             walk.cover(painted, position);
         }
+    }
+    if !has_motion {
+        scope_positions.clear();
+        transform_spans.clear();
     }
     let lifted = walk.closed.iter().copied().collect();
     walk.verdicts.extend(
@@ -493,5 +557,11 @@ pub(super) fn liftable_pulses(
     Lift {
         lifted,
         verdicts: walk.verdicts,
+        has_motion,
+        motion_spans,
+        closed_reaches: walk.closed_reaches,
+        covered_positions: walk.covered_positions,
+        scope_positions,
+        transform_spans,
     }
 }

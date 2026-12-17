@@ -4,7 +4,11 @@ use skrifa::MetadataProvider;
 
 pub const OPSZ: skrifa::Tag = skrifa::Tag::new(b"opsz");
 
-const POINTS_PER_PX: f32 = if cfg!(target_os = "macos") { 1.0 } else { 0.75 };
+const POINTS_PER_PX: f32 = if cfg!(target_vendor = "apple") {
+    1.0
+} else {
+    0.75
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OpticalSize {

@@ -60,6 +60,7 @@ mod cases {
             text: text.into(),
             selection: Utf16Range::new(selection.0, selection.1),
             selection_reversed: false,
+            traits: aqua_protocol::ImeTraits::default(),
             area: rect(20.0, 40.0, 280.0, 24.0),
             geometry: ImeGeometry {
                 clip: rect(0.0, 0.0, 320.0, 240.0),

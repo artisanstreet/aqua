@@ -59,10 +59,22 @@ impl Zoom {
     }
 
     #[must_use]
+    pub fn outward_point(self, point: Point) -> Point {
+        let factor = self.narrow();
+        Point::new(point.x * factor, point.y * factor)
+    }
+
+    #[must_use]
     pub fn window_event(self, event: &WindowEvent) -> WindowEvent {
         match event {
             WindowEvent::Resized(id, size) => WindowEvent::Resized(*id, self.inward_size(*size)),
             WindowEvent::ScaleChanged(id, scale) => WindowEvent::ScaleChanged(*id, scale * self.0),
+            WindowEvent::InsetsChanged(id, insets) => {
+                WindowEvent::InsetsChanged(*id, insets.scaled(1.0 / self.0))
+            }
+            WindowEvent::PostureChanged(id, posture) => {
+                WindowEvent::PostureChanged(*id, posture.scaled(1.0 / self.0))
+            }
             WindowEvent::CloseRequested(_)
             | WindowEvent::Focused(..)
             | WindowEvent::Occluded(..)

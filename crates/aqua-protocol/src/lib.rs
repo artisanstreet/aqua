@@ -10,6 +10,7 @@ pub mod ime;
 pub mod machine;
 pub mod material;
 pub mod monitor;
+pub mod posture;
 pub mod prefs;
 pub mod probe;
 pub mod render;
@@ -34,7 +35,7 @@ pub use gpu::{
 };
 pub use ime::{
     ImeBackend, ImeBounds, ImeCommand, ImeDocument, ImeEvent, ImeGeometry, ImeHit, ImeLine,
-    ImeStop, Utf16Range,
+    ImeStop, ImeTraits, Utf16Range,
 };
 pub use machine::{
     first_divergence, replay, Input as RuntimeInput, Machine, Output as RuntimeOutput, Recorded,
@@ -42,6 +43,7 @@ pub use machine::{
 };
 pub use material::MaterialCapability;
 pub use monitor::DisplayInfo;
+pub use posture::{Band, BarEdge, Bend, ControlBar, Fold, Posture};
 pub use render::{
     Feedback, FrameId, GpuEvent, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake,
     SceneDiff,
@@ -53,6 +55,6 @@ pub use shell::{
 };
 pub use time::Instant;
 pub use window::{
-    FrameReason, ObservedWindowState, ThemePreference, Titlebar, WindowError, WindowEvent,
-    WindowId, WindowOptions, WindowRequest,
+    FrameReason, ObservedWindowState, ThemePreference, Titlebar, ViewInsets, WindowError,
+    WindowEvent, WindowId, WindowOptions, WindowRequest,
 };

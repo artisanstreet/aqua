@@ -2,7 +2,7 @@ use aqua_core::{EditingConventions, Modifiers};
 
 #[must_use]
 pub fn conventions() -> EditingConventions {
-    if cfg!(target_os = "macos") {
+    if cfg!(target_vendor = "apple") {
         EditingConventions::Mac
     } else {
         EditingConventions::Pc

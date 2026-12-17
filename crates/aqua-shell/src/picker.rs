@@ -81,10 +81,12 @@ impl DialogRequest {
         self
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn validated(&self) -> Result<DialogKind, DialogError> {
         self.kind.ok_or(DialogError::NoKind)
     }
 
+    #[cfg(not(target_os = "ios"))]
     fn apply_to_async(&self, mut dialog: rfd::AsyncFileDialog) -> rfd::AsyncFileDialog {
         if let Some(title) = &self.title {
             dialog = dialog.set_title(title);
@@ -102,7 +104,7 @@ impl DialogRequest {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios")))]
 impl DialogRequest {
     fn apply_to(&self, mut dialog: rfd::FileDialog) -> rfd::FileDialog {
         if let Some(t) = &self.title {

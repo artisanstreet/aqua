@@ -11,7 +11,7 @@ aqua-graph = { path = "../aqua-graph" }
 aqua-protocol = { path = "../aqua-protocol" }
 bytemuck = { version = "1", features = ["derive"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(target_vendor = "apple")'.dependencies]
 aqua-shaders = { path = "../aqua-shaders" }
 thiserror = "2"
 block2 = "0.6.2"
@@ -27,6 +27,7 @@ objc2-core-graphics = { version = "0.3.2", default-features = false, features = 
   "CGColorSpace",
 ] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = [
+  "CABase",
   "std",
   "objc2-core-foundation",
   "objc2-core-graphics",

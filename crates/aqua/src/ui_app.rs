@@ -414,6 +414,22 @@ impl Application for UiApp {
         self.slot(id).map(|slot| slot.runtime.cursor())
     }
 
+    fn touch_target(&self, id: AquaWindowId, at: aqua_core::Point) -> aqua_core::TouchTarget {
+        self.slot(id)
+            .map_or(aqua_core::TouchTarget::Scroll, |slot| {
+                slot.runtime.touch_target(at)
+            })
+    }
+
+    fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {
+        self.slot(id).and_then(|slot| slot.runtime.edit_menu())
+    }
+
+    fn leave_text(&mut self, id: AquaWindowId, exit: aqua_core::TextExit) -> bool {
+        self.slot_mut(id)
+            .is_some_and(|slot| slot.runtime.leave_text(exit))
+    }
+
     fn a11y_nodes_for(
         &self,
         id: AquaWindowId,

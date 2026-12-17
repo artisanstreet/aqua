@@ -1,0 +1,313 @@
+use std::cell::{Cell, OnceCell, RefCell};
+
+use aqua_core::{EditMenu, Point};
+use aqua_protocol::WindowId;
+use aqua_shell_apple::looping::callback_done;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
+use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_foundation::{MainThreadMarker, NSArray, NSObjectProtocol, NSSet};
+use objc2_quartz_core::CAMetalLayer;
+use objc2_ui_kit::{
+    UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionDelegate, UIEvent,
+    UIHoverGestureRecognizer, UIInteraction, UIPanGestureRecognizer, UIPress, UIPressesEvent,
+    UIResponder, UIResponderStandardEditActions, UIScrollTypeMask, UITouch, UITraitCollection,
+    UIView,
+};
+
+use crate::input::{keyboard, pointer, touch};
+use crate::state::SharedAccess;
+
+const MENU_CLEARANCE: f64 = 22.0;
+
+pub(crate) struct Ivars {
+    window: WindowId,
+    contacts: RefCell<Vec<u64>>,
+    edit_menu: Cell<Option<(Point, EditMenu)>>,
+    menu_interaction: OnceCell<Retained<UIEditMenuInteraction>>,
+}
+
+define_class!(
+    #[unsafe(super(UIView, UIResponder, objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AquaView"]
+    #[ivars = Ivars]
+    pub(crate) struct AquaView;
+
+    unsafe impl NSObjectProtocol for AquaView {}
+
+    impl AquaView {
+        #[unsafe(method(layerClass))]
+        fn layer_class() -> &'static AnyClass {
+            CAMetalLayer::class()
+        }
+
+        #[unsafe(method(canBecomeFirstResponder))]
+        fn can_become_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(layoutSubviews))]
+        fn layout_subviews(&self) {
+            let _: () = unsafe { msg_send![super(self), layoutSubviews] };
+            crate::window::refresh_metrics(self.id());
+            crate::insets::safe_area(self.id(), self);
+            crate::posture::refresh(self.id(), self);
+            callback_done();
+        }
+
+        #[unsafe(method(safeAreaInsetsDidChange))]
+        fn safe_area_changed(&self) {
+            let _: () = unsafe { msg_send![super(self), safeAreaInsetsDidChange] };
+            crate::insets::safe_area(self.id(), self);
+            crate::posture::refresh(self.id(), self);
+            callback_done();
+        }
+
+        #[unsafe(method(traitCollectionDidChange:))]
+        fn traits_changed(&self, previous: Option<&UITraitCollection>) {
+            let _: () = unsafe { msg_send![super(self), traitCollectionDidChange: previous] };
+            crate::prefs::changed();
+            callback_done();
+        }
+
+        #[unsafe(method(touchesBegan:withEvent:))]
+        fn touches_began(&self, touches: &NSSet<UITouch>, event: Option<&UIEvent>) {
+            touch::began(self, touches, event);
+            callback_done();
+        }
+
+        #[unsafe(method(touchesMoved:withEvent:))]
+        fn touches_moved(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+            touch::moved(self, touches);
+            callback_done();
+        }
+
+        #[unsafe(method(touchesEnded:withEvent:))]
+        fn touches_ended(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+            touch::ended(self, touches);
+            callback_done();
+        }
+
+        #[unsafe(method(touchesCancelled:withEvent:))]
+        fn touches_cancelled(&self, touches: &NSSet<UITouch>, _event: Option<&UIEvent>) {
+            touch::cancelled(self, touches);
+            callback_done();
+        }
+
+        #[unsafe(method(pressesBegan:withEvent:))]
+        fn presses_began(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let unclaimed = keyboard::began(self.id(), presses, keyboard::Typing::App);
+            if !unclaimed.is_empty() {
+                let _: () =
+                    unsafe { msg_send![super(self), pressesBegan: &*unclaimed, withEvent: event] };
+            }
+            callback_done();
+        }
+
+        #[unsafe(method(pressesEnded:withEvent:))]
+        fn presses_ended(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let unclaimed = keyboard::ended(self.id(), presses);
+            if !unclaimed.is_empty() {
+                let _: () =
+                    unsafe { msg_send![super(self), pressesEnded: &*unclaimed, withEvent: event] };
+            }
+            callback_done();
+        }
+
+        #[unsafe(method(pressesCancelled:withEvent:))]
+        fn presses_cancelled(&self, presses: &NSSet<UIPress>, event: Option<&UIPressesEvent>) {
+            let unclaimed = keyboard::ended(self.id(), presses);
+            if !unclaimed.is_empty() {
+                let _: () = unsafe {
+                    msg_send![super(self), pressesCancelled: &*unclaimed, withEvent: event]
+                };
+            }
+            callback_done();
+        }
+
+        #[unsafe(method(hovered:))]
+        fn hovered(&self, recognizer: &UIHoverGestureRecognizer) {
+            pointer::hovered(self, recognizer);
+            callback_done();
+        }
+
+        #[unsafe(method(scrolled:))]
+        fn scrolled(&self, recognizer: &UIPanGestureRecognizer) {
+            pointer::scrolled(self, recognizer);
+            callback_done();
+        }
+
+        #[unsafe(method(isAccessibilityElement))]
+        fn is_accessibility_element(&self) -> bool {
+            self.access().is_some_and(|access| access.is_element())
+        }
+
+        #[unsafe(method_id(accessibilityElements))]
+        fn accessibility_elements(&self) -> Option<Retained<NSArray>> {
+            self.access().and_then(|access| unsafe {
+                Retained::retain(access.elements().cast::<NSArray>())
+            })
+        }
+
+        #[unsafe(method_id(accessibilityHitTest:withEvent:))]
+        fn accessibility_hit_test(
+            &self,
+            point: CGPoint,
+            _event: Option<&UIEvent>,
+        ) -> Option<Retained<AnyObject>> {
+            self.access().and_then(|access| unsafe {
+                Retained::retain(access.hit_test((point.x, point.y)).cast::<AnyObject>())
+            })
+        }
+
+        #[unsafe(method(canPerformAction:withSender:))]
+        fn can_perform(&self, action: Sel, _sender: Option<&AnyObject>) -> bool {
+            self.ivars()
+                .edit_menu
+                .get()
+                .is_some_and(|(_, menu)| offers(menu, action))
+        }
+    }
+
+    unsafe impl UIResponderStandardEditActions for AquaView {
+        #[unsafe(method(copy:))]
+        fn copy_selection(&self, _sender: Option<&AnyObject>) {
+            self.shortcut('c');
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut_selection(&self, _sender: Option<&AnyObject>) {
+            self.shortcut('x');
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste_clipboard(&self, _sender: Option<&AnyObject>) {
+            self.shortcut('v');
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            let Some((at, EditMenu::Field { filled, secret, .. })) = self.ivars().edit_menu.get()
+            else {
+                return;
+            };
+            crate::window::select_text(self.id());
+            self.show_edit_menu(
+                at,
+                EditMenu::Field {
+                    selected: true,
+                    filled,
+                    secret,
+                },
+            );
+        }
+    }
+
+    unsafe impl UIEditMenuInteractionDelegate for AquaView {
+        #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
+        fn menu_target(
+            &self,
+            _interaction: &UIEditMenuInteraction,
+            configuration: &UIEditMenuConfiguration,
+        ) -> CGRect {
+            let at = configuration.sourcePoint();
+            CGRect::new(
+                CGPoint::new(at.x, at.y - MENU_CLEARANCE),
+                CGSize::new(1.0, MENU_CLEARANCE * 2.0),
+            )
+        }
+    }
+);
+
+fn offers(menu: EditMenu, action: Sel) -> bool {
+    match menu {
+        EditMenu::Reading => action == sel!(copy:),
+        EditMenu::Field {
+            selected,
+            filled,
+            secret,
+        } => {
+            let taking = action == sel!(copy:) || action == sel!(cut:);
+            (taking && selected && !secret)
+                || (action == sel!(paste:) && crate::clipboard::can_paste())
+                || (action == sel!(selectAll:) && filled && !selected)
+        }
+    }
+}
+
+impl AquaView {
+    pub(crate) fn new(mtm: MainThreadMarker, id: WindowId, frame: CGRect) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            window: id,
+            contacts: RefCell::default(),
+            edit_menu: Cell::new(None),
+            menu_interaction: OnceCell::new(),
+        });
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+
+    pub(crate) fn id(&self) -> WindowId {
+        self.ivars().window
+    }
+
+    pub(crate) fn contacts(&self) -> &RefCell<Vec<u64>> {
+        &self.ivars().contacts
+    }
+
+    fn shortcut(&self, letter: char) {
+        keyboard::shortcut(self.id(), letter);
+        callback_done();
+    }
+
+    pub(crate) fn show_edit_menu(&self, at: Point, menu: EditMenu) {
+        self.ivars().edit_menu.set(Some((at, menu)));
+        let interaction = self.ivars().menu_interaction.get_or_init(|| {
+            let mtm = MainThreadMarker::from(self);
+            let interaction = UIEditMenuInteraction::initWithDelegate(
+                UIEditMenuInteraction::alloc(mtm),
+                Some(ProtocolObject::from_ref(self)),
+            );
+            let attached: &ProtocolObject<dyn UIInteraction> =
+                ProtocolObject::from_ref(&*interaction);
+            self.addInteraction(attached);
+            interaction
+        });
+        let configuration = unsafe {
+            UIEditMenuConfiguration::configurationWithIdentifier_sourcePoint(
+                None,
+                CGPoint::new(f64::from(at.x), f64::from(at.y)),
+                MainThreadMarker::from(self),
+            )
+        };
+        interaction.presentEditMenuWithConfiguration(&configuration);
+    }
+
+    fn access(&self) -> Option<SharedAccess> {
+        crate::state::window(self.id(), |window| window.access.clone()).flatten()
+    }
+
+    pub(crate) fn attach_pointer_input(&self) {
+        let mtm = MainThreadMarker::from(self);
+        let hover = unsafe {
+            UIHoverGestureRecognizer::initWithTarget_action(
+                UIHoverGestureRecognizer::alloc(mtm),
+                Some(self),
+                Some(sel!(hovered:)),
+            )
+        };
+        hover.setCancelsTouchesInView(false);
+        self.addGestureRecognizer(&hover);
+        let scroll = unsafe {
+            UIPanGestureRecognizer::initWithTarget_action(
+                UIPanGestureRecognizer::alloc(mtm),
+                Some(self),
+                Some(sel!(scrolled:)),
+            )
+        };
+        scroll.setAllowedScrollTypesMask(UIScrollTypeMask::All);
+        scroll.setAllowedTouchTypes(&NSArray::new());
+        self.addGestureRecognizer(&scroll);
+    }
+}

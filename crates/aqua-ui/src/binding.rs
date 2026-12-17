@@ -1457,6 +1457,7 @@ impl View {
                                             live_tc.selection_source.clone();
                                         fresh_tc.wrap = live_tc.wrap;
                                         fresh_tc.password = live_tc.password;
+                                        fresh_tc.purpose = live_tc.purpose;
                                         fresh_tc.placeholder = live_tc.placeholder.clone();
                                     }
                                 }

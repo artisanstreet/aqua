@@ -4,7 +4,7 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
-    AppKit,
+    Native,
     Waker,
     Timer,
     LiveResize,
@@ -14,7 +14,7 @@ pub enum Source {
 impl Source {
     fn label(self) -> String {
         match self {
-            Source::AppKit => "loop:appkit".into(),
+            Source::Native => "loop:native".into(),
             Source::Waker => "loop:waker".into(),
             Source::Timer => "loop:timer".into(),
             Source::LiveResize => "loop:live-resize".into(),

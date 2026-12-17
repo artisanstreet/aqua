@@ -780,6 +780,72 @@ impl Walk {
     }
 }
 
+struct LiftCache {
+    wanted: bool,
+    revision: u64,
+    struct_version: u64,
+    has_motion: bool,
+    motion_spans: Vec<(usize, usize)>,
+    closed_reaches: Vec<(usize, Rect)>,
+    covered_positions: Vec<usize>,
+    scope_positions: Vec<usize>,
+    transform_spans: Vec<(usize, aqua_core::geometry::Transform2D)>,
+}
+
+impl LiftCache {
+    fn world_at(&self, position: usize) -> aqua_core::geometry::Transform2D {
+        let idx = self.transform_spans.partition_point(|&(p, _)| p <= position);
+        idx.checked_sub(1)
+            .map_or(aqua_core::geometry::Transform2D::IDENTITY, |i| {
+                self.transform_spans[i].1
+            })
+    }
+
+    fn can_skip(&self, scene: &Scene, runs: &SharedRuns, dirty: &[usize]) -> bool {
+        if !self.has_motion {
+            return dirty.iter().all(|&pos| {
+                scene.item_at(pos).is_some_and(|(_, item)| {
+                    !matches!(
+                        item,
+                        DisplayItem::PushQuadPulse(_) | DisplayItem::PushSpin(_)
+                    )
+                })
+            });
+        }
+        let mut ink = super::damage::InkCache::new(runs);
+        for &pos in dirty {
+            let Some((_, item)) = scene.item_at(pos) else {
+                return false;
+            };
+            if super::lift::is_lift_scope(item) || self.scope_positions.binary_search(&pos).is_ok()
+            {
+                return false;
+            }
+            if self
+                .motion_spans
+                .iter()
+                .any(|&(start, end)| pos >= start && pos <= end)
+            {
+                return false;
+            }
+            if self.covered_positions.binary_search(&pos).is_ok() {
+                return false;
+            }
+            if let Some(bounds) = super::lift::painted_bounds_of(item, &mut |id| ink.get(id)) {
+                let painted = super::damage::transformed(bounds, self.world_at(pos));
+                if self
+                    .closed_reaches
+                    .iter()
+                    .any(|&(close_pos, reach)| pos > close_pos && !painted.intersect(reach).is_empty())
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
 pub struct Lowering {
     fonts: SharedFonts,
     runs: SharedRuns,
@@ -829,7 +895,7 @@ pub struct Lowering {
     diag_seen: FastMap<aqua_core::NodeId, u64>,
     lift_pulses: bool,
     liftable: HashMap<LayerKey, super::lift::Lifted>,
-    lift_key: Option<Option<u64>>,
+    lift_cache: Option<LiftCache>,
     layers: Vec<MotionLayer>,
     shimmer_cache: Option<(u64, Size, f32, Option<Rect>, u64)>,
     reduced_motion: bool,
@@ -1057,7 +1123,7 @@ impl Lowering {
             diag_seen: FastMap::default(),
             lift_pulses: false,
             liftable: HashMap::new(),
-            lift_key: None,
+            lift_cache: None,
             layers: Vec::new(),
             shimmer_cache: None,
             reduced_motion: false,
@@ -1074,7 +1140,7 @@ impl Lowering {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
             self.shimmer_cache = None;
-            self.lift_key = None;
+            self.lift_cache = None;
             self.spans.clear();
         }
     }
@@ -1214,43 +1280,77 @@ impl Lowering {
 
     fn refresh_lift(&mut self, scene: &Scene) {
         let wanted = !self.reduced_motion && self.lift_pulses && self.transition.is_none();
-        let key = wanted.then(|| scene.revision());
-        if self.lift_key == Some(key) {
+        let revision = scene.revision();
+        let struct_version = scene.struct_version();
+        if let Some(cache) = self.lift_cache.as_mut()
+            && cache.wanted == wanted
+        {
+            if !wanted || cache.revision == revision {
+                return;
+            }
+            if cache.struct_version == struct_version {
+                let mut dirty = Vec::new();
+                if scene.changed_since(cache.revision, |pos| dirty.push(pos)) {
+                    dirty.sort_unstable();
+                    dirty.dedup();
+                    if cache.can_skip(scene, &self.runs, &dirty) {
+                        cache.revision = revision;
+                        return;
+                    }
+                }
+            }
+        }
+        if !wanted {
+            self.liftable.clear();
+            self.lift_cache = Some(LiftCache {
+                wanted: false,
+                revision,
+                struct_version,
+                has_motion: false,
+                motion_spans: Vec::new(),
+                closed_reaches: Vec::new(),
+                covered_positions: Vec::new(),
+                scope_positions: Vec::new(),
+                transform_spans: Vec::new(),
+            });
             return;
         }
-        self.lift_key = Some(key);
-        self.liftable = match wanted {
-            true => {
-                let runs = self.runs.clone();
-                let lift = super::lift::liftable_pulses(scene, &mut || {
-                    super::damage::ink_extents(scene, &runs)
-                });
-                crate::profile::note(|| {
-                    let named = |position: usize| {
-                        scene
-                            .item_at(position)
-                            .map_or("gone", |(_, item)| kind_name(item))
+        let mut ink = super::damage::InkCache::new(&self.runs);
+        let lift = super::lift::liftable_pulses(scene, &mut |run_id| ink.get(run_id));
+        crate::profile::note(|| {
+            let named = |position: usize| {
+                scene
+                    .item_at(position)
+                    .map_or("gone", |(_, item)| kind_name(item))
+            };
+            let verdicts: Vec<String> = lift
+                .verdicts
+                .iter()
+                .map(|(key, verdict)| {
+                    let reason = match verdict {
+                        super::lift::Verdict::Holds(at) => format!("holds {}", named(*at)),
+                        super::lift::Verdict::Covered(at) => {
+                            format!("covered by {}", named(*at))
+                        }
+                        other => format!("{other:?}"),
                     };
-                    let verdicts: Vec<String> = lift
-                        .verdicts
-                        .iter()
-                        .map(|(key, verdict)| {
-                            let reason = match verdict {
-                                super::lift::Verdict::Holds(at) => format!("holds {}", named(*at)),
-                                super::lift::Verdict::Covered(at) => {
-                                    format!("covered by {}", named(*at))
-                                }
-                                other => format!("{other:?}"),
-                            };
-                            format!("{}:{} {reason}", key.index, key.generation)
-                        })
-                        .collect();
-                    format!("lift={verdicts:?}")
-                });
-                lift.lifted
-            }
-            false => HashMap::new(),
-        };
+                    format!("{}:{} {reason}", key.index, key.generation)
+                })
+                .collect();
+            format!("lift={verdicts:?}")
+        });
+        self.liftable = lift.lifted;
+        self.lift_cache = Some(LiftCache {
+            wanted: true,
+            revision,
+            struct_version,
+            has_motion: lift.has_motion,
+            motion_spans: lift.motion_spans,
+            closed_reaches: lift.closed_reaches,
+            covered_positions: lift.covered_positions,
+            scope_positions: lift.scope_positions,
+            transform_spans: lift.transform_spans,
+        });
     }
 
     pub fn set_cull(&mut self, region: Option<Rect>) {
@@ -1871,7 +1971,7 @@ impl Lowering {
                 }
             },
         };
-        let entry = self.spans.get(id)?;
+        let entry = self.spans.get_mut(id)?;
         let current = {
             let guard = self.runs.lock();
             entry.laid.iter().all(|(run, laid)| {
@@ -1897,6 +1997,9 @@ impl Lowering {
         self.path_keys_now.extend(entry.paths.iter().copied());
         if !walk.recordings.is_empty() {
             walk.laid.extend(entry.laid.iter().cloned());
+        }
+        if dirty.is_empty() {
+            entry.revision = scene.revision();
         }
         self.span_replays += 1;
         Some(close)
@@ -4251,5 +4354,147 @@ mod reduced_motion_tests {
         assert!(live_report_t0.shimmering);
         assert!(live_report_t1.animated());
         assert_ne!(live_t0, live_t1);
+    }
+}
+
+#[cfg(test)]
+mod span_revision_tests {
+    use super::*;
+    use aqua_core::geometry::{CornerRadii, Insets, Rect};
+    use aqua_core::{NodeId, Oklch, Size, Transform2D};
+    use aqua_protocol::Instant;
+    use aqua_scene::Scene;
+
+    fn test_quad(x: f32, y: f32, shade: u8) -> DisplayItem {
+        DisplayItem::Quad {
+            bounds: Rect {
+                x,
+                y,
+                w: 16.0,
+                h: 12.0,
+            },
+            corners: CornerRadii::uniform(2.0),
+            fill: Oklch::from_srgb8(shade, 40, 90, 1.0),
+            border_widths: Insets::uniform(1.0),
+            border_color: Oklch::from_srgb8(200, 200, 200, 1.0),
+            dashed: false,
+        }
+    }
+
+    fn build_span_scene(span_count: usize, items_per_span: usize) -> (Scene, NodeId, Vec<(NodeId, Vec<NodeId>)>) {
+        let mut scene = Scene::new();
+        let active = scene.insert(test_quad(0.0, 0.0, 1));
+        let mut spans = Vec::with_capacity(span_count);
+        for s in 0..span_count {
+            let open = scene.insert(DisplayItem::PushTransform(Transform2D::translate(
+                (s % 16) as f32 * 24.0,
+                20.0 + (s / 16) as f32 * 20.0,
+            )));
+            let mut items = Vec::with_capacity(items_per_span);
+            for i in 0..items_per_span {
+                items.push(scene.insert(test_quad(i as f32 * 2.0, 0.0, (i as u8).wrapping_mul(9))));
+            }
+            scene.insert(DisplayItem::PopTransform);
+            spans.push((open, items));
+        }
+        (scene, active, spans)
+    }
+
+    #[test]
+    fn clean_replay_advances_revision_and_avoids_wraparound_misses() {
+        let (mut scene, active, spans) = build_span_scene(8, 20);
+        let size = Size::new(800.0, 600.0);
+        let mut lowering = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+
+        let (cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(cmds);
+        let initial_rev = scene.revision();
+        for &(open, _) in &spans {
+            let entry = lowering.spans.get(open).expect("span cached");
+            assert_eq!(entry.revision, initial_rev);
+        }
+
+        let total_edits = 4_200usize;
+        for step in 1..=total_edits {
+            scene.update(active, test_quad(0.0, 0.0, (step % 250) as u8));
+            let replays_before = lowering.span_replays();
+            let (cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+            lowering.retain_frame(cmds);
+            assert_eq!(
+                lowering.span_replays(),
+                replays_before + spans.len() as u64,
+                "step {step} should replay all unmodified spans"
+            );
+        }
+
+        assert_eq!(
+            lowering.span_misses[6], 0,
+            "unmodified spans must not suffer change-log wraparound misses"
+        );
+        let final_rev = scene.revision();
+        for &(open, _) in &spans {
+            let entry = lowering.spans.get(open).expect("span still cached");
+            assert_eq!(entry.revision, final_rev);
+        }
+
+        let mut fresh = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+        let (expected, _, _) = fresh.commands(&scene, size, 1.0, Instant::ZERO);
+        let (actual, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn patched_replay_preserves_entry_revision_for_subsequent_frames() {
+        let (mut scene, active, spans) = build_span_scene(2, 20);
+        let (patched_span, ref patched_items) = spans[0];
+        let (clean_span, _) = spans[1];
+        let target_leaf = patched_items[5];
+        let size = Size::new(800.0, 600.0);
+        let mut lowering = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+
+        // Record initial spans
+        let (cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(cmds);
+        let recorded_rev = scene.revision();
+        assert_eq!(lowering.spans.get(patched_span).unwrap().revision, recorded_rev);
+        assert_eq!(lowering.spans.get(clean_span).unwrap().revision, recorded_rev);
+
+        // Mutate one leaf inside patched_span; clean_span stays clean
+        scene.update(target_leaf, test_quad(10.0, 4.0, 240));
+        let (patched_cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(patched_cmds.clone());
+
+        assert_eq!(
+            lowering.spans.get(patched_span).unwrap().revision,
+            recorded_rev,
+            "patched replay must keep original entry.revision"
+        );
+        assert_eq!(
+            lowering.spans.get(clean_span).unwrap().revision,
+            scene.revision(),
+            "clean replay must advance entry.revision"
+        );
+
+        let mut fresh = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+        let (expected, _, _) = fresh.commands(&scene, size, 1.0, Instant::ZERO);
+        assert_eq!(patched_cmds, expected);
+
+        // On the next frame, an unrelated edit occurs; patched_span must still detect
+        // target_leaf as dirty and must not replay stale unpatched commands.
+        scene.update(active, test_quad(0.0, 0.0, 99));
+        let (next_cmds, _, _) = lowering.commands(&scene, size, 1.0, Instant::ZERO);
+        lowering.retain_frame(next_cmds.clone());
+        assert_eq!(
+            lowering.spans.get(patched_span).unwrap().revision,
+            recorded_rev
+        );
+        assert_eq!(
+            lowering.spans.get(clean_span).unwrap().revision,
+            scene.revision()
+        );
+
+        let mut fresh2 = Lowering::new(SharedFonts::new_lazy(), SharedRuns::new());
+        let (expected2, _, _) = fresh2.commands(&scene, size, 1.0, Instant::ZERO);
+        assert_eq!(next_cmds, expected2);
     }
 }

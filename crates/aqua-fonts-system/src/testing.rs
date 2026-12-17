@@ -382,7 +382,7 @@ impl Drop for FontconfigFixture {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub mod core_text {
     use std::path::PathBuf;
 

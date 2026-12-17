@@ -222,6 +222,7 @@ pub struct TextContent {
     pub wrap: bool,
     /// Password masking (masked bullets for measure/display).
     pub password: bool,
+    pub purpose: aqua_core::TextPurpose,
     /// Placeholder hint shown when an editable node is empty. Display-only:
     /// committed text stays empty, caret/selection indexes are unaffected,
     /// and the placeholder never enters input copy/submit paths. Ignored for
@@ -338,6 +339,7 @@ impl TextContent {
             selection: None,
             wrap: false,
             password: false,
+            purpose: aqua_core::TextPurpose::Plain,
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
@@ -381,6 +383,7 @@ impl TextContent {
             selection: None,
             wrap: multiline,
             password: false,
+            purpose: aqua_core::TextPurpose::Plain,
             placeholder: String::new(),
             overflow: None,
             placeholder_color: None,
@@ -1456,6 +1459,7 @@ pub struct UiTree {
     content: HashMap<RawId, Size>,
     /// Currently focused node.
     focused: Option<NodeId>,
+    hidden_focus: Option<NodeId>,
     pub(crate) focus_generation: u64,
     pub(crate) pending_keyboard_activation: Option<(NodeId, u64)>,
     /// Pending binding commands, drained before layout. Shared cloneably
@@ -1608,6 +1612,7 @@ impl UiTree {
             tmap: Default::default(),
             content: HashMap::new(),
             focused: None,
+            hidden_focus: None,
             focus_generation: 0,
             pending_keyboard_activation: None,
             sink: CommandSink::new(),
@@ -1950,6 +1955,7 @@ impl UiTree {
         }) {
             return false;
         }
+        self.hidden_focus = None;
         let previous = self.focused;
         if previous == id {
             return true;
@@ -2012,13 +2018,30 @@ impl UiTree {
         }
         record.semantics = semantics;
         self.bump_semantics_version();
-        if self
-            .focused
-            .is_some_and(|focused| self.is_access_hidden(focused))
-        {
-            let _ = self.set_focused(None);
-        }
+        self.follow_hidden_focus();
         true
+    }
+
+    fn follow_hidden_focus(&mut self) {
+        if let Some(focused) = self.focused {
+            if self.is_access_hidden(focused) {
+                self.set_focused(None);
+                self.hidden_focus = Some(focused);
+            }
+            return;
+        }
+        let Some(node) = self
+            .hidden_focus
+            .filter(|node| !self.is_access_hidden(*node))
+        else {
+            return;
+        };
+        self.hidden_focus = None;
+        if !self.set_focused(Some(node)) {
+            self.focused = Some(node);
+            self.focus_generation = self.focus_generation.wrapping_add(1);
+            self.queue_interaction_focus(None, self.focused);
+        }
     }
 
     pub fn add_described_by(&mut self, node: NodeId, target: NodeId) -> bool {
@@ -2058,13 +2081,7 @@ impl UiTree {
         if changed {
             self.content_version += 1;
             self.invalidate_fill_changes();
-            if hidden
-                && self
-                    .focused
-                    .is_some_and(|focused| self.is_access_hidden(focused))
-            {
-                let _ = self.set_focused(None);
-            }
+            self.follow_hidden_focus();
         }
     }
 
@@ -2449,7 +2466,14 @@ impl UiTree {
                     }
                 }),
                 active_descendant: node_active_descendant,
-                described_by: self.described_by.get(&id).into_iter().flatten().copied().filter(|target| visible_set.contains(target)).collect(),
+                described_by: self
+                    .described_by
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|target| visible_set.contains(target))
+                    .collect(),
             });
         }
         out
@@ -3289,6 +3313,7 @@ impl UiTree {
                             cur.selectable = t.selectable;
                             cur.wrap = t.wrap;
                             cur.password = t.password;
+                            cur.purpose = t.purpose;
                             cur.placeholder = t.placeholder;
                             cur.overflow = t.overflow;
                             cur.placeholder_color = t.placeholder_color;
@@ -3684,6 +3709,9 @@ impl UiTree {
         if self.focused == Some(n) {
             self.focused = focus_fallback;
         }
+        if self.hidden_focus == Some(n) {
+            self.hidden_focus = focus_fallback;
+        }
         if !self.modal_scopes.is_empty() {
             self.modal_scopes.retain(|scope| scope.node != n);
         }
@@ -3825,6 +3853,12 @@ impl UiTree {
             && !self.nodes.contains(focused.raw())
         {
             self.focused = Some(parent);
+        }
+        if self
+            .hidden_focus
+            .is_some_and(|node| !self.nodes.contains(node.raw()))
+        {
+            self.hidden_focus = Some(parent);
         }
         if !self.press_captures.is_empty() {
             self.press_captures

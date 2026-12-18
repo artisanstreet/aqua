@@ -387,3 +387,39 @@ fn focused_checkbox_tracks_theme_changes_without_covering_its_label() {
         assert!(tree.emit_scene().iter().any(|(id, item)| *id == control && matches!(item, DisplayItem::Rect {bounds, border_color, ..} if *bounds == indicator.inflate(ring.width) && *border_color == ring.color)));
     }
 }
+
+#[test]
+fn focus_resting_on_a_plain_container_paints_no_ring() {
+    let runtime = Runtime::new();
+    let mut tree = UiTree::new();
+    let mut view = View::new(runtime.create_scope(), tree.command_sink());
+    let control = || {
+        Container::new()
+            .style(Style::new().width(px(120.0)).height(px(32.0)))
+            .build()
+            .focusable(true)
+    };
+    let root = Container::new().child(control()).child(control()).build();
+    let container = view.set_content(&mut tree, vec![root]).unwrap()[0];
+    tree.drain_commands();
+    tree.compute_layout(Size::new(300.0, 200.0), &NaiveMeasurer)
+        .unwrap();
+    let children = tree.get(container).unwrap().children.clone();
+    let (blurred, removed) = (children[0], children[1]);
+
+    dispatch_tab(&mut tree);
+    assert_eq!(tree.focused(), Some(blurred));
+    assert!(has_theme_ring(&tree.emit_scene(), blurred, false));
+    tree.set_focusable(blurred, false);
+    tree.drain_commands();
+    assert_eq!(tree.focused(), Some(container));
+    assert!(!has_theme_ring(&tree.emit_scene(), container, false));
+
+    assert!(tree.set_focused(Some(removed)));
+    tree.drain_commands();
+    assert!(has_theme_ring(&tree.emit_scene(), removed, false));
+    tree.remove(removed);
+    tree.drain_commands();
+    assert_eq!(tree.focused(), Some(container));
+    assert!(!has_theme_ring(&tree.emit_scene(), container, false));
+}

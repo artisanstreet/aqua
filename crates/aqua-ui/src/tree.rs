@@ -6083,7 +6083,7 @@ impl UiTree {
                 crate::style::FocusRing::Custom(ring) => {
                     emit_ring(out, rect, corners, paint.radius, ring);
                 }
-                crate::style::FocusRing::Auto if self.is_focus_visible(id) => {
+                crate::style::FocusRing::Auto if rec.focusable && self.is_focus_visible(id) => {
                     let ring = self.control_theme.focus_ring();
                     let (bounds, radius, corners) = if self
                         .control_skins

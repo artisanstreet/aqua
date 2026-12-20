@@ -142,6 +142,7 @@ dependencies = [
  "async-io",
  "futures-lite",
  "image",
+ "js-sys",
  "objc2 0.6.5",
  "raw-window-handle",
  "rustix",

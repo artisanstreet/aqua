@@ -1,4 +1,5 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::chrome::DragRegions;
@@ -6,12 +7,26 @@ use aqua_protocol::monitor::DisplayInfo;
 use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge};
 use web_sys::{HtmlCanvasElement, Window};
 
+use super::Viewport;
 use crate::native_window::NativeWindow;
+
+pub(super) struct Surface {
+    pub(super) viewport: Cell<Viewport>,
+}
+
+impl Surface {
+    pub(super) fn new(viewport: Viewport) -> Self {
+        Self {
+            viewport: Cell::new(viewport),
+        }
+    }
+}
 
 pub(super) struct BrowserWindow {
     browser: Window,
     canvas: HtmlCanvasElement,
     tab: RefCell<TabTitle>,
+    surface: Rc<Surface>,
 }
 
 #[derive(Default)]
@@ -30,11 +45,17 @@ impl TabTitle {
 }
 
 impl BrowserWindow {
-    pub(super) fn new(browser: Window, canvas: HtmlCanvasElement, title: String) -> Self {
+    pub(super) fn new(
+        browser: Window,
+        canvas: HtmlCanvasElement,
+        title: String,
+        surface: Rc<Surface>,
+    ) -> Self {
         let window = Self {
             browser,
             canvas,
             tab: RefCell::new(TabTitle { title, unread: 0 }),
+            surface,
         };
         window.publish_title();
         window
@@ -72,11 +93,12 @@ pub(super) const fn css_cursor(cursor: CursorIcon) -> &'static str {
 
 impl NativeWindow for BrowserWindow {
     fn scale(&self) -> f64 {
-        self.browser.device_pixel_ratio().max(1.0)
+        self.surface.viewport.get().scale
     }
 
     fn inner_size(&self) -> (u32, u32) {
-        (self.canvas.width(), self.canvas.height())
+        let physical = self.surface.viewport.get().physical;
+        (physical.width, physical.height)
     }
 
     fn set_title(&self, title: &str) {

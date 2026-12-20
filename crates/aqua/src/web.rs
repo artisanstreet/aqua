@@ -6,11 +6,13 @@ use aqua_core::{
     InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
     PointerKind, ScrollDelta,
 };
+use aqua_graph::Extent;
 use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
     AddEventListenerOptions, Event, EventTarget, FocusEvent, FocusOptions, HtmlCanvasElement,
-    KeyboardEvent, WheelEvent, Window,
+    KeyboardEvent, ResizeObserver, ResizeObserverBoxOptions, ResizeObserverEntry,
+    ResizeObserverOptions, WheelEvent, Window,
 };
 
 use crate::render::lower::Lowering;
@@ -26,11 +28,19 @@ mod window;
 
 use access::{DomMirror, MirrorHandle};
 use renderer::Renderer;
-use viewport::{Density, Viewport};
+use viewport::{Measurement, Viewport};
+use window::Surface;
 
 pub struct BrowserApp<A: Application> {
     state: Rc<RefCell<State<A>>>,
     listeners: Vec<Listener>,
+    observer: Option<Observer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ObservedBox {
+    css: LogicalSize,
+    device: Option<Extent>,
 }
 
 type Animation = Closure<dyn FnMut(f64)>;
@@ -42,46 +52,67 @@ struct State<A> {
     app: A,
     id: AquaWindowId,
     viewport: Viewport,
+    observed: Option<ObservedBox>,
+    max_extent: u32,
+    surface: Rc<Surface>,
     callback: Option<Animation>,
     pending: Option<i32>,
     mirror: MirrorHandle,
 }
 
-impl Viewport {
-    fn measure(browser: &Window, canvas: &HtmlCanvasElement, density: Density) -> Self {
-        let logical = LogicalSize::new(
-            canvas.client_width().max(1) as f64,
-            canvas.client_height().max(1) as f64,
-        );
-        Self::new(logical, browser.device_pixel_ratio(), density)
-    }
-
-    fn apply(self, canvas: &HtmlCanvasElement) {
-        canvas.set_width(self.physical.width);
-        canvas.set_height(self.physical.height);
-    }
+fn measure_canvas(
+    browser: &Window,
+    canvas: &HtmlCanvasElement,
+    observed: Option<ObservedBox>,
+    max_extent: u32,
+) -> Viewport {
+    let observed = observed.unwrap_or_else(|| {
+        let rect = canvas.get_bounding_client_rect();
+        ObservedBox {
+            css: LogicalSize::new(rect.width(), rect.height()),
+            device: None,
+        }
+    });
+    let pinch = browser
+        .visual_viewport()
+        .map_or(1.0, |visual| visual.scale());
+    Viewport::fit(Measurement {
+        css: observed.css,
+        ratio: browser.device_pixel_ratio(),
+        pinch,
+        device: observed.device,
+        max_extent,
+    })
 }
 
 impl<A: Application> State<A> {
-    fn tick(&mut self) {
-        let next = Viewport::measure(&self.browser, &self.canvas, self.viewport.density);
-        if next != self.viewport {
-            next.apply(&self.canvas);
-            if self.viewport.scale != next.scale {
-                self.aqua.dispatch_window_event(
-                    &mut self.app,
-                    self.id,
-                    &WindowEvent::ScaleChanged(self.id, next.scale),
-                );
-            }
+    fn remeasure(&mut self) {
+        let next = measure_canvas(&self.browser, &self.canvas, self.observed, self.max_extent);
+        self.resize(next);
+    }
+
+    fn resize(&mut self, next: Viewport) {
+        if next == self.viewport {
+            return;
+        }
+        if self.viewport.scale != next.scale {
             self.aqua.dispatch_window_event(
                 &mut self.app,
                 self.id,
-                &WindowEvent::Resized(self.id, next.logical),
+                &WindowEvent::ScaleChanged(self.id, next.scale),
             );
-            self.viewport = next;
-            prefs::sync_preferences(self);
         }
+        self.aqua.dispatch_window_event(
+            &mut self.app,
+            self.id,
+            &WindowEvent::Resized(self.id, next.logical),
+        );
+        self.viewport = next;
+        self.surface.viewport.set(next);
+        prefs::sync_preferences(self);
+    }
+
+    fn tick(&mut self) {
         self.mirror.clear_click_suppression();
         self.aqua.pump_inbox(&mut self.app);
         self.aqua.drain_access_actions(&mut self.app, self.id);
@@ -132,17 +163,20 @@ impl<A: Application + 'static> BrowserApp<A> {
             web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
         canvas.set_tab_index(-1);
         canvas.set_attribute("aria-hidden", "true")?;
-        let viewport = Viewport::measure(&browser, &canvas, Density::Logical);
+        let max_extent = 16384;
+        let viewport = measure_canvas(&browser, &canvas, None, max_extent);
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
         aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard::default()));
+        let surface = Rc::new(Surface::new(viewport));
         aqua.add_native_window(
             observed,
             Rc::new(window::BrowserWindow::new(
                 browser.clone(),
                 canvas.clone(),
                 title,
+                surface.clone(),
             )),
             NativeChrome { min_size: None },
         );
@@ -157,12 +191,19 @@ impl<A: Application + 'static> BrowserApp<A> {
             app,
             id,
             viewport,
+            observed: None,
+            max_extent,
+            surface,
             callback: None,
             pending: None,
             mirror: mirror_handle,
         }));
         let listeners = input_listeners(&state)?;
-        Ok(Self { state, listeners })
+        Ok(Self {
+            state,
+            listeners,
+            observer: None,
+        })
     }
 
     pub fn tick_for_test(&self) {
@@ -180,6 +221,7 @@ impl<A: Application + 'static> BrowserApp<A> {
 impl<A: Application> Drop for BrowserApp<A> {
     fn drop(&mut self) {
         self.listeners.clear();
+        self.observer = None;
         let mut state = self.state.borrow_mut();
         if let Some(id) = state.pending.take()
             && let Err(error) = state.browser.cancel_animation_frame(id)
@@ -196,12 +238,16 @@ pub struct PreparedCanvas {
     renderer: Renderer,
 }
 
+const GUARANTEED_EXTENT: u32 = 8192;
+
 pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValue> {
     let browser =
         web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
     canvas.set_tab_index(-1);
     canvas.set_attribute("aria-hidden", "true")?;
-    let (viewport, renderer) = Renderer::prepare(&browser, &canvas).await?;
+    let guaranteed = measure_canvas(&browser, &canvas, None, GUARANTEED_EXTENT);
+    let renderer = Renderer::prepare(&canvas, guaranteed).await?;
+    let viewport = measure_canvas(&browser, &canvas, None, renderer.max_extent());
     Ok(PreparedCanvas {
         browser,
         canvas,
@@ -236,12 +282,14 @@ impl PreparedCanvas {
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
         aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard::default()));
+        let surface = Rc::new(Surface::new(viewport));
         aqua.add_native_window(
             observed,
             Rc::new(window::BrowserWindow::new(
                 browser.clone(),
                 canvas.clone(),
                 title,
+                surface.clone(),
             )),
             NativeChrome { min_size: None },
         );
@@ -251,6 +299,7 @@ impl PreparedCanvas {
         aqua.set_preferences(initial_prefs.clone());
         let reduced_motion = aqua.motion_reduced();
         let fonts = aqua.fonts().clone();
+        let max_extent = renderer.max_extent();
         let runs = aqua.runs().clone();
         let extent = viewport.physical;
         let attached = aqua.attach_render(
@@ -285,12 +334,17 @@ impl PreparedCanvas {
             app,
             id,
             viewport,
+            observed: None,
+            max_extent,
+            surface,
             callback: None,
             pending: None,
             mirror: mirror_handle,
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
+        listeners.extend(viewport_listeners(&state)?);
+        let observer = Observer::install(&state)?;
         let weak = Rc::downgrade(&state);
         let mut running = state.borrow_mut();
         running.callback = Some(Closure::new(move |_time: f64| {
@@ -305,7 +359,103 @@ impl PreparedCanvas {
         }));
         running.schedule()?;
         drop(running);
-        Ok(BrowserApp { state, listeners })
+        Ok(BrowserApp {
+            state,
+            listeners,
+            observer: Some(observer),
+        })
+    }
+}
+
+fn viewport_listeners<A: Application + 'static>(
+    state: &Rc<RefCell<State<A>>>,
+) -> Result<Vec<Listener>, JsValue> {
+    let browser = state.borrow().browser.clone();
+    let mut listeners = vec![Listener::install(
+        &browser,
+        "resize",
+        state,
+        |state, _event: Event| state.remeasure(),
+    )?];
+    if let Some(visual) = browser.visual_viewport() {
+        listeners.push(Listener::install(
+            &visual,
+            "resize",
+            state,
+            |state, _event: Event| state.remeasure(),
+        )?);
+    }
+    Ok(listeners)
+}
+
+struct Observer {
+    observer: ResizeObserver,
+    _callback: Closure<dyn FnMut(js_sys::Array)>,
+}
+
+fn observed_box(entry: &ResizeObserverEntry) -> ObservedBox {
+    let rect = entry.content_rect();
+    let device = js_sys::Reflect::get(entry, &JsValue::from_str("devicePixelContentBoxSize"))
+        .ok()
+        .filter(|sizes| !sizes.is_undefined())
+        .map(|sizes| js_sys::Array::from(&sizes))
+        .and_then(|sizes| sizes.get(0).dyn_into::<web_sys::ResizeObserverSize>().ok())
+        .map(|size| {
+            Extent::new(
+                size.inline_size().round() as u32,
+                size.block_size().round() as u32,
+            )
+        });
+    ObservedBox {
+        css: LogicalSize::new(rect.width(), rect.height()),
+        device,
+    }
+}
+
+fn device_pixel_boxes() -> bool {
+    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("ResizeObserverEntry"))
+        .and_then(|entry| js_sys::Reflect::get(&entry, &JsValue::from_str("prototype")))
+        .and_then(|prototype| {
+            js_sys::Reflect::has(&prototype, &JsValue::from_str("devicePixelContentBoxSize"))
+        })
+        .is_ok_and(|supported| supported)
+}
+
+impl Observer {
+    fn install<A: Application + 'static>(state: &Rc<RefCell<State<A>>>) -> Result<Self, JsValue> {
+        let weak = Rc::downgrade(state);
+        let callback: Closure<dyn FnMut(js_sys::Array)> =
+            Closure::new(move |entries: js_sys::Array| {
+                let Some(state) = weak.upgrade() else {
+                    return;
+                };
+                let entry = entries
+                    .iter()
+                    .rev()
+                    .find_map(|entry| entry.dyn_into::<ResizeObserverEntry>().ok())
+                    .expect("invariant: a resize observation carries the canvas entry");
+                let mut state = state.borrow_mut();
+                state.observed = Some(observed_box(&entry));
+                state.remeasure();
+            });
+        let observer = ResizeObserver::new(callback.as_ref().unchecked_ref())?;
+        let canvas = state.borrow().canvas.clone();
+        let options = ResizeObserverOptions::new();
+        options.set_box(match device_pixel_boxes() {
+            true => ResizeObserverBoxOptions::DevicePixelContentBox,
+            false => ResizeObserverBoxOptions::ContentBox,
+        });
+        observer.observe_with_options(canvas.as_ref(), &options);
+        Ok(Self {
+            observer,
+            _callback: callback,
+        })
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        self.observer.disconnect();
     }
 }
 

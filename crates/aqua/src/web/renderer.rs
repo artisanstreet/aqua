@@ -1,11 +1,11 @@
 use aqua_gpu_ref::{raster::to_straight_rgba8, RefBackend};
 use aqua_gpu_webgpu::WebGpu;
 use aqua_graph::Extent;
-use aqua_protocol::{GpuError, SurfaceId};
+use aqua_protocol::{GpuBackend, GpuError, SurfaceId};
 use wasm_bindgen::{Clamped, JsCast, JsValue};
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData, Window};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
-use super::{js_error, Density, Viewport};
+use super::{js_error, Viewport};
 use crate::render::{
     host::{FrameTarget, GpuFrames},
     link::RenderContext,
@@ -19,35 +19,38 @@ pub(super) enum Renderer {
 
 impl Renderer {
     pub(super) async fn prepare(
-        browser: &Window,
         canvas: &HtmlCanvasElement,
-    ) -> Result<(Viewport, Self), JsValue> {
+        viewport: Viewport,
+    ) -> Result<Self, JsValue> {
         match WebGpu::new(canvas.clone()).await {
             Ok(mut gpu) => {
-                let viewport = Viewport::measure(browser, canvas, Density::Device);
-                viewport.apply(canvas);
                 let surface = gpu.attach_canvas(viewport.physical).map_err(js_error)?;
-                Ok((viewport, Self::WebGpu(Box::new(gpu), surface)))
+                Ok(Self::WebGpu(Box::new(gpu), surface))
             }
             Err(error) => {
                 web_sys::console::warn_2(
                     &JsValue::from_str("Aqua is using software rendering"),
                     &js_error(error),
                 );
-                let viewport = Viewport::measure(browser, canvas, Density::Logical);
-                viewport.apply(canvas);
                 let context = canvas
                     .get_context("2d")?
                     .ok_or_else(|| JsValue::from_str("Aqua requires a WebGPU or 2D canvas"))?
                     .dyn_into::<CanvasRenderingContext2d>()?;
+                let target = canvas.clone();
                 let mut gpu = RefBackend::new();
                 let surface = gpu
                     .create_presented_surface(viewport.physical, move |layer| {
+                        let width = layer.width as u32;
+                        let height = layer.height as u32;
+                        if target.width() != width || target.height() != height {
+                            target.set_width(width);
+                            target.set_height(height);
+                        }
                         let rgba = to_straight_rgba8(layer);
                         let image = ImageData::new_with_u8_clamped_array_and_sh(
                             Clamped(&rgba),
-                            layer.width as u32,
-                            layer.height as u32,
+                            width,
+                            height,
                         )
                         .map_err(canvas_error)?;
                         context
@@ -55,8 +58,15 @@ impl Renderer {
                             .map_err(canvas_error)
                     })
                     .map_err(js_error)?;
-                Ok((viewport, Self::Software(Box::new(gpu), surface)))
+                Ok(Self::Software(Box::new(gpu), surface))
             }
+        }
+    }
+
+    pub(super) fn max_extent(&self) -> u32 {
+        match self {
+            Self::WebGpu(gpu, _) => gpu.capabilities().max_texture_extent,
+            Self::Software(gpu, _) => gpu.capabilities().max_texture_extent,
         }
     }
 

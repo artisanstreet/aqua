@@ -361,7 +361,7 @@ impl UiTree {
                     .copied()
             {
                 let mut style = self.get(fill).unwrap().style.clone();
-                style.width = Length::Pct(fraction * 100.0);
+                style.width = crate::style::Extent::Length(Length::Pct(fraction * 100.0));
                 self.set_style(fill, style);
             }
             let mut semantics = self.get(node).unwrap().semantics.clone();

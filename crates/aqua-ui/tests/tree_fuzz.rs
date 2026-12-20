@@ -40,8 +40,8 @@ fn spec(key: u32, exit: bool, depth: u32, rng: &mut Lcg) -> NodeSpec {
         NodeKind::Box(BoxContent::new(paint.clone())),
         LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(60.0),
-            height: Length::Px(20.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(60.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(20.0)),
             ..LayoutStyle::default()
         },
     )
@@ -63,8 +63,8 @@ fn run(seed: u64) {
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(400.0),
-            height: Length::Px(400.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(400.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(400.0)),
             ..LayoutStyle::default()
         },
     ));

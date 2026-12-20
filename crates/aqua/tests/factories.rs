@@ -163,7 +163,7 @@ fn app_config_window_style_factories_compose() {
     let composed = Style::compose(&[style]);
     assert_eq!(
         composed.resolve_layout().width,
-        aqua_ui::style::Length::Px(120.0)
+        aqua::style::Extent::Length(aqua_ui::style::Length::Px(120.0))
     );
 }
 

@@ -69,8 +69,8 @@ fn snapshot_tracks_drag_and_excluded_portal_does_not_block_drop() {
         Some(preview),
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         },
     );

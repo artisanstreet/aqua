@@ -209,7 +209,7 @@ fn layout_reuse_survives_eviction_and_out_of_band_changes() {
     assert_eq!(tree.rect(ids[0]).unwrap().w, 15.0);
     assert_eq!(tree.rect(ids[1]).unwrap().w, 11.0);
     let mut changed = tree.get(ids[0]).unwrap().style.clone();
-    changed.width = aqua_ui::style::Length::Px(100.0);
+    changed.width = aqua_ui::style::Extent::Length(aqua_ui::style::Length::Px(100.0));
     tree.set_style(ids[0], changed);
     tree.compute_layout(Size::new(4000.0, 10.0), &NaiveMeasurer)
         .unwrap();

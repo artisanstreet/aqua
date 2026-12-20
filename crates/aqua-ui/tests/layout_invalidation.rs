@@ -9,8 +9,8 @@ const VIEWPORT: Size = Size { w: 200.0, h: 200.0 };
 
 fn sized(width: f32) -> LayoutStyle {
     LayoutStyle {
-        width: Length::Px(width),
-        height: Length::Px(10.0),
+        width: aqua_ui::style::Extent::Length(Length::Px(width)),
+        height: aqua_ui::style::Extent::Length(Length::Px(10.0)),
         ..LayoutStyle::default()
     }
 }
@@ -54,8 +54,8 @@ fn text_tree() -> (UiTree, NodeId) {
     let mut tree = UiTree::new();
     let root = tree.mount_spec(
         box_spec(LayoutStyle {
-            width: Length::Px(200.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..LayoutStyle::default()
         })
         .child(NodeSpec::new(
@@ -70,8 +70,8 @@ fn text_tree() -> (UiTree, NodeId) {
 #[test]
 fn absolute_boxes_reflow_their_contents_without_revisiting_siblings() {
     let panel = LayoutStyle {
-        width: Length::Px(125.35),
-        height: Length::Px(43.65),
+        width: aqua_ui::style::Extent::Length(Length::Px(125.35)),
+        height: aqua_ui::style::Extent::Length(Length::Px(43.65)),
         absolute: Some(aqua_style::Absolute {
             left: Some(17.35),
             top: Some(8.75),
@@ -109,7 +109,7 @@ fn absolute_boxes_reflow_their_contents_without_revisiting_siblings() {
     assert_eq!(local, bounds(&tree));
 
     let flexible = LayoutStyle {
-        width: Length::Auto,
+        width: aqua_ui::style::Extent::Length(Length::Auto),
         ..panel
     };
     assert!(tree.set_text(text, "small"));

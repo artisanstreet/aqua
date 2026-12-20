@@ -3,14 +3,14 @@ use aqua_layout::editor::{
     round_half_toward_zero, round_stroke_to_device_pixel, snap_absolute_bounds, snap_absolute_pair,
     snap_measured_size_to_device_pixels, to_taffy,
 };
-use aqua_style::{LayoutStyle, Length};
+use aqua_style::{Extent, LayoutStyle, Length};
 use taffy::style::LengthPercentage;
 
 #[test]
 fn editor_style_scales_absolute_lengths_and_preserves_percentages() {
     let style = LayoutStyle {
-        width: Length::Pct(50.0),
-        height: Length::Px(1.0),
+        width: Extent::Length(Length::Pct(50.0)),
+        height: Extent::Length(Length::Px(1.0)),
         gap: 3.0,
         ..LayoutStyle::default()
     };
@@ -67,11 +67,11 @@ fn encoded_proportionally_snaps_padding_on_auto_axes() {
     assert_eq!(padding.right, LengthPercentage::length(7.0 - left));
     assert_eq!(padding.top, LengthPercentage::length(6.5));
     assert_eq!(padding.bottom, LengthPercentage::length(6.5));
-    style.width = Length::Px(100.0);
+    style.width = Extent::Length(Length::Px(100.0));
     let padding = to_taffy(&style, 1.0).padding;
     assert_eq!(padding.left, LengthPercentage::length(2.0));
     assert_eq!(padding.right, LengthPercentage::length(5.0));
-    style.width = Length::Auto;
+    style.width = Extent::Length(Length::Auto);
     style.padding.top = 6.75;
     style.padding.bottom = 6.75;
     let padding = to_taffy(&style, 2.0).padding;

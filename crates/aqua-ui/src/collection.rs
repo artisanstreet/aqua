@@ -511,7 +511,7 @@ fn check_cell_styles(styles: &[Style]) -> Result<(), CollectionError> {
                 .into(),
         ));
     }
-    if resolved.width != Length::Auto
+    if resolved.width != crate::style::Extent::Length(Length::Auto)
         || resolved.min_width != Length::Auto
         || resolved.max_width != Length::Auto
         || resolved.flex_grow != 0.0

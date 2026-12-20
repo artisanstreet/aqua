@@ -57,8 +57,8 @@ impl Row {
             ..Paint::default()
         };
         let style = LayoutStyle {
-            width: Length::Px(self.width),
-            height: Length::Px(30.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(self.width)),
+            height: aqua_ui::style::Extent::Length(Length::Px(30.0)),
             ..LayoutStyle::default()
         };
         let mut spec =
@@ -84,8 +84,8 @@ impl Harness {
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
                 axis: Axis::Column,
-                width: Length::Px(400.0),
-                height: Length::Px(400.0),
+                width: aqua_ui::style::Extent::Length(Length::Px(400.0)),
+                height: aqua_ui::style::Extent::Length(Length::Px(400.0)),
                 ..LayoutStyle::default()
             },
         ));

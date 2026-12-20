@@ -1,6 +1,6 @@
 use aqua_core::Insets;
 use aqua_layout::mapping::{dimension, to_taffy};
-use aqua_style::{px, Axis, LayoutStyle, Length, Style};
+use aqua_style::{px, Axis, Extent, LayoutStyle, Length, Style};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{Dimension, Display, FlexDirection};
 
@@ -9,7 +9,7 @@ fn flex_row_maps_to_taffy() {
     let style = LayoutStyle {
         axis: Axis::Row,
         gap: 8.0,
-        width: Length::Px(100.0),
+        width: Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
     let mapped = to_taffy(&style);
@@ -48,4 +48,151 @@ fn resolved_style_maps_through_taffy() {
     assert_eq!(mapped.flex_direction, FlexDirection::Column);
     assert_eq!(mapped.size.width, Dimension::length(100.0));
     assert_eq!(mapped.size.height, Dimension::length(50.0));
+}
+
+struct Laid {
+    tree: taffy::TaffyTree<f32>,
+    root: taffy::NodeId,
+    children: Vec<taffy::NodeId>,
+}
+
+impl Laid {
+    fn with_text(parent: &LayoutStyle, children: &[(LayoutStyle, f32)]) -> Self {
+        let mut tree: taffy::TaffyTree<f32> = taffy::TaffyTree::new();
+        let children: Vec<_> = children
+            .iter()
+            .map(|(style, words)| tree.new_leaf_with_context(to_taffy(style), *words).unwrap())
+            .collect();
+        let root = tree.new_with_children(to_taffy(parent), &children).unwrap();
+        Self {
+            tree,
+            root,
+            children,
+        }
+    }
+
+    fn compute(mut self, width: f32, height: f32) -> Self {
+        self.tree
+            .compute_layout_with_measure(
+                self.root,
+                taffy::geometry::Size {
+                    width: taffy::style::AvailableSpace::Definite(width),
+                    height: taffy::style::AvailableSpace::Definite(height),
+                },
+                |input, _, words, style| {
+                    let count = words.map_or(0.0, |words| *words);
+                    taffy::compute_leaf_layout(
+                        input,
+                        style,
+                        |_, _| 0.0,
+                        |known, available| {
+                            let word: f32 = 10.0;
+                            let width = match available.width {
+                                taffy::style::AvailableSpace::MinContent => word.min(word * count),
+                                taffy::style::AvailableSpace::MaxContent => word * count,
+                                taffy::style::AvailableSpace::Definite(w) => {
+                                    (word * count).min(w.max(word))
+                                }
+                            };
+                            let lines = if width > 0.0 {
+                                (word * count / width).ceil().max(1.0)
+                            } else {
+                                0.0
+                            };
+                            taffy::geometry::Size {
+                                width: known.width.unwrap_or(width),
+                                height: known.height.unwrap_or(lines * 10.0),
+                            }
+                        },
+                    )
+                },
+            )
+            .unwrap();
+        self
+    }
+
+    fn rect(&self, index: usize) -> (f32, f32, f32, f32) {
+        let layout = self.tree.layout(self.children[index]).unwrap();
+        (
+            layout.location.x,
+            layout.location.y,
+            layout.size.width,
+            layout.size.height,
+        )
+    }
+}
+
+#[test]
+fn content_size_keywords_size_items_from_their_content() {
+    let column = LayoutStyle {
+        axis: Axis::Column,
+        width: Extent::Length(Length::Px(100.0)),
+        ..Default::default()
+    };
+    let text = |width: Extent| LayoutStyle {
+        width,
+        ..Default::default()
+    };
+    let laid = Laid::with_text(
+        &column,
+        &[
+            (text(Extent::AUTO), 4.0),
+            (text(Extent::MinContent), 4.0),
+            (text(Extent::MaxContent), 4.0),
+            (text(Extent::FitContent), 4.0),
+            (text(Extent::FitContent), 20.0),
+        ],
+    )
+    .compute(100.0, 400.0);
+    assert_eq!(laid.rect(0).2, 100.0);
+    assert_eq!((laid.rect(1).2, laid.rect(1).3), (10.0, 40.0));
+    assert_eq!((laid.rect(2).2, laid.rect(2).3), (40.0, 10.0));
+    assert_eq!(laid.rect(3).2, 40.0);
+    assert_eq!(laid.rect(4).2, 100.0);
+    assert_eq!(laid.rect(4).3, 20.0);
+}
+
+#[test]
+fn content_width_keywords_are_clamped_before_the_height_is_measured() {
+    let laid = Laid::with_text(
+        &LayoutStyle {
+            axis: Axis::Column,
+            width: Extent::Length(Length::Px(100.0)),
+            ..Default::default()
+        },
+        &[(
+            LayoutStyle {
+                width: Extent::MaxContent,
+                max_width: Length::Px(20.0),
+                ..Default::default()
+            },
+            4.0,
+        )],
+    )
+    .compute(100.0, 400.0);
+    assert_eq!((laid.rect(0).2, laid.rect(0).3), (20.0, 20.0));
+}
+
+#[test]
+fn content_width_keywords_size_grid_rows_from_the_wrapped_text() {
+    let laid = Laid::with_text(
+        &LayoutStyle {
+            width: Extent::Length(Length::Px(100.0)),
+            grid_columns: Some(vec![Length::Px(100.0)]),
+            ..Default::default()
+        },
+        &[
+            (
+                LayoutStyle {
+                    width: Extent::MinContent,
+                    ..Default::default()
+                },
+                4.0,
+            ),
+            (LayoutStyle::default(), 1.0),
+        ],
+    )
+    .compute(100.0, 400.0);
+    assert_eq!((laid.rect(0).2, laid.rect(0).3), (10.0, 40.0));
+    assert_eq!(laid.rect(1).1, 40.0);
 }

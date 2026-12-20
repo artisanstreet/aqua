@@ -1,5 +1,5 @@
 use aqua_core::Insets;
-use aqua_style::{Axis, LayoutStyle, Length};
+use aqua_style::{Axis, Extent, LayoutStyle, Length};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{
     AlignContent, Dimension, Display, FlexDirection, FlexWrap, LengthPercentage,
@@ -19,6 +19,15 @@ pub fn dimension(value: Length) -> Dimension {
         Length::Px(v) => Dimension::length(v),
         Length::Pct(p) => Dimension::percent(p / 100.0),
         Length::Auto => Dimension::AUTO,
+    }
+}
+
+pub fn extent(value: Extent) -> Dimension {
+    match value {
+        Extent::Length(length) => dimension(length),
+        Extent::MinContent => Dimension::min_content(),
+        Extent::MaxContent => Dimension::max_content(),
+        Extent::FitContent => Dimension::fit_content(),
     }
 }
 
@@ -76,8 +85,8 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
     taffy::Style {
         display,
         size: taffy::geometry::Size {
-            width: dimension(s.width),
-            height: dimension(s.height),
+            width: extent(s.width),
+            height: extent(s.height),
         },
         min_size: taffy::geometry::Size {
             width: auto_length(s.min_width),

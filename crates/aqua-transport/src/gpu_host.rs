@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use crate::retained::{fingerprint_commands, RetainedPlan};
 use aqua_core::{Oklch, Size};
-use aqua_graph::{plan_paint_with, Extent, FramePlan};
+use aqua_graph::{plan_repaint, Extent, FramePlan};
 use aqua_protocol::{
     DeviceStatus, Feedback, FrameId, FrameInputs, FrameReport, GpuBackend, GpuError, Instant,
     PresentHint, SurfaceId, SurfaceTarget,
@@ -423,7 +423,7 @@ where
         if shimmer_reused {
             self.plans_reused += 1;
         } else if solids.is_none() {
-            let input = fingerprint_commands(&lowered.commands);
+            let input = fingerprint_commands(&lowered.commands, lowered.repaint);
             let reused = self
                 .retained
                 .reuse(extent, self.config.clear, lowered.text_tone, limits, &input)
@@ -433,7 +433,13 @@ where
                 false => {
                     let plan = FramePlan {
                         text_tone: lowered.text_tone,
-                        ..plan_paint_with(extent, self.config.clear, &lowered.commands, limits)?
+                        ..plan_repaint(
+                            extent,
+                            self.config.clear,
+                            &lowered.commands,
+                            lowered.repaint,
+                            limits,
+                        )?
                     };
                     self.retained.store(input, plan, limits);
                     self.plans_built += 1;

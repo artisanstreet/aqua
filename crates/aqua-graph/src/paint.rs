@@ -7,7 +7,7 @@ use aqua_core::{geometry::Rect, Oklch};
 
 use self::rounded::{pieces, Radii};
 use crate::analysis::{intersect, union};
-use crate::blur::{blur_chain, BlurRequest};
+use crate::blur::{blur_chain, depth_for, BlurDepth, BlurRequest};
 use crate::graph::{PlanLimits, RenderGraph};
 use crate::linear::Linear2;
 use crate::plan::{
@@ -824,8 +824,33 @@ fn children_region(
         .and_then(pixel_region)
 }
 
+fn on_grid(shown: Rect, zone: Rect, grid: f32) -> Option<Rect> {
+    let after = |edge: f32, start: f32| start + ((edge - start) / grid).ceil() * grid;
+    let before = |edge: f32, start: f32| start + ((edge - start) / grid).floor() * grid;
+    let cut = Rect::from_edges(
+        after(shown.x, zone.x),
+        after(shown.y, zone.y),
+        match shown.right() < zone.right() {
+            true => before(shown.right(), zone.x),
+            false => zone.right(),
+        },
+        match shown.bottom() < zone.bottom() {
+            true => before(shown.bottom(), zone.y),
+            false => zone.bottom(),
+        },
+    );
+    (!cut.is_empty()).then_some(cut)
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Frame,
+    Part,
+}
+
 struct Emitter {
     graph: RenderGraph,
+    scope: Scope,
 }
 
 impl Emitter {
@@ -1182,6 +1207,7 @@ impl Emitter {
                     local,
                     context.local(region.rect),
                     *radius,
+                    depth_for(*radius, region.extent),
                     0.0,
                     None,
                     Blend::Over,
@@ -1212,6 +1238,63 @@ impl Emitter {
         }
     }
 
+    fn emit_part(
+        &mut self,
+        nodes: &[Node],
+        clear: Oklch,
+        shown: Rect,
+        region: PixelRegion,
+        layer: TextureRef,
+        surface: Context,
+    ) {
+        self.graph.draw_quad(
+            layer,
+            QuadInstance {
+                bounds: region.extent.bounds(),
+                radius: 0.0,
+                border_width: 0.0,
+                fill: clear,
+                border_color: Oklch::TRANSPARENT,
+                clip: None,
+                gradient: None,
+                opacity: 1.0,
+                linear: Linear2::IDENTITY,
+            },
+        );
+        self.emit(
+            nodes,
+            Context {
+                behind: None,
+                ..surface.layer(layer, region)
+            },
+        );
+        self.composite(
+            layer,
+            region,
+            1.0,
+            Blend::Replace,
+            Context {
+                clip: Some(shown),
+                ..surface
+            },
+        );
+    }
+
+    fn blurred_part(&self, shown: Rect, zone: Rect, radius: f32) -> Option<(Rect, BlurDepth)> {
+        match self.scope {
+            Scope::Frame => {
+                let depth = depth_for(radius, pixel_region(shown)?.extent);
+                Some((shown, depth))
+            }
+            Scope::Part => {
+                let zone = pixel_region(intersect(zone, self.graph.extent.bounds())?)?;
+                let depth = depth_for(radius, zone.extent);
+                let shown = on_grid(pixel_region(shown)?.rect, zone.rect, depth.grid())?;
+                Some((shown, depth))
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn blurred(
         &mut self,
@@ -1219,6 +1302,7 @@ impl Emitter {
         region: Rect,
         placement: Rect,
         radius: f32,
+        depth: BlurDepth,
         corner: f32,
         mask: Option<BlurMask>,
         blend: Blend,
@@ -1231,6 +1315,7 @@ impl Emitter {
                 region,
                 placement,
                 radius,
+                depth,
             },
         );
         self.draw(
@@ -1341,9 +1426,12 @@ impl Emitter {
                     return;
                 }
                 let source = context.backdrop();
-                let Some(visible) = clipped(blur.bounds, context.clip)
-                    .and_then(|r| intersect(r, context.area()))
+                let Some(zone) = clipped(blur.bounds, context.clip) else {
+                    return;
+                };
+                let Some((visible, depth)) = intersect(zone, context.area())
                     .and_then(|r| intersect(r, source.area()))
+                    .and_then(|shown| self.blurred_part(shown, zone, blur.radius))
                 else {
                     return;
                 };
@@ -1359,6 +1447,7 @@ impl Emitter {
                     },
                     context.local(visible),
                     blur.radius,
+                    depth,
                     blur.corner_radius,
                     blur.mask,
                     Blend::Replace,
@@ -1385,20 +1474,93 @@ pub fn plan_paint_with(
     commands: &[PaintCommand],
     limits: PlanLimits,
 ) -> Result<FramePlan, PlanError> {
+    plan_repaint(extent, clear, commands, None, limits)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Repaint {
+    pub shown: Rect,
+    pub drawn: Rect,
+}
+
+impl Repaint {
+    pub fn exactly(region: Rect) -> Self {
+        Self {
+            shown: region,
+            drawn: region,
+        }
+    }
+}
+
+fn spatial_effects(nodes: &[Node], out: &mut Vec<Rect>) {
+    for node in nodes {
+        match node {
+            Node::Leaf(_) => {}
+            Node::Effect {
+                bounds,
+                effect,
+                children,
+            } => {
+                if matches!(effect, Effect::Blur(_) | Effect::Custom(_)) {
+                    out.push(*bounds);
+                }
+                spatial_effects(children, out);
+            }
+            Node::Clip(_, children)
+            | Node::RoundedClip { children, .. }
+            | Node::Masked { children, .. }
+            | Node::Group(_, children) => spatial_effects(children, out),
+        }
+    }
+}
+
+fn around_effects(drawn: Rect, nodes: &[Node]) -> Rect {
+    let mut effects = Vec::new();
+    spatial_effects(nodes, &mut effects);
+    let mut covered = drawn;
+    while let Some(index) = effects.iter().position(|rect| covered.overlaps(*rect)) {
+        covered = covered.union(effects.swap_remove(index));
+    }
+    covered
+}
+
+pub fn plan_repaint(
+    extent: Extent,
+    clear: Oklch,
+    commands: &[PaintCommand],
+    repaint: Option<Repaint>,
+    limits: PlanLimits,
+) -> Result<FramePlan, PlanError> {
     let tree = parse(commands)?;
+    let surface = Context {
+        clip: None,
+        opacity: 1.0,
+        target: TextureRef::Surface,
+        origin: [0.0, 0.0],
+        extent,
+        behind: None,
+    };
+    let part = repaint
+        .filter(|repaint| repaint.drawn != repaint.shown)
+        .and_then(|repaint| {
+            let drawn = intersect(around_effects(repaint.drawn, &tree), extent.bounds())?;
+            Some((intersect(repaint.shown, drawn)?, pixel_region(drawn)?))
+        });
     let mut emitter = Emitter {
         graph: RenderGraph::new(extent, clear),
-    };
-    emitter.emit(
-        &tree,
-        Context {
-            clip: None,
-            opacity: 1.0,
-            target: TextureRef::Surface,
-            origin: [0.0, 0.0],
-            extent,
-            behind: None,
+        scope: match part {
+            Some(_) => Scope::Part,
+            None => Scope::Frame,
         },
-    );
+    };
+    match part {
+        None => emitter.emit(&tree, surface),
+        Some((shown, region)) => {
+            let layer = emitter
+                .graph
+                .create(region.extent, TextureFormat::Rgba16Float);
+            emitter.emit_part(&tree, clear, shown, region, layer, surface);
+        }
+    }
     emitter.graph.plan(limits)
 }

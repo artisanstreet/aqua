@@ -1,12 +1,13 @@
 use aqua_core::{DisplayItem, Oklch, Rect, Size};
 use aqua_graph::paint::rounded::Radii;
-use aqua_graph::{PaintCommand, Quad, Shadow, ShadowCast, ToneCurve};
+use aqua_graph::{PaintCommand, Quad, Repaint, Shadow, ShadowCast, ToneCurve};
 use aqua_protocol::{FrameReport, Instant, UploadBatch};
 use aqua_scene::Scene;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lowered {
     pub commands: Vec<PaintCommand>,
+    pub repaint: Option<Repaint>,
     pub uploads: UploadBatch,
     pub unsupported: u32,
     pub approximated: u32,

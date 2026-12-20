@@ -8,47 +8,42 @@ use aqua_transport::LayerKey;
 const SIZE: Size = Size { w: 400.0, h: 300.0 };
 
 #[test]
-fn retained_buffer_repaint_expands_culling_across_blur_zones() {
+fn a_repaint_over_a_backdrop_blur_draws_what_the_blur_samples_around_it() {
     let mut scene = Scene::new();
     let runs = SharedRuns::new();
     let mut planner = DamagePlanner::new();
     scene.insert(DisplayItem::BackdropBlur {
         bounds: Rect {
-            x: 140.0,
-            y: 100.0,
-            w: 80.0,
-            h: 100.0,
+            x: 40.0,
+            y: 0.0,
+            w: 360.0,
+            h: 300.0,
         },
         radius: 4.0,
     });
     planner.plan(&scene, &runs, SIZE, 1.5, LastLowering::SETTLED);
     planner.commit();
-    planner.plan(&scene, &runs, SIZE, 1.5, LastLowering::SETTLED);
-    planner.commit();
-    let retained = Rect {
-        x: 30.0,
-        y: 30.0,
-        w: 510.0,
-        h: 180.0,
+    let shown = Rect {
+        x: 300.0,
+        y: 200.0,
+        w: 60.0,
+        h: 30.0,
     };
-    let expanded = planner.repaint_bounds(retained);
-    assert_eq!(
-        expanded,
-        Rect {
-            x: 30.0,
-            y: 30.0,
-            w: 510.0,
-            h: 273.0
-        }
-    );
-    assert_eq!(planner.repaint_bounds(expanded), expanded);
-    let unrelated = Rect {
+    let repaint = planner.repaint(shown);
+    let margin = aqua_graph::blur::reach(6.0);
+    assert_eq!(planner.repaint_bounds(shown), shown);
+    assert_eq!(repaint.shown, shown);
+    assert_eq!(repaint.drawn, shown.inflate(margin));
+    let beside = Rect {
         x: 10.0,
         y: 10.0,
         w: 20.0,
         h: 20.0,
     };
-    assert_eq!(planner.repaint_bounds(unrelated), unrelated);
+    assert_eq!(
+        planner.repaint(beside),
+        aqua_graph::Repaint::exactly(beside)
+    );
 }
 
 #[test]
@@ -483,9 +478,28 @@ fn a_pulse_behind_a_blur_repaints_the_whole_blur_zone_and_nothing_far_from_it() 
 }
 
 #[test]
-fn a_blur_zone_that_swallows_most_of_the_frame_repaints_fully() {
+fn a_change_over_a_frame_wide_backdrop_blur_repaints_only_its_surroundings() {
     let mut rig = rig();
     rig.scene.insert(DisplayItem::BackdropBlur {
+        bounds: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 400.0,
+            h: 300.0,
+        },
+        radius: 4.0,
+    });
+    let hovered = rig.scene.insert(block(300.0, 200.0));
+    settle(&mut rig, 1.0);
+    rig.scene.update(hovered, block(301.0, 200.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(untouched(regions(&plan), 100.0, 100.0), "{plan:?}");
+}
+
+#[test]
+fn a_rounded_glass_that_swallows_most_of_the_frame_repaints_fully() {
+    let mut rig = rig();
+    rig.scene.insert(DisplayItem::BackdropBlurRounded {
         bounds: Rect {
             x: 0.0,
             y: 0.0,
@@ -493,6 +507,7 @@ fn a_blur_zone_that_swallows_most_of_the_frame_repaints_fully() {
             h: 280.0,
         },
         radius: 8.0,
+        corners: aqua_core::geometry::CornerRadii::uniform(12.0),
     });
     rig.scene.insert(pulse());
     rig.scene.insert(quad(300.0, 200.0));
@@ -1157,7 +1172,7 @@ mod differential {
     use aqua_core::geometry::Transform2D;
     use aqua_core::{DisplayItem, NodeId, Oklch, Rect, Size};
     use aqua_gpu_ref::RefBackend;
-    use aqua_graph::{plan_paint, Extent};
+    use aqua_graph::{plan_paint, plan_repaint, Extent, PlanLimits, Repaint};
     use aqua_protocol::{FrameInputs, GpuBackend, GpuReadback, PresentHint, SurfaceTarget};
     use aqua_scene::Scene;
     use aqua_text::SharedRuns;
@@ -1338,6 +1353,126 @@ mod differential {
         [21, 22, 23, 25, 26, 27]
             .into_iter()
             .for_each(|seed| run_with(1.0, seed, true));
+    }
+
+    const WORST_ROUNDING: u8 = 2;
+
+    fn draw(
+        backend: &mut RefBackend,
+        scene: &Scene,
+        size: Size,
+        scale: f32,
+        repaint: Option<Repaint>,
+    ) -> Vec<u8> {
+        let mut commands = GeometryLowering
+            .lower(
+                scene,
+                &LowerContext {
+                    size,
+                    scale,
+                    now: aqua_protocol::Instant::ZERO,
+                },
+            )
+            .commands;
+        if let Some(repaint) = repaint {
+            aqua::render::cull::cull(&mut commands, repaint.drawn);
+        }
+        let extent = Extent {
+            width: WIDTH,
+            height: HEIGHT,
+        };
+        let clear = Oklch::from_hex("#101418").unwrap();
+        let plan = plan_repaint(extent, clear, &commands, repaint, PlanLimits::default()).unwrap();
+        let surface = backend
+            .create_surface(SurfaceTarget::Offscreen(extent))
+            .unwrap();
+        backend.execute(&plan, &FrameInputs::new(surface)).unwrap();
+        backend.present(surface, PresentHint::Vsync).unwrap();
+        backend.read_surface(surface).unwrap().rgba8
+    }
+
+    fn frost(x: f32, y: f32, w: f32, h: f32, radius: f32) -> DisplayItem {
+        DisplayItem::BackdropBlur {
+            bounds: Rect { x, y, w, h },
+            radius,
+        }
+    }
+
+    fn redraw_parts_of(frosts: &[DisplayItem], scale: f32, seed: u64) {
+        let mut rng = Lcg(seed);
+        let mut scene = Scene::new();
+        let mut nodes: Vec<NodeId> = Vec::new();
+        for frost in frosts {
+            nodes.extend((0..6).map(|_| scene.insert(item(&mut rng))));
+            scene.insert(frost.clone());
+        }
+        nodes.extend((0..6).map(|_| scene.insert(item(&mut rng))));
+        let runs = SharedRuns::new();
+        let mut planner = DamagePlanner::new();
+        let size = Size {
+            w: WIDTH as f32 / scale,
+            h: HEIGHT as f32 / scale,
+        };
+        let mut backend = RefBackend::new();
+        let mut shown = draw(&mut backend, &scene, size, scale, None);
+        planner.plan(&scene, &runs, size, scale, LastLowering::SETTLED);
+        planner.commit();
+        let mut layered = 0;
+        for step in 0..30 {
+            let at = rng.next(nodes.len() as u32) as usize;
+            scene.update(nodes[at], item(&mut rng));
+            let plan = planner.plan(&scene, &runs, size, scale, LastLowering::SETTLED);
+            planner.commit();
+            let fresh = draw(&mut backend, &scene, size, scale, None);
+            let Plan::Regions(regions) = plan else {
+                shown = fresh;
+                continue;
+            };
+            let bound = regions.into_iter().reduce(Rect::union).unwrap();
+            let repaint = planner.repaint(planner.repaint_bounds(bound));
+            layered += usize::from(repaint.drawn != repaint.shown);
+            let part = draw(&mut backend, &scene, size, scale, Some(repaint));
+            splice(&mut shown, &part, &[repaint.shown]);
+            let worst = shown
+                .iter()
+                .zip(&fresh)
+                .map(|(partial, full)| partial.abs_diff(*full))
+                .max()
+                .unwrap();
+            assert!(
+                worst <= WORST_ROUNDING,
+                "seed {seed} scale {scale} step {step}: {repaint:?} is off by {worst}"
+            );
+        }
+        assert!(layered > 10, "seed {seed}: only {layered} layered frames");
+    }
+
+    #[test]
+    fn redrawing_part_of_a_frame_wide_backdrop_blur_matches_the_full_render() {
+        let whole = frost(0.0, 0.0, 160.0, 120.0, 3.0);
+        [31, 32]
+            .into_iter()
+            .for_each(|seed| redraw_parts_of(std::slice::from_ref(&whole), 1.0, seed));
+    }
+
+    #[test]
+    fn redrawing_part_of_stacked_backdrop_blurs_matches_the_full_render() {
+        let stacked = [
+            frost(0.0, 0.0, 120.0, 12.0, 2.0),
+            frost(0.0, 12.0, 160.0, 108.0, 2.0),
+            frost(30.0, 20.0, 100.0, 80.0, 3.0),
+        ];
+        [41, 42]
+            .into_iter()
+            .for_each(|seed| redraw_parts_of(&stacked, 1.0, seed));
+    }
+
+    #[test]
+    fn redrawing_part_of_a_backdrop_blur_matches_the_full_render_at_fractional_scale() {
+        let whole = frost(0.0, 0.0, 128.0, 96.0, 2.0);
+        [51, 52]
+            .into_iter()
+            .for_each(|seed| redraw_parts_of(std::slice::from_ref(&whole), 1.25, seed));
     }
 
     #[test]

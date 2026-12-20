@@ -1,7 +1,11 @@
 use aqua_core::{Oklch, Rect};
 use aqua_gpu_d3d11::hal::selection::AdapterPreference;
 use aqua_gpu_d3d11::scene::{OffscreenBackend, SurfaceFormat};
-use aqua_graph::{plan_paint, BackdropBlur, Extent, FramePlan, PaintCommand, Quad};
+use aqua_graph::blur::reach;
+use aqua_graph::{
+    plan_paint, plan_repaint, BackdropBlur, Extent, FramePlan, PaintCommand, PlanLimits, Quad,
+    Repaint,
+};
 use aqua_protocol::{FrameInputs, GpuBackend, GpuReadback, PresentHint, SurfaceTarget};
 
 use crate::backend::{backend, open};
@@ -163,4 +167,108 @@ fn hardware_backdrop_stays_stable_across_retained_buffer_damage() {
 #[test]
 fn warp_backdrop_stays_stable_inside_a_rounded_snapshot() {
     stable_backdrop(AdapterPreference::Warp, Scenario::RoundedLayer);
+}
+
+const DIALOG_BLUR: f32 = 8.0;
+
+fn hovered_row(step: usize) -> Rect {
+    Rect {
+        x: 300.0,
+        y: 120.0 + 40.0 * (step % 6) as f32,
+        w: 160.0,
+        h: 32.0,
+    }
+}
+
+fn dialog_over_a_blurred_window(extent: Extent, step: usize) -> Vec<PaintCommand> {
+    let quad = |bounds, hex: &str, radius| {
+        PaintCommand::Quad(Quad {
+            bounds,
+            fill: Oklch::from_hex(hex).unwrap(),
+            radius,
+            border_width: 0.0,
+            border_color: Oklch::TRANSPARENT,
+        })
+    };
+    let stripes = (0..20).map(|index| {
+        let bounds = Rect {
+            x: 37.0 * index as f32,
+            y: 0.0,
+            w: 11.0,
+            h: extent.height as f32,
+        };
+        quad(bounds, "#88aadd", 0.0)
+    });
+    stripes
+        .chain([
+            PaintCommand::BackdropBlur(BackdropBlur {
+                bounds: extent.bounds(),
+                radius: DIALOG_BLUR,
+                corner_radius: 0.0,
+                mask: None,
+            }),
+            quad(hovered_row(step), "#f97316", 6.0),
+        ])
+        .collect()
+}
+
+fn hovering_over_a_blurred_window(preference: AdapterPreference) {
+    let mut backend = backend(preference);
+    let window = TestWindow::open(800, 600);
+    let (surface, extent) = open(&mut backend, &window);
+    let dark = Oklch::from_hex("#101010").unwrap();
+    let mut reference =
+        OffscreenBackend::with_format(preference, SurfaceFormat::Bgra8Unorm).unwrap();
+    let reference_surface = reference
+        .create_surface(SurfaceTarget::Offscreen(extent))
+        .unwrap();
+    let mut partial = 0;
+    for step in 0..8 {
+        let commands = dialog_over_a_blurred_window(extent, step);
+        let damage = match step {
+            0 => vec![extent.bounds()],
+            _ => vec![hovered_row(step - 1), hovered_row(step)],
+        };
+        backend.wait_for_frame_slot(surface).unwrap();
+        let shown = backend
+            .repaint_bounds(surface, &damage)
+            .unwrap_or(extent.bounds());
+        let repaint = Repaint {
+            shown,
+            drawn: shown.inflate(reach(DIALOG_BLUR)).intersect(extent.bounds()),
+        };
+        partial += usize::from(repaint.drawn != extent.bounds());
+        let plan = plan_repaint(
+            extent,
+            dark,
+            &commands,
+            Some(repaint),
+            PlanLimits::default(),
+        )
+        .unwrap();
+        backend
+            .execute_damaged(&plan, &FrameInputs::new(surface), &damage)
+            .unwrap();
+        let actual = backend.read_surface(surface).unwrap().rgba8;
+        backend.present(surface, PresentHint::Vsync).unwrap();
+        window.pump();
+        let whole = plan_paint(extent, dark, &commands).unwrap();
+        reference
+            .execute(&whole, &FrameInputs::new(reference_surface))
+            .unwrap();
+        let expected = reference.read_surface(reference_surface).unwrap().rgba8;
+        let (worst, _) = crate::backend::worst_difference(&actual, &expected);
+        assert!(worst <= 2, "step {step}: {repaint:?} is off by {worst}");
+    }
+    assert!(partial >= 5, "only {partial} frames were drawn in part");
+}
+
+#[test]
+fn hardware_hovering_over_a_blurred_window_matches_the_full_render() {
+    hovering_over_a_blurred_window(AdapterPreference::HighPerformance);
+}
+
+#[test]
+fn warp_hovering_over_a_blurred_window_matches_the_full_render() {
+    hovering_over_a_blurred_window(AdapterPreference::Warp);
 }

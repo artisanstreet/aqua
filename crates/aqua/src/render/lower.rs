@@ -11,9 +11,9 @@ use aqua_core::image::ImagePlacement;
 use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer};
 use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transform2D};
 use aqua_graph::{
-    plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
-    GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
-    SlugInstance, SlugRun, SlugShimmer, TextInk, ToneCurve,
+    plan_repaint, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
+    GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Repaint,
+    Shadow, SlugInstance, SlugRun, SlugShimmer, TextInk, ToneCurve,
 };
 use aqua_media::atlas::{AtlasConfig, ImageKey, PageId, Placement, Slot, StreamBudget};
 use aqua_media::reduce::{reduce, reduction_level};
@@ -878,7 +878,7 @@ pub struct Lowering {
     clear: Oklch,
     last_now: Instant,
     last_report: LowerReport,
-    cull: Option<Rect>,
+    repaint: Option<Repaint>,
     shown: Shown,
     frame_region: Option<Rect>,
     spare_commands: Vec<PaintCommand>,
@@ -897,7 +897,7 @@ pub struct Lowering {
     liftable: HashMap<LayerKey, super::lift::Lifted>,
     lift_cache: Option<LiftCache>,
     layers: Vec<MotionLayer>,
-    shimmer_cache: Option<(u64, Size, f32, Option<Rect>, u64)>,
+    shimmer_cache: Option<(u64, Size, f32, Option<Repaint>, u64)>,
     reduced_motion: bool,
 }
 
@@ -1106,7 +1106,7 @@ impl Lowering {
             clear: Oklch::TRANSPARENT,
             last_now: Instant::ZERO,
             last_report: LowerReport::default(),
-            cull: None,
+            repaint: None,
             shown: Shown::Unknown,
             frame_region: None,
             spare_commands: Vec::new(),
@@ -1354,7 +1354,15 @@ impl Lowering {
     }
 
     pub fn set_cull(&mut self, region: Option<Rect>) {
-        self.cull = region;
+        self.set_repaint(region.map(Repaint::exactly));
+    }
+
+    pub fn set_repaint(&mut self, repaint: Option<Repaint>) {
+        self.repaint = repaint;
+    }
+
+    fn cull(&self) -> Option<Rect> {
+        self.repaint.map(|repaint| repaint.drawn)
     }
 
     pub fn at(&mut self, now: Instant) -> &mut Self {
@@ -1374,7 +1382,7 @@ impl Lowering {
         self.last_now = now;
         self.span_trace.clear();
         self.span_frame += 1;
-        self.frame_region = self.cull;
+        self.frame_region = self.cull();
         let mut buffer = std::mem::take(&mut self.spare_commands);
         buffer.clear();
         buffer.reserve(scene.len() * 2);
@@ -1407,7 +1415,7 @@ impl Lowering {
             lifted: false,
             clips: Vec::new(),
             cull: match (self.begun.is_some(), self.transition.is_some()) {
-                (false, false) => self.cull,
+                (false, false) => self.cull(),
                 _ => None,
             },
             layer: None,
@@ -1542,7 +1550,7 @@ impl Lowering {
             let replaced = self.shown.repaint(walk.out.clone());
             self.recycle(replaced);
         }
-        if let Some(region) = self.cull {
+        if let Some(region) = self.cull() {
             walk.report.culled += super::cull::cull(&mut walk.out, region);
             if let Some(stats) = &self.stats {
                 stats
@@ -1620,7 +1628,7 @@ impl Lowering {
             scene.revision(),
             size,
             scale,
-            self.cull,
+            self.repaint,
             self.fonts.revision(),
         ));
         if let Some(stats) = &self.stats {
@@ -2187,7 +2195,13 @@ impl Lowering {
     ) -> Result<Lowered, PlanError> {
         let now = self.last_now;
         let (commands, uploads, report) = self.commands(scene, size, scale, now);
-        let planned = plan_paint_with(physical_extent(size, scale), self.clear, &commands, limits);
+        let planned = plan_repaint(
+            physical_extent(size, scale),
+            self.clear,
+            &commands,
+            self.repaint,
+            limits,
+        );
         self.retain_frame(commands);
         let plan = planned?;
         Ok(Lowered {
@@ -4122,6 +4136,7 @@ impl aqua_transport::Lowering for Lowering {
             self.commands(scene, context.size, context.scale, context.now);
         Commands {
             commands,
+            repaint: self.repaint,
             uploads,
             unsupported: report.unsupported(),
             approximated: report.approximated,
@@ -4141,7 +4156,7 @@ impl aqua_transport::Lowering for Lowering {
             scene.revision(),
             context.size,
             context.scale,
-            self.cull,
+            self.repaint,
             self.fonts.revision(),
         );
         if self.shimmer_cache != Some(key) || self.transition_active() {

@@ -421,7 +421,21 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         {
             plan = Plan::Regions(vec![expanded]);
         }
-        let region = expanded;
+        let mut repaint = expanded.map(|region| stage.planner.repaint(region));
+        let layered_frame = repaint.is_some_and(|repaint| {
+            side.viewport().is_some_and(|(size, scale)| {
+                let frame = (size.w * scale) * (size.h * scale);
+                repaint.drawn != repaint.shown
+                    && repaint.drawn.w * repaint.drawn.h > frame * super::damage::FULL_AREA_RATIO
+            })
+        });
+        if layered_frame {
+            plan = super::damage::full_because(|| {
+                "the backdrop under the damage spans most of the frame".to_owned()
+            });
+            repaint = None;
+        }
+        let region = repaint.map(|repaint| repaint.shown);
         let stats = &self.stats;
         match &plan {
             Plan::Full => {
@@ -445,12 +459,12 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         crate::profile::note(|| match &plan {
             Plan::Full => "plan=full".to_string(),
             Plan::Regions(rects) => format!(
-                "plan=regions:{} bound={:?} cull={region:?}",
+                "plan=regions:{} bound={:?} repaint={repaint:?}",
                 rects.len(),
                 rects.iter().copied().reduce(Rect::union)
             ),
         });
-        self.host.lowering_mut().set_cull(region);
+        self.host.lowering_mut().set_repaint(repaint);
         *stage.slot.borrow_mut() = match plan {
             Plan::Full => None,
             Plan::Regions(rects) => Some(rects),

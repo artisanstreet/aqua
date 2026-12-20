@@ -1,4 +1,5 @@
 pub mod affine;
+mod blur_zones;
 pub mod color;
 pub mod cull;
 pub mod damage;

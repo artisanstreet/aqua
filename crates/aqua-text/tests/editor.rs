@@ -110,3 +110,82 @@ fn undo_depth_bounds_disables_or_lifts_the_history_limit() {
     type_words(&mut default, 150);
     assert_eq!(default.undo_len(), 100);
 }
+
+fn carets(editor: &TextEditor) -> Vec<usize> {
+    editor
+        .selections()
+        .iter()
+        .map(|selection| selection.caret)
+        .collect()
+}
+
+#[test]
+fn typing_at_several_cursors_edits_each_and_undoes_as_one_step() {
+    let mut editor = TextEditor::with_text("one\ntwo\nthree", LineMode::Multi);
+    editor.set_caret(3);
+    editor.add_cursor(7);
+    editor.add_cursor(13);
+    assert_eq!(editor.cursor_count(), 3);
+    editor.insert("!");
+    editor.insert("?");
+    assert_eq!(editor.text(), "one!?\ntwo!?\nthree!?");
+    assert_eq!(carets(&editor), vec![5, 11, 19]);
+    assert_eq!(editor.undo_len(), 1);
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "one\ntwo\nthree");
+    assert_eq!(carets(&editor), vec![3, 7, 13]);
+    assert!(editor.redo());
+    assert_eq!(carets(&editor), vec![5, 11, 19]);
+}
+
+#[test]
+fn deleting_at_several_cursors_merges_cursors_that_meet() {
+    let mut editor = TextEditor::with_text("abcdef", LineMode::Single);
+    editor.set_caret(2);
+    editor.add_cursor(3);
+    editor.add_cursor(6);
+    assert!(editor.delete_backward());
+    assert_eq!(editor.text(), "ade");
+    assert_eq!(carets(&editor), vec![1, 3]);
+    assert!(editor.delete_backward());
+    assert_eq!(editor.text(), "d");
+    assert_eq!(carets(&editor), vec![0, 1]);
+    assert!(editor.undo());
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "abcdef");
+    assert_eq!(carets(&editor), vec![2, 3, 6]);
+}
+
+#[test]
+fn several_selections_are_replaced_moved_and_collapsed_together() {
+    let mut editor = TextEditor::with_text("cat dog cat", LineMode::Single);
+    editor.set_selection(Selection::new(0, 3));
+    editor.add_selection(Selection::new(8, 11));
+    assert_eq!(editor.selected_texts(), vec!["cat", "cat"]);
+    editor.insert("cow");
+    assert_eq!(editor.text(), "cow dog cow");
+    editor.move_word_left(true);
+    assert_eq!(editor.selected_texts(), vec!["cow", "cow"]);
+    editor.move_right(false);
+    assert_eq!(carets(&editor), vec![3, 11]);
+    editor.move_to_end(false);
+    assert_eq!(editor.cursor_count(), 1);
+    editor.set_caret(0);
+    editor.add_cursor(4);
+    editor.move_word_right(false);
+    editor.move_word_right(false);
+    assert_eq!(carets(&editor), vec![8, 11]);
+    editor.move_line_boundary(true, false);
+    assert_eq!(carets(&editor), vec![11]);
+}
+
+#[test]
+fn vertical_movement_moves_every_cursor_by_a_line() {
+    let mut editor = TextEditor::with_text("abc\ndef\nghi", LineMode::Multi);
+    editor.set_caret(1);
+    editor.add_cursor(6);
+    editor.move_vertical(false, false);
+    assert_eq!(carets(&editor), vec![5, 10]);
+    assert!(editor.clear_extra_cursors());
+    assert_eq!(editor.cursor_count(), 1);
+}

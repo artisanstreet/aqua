@@ -14,6 +14,9 @@ use wayland_client::protocol::wl_shm::{Format, WlShm};
 use wayland_client::protocol::wl_shm_pool::WlShmPool;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
+pub use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
+    ContentHint, ContentPurpose,
+};
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2::ZwpInputMethodManagerV2;
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_v2::{
     self, ZwpInputMethodV2,
@@ -29,6 +32,7 @@ pub struct Observed {
     pub deactivations: u32,
     pub surrounding: Option<(String, u32, u32)>,
     pub rectangle: Option<(i32, i32, i32, i32)>,
+    pub content: Option<(ContentHint, ContentPurpose)>,
     pub unavailable: bool,
 }
 
@@ -36,6 +40,7 @@ pub struct Observed {
 pub struct Method {
     pending_active: Option<bool>,
     pending_surrounding: Option<(String, u32, u32)>,
+    pending_content: Option<(ContentHint, ContentPurpose)>,
     dones: u32,
     observed: Observed,
 }
@@ -182,6 +187,9 @@ impl Dispatch<ZwpInputMethodV2, ()> for Method {
                 cursor,
                 anchor,
             } => state.pending_surrounding = Some((text, cursor, anchor)),
+            zwp_input_method_v2::Event::ContentType { hint, purpose } => {
+                state.pending_content = hint.into_result().ok().zip(purpose.into_result().ok());
+            }
             zwp_input_method_v2::Event::Done => {
                 state.dones = state.dones.wrapping_add(1);
                 let observed = &mut state.observed;
@@ -189,16 +197,22 @@ impl Dispatch<ZwpInputMethodV2, ()> for Method {
                     Some(true) => {
                         observed.active = true;
                         observed.activations += 1;
+                        observed.surrounding = None;
+                        observed.content = None;
                     }
                     Some(false) => {
                         observed.active = false;
                         observed.deactivations += 1;
                         observed.surrounding = None;
+                        observed.content = None;
                     }
                     None => {}
                 }
                 if let Some(surrounding) = state.pending_surrounding.take() {
                     observed.surrounding = Some(surrounding);
+                }
+                if let Some(content) = state.pending_content.take() {
+                    observed.content = Some(content);
                 }
             }
             zwp_input_method_v2::Event::Unavailable => state.observed.unavailable = true,

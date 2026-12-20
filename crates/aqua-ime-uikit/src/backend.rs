@@ -227,7 +227,7 @@ impl ImeBackend for UiKitIme {
                     session: self.session.clone(),
                 }))),
                 Effect::Remove => self.window.set_text_input_client(None),
-                Effect::Discard | Effect::Invalidate => {}
+                Effect::Discard | Effect::Invalidate | Effect::Secure(_) => {}
             }
         }
         let after = Content::of(&self.session.borrow());

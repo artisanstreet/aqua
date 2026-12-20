@@ -2,7 +2,7 @@
 
 use aqua_core::{ImeEvent as Composition, Rect};
 use aqua_ime_tsf::TsfIme;
-use aqua_protocol::{ImeBackend, ImeCommand, ImeDocument, ImeEvent, Utf16Range};
+use aqua_protocol::{ImeBackend, ImeCommand, ImeDocument, ImeEvent, ImeTraits, Utf16Range};
 use std::cell::{Cell, RefCell};
 use std::mem::ManuallyDrop;
 use std::rc::Rc;
@@ -10,9 +10,11 @@ use windows::core::{implement, ComObject, Interface, Ref, Result, BOOL};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
-    ITfContextComposition, ITfEditSession, ITfEditSession_Impl, ITfRange, ITfTextInputProcessor,
-    ITfTextInputProcessor_Impl, ITfThreadMgr, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
+    CLSID_TF_ThreadMgr, ITfCompartmentMgr, ITfComposition, ITfCompositionSink,
+    ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfEditSession,
+    ITfEditSession_Impl, ITfInputScope, ITfRange, ITfTextInputProcessor,
+    ITfTextInputProcessor_Impl, ITfThreadMgr, InputScope, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+    GUID_PROP_INPUTSCOPE, IS_PASSWORD, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
     TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION, TF_SELECTIONSTYLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -91,6 +93,10 @@ struct Rig {
 
 impl Rig {
     fn new(text: &str, selection: (u32, u32)) -> Rig {
+        Rig::with(text, selection, ImeTraits::default())
+    }
+
+    fn with(text: &str, selection: (u32, u32), traits: ImeTraits) -> Rig {
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -116,7 +122,7 @@ impl Rig {
             text: text.to_string(),
             selection: Utf16Range::new(selection.0, selection.1),
             selection_reversed: false,
-            traits: aqua_protocol::ImeTraits::default(),
+            traits,
             area: AREA,
             geometry: aqua_protocol::ImeGeometry::UNAVAILABLE,
         }))
@@ -215,6 +221,35 @@ impl Rig {
             }
             Ok(())
         });
+    }
+
+    fn keyboard_disabled(&self) -> i32 {
+        self.edit(|context, _| {
+            let compartment = unsafe {
+                context
+                    .cast::<ITfCompartmentMgr>()?
+                    .GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)
+            }?;
+            let value = unsafe { compartment.GetValue() }?;
+            Ok(unsafe { value.Anonymous.Anonymous.Anonymous.lVal })
+        })
+    }
+
+    fn input_scopes(&self) -> Vec<InputScope> {
+        self.edit(|context, cookie| {
+            let property = unsafe { context.GetAppProperty(&GUID_PROP_INPUTSCOPE) }?;
+            let start = unsafe { context.GetStart(cookie) }?;
+            let value = unsafe { property.GetValue(cookie, &start) }?;
+            let unknown = unsafe { &*value.Anonymous.Anonymous.Anonymous.punkVal }
+                .clone()
+                .ok_or_else(windows::core::Error::empty)?;
+            let scope: ITfInputScope = unknown.cast()?;
+            let (mut scopes, mut count) = (std::ptr::null_mut(), 0u32);
+            unsafe { scope.GetInputScopes(&mut scopes, &mut count) }?;
+            let listed = unsafe { std::slice::from_raw_parts(scopes, count as usize) }.to_vec();
+            unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(scopes.cast())) };
+            Ok(listed)
+        })
     }
 
     fn events(&mut self) -> Vec<ImeEvent> {
@@ -321,4 +356,21 @@ fn committing_from_the_app_finalises_the_marked_text() {
     rig.ime.command(ImeCommand::CommitComposition).unwrap();
     let events = rig.events();
     assert_eq!(events.last(), Some(&commit("nihon")), "{events:?}");
+}
+
+#[test]
+fn a_password_field_disables_keyboard_text_services_and_declares_its_scope() {
+    let rig = Rig::with(
+        "\u{2022}\u{2022}",
+        (2, 2),
+        ImeTraits {
+            purpose: aqua_core::TextPurpose::Password,
+            multiline: false,
+        },
+    );
+    assert_eq!(rig.keyboard_disabled(), 1);
+    assert_eq!(rig.input_scopes(), vec![IS_PASSWORD]);
+    drop(rig);
+    let plain = Rig::new("ab", (2, 2));
+    assert_eq!(plain.keyboard_disabled(), 0);
 }

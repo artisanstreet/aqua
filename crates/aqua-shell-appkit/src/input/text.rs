@@ -3,14 +3,80 @@ use crate::state::SharedClient;
 use crate::text_input::{Insertion, Utf16Range};
 use crate::view::AquaView;
 use aqua_core::InputEvent;
+use aqua_protocol::WindowId;
 use aqua_shell::ShellEvent;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass};
+use objc2_app_kit::{NSAllRomanInputSourcesLocaleIdentifier, NSTextInputContext};
 use objc2_foundation::{
-    NSAttributedString, NSNotFound, NSPoint, NSRange, NSRangePointer, NSRect, NSSize, NSString,
-    NSUInteger,
+    NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRangePointer, NSRect, NSSize,
+    NSString, NSUInteger,
 };
+use std::cell::RefCell;
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn EnableSecureEventInput() -> i32;
+    fn DisableSecureEventInput() -> i32;
+}
+
+#[derive(Default)]
+struct SecureInput {
+    fields: Vec<WindowId>,
+    held: bool,
+}
+
+thread_local! {
+    static SECURE: RefCell<SecureInput> = RefCell::new(SecureInput::default());
+}
+
+fn is_key(window: WindowId) -> bool {
+    crate::state::window(window, |window| window.native.isKeyWindow()).unwrap_or(false)
+}
+
+pub(crate) fn hold_secure_input(window: WindowId, secure: bool) {
+    SECURE.with_borrow_mut(|input| {
+        input.fields.retain(|field| *field != window);
+        if secure {
+            input.fields.push(window);
+        }
+    });
+    reconcile_secure_input();
+}
+
+pub(crate) fn reconcile_secure_input() {
+    SECURE.with_borrow_mut(|input| {
+        let wanted = input.fields.iter().any(|field| is_key(*field));
+        if wanted == input.held {
+            return;
+        }
+        let status = match wanted {
+            true => unsafe { EnableSecureEventInput() },
+            false => unsafe { DisableSecureEventInput() },
+        };
+        match status {
+            0 => input.held = wanted,
+            status => eprintln!(
+                "aqua: secure event input could not be {}: OSStatus {status}",
+                match wanted {
+                    true => "enabled",
+                    false => "disabled",
+                }
+            ),
+        }
+    });
+}
+
+pub(crate) fn restrict_input_sources(context: &NSTextInputContext, secure: bool) {
+    let roman = match secure {
+        true => Some(NSArray::from_slice(&[unsafe {
+            NSAllRomanInputSourcesLocaleIdentifier
+        }])),
+        false => None,
+    };
+    context.setAllowedInputSourceLocales(roman.as_deref());
+}
 
 fn string_of(object: &AnyObject) -> String {
     match (

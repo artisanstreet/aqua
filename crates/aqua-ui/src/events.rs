@@ -275,6 +275,15 @@ pub struct ImeSurroundings {
 
 const IME_WINDOW_UNITS: u32 = 4096;
 
+fn concealed(text: &str) -> String {
+    "\u{2022}".repeat(text.encode_utf16().count())
+}
+
+fn focused_password(tree: &UiTree, id: NodeId) -> bool {
+    tree.get(id)
+        .is_some_and(|record| matches!(&record.kind, NodeKind::Text(text) if text.password))
+}
+
 pub fn ime_surroundings(tree: &UiTree) -> Option<ImeSurroundings> {
     let node = focused_editable(tree)?;
     let NodeKind::Text(content) = &tree.get(node)?.kind else {
@@ -293,11 +302,15 @@ pub fn ime_surroundings(tree: &UiTree) -> Option<ImeSurroundings> {
     let want_end = end_unit.saturating_add(IME_WINDOW_UNITS).min(total_len);
     let window_start = utf16_to_byte_ceil(text, want_start);
     let window_end = utf16_to_byte_ceil(text, want_end);
+    let window = &text[window_start..window_end];
     Some(ImeSurroundings {
         node,
         window_start: byte_to_utf16(text, window_start),
         total_len,
-        text: text[window_start..window_end].to_owned(),
+        text: match content.password {
+            true => concealed(window),
+            false => window.to_owned(),
+        },
         selection: (start_unit, end_unit),
         reversed: selection.caret < selection.anchor,
     })
@@ -366,6 +379,7 @@ pub fn dispatch_ime(tree: &mut UiTree, event: &ImeEvent) -> bool {
         return false;
     };
     match event {
+        ImeEvent::Start | ImeEvent::Update { .. } if focused_password(tree, id) => false,
         ImeEvent::Start => true,
         ImeEvent::Update { marked, cursor } => {
             let range = cursor.unwrap_or((marked.len(), marked.len()));

@@ -356,3 +356,39 @@ fn the_app_cannot_start_a_reconversion() {
     );
     assert!(session.is_active());
 }
+
+fn password(text: &str) -> ImeDocument {
+    let caret = text.encode_utf16().count() as u32;
+    ImeDocument {
+        traits: aqua_protocol::ImeTraits {
+            purpose: aqua_core::TextPurpose::Password,
+            multiline: false,
+        },
+        ..document(text, range(caret, caret))
+    }
+}
+
+#[test]
+fn secure_input_is_held_exactly_while_a_password_field_is_focused() {
+    let mut session = enabled("ab", range(2, 2));
+    let into_password = session
+        .command(ImeCommand::Enable(password("\u{2022}\u{2022}")))
+        .unwrap();
+    assert_eq!(
+        into_password,
+        vec![Effect::Invalidate, Effect::Secure(true)]
+    );
+    let typed = session
+        .command(ImeCommand::Update(password("\u{2022}\u{2022}\u{2022}")))
+        .unwrap();
+    assert!(!typed.contains(&Effect::Secure(true)), "{typed:?}");
+    let back = session
+        .command(ImeCommand::Enable(document("ab", range(2, 2))))
+        .unwrap();
+    assert_eq!(back, vec![Effect::Secure(false), Effect::Invalidate]);
+    session
+        .command(ImeCommand::Enable(password("\u{2022}")))
+        .unwrap();
+    let blurred = session.command(ImeCommand::Disable).unwrap();
+    assert_eq!(blurred, vec![Effect::Secure(false), Effect::Remove]);
+}

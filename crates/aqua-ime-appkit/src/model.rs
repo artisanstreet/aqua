@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Point, Rect};
+use aqua_core::{ImeEvent as Composition, Point, Rect, TextPurpose};
 use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
 
 fn utf16_len(text: &str) -> u32 {
@@ -48,6 +48,7 @@ pub enum Effect {
     Remove,
     Discard,
     Invalidate,
+    Secure(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,7 +255,23 @@ impl Session {
         }
     }
 
+    fn secure(&self) -> bool {
+        self.document()
+            .is_some_and(|document| document.traits.purpose == TextPurpose::Password)
+    }
+
     pub fn command(&mut self, command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
+        let secure = self.secure();
+        let mut effects = self.transition(command)?;
+        match (secure, self.secure()) {
+            (false, true) => effects.push(Effect::Secure(true)),
+            (true, false) => effects.insert(0, Effect::Secure(false)),
+            (false, false) | (true, true) => {}
+        }
+        Ok(effects)
+    }
+
+    fn transition(&mut self, command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
         let phase = std::mem::replace(&mut self.phase, Phase::Off);
         let (phase, effects) = match (command, phase) {
             (ImeCommand::Reconvert, phase) => {

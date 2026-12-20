@@ -102,6 +102,7 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _notification: &NSNotification) {
             emit(self.id(), ShellEvent::Focused(true));
+            crate::input::text::reconcile_secure_input();
             crate::chrome::place_buttons(self.id());
             callback_done();
         }
@@ -112,6 +113,7 @@ define_class!(
             if let Some(view) = crate::state::window(self.id(), |window| window.view.clone()) {
                 crate::input::text::deactivated(&view);
             }
+            crate::input::text::reconcile_secure_input();
             crate::chrome::place_buttons(self.id());
             callback_done();
         }

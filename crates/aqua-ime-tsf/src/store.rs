@@ -14,12 +14,12 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::TextServices::{
     ITextStoreACP, ITextStoreACPSink, ITextStoreACP_Impl, ITfCompositionView,
     ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfRange, ITfRangeACP,
-    GXFPF_NEAREST, GXFPF_ROUND_NEAREST, TEXT_STORE_LOCK_FLAGS, TEXT_STORE_TEXT_CHANGE_FLAGS,
-    TS_AE_END, TS_AE_START, TS_AS_LAYOUT_CHANGE, TS_AS_SEL_CHANGE, TS_AS_TEXT_CHANGE, TS_ATTRVAL,
-    TS_E_INVALIDPOINT, TS_E_INVALIDPOS, TS_E_NOLAYOUT, TS_E_NOLOCK, TS_E_NOSELECTION,
-    TS_E_READONLY, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_SYNC, TS_RT_PLAIN,
-    TS_RUNINFO, TS_SELECTIONSTYLE, TS_SELECTION_ACP, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_S_ASYNC,
-    TS_TEXTCHANGE,
+    GUID_PROP_INPUTSCOPE, GXFPF_NEAREST, GXFPF_ROUND_NEAREST, TEXT_STORE_LOCK_FLAGS,
+    TEXT_STORE_TEXT_CHANGE_FLAGS, TS_AE_END, TS_AE_START, TS_AS_ATTR_CHANGE, TS_AS_LAYOUT_CHANGE,
+    TS_AS_SEL_CHANGE, TS_AS_TEXT_CHANGE, TS_ATTRVAL, TS_E_INVALIDPOINT, TS_E_INVALIDPOS,
+    TS_E_NOLAYOUT, TS_E_NOLOCK, TS_E_NOSELECTION, TS_E_READONLY, TS_E_SYNCHRONOUS,
+    TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO, TS_SELECTIONSTYLE,
+    TS_SELECTION_ACP, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_S_ASYNC, TS_TEXTCHANGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -42,6 +42,7 @@ pub(crate) struct Shared {
     lock: Cell<Lock>,
     pending_lock: Cell<u32>,
     deferred: RefCell<Notify>,
+    scope_requested: Cell<bool>,
     hwnd: HWND,
 }
 
@@ -54,6 +55,7 @@ impl Shared {
             lock: Cell::new(Lock::None),
             pending_lock: Cell::new(0),
             deferred: RefCell::new(Notify::default()),
+            scope_requested: Cell::new(false),
             hwnd,
         })
     }
@@ -81,6 +83,7 @@ impl Shared {
         };
         deferred.selection |= notify.selection;
         deferred.layout |= notify.layout;
+        deferred.traits |= notify.traits;
     }
 
     fn deliver(&self, notify: Notify) {
@@ -97,6 +100,10 @@ impl Shared {
         }
         if notify.layout && mask & TS_AS_LAYOUT_CHANGE != 0 {
             let _ = unsafe { sink.OnLayoutChange(TS_LC_CHANGE, 0) };
+        }
+        if notify.traits && mask & TS_AS_ATTR_CHANGE != 0 {
+            let end = self.model.borrow().total_len() as i32;
+            let _ = unsafe { sink.OnAttrsChange(0, end, &[GUID_PROP_INPUTSCOPE]) };
         }
     }
 
@@ -130,6 +137,15 @@ impl Shared {
             (Lock::None, _) | (Lock::Read, Lock::Write) => Err(Error::from_hresult(TS_E_NOLOCK)),
             _ => Ok(()),
         }
+    }
+
+    fn request_attrs(&self, count: u32, attrs: *const GUID) {
+        let requested = match attrs.is_null() || count == 0 {
+            true => &[][..],
+            false => unsafe { std::slice::from_raw_parts(attrs, count as usize) },
+        };
+        self.scope_requested
+            .set(requested.contains(&GUID_PROP_INPUTSCOPE));
     }
 
     fn client_frame(&self) -> Result<(POINT, f32)> {
@@ -466,17 +482,19 @@ impl ITextStoreACP_Impl for Store_Impl {
         Err(Error::from_hresult(E_NOTIMPL))
     }
 
-    fn RequestSupportedAttrs(&self, _flags: u32, _count: u32, _attrs: *const GUID) -> Result<()> {
+    fn RequestSupportedAttrs(&self, _flags: u32, count: u32, attrs: *const GUID) -> Result<()> {
+        self.shared.request_attrs(count, attrs);
         Ok(())
     }
 
     fn RequestAttrsAtPosition(
         &self,
         _pos: i32,
-        _count: u32,
-        _attrs: *const GUID,
+        count: u32,
+        attrs: *const GUID,
         _flags: u32,
     ) -> Result<()> {
+        self.shared.request_attrs(count, attrs);
         Ok(())
     }
 
@@ -511,11 +529,23 @@ impl ITextStoreACP_Impl for Store_Impl {
 
     fn RetrieveRequestedAttrs(
         &self,
-        _count: u32,
-        _values: *mut TS_ATTRVAL,
+        count: u32,
+        values: *mut TS_ATTRVAL,
         fetched: *mut u32,
     ) -> Result<()> {
         unsafe { *fetched = 0 };
+        if count == 0 || values.is_null() || !self.shared.scope_requested.replace(false) {
+            return Ok(());
+        }
+        let traits = self.shared.model.borrow().traits();
+        unsafe {
+            values.write(TS_ATTRVAL {
+                idAttr: GUID_PROP_INPUTSCOPE,
+                dwOverlapId: 0,
+                varValue: crate::scope::unknown_variant(crate::scope::Scopes::of(traits)),
+            });
+            *fetched = 1;
+        }
         Ok(())
     }
 

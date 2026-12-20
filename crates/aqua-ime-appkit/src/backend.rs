@@ -149,6 +149,15 @@ impl AppKitIme {
             Effect::Remove => self.window.set_text_input_client(None),
             Effect::Discard => self.window.discard_marked_text(),
             Effect::Invalidate => self.window.invalidate_character_coordinates(),
+            Effect::Secure(secure) => self.window.set_secure_input(secure),
+        }
+    }
+}
+
+impl Drop for AppKitIme {
+    fn drop(&mut self) {
+        if self.session.borrow().is_active() {
+            self.window.set_secure_input(false);
         }
     }
 }

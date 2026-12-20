@@ -319,6 +319,64 @@ fn ime_follows_the_focused_editor() {
     assert_eq!(blurred.ime, vec![ImeCommand::Disable]);
 }
 
+fn mounted_password() -> Runtime {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            Container::new()
+                .child(
+                    UiText::builder()
+                        .arg("hunter2🔑")
+                        .editable(true)
+                        .password(true)
+                        .style(Style::new().width(px(200.0)).height(px(32.0)))
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    runtime
+}
+
+#[test]
+fn a_password_field_never_hands_its_plaintext_or_a_composition_to_the_ime() {
+    let mut runtime = mounted_password();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    let focused = runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let Some(ImeCommand::Enable(document)) = focused.ime.first() else {
+        panic!("focus enables the ime");
+    };
+    assert_eq!(document.traits.purpose, aqua_core::TextPurpose::Password);
+    assert_eq!(document.text, "\u{2022}".repeat(9));
+    assert_eq!(document.total_len, 9);
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Start,
+    )));
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Update {
+            marked: "ka".to_string(),
+            cursor: None,
+        },
+    )));
+    let field = runtime.tree().focused().unwrap();
+    assert!(runtime
+        .tree()
+        .editor_snapshot(field)
+        .is_some_and(|editor| !editor.composing));
+    let committed = runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Commit {
+            text: "x".to_string(),
+        },
+    )));
+    let Some(ImeCommand::Update(document)) = committed.ime.first() else {
+        panic!("the commit updates the ime, got {:?}", committed.ime);
+    };
+    assert_eq!(document.text, "\u{2022}".repeat(10));
+    let text = runtime.tree().editor_snapshot(field).unwrap().text;
+    assert_eq!(text.replacen('x', "", 1), "hunter2🔑");
+}
+
 #[test]
 fn the_ime_document_claims_no_space_beyond_its_field() {
     let mut runtime = mounted();

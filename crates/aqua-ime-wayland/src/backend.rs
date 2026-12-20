@@ -19,10 +19,10 @@ struct Wire<'a>(&'a TextInput);
 
 fn state(outgoing: &Outgoing) -> TextInputState {
     TextInputState {
-        surrounding: Some(Surrounding {
-            text: outgoing.surrounding.text.clone(),
-            cursor: outgoing.surrounding.cursor,
-            anchor: outgoing.surrounding.anchor,
+        surrounding: outgoing.surrounding.as_ref().map(|excerpt| Surrounding {
+            text: excerpt.text.clone(),
+            cursor: excerpt.cursor,
+            anchor: excerpt.anchor,
         }),
         cursor: outgoing.caret.map(|caret| CursorRect {
             x: caret.x,
@@ -31,6 +31,7 @@ fn state(outgoing: &Outgoing) -> TextInputState {
             height: caret.height,
         }),
         changed_by_input_method: outgoing.changed_by_input_method,
+        traits: outgoing.traits,
     }
 }
 

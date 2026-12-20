@@ -144,7 +144,7 @@ impl AccessSink for UiaSink {
     }
 
     fn connection_epoch(&self) -> u64 {
-        u64::from(self.adapter.connection() == Connection::Connected)
+        self.adapter.epoch()
     }
 
     fn missed_change(&mut self) {

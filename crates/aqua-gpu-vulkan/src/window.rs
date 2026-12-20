@@ -13,4 +13,4 @@ pub use backend::{
     WindowStats,
 };
 #[cfg(target_os = "linux")]
-pub use swapchain::Alpha;
+pub use swapchain::{present_mode_for, Alpha};

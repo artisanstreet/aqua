@@ -189,3 +189,27 @@ fn vertical_movement_moves_every_cursor_by_a_line() {
     assert!(editor.clear_extra_cursors());
     assert_eq!(editor.cursor_count(), 1);
 }
+
+#[test]
+fn kills_append_only_while_uninterrupted_and_transpose_swaps_before_a_line_end() {
+    let mut editor = TextEditor::with_text("ab\ncd\nef", LineMode::Multi);
+    editor.set_caret(0);
+    assert!(editor.kill_to_paragraph_end());
+    assert!(editor.kill_to_paragraph_end());
+    assert_eq!(editor.killed_text(), "ab\n");
+    editor.move_right(false);
+    assert!(editor.kill_to_paragraph_end());
+    assert_eq!(editor.killed_text(), "d");
+    assert_eq!(editor.text(), "c\nef");
+    editor.move_to_end(false);
+    assert!(editor.transpose());
+    assert_eq!(editor.text(), "c\nfe");
+    editor.set_caret(2);
+    assert!(!editor.transpose());
+    editor.set_caret(0);
+    assert!(!editor.transpose());
+    assert!(editor.yank());
+    assert_eq!(editor.text(), "dc\nfe");
+    let mut single = TextEditor::with_text("one", LineMode::Single);
+    assert!(!single.open_line());
+}

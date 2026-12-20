@@ -20,6 +20,7 @@ pub enum Motion {
     Line,
     Paragraph,
     LineBoundary,
+    ParagraphBoundary,
     Document,
     Page,
 }
@@ -45,6 +46,10 @@ pub enum EditCommand {
     SelectAll,
     Undo,
     Redo,
+    KillToParagraphEnd,
+    Yank,
+    Transpose,
+    OpenLine,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +65,7 @@ enum Reach {
     Control,
     Option,
     Command,
+    MacControl,
 }
 
 impl EditingConventions {
@@ -79,6 +85,7 @@ impl EditingConventions {
             Self::Pc if held(Modifiers::CONTROL) => Some(Reach::Control),
             Self::Mac if held(Modifiers::ALT) => Some(Reach::Option),
             Self::Mac if held(Modifiers::LOGO) => Some(Reach::Command),
+            Self::Mac if modifiers == Modifiers::CONTROL => Some(Reach::MacControl),
             Self::Pc | Self::Mac => None,
         }
     }
@@ -105,12 +112,16 @@ impl EditingConventions {
             NamedKey::Up | NamedKey::PageUp | NamedKey::Home => Direction::Backward,
             _ => Direction::Forward,
         };
+        if reach == Reach::MacControl {
+            return Self::emacs_command(key.key);
+        }
         match (reach, key.key) {
             (reach, Key::Named(named @ (NamedKey::Left | NamedKey::Right))) => {
                 let motion = match reach {
                     Reach::Plain => Motion::Character,
                     Reach::Control | Reach::Option => Motion::Word,
                     Reach::Command => Motion::LineBoundary,
+                    Reach::MacControl => unreachable!("Mac Control keys use the Emacs bindings"),
                 };
                 moved(motion, horizontal(named))
             }
@@ -119,6 +130,7 @@ impl EditingConventions {
                     Reach::Plain => Motion::Line,
                     Reach::Control | Reach::Option => Motion::Paragraph,
                     Reach::Command => Motion::Document,
+                    Reach::MacControl => unreachable!("Mac Control keys use the Emacs bindings"),
                 };
                 moved(motion, vertical(named))
             }
@@ -136,6 +148,7 @@ impl EditingConventions {
                     Reach::Plain => DeletionUnit::Character,
                     Reach::Control | Reach::Option => DeletionUnit::Word,
                     Reach::Command => DeletionUnit::LineBoundary,
+                    Reach::MacControl => unreachable!("Mac Control keys use the Emacs bindings"),
                 };
                 deleted(unit, horizontal(named))
             }
@@ -145,6 +158,40 @@ impl EditingConventions {
             }
             (Reach::Control | Reach::Command, Key::Char('z' | 'Z')) => Some(EditCommand::Undo),
             (Reach::Control, Key::Char('y' | 'Y')) => Some(EditCommand::Redo),
+            _ => None,
+        }
+    }
+
+    fn emacs_command(key: Key) -> Option<EditCommand> {
+        let moved = |motion: Motion, direction: Direction| {
+            Some(EditCommand::Move {
+                motion,
+                direction,
+                extend: false,
+            })
+        };
+        let deleted = |direction: Direction| {
+            Some(EditCommand::Delete {
+                unit: DeletionUnit::Character,
+                direction,
+            })
+        };
+        let Key::Char(character) = key else {
+            return None;
+        };
+        match character.to_ascii_lowercase() {
+            'a' => moved(Motion::ParagraphBoundary, Direction::Backward),
+            'e' => moved(Motion::ParagraphBoundary, Direction::Forward),
+            'b' => moved(Motion::Character, Direction::Backward),
+            'f' => moved(Motion::Character, Direction::Forward),
+            'p' => moved(Motion::Line, Direction::Backward),
+            'n' => moved(Motion::Line, Direction::Forward),
+            'h' => deleted(Direction::Backward),
+            'd' => deleted(Direction::Forward),
+            'k' => Some(EditCommand::KillToParagraphEnd),
+            'y' => Some(EditCommand::Yank),
+            't' => Some(EditCommand::Transpose),
+            'o' => Some(EditCommand::OpenLine),
             _ => None,
         }
     }

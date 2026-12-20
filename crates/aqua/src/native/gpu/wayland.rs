@@ -3,7 +3,9 @@ use std::time::{Duration, Instant};
 
 use aqua_core::Rect;
 use aqua_gpu_ref::{frame::BgraFrame, sprites::Textures};
+use aqua_gpu_vulkan::hal::budget::{pressure, BudgetSource, MemoryBudget, Pressure};
 use aqua_gpu_vulkan::hal::selection::AdapterPreference;
+use aqua_gpu_vulkan::window::damage::{Damage, PixelRect};
 use aqua_gpu_vulkan::window::pacing::{FrameSlot, Pacer, SurfacePacer, Wait};
 use aqua_gpu_vulkan::window::{Alpha, WindowBackend, WindowOptions};
 use aqua_graph::{Extent, FramePlan, TextureFormat};
@@ -21,6 +23,8 @@ use crate::native::pacer::LeasePacer;
 #[cfg(test)]
 #[path = "../../../tests/native/gpu/wayland.rs"]
 mod tests;
+
+const WINDOW_SURFACE: SurfaceId = SurfaceId(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Preference {
@@ -59,6 +63,37 @@ fn hardware_hub(options: WindowOptions) -> Result<Option<Rc<Hub>>, String> {
         .map_err(|error| error.to_string())
 }
 
+fn system_memory(meminfo: &str) -> Option<MemoryBudget> {
+    let field = |name: &str| {
+        meminfo.lines().find_map(|line| {
+            let rest = line.strip_prefix(name)?.strip_prefix(':')?;
+            let kib = rest.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()?;
+            Some(kib * 1024)
+        })
+    };
+    let total = field("MemTotal")?;
+    let available = field("MemAvailable")?;
+    Some(MemoryBudget {
+        budget: total,
+        usage: total.saturating_sub(available),
+        source: BudgetSource::Driver,
+    })
+}
+
+fn pixel_regions(rects: &[PixelRect]) -> Vec<[i32; 4]> {
+    rects
+        .iter()
+        .map(|rect| {
+            [
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+            ]
+        })
+        .collect()
+}
+
 struct Window {
     id: WindowId,
     lease: Rc<SurfaceLease>,
@@ -89,24 +124,40 @@ impl Window {
             hub.backend
                 .borrow_mut()
                 .create_wayland_surface(target, self.alpha, Box::new(pacer))?;
-        Ok(Vulkan { handle, surface })
+        Ok(Vulkan {
+            handle,
+            surface: Some(surface),
+        })
     }
 }
 
+enum MemoryProbe {
+    Readable,
+    Unreadable,
+}
+
+enum Shown {
+    Nothing,
+    Frame { extent: Extent, pixels: Vec<u8> },
+}
+
 struct Direct {
-    window: Window,
     frame: BgraFrame,
+    shown: Shown,
+    presenting: Option<Vec<Rect>>,
     textures: Textures,
     capabilities: GpuCapabilities,
     slot: FrameSlot,
     pacing: Pacer,
+    memory: MemoryProbe,
 }
 
 impl Direct {
-    fn new(window: Window) -> Self {
+    fn new() -> Self {
         Self {
-            window,
             frame: BgraFrame::default(),
+            shown: Shown::Nothing,
+            presenting: None,
             textures: Textures::default(),
             capabilities: GpuCapabilities {
                 backend: "wayland-shm".into(),
@@ -121,11 +172,12 @@ impl Direct {
             },
             slot: FrameSlot::default(),
             pacing: Pacer::default(),
+            memory: MemoryProbe::Readable,
         }
     }
 
-    fn wait(&mut self, hint: PresentHint) -> Result<(), GpuError> {
-        let mut pacer = LeasePacer(self.window.lease.clone());
+    fn wait(&mut self, window: &Window, hint: PresentHint) -> Result<(), GpuError> {
+        let mut pacer = LeasePacer(window.lease.clone());
         let interval = self.pacing.interval(pacer.refresh());
         let timeout = match self.slot.plan(Instant::now(), hint, interval) {
             Wait::None => return Ok(()),
@@ -166,8 +218,8 @@ impl Direct {
         Ok(())
     }
 
-    fn promote(&self) -> Result<Vulkan, GpuError> {
-        let mut gpu = self.window.open()?;
+    fn promote(&self, window: &Window) -> Result<Vulkan, GpuError> {
+        let mut gpu = window.open()?;
         for (handle, texture) in self.textures.iter() {
             let extent = texture.extent;
             let create = TextureOp::Create {
@@ -185,33 +237,133 @@ impl Direct {
                 ],
             })?;
         }
-        self.window.lease.trim_buffers();
-        self.window.damage.borrow_mut().take();
+        window.lease.trim_buffers();
+        window.damage.borrow_mut().take();
         Ok(gpu)
     }
 
-    fn present(&mut self) -> Result<PresentTimes, GpuError> {
-        let extent = self.window.extent;
+    fn shows(&self, extent: Extent) -> bool {
+        matches!(self.shown, Shown::Frame { extent: shown, .. } if shown == extent)
+    }
+
+    fn repaint_bounds(&self, extent: Extent, damage: &[Rect]) -> Option<Rect> {
+        let whole = Some(extent.bounds());
+        match (self.shows(extent), Damage::from_rects(damage, extent)) {
+            (false, _) | (true, Damage::Full) => whole,
+            (true, Damage::Rects(rects)) => rects
+                .as_slice()
+                .iter()
+                .copied()
+                .reduce(PixelRect::union)
+                .map(|rect| Rect {
+                    x: rect.left as f32,
+                    y: rect.top as f32,
+                    w: (rect.right - rect.left) as f32,
+                    h: (rect.bottom - rect.top) as f32,
+                }),
+        }
+    }
+
+    fn compose(&mut self, extent: Extent, damage: Option<Vec<Rect>>) -> Vec<[i32; 4]> {
+        let damage = match (self.shows(extent), damage) {
+            (true, Some(rects)) => Damage::from_rects(&rects, extent),
+            _ => Damage::Full,
+        };
+        let rendered = self.frame.bytes();
+        match (&mut self.shown, damage) {
+            (Shown::Frame { pixels, .. }, Damage::Rects(rects)) => {
+                let stride = extent.width as usize * 4;
+                for rect in rects.as_slice() {
+                    let left = rect.left as usize * 4;
+                    let right = rect.right as usize * 4;
+                    for row in rect.top as usize..rect.bottom as usize {
+                        let span = row * stride + left..row * stride + right;
+                        pixels[span.clone()].copy_from_slice(&rendered[span]);
+                    }
+                }
+                pixel_regions(rects.as_slice())
+            }
+            (shown, _) => {
+                let mut pixels = match std::mem::replace(shown, Shown::Nothing) {
+                    Shown::Frame { pixels, .. } => pixels,
+                    Shown::Nothing => Vec::new(),
+                };
+                pixels.clear();
+                pixels.extend_from_slice(rendered);
+                *shown = Shown::Frame { extent, pixels };
+                vec![[0, 0, extent.width as i32, extent.height as i32]]
+            }
+        }
+    }
+
+    fn present(&mut self, window: &Window, damage: Option<Vec<Rect>>) -> Result<PresentTimes, GpuError> {
+        let extent = window.extent;
         let started = Instant::now();
-        self.window
+        let regions = self.compose(extent, damage);
+        let Shown::Frame { pixels, .. } = &self.shown else {
+            unreachable!("invariant: window {} composed a frame before presenting it", window.id.raw())
+        };
+        window
             .lease
-            .present_bgra((extent.width, extent.height), self.frame.bytes())
+            .present_bgra_regions((extent.width, extent.height), pixels, &regions)
             .map_err(|error| GpuError::DeviceFailure(error.to_string()))?;
         self.slot.presented(Instant::now());
         Ok(PresentTimes {
             queued: started.elapsed(),
         })
     }
+
+    fn release(&mut self, window: &Window) {
+        self.frame = BgraFrame::default();
+        self.shown = Shown::Nothing;
+        window.lease.trim_buffers();
+    }
+
+    fn system_pressure(&mut self, window: &Window) -> Pressure {
+        if let MemoryProbe::Unreadable = self.memory {
+            return Pressure::None;
+        }
+        let read = std::fs::read_to_string("/proc/meminfo");
+        match read.as_deref().map(system_memory) {
+            Ok(Some(memory)) => pressure(memory),
+            Ok(None) => {
+                eprintln!(
+                    "aqua: window {}: /proc/meminfo lacks MemTotal or MemAvailable, so the shm renderer cannot see memory pressure",
+                    window.id.raw()
+                );
+                self.memory = MemoryProbe::Unreadable;
+                Pressure::None
+            }
+            Err(error) => {
+                eprintln!(
+                    "aqua: window {}: reading /proc/meminfo failed, so the shm renderer cannot see memory pressure: {error}",
+                    window.id.raw()
+                );
+                self.memory = MemoryProbe::Unreadable;
+                Pressure::None
+            }
+        }
+    }
 }
 
 struct Vulkan {
     handle: WindowHandle,
-    surface: SurfaceId,
+    surface: Option<SurfaceId>,
+}
+
+impl Vulkan {
+    fn surface(&self) -> Result<SurfaceId, GpuError> {
+        self.surface.ok_or(GpuError::UnknownSurface(WINDOW_SURFACE))
+    }
 }
 
 impl Drop for Vulkan {
     fn drop(&mut self) {
-        let _ = self.handle.destroy_surface(self.surface);
+        if let Some(surface) = self.surface.take()
+            && let Err(error) = self.handle.destroy_surface(surface)
+        {
+            eprintln!("aqua: destroying the Vulkan surface {} failed: {error}", surface.0);
+        }
     }
 }
 
@@ -220,7 +372,10 @@ enum Renderer {
     Vulkan(Vulkan),
 }
 
-pub(super) struct WindowDevice(Renderer);
+pub(super) struct WindowDevice {
+    window: Window,
+    renderer: Renderer,
+}
 
 impl WindowDevice {
     pub(super) fn new(
@@ -254,18 +409,24 @@ impl WindowDevice {
             Preference::Automatic => hardware_hub(options)?.map(|hub| window.join(hub)),
             Preference::Direct => None,
         };
-        match gpu {
-            Some(opened) => opened
-                .map(|gpu| Self(Renderer::Vulkan(gpu)))
-                .map_err(|error| error.to_string()),
-            None => Ok(Self(Renderer::Direct(Box::new(Direct::new(window))))),
-        }
+        let renderer = match gpu {
+            Some(opened) => Renderer::Vulkan(opened.map_err(|error| error.to_string())?),
+            None => Renderer::Direct(Box::new(Direct::new())),
+        };
+        Ok(Self { window, renderer })
     }
 
     pub(super) fn driver(&self) -> Option<&WindowHandle> {
-        match &self.0 {
+        match &self.renderer {
             Renderer::Direct(_) => None,
             Renderer::Vulkan(gpu) => Some(&gpu.handle),
+        }
+    }
+
+    pub(super) fn driver_mut(&mut self) -> Option<&mut WindowHandle> {
+        match &mut self.renderer {
+            Renderer::Direct(_) => None,
+            Renderer::Vulkan(gpu) => Some(&mut gpu.handle),
         }
     }
 
@@ -273,51 +434,72 @@ impl WindowDevice {
         &mut self,
         render: impl FnOnce(&mut Vulkan) -> Result<T, GpuError>,
     ) -> Result<T, GpuError> {
-        match &mut self.0 {
+        match &mut self.renderer {
             Renderer::Vulkan(gpu) => render(gpu),
             Renderer::Direct(direct) => {
-                let mut gpu = direct.promote()?;
+                let mut gpu = direct.promote(&self.window)?;
                 let result = render(&mut gpu);
-                self.0 = Renderer::Vulkan(gpu);
+                self.renderer = Renderer::Vulkan(gpu);
                 result
             }
         }
     }
 
-    pub(super) fn driver_mut(&mut self) -> Option<&mut WindowHandle> {
-        match &mut self.0 {
-            Renderer::Direct(_) => None,
-            Renderer::Vulkan(gpu) => Some(&mut gpu.handle),
+    pub(super) fn incremental_present(&self) -> bool {
+        match &self.renderer {
+            Renderer::Direct(_) => true,
+            Renderer::Vulkan(gpu) => gpu.handle.incremental_present(),
         }
     }
 
     pub(super) fn repaint_bounds(&self, _: SurfaceId, damage: &[Rect]) -> Option<Rect> {
-        match &self.0 {
-            Renderer::Direct(_) => None,
-            Renderer::Vulkan(gpu) => gpu.handle.repaint_bounds(gpu.surface, damage),
+        match &self.renderer {
+            Renderer::Direct(direct) => direct.repaint_bounds(self.window.extent, damage),
+            Renderer::Vulkan(gpu) => gpu
+                .surface
+                .and_then(|surface| gpu.handle.repaint_bounds(surface, damage)),
+        }
+    }
+
+    pub(super) fn service_budget(&mut self) -> bool {
+        match &mut self.renderer {
+            Renderer::Direct(direct) => direct.system_pressure(&self.window) == Pressure::Hard,
+            Renderer::Vulkan(gpu) => gpu.handle.service_budget(),
+        }
+    }
+
+    pub(super) fn set_hidden(&mut self, hidden: bool) -> bool {
+        match (&mut self.renderer, hidden) {
+            (Renderer::Direct(direct), true) => {
+                direct.release(&self.window);
+                true
+            }
+            (Renderer::Direct(_), false) => false,
+            (Renderer::Vulkan(gpu), hidden) => gpu.handle.set_hidden(hidden),
         }
     }
 
     pub(super) fn owed_frame_in(&self, _: SurfaceId) -> Option<Duration> {
-        match &self.0 {
+        match &self.renderer {
             Renderer::Direct(_) => None,
-            Renderer::Vulkan(gpu) => gpu.handle.owed_frame_in(gpu.surface),
+            Renderer::Vulkan(gpu) => gpu
+                .surface
+                .and_then(|surface| gpu.handle.owed_frame_in(surface)),
         }
     }
 
     pub(super) fn settle_surface(&mut self, _: SurfaceId) -> bool {
-        match &mut self.0 {
+        match &mut self.renderer {
             Renderer::Direct(_) => false,
-            Renderer::Vulkan(gpu) => gpu.handle.settle_surface(gpu.surface),
+            Renderer::Vulkan(gpu) => gpu
+                .surface
+                .is_some_and(|surface| gpu.handle.settle_surface(surface)),
         }
     }
 
     pub(super) fn release_idle(&mut self) {
-        match &mut self.0 {
-            Renderer::Direct(direct) => {
-                direct.frame = BgraFrame::default();
-                direct.window.lease.trim_buffers();
-            }
+        match &mut self.renderer {
+            Renderer::Direct(direct) => direct.release(&self.window),
             Renderer::Vulkan(gpu) => gpu.handle.release_idle(),
         }
     }
@@ -327,18 +509,27 @@ impl GpuBackend for WindowDevice {
     type Error = GpuError;
 
     fn capabilities(&self) -> &GpuCapabilities {
-        match &self.0 {
+        match &self.renderer {
             Renderer::Direct(direct) => &direct.capabilities,
             Renderer::Vulkan(gpu) => gpu.handle.capabilities(),
         }
     }
 
     fn create_surface(&mut self, _: SurfaceTarget) -> Result<SurfaceId, GpuError> {
-        Err(GpuError::Unsupported("a Wayland lease owns one window"))
+        match &mut self.renderer {
+            Renderer::Vulkan(Vulkan { surface: None, .. }) => {
+                let reopened = self.window.open()?;
+                self.renderer = Renderer::Vulkan(reopened);
+                Ok(WINDOW_SURFACE)
+            }
+            Renderer::Direct(_) | Renderer::Vulkan(_) => {
+                Err(GpuError::Unsupported("a Wayland lease owns one window"))
+            }
+        }
     }
 
     fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
-        if let Renderer::Direct(direct) = &mut self.0 {
+        if let Renderer::Direct(direct) = &mut self.renderer {
             let supported = batch.textures.iter().all(|upload| match upload.op {
                 TextureOp::Create { format, .. } => {
                     matches!(format, TextureFormat::R8Unorm | TextureFormat::Rgba8Unorm)
@@ -353,34 +544,59 @@ impl GpuBackend for WindowDevice {
     }
 
     fn execute(&mut self, plan: &FramePlan, _: &FrameInputs) -> Result<FrameReport, GpuError> {
-        if let Renderer::Direct(direct) = &mut self.0 {
-            if plan.extent != direct.window.extent {
+        if let Renderer::Direct(direct) = &mut self.renderer {
+            let extent = self.window.extent;
+            if plan.extent != extent {
                 return Err(GpuError::ExtentMismatch {
                     plan: plan.extent,
-                    surface: direct.window.extent,
+                    surface: extent,
                 });
             }
+            direct.presenting = self.window.damage.borrow_mut().take();
             let started = Instant::now();
             match direct.frame.render(plan, &direct.textures) {
                 Ok(()) => return Ok(FrameReport::from_plan(plan, started.elapsed())),
-                Err(GpuError::Unsupported(_)) => {}
+                Err(GpuError::Unsupported(_)) => direct.presenting = None,
                 Err(error) => return Err(error),
             }
         }
-        self.with_vulkan(|gpu| gpu.handle.execute(plan, &FrameInputs::new(gpu.surface)))
+        self.with_vulkan(|gpu| {
+            let surface = gpu.surface()?;
+            gpu.handle.execute(plan, &FrameInputs::new(surface))
+        })
     }
 
     fn present(&mut self, _: SurfaceId, hint: PresentHint) -> Result<PresentTimes, GpuError> {
-        match &mut self.0 {
-            Renderer::Direct(direct) => direct.present(),
-            Renderer::Vulkan(gpu) => gpu.handle.present(gpu.surface, hint),
+        match &mut self.renderer {
+            Renderer::Direct(direct) => {
+                let damage = direct.presenting.take();
+                direct.present(&self.window, damage)
+            }
+            Renderer::Vulkan(gpu) => gpu.handle.present(gpu.surface()?, hint),
+        }
+    }
+
+    fn present_with_damage(
+        &mut self,
+        _: SurfaceId,
+        hint: PresentHint,
+        damage: &[Rect],
+    ) -> Result<PresentTimes, GpuError> {
+        match &mut self.renderer {
+            Renderer::Direct(direct) => {
+                direct.presenting = None;
+                direct.present(&self.window, Some(damage.to_vec()))
+            }
+            Renderer::Vulkan(gpu) => gpu
+                .handle
+                .present_with_damage(gpu.surface()?, hint, damage),
         }
     }
 
     fn recover(&mut self) -> Result<RecoveryReport, GpuError> {
-        match &mut self.0 {
+        match &mut self.renderer {
             Renderer::Direct(direct) => {
-                self.0 = Renderer::Vulkan(direct.promote()?);
+                self.renderer = Renderer::Vulkan(direct.promote(&self.window)?);
                 Ok(RecoveryReport {
                     rebuilt_surfaces: 1,
                 })
@@ -390,20 +606,45 @@ impl GpuBackend for WindowDevice {
     }
 
     fn resize_surface(&mut self, _: SurfaceId, extent: Extent) -> Result<(), GpuError> {
-        match &mut self.0 {
-            Renderer::Direct(direct) => {
-                direct.window.extent = extent;
+        match &mut self.renderer {
+            Renderer::Direct(_) => {
+                self.window.extent = extent;
                 Ok(())
             }
-            Renderer::Vulkan(gpu) => gpu.handle.resize_surface(gpu.surface, extent),
+            Renderer::Vulkan(gpu) => {
+                gpu.handle.resize_surface(gpu.surface()?, extent)?;
+                self.window.extent = extent;
+                Ok(())
+            }
+        }
+    }
+
+    fn destroy_surface(&mut self, _: SurfaceId) -> Result<(), GpuError> {
+        match &mut self.renderer {
+            Renderer::Direct(direct) => {
+                direct.release(&self.window);
+                Ok(())
+            }
+            Renderer::Vulkan(gpu) => {
+                let surface = gpu.surface()?;
+                gpu.handle.destroy_surface(surface)?;
+                gpu.surface = None;
+                Ok(())
+            }
         }
     }
 
     fn defer_unavailable_frame(&mut self, _: SurfaceId) -> bool {
-        match &mut self.0 {
+        match &mut self.renderer {
             Renderer::Direct(_) => false,
-            Renderer::Vulkan(gpu) => gpu.handle.defer_unavailable_frame(gpu.surface),
+            Renderer::Vulkan(gpu) => gpu
+                .surface
+                .is_some_and(|surface| gpu.handle.defer_unavailable_frame(surface)),
         }
+    }
+
+    fn wait_for_frame_slot(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
+        self.wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)
     }
 
     fn wait_for_frame_slot_with_hint(
@@ -411,9 +652,11 @@ impl GpuBackend for WindowDevice {
         _: SurfaceId,
         hint: PresentHint,
     ) -> Result<(), GpuError> {
-        match &mut self.0 {
-            Renderer::Direct(direct) => direct.wait(hint),
-            Renderer::Vulkan(gpu) => gpu.handle.wait_for_frame_slot_with_hint(gpu.surface, hint),
+        match &mut self.renderer {
+            Renderer::Direct(direct) => direct.wait(&self.window, hint),
+            Renderer::Vulkan(gpu) => gpu
+                .handle
+                .wait_for_frame_slot_with_hint(gpu.surface()?, hint),
         }
     }
 }

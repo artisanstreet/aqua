@@ -65,16 +65,18 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
         }
         Err(error) => panic!("{error}"),
     };
-    let direct = Direct::new(Window {
-        id: shell.id(),
-        lease: lease.clone(),
-        extent,
-        alpha: Alpha::Opaque,
-        fonts,
-        recovery: RecoverySignal::default(),
-        damage: Rc::default(),
-    });
-    let mut device = WindowDevice(Renderer::Direct(Box::new(direct)));
+    let mut device = WindowDevice {
+        window: Window {
+            id: shell.id(),
+            lease: lease.clone(),
+            extent,
+            alpha: Alpha::Opaque,
+            fonts,
+            recovery: RecoverySignal::default(),
+            damage: Rc::default(),
+        },
+        renderer: Renderer::Direct(Box::new(Direct::new())),
+    };
     let surface = SurfaceId(0);
     let handle = TextureHandle(7);
     for extent in [
@@ -157,7 +159,7 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
             .unwrap();
         device.execute(plan, &FrameInputs::new(surface)).unwrap();
         assert_eq!(device.driver().is_some(), driver);
-        if let Renderer::Direct(direct) = &device.0 {
+        if let Renderer::Direct(direct) = &device.renderer {
             let pos = (width * (height / 2) + width / 2) as usize * 4;
             assert_eq!(&direct.frame.bytes()[pos..pos + 4], &[255; 4]);
         }
@@ -185,4 +187,120 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
             );
         }
     }
+}
+
+#[test]
+fn the_shm_renderer_presents_only_the_damaged_region_over_the_frame_it_showed() {
+    let Some(compositor) = Compositor::start() else {
+        return;
+    };
+    compositor.attach().unwrap();
+    let app = "org.aqua.ShmDamage";
+    compositor
+        .command(&format!("for_window [app_id=\"^{app}$\"] floating enable"))
+        .unwrap();
+    let shell = aqua_shell_wayland::Window::create(&WindowOptions {
+        app_id: Some(aqua_shell::AppId::new(app).unwrap()),
+        logical_size: (200.0, 120.0),
+        ..WindowOptions::default()
+    })
+    .unwrap();
+    let (width, height) = shell.inner_size();
+    let extent = Extent::new(width, height);
+    let lease = Rc::new(shell.surface_lease().unwrap());
+    let damage: DamageSlot = Rc::default();
+    let mut device = WindowDevice {
+        window: Window {
+            id: shell.id(),
+            lease: lease.clone(),
+            extent,
+            alpha: Alpha::Opaque,
+            fonts: SharedFonts::without_system_fonts(),
+            recovery: RecoverySignal::default(),
+            damage: damage.clone(),
+        },
+        renderer: Renderer::Direct(Box::new(Direct::new())),
+    };
+    let surface = WINDOW_SURFACE;
+    let fill = |color: &str| {
+        plan_paint(
+            extent,
+            Oklch::from_hex(color).unwrap(),
+            &[PaintCommand::Quad(Quad {
+                bounds: extent.bounds(),
+                radius: 0.0,
+                border_width: 0.0,
+                fill: Oklch::from_hex(color).unwrap(),
+                border_color: Oklch::TRANSPARENT,
+            })],
+        )
+        .unwrap()
+    };
+    let changed = Rect {
+        x: 20.0,
+        y: 10.0,
+        w: 30.0,
+        h: 20.0,
+    };
+    assert_eq!(
+        device.repaint_bounds(surface, &[changed]),
+        Some(extent.bounds()),
+        "nothing was shown yet, so the whole window repaints"
+    );
+    let show = |device: &mut WindowDevice, plan: &FramePlan| {
+        device
+            .wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)
+            .unwrap();
+        device.execute(plan, &FrameInputs::new(surface)).unwrap();
+        device.present(surface, PresentHint::Vsync).unwrap();
+        assert_eq!(
+            lease.wait_ready(Duration::from_secs(2)).unwrap(),
+            FrameWait::Ready
+        );
+    };
+    let red = |pixel: [u8; 4]| pixel[2] > 150 && pixel[0] < 100;
+    let blue = |pixel: [u8; 4]| pixel[0] > 150 && pixel[2] < 100;
+    show(&mut device, &fill("#d62828"));
+    let rect = compositor.view_rect(app).unwrap();
+    let pixel_at = |x: f32, y: f32| {
+        capture(&compositor, false)
+            .unwrap()
+            .bgra_at((rect.x + x as i32) as u32, (rect.y + y as i32) as u32)
+            .unwrap()
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !done() {
+            assert!(Instant::now() < deadline, "{what}");
+        }
+    };
+    until("the first frame reaches the screen", &|| {
+        red(pixel_at(5.0, 5.0)) && red(pixel_at(30.0, 20.0))
+    });
+    assert_eq!(device.repaint_bounds(surface, &[changed]), Some(changed));
+    *damage.borrow_mut() = Some(vec![changed]);
+    show(&mut device, &fill("#2860d6"));
+    until("the damaged region turns blue", &|| blue(pixel_at(30.0, 20.0)));
+    for (x, y) in [(5.0, 5.0), (100.0, 60.0), (19.0, 9.0), (51.0, 31.0)] {
+        assert!(
+            red(pixel_at(x, y)),
+            "({x}, {y}) lies outside the damage and keeps the shown frame"
+        );
+    }
+    assert!(device.set_hidden(true), "hiding releases the shm frames");
+    assert_eq!(
+        device.repaint_bounds(surface, &[changed]),
+        Some(extent.bounds()),
+        "after the shown frame was released the whole window repaints"
+    );
+}
+
+#[test]
+fn system_memory_reads_total_and_available_from_meminfo() {
+    let meminfo = "MemTotal:       16000000 kB\nMemFree:          100000 kB\nMemAvailable:    1000000 kB\nBuffers:            1000 kB\n";
+    let memory = system_memory(meminfo).unwrap();
+    assert_eq!(memory.budget, 16_000_000 * 1024);
+    assert_eq!(memory.usage, 15_000_000 * 1024);
+    assert_eq!(pressure(memory), Pressure::Soft);
+    assert_eq!(system_memory("MemTotal: 16000000 kB\n"), None);
 }

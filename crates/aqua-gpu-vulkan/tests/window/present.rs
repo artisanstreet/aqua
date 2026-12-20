@@ -3,7 +3,7 @@ use std::time::Duration;
 use aqua_core::geometry::Rect;
 use aqua_core::Oklch;
 use aqua_gpu_vulkan::scene::{OffscreenBackend, OffscreenOptions, SurfaceFormat};
-use aqua_gpu_vulkan::window::{present_mode_for, Alpha};
+use aqua_gpu_vulkan::window::{composition, present_mode_for, Alpha};
 use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::{
     FrameInputs, GpuBackend, GpuError, GpuReadback, MetalSurface, PresentHint, SurfaceTarget,
@@ -374,4 +374,37 @@ fn a_frame_without_a_free_image_stays_owed_until_the_compositor_returns_one() {
         gpu.assert_clean();
         Flow::Done
     });
+}
+
+#[test]
+fn a_transparent_window_falls_back_to_a_mode_the_surface_offers_instead_of_failing() {
+    use ash::vk::CompositeAlphaFlagsKHR as Mode;
+    let shown = |requested: Alpha, supported: Mode| {
+        composition(requested, supported).map(|chosen| (chosen.mode, chosen.shown))
+    };
+    let everything = Mode::OPAQUE | Mode::PRE_MULTIPLIED | Mode::POST_MULTIPLIED | Mode::INHERIT;
+    assert_eq!(
+        shown(Alpha::Premultiplied, everything),
+        Some((Mode::PRE_MULTIPLIED, Alpha::Premultiplied))
+    );
+    assert_eq!(
+        shown(Alpha::Premultiplied, Mode::OPAQUE | Mode::INHERIT),
+        Some((Mode::INHERIT, Alpha::Premultiplied)),
+        "Wayland buffers with alpha are premultiplied, so INHERIT keeps the glass"
+    );
+    assert_eq!(
+        shown(Alpha::Premultiplied, Mode::OPAQUE | Mode::POST_MULTIPLIED),
+        Some((Mode::OPAQUE, Alpha::Opaque)),
+        "premultiplied pixels are never composited as straight alpha"
+    );
+    assert_eq!(
+        shown(Alpha::Opaque, Mode::PRE_MULTIPLIED),
+        Some((Mode::PRE_MULTIPLIED, Alpha::Opaque)),
+        "opaque content looks the same under any blend"
+    );
+    assert_eq!(
+        shown(Alpha::Opaque, everything),
+        Some((Mode::OPAQUE, Alpha::Opaque))
+    );
+    assert_eq!(shown(Alpha::Premultiplied, Mode::empty()), None);
 }

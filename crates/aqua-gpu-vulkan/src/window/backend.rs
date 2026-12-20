@@ -14,7 +14,9 @@ use ash::vk;
 use super::damage::{Damage, DamageTracker, PixelRect};
 use super::pacing::{starvation_bound, FrameSlot, PaceReport, Pacer, Slot, SurfacePacer, Wait};
 use super::sizing::Sizing;
-use super::swapchain::{Acquire, Alpha, PresentOutcome, Resized, Swapchain, SwapchainError};
+use super::swapchain::{
+    Acquire, Alpha, Composition, PresentOutcome, Resized, Swapchain, SwapchainError,
+};
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Trim, Visibility};
 use crate::hal::{Access, Device, DeviceOptions};
 use crate::half::bgra8_rows_to_rgba8;
@@ -161,12 +163,9 @@ impl From<SwapchainError> for GpuError {
             SwapchainError::NoFormat => {
                 GpuError::Unsupported("a Wayland surface without an 8-bit UNORM format")
             }
-            SwapchainError::NoAlpha {
-                alpha: Alpha::Premultiplied,
-            } => GpuError::Unsupported("premultiplied alpha on this Wayland surface"),
-            SwapchainError::NoAlpha {
-                alpha: Alpha::Opaque,
-            } => GpuError::Unsupported("opaque composition on this Wayland surface"),
+            SwapchainError::NoAlpha { .. } => {
+                GpuError::Unsupported("a Wayland surface without any composite alpha mode")
+            }
             SwapchainError::NoUsage { .. } => {
                 GpuError::Unsupported("rendering into this Wayland surface's images")
             }
@@ -275,7 +274,7 @@ impl WindowSurface {
             pacer,
             ..
         } = self;
-        let alpha = swapchain.alpha();
+        let alpha = swapchain.composition().requested;
         let extent = swapchain.extent();
         Self::release(&mut swapchain, frame);
         drop(swapchain);
@@ -440,6 +439,16 @@ impl WindowBackend {
         pacer: Box<dyn SurfacePacer>,
     ) -> Result<SurfaceId, GpuError> {
         let surface = WindowSurface::new(&self.gpu.device, target, alpha, pacer)?;
+        let composition = surface.swapchain.composition();
+        if composition.shown != composition.requested {
+            eprintln!(
+                "aqua: window {} asked for {:?} alpha but its Wayland surface only composites {:?}, so it is shown {:?}",
+                surface.target.window.raw(),
+                composition.requested,
+                composition.mode,
+                composition.shown
+            );
+        }
         let id = SurfaceId(self.next_surface);
         self.next_surface += 1;
         self.surfaces.insert(id, surface);
@@ -613,6 +622,12 @@ impl WindowBackend {
         entry.damage = DamageTracker::new(entry.swapchain.image_count());
         self.phases.resize = started.elapsed();
         Ok(true)
+    }
+
+    pub fn surface_alpha(&self, surface: SurfaceId) -> Option<Composition> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.composition())
     }
 
     pub fn present_mode(&self, surface: SurfaceId) -> Option<vk::PresentModeKHR> {

@@ -27,8 +27,10 @@ pub enum SwapchainError {
     NoPresentQueue { family: u32 },
     #[error("the Wayland surface offers neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM")]
     NoFormat,
-    #[error("the Wayland surface does not support {alpha:?} composite alpha")]
-    NoAlpha { alpha: Alpha },
+    #[error("the Wayland surface offers no composite alpha mode: {supported:?}")]
+    NoAlpha {
+        supported: vk::CompositeAlphaFlagsKHR,
+    },
     #[error("the Wayland surface cannot be rendered to: usage {supported:?}")]
     NoUsage { supported: vk::ImageUsageFlags },
 }
@@ -135,7 +137,7 @@ pub struct Swapchain {
     device: Arc<Device>,
     surface: vk::SurfaceKHR,
     format: vk::Format,
-    alpha: Alpha,
+    alpha: Composition,
     mode: vk::PresentModeKHR,
     modes: Vec<vk::PresentModeKHR>,
     sizing: Sizing,
@@ -150,11 +152,38 @@ fn presenting(device: &Device) -> Result<Presenting<'_>, SwapchainError> {
     device.presenting().ok_or(SwapchainError::NotPresenting)
 }
 
-fn composite(alpha: Alpha) -> vk::CompositeAlphaFlagsKHR {
-    match alpha {
-        Alpha::Opaque => vk::CompositeAlphaFlagsKHR::OPAQUE,
-        Alpha::Premultiplied => vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Composition {
+    pub requested: Alpha,
+    pub shown: Alpha,
+    pub mode: vk::CompositeAlphaFlagsKHR,
+}
+
+pub fn composition(requested: Alpha, supported: vk::CompositeAlphaFlagsKHR) -> Option<Composition> {
+    let preferred: &[(vk::CompositeAlphaFlagsKHR, Alpha)] = match requested {
+        Alpha::Premultiplied => &[
+            (
+                vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+                Alpha::Premultiplied,
+            ),
+            (vk::CompositeAlphaFlagsKHR::INHERIT, Alpha::Premultiplied),
+            (vk::CompositeAlphaFlagsKHR::OPAQUE, Alpha::Opaque),
+        ],
+        Alpha::Opaque => &[
+            (vk::CompositeAlphaFlagsKHR::OPAQUE, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::INHERIT, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED, Alpha::Opaque),
+        ],
+    };
+    preferred
+        .iter()
+        .find(|(mode, _)| supported.contains(*mode))
+        .map(|(mode, shown)| Composition {
+            requested,
+            shown: *shown,
+            mode: *mode,
+        })
 }
 
 const WANTED_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
@@ -272,7 +301,7 @@ impl Swapchain {
         sizing: Sizing,
     ) -> Result<Self, SwapchainError> {
         let surface = create_surface(device, target)?;
-        let built = Self::configure(device, surface, alpha).and_then(|(format, modes)| {
+        let built = Self::configure(device, surface, alpha).and_then(|(format, alpha, modes)| {
             let mode = present_mode_for(PresentHint::Vsync, &modes);
             let chain = Self::build(
                 device,
@@ -283,10 +312,10 @@ impl Swapchain {
                 target.extent,
                 vk::SwapchainKHR::null(),
             )?;
-            Ok((format, modes, mode, chain))
+            Ok((format, alpha, modes, mode, chain))
         });
         match built {
-            Ok((format, modes, mode, chain)) => Ok(Self {
+            Ok((format, alpha, modes, mode, chain)) => Ok(Self {
                 device: Arc::clone(device),
                 surface,
                 format,
@@ -315,7 +344,7 @@ impl Swapchain {
         device: &Device,
         surface: vk::SurfaceKHR,
         alpha: Alpha,
-    ) -> Result<(vk::Format, Vec<vk::PresentModeKHR>), SwapchainError> {
+    ) -> Result<(vk::Format, Composition, Vec<vk::PresentModeKHR>), SwapchainError> {
         let presenting = presenting(device)?;
         let loader = &presenting.loaders.surface;
         let physical = presenting.physical;
@@ -326,25 +355,21 @@ impl Swapchain {
         let capabilities =
             unsafe { loader.get_physical_device_surface_capabilities(physical, surface) }
                 .checked("vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
-        if !capabilities
-            .supported_composite_alpha
-            .contains(composite(alpha))
-        {
-            return Err(SwapchainError::NoAlpha { alpha });
-        }
+        let supported = capabilities.supported_composite_alpha;
+        let alpha = composition(alpha, supported).ok_or(SwapchainError::NoAlpha { supported })?;
         if !capabilities.supported_usage_flags.contains(REQUIRED_USAGE) {
             return Err(SwapchainError::NoUsage {
                 supported: capabilities.supported_usage_flags,
             });
         }
-        Ok((choose_format(&formats)?, modes))
+        Ok((choose_format(&formats)?, alpha, modes))
     }
 
     fn build(
         device: &Arc<Device>,
         surface: vk::SurfaceKHR,
         format: vk::Format,
-        alpha: Alpha,
+        alpha: Composition,
         mode: vk::PresentModeKHR,
         extent: Extent,
         old: vk::SwapchainKHR,
@@ -375,7 +400,7 @@ impl Swapchain {
             .image_usage(WANTED_USAGE & capabilities.supported_usage_flags)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
-            .composite_alpha(composite(alpha))
+            .composite_alpha(alpha.mode)
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old);
@@ -454,7 +479,7 @@ impl Swapchain {
         self.format
     }
 
-    pub fn alpha(&self) -> Alpha {
+    pub fn composition(&self) -> Composition {
         self.alpha
     }
 

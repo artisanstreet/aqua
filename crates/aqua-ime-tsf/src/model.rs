@@ -1,5 +1,6 @@
 use aqua_core::ImeEvent as Composition;
-use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Utf16Range};
+use aqua_core::Rect;
+use aqua_protocol::{ImeBounds, ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Utf16Range};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +132,31 @@ impl Model {
 
     pub fn geometry(&self) -> &ImeGeometry {
         &self.geometry
+    }
+
+    pub fn extent(&self, range: Utf16Range) -> Option<ImeBounds> {
+        let area = Rect {
+            x: self.area.x,
+            y: self.area.y,
+            w: self.area.w,
+            h: self.area.h,
+        };
+        let placed = [area.x, area.y, area.w, area.h]
+            .iter()
+            .all(|value| value.is_finite())
+            && (area.w > 0.0 || area.h > 0.0);
+        self.geometry
+            .range_bounds(range)
+            .or_else(|| {
+                self.geometry
+                    .range_bounds(Utf16Range::new(range.start, range.start))
+            })
+            .or_else(|| {
+                placed.then_some(ImeBounds {
+                    rect: area,
+                    clipped: false,
+                })
+            })
     }
 
     pub fn traits(&self) -> ImeTraits {

@@ -601,8 +601,7 @@ impl ITextStoreACP_Impl for Store_Impl {
             return Err(Error::from_hresult(TS_E_INVALIDPOS));
         }
         let bounds = model
-            .geometry()
-            .range_bounds(Utf16Range::new(start, end))
+            .extent(Utf16Range::new(start, end))
             .ok_or_else(|| Error::from_hresult(TS_E_NOLAYOUT))?;
         drop(model);
         let screen = self.shared.screen_rect(bounds.rect)?;

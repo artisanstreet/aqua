@@ -24,6 +24,14 @@ struct ImeProbe {
     caret: usize,
     composing: bool,
     area: Option<Rect>,
+    layout: Option<LayoutKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutKey {
+    run: aqua_text::RunId,
+    revision: u64,
+    scroll_bits: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -158,6 +166,10 @@ impl Bridge {
         self.next_request += 1;
         id
     }
+}
+
+fn utf16_len(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
 }
 
 fn pointer_position(event: &CoreInputEvent) -> Option<Point> {
@@ -595,6 +607,11 @@ impl Runtime {
             caret: selection.caret,
             composing: editor.is_composing(),
             area: self.ime_anchor(),
+            layout: self.text_runs.get(&node).map(|entry| LayoutKey {
+                run: entry.run,
+                revision: entry.registry_rev,
+                scroll_bits: entry.scroll_x.to_bits(),
+            }),
         })
     }
 
@@ -650,7 +667,12 @@ impl Runtime {
         let Some(handle) = guard.resolve(entry.run) else {
             return empty;
         };
-        let source = text.text();
+        let source = match &text.backing {
+            TextBacking::Editable(editor) => editor.display_text(),
+            TextBacking::Static(model) => model.text().to_owned(),
+        };
+        let preedit = utf16_len(&source).saturating_sub(utf16_len(text.text()));
+        let window = window.start..window.end.saturating_add(preedit);
         let placeholder = text.is_placeholder();
         let padding = record.style.padding;
         let place = |x: f32, y: f32| {
@@ -666,10 +688,8 @@ impl Runtime {
                 true => counted,
                 false => (0, 0),
             };
-            let added = source
-                .get(from..byte)
-                .map_or(0, |slice| slice.encode_utf16().count());
-            counted = (byte, base + u32::try_from(added).unwrap_or(u32::MAX));
+            let added = source.get(from..byte).map_or(0, utf16_len);
+            counted = (byte, base.saturating_add(added));
             counted.1
         };
         let lines = handle

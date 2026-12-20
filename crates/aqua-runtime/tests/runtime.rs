@@ -521,6 +521,36 @@ fn a_request_for_a_composition_the_runtime_already_committed_on_blur_is_dropped(
 }
 
 #[test]
+fn candidate_geometry_during_a_composition_covers_the_marked_text() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    composing(&mut runtime, "kan");
+    let laid_out = runtime.step(frame_input(0.1));
+    let Some(ImeCommand::Update(document)) = laid_out.ime.first() else {
+        panic!("the composition updates the ime, got {:?}", laid_out.ime);
+    };
+    let offsets: Vec<u32> = document
+        .geometry
+        .lines
+        .iter()
+        .flat_map(|line| line.stops.iter().map(|stop| stop.offset))
+        .collect();
+    assert_eq!(offsets, vec![0, 1, 2, 3, 4, 5]);
+    let committed = document
+        .geometry
+        .range_bounds(Utf16Range::new(0, 2))
+        .unwrap();
+    let marked = document
+        .geometry
+        .range_bounds(Utf16Range::new(2, 5))
+        .unwrap();
+    assert!(marked.rect.x >= committed.rect.right() - 0.01);
+    assert!(marked.rect.w > committed.rect.w);
+}
+
+#[test]
 fn the_ime_document_claims_no_space_beyond_its_field() {
     let mut runtime = mounted();
     runtime.step(resized_input());

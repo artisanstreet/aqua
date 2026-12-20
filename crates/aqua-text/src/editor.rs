@@ -50,6 +50,32 @@ struct Replaced {
     before: Selection,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoDepth {
+    Disabled,
+    Limited(std::num::NonZeroUsize),
+    Unlimited,
+}
+
+impl UndoDepth {
+    pub const DEFAULT: Self =
+        Self::Limited(std::num::NonZeroUsize::new(100).expect("100 is non-zero"));
+
+    fn capacity(self) -> usize {
+        match self {
+            Self::Disabled => 0,
+            Self::Limited(limit) => limit.get(),
+            Self::Unlimited => usize::MAX,
+        }
+    }
+}
+
+impl Default for UndoDepth {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Projection {
     Internal,
@@ -134,7 +160,7 @@ pub struct TextEditor {
     projection: Projection,
     undo_stack: Vec<EditRecord>,
     redo_stack: Vec<EditRecord>,
-    undo_limit: usize,
+    undo_depth: UndoDepth,
     merge_typing: bool,
     vertical_column: Option<usize>,
     caret_affinity: CaretAffinity,
@@ -151,7 +177,7 @@ impl TextEditor {
             projection: Projection::Internal,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            undo_limit: 100,
+            undo_depth: UndoDepth::DEFAULT,
             merge_typing: false,
             vertical_column: None,
             caret_affinity: CaretAffinity::Downstream,
@@ -263,8 +289,12 @@ impl TextEditor {
         self.redo_stack.len()
     }
 
-    pub fn set_undo_limit(&mut self, limit: usize) {
-        self.undo_limit = limit.max(1);
+    pub fn undo_depth(&self) -> UndoDepth {
+        self.undo_depth
+    }
+
+    pub fn set_undo_depth(&mut self, depth: UndoDepth) {
+        self.undo_depth = depth;
         self.trim_history();
     }
 
@@ -867,8 +897,14 @@ impl TextEditor {
     }
 
     fn trim_history(&mut self) {
-        let excess = self.undo_stack.len().saturating_sub(self.undo_limit);
+        let excess = self
+            .undo_stack
+            .len()
+            .saturating_sub(self.undo_depth.capacity());
         self.undo_stack.drain(..excess);
+        if self.undo_depth == UndoDepth::Disabled {
+            self.redo_stack.clear();
+        }
     }
 
     fn try_merge_insert(&mut self, pos: usize, s: &str, before: Selection, caret: usize) -> bool {
@@ -1176,14 +1212,6 @@ mod tests {
         ed.set_composition("x", 0..1);
         assert!(ed.cancel_composition());
         assert_eq!(ed.text(), "hi");
-    }
-
-    #[test]
-    fn undo_limit_bounds_history() {
-        let mut ed = TextEditor::new(LineMode::Single);
-        ed.set_undo_limit(3);
-        ed.insert("a b c d e");
-        assert!(ed.undo_len() <= 3, "undo stack exceeded limit");
     }
 }
 

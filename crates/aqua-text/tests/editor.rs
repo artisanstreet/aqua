@@ -83,3 +83,30 @@ fn folding_to_a_single_line_keeps_history_without_restoring_newlines() {
     assert!(editor.redo());
     assert_eq!(editor.text(), "a b");
 }
+
+#[test]
+fn undo_depth_bounds_disables_or_lifts_the_history_limit() {
+    use aqua_text::UndoDepth;
+    let type_words = |editor: &mut TextEditor, count: usize| {
+        for _ in 0..count {
+            editor.insert("w ");
+        }
+    };
+    let mut limited = TextEditor::new(LineMode::Single);
+    limited.set_undo_depth(UndoDepth::Limited(std::num::NonZeroUsize::new(2).unwrap()));
+    type_words(&mut limited, 5);
+    assert_eq!(limited.undo_len(), 2);
+    while limited.undo() {}
+    assert_eq!(limited.text(), "w w w ");
+    let mut disabled = TextEditor::new(LineMode::Single);
+    disabled.set_undo_depth(UndoDepth::Disabled);
+    type_words(&mut disabled, 3);
+    assert!(!disabled.undo());
+    let mut unlimited = TextEditor::new(LineMode::Single);
+    unlimited.set_undo_depth(UndoDepth::Unlimited);
+    type_words(&mut unlimited, 150);
+    assert_eq!(unlimited.undo_len(), 150);
+    let mut default = TextEditor::new(LineMode::Single);
+    type_words(&mut default, 150);
+    assert_eq!(default.undo_len(), 100);
+}

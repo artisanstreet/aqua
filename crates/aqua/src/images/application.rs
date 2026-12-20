@@ -753,6 +753,9 @@ impl Application for ManagedUiApp {
     fn on_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
         self.ui.on_editing_conventions(conventions);
     }
+    fn on_scroll_physics(&mut self, physics: aqua_ui::scroll_gesture::ScrollPhysics) {
+        self.ui.on_scroll_physics(physics);
+    }
     fn on_start(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
         ctx.bind_mailbox(id, &self.mailbox);
         if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {

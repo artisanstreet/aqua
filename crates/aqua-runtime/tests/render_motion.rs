@@ -667,3 +667,37 @@ fn horizontal_wheel_notches_glide_like_vertical_ones() {
     rig.render_only(3.0);
     assert_eq!(content_shift(&rig), Point::ZERO);
 }
+
+fn pixels(rig: &mut Rig, secs: f64, x: f32, y: f32) {
+    support::tick(&mut rig.runtime, secs);
+    rig.runtime.step(support_input(InputEvent::Scroll {
+        at: Point::new(20.0, 20.0),
+        delta: ScrollDelta { x, y },
+    }));
+}
+
+#[test]
+fn elastic_physics_pulls_the_content_past_its_edge_and_springs_it_back() {
+    use aqua_ui::scroll_gesture::{Overscroll, ScrollPhysics};
+    let mut rig = Rig::new(scroller());
+    rig.runtime.tree_mut().set_scroll_physics(ScrollPhysics {
+        overscroll: Overscroll::Elastic,
+    });
+    rig.app_frame(0.0);
+    pixels(&mut rig, 1.0, 0.0, -20.0);
+    rig.app_frame(1.0);
+    assert_eq!(offset(&rig), 0.0);
+    let pulled = content_shift(&rig).y;
+    assert!(pulled > 5.0 && pulled < 20.0, "{pulled}");
+    rig.render_only(1.05);
+    assert!(content_shift(&rig).y < pulled);
+    rig.render_only(3.0);
+    assert_eq!(content_shift(&rig), Point::ZERO);
+
+    rig.runtime.tree_mut().set_scroll_physics(ScrollPhysics {
+        overscroll: Overscroll::Clamp,
+    });
+    pixels(&mut rig, 5.0, 0.0, -20.0);
+    rig.app_frame(5.0);
+    assert_eq!(content_shift(&rig), Point::ZERO);
+}

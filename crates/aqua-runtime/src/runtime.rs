@@ -1207,6 +1207,7 @@ impl Runtime {
             self.present_motion();
         }
         let consumed = self.handle_input_with_default_inner(event, default);
+        self.settle_overscroll();
         if let Some(view) = self.view.as_mut() {
             view.observe_collection_scrolls(&self.tree);
         }

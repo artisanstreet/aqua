@@ -179,6 +179,9 @@ impl UiApp {
         match built {
             Ok(mut runtime) => {
                 runtime.set_editing_conventions(self.root.runtime.editing_conventions());
+                runtime
+                    .tree_mut()
+                    .set_scroll_physics(self.root.runtime.tree().scroll_physics());
                 runtime.set_text_scale(self.root.runtime.text_scale());
                 runtime
                     .tree_mut()
@@ -450,6 +453,12 @@ impl Application for UiApp {
         self.extra
             .values_mut()
             .for_each(|slot| slot.runtime.set_editing_conventions(conventions));
+    }
+
+    fn on_scroll_physics(&mut self, physics: aqua_ui::scroll_gesture::ScrollPhysics) {
+        for slot in std::iter::once(&mut self.root).chain(self.extra.values_mut()) {
+            slot.runtime.tree_mut().set_scroll_physics(physics);
+        }
     }
 
     fn on_click_settings(&mut self, settings: aqua_core::ClickSettings) {

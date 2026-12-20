@@ -1,5 +1,7 @@
 use aqua_core::{InputEvent, Point};
 
+use aqua_ui::scroll_gesture;
+
 use super::Runtime;
 use crate::glide;
 
@@ -40,5 +42,22 @@ impl Runtime {
             self.extend_selection_after_scroll();
         }
         true
+    }
+
+    pub(super) fn settle_overscroll(&mut self) {
+        for (node, excess) in self.tree.take_overscroll() {
+            let Some(view) = self.tree.rect(node) else {
+                continue;
+            };
+            let tracks = &self.presented_tracks;
+            let shift = self.glides.shift(node, |track| tracks.value(track));
+            let push = Point::new(
+                -scroll_gesture::band(-shift.x, excess.x, view.w),
+                -scroll_gesture::band(-shift.y, excess.y, view.h),
+            );
+            if push != Point::ZERO {
+                self.glides.push(node, push);
+            }
+        }
     }
 }

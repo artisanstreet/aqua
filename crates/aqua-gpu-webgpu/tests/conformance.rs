@@ -2,16 +2,18 @@
 
 use std::collections::HashMap;
 
-use aqua_core::shader::CompiledShader;
-use aqua_gpu_ref::conformance::Case;
+use aqua_core::{geometry::Rect, shader::CompiledShader, Oklch};
 use aqua_gpu_ref::conformance::{
-    all_cases, compare, requirements, Session, SuiteConfig, Tolerance,
+    all_cases, compare, requirements, Case, Session, SuiteConfig, Tolerance,
 };
 use aqua_gpu_ref::kernels::INVERT;
 use aqua_gpu_ref::RefBackend;
 use aqua_gpu_webgpu::WebGpu;
-use aqua_graph::PassKind;
-use aqua_protocol::{FrameInputs, GpuBackend, SurfaceTarget};
+use aqua_graph::{
+    Blend, CustomPassSpec, Extent, ImageInstance, Linear2, Pass, PassKind, PlanLimits,
+    QuadInstance, RenderGraph, ShaderId, TextureFormat, TextureRef,
+};
+use aqua_protocol::{FrameInputs, GpuBackend, SurfaceTarget, UploadBatch};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::HtmlCanvasElement;
@@ -46,16 +48,116 @@ fn translated(mut case: Case) -> Case {
         if let PassKind::Custom(spec) = &mut pass.kind
             && spec.name == INVERT
         {
-            spec.compiled = Some(CompiledShader {
-                entry: "invert",
-                dxbc: &[],
-                spirv: &[],
-                msl: "",
-                wgsl: INVERT_WGSL,
-            });
+            spec.compiled = Some(invert_shader());
         }
     }
     case
+}
+
+fn invert_shader() -> CompiledShader {
+    CompiledShader {
+        entry: "invert",
+        dxbc: &[],
+        spirv: &[],
+        msl: "",
+        wgsl: INVERT_WGSL,
+    }
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect { x, y, w, h }
+}
+
+fn quad(bounds: Rect, fill: Oklch) -> QuadInstance {
+    QuadInstance {
+        bounds,
+        radius: 0.0,
+        border_width: 0.0,
+        fill,
+        border_color: Oklch::TRANSPARENT,
+        clip: None,
+        gradient: None,
+        opacity: 1.0,
+        linear: Linear2::IDENTITY,
+    }
+}
+
+fn hex(value: &str, alpha: f32) -> Oklch {
+    Oklch::from_hex(value)
+        .expect("a valid hex colour")
+        .with_alpha(alpha)
+}
+
+fn custom_pass_over_drawn_content() -> Case {
+    let extent = Extent::new(96, 72);
+    let mut graph = RenderGraph::new(extent, hex("#101820", 1.0));
+    let canvas = graph.create(extent, TextureFormat::Rgba16Float);
+    let source = graph.create(extent, TextureFormat::Rgba16Float);
+    graph.push(Pass::new(
+        PassKind::Instanced {
+            shader: ShaderId::Quad,
+            instances: (0..6)
+                .map(|stripe| {
+                    quad(
+                        rect(stripe as f32 * 16.0, 0.0, 8.0, 72.0),
+                        hex("#ece030", 1.0),
+                    )
+                })
+                .collect(),
+        },
+        Vec::new(),
+        vec![canvas],
+    ));
+    graph.push(Pass::new(
+        PassKind::Instanced {
+            shader: ShaderId::Quad,
+            instances: vec![
+                quad(rect(12.0, 10.0, 40.0, 30.0), hex("#dd0030", 0.5)),
+                quad(rect(40.0, 30.0, 44.0, 32.0), hex("#20c090", 1.0)),
+            ],
+        },
+        Vec::new(),
+        vec![source],
+    ));
+    graph.push(Pass::new(
+        PassKind::Custom(CustomPassSpec {
+            isolate_backdrop: false,
+            reference: None,
+            name: INVERT.into(),
+            hlsl: String::new(),
+            entry: "invert".into(),
+            compiled: Some(invert_shader()),
+            bounds: extent.bounds(),
+            params: vec![1.0],
+        }),
+        vec![source],
+        vec![canvas],
+    ));
+    graph.push(Pass::new(
+        PassKind::Images {
+            instances: vec![ImageInstance {
+                source: canvas,
+                bounds: extent.bounds(),
+                texels: extent.bounds(),
+                radius: 0.0,
+                opacity: 1.0,
+                clip: None,
+                clip_radius: 0.0,
+                blend: Blend::Over,
+                linear: Linear2::IDENTITY,
+                mask: None,
+            }],
+        },
+        vec![canvas],
+        vec![TextureRef::Surface],
+    ));
+    Case {
+        name: "custom_pass_replaces_drawn_content".into(),
+        plan: graph
+            .plan(PlanLimits::default())
+            .expect("the custom pass case plans"),
+        uploads: UploadBatch::default(),
+    }
 }
 
 fn canvas() -> HtmlCanvasElement {
@@ -93,7 +195,11 @@ async fn every_shared_case_matches_the_reference() {
     let mut surfaces = HashMap::new();
     let mut failures = Vec::new();
     let mut compared = 0;
-    for case in all_cases(&config).into_iter().map(translated) {
+    let cases = all_cases(&config)
+        .into_iter()
+        .map(translated)
+        .chain([custom_pass_over_drawn_content()]);
+    for case in cases {
         if let Some(missing) = requirements(&case.plan)
             .into_iter()
             .find(|requirement| !requirement.offered_by(&capabilities.features))

@@ -192,7 +192,7 @@ impl Pipelines {
                     (shader.entry, shader.wgsl),
                     format,
                     (0, false),
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    None,
                     8,
                     true,
                 )

@@ -11,6 +11,7 @@ pub struct Zoom(f64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NativeChrome {
     pub min_size: Option<LogicalSize>,
+    pub max_size: Option<LogicalSize>,
 }
 
 impl Zoom {
@@ -49,6 +50,7 @@ impl Zoom {
     pub fn chrome(self, chrome: NativeChrome) -> NativeChrome {
         NativeChrome {
             min_size: chrome.min_size.map(|size| self.outward_size(size)),
+            max_size: chrome.max_size.map(|size| self.outward_size(size)),
         }
     }
 
@@ -78,6 +80,7 @@ impl Zoom {
             WindowEvent::CloseRequested(_)
             | WindowEvent::Focused(..)
             | WindowEvent::Occluded(..)
+            | WindowEvent::Fullscreen(..)
             | WindowEvent::ThemeChanged(..)
             | WindowEvent::PreferencesChanged(..)
             | WindowEvent::DisplayChanged(..)

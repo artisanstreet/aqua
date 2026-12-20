@@ -82,6 +82,7 @@ fn shell_options(options: &WindowOptions, aqua: &Aqua) -> ShellOptions {
         title: options.title.clone(),
         logical_size: (options.inner_size.width, options.inner_size.height),
         min_logical_size: options.min_size.map(|size| (size.width, size.height)),
+        max_logical_size: options.max_size.map(|size| (size.width, size.height)),
         position: None,
         kind: WindowKind::Normal,
         chrome,
@@ -94,6 +95,7 @@ fn shell_options(options: &WindowOptions, aqua: &Aqua) -> ShellOptions {
         resizable: options.resizable,
         minimizable: options.minimizable,
         maximizable: options.maximizable,
+        closable: options.closable,
         visible: false,
         alpha_surface: options.transparent,
         app_id: aqua.config().app_id.clone(),
@@ -115,6 +117,7 @@ fn message_label(event: &ShellEvent) -> &'static str {
         ShellEvent::Minimized(_) => "minimized",
         ShellEvent::Covered(_) => "covered",
         ShellEvent::Maximized(_) => "maximized",
+        ShellEvent::Fullscreen(_) => "fullscreen",
         ShellEvent::Input(_) => "input",
         ShellEvent::FileDrag(_) => "file-drag",
         ShellEvent::PointerEntered | ShellEvent::PointerLeft => "pointer-edge",
@@ -164,6 +167,7 @@ impl<A: Application + 'static> Host<A> {
             visible: true,
             occluded: false,
             maximized: window.is_maximized(),
+            fullscreen: false,
         };
         #[cfg(windows)]
         let native: Rc<dyn crate::native_window::NativeWindow> = Rc::new(Win32Window { window });
@@ -171,11 +175,13 @@ impl<A: Application + 'static> Host<A> {
         let native = self.native_window(window);
         self.aqua.add_native_window(
             observed.clone(),
-            native,
+            native.clone(),
             NativeChrome {
                 min_size: options.min_size,
+                max_size: options.max_size,
             },
         );
+        self.confirm_constraints(native.as_ref(), &options);
         self.shell.insert(id, window);
         self.file_drop_pending.push(id);
         self.rebind_waker();
@@ -186,6 +192,25 @@ impl<A: Application + 'static> Host<A> {
         super::startup_mark("app_started");
         self.aqua.scheduler.request_frame(id, FrameReason::EXPOSE);
         Ok(id)
+    }
+
+    fn confirm_constraints(
+        &mut self,
+        native: &dyn crate::native_window::NativeWindow,
+        options: &WindowOptions,
+    ) {
+        let max_size = options
+            .max_size
+            .map(|size| native.set_max_logical_size(Some(size)));
+        let closable = (!options.closable).then(|| native.set_closable(false));
+        let request = WindowRequest::Create(options.clone());
+        for error in [max_size, closable]
+            .into_iter()
+            .flatten()
+            .filter_map(Result::err)
+        {
+            self.app.on_window_request_error(&request, &error);
+        }
     }
 
     fn enable_file_drop_when_idle(&mut self, now: Instant, next: Option<Instant>) {
@@ -444,6 +469,7 @@ impl<A: Application + 'static> Handler for Host<A> {
             event,
             ShellEvent::Resized { .. }
                 | ShellEvent::Maximized(_)
+                | ShellEvent::Fullscreen(_)
                 | ShellEvent::Moved { .. }
                 | ShellEvent::DisplayChanged
                 | ShellEvent::Redraw
@@ -497,6 +523,9 @@ impl<A: Application + 'static> Handler for Host<A> {
                 if let Some(record) = self.aqua.windows.get_mut(&id) {
                     record.observed.maximized = maximized;
                 }
+            }
+            ShellEvent::Fullscreen(fullscreen) => {
+                self.window_event(id, WindowEvent::Fullscreen(id, fullscreen))
             }
             ShellEvent::Input(input) => self.input(id, input),
             ShellEvent::FileDrag(drag) => self.file_drag(id, drag, scale),

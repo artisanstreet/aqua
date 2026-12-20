@@ -17,6 +17,7 @@ fn observed(id: u64) -> ObservedWindowState {
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     }
 }
 

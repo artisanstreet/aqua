@@ -21,6 +21,7 @@ pub fn observed(width: f32, height: f32) -> ObservedWindowState {
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     }
 }
 

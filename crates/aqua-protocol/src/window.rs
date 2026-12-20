@@ -131,6 +131,8 @@ pub enum WindowRequest {
     RequestRedraw(AquaWindowId),
     SetMinimized(AquaWindowId, bool),
     SetMaximized(AquaWindowId, bool),
+    SetFullscreen(AquaWindowId, bool),
+    SetAlwaysOnTop(AquaWindowId, bool),
     Close(AquaWindowId),
     Activate(AquaWindowId),
     SetBadge(AquaWindowId, Option<TaskbarBadge>),
@@ -191,6 +193,7 @@ pub struct ObservedWindowState {
     pub visible: bool,
     pub occluded: bool,
     pub maximized: bool,
+    pub fullscreen: bool,
 }
 
 impl ObservedWindowState {
@@ -205,6 +208,7 @@ impl ObservedWindowState {
             visible: true,
             occluded: false,
             maximized: false,
+            fullscreen: false,
         }
     }
 }
@@ -227,6 +231,7 @@ pub enum WindowEvent {
     PostureChanged(AquaWindowId, crate::posture::Posture),
     ScaleChanged(AquaWindowId, f64),
     Focused(AquaWindowId, bool),
+    Fullscreen(AquaWindowId, bool),
     Occluded(AquaWindowId, bool),
     ThemeChanged(AquaWindowId, ThemePreference),
     PreferencesChanged(AquaWindowId, crate::prefs::SystemPrefs),

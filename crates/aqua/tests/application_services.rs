@@ -70,6 +70,7 @@ fn setup(request: Option<WindowRequest>) -> (Aqua, Consumer, AquaWindowId) {
         visible: false,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     });
     let consumer = Consumer {
         messages: Mailbox::new(NonZeroUsize::new(16).unwrap()),

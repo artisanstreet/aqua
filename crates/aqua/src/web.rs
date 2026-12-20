@@ -144,7 +144,10 @@ impl<A: Application + 'static> BrowserApp<A> {
                 canvas.clone(),
                 title,
             )),
-            NativeChrome { min_size: None },
+            NativeChrome {
+                min_size: None,
+                max_size: None,
+            },
         );
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
@@ -243,7 +246,10 @@ impl PreparedCanvas {
                 canvas.clone(),
                 title,
             )),
-            NativeChrome { min_size: None },
+            NativeChrome {
+                min_size: None,
+                max_size: None,
+            },
         );
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));

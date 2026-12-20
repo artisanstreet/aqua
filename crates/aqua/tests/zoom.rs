@@ -94,6 +94,7 @@ fn zooming_a_window_shrinks_its_logical_size_and_pointer_positions_but_keeps_whe
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     });
     let mut probe = Probe::default();
 
@@ -149,6 +150,7 @@ fn a_zoom_that_is_not_a_positive_factor_is_refused_and_leaves_the_window_alone()
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     });
     let mut probe = Probe::default();
 

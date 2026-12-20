@@ -1,5 +1,3 @@
-#![cfg(windows)]
-
 use std::time::Instant;
 
 use aqua_media::residency::{Residency, ResidencyConfig};

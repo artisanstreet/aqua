@@ -77,7 +77,6 @@ fn clearing_keeps_the_gpu_texture_and_rewrites_it_in_place() {
     assert!(!second.textures.is_empty());
 }
 
-#[cfg(windows)]
 mod fonts {
     use super::*;
     use aqua_graph::slug::STORE_WIDTH;

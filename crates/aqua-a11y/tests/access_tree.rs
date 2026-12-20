@@ -856,7 +856,7 @@ fn checkbox_heading_and_listbox_semantics_map_to_accesskit() {
     assert_eq!(node(ids[2]).role(), AkRole::CheckBox);
     assert_eq!(node(ids[2]).toggled(), Some(Toggled::False));
     assert_eq!(node(ids[3]).role(), AkRole::Heading);
-    assert_eq!(node(ids[3]).level(), Some(2));
+    assert_eq!(node(ids[3]).level(), Some(1));
     assert_eq!(node(ids[4]).role(), AkRole::ListBox);
     assert_eq!(node(ids[4]).active_descendant(), Some(pack_node_id(ids[5])));
     assert_eq!(node(ids[5]).role(), AkRole::ListBoxOption);

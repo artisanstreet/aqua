@@ -193,7 +193,7 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
     } else if item.semantic.selected {
         node.set_selected(true);
     }
-    if let Some(level) = item.semantic.level {
+    if let Some(level) = item.semantic.level.and_then(|level| level.checked_sub(1)) {
         node.set_level(level);
     }
     if let Some(expanded) = item.semantic.expanded {

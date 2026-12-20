@@ -1,4 +1,5 @@
 mod damage;
+mod losses;
 mod pacing;
 mod sizing;
 

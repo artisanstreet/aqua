@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aqua_gpu_vulkan::window::{Alpha, RecoveryNotice, TextureRecovery};
+use aqua_gpu_vulkan::window::{Alpha, Recovery, RecoveryNotice, TextureRecovery};
 use aqua_protocol::{DeviceStatus, FrameInputs, GpuBackend, GpuError, PresentHint};
 use aqua_shell_wayland::testing::capture;
 use aqua_shell_wayland::{ShellEvent, Window};
@@ -164,4 +164,54 @@ fn destroying_windows_and_surfaces_with_frames_in_flight_is_clean() {
         kept.is_visible(),
         "the remaining window and its connection live on"
     );
+}
+
+#[test]
+fn an_adapter_lost_repeatedly_is_not_recovered_on_again_and_recovery_reports_exhaustion() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let Some(gpu) = RenderThread::start() else {
+        return;
+    };
+    let app = "com.aqua.test.vulkan.exhausted";
+    let window = support::window(&compositor, app, (160.0, 100.0), (20, 20));
+    let surface = gpu.attach(window, Alpha::Opaque);
+    let extent = extent_of(window);
+    gpu.frame(surface, support::solid(extent, srgb(200, 50, 50)));
+    let outcomes = gpu.run(move |backend| {
+        (0..4)
+            .map(|_| {
+                backend.inject_device_removal();
+                let plan = support::solid(extent, srgb(0, 0, 0));
+                let lost = backend.execute(&plan, &FrameInputs::new(surface));
+                assert!(lost.is_err(), "a lost device fails the frame");
+                let recovered = backend.recover().map(|report| report.rebuilt_surfaces);
+                (recovered, backend.recovery().clone(), backend.generation())
+            })
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        matches!(outcomes[0], (Ok(1), Recovery::Available, 1)),
+        "{outcomes:?}"
+    );
+    assert!(
+        matches!(outcomes[1], (Ok(1), Recovery::Available, 2)),
+        "{outcomes:?}"
+    );
+    for (recovered, recovery, generation) in &outcomes[2..] {
+        assert!(
+            matches!(recovered, Err(GpuError::DeviceFailure(_))),
+            "{outcomes:?}"
+        );
+        assert!(
+            matches!(recovery, Recovery::Exhausted { lost } if lost.len() == 1 && lost[0].contains("llvmpipe")),
+            "{outcomes:?}"
+        );
+        assert_eq!(
+            *generation, 2,
+            "no device was rebuilt on the excluded adapter"
+        );
+    }
+    window.destroy();
 }

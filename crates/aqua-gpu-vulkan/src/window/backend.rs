@@ -12,6 +12,7 @@ use aqua_protocol::{
 use ash::vk;
 
 use super::damage::{Damage, DamageTracker, PixelRect};
+use super::losses::{Losses, Verdict, LOSS_SPAN, REPEATED_LOSSES};
 use super::pacing::{starvation_bound, FrameSlot, PaceReport, Pacer, Slot, SurfacePacer, Wait};
 use super::sizing::Sizing;
 use super::swapchain::{
@@ -48,6 +49,12 @@ impl WindowOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureRecovery {
     HostMustReupload,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Available,
+    Exhausted { lost: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +157,8 @@ pub struct WindowBackend {
     stats: WindowStats,
     phases: PhaseTimes,
     listener: Option<Box<dyn FnMut(RecoveryNotice)>>,
+    losses: Losses,
+    recovery: Recovery,
 }
 
 impl From<SwapchainError> for GpuError {
@@ -431,6 +440,8 @@ impl WindowBackend {
             stats: WindowStats::default(),
             phases: PhaseTimes::default(),
             listener: None,
+            losses: Losses::default(),
+            recovery: Recovery::Available,
         })
     }
 
@@ -467,6 +478,10 @@ impl WindowBackend {
 
     pub fn generation(&self) -> u32 {
         self.generation
+    }
+
+    pub fn recovery(&self) -> &Recovery {
+        &self.recovery
     }
 
     pub fn device_status(&self) -> DeviceStatus {
@@ -893,8 +908,35 @@ impl WindowBackend {
     }
 
     fn recover_inner(&mut self) -> Result<RecoveryReport, GpuError> {
+        if let Recovery::Exhausted { lost } = &self.recovery {
+            return Err(GpuError::DeviceFailure(format!(
+                "no Vulkan adapter is left to recover on: {} lost repeatedly",
+                lost.join(", ")
+            )));
+        }
+        if self.gpu.device.is_lost() {
+            let adapter = self.gpu.device.info().name.clone();
+            if self.losses.record(&adapter, Instant::now()) == Verdict::Exclude {
+                eprintln!(
+                    "aqua: Vulkan adapter {adapter} was lost {REPEATED_LOSSES} times within {}s; recovering without it",
+                    LOSS_SPAN.as_secs()
+                );
+            }
+        }
         let cache = self.pipeline_cache();
-        let device = Device::create_presenting(&self.options.device).map_err(device_error)?;
+        let excluded = self.losses.excluded();
+        let device = match Device::create_presenting_excluding(&self.options.device, excluded) {
+            Ok(device) => device,
+            Err(crate::hal::Error::NoAdapter { found, .. }) if !excluded.is_empty() => {
+                self.recovery = Recovery::Exhausted {
+                    lost: excluded.to_vec(),
+                };
+                return Err(GpuError::DeviceFailure(format!(
+                    "no Vulkan adapter is left to recover on: {found}"
+                )));
+            }
+            Err(error) => return Err(device_error(error)),
+        };
         let gpu = Gpu::from_device(device, &self.options, cache.as_deref(), &self.compiler)?;
         let surfaces: Vec<(SurfaceId, WindowSurface)> = self.surfaces.drain().collect();
         self.pending.clear();

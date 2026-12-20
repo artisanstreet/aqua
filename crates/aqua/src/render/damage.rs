@@ -458,6 +458,7 @@ pub struct LastLowering<'a> {
     pub settled: bool,
     pub moving_shapes: &'a [NodeId],
     pub lifted: &'a [LayerKey],
+    pub refreshed: &'a [u64],
     pub motion: Motion,
 }
 
@@ -466,6 +467,7 @@ impl LastLowering<'static> {
         settled: true,
         moving_shapes: &[],
         lifted: &[],
+        refreshed: &[],
         motion: Motion::Animated,
     };
 }
@@ -856,7 +858,10 @@ impl DamagePlanner {
             && self.committed.is_some()
             && self.viewport == Some(viewport)
             && self.committed_revision == Some(revision);
-        if unchanged && let Some(traits) = self.committed_traits.as_ref() {
+        if unchanged
+            && let Some(traits) = self.committed_traits.as_ref()
+            && let Some(committed) = self.committed.as_ref()
+        {
             self.staged = None;
             self.staged_traits = None;
             self.staged_viewport = None;
@@ -868,7 +873,11 @@ impl DamagePlanner {
                 last.motion,
                 &traits.animated(&steady),
                 &traits.exact_animated_vec(),
-                &traits.moving_shapes(last),
+                &[
+                    traits.moving_shapes(last),
+                    refreshed_footprints(scene, committed, last.refreshed),
+                ]
+                .concat(),
             );
         }
 
@@ -899,8 +908,9 @@ impl DamagePlanner {
                         committed_traits.animated_patched(&steady, &traits_patch.updates);
                     let exact_animated =
                         committed_traits.exact_animated_patched(&traits_patch.updates);
-                    let moving_shapes =
+                    let mut moving_shapes =
                         committed_traits.moving_shapes_patched(last, &traits_patch.updates);
+                    moving_shapes.extend(refreshed_footprints(scene, before, last.refreshed));
                     let plan = diff(
                         DiffInput::Patch(&fp_patch),
                         viewport,
@@ -930,7 +940,11 @@ impl DamagePlanner {
                 last.motion,
                 &traits.animated(&steady),
                 &traits.exact_animated_vec(),
-                &traits.moving_shapes(last),
+                &[
+                    traits.moving_shapes(last),
+                    refreshed_footprints(scene, &after, last.refreshed),
+                ]
+                .concat(),
             ),
             (Some(_), Some(_)) => full_because(|| "the viewport changed".to_owned()),
             _ => full_because(|| "no committed baseline: first frame or invalidated".to_owned()),
@@ -1027,6 +1041,22 @@ impl DamagePlanner {
         self.staged_traits = None;
         self.lifted.clear();
         self.staged_lifted = None;
+    }
+}
+
+fn refreshed_footprints(scene: &Scene, footprints: &Footprints, layers: &[u64]) -> Vec<Rect> {
+    match layers.is_empty() {
+        true => Vec::new(),
+        false => scene
+            .ordered()
+            .filter(|(_, item)| match item {
+                DisplayItem::Image { layer, .. } | DisplayItem::External { layer, .. } => {
+                    layers.contains(layer)
+                }
+                _ => false,
+            })
+            .filter_map(|(id, _)| footprints.item(id))
+            .collect(),
     }
 }
 

@@ -358,3 +358,137 @@ fn full_trim_flushes_curve_releases_before_idle_and_theme_changes_rebuild_safely
     assert_eq!(host.backend_mut().read_surface(surface).unwrap(), before);
     assert!(host.backend().curve_stores.len() > stores.len());
 }
+
+struct Damaged {
+    frames: GpuFrames<RefBackend>,
+    side: RenderSide,
+    stats: Arc<RenderStats>,
+    externals: std::sync::mpsc::Sender<aqua::render::link::ExternalUpdate>,
+    frame: u64,
+}
+
+impl Damaged {
+    fn new(items: Vec<DisplayItem>) -> Self {
+        let mut scene = aqua_scene::Scene::new();
+        items.into_iter().for_each(|item| {
+            scene.insert(item);
+        });
+        let mut side = RenderSide::new();
+        let frame = start(&mut side, emit_scene_diff(&mut scene));
+        let mut backend = RefBackend::new();
+        let extent = Extent {
+            width: SIZE.w as u32,
+            height: SIZE.h as u32,
+        };
+        let surface = backend
+            .create_surface(SurfaceTarget::Offscreen(extent))
+            .unwrap();
+        let (externals, receiver) = std::sync::mpsc::channel();
+        let stats = Arc::new(RenderStats::default());
+        let runs = SharedRuns::new();
+        let frames = GpuFrames::new(
+            backend,
+            surface,
+            extent,
+            Lowering::new(SharedFonts::new(), runs.clone()),
+            receiver,
+            stats.clone(),
+        )
+        .with_damage(std::rc::Rc::default(), runs);
+        Self {
+            frames,
+            side,
+            stats,
+            externals,
+            frame,
+        }
+    }
+
+    fn present(&mut self) -> (u64, u64) {
+        let full = self.stats.full_frames.load(Ordering::Relaxed);
+        let pixels = self.stats.damaged_pixels.load(Ordering::Relaxed);
+        assert_eq!(
+            self.frames.present(&mut self.side, self.frame),
+            [Feedback::Presented(self.frame)]
+        );
+        self.frame += 1;
+        (
+            self.stats.full_frames.load(Ordering::Relaxed) - full,
+            self.stats.damaged_pixels.load(Ordering::Relaxed) - pixels,
+        )
+    }
+}
+
+fn tile(x: f32) -> DisplayItem {
+    DisplayItem::Quad {
+        bounds: Rect {
+            x,
+            y: 10.0,
+            w: 20.0,
+            h: 20.0,
+        },
+        corners: CornerRadii::uniform(2.0),
+        fill: Oklch::from_srgb8(200, 90, 40, 1.0),
+        border_widths: Insets::uniform(0.0),
+        border_color: Oklch::TRANSPARENT,
+        dashed: false,
+    }
+}
+
+#[test]
+fn a_new_clear_colour_repaints_the_whole_frame_it_arrives_in() {
+    let mut rig = Damaged::new(vec![tile(10.0)]);
+    rig.present();
+    assert_eq!(rig.present().0, 0);
+    rig.externals
+        .send(aqua::render::link::ExternalUpdate::Clear(
+            Oklch::from_srgb8(20, 60, 120, 1.0),
+        ))
+        .unwrap();
+    assert_eq!(rig.present().0, 1);
+    assert_eq!(rig.present().0, 0);
+}
+
+#[test]
+fn turning_on_reduced_motion_repaints_the_whole_frame_it_arrives_in() {
+    let mut rig = Damaged::new(vec![tile(10.0)]);
+    rig.present();
+    assert_eq!(rig.present().0, 0);
+    rig.externals
+        .send(aqua::render::link::ExternalUpdate::ReducedMotion(true))
+        .unwrap();
+    assert_eq!(rig.present().0, 1);
+}
+
+#[test]
+fn a_refreshed_image_is_repainted_in_the_frame_it_arrives_in() {
+    let picture = Rect {
+        x: 80.0,
+        y: 8.0,
+        w: 40.0,
+        h: 30.0,
+    };
+    let mut rig = Damaged::new(vec![
+        tile(10.0),
+        DisplayItem::External {
+            bounds: picture,
+            layer: 5,
+            opacity: 1.0,
+            rounded_clip: 0.0,
+        },
+    ]);
+    let image = |shade: u8| aqua::render::link::ExternalUpdate::Image {
+        layer: 5,
+        width: 4,
+        height: 4,
+        rgba: std::sync::Arc::from([shade, 40, 40, 255].repeat(16)),
+    };
+    rig.externals.send(image(30)).unwrap();
+    rig.present();
+    assert_eq!(rig.present(), (0, 1));
+    rig.externals.send(image(230)).unwrap();
+    let (full, pixels) = rig.present();
+    assert_eq!(full, 0);
+    assert!(pixels >= (picture.w * picture.h) as u64, "{pixels}");
+    assert!(pixels < (SIZE.w * SIZE.h) as u64 / 2, "{pixels}");
+}

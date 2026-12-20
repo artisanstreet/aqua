@@ -539,3 +539,61 @@ fn unrelated_edits_past_change_log_limit_keep_cached_spans_replaying() {
         &fresh(&rig.scene, 1.0),
     );
 }
+
+fn picture(layer: u64, bounds: Rect) -> DisplayItem {
+    DisplayItem::External {
+        bounds,
+        layer,
+        opacity: 1.0,
+        rounded_clip: 0.0,
+    }
+}
+
+fn pixels(shade: u8) -> Vec<u8> {
+    [shade, 80, 160, 255].repeat(8 * 8)
+}
+
+#[test]
+fn updating_one_image_keeps_spans_that_never_drew_it_replaying() {
+    let mut rig = rig(60);
+    rig.scene
+        .insert(picture(42, rect(140.0, TOP + 10.0, 16.0, 16.0)));
+    let mut cached = lowering();
+    cached.register_image(42, 8, 8, &pixels(20));
+    scroll(&mut rig, 5.0);
+    frame(&mut cached, &rig.scene, 1.0);
+    scroll(&mut rig, 8.0);
+    frame(&mut cached, &rig.scene, 1.0);
+    let replays = cached.span_replays();
+    cached.register_image(42, 8, 8, &pixels(220));
+    scroll(&mut rig, 11.0);
+    let replayed = frame(&mut cached, &rig.scene, 1.0);
+    let mut reference = lowering();
+    reference.register_image(42, 8, 8, &pixels(220));
+    same(
+        "after the image",
+        &replayed,
+        &frame(&mut reference, &rig.scene, 1.0),
+    );
+    assert!(cached.span_replays() > replays);
+}
+
+#[test]
+fn updating_an_image_inside_a_span_replays_it_with_the_new_pixels() {
+    let mut rig = rig(30);
+    let inside = rig.rows[3];
+    rig.scene
+        .update(inside, picture(7, rect(10.0, TOP + 36.0, 16.0, 10.0)));
+    let mut cached = lowering();
+    cached.register_image(7, 8, 8, &pixels(20));
+    scroll(&mut rig, 5.0);
+    frame(&mut cached, &rig.scene, 1.0);
+    scroll(&mut rig, 8.0);
+    frame(&mut cached, &rig.scene, 1.0);
+    cached.register_image(7, 4, 4, &[200, 10, 10, 255].repeat(16));
+    scroll(&mut rig, 11.0);
+    let replayed = frame(&mut cached, &rig.scene, 1.0);
+    let mut reference = lowering();
+    reference.register_image(7, 4, 4, &[200, 10, 10, 255].repeat(16));
+    same("inside", &replayed, &frame(&mut reference, &rig.scene, 1.0));
+}

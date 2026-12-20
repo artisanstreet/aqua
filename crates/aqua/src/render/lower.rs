@@ -117,6 +117,7 @@ impl LowerReport {
             settled: self.pending == 0,
             moving_shapes: &self.moving_shapes,
             lifted: &[],
+            refreshed: &[],
             motion: self.motion,
         }
     }
@@ -392,6 +393,7 @@ struct Recording {
     laid_start: usize,
     out_start: usize,
     paths_start: usize,
+    images_start: usize,
     marks: Marks,
     environment: span::Environment,
     origin: (f32, f32),
@@ -911,6 +913,8 @@ pub struct Lowering {
     meshes: HashMap<u64, ImageKey>,
     path_keys: Vec<VectorKey>,
     path_keys_now: Vec<VectorKey>,
+    images_now: Vec<u64>,
+    refreshed: Vec<u64>,
     reduced: HashMap<u64, Vec<ImageKey>>,
     vectors: VectorCache,
     text: TextStack,
@@ -1139,6 +1143,8 @@ impl Lowering {
             meshes: HashMap::new(),
             path_keys: Vec::new(),
             path_keys_now: Vec::new(),
+            images_now: Vec::new(),
+            refreshed: Vec::new(),
             reduced: HashMap::new(),
             vectors: VectorCache::default(),
             text: TextStack::default(),
@@ -1186,6 +1192,7 @@ impl Lowering {
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
+            self.forget_shown();
             self.motion_paused_at = self.last_now.as_secs_f64();
             self.shimmer_cache = None;
             self.lift_cache = None;
@@ -1272,7 +1279,7 @@ impl Lowering {
     }
 
     pub fn release_image(&mut self, layer: u64) {
-        self.spans.clear();
+        let previous_epoch = self.residency.eviction_epoch();
         if let Some(image) = self.retained.remove(&layer) {
             self.residency.remove_image(&image_key(layer, &image));
         }
@@ -1283,6 +1290,20 @@ impl Lowering {
             .for_each(|key| {
                 self.residency.remove_image(&key);
             });
+        self.spans
+            .retire_image(layer, previous_epoch, self.residency.eviction_epoch());
+        if !self.refreshed.contains(&layer) {
+            self.refreshed.push(layer);
+        }
+    }
+
+    pub fn take_refreshed_images(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.refreshed)
+    }
+
+    #[must_use]
+    pub fn refreshes_images(&self) -> bool {
+        !self.refreshed.is_empty()
     }
 
     #[cfg(windows)]
@@ -1303,7 +1324,14 @@ impl Lowering {
         self.reset_residency();
     }
 
+    fn forget_shown(&mut self) {
+        if self.transition.is_none() {
+            self.shown.forget();
+        }
+    }
+
     fn reset_residency(&mut self) {
+        self.forget_shown();
         self.shimmer_cache = None;
         self.residency = Residency::new(residency_config());
         self.slug_cache.clear();
@@ -1441,6 +1469,7 @@ impl Lowering {
         let started = WallInstant::now();
         self.last_now = now;
         self.span_trace.clear();
+        self.images_now.clear();
         self.span_frame += 1;
         self.frame_region = self.cull();
         let mut buffer = std::mem::take(&mut self.spare_commands);
@@ -2069,6 +2098,7 @@ impl Lowering {
             self.residency.touch_page(*page);
         }
         self.path_keys_now.extend(entry.paths.iter().copied());
+        self.images_now.extend(entry.images.iter().copied());
         if !walk.recordings.is_empty() {
             walk.laid.extend(entry.laid.iter().cloned());
         }
@@ -2115,6 +2145,7 @@ impl Lowering {
             laid_start: walk.laid.len(),
             out_start: walk.out.len(),
             paths_start: self.path_keys_now.len(),
+            images_start: self.images_now.len(),
             marks: Marks {
                 pending: walk.report.pending,
                 approximated: walk.report.approximated,
@@ -2247,6 +2278,7 @@ impl Lowering {
             pages,
             laid,
             paths: self.path_keys_now[recording.paths_start..].to_vec(),
+            images: self.images_now[recording.images_start..].to_vec(),
             bytes,
         };
         self.spans.insert(recording.id, entry);
@@ -3362,6 +3394,7 @@ impl Lowering {
                 || destination.y < bounds.y
                 || destination.right() > bounds.right()
                 || destination.bottom() > bounds.bottom());
+        self.images_now.push(layer);
         if overflow {
             walk.out.push(PaintCommand::PushClip(bounds));
         }
@@ -3775,7 +3808,12 @@ impl Lowering {
                     self.reset_residency();
                 }
             }
-            ExternalUpdate::Clear(color) => self.clear = color,
+            ExternalUpdate::Clear(color) => {
+                if self.clear != color {
+                    self.clear = color;
+                    self.forget_shown();
+                }
+            }
             ExternalUpdate::ReducedMotion(reduced) => self.set_reduced_motion(reduced),
         }
     }

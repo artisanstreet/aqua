@@ -583,6 +583,7 @@ fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Optio
                 (Motion::Line, up) => editor.move_vertical(up, extend),
                 (Motion::Paragraph, up) => editor.move_paragraph(!up, extend),
                 (Motion::LineBoundary, start) => editor.move_line_boundary(!start, extend),
+                (Motion::ParagraphBoundary, start) => editor.move_line_boundary(!start, extend),
                 (Motion::Document, true) => editor.move_to_start(extend),
                 (Motion::Document, false) => editor.move_to_end(extend),
                 (Motion::Page, _) => return None,
@@ -602,6 +603,10 @@ fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Optio
         }
         EditCommand::Undo => editor.undo(),
         EditCommand::Redo => editor.redo(),
+        EditCommand::KillToParagraphEnd => editor.kill_to_paragraph_end(),
+        EditCommand::Yank => editor.yank(),
+        EditCommand::Transpose => editor.transpose(),
+        EditCommand::OpenLine => editor.open_line(),
     })
 }
 

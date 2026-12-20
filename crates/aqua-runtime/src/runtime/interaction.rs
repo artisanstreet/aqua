@@ -2179,7 +2179,7 @@ impl VisualMotion {
             Motion::Paragraph => Some(Self::Paragraph),
             Motion::LineBoundary => Some(Self::LineBoundary),
             Motion::Page => Some(Self::Page),
-            Motion::Word | Motion::Document => None,
+            Motion::Word | Motion::ParagraphBoundary | Motion::Document => None,
         }
     }
 }

@@ -148,6 +148,16 @@ impl Default for UndoDepth {
 }
 
 #[derive(Clone, Debug)]
+enum Kill {
+    Empty,
+    Held {
+        text: String,
+        revision: u64,
+        cursors: Cursors,
+    },
+}
+
+#[derive(Clone, Debug)]
 enum Projection {
     Internal,
     Committed,
@@ -237,6 +247,7 @@ pub struct TextEditor {
     vertical_column: Option<usize>,
     caret_affinity: CaretAffinity,
     conventions: aqua_core::EditingConventions,
+    kill: Kill,
 }
 
 impl TextEditor {
@@ -255,6 +266,7 @@ impl TextEditor {
             vertical_column: None,
             caret_affinity: CaretAffinity::Downstream,
             conventions: aqua_core::EditingConventions::default(),
+            kill: Kill::Empty,
         }
     }
 
@@ -793,27 +805,38 @@ impl TextEditor {
     }
 
     fn splice_each(&mut self, ranges: Vec<std::ops::Range<usize>>, inserted: &str) -> bool {
+        self.replace_each(
+            ranges
+                .into_iter()
+                .map(|range| (range, inserted.to_owned()))
+                .collect(),
+        )
+    }
+
+    fn replace_each(&mut self, edits: Vec<(std::ops::Range<usize>, String)>) -> bool {
         let before = self.cursors();
-        let mut spans: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
-        for range in ranges {
+        let mut spans: Vec<(std::ops::Range<usize>, String)> = Vec::with_capacity(edits.len());
+        for (range, inserted) in edits {
             match spans.last_mut() {
-                Some(last)
+                Some((last, last_inserted))
                     if range.start < last.end
                         || (range.start == last.end
                             && (range.is_empty() || last.start == last.end)) =>
                 {
-                    last.end = last.end.max(range.end);
+                    if inserted.is_empty() && last_inserted.is_empty() {
+                        last.end = last.end.max(range.end);
+                    }
                 }
-                _ => spans.push(range),
+                _ => spans.push((range, inserted)),
             }
         }
         let splices: Vec<Splice> = spans
             .into_iter()
-            .filter(|range| !range.is_empty() || !inserted.is_empty())
-            .map(|range| Splice {
+            .filter(|(range, inserted)| !range.is_empty() || !inserted.is_empty())
+            .map(|(range, inserted)| Splice {
                 pos: range.start,
                 deleted: self.model.text()[range].to_owned(),
-                inserted: inserted.to_owned(),
+                inserted,
             })
             .collect();
         if splices.is_empty() {
@@ -921,6 +944,122 @@ impl TextEditor {
         self.move_each(extend, |editor, selection| {
             editor.line_boundary(selection.caret, end)
         });
+    }
+
+    pub fn killed_text(&self) -> &str {
+        match &self.kill {
+            Kill::Empty => "",
+            Kill::Held { text, .. } => text,
+        }
+    }
+
+    pub fn kill_to_paragraph_end(&mut self) -> bool {
+        self.cancel_composition();
+        self.break_typing_group();
+        let ranges: Vec<std::ops::Range<usize>> = self
+            .selections()
+            .into_iter()
+            .map(|selection| {
+                if !selection.is_caret() {
+                    return selection.range();
+                }
+                let at = selection.caret;
+                let end = self.line_boundary(at, true);
+                if end == at {
+                    at..self.model.next_grapheme(at)
+                } else {
+                    at..end
+                }
+            })
+            .filter(|range| !range.is_empty())
+            .collect();
+        if ranges.is_empty() {
+            return false;
+        }
+        let killed = ranges
+            .iter()
+            .map(|range| &self.model.text()[range.clone()])
+            .collect::<Vec<_>>()
+            .join("\n");
+        let appended = match std::mem::replace(&mut self.kill, Kill::Empty) {
+            Kill::Held {
+                text,
+                revision,
+                cursors,
+            } if revision == self.revision() && cursors == self.cursors() => text + &killed,
+            Kill::Held { .. } | Kill::Empty => killed,
+        };
+        let changed = self.splice_each(ranges, "");
+        self.kill = Kill::Held {
+            text: appended,
+            revision: self.revision(),
+            cursors: self.cursors(),
+        };
+        changed
+    }
+
+    pub fn yank(&mut self) -> bool {
+        let text = self.killed_text().to_owned();
+        if text.is_empty() {
+            return false;
+        }
+        let revision = self.revision();
+        self.insert_paste(&text);
+        self.revision() != revision
+    }
+
+    pub fn transpose(&mut self) -> bool {
+        self.cancel_composition();
+        self.break_typing_group();
+        let edits = self
+            .selections()
+            .into_iter()
+            .filter(Selection::is_caret)
+            .filter_map(|selection| self.transposition(selection.caret))
+            .collect::<Vec<_>>();
+        self.replace_each(edits)
+    }
+
+    fn transposition(&self, at: usize) -> Option<(std::ops::Range<usize>, String)> {
+        let text = self.model.text();
+        let at_paragraph_end = text[at..].chars().next().is_none_or(|c| c == '\n');
+        let end = if at_paragraph_end {
+            at
+        } else {
+            self.model.next_grapheme(at)
+        };
+        let middle = self.model.prev_grapheme(end);
+        let start = self.model.prev_grapheme(middle);
+        if start == middle || text[start..end].contains('\n') {
+            return None;
+        }
+        Some((
+            start..end,
+            format!("{}{}", &text[middle..end], &text[start..middle]),
+        ))
+    }
+
+    pub fn open_line(&mut self) -> bool {
+        if self.line_mode == LineMode::Single {
+            return false;
+        }
+        self.commit_composition_if_any_without_record();
+        self.break_typing_group();
+        let ranges = self.selections().iter().map(Selection::range).collect();
+        if !self.splice_each(ranges, "\n") {
+            return false;
+        }
+        let back = |selection: Selection| Selection::caret_at(selection.caret - 1);
+        let opened = merged(
+            back(self.selection),
+            self.others.iter().copied().map(back).collect(),
+        );
+        self.set_cursors(opened);
+        let after = self.cursors();
+        if let Some(record) = self.undo_stack.last_mut() {
+            record.after = after;
+        }
+        true
     }
 
     fn line_boundary(&self, at: usize, end: bool) -> usize {

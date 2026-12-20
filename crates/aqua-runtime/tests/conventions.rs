@@ -212,3 +212,72 @@ fn pc_conventions_are_unchanged() {
         vec!["first line\nsecond brave ".to_string()]
     );
 }
+
+#[test]
+fn control_emacs_bindings_edit_under_mac_conventions() {
+    let mut field = Field::new(EditingConventions::Mac, "first line\nfirst row", 3);
+    let control = |field: &mut Field, key: char| field.press(Key::Char(key), CONTROL);
+    assert!(control(&mut field, 'e'));
+    assert_eq!(field.selection(), (10, 10));
+    assert!(control(&mut field, 'a'));
+    assert_eq!(field.selection(), (0, 0));
+    assert!(control(&mut field, 'f'));
+    assert!(control(&mut field, 'f'));
+    assert_eq!(field.selection(), (2, 2));
+    assert!(control(&mut field, 'b'));
+    assert_eq!(field.selection(), (1, 1));
+    assert!(control(&mut field, 'n'));
+    assert_eq!(field.selection(), (12, 12));
+    assert!(control(&mut field, 'p'));
+    assert_eq!(field.selection(), (1, 1));
+    assert!(control(&mut field, 't'));
+    assert_eq!(field.text(), "ifrst line\nfirst row");
+    assert_eq!(field.selection(), (2, 2));
+    assert!(control(&mut field, 'd'));
+    assert!(control(&mut field, 'h'));
+    assert_eq!(field.text(), "ist line\nfirst row");
+    assert!(control(&mut field, 'k'));
+    assert!(control(&mut field, 'k'));
+    assert_eq!(field.text(), "ifirst row");
+    assert!(control(&mut field, 'e'));
+    assert!(control(&mut field, 'y'));
+    assert_eq!(field.text(), "ifirst rowst line\n");
+    assert!(control(&mut field, 'o'));
+    assert_eq!(field.text(), "ifirst rowst line\n\n");
+    assert_eq!(field.selection(), (18, 18));
+    assert!(clipboard_writes(&field.step(Key::Char('c'), CONTROL)).is_empty());
+}
+
+#[test]
+fn control_letters_keep_their_pc_meaning_under_pc_conventions() {
+    let mut field = Field::new(EditingConventions::Pc, "first line", 3);
+    assert!(field.press(Key::Char('a'), CONTROL));
+    assert_eq!(field.selection(), (0, 10));
+    for key in ['e', 'k', 't', 'o', 'f', 'b', 'n', 'p', 'd', 'h'] {
+        assert!(!field.press(Key::Char(key), CONTROL));
+    }
+    assert_eq!(field.text(), "first line");
+}
+
+#[test]
+fn control_shift_motions_extend_the_selection_under_mac_conventions() {
+    let mut field = Field::new(EditingConventions::Mac, "first line\nfirst row", 3);
+    let extend = |field: &mut Field, key: char| {
+        field.press(
+            Key::Char(key.to_ascii_uppercase()),
+            CONTROL.union(Modifiers::SHIFT),
+        )
+    };
+    assert!(extend(&mut field, 'e'));
+    assert_eq!(field.selection(), (3, 10));
+    assert!(extend(&mut field, 'b'));
+    assert_eq!(field.selection(), (3, 9));
+    assert!(extend(&mut field, 'n'));
+    assert_eq!(field.selection(), (3, 19));
+    assert!(extend(&mut field, 'a'));
+    assert_eq!(field.selection(), (3, 11));
+    for key in ['k', 'y', 't', 'o', 'd', 'h'] {
+        assert!(!extend(&mut field, key));
+    }
+    assert_eq!(field.text(), "first line\nfirst row");
+}

@@ -28,6 +28,7 @@ pub(crate) const fn is_interactive_role(role: &Role) -> bool {
             | Role::Switch
             | Role::RadioButton
             | Role::TextField
+            | Role::TextArea
             | Role::PasswordField
             | Role::ComboBox
             | Role::Option

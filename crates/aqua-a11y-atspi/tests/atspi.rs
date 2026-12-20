@@ -35,6 +35,8 @@ mod linux {
     const PUSH_BUTTON: u32 = 43;
     const ENTRY: u32 = 79;
     const DIALOG: u32 = 16;
+    const MULTI_LINE: u32 = 17;
+    const SINGLE_LINE: u32 = 26;
     const COMPONENT: &str = "org.a11y.atspi.Component";
     const SCREEN_COORDINATES: u32 = 0;
     const WINDOW_COORDINATES: u32 = 1;
@@ -600,6 +602,32 @@ mod linux {
         assert_eq!(client.role(&target), PUSH_BUTTON);
     }
 
+    fn state_bits(client: &Client, target: &Object) -> u64 {
+        let words: Vec<u32> = client.call(target, ACCESSIBLE, "GetState", &());
+        words
+            .iter()
+            .enumerate()
+            .fold(0, |bits, (index, word)| bits | (u64::from(*word) << (32 * index)))
+    }
+
+    fn a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line(
+        client: &Client,
+    ) {
+        for (title, multiline) in [("Notes", true), ("Subject", false)] {
+            let mut attached = Attached::new();
+            attached.woken("it attaches while a client is connected");
+            let mut update = editor(title, "first\nsecond", 0);
+            if multiline {
+                update.nodes[1].semantic.role = Role::TextArea;
+            }
+            attached.publish(client, &update);
+            let field = client.descendant(&client.window(title), "Message");
+            let bits = state_bits(client, &field);
+            assert_eq!(bits & (1 << MULTI_LINE) != 0, multiline);
+            assert_eq!(bits & (1 << SINGLE_LINE) != 0, !multiline);
+        }
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -638,6 +666,10 @@ mod linux {
             (
                 "the_window_frame_spans_the_app_and_finds_controls_under_a_point",
                 the_window_frame_spans_the_app_and_finds_controls_under_a_point,
+            ),
+            (
+                "a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line",
+                a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line,
             ),
         ];
         for (name, test) in tests {

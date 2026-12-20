@@ -36,6 +36,7 @@ pub fn map_role(role: &CoreRole) -> AkRole {
         CoreRole::Switch => AkRole::Switch,
         CoreRole::RadioButton => AkRole::RadioButton,
         CoreRole::TextField => AkRole::TextInput,
+        CoreRole::TextArea => AkRole::MultilineTextInput,
         CoreRole::Heading(_) => AkRole::Heading,
         CoreRole::List => AkRole::List,
         CoreRole::ListBox => AkRole::ListBox,
@@ -115,7 +116,7 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
                 node.add_action(Action::Increment);
                 node.add_action(Action::Decrement);
             }
-            CoreRole::TextField | CoreRole::PasswordField => {
+            CoreRole::TextField | CoreRole::TextArea | CoreRole::PasswordField => {
                 node.add_action(Action::Focus);
                 node.add_action(Action::SetValue);
                 node.add_action(Action::ReplaceSelectedText);

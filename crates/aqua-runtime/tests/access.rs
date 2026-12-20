@@ -94,6 +94,37 @@ fn accessible_multiline_text_exposes_shaped_graphemes_and_byte_selections() {
 }
 
 #[test]
+fn multiline_editors_are_text_areas_and_single_line_editors_are_text_fields() {
+    for multiline in [true, false] {
+        let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+        runtime.set_viewport(400.0, 200.0, 1.0);
+        runtime
+            .mount(move |_| {
+                Text::builder()
+                    .arg("draft")
+                    .editable(true)
+                    .multiline(multiline)
+                    .build()
+            })
+            .unwrap();
+        runtime.build_frame().unwrap();
+        let node = field(&runtime);
+        let (_, _, items) = runtime.a11y_nodes().unwrap();
+        let semantic = &items
+            .iter()
+            .find(|item| item.semantic.node == node)
+            .unwrap()
+            .semantic;
+        let role = if multiline {
+            aqua_core::Role::TextArea
+        } else {
+            aqua_core::Role::TextField
+        };
+        assert_eq!(semantic.role, role);
+    }
+}
+
+#[test]
 fn password_fields_do_not_expose_text_runs_or_accept_byte_selection() {
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
     runtime.set_viewport(400.0, 200.0, 1.0);

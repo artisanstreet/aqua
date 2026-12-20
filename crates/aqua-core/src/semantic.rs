@@ -15,6 +15,7 @@ pub enum Role {
     Switch,
     RadioButton,
     TextField,
+    TextArea,
     Heading(u8),
     List,
     ListBox,

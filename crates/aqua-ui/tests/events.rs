@@ -1,4 +1,4 @@
-use aqua_core::{Point, Size, Transform2D};
+use aqua_core::{NodeId, Point, Size, Transform2D};
 use aqua_ui::events::hit_test;
 use aqua_ui::input::local_position;
 use aqua_ui::layout::NaiveMeasurer;
@@ -106,4 +106,136 @@ fn overflowing_children_remain_reachable_until_clipped_or_collapsed() {
     assert_eq!(hit_test(&tree, outside), None);
     tree.set_paint(child, transformed(Transform2D::scale(0.0, 1.0)));
     assert_eq!(hit_test(&tree, Point::new(0.0, 10.0)), Some(root));
+}
+
+fn clipped_container(container: Paint, child_size: f32) -> (UiTree, NodeId) {
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(
+        NodeSpec::new(NodeKind::Box(BoxContent::default()), bounds(100.0, 100.0)).child(
+            NodeSpec::new(
+                NodeKind::Box(BoxContent::default()),
+                bounds(child_size, child_size),
+            ),
+        ),
+    );
+    let child = tree.get(root).unwrap().children[0];
+    tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+        .unwrap();
+    tree.set_paint(root, container);
+    (tree, child)
+}
+
+#[test]
+fn rounded_clips_reject_presses_in_their_cut_corners() {
+    let (tree, child) = clipped_container(
+        Paint {
+            clip: true,
+            radius: 30.0,
+            ..Default::default()
+        },
+        100.0,
+    );
+    assert_eq!(hit_test(&tree, Point::new(3.0, 3.0)), None);
+    assert_eq!(hit_test(&tree, Point::new(97.0, 97.0)), None);
+    assert_eq!(hit_test(&tree, Point::new(3.0, 50.0)), Some(child));
+    assert_eq!(hit_test(&tree, Point::new(50.0, 50.0)), Some(child));
+}
+
+#[test]
+fn rounded_nodes_are_not_hit_outside_their_corners() {
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(NodeSpec::new(
+        NodeKind::Box(BoxContent::default()),
+        bounds(100.0, 40.0),
+    ));
+    tree.compute_layout(Size::new(300.0, 300.0), &NaiveMeasurer)
+        .unwrap();
+    tree.set_paint(
+        root,
+        Paint {
+            corners: Some(aqua_core::CornerRadii {
+                top_left: 0.0,
+                top_right: 20.0,
+                bottom_right: 0.0,
+                bottom_left: 0.0,
+            }),
+            ..Default::default()
+        },
+    );
+    assert_eq!(hit_test(&tree, Point::new(1.0, 1.0)), Some(root));
+    assert_eq!(hit_test(&tree, Point::new(99.0, 1.0)), None);
+    assert_eq!(hit_test(&tree, Point::new(99.0, 39.0)), Some(root));
+}
+
+#[test]
+fn clip_paths_bound_hits_to_their_outline() {
+    use aqua_core::vector::PathCommand;
+    let triangle = aqua_ui::style::ClipPath {
+        size: Size::new(10.0, 10.0),
+        commands: vec![
+            PathCommand::Move(Point::new(0.0, 0.0)),
+            PathCommand::Line(Point::new(10.0, 0.0)),
+            PathCommand::Line(Point::new(0.0, 10.0)),
+        ]
+        .into(),
+    };
+    let (tree, child) = clipped_container(
+        Paint {
+            clip: true,
+            clip_path: Some(triangle),
+            ..Default::default()
+        },
+        100.0,
+    );
+    assert_eq!(hit_test(&tree, Point::new(20.0, 20.0)), Some(child));
+    assert_eq!(hit_test(&tree, Point::new(80.0, 80.0)), None);
+
+    let circle = aqua_ui::style::ClipPath {
+        size: Size::new(2.0, 2.0),
+        commands: vec![
+            PathCommand::Move(Point::new(1.0, 0.0)),
+            PathCommand::Arc {
+                radii: Point::new(1.0, 1.0),
+                rotation_radians: 0.0,
+                large: false,
+                sweep: true,
+                to: Point::new(1.0, 2.0),
+            },
+            PathCommand::Arc {
+                radii: Point::new(1.0, 1.0),
+                rotation_radians: 0.0,
+                large: false,
+                sweep: true,
+                to: Point::new(1.0, 0.0),
+            },
+            PathCommand::Close,
+        ]
+        .into(),
+    };
+    let (tree, child) = clipped_container(
+        Paint {
+            clip: true,
+            clip_path: Some(circle),
+            ..Default::default()
+        },
+        100.0,
+    );
+    assert_eq!(hit_test(&tree, Point::new(50.0, 50.0)), Some(child));
+    assert_eq!(hit_test(&tree, Point::new(95.0, 50.0)), Some(child));
+    assert_eq!(hit_test(&tree, Point::new(8.0, 8.0)), None);
+    assert_eq!(hit_test(&tree, Point::new(92.0, 92.0)), None);
+}
+
+#[test]
+fn rotated_clips_reject_points_inside_their_bounding_box_only() {
+    let (tree, child) = clipped_container(
+        Paint {
+            clip: true,
+            transform: Some(Transform2D::rotate(std::f32::consts::FRAC_PI_4)),
+            ..Default::default()
+        },
+        200.0,
+    );
+    assert_eq!(hit_test(&tree, Point::new(0.0, 70.0)), Some(child));
+    assert_eq!(hit_test(&tree, Point::new(53.0, 95.5)), None);
 }

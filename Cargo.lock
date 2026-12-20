@@ -694,6 +694,7 @@ dependencies = [
  "aqua-reactive",
  "aqua-style",
  "aqua-text",
+ "kurbo",
  "taffy",
 ]
 

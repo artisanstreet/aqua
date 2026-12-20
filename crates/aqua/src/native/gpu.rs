@@ -567,7 +567,16 @@ impl WindowHandle {
             .expect("invariant: a window target's surface lives as long as the target")
     }
 
-    #[cfg(not(target_vendor = "apple"))]
+    #[cfg(target_os = "linux")]
+    fn owed_frame_in(&self, surface: SurfaceId) -> Option<Duration> {
+        self.hub
+            .backend
+            .borrow()
+            .owed_frame_in(surface)
+            .expect("invariant: a window target's surface lives as long as the target")
+    }
+
+    #[cfg(windows)]
     fn owed_frame_in(&self, _surface: SurfaceId) -> Option<Duration> {
         None
     }
@@ -845,7 +854,7 @@ impl GpuBackend for WindowHandle {
         self.hub.backend.borrow_mut().wait_for_frame_slot(surface)
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
         self.hub
             .backend
@@ -1025,11 +1034,7 @@ impl FrameTarget for WindowTarget {
         let trim = self
             .startup_trim_at
             .map(|at| at.saturating_duration_since(now));
-        let owed = self
-            .frames
-            .backend()
-            .driver()
-            .and_then(|driver| driver.owed_frame_in(self.surface));
+        let owed = self.frames.backend().owed_frame_in(self.surface);
         [settle, trim, owed].into_iter().flatten().min()
     }
 
@@ -1045,11 +1050,7 @@ impl FrameTarget for WindowTarget {
             self.settle_at = None;
             return self.frames.backend_mut().settle_surface(self.surface);
         }
-        self.frames
-            .backend()
-            .driver()
-            .and_then(|driver| driver.owed_frame_in(self.surface))
-            == Some(Duration::ZERO)
+        self.frames.backend().owed_frame_in(self.surface) == Some(Duration::ZERO)
     }
 
     fn animation_interval(&self, fallback: Duration) -> Duration {

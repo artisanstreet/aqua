@@ -35,6 +35,9 @@ mod linux {
     const PUSH_BUTTON: u32 = 43;
     const ENTRY: u32 = 79;
     const DIALOG: u32 = 16;
+    const COMPONENT: &str = "org.a11y.atspi.Component";
+    const SCREEN_COORDINATES: u32 = 0;
+    const WINDOW_COORDINATES: u32 = 1;
     const LAUNCHER_PATHS: &[&str] = &[
         "/usr/libexec/at-spi-bus-launcher",
         "/usr/lib/at-spi2-core/at-spi-bus-launcher",
@@ -567,6 +570,36 @@ mod linux {
         assert_eq!(client.name(&content[0]), "General");
     }
 
+    fn the_window_frame_spans_the_app_and_finds_controls_under_a_point(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        attached.adapter.set_window_name("Canvas");
+        let mut update = window("Board", "Idle");
+        let surface = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 400.0,
+            h: 300.0,
+        };
+        update.nodes[0].bounds = Some(surface);
+        update.nodes[0].semantic.bounds = Some(surface);
+        attached.publish(client, &update);
+        let frame = client.window("Canvas");
+        for coordinates in [WINDOW_COORDINATES, SCREEN_COORDINATES] {
+            let extents: (i32, i32, i32, i32) =
+                client.call(&frame, COMPONENT, "GetExtents", &(coordinates,));
+            assert_eq!(extents, (0, 0, 400, 300));
+        }
+        let target: Object = client.call(
+            &frame,
+            COMPONENT,
+            "GetAccessibleAtPoint",
+            &(90i32, 42i32, WINDOW_COORDINATES),
+        );
+        assert_eq!(client.name(&target), "Save");
+        assert_eq!(client.role(&target), PUSH_BUTTON);
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -601,6 +634,10 @@ mod linux {
             (
                 "the_app_root_keeps_its_own_role_inside_the_window_frame",
                 the_app_root_keeps_its_own_role_inside_the_window_frame,
+            ),
+            (
+                "the_window_frame_spans_the_app_and_finds_controls_under_a_point",
+                the_window_frame_spans_the_app_and_finds_controls_under_a_point,
             ),
         ];
         for (name, test) in tests {

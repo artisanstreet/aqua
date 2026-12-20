@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use accesskit_unix::Adapter;
+use aqua_a11y::accesskit::Rect as AkRect;
 use aqua_a11y::{
     A11yBridge, BridgeActionHandler, BridgeActivationHandler, BridgeDeactivationHandler,
     Connection, Frame, WakeFn,
@@ -42,6 +43,9 @@ impl AtspiAdapter {
     }
 
     pub fn apply(&mut self, update: &AccessTreeUpdate) {
+        if let Some(window) = window_bounds(update) {
+            self.adapter.set_root_window_bounds(window, window);
+        }
         if let Some(snapshot) = self.bridge.snapshot(update) {
             self.adapter.update_if_active(|| snapshot);
         }
@@ -54,4 +58,24 @@ impl AtspiAdapter {
     pub fn drain_actions(&self) -> Vec<A11yActionRequest> {
         self.bridge.drain_actions()
     }
+}
+
+fn window_bounds(update: &AccessTreeUpdate) -> Option<AkRect> {
+    let root = update
+        .nodes
+        .iter()
+        .find(|item| item.semantic.node == update.root)
+        .unwrap_or_else(|| {
+            panic!(
+                "invariant: the accessibility update holds its root {:?}",
+                update.root
+            )
+        });
+    let bounds = root.bounds?;
+    Some(AkRect::new(
+        0.0,
+        0.0,
+        f64::from(bounds.right()),
+        f64::from(bounds.bottom()),
+    ))
 }

@@ -1,7 +1,8 @@
 use aqua_graph::Extent;
 use aqua_protocol::{GpuError, SurfaceId, SurfacePixels};
 
-use crate::{copy, size, WebGpu};
+use crate::image::{copy, size};
+use crate::WebGpu;
 
 const ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 

@@ -14,7 +14,8 @@ pub enum Program {
     Slug,
     Image,
     Replace,
-    ReplaceSampled,
+    ReplaceErase,
+    ReplaceAdd,
     Layer,
     Copy,
     BlurDown,
@@ -34,7 +35,8 @@ impl Program {
             Self::Slug => ("vs_slug", "ps_slug"),
             Self::Image => ("vs_image", "ps_image"),
             Self::Replace => ("vs_image", "ps_image_replace"),
-            Self::ReplaceSampled => ("vs_image", "ps_image_replace_sampled"),
+            Self::ReplaceErase => ("vs_image", "ps_image_replace_erase"),
+            Self::ReplaceAdd => ("vs_image", "ps_image_replace_add"),
             Self::Layer => ("vs_fullscreen", "ps_layer"),
             Self::Copy => ("vs_fullscreen", "ps_copy"),
             Self::BlurDown => ("vs_fullscreen", "ps_blur_down"),
@@ -49,20 +51,41 @@ impl Program {
             Self::Solid => (2, true),
             Self::Quad => (10, false),
             Self::Glyph | Self::Subpixel => (4, false),
-            Self::Shadow | Self::Image | Self::Replace | Self::ReplaceSampled | Self::Slug => {
-                (5, false)
-            }
+            Self::Shadow
+            | Self::Image
+            | Self::Replace
+            | Self::ReplaceErase
+            | Self::ReplaceAdd
+            | Self::Slug => (5, false),
             _ => (0, false),
         }
     }
 
     fn blend(self) -> Option<wgpu::BlendState> {
         match self {
-            Self::Copy
-            | Self::BlurDown
-            | Self::BlurUp
-            | Self::ColorMatrix
-            | Self::ReplaceSampled => None,
+            Self::Copy | Self::BlurDown | Self::BlurUp | Self::ColorMatrix => None,
+            Self::ReplaceErase => {
+                let component = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                };
+                Some(wgpu::BlendState {
+                    color: component,
+                    alpha: component,
+                })
+            }
+            Self::ReplaceAdd => {
+                let component = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::One,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                };
+                Some(wgpu::BlendState {
+                    color: component,
+                    alpha: component,
+                })
+            }
             Self::Subpixel | Self::Replace => {
                 let component = wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::One,
@@ -89,8 +112,7 @@ impl Program {
             | Self::Layer
             | Self::Copy
             | Self::ColorMatrix => (1, false),
-            Self::Image | Self::Replace => (2, false),
-            Self::ReplaceSampled => (3, false),
+            Self::Image | Self::Replace | Self::ReplaceErase | Self::ReplaceAdd => (2, false),
             Self::BlurDown | Self::BlurUp => (1, true),
             _ => (0, false),
         }
@@ -105,10 +127,16 @@ pub struct Pipeline {
     pub samples: bool,
 }
 
+#[derive(Clone)]
+pub struct ComputeProgram {
+    pub pipeline: wgpu::ComputePipeline,
+    pub layout: wgpu::BindGroupLayout,
+}
+
 pub struct Pipelines {
     builtins: HashMap<(Program, wgpu::TextureFormat), Pipeline>,
     customs: HashMap<(&'static str, &'static str, wgpu::TextureFormat), Pipeline>,
-    compute: Option<wgpu::ComputePipeline>,
+    compute: Option<ComputeProgram>,
     pub sampler: wgpu::Sampler,
     pub dual_source: bool,
 }
@@ -146,12 +174,9 @@ impl Pipelines {
                 };
                 let generated;
                 let fragment_source = match program {
-                    Program::ReplaceSampled => {
-                        generated = format!(
-                            "{}\n{}",
-                            source("ps_image"),
-                            include_str!("replace-sampled.wgsl")
-                        );
+                    Program::ReplaceErase | Program::ReplaceAdd => {
+                        generated =
+                            format!("{}\n{}", source("ps_image"), include_str!("replace.wgsl"));
                         &generated
                     }
                     _ => source(fragment),
@@ -200,19 +225,68 @@ impl Pipelines {
             .clone())
     }
 
-    pub fn compute(&mut self, device: &wgpu::Device) -> &wgpu::ComputePipeline {
-        self.compute.get_or_insert_with(|| {
-            let name = "cs_row_box_blur";
-            let module = module(device, name, source(name));
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
+    pub fn compute(&mut self, device: &wgpu::Device) -> ComputeProgram {
+        self.compute
+            .get_or_insert_with(|| {
+                let name = "cs_row_box_blur";
+                let module = module(device, name, source(name));
+                let visibility = wgpu::ShaderStages::COMPUTE;
+                let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some(name),
+                    entries: &[
+                        uniform_entry(0, visibility),
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 16,
+                            visibility,
+                            ty: wgpu::BindingType::Texture {
+                                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                                multisampled: false,
+                            },
+                            count: None,
+                        },
+                        wgpu::BindGroupLayoutEntry {
+                            binding: 48,
+                            visibility,
+                            ty: wgpu::BindingType::StorageTexture {
+                                access: wgpu::StorageTextureAccess::WriteOnly,
+                                format: wgpu::TextureFormat::Rgba16Float,
+                                view_dimension: wgpu::TextureViewDimension::D2,
+                            },
+                            count: None,
+                        },
+                    ],
+                });
+                let pipeline_layout =
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some(name),
+                        bind_group_layouts: &[Some(&layout)],
+                        immediate_size: 0,
+                    });
+                let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: Some(&pipeline_layout),
+                    module: &module,
+                    entry_point: Some(name),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+                ComputeProgram { pipeline, layout }
             })
-        })
+            .clone()
+    }
+}
+
+fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: true,
+            min_binding_size: None,
+        },
+        count: None,
     }
 }
 
@@ -250,14 +324,7 @@ fn create(
         ty,
         count: None,
     };
-    let mut entries = vec![entry(
-        0,
-        wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-    )];
+    let mut entries = vec![uniform_entry(0, visibility)];
     entries.extend((0..textures).map(|slot| {
         entry(
             16 + slot,

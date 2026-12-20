@@ -8,7 +8,7 @@ use aqua_gpu_ref::conformance::{
 };
 use aqua_gpu_ref::kernels::INVERT;
 use aqua_gpu_ref::RefBackend;
-use aqua_gpu_webgpu::WebGpu;
+use aqua_gpu_webgpu::{Blending, WebGpu};
 use aqua_graph::{
     Blend, CustomPassSpec, Extent, ImageInstance, Linear2, Pass, PassKind, PlanLimits,
     QuadInstance, RenderGraph, ShaderId, TextureFormat, TextureRef,
@@ -179,10 +179,21 @@ fn canvas() -> HtmlCanvasElement {
 
 #[wasm_bindgen_test]
 async fn every_shared_case_matches_the_reference() {
-    let mut gpu = WebGpu::new(canvas()).await.expect("browser WebGPU");
+    suite(Blending::DualSourceWhereAvailable).await;
+}
+
+#[wasm_bindgen_test]
+async fn every_shared_case_matches_the_reference_without_dual_source_blending() {
+    suite(Blending::SingleSource).await;
+}
+
+async fn suite(blending: Blending) {
+    let mut gpu = WebGpu::with_blending(canvas(), blending)
+        .await
+        .expect("browser WebGPU");
     let capabilities = gpu.capabilities().clone();
     console_log!(
-        "adapter {} on {}",
+        "{blending:?}: adapter {:?} on {}",
         capabilities.adapter,
         capabilities.backend
     );
@@ -254,6 +265,9 @@ async fn every_shared_case_matches_the_reference() {
             ));
         }
     }
-    console_log!("compared {compared} cases, {} failures", failures.len());
+    console_log!(
+        "{blending:?}: compared {compared} cases, {} failures",
+        failures.len()
+    );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

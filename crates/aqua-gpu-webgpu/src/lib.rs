@@ -1,9 +1,13 @@
 #![cfg(target_arch = "wasm32")]
 
+mod binding;
 mod frame;
+mod image;
 mod packing;
 mod pipelines;
+mod pool;
 mod readback;
+mod stream;
 
 use std::collections::HashMap;
 use std::sync::{
@@ -20,52 +24,8 @@ use aqua_protocol::{
 use web_sys::HtmlCanvasElement;
 use web_time::Instant;
 
-use crate::pipelines::Pipelines;
-
-struct Image {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-    format: wgpu::TextureFormat,
-    extent: Extent,
-}
-
-impl Image {
-    fn new(device: &wgpu::Device, extent: Extent, format: wgpu::TextureFormat) -> Self {
-        let usage = wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let usage = match format {
-            wgpu::TextureFormat::Rgba16Float => usage | wgpu::TextureUsages::STORAGE_BINDING,
-            _ => usage,
-        };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
-            size: size(extent),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&Default::default());
-        Self {
-            texture,
-            view,
-            format,
-            extent,
-        }
-    }
-}
-
-fn size(extent: Extent) -> wgpu::Extent3d {
-    wgpu::Extent3d {
-        width: extent.width,
-        height: extent.height,
-        depth_or_array_layers: 1,
-    }
-}
+use crate::frame::Encoder;
+use crate::image::{copy, size, Image};
 
 fn format(format: TextureFormat) -> wgpu::TextureFormat {
     match format {
@@ -81,6 +41,12 @@ fn failure(error: impl std::fmt::Display) -> GpuError {
     GpuError::DeviceFailure(error.to_string())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Blending {
+    DualSourceWhereAvailable,
+    SingleSource,
+}
+
 pub struct WebGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -92,12 +58,18 @@ pub struct WebGpu {
     surfaces: HashMap<SurfaceId, Image>,
     textures: HashMap<TextureHandle, Image>,
     next_surface: u32,
-    pipelines: Pipelines,
-    dummy: Image,
+    encoder: Encoder,
 }
 
 impl WebGpu {
     pub async fn new(canvas: HtmlCanvasElement) -> Result<Self, GpuError> {
+        Self::with_blending(canvas, Blending::DualSourceWhereAvailable).await
+    }
+
+    pub async fn with_blending(
+        canvas: HtmlCanvasElement,
+        blending: Blending,
+    ) -> Result<Self, GpuError> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::BROWSER_WEBGPU,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
@@ -106,7 +78,12 @@ impl WebGpu {
             .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
             .map_err(failure)?;
-        let required_features = adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING;
+        let required_features = match blending {
+            Blending::DualSourceWhereAvailable => {
+                adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING
+            }
+            Blending::SingleSource => wgpu::Features::empty(),
+        };
         let required_limits = wgpu::Limits::default().using_resolution(adapter.limits());
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -142,8 +119,7 @@ impl WebGpu {
                 ..Default::default()
             },
         };
-        let dummy = Image::new(&device, Extent::new(1, 1), wgpu::TextureFormat::Rgba8Unorm);
-        let pipelines = Pipelines::new(&device);
+        let encoder = Encoder::new(&device);
         Ok(Self {
             device,
             queue,
@@ -155,8 +131,7 @@ impl WebGpu {
             surfaces: HashMap::new(),
             textures: HashMap::new(),
             next_surface: 1,
-            pipelines,
-            dummy,
+            encoder,
         })
     }
 
@@ -322,13 +297,12 @@ impl GpuBackend for WebGpu {
         }
         let started = Instant::now();
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        frame::encode(
+        self.encoder.encode(
             &self.device,
-            &mut self.pipelines,
+            &self.queue,
             &mut encoder,
             surface,
             &self.textures,
-            &self.dummy,
             plan,
         )?;
         self.queue.submit([encoder.finish()]);
@@ -344,16 +318,10 @@ impl GpuBackend for WebGpu {
                 | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
                 status => return Err(failure(format!("acquire WebGPU canvas: {status:?}"))),
             };
-            let view = acquired.texture.create_view(&Default::default());
+            let output = Image::wrap(acquired.texture.clone(), surface.extent);
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            frame::blit(
-                &self.device,
-                &mut self.pipelines,
-                &mut encoder,
-                surface,
-                &view,
-                self.config.format,
-            );
+            self.encoder
+                .blit(&self.device, &self.queue, &mut encoder, surface, &output);
             self.queue.submit([encoder.finish()]);
             acquired.present();
         }
@@ -365,19 +333,6 @@ impl GpuBackend for WebGpu {
         Ok(RecoveryReport {
             rebuilt_surfaces: 0,
         })
-    }
-}
-
-fn copy(texture: &wgpu::Texture, origin: [u32; 2]) -> wgpu::TexelCopyTextureInfo<'_> {
-    wgpu::TexelCopyTextureInfo {
-        texture,
-        mip_level: 0,
-        origin: wgpu::Origin3d {
-            x: origin[0],
-            y: origin[1],
-            z: 0,
-        },
-        aspect: wgpu::TextureAspect::All,
     }
 }
 

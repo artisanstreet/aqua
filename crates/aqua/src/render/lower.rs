@@ -695,6 +695,12 @@ impl Walk {
         visibility
     }
 
+    fn seen(&self) -> Rect {
+        self.clips
+            .last()
+            .map_or(self.surface, |clip| clip.intersect(self.surface))
+    }
+
     fn off_surface(&self, rect: Rect) -> bool {
         !self.lifted
             && !self.open.contains(&Scope::Blur)
@@ -2339,6 +2345,21 @@ impl Lowering {
                 | DisplayItem::PushHslTextColorMap(_)
                 | DisplayItem::PushHslTextShimmer(_)
         );
+        let faded = fades_with_pulse(item).then(|| walk.pulse_factor());
+        let start = walk.out.len();
+        self.emit_placed(item, walk, current, stays);
+        if let Some(factor) = faded.filter(|factor| *factor < 1.0)
+            && walk.out.len() > start
+        {
+            let mut painted = walk.out[start..].to_vec();
+            super::cull::cull(&mut painted, walk.seen());
+            walk.report.pulsing |= !painted.is_empty();
+            walk.out.insert(start, PaintCommand::PushOpacity(factor));
+            walk.out.push(PaintCommand::PopOpacity);
+        }
+    }
+
+    fn emit_placed(&mut self, item: &DisplayItem, walk: &mut Walk, current: Affine, stays: bool) {
         match current.is_exact() || stays {
             true => self.emit_item(item, walk),
             false => {
@@ -2825,11 +2846,7 @@ impl Lowering {
             DisplayItem::PopSpin => match (walk.transforms.pop(), walk.spins.pop()) {
                 (Some(_), Some(Spinning::Turning { start })) => {
                     let mut painted = walk.out[start..].to_vec();
-                    let seen = walk
-                        .clips
-                        .last()
-                        .map_or(walk.surface, |clip| clip.intersect(walk.surface));
-                    super::cull::cull(&mut painted, seen);
+                    super::cull::cull(&mut painted, walk.seen());
                     walk.report.spinning |= !painted.is_empty();
                 }
                 (Some(_), Some(_)) => {}
@@ -4097,6 +4114,25 @@ fn taints_span(item: &DisplayItem) -> bool {
             | DisplayItem::External { .. }
             | DisplayItem::Shader { .. }
             | DisplayItem::Shape { .. }
+    )
+}
+
+pub(super) fn fades_with_pulse(item: &DisplayItem) -> bool {
+    matches!(
+        item,
+        DisplayItem::Text { .. }
+            | DisplayItem::Image { .. }
+            | DisplayItem::External { .. }
+            | DisplayItem::Vector { .. }
+            | DisplayItem::SvgMask { .. }
+            | DisplayItem::TransformedSvg { .. }
+            | DisplayItem::VectorPath { .. }
+            | DisplayItem::TriangleMesh { .. }
+            | DisplayItem::Shader { .. }
+            | DisplayItem::Rect { .. }
+            | DisplayItem::SrgbaRect { .. }
+            | DisplayItem::Shadow { .. }
+            | DisplayItem::HslaShadow { .. }
     )
 }
 

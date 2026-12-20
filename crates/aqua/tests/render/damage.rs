@@ -2314,3 +2314,33 @@ fn under_reduced_motion_pulses_spinners_and_shimmers_damage_nothing_once_settled
         }])
     );
 }
+
+#[test]
+fn an_icon_inside_a_pulse_keeps_damaging_across_unchanged_frames() {
+    let icon = Rect {
+        x: 100.0,
+        y: 100.0,
+        w: 16.0,
+        h: 16.0,
+    };
+    let mut scene = Scene::new();
+    scene.insert(DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
+        start_ms: 0,
+        period_ms: 1000,
+        min_opacity: 0.4,
+    }));
+    scene.insert(DisplayItem::SvgMask {
+        bounds: icon,
+        source: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\"/></svg>".into(),
+        tint: None,
+        opacity: 1.0,
+    });
+    scene.insert(DisplayItem::PopQuadPulse);
+    scene.insert(block(300.0, 200.0));
+    let runs = SharedRuns::new();
+    let mut planner = DamagePlanner::new();
+    planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
+    planner.commit();
+    let unchanged = planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
+    assert!(covers(&unchanged, icon), "{unchanged:?}");
+}

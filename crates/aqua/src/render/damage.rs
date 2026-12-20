@@ -628,6 +628,22 @@ fn eval_node_trait(item: &DisplayItem, env: &ScopeEnv, ink: &mut InkCache<'_>) -
             }
         }
     }
+    if env.pulse != PulseContext::None
+        && out.moving.is_none()
+        && super::lower::fades_with_pulse(item)
+        && let Some(painted) = match item {
+            DisplayItem::Text { at, run, .. } => ink.get(run.id).map(|extent| extent.placed(*at)),
+            other => other.bounds(),
+        }
+    {
+        out.moving = Some(MotionReach {
+            layer: match (env.pulse, env.in_spin) {
+                (PulseContext::Single(only), false) => Some(only),
+                _ => None,
+            },
+            reach: transformed(painted, env.world),
+        });
+    }
     out
 }
 

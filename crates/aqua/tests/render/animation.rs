@@ -430,3 +430,56 @@ fn reduced_motion_skips_snapshot_transitions() {
     moving.set_reduced_motion(true);
     assert!(!moving.transition_active());
 }
+
+fn faded_strengths(content: DisplayItem) -> (Vec<f32>, bool) {
+    let scene = scene_of(vec![pulse(1600, 0.4), content, DisplayItem::PopQuadPulse]);
+    let mut lowering = lowering();
+    lowering.commands(&scene, SIZE, 1.0, Instant::from_secs_f64(0.0));
+    let (commands, _, report) = lowering.commands(&scene, SIZE, 1.0, Instant::from_secs_f64(0.8));
+    let strengths = commands
+        .iter()
+        .filter_map(|command| match command {
+            PaintCommand::PushOpacity(opacity) if *opacity < 1.0 => Some(*opacity),
+            _ => None,
+        })
+        .collect();
+    (strengths, report.pulsing)
+}
+
+#[test]
+fn rectangles_and_icons_inside_a_pulse_breathe_with_it() {
+    let icon = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\" fill=\"#ff0000\"/></svg>";
+    for content in [
+        DisplayItem::Rect {
+            bounds: Rect {
+                x: 10.0,
+                y: 10.0,
+                w: 30.0,
+                h: 20.0,
+            },
+            radius: 0.0,
+            fill: Oklch::from_hex("#ffffff").unwrap(),
+            border_width: 0.0,
+            border_color: Oklch::TRANSPARENT,
+            shadow: None,
+        },
+        DisplayItem::SvgMask {
+            bounds: Rect {
+                x: 10.0,
+                y: 10.0,
+                w: 16.0,
+                h: 16.0,
+            },
+            source: icon.into(),
+            tint: None,
+            opacity: 1.0,
+        },
+    ] {
+        let (strengths, pulsing) = faded_strengths(content.clone());
+        let [strength] = strengths[..] else {
+            panic!("one faded group for {content:?}, got {strengths:?}");
+        };
+        assert!((0.35..0.6).contains(&strength), "{content:?}: {strength}");
+        assert!(pulsing, "{content:?} keeps frames coming");
+    }
+}

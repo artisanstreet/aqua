@@ -12,6 +12,7 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 
 use super::damage::{Damage, DamageTracker, PixelRect};
+use super::frame_queue::FrameQueue;
 use super::mirror::TextureMirror;
 use super::pacing::{PaceReport, Pacer};
 use super::timing;
@@ -151,6 +152,7 @@ struct WindowSurface {
     half_rate: bool,
     clock: VblankClock,
     clocked: bool,
+    queue: FrameQueue,
 }
 
 struct Handoff<T>(T);
@@ -280,6 +282,7 @@ fn new_surface(
         half_rate: false,
         clock: VblankClock::default(),
         clocked: false,
+        queue: FrameQueue::default(),
     })
 }
 
@@ -611,6 +614,12 @@ impl WindowBackend {
         })
     }
 
+    pub fn frames_in_flight(&mut self, surface: SurfaceId) -> Option<usize> {
+        self.surfaces
+            .get_mut(&surface)
+            .map(|entry| entry.queue.in_flight())
+    }
+
     pub fn surface_kind(&self, surface: SurfaceId) -> Option<SurfaceKind> {
         self.surfaces.get(&surface).map(|entry| entry.kind)
     }
@@ -875,6 +884,7 @@ impl WindowBackend {
             stages.mark("present_enter");
         }
         let status = entry.swapchain.present(mode, dirty)?;
+        entry.queue.submitted(core.device())?;
         entry.slot = FrameSlot::Free;
         self.stats.last_present_area = match dirty {
             [] => {
@@ -1154,6 +1164,7 @@ impl GpuBackend for WindowBackend {
         surface: SurfaceId,
         hint: PresentHint,
     ) -> Result<(), GpuError> {
+        let core = self.core.as_ref().ok_or_else(no_device)?;
         let entry = self
             .surfaces
             .get_mut(&surface)
@@ -1169,6 +1180,10 @@ impl GpuBackend for WindowBackend {
             true => 0,
             false => FRAME_WAIT_MS,
         });
+        if let Err(error) = entry.queue.wait_for_room(core) {
+            self.note_failure();
+            return Err(error.into());
+        }
         entry.slot = FrameSlot::Held;
         Ok(())
     }

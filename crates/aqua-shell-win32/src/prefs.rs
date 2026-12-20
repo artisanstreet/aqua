@@ -89,7 +89,8 @@ pub fn query() -> SystemPrefs {
             reduce_motion: reduce_motion(),
             reduce_transparency: reduce_transparency(),
             high_contrast: high_contrast(),
-            forced_colors: PrefState::Unknown,
+            forced_colors: aqua_protocol::prefs::ForcedColors::Unknown,
+            accent: aqua_core::Reading::NotReported,
             text_scale: dword(HKEY_CURRENT_USER, ACCESSIBILITY, "TextScaleFactor")
                 .map_or(TextScale::NORMAL, TextScale::from_percent),
             theme: scheme(),

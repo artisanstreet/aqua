@@ -4,6 +4,8 @@ use std::ops::Deref;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use aqua_core::{Reading, Srgba8};
+use aqua_protocol::prefs::SystemColors;
 use aqua_protocol::{DialogKind, DialogOutcome, DialogSpec, RequestId, WindowMaterial};
 use aqua_reactive::{ReadSignal, Scope as ReactiveScope, Stored, WriteSignal};
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
@@ -159,6 +161,8 @@ pub struct Preferences {
     appearance: ReadSignal<Appearance>,
     high_contrast: ReadSignal<bool>,
     forced_colors: ReadSignal<bool>,
+    forced_palette: ReadSignal<Reading<SystemColors>>,
+    accent: ReadSignal<Reading<Srgba8>>,
     reduce_motion: ReadSignal<bool>,
     reduce_transparency: ReadSignal<bool>,
     text_scale: ReadSignal<aqua_protocol::prefs::TextScale>,
@@ -175,6 +179,14 @@ impl Preferences {
 
     pub fn forced_colors(self) -> ReadSignal<bool> {
         self.forced_colors
+    }
+
+    pub fn forced_palette(self) -> ReadSignal<Reading<SystemColors>> {
+        self.forced_palette
+    }
+
+    pub fn accent(self) -> ReadSignal<Reading<Srgba8>> {
+        self.accent
     }
 
     pub fn reduce_motion(self) -> ReadSignal<bool> {
@@ -196,6 +208,8 @@ pub struct Platform {
     set_appearance: WriteSignal<Appearance>,
     set_high_contrast: WriteSignal<bool>,
     set_forced_colors: WriteSignal<bool>,
+    set_forced_palette: WriteSignal<Reading<SystemColors>>,
+    set_accent: WriteSignal<Reading<Srgba8>>,
     set_reduce_motion: WriteSignal<bool>,
     set_reduce_transparency: WriteSignal<bool>,
     set_text_scale: WriteSignal<aqua_protocol::prefs::TextScale>,
@@ -378,6 +392,9 @@ impl Platform {
         self.set_appearance.set(appearance(prefs.theme));
         self.set_high_contrast.set(prefs.high_contrast.is_on());
         self.set_forced_colors.set(prefs.forced_colors.is_on());
+        self.set_forced_palette
+            .set(prefs.forced_colors.palette().into());
+        self.set_accent.set(prefs.accent);
         self.set_reduce_motion.set(prefs.reduce_motion.is_on());
         self.set_reduce_transparency
             .set(prefs.reduce_transparency.is_on());
@@ -402,6 +419,8 @@ pub(crate) fn install(
     let (appearance, set_appearance) = scope.signal(appearance(prefs.theme));
     let (high_contrast, set_high_contrast) = scope.signal(prefs.high_contrast.is_on());
     let (forced_colors, set_forced_colors) = scope.signal(prefs.forced_colors.is_on());
+    let (forced_palette, set_forced_palette) = scope.signal(prefs.forced_colors.palette().into());
+    let (accent, set_accent) = scope.signal(prefs.accent);
     let (reduce_motion, set_reduce_motion) = scope.signal(prefs.reduce_motion.is_on());
     let (reduce_transparency, set_reduce_transparency) =
         scope.signal(prefs.reduce_transparency.is_on());
@@ -418,6 +437,8 @@ pub(crate) fn install(
             appearance,
             high_contrast,
             forced_colors,
+            forced_palette,
+            accent,
             reduce_motion,
             reduce_transparency,
             text_scale,
@@ -425,6 +446,8 @@ pub(crate) fn install(
         set_appearance,
         set_high_contrast,
         set_forced_colors,
+        set_forced_palette,
+        set_accent,
         set_reduce_motion,
         set_reduce_transparency,
         set_text_scale,

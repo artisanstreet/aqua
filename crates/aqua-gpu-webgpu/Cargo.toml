@@ -12,6 +12,7 @@ aqua-graph = { path = "../aqua-graph" }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-shaders = { path = "../aqua-shaders" }
 async-channel = "2"
+wasm-bindgen-futures = "0.4"
 bytemuck = "1"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
 web-time = "1.1"

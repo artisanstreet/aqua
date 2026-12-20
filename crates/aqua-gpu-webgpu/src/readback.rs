@@ -2,6 +2,7 @@ use aqua_graph::Extent;
 use aqua_protocol::{GpuError, SurfaceId, SurfacePixels};
 
 use crate::image::{copy, size};
+use crate::link::Operation;
 use crate::WebGpu;
 
 const ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -42,6 +43,7 @@ impl WebGpu {
         let extent = image.extent;
         let texture = image.texture.clone();
         let row = (extent.width * 4).next_multiple_of(ROW_ALIGNMENT);
+        let scope = self.shared.scope(&self.device);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Aqua WebGPU readback"),
             size: u64::from(row) * u64::from(extent.height),
@@ -62,6 +64,7 @@ impl WebGpu {
             size(extent),
         );
         self.queue.submit([encoder.finish()]);
+        self.shared.close(scope, Operation::Readback(surface));
         let (sender, receiver) = async_channel::bounded(1);
         buffer
             .slice(..)

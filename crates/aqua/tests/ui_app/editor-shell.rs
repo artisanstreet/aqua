@@ -226,6 +226,7 @@ fn pointer(app: &mut UiApp, point: Point, down: bool) {
         kind: aqua_core::PointerKind::Mouse,
         position: point,
         buttons: u8::from(down),
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
     };
     app.handle_input(&if down {
         InputEvent::PointerDown(event, PointerButton::Primary)
@@ -307,6 +308,7 @@ fn editor_shell_surface_controls_lists_typed_drag_palette_and_modal_focus_work_t
         kind: aqua_core::PointerKind::Mouse,
         position: at,
         buttons: 1,
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
     }));
     pointer(&mut app, at, false);
     assert_eq!(*state.attached.borrow(), vec![ThreadReference(42)]);

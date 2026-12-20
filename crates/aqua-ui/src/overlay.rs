@@ -1112,6 +1112,7 @@ mod tests {
                 kind: PointerKind::Mouse,
                 position: Point::new(x, y),
                 buttons: 1,
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
             },
             PointerButton::Primary,
         )
@@ -1570,6 +1571,7 @@ mod tests {
             kind: PointerKind::Mouse,
             position: Point::new(400.0, 300.0),
             buttons: 0,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         });
         assert_eq!(
             service.handle_input(&mut focus, &hover),

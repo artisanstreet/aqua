@@ -1,6 +1,6 @@
 use aqua_core::{
-    DisplayItem, InputEvent, Key, KeyEvent, Modifiers, Oklch, Point, PointerButton, PointerEvent,
-    PointerKind, ScrollDelta,
+    DisplayItem, InputEvent, Key, KeyEvent, Modifiers, Oklch, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind, ScrollDelta,
 };
 use aqua_protocol::{
     first_divergence, replay, Instant, Machine, PixelSize, Recorded, Recorder, RequestId,
@@ -89,6 +89,7 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: at,
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -131,10 +132,11 @@ fn script(seed: u64) -> Vec<RuntimeInput> {
             )),
             5 | 6 => shell(InputEvent::Scroll {
                 at,
-                delta: ScrollDelta {
+                delta: ScrollDelta::Pixels {
                     x: 0.0,
                     y: (rng.unit() - 0.5) * 160.0,
                 },
+                phase: aqua_core::ScrollPhase::NotReported,
             }),
             7 => shell(InputEvent::TextInput {
                 text: ["x", "é", "wor", "日本"][rng.below(4) as usize].to_string(),

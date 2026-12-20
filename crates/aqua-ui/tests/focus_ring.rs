@@ -1,6 +1,6 @@
 use aqua_core::{
     DisplayItem, InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Oklch, Point,
-    PointerButton, PointerEvent, PointerKind, Size,
+    PointerButton, PointerDetail, PointerEvent, PointerKind, Size,
 };
 use aqua_reactive::Runtime;
 use aqua_ui::binding::{MountError, View};
@@ -35,6 +35,7 @@ fn pointer_move(position: Point) -> InputEvent {
         kind: PointerKind::Mouse,
         contact: 0,
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     })
 }
 
@@ -45,6 +46,7 @@ fn pointer_down(position: Point) -> InputEvent {
             kind: PointerKind::Mouse,
             contact: 0,
             buttons: 1,
+            detail: PointerDetail::NOT_REPORTED,
         },
         PointerButton::Primary,
     )

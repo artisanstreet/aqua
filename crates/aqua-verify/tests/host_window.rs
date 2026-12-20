@@ -170,7 +170,8 @@ fn run(preference: AdapterPreference, high_performance: bool) -> Option<Outcome>
             id,
             &InputEvent::Scroll {
                 at: Point::new(1000.0, 600.0),
-                delta: ScrollDelta { x: 0.0, y },
+                delta: ScrollDelta::Pixels { x: 0.0, y },
+                phase: aqua_core::ScrollPhase::NotReported,
             },
         );
         pump(aqua, app, id, &window);

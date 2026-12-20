@@ -6,7 +6,9 @@ use crate::pointer::{self, Device};
 use crate::pointer_source;
 use crate::regions::{self, ht, Geometry};
 use crate::state::{self, Queued};
-use aqua_core::{CursorIcon, InputEvent, KeyEvent, Modifiers, Point, PointerEvent, PointerKind};
+use aqua_core::{
+    CursorIcon, InputEvent, KeyEvent, Modifiers, Point, PointerDetail, PointerEvent, PointerKind,
+};
 use aqua_protocol::chrome::RectI;
 use aqua_protocol::CaptionControl;
 use windows::core::PCWSTR;
@@ -83,6 +85,7 @@ fn pointer(raw: isize, point: (i32, i32)) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: logical(raw, point),
         buttons: state::window(raw, |w| w.buttons_down).unwrap_or(0),
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -727,7 +730,14 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             sync_modifiers(raw);
             let delta = input::scroll(msg == WM_MOUSEWHEEL, input::wheel_delta(wparam.0));
             let at = logical(raw, client_point(hwnd, lparam));
-            emit_input(raw, InputEvent::Scroll { at, delta });
+            emit_input(
+                raw,
+                InputEvent::Scroll {
+                    at,
+                    delta,
+                    phase: aqua_core::ScrollPhase::NotReported,
+                },
+            );
             Some(LRESULT(0))
         }
         WM_KEYDOWN | WM_KEYUP => {

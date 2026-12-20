@@ -2,7 +2,7 @@ use crate::input::pointer::location;
 use crate::looping::emit;
 use crate::model::scroll::{delta, Wheel};
 use crate::view::AquaView;
-use aqua_core::InputEvent;
+use aqua_core::{InputEvent, ScrollPhase};
 use aqua_shell::ShellEvent;
 use objc2_app_kit::NSEvent;
 
@@ -18,6 +18,7 @@ pub(crate) fn wheel(view: &AquaView, event: &NSEvent) {
             ShellEvent::Input(InputEvent::Scroll {
                 at: location(view, event),
                 delta,
+                phase: ScrollPhase::NotReported,
             }),
         );
     }

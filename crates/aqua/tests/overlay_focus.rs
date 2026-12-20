@@ -259,7 +259,7 @@ fn closed_handles_never_alias_later_overlays() {
 
 #[test]
 fn input_router_covers_press_and_ignores_unrelated() {
-    use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind};
+    use aqua_core::{InputEvent, PointerButton, PointerDetail, PointerEvent, PointerKind};
     let mut focus = TestFocus::default();
     let mut svc = OverlayService::new(viewport());
     let m = svc.open(&mut focus, menu(1, anchor(10.0, 10.0))).unwrap();
@@ -270,6 +270,7 @@ fn input_router_covers_press_and_ignores_unrelated() {
             kind: PointerKind::Mouse,
             position: Point::new(b.x + 2.0, b.y + 2.0),
             buttons: 1,
+            detail: PointerDetail::NOT_REPORTED,
         },
         PointerButton::Primary,
     );

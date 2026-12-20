@@ -1,4 +1,4 @@
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
 
 pub const FLAG_INCONTACT: u32 = 0x0004;
 pub const FLAG_CANCELED: u32 = 0x8000;
@@ -82,6 +82,7 @@ pub fn translate(previous: u8, sample: &Sample) -> (Vec<InputEvent>, u8) {
                 kind: sample.device.kind(),
                 position: sample.position,
                 buttons,
+                detail: PointerDetail::NOT_REPORTED,
             };
             let released: Vec<u8> = BUTTONS
                 .iter()

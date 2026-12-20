@@ -70,7 +70,8 @@ fn gliding_rig() -> (RenderSide, f64) {
         window: window(),
         event: InputEvent::Scroll {
             at: Point::new(20.0, 20.0),
-            delta: ScrollDelta { x: 0.0, y: 48.0 },
+            delta: ScrollDelta::Lines { x: 0.0, y: 3.0 },
+            phase: aqua_core::ScrollPhase::NotReported,
         },
     }));
     frame(&mut runtime, &mut render, 0.5);

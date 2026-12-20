@@ -1800,7 +1800,11 @@ impl Aqua {
             .values()
             .filter_map(|record| record.touch.deadline())
             .min();
-        self.scheduler.next_wakeup(now).into_iter().chain(touch).min()
+        self.scheduler
+            .next_wakeup(now)
+            .into_iter()
+            .chain(touch)
+            .min()
     }
 
     pub fn pump_inbox(&mut self, app: &mut impl Application) {
@@ -2463,6 +2467,7 @@ mod tests {
                     kind: PointerKind::Mouse,
                     position: aqua_core::Point::new(10.0, 20.0),
                     buttons: 1,
+                    detail: aqua_core::PointerDetail::NOT_REPORTED,
                 },
                 CoreButton::Primary,
             ),
@@ -2753,12 +2758,14 @@ mod tests {
             kind: PointerKind::Mouse,
             position: at,
             buttons: 1,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         };
         let up = CorePointer {
             contact: 0,
             kind: PointerKind::Mouse,
             position: at,
             buttons: 0,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         };
         for event in [
             CoreInputEvent::PointerMove(CorePointer {
@@ -2766,6 +2773,7 @@ mod tests {
                 kind: PointerKind::Mouse,
                 position: at,
                 buttons: 0,
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
             }),
             CoreInputEvent::PointerDown(down, CoreButton::Primary),
             CoreInputEvent::PointerUp(up, CoreButton::Primary),

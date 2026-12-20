@@ -1,4 +1,4 @@
-use aqua_core::{InputEvent, Point, PointerEvent, Rect};
+use aqua_core::{InputEvent, Point, PointerDetail, PointerEvent, Reading, Rect};
 use aqua_protocol::chrome::{CaptionRegion, DragRegions};
 use aqua_protocol::ime::{ImeDocument, ImeGeometry, ImeLine, ImeStop};
 use aqua_protocol::{ImeCommand, LogicalSize, WindowEvent};
@@ -87,8 +87,16 @@ impl Zoom {
     }
 
     fn pointer(self, pointer: &PointerEvent) -> PointerEvent {
+        let shrink = 1.0 / self.narrow();
         PointerEvent {
             position: self.inward_point(pointer.position),
+            detail: PointerDetail {
+                contact_size: match pointer.detail.contact_size {
+                    Reading::Reported(size) => size.scaled(shrink).into(),
+                    Reading::NotReported => Reading::NotReported,
+                },
+                ..pointer.detail
+            },
             ..*pointer
         }
     }
@@ -103,9 +111,15 @@ impl Zoom {
             InputEvent::PointerUp(pointer, button) => {
                 InputEvent::PointerUp(self.pointer(pointer), *button)
             }
-            InputEvent::Scroll { at, delta } => InputEvent::Scroll {
+            InputEvent::Scroll { at, delta, phase } => InputEvent::Scroll {
                 at: self.inward_point(*at),
                 delta: *delta,
+                phase: *phase,
+            },
+            InputEvent::Gesture { at, phase, gesture } => InputEvent::Gesture {
+                at: self.inward_point(*at),
+                phase: *phase,
+                gesture: *gesture,
             },
             InputEvent::PointerCancel { .. }
             | InputEvent::KeyDown(_)

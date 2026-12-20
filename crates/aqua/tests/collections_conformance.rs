@@ -448,10 +448,11 @@ fn scroll_and_resize_move_the_virtual_window() {
     let at = Point::new(300.0, 300.0);
     assert!(app.handle_input(&InputEvent::Scroll {
         at,
-        delta: ScrollDelta {
+        delta: ScrollDelta::Pixels {
             x: 0.0,
             y: -10_000_001.0
         },
+        phase: aqua_core::ScrollPhase::NotReported,
     }));
     frame(&mut app, 600.0, 600.0);
     frame(&mut app, 600.0, 600.0);
@@ -1398,7 +1399,7 @@ fn live_signal_subscriptions_survive_window_updates_and_dispose_on_eviction() {
 
 #[test]
 fn nested_rows_inherit_typography_and_header_button_activates_on_press() {
-    use aqua_core::{PointerButton, PointerEvent, PointerKind};
+    use aqua_core::{PointerButton, PointerDetail, PointerEvent, PointerKind};
 
     const INK: Oklch = Oklch {
         l: 0.62,
@@ -1515,6 +1516,7 @@ fn nested_rows_inherit_typography_and_header_button_activates_on_press() {
             kind: PointerKind::Mouse,
             position: at,
             buttons: 1,
+            detail: PointerDetail::NOT_REPORTED,
         },
         PointerButton::Primary,
     );
@@ -1524,6 +1526,7 @@ fn nested_rows_inherit_typography_and_header_button_activates_on_press() {
             kind: PointerKind::Mouse,
             position: at,
             buttons: 0,
+            detail: PointerDetail::NOT_REPORTED,
         },
         PointerButton::Primary,
     );

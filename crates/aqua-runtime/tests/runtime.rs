@@ -1,6 +1,6 @@
 use aqua_core::{
-    DisplayItem, InputEvent, Key, KeyEvent, Modifiers, Point, PointerButton, PointerEvent,
-    PointerKind,
+    DisplayItem, InputEvent, Key, KeyEvent, Modifiers, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind,
 };
 use aqua_protocol::{
     first_divergence, replay, FrameReason, ImeCommand, ImeEvent, Instant, Machine, PixelSize,
@@ -40,6 +40,7 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: at,
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 

@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use aqua_core::{CursorIcon, InputEvent, Key, Modifiers, NodeId, Point, PointerEvent, Rect};
+use aqua_core::{
+    CursorIcon, InputEvent, Key, Modifiers, NodeId, Point, PointerDetail, PointerEvent, Rect,
+};
 
 use crate::events::hit_test;
 use crate::tree::{ActionEvent, ActionKind, UiCommand, UiTree};
@@ -187,6 +189,7 @@ pub enum InputKind {
     PointerLeave,
     PointerCancel,
     Scroll,
+    Gesture,
     KeyDown,
     KeyUp,
     TextInput,
@@ -344,6 +347,7 @@ impl RoutedInput {
                 InputEvent::PointerMove(_) => InputKind::PointerMove,
                 InputEvent::PointerCancel { .. } => InputKind::PointerCancel,
                 InputEvent::Scroll { .. } => InputKind::Scroll,
+                InputEvent::Gesture { .. } => InputKind::Gesture,
                 InputEvent::KeyDown(_) => InputKind::KeyDown,
                 InputEvent::KeyUp(_) => InputKind::KeyUp,
                 InputEvent::TextInput { .. } => InputKind::TextInput,
@@ -381,7 +385,9 @@ impl RoutedInput {
         self.pointer()
             .map(|pointer| pointer.position)
             .or(match self {
-                Self::Native(InputEvent::Scroll { at, .. }) => Some(*at),
+                Self::Native(InputEvent::Scroll { at, .. } | InputEvent::Gesture { at, .. }) => {
+                    Some(*at)
+                }
                 Self::FilesDropped { at, .. } => *at,
                 _ => None,
             })
@@ -1407,6 +1413,7 @@ pub fn route_external_file_drag(
         kind: aqua_core::PointerKind::Mouse,
         position,
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     };
     let mut session = match &event {
         ExternalFileDragEvent::Enter { paths, position } => {
@@ -1742,7 +1749,7 @@ pub fn route_input(
         InputEvent::PointerDown(pointer, _)
         | InputEvent::PointerUp(pointer, _)
         | InputEvent::PointerMove(pointer) => hit_test(tree, pointer.position),
-        InputEvent::Scroll { at, .. } => hit_test(tree, *at),
+        InputEvent::Scroll { at, .. } | InputEvent::Gesture { at, .. } => hit_test(tree, *at),
         _ => tree.focused().or_else(|| tree.root()),
     });
     let mut outcome = target

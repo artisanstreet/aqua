@@ -485,11 +485,12 @@ mod demo {
                     self.main
                         .line(format!("pointer-up {button:?} buttons={}", p.buttons));
                 }
-                InputEvent::Scroll { at, delta } => {
-                    self.main.scroll += delta.y.abs() * 4.0;
+                InputEvent::Scroll { at, delta, .. } => {
+                    let logical = delta.logical();
+                    self.main.scroll += logical.y.abs() * 4.0;
                     self.main.line(format!(
-                        "scroll at ({:.1},{:.1}) delta=({},{})",
-                        at.x, at.y, delta.x, delta.y
+                        "scroll at ({:.1},{:.1}) delta={delta:?}",
+                        at.x, at.y
                     ));
                     self.main.window.request_redraw();
                 }

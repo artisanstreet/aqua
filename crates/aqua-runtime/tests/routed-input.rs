@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use aqua_core::{
     CursorIcon, DisplayItem, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton,
-    PointerEvent, PointerKind,
+    PointerDetail, PointerEvent, PointerKind,
 };
 use aqua_runtime::Runtime;
 use aqua_text::{SharedFonts, SharedRuns, StyledSpan, TextStyle};
@@ -18,6 +18,7 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
         kind: PointerKind::Pen,
         position: at,
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 

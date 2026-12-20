@@ -1,8 +1,7 @@
 use aqua_core::{Key, Modifiers, NamedKey};
 
 pub use aqua_shell::input::{
-    button, control_free, is_shortcut, modifiers, scroll, PointerButtonSource, NOTCH_UNITS,
-    WHEEL_NOTCH,
+    button, control_free, is_shortcut, modifiers, scroll, PointerButtonSource, WHEEL_NOTCH,
 };
 
 pub fn named_key(vk: u16) -> Option<NamedKey> {

@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use aqua_core::{ClickSettings, InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{
+    ClickSettings, InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind,
+};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
 use aqua_ui::element::Container;
@@ -41,6 +43,7 @@ fn primary_down_exposes_platform_click_count_and_distance_reset() {
             kind: PointerKind::Mouse,
             position: Point::new(x, 1.0),
             buttons: 1,
+            detail: PointerDetail::NOT_REPORTED,
         };
         aqua_ui::events::dispatch_input(
             &mut tree,
@@ -66,6 +69,7 @@ fn primary_down_exposes_platform_click_count_and_distance_reset() {
         kind: PointerKind::Mouse,
         position: Point::new(1.0, 1.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     };
     tree.advance_control_clock(1.0);
     aqua_ui::events::dispatch_input(

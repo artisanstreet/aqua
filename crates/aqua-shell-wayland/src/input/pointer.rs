@@ -2,10 +2,11 @@ use crate::chrome::{self, Hit};
 use crate::looping::emit;
 use crate::state::Shell;
 use aqua_core::{
-    ClickSettings, CursorIcon, InputEvent, Point, PointerEvent, PointerKind, ScrollDelta,
+    ClickSettings, CursorIcon, InputEvent, Point, PointerDetail, PointerEvent, PointerKind,
+    ScrollDelta, ScrollPhase,
 };
 use aqua_protocol::{CaptionControl, WindowId};
-use aqua_shell::input::{button, scroll, PointerButtonSource};
+use aqua_shell::input::{button, PointerButtonSource, WHEEL_NOTCH};
 use aqua_shell::ShellEvent;
 use wayland_client::protocol::wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
@@ -90,6 +91,7 @@ impl Pointer {
             kind: PointerKind::Mouse,
             position: Point::new(focus.at.0 as f32, focus.at.1 as f32),
             buttons: self.buttons,
+            detail: PointerDetail::NOT_REPORTED,
         }
     }
 }
@@ -403,17 +405,21 @@ fn scroll_delta(axes: Axes) -> Option<ScrollDelta> {
     let wheel = axes
         .source
         .is_none_or(|source| source == AxisSource::Wheel || source == AxisSource::WheelTilt);
+    let lines =
+        |value: Option<i32>| value.map_or(0.0, |value| f32::from(clamp_i16(value)) / WHEEL_NOTCH);
     let delta = match (wheel, notches(0), notches(1)) {
-        (true, horizontal, vertical) if horizontal.is_some() || vertical.is_some() => ScrollDelta {
-            x: horizontal.map_or(0.0, |value| scroll(false, clamp_i16(value)).x),
-            y: vertical.map_or(0.0, |value| scroll(true, clamp_i16(-value)).y),
-        },
-        _ => ScrollDelta {
+        (true, horizontal, vertical) if horizontal.is_some() || vertical.is_some() => {
+            ScrollDelta::Lines {
+                x: lines(horizontal),
+                y: lines(vertical),
+            }
+        }
+        _ => ScrollDelta::Pixels {
             x: axes.value[0] as f32,
             y: axes.value[1] as f32,
         },
     };
-    (delta.x != 0.0 || delta.y != 0.0).then_some(delta)
+    (!delta.is_zero()).then_some(delta)
 }
 
 fn frame(shell: &mut Shell) {
@@ -429,6 +435,7 @@ fn frame(shell: &mut Shell) {
         ShellEvent::Input(InputEvent::Scroll {
             at: Point::new(focus.at.0 as f32, focus.at.1 as f32),
             delta,
+            phase: ScrollPhase::NotReported,
         }),
     );
 }

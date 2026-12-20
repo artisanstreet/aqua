@@ -1,6 +1,6 @@
 use crate::looping::emit;
 use crate::state::Shell;
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
 use aqua_protocol::WindowId;
 use aqua_shell::ShellEvent;
 use std::collections::HashMap;
@@ -28,6 +28,7 @@ fn event(id: i32, contact: Contact, buttons: u8) -> PointerEvent {
         kind: PointerKind::Touch,
         position: Point::new(contact.at.0 as f32, contact.at.1 as f32),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 

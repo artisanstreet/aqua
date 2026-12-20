@@ -1,6 +1,6 @@
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerEvent,
-    PointerKind,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind,
 };
 mod support;
 use aqua_runtime::Runtime;
@@ -284,6 +284,7 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: at,
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 

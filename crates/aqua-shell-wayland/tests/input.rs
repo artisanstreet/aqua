@@ -2,7 +2,7 @@
 
 mod support;
 
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
 use aqua_shell_wayland::testing::VirtualPointer;
 use aqua_shell_wayland::Window;
 use std::time::Duration;
@@ -49,6 +49,7 @@ fn a_virtual_click_arrives_as_pointer_down_and_up_at_the_logical_position() {
         kind: PointerKind::Mouse,
         position: at,
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     };
     let presses: Vec<InputEvent> = inputs(&log)
         .into_iter()
@@ -111,8 +112,9 @@ fn one_wheel_notch_scrolls_the_same_distance_as_on_windows() {
         scrolls,
         vec![InputEvent::Scroll {
             at: Point::new(200.0, 150.0),
-            delta: windows_notch_down
+            delta: windows_notch_down,
+            phase: aqua_core::ScrollPhase::NotReported,
         }]
     );
-    assert_eq!(windows_notch_down.y, 16.0);
+    assert_eq!(windows_notch_down.logical().y, 16.0);
 }

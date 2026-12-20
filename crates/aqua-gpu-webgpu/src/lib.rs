@@ -6,10 +6,12 @@ mod pipelines;
 
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc, Mutex,
 };
+use std::time::Duration;
 
+use aqua_core::Rect;
 use aqua_graph::{Extent, FramePlan, TextureFormat, TextureHandle};
 use aqua_protocol::{
     FeatureTier, Features, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError,
@@ -79,6 +81,52 @@ fn failure(error: impl std::fmt::Display) -> GpuError {
     GpuError::DeviceFailure(error.to_string())
 }
 
+pub type SubmissionWaker = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Default)]
+pub struct Submissions {
+    pending: AtomicBool,
+    latency_us: AtomicU64,
+    waker: Mutex<Option<SubmissionWaker>>,
+}
+
+impl Submissions {
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    pub fn latency(&self) -> Duration {
+        Duration::from_micros(self.latency_us.load(Ordering::Relaxed))
+    }
+
+    pub fn set_waker(&self, waker: SubmissionWaker) {
+        *self
+            .waker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(waker);
+    }
+
+    fn begin(&self) {
+        self.pending.store(true, Ordering::Release);
+    }
+
+    fn finish(&self, latency: Duration) {
+        self.latency_us.store(
+            u64::try_from(latency.as_micros()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+        self.pending.store(false, Ordering::Release);
+        let waker = self
+            .waker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(waker) = waker {
+            waker();
+        }
+    }
+}
+
 pub struct WebGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -92,6 +140,8 @@ pub struct WebGpu {
     next_surface: u32,
     pipelines: Pipelines,
     dummy: Image,
+    scratch: Option<Image>,
+    submissions: Arc<Submissions>,
 }
 
 impl WebGpu {
@@ -155,6 +205,8 @@ impl WebGpu {
             next_surface: 1,
             pipelines,
             dummy,
+            scratch: None,
+            submissions: Arc::default(),
         })
     }
 
@@ -172,6 +224,82 @@ impl WebGpu {
         self.config.width = extent.width;
         self.config.height = extent.height;
         self.canvas.configure(&self.device, &self.config);
+    }
+
+    pub fn submissions(&self) -> Arc<Submissions> {
+        Arc::clone(&self.submissions)
+    }
+
+    pub fn repaint_bounds(&self, surface: SurfaceId, damage: &[Rect]) -> Option<Rect> {
+        let extent = self.surfaces.get(&surface)?.extent;
+        let [x, y, width, height] = damage_scissor(damage, extent)?;
+        Some(Rect {
+            x: x as f32,
+            y: y as f32,
+            w: width as f32,
+            h: height as f32,
+        })
+    }
+
+    pub fn release_idle(&mut self) {
+        self.scratch = None;
+    }
+
+    pub fn execute_damaged(
+        &mut self,
+        plan: &FramePlan,
+        inputs: &FrameInputs,
+        damage: &[Rect],
+    ) -> Result<FrameReport, GpuError> {
+        self.healthy()?;
+        aqua_graph::validate(plan)?;
+        if plan
+            .textures
+            .iter()
+            .any(|texture| !self.check_extent(texture.extent))
+        {
+            return Err(failure("invalid WebGPU transient texture extent"));
+        }
+        let surface = self
+            .surfaces
+            .get(&inputs.surface)
+            .ok_or(GpuError::UnknownSurface(inputs.surface))?;
+        if plan.extent != surface.extent {
+            return Err(GpuError::ExtentMismatch {
+                plan: plan.extent,
+                surface: surface.extent,
+            });
+        }
+        let started = Instant::now();
+        let Some([x, y, width, height]) = damage_scissor(damage, surface.extent) else {
+            return Ok(FrameReport::from_plan(plan, started.elapsed()));
+        };
+        let scratch = match self.scratch.take() {
+            Some(image) if image.extent == surface.extent && image.format == surface.format => {
+                image
+            }
+            _ => Image::new(&self.device, surface.extent, surface.format),
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let encoded = frame::encode(
+            &self.device,
+            &mut self.pipelines,
+            &mut encoder,
+            &scratch,
+            &self.textures,
+            &self.dummy,
+            plan,
+        );
+        if encoded.is_ok() {
+            encoder.copy_texture_to_texture(
+                copy(&scratch.texture, [x, y]),
+                copy(&surface.texture, [x, y]),
+                size(Extent::new(width, height)),
+            );
+            self.queue.submit([encoder.finish()]);
+        }
+        self.scratch = Some(scratch);
+        encoded.map(|()| FrameReport::from_plan(plan, started.elapsed()))
     }
 
     fn check_extent(&self, extent: Extent) -> bool {
@@ -354,6 +482,11 @@ impl GpuBackend for WebGpu {
             );
             self.queue.submit([encoder.finish()]);
             acquired.present();
+            self.submissions.begin();
+            let submissions = Arc::clone(&self.submissions);
+            let submitted = Instant::now();
+            self.queue
+                .on_submitted_work_done(move || submissions.finish(submitted.elapsed()));
         }
         Ok(PresentTimes::default())
     }
@@ -364,6 +497,15 @@ impl GpuBackend for WebGpu {
             rebuilt_surfaces: 0,
         })
     }
+}
+
+fn damage_scissor(damage: &[Rect], extent: Extent) -> Option<[u32; 4]> {
+    let bounds = damage.iter().copied().reduce(Rect::union)?;
+    let left = (bounds.x.floor().max(0.0) as u32).min(extent.width);
+    let top = (bounds.y.floor().max(0.0) as u32).min(extent.height);
+    let right = (bounds.right().ceil().max(0.0) as u32).min(extent.width);
+    let bottom = (bounds.bottom().ceil().max(0.0) as u32).min(extent.height);
+    (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
 }
 
 fn copy(texture: &wgpu::Texture, origin: [u32; 2]) -> wgpu::TexelCopyTextureInfo<'_> {

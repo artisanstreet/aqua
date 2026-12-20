@@ -446,11 +446,19 @@ fn is_scope_item(item: &DisplayItem) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    #[default]
+    Animated,
+    Reduced,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LastLowering<'a> {
     pub settled: bool,
     pub moving_shapes: &'a [NodeId],
     pub lifted: &'a [LayerKey],
+    pub motion: Motion,
 }
 
 impl LastLowering<'static> {
@@ -458,6 +466,7 @@ impl LastLowering<'static> {
         settled: true,
         moving_shapes: &[],
         lifted: &[],
+        motion: Motion::Animated,
     };
 }
 
@@ -856,6 +865,7 @@ impl DamagePlanner {
                 DiffInput::None,
                 viewport,
                 &traits.blurs_flat,
+                last.motion,
                 &traits.animated(&steady),
                 &traits.exact_animated_vec(),
                 &traits.moving_shapes(last),
@@ -895,6 +905,7 @@ impl DamagePlanner {
                         DiffInput::Patch(&fp_patch),
                         viewport,
                         blurs,
+                        last.motion,
                         &animated,
                         &exact_animated,
                         &moving_shapes,
@@ -916,6 +927,7 @@ impl DamagePlanner {
                 DiffInput::Full(before, &after),
                 viewport,
                 &traits.blurs_flat,
+                last.motion,
                 &traits.animated(&steady),
                 &traits.exact_animated_vec(),
                 &traits.moving_shapes(last),
@@ -1027,10 +1039,15 @@ fn diff(
     changes: DiffInput<'_>,
     viewport: Viewport,
     blurs: &[BlurZone],
+    motion: Motion,
     animated: &[Rect],
     exact_animated: &[Rect],
     moving_shapes: &[Rect],
 ) -> Plan {
+    let (animated, exact_animated) = match motion {
+        Motion::Animated => (animated, exact_animated),
+        Motion::Reduced => (&[][..], &[][..]),
+    };
     let physical = viewport.frame();
     let mut tracker = DamageTracker::new(viewport.scale);
     tracker.set_frame_size(physical.w, physical.h);

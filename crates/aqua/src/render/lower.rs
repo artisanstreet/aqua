@@ -34,7 +34,7 @@ use aqua_transport::{
 
 use super::affine::Affine;
 use super::color;
-use super::damage::LastLowering;
+use super::damage::{LastLowering, Motion};
 use super::host::RenderStats;
 use super::link::ExternalUpdate;
 use super::mesh;
@@ -107,6 +107,7 @@ pub struct LowerReport {
     pub cpu_shimmer: bool,
     pub still_micros: Option<u64>,
     pub skipped: BTreeMap<Unsupported, u32>,
+    pub motion: Motion,
 }
 
 impl LowerReport {
@@ -116,6 +117,7 @@ impl LowerReport {
             settled: self.pending == 0,
             moving_shapes: &self.moving_shapes,
             lifted: &[],
+            motion: self.motion,
         }
     }
 
@@ -445,6 +447,24 @@ struct Walk {
     clips: Vec<Rect>,
     layer: Option<LayerBuild>,
     layers: Vec<MotionLayer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ShaderClock {
+    Running(f64),
+    Frozen(f64),
+}
+
+impl ShaderClock {
+    fn runs(self) -> bool {
+        matches!(self, Self::Running(_))
+    }
+
+    fn seconds(self) -> f64 {
+        match self {
+            Self::Running(seconds) | Self::Frozen(seconds) => seconds,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -885,6 +905,7 @@ pub struct Lowering {
     path_store: SlugStore<u64>,
     shapes: super::shape_motion::Shapes,
     shader_time: Option<Instant>,
+    motion_paused_at: f64,
     glyph_inserts: u64,
     retained: HashMap<u64, RetainedImage>,
     meshes: HashMap<u64, ImageKey>,
@@ -1152,6 +1173,7 @@ impl Lowering {
             layers: Vec::new(),
             shimmer_cache: None,
             reduced_motion: false,
+            motion_paused_at: 0.0,
         }
     }
 
@@ -1164,9 +1186,22 @@ impl Lowering {
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
+            self.motion_paused_at = self.last_now.as_secs_f64();
             self.shimmer_cache = None;
             self.lift_cache = None;
             self.spans.clear();
+            if reduced {
+                self.transition = None;
+                self.begun = None;
+            }
+        }
+    }
+
+    fn shader_clock(&self, now: f64) -> ShaderClock {
+        match (self.shader_time, self.reduced_motion) {
+            (Some(frozen), _) => ShaderClock::Frozen(frozen.as_secs_f64()),
+            (None, true) => ShaderClock::Frozen(self.motion_paused_at),
+            (None, false) => ShaderClock::Running(now),
         }
     }
 
@@ -1425,7 +1460,13 @@ impl Lowering {
             transforms: Vec::new(),
             open: Vec::new(),
             out: buffer,
-            report: LowerReport::default(),
+            report: LowerReport {
+                motion: match self.reduced_motion {
+                    true => Motion::Reduced,
+                    false => Motion::Animated,
+                },
+                ..LowerReport::default()
+            },
             surface: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -2618,15 +2659,23 @@ impl Lowering {
                     (true, _) | (_, Visibility::Clipped) => return,
                 }
                 let pending = walk.report.pending;
+                let transition = match walk.reduced_motion {
+                    true => aqua_core::shape::ShapeTransition {
+                        duration: std::time::Duration::ZERO,
+                        ..*transition
+                    },
+                    false => *transition,
+                };
                 let (commands, morphing) = self.shapes.paint(
                     walk.item,
                     *bounds,
                     program,
                     *target,
-                    *transition,
+                    transition,
                     walk.now_secs,
                 );
-                let animating = paints_motion(&commands, self.shader_time.is_none());
+                let animating = !walk.reduced_motion
+                    && paints_motion(&commands, self.shader_clock(walk.now_secs).runs());
                 walk.report.shape_animation |= morphing;
                 for command in commands {
                     if !matches!(command, DisplayItem::Shape { .. }) {
@@ -2647,8 +2696,9 @@ impl Lowering {
                 if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden_exact(destination) {
                     return;
                 }
+                let clock = self.shader_clock(walk.now_secs);
                 let time = match animated {
-                    true => self.shader_time.map_or(walk.now_secs, Instant::as_secs_f64) as f32,
+                    true => clock.seconds() as f32,
                     false => 0.0,
                 };
                 let mut params = vec![destination.w, destination.h, time, s];
@@ -2668,7 +2718,7 @@ impl Lowering {
                     spec,
                 });
                 walk.out.push(PaintCommand::PopCustomEffect);
-                walk.report.shader_animation |= *animated && self.shader_time.is_none();
+                walk.report.shader_animation |= *animated && clock.runs();
             }
             DisplayItem::PushQuadPulse(pulse) if self.liftable.contains_key(&walk.layer_key()) => {
                 let key = walk.layer_key();
@@ -3750,6 +3800,9 @@ impl Lowering {
     }
 
     pub fn begin_transition(&mut self, settings: Settings) {
+        if self.reduced_motion {
+            return;
+        }
         self.begun = Some(Pending {
             settings,
             seen: None,

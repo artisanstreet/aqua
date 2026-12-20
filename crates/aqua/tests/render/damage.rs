@@ -743,9 +743,8 @@ fn only_the_moving_shape_repaints_and_it_repaints_its_whole_canvas() {
     settle(&mut rig, 1.0);
     let moving = [moving_id];
     let last = LastLowering {
-        settled: true,
         moving_shapes: &moving,
-        lifted: &[],
+        ..LastLowering::SETTLED
     };
     let plan = rig.planner.plan(&rig.scene, &rig.runs, SIZE, 1.0, last);
     rig.planner.commit();
@@ -2282,6 +2281,31 @@ fn motion_that_cannot_change_damages_nothing_once_settled() {
     settle(&mut rig, 1.0);
     assert_eq!(
         settle(&mut rig, 1.0),
+        Plan::Regions(vec![Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0
+        }])
+    );
+}
+
+#[test]
+fn under_reduced_motion_pulses_spinners_and_shimmers_damage_nothing_once_settled() {
+    let mut rig = rig();
+    rig.scene.insert(pulse());
+    rig.scene.insert(quad(300.0, 200.0));
+    rig.scene.insert(DisplayItem::PopQuadPulse);
+    spinning_square(&mut rig);
+    let still = LastLowering {
+        motion: aqua::render::damage::Motion::Reduced,
+        ..LastLowering::SETTLED
+    };
+    rig.planner.plan(&rig.scene, &rig.runs, SIZE, 1.0, still);
+    rig.planner.commit();
+    let plan = rig.planner.plan(&rig.scene, &rig.runs, SIZE, 1.0, still);
+    assert_eq!(
+        plan,
         Plan::Regions(vec![Rect {
             x: 0.0,
             y: 0.0,

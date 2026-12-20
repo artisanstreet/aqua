@@ -417,6 +417,7 @@ dependencies = [
  "heic-rs",
  "image",
  "kurbo",
+ "moxcms",
  "resvg",
  "roxmltree",
  "tiny-skia",

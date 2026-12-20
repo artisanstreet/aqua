@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use image::{AnimationDecoder, ImageDecoder};
 
+use super::color::{ColorSpace, Conversion};
 use super::{DecodedImage, MediaError, MAX_IMAGE_DIM};
 
 pub mod stored;
@@ -164,21 +165,39 @@ pub fn is_animated(bytes: &[u8]) -> bool {
     }
 }
 
-fn image_frames<'a>(decoder: impl AnimationDecoder<'a>) -> (AnimationLoops, FrameStream<'a>) {
+fn managed(
+    conversion: &Conversion,
+    image: image::DynamicImage,
+) -> Result<DecodedImage, MediaError> {
+    let image = conversion.apply(image)?.into_rgba8();
+    Ok(
+        DecodedImage::from_rgba(image.width(), image.height(), image.into_raw())?
+            .in_space(conversion.space()),
+    )
+}
+
+fn image_frames<'a>(
+    decoder: impl AnimationDecoder<'a>,
+    conversion: Conversion,
+) -> (AnimationLoops, FrameStream<'a>) {
     let loops = match decoder.loop_count() {
         image::metadata::LoopCount::Infinite => AnimationLoops::Infinite,
         image::metadata::LoopCount::Finite(count) => AnimationLoops::Count(count),
     };
-    let frames = decoder.into_frames().map(|frame| {
+    let frames = decoder.into_frames().map(move |frame| {
         let frame = frame.map_err(decode_error)?;
         let delay = Duration::from(frame.delay());
-        let buffer = frame.into_buffer();
+        let image = image::DynamicImage::ImageRgba8(frame.into_buffer());
         Ok(AnimationFrame {
-            image: DecodedImage::from_rgba(buffer.width(), buffer.height(), buffer.into_raw())?,
+            image: managed(&conversion, image)?,
             delay,
         })
     });
     (loops, Box::new(frames))
+}
+
+fn embedded(decoder: &mut impl ImageDecoder) -> Result<Conversion, MediaError> {
+    super::still::embedded_color(decoder).map(|color| Conversion::new(&color, ColorSpace::Srgb))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,18 +220,21 @@ pub fn reader_frames<'a>(
         AnimationFormat::Gif => {
             let mut decoder = image::codecs::gif::GifDecoder::new(reader).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
-            image_frames(decoder)
+            let conversion = embedded(&mut decoder)?;
+            image_frames(decoder, conversion)
         }
         AnimationFormat::WebP => {
             let mut decoder =
                 image::codecs::webp::WebPDecoder::new(reader).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
-            image_frames(decoder)
+            let conversion = embedded(&mut decoder)?;
+            image_frames(decoder, conversion)
         }
         AnimationFormat::Png => {
-            let decoder = image::codecs::png::PngDecoder::with_limits(reader, limits)
+            let mut decoder = image::codecs::png::PngDecoder::with_limits(reader, limits)
                 .map_err(decode_error)?;
-            image_frames(decoder.apng().map_err(decode_error)?)
+            let conversion = embedded(&mut decoder)?;
+            image_frames(decoder.apng().map_err(decode_error)?, conversion)
         }
     };
     Ok(frames)
@@ -238,10 +260,16 @@ pub fn frame_stream<'a>(
             let error = |error: aqua_avif::AvifError| MediaError::Decode(error.to_string());
             let samples = bytes.as_ref().len();
             let sequence = aqua_avif::sequence(bytes, max_pixels, samples).map_err(error)?;
+            let mut conversion = None;
             let frames: FrameStream<'_> = Box::new(sequence.map(move |sample| {
-                let (image, delay) = sample.map_err(error)?;
+                let (decoded, delay) = sample.map_err(error)?;
+                let conversion = conversion.get_or_insert_with(|| {
+                    Conversion::new(&super::still::avif_color(&decoded.color), ColorSpace::Srgb)
+                });
+                let image =
+                    super::still::avif_image(decoded.width, decoded.height, decoded.samples)?;
                 Ok(AnimationFrame {
-                    image: DecodedImage::from_rgba(image.width, image.height, image.pixels)?,
+                    image: managed(conversion, image)?,
                     delay,
                 })
             }));

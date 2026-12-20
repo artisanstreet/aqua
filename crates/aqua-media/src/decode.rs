@@ -1,7 +1,9 @@
 pub mod animation;
+pub mod color;
 pub mod still;
 
-pub use still::{decode_still, Detail, Still, StillFormat};
+pub use color::ColorSpace;
+pub use still::{decode_still, decode_still_in, Detail, Still, StillFormat};
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Seek};
@@ -102,6 +104,7 @@ pub struct DecodedImage {
     width: u32,
     height: u32,
     pixels: Arc<[u8]>,
+    space: ColorSpace,
 }
 
 pub fn pixel_count(width: u32, height: u32) -> Result<usize, MediaError> {
@@ -129,6 +132,7 @@ impl DecodedImage {
             width,
             height,
             pixels: Arc::from(pixels),
+            space: ColorSpace::Srgb,
         })
     }
 
@@ -146,7 +150,16 @@ impl DecodedImage {
             width,
             height,
             pixels,
+            space: ColorSpace::Srgb,
         })
+    }
+
+    pub fn in_space(self, space: ColorSpace) -> Self {
+        Self { space, ..self }
+    }
+
+    pub fn color_space(&self) -> ColorSpace {
+        self.space
     }
 
     pub fn width(&self) -> u32 {
@@ -454,6 +467,7 @@ impl MediaCache {
             width: 0,
             height: 0,
             pixels: Arc::from([]),
+            space: ColorSpace::Srgb,
         };
         if let Some(next) = next_generation(slot.generation) {
             slot.generation = next;

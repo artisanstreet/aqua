@@ -37,6 +37,9 @@ pub fn sequence(
     if scale == 0 {
         return Err(AvifError::Unsupported("zero track timescale"));
     }
+    let declared = track
+        .primary_entry()
+        .and_then(|entry| crate::declared(&entry.colr.iter().collect::<Vec<_>>()));
     let mut decoder = decoder::open(max_pixels)?;
     let mut alpha = movie
         .alpha_track_of(track.track_id)
@@ -55,7 +58,7 @@ pub fn sequence(
     let samples = track.samples.clone();
     Ok(samples.into_iter().enumerate().map(move |(index, sample)| {
         let data = sample_bytes(&file, &sample).map_err(container)?;
-        let mut image = decoder.read(data, color::rgba)??;
+        let mut image = decoder.read(data, |picture| color::rgba(picture, declared.clone()))??;
         if let Some((decoder, samples, premultiplied)) = &mut alpha {
             let data = sample_bytes(&file, &samples[index]).map_err(container)?;
             decoder.read(data, |picture| {

@@ -156,6 +156,10 @@ fn window_options() -> WindowOptions {
     #[cfg(target_os = "linux")]
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
+        scene: gpu::scene::SceneOptions {
+            timestamps: crate::profile::requested(),
+            ..options.scene
+        },
         ..options
     };
     #[cfg(target_vendor = "apple")]

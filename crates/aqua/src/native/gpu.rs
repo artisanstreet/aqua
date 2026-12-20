@@ -1139,19 +1139,11 @@ fn window_frames(
     let mut saver = PipelineCacheSaver::default();
     GpuFrames::new(handle, surface, extent, lowering, externals, stats)
         .with_hint(PresentHint::Vsync)
-        .with_damage_if(damage, runs, |backend| {
-            backend
-                .driver()
-                .is_some_and(WindowHandle::incremental_present)
-        })
+        .with_damage_if(damage, runs, |backend| backend.incremental_present())
         .with_repaint_probe(|backend, surface, damage| backend.repaint_bounds(surface, damage))
         .with_idle_release(WindowDevice::release_idle)
-        .with_pressure(|backend| backend.driver().is_some_and(WindowHandle::service_budget))
-        .with_visibility(|backend, hidden| {
-            backend
-                .driver()
-                .is_some_and(|driver| driver.set_hidden(hidden))
-        })
+        .with_pressure(|backend| backend.service_budget())
+        .with_visibility(|backend, hidden| backend.set_hidden(hidden))
         .with_memory_plot(|backend| {
             if let Some(driver) = backend.driver() {
                 driver.plot_memory();

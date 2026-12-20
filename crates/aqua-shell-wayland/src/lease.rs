@@ -164,13 +164,22 @@ impl SurfaceLease {
     }
 
     pub fn present_bgra(&self, size: (u32, u32), pixels: &[u8]) -> Result<(), ShellError> {
+        self.present_bgra_regions(size, pixels, &[[0, 0, size.0 as i32, size.1 as i32]])
+    }
+
+    pub fn present_bgra_regions(
+        &self,
+        size: (u32, u32),
+        pixels: &[u8],
+        damage: &[[i32; 4]],
+    ) -> Result<(), ShellError> {
         let mut frames = locked(&self.frames);
         let qh = frames.queue.handle();
         frames.buffers.attach(&self.core, &qh, size, pixels)?;
         self.prepare(&mut frames, size);
-        self.core
-            .surface
-            .damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        for &[x, y, width, height] in damage {
+            self.core.surface.damage_buffer(x, y, width, height);
+        }
         self.core.surface.commit();
         match self.core.conn.flush() {
             Err(wayland_client::backend::WaylandError::Io(error))

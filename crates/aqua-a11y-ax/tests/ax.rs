@@ -45,7 +45,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 7] = [
+    const ALL: [Case; 8] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -70,6 +70,10 @@ mod macos {
         case(
             "a_disclosure_reports_ax_expanded_and_posts_row_expansion",
             disclosing,
+        ),
+        case(
+            "a_context_menu_is_offered_as_ax_show_menu_and_arrives_as_show_context_menu",
+            showing_menus,
         ),
     ];
 
@@ -153,6 +157,7 @@ mod macos {
             });
             let mut save = node(SAVE, Role::Button, "Save", physical(scale, BUTTON), vec![]);
             save.semantic.focusable = true;
+            save.semantic.context_menu = true;
             let mut folder = node(FOLDER, Role::TreeItem, "Folder", physical(scale, DISCLOSURE), vec![]);
             folder.semantic.expanded = Some(self.expanded);
             AccessTreeUpdate {
@@ -177,6 +182,9 @@ mod macos {
         fn act(&mut self, request: &A11yActionRequest) {
             match (&request.action, &request.data) {
                 (A11yAction::Press, _) if request.node == id(SAVE) => self.status = "Saved".into(),
+                (A11yAction::ShowContextMenu, _) if request.node == id(SAVE) => {
+                    self.status = "Menu".into()
+                }
                 (A11yAction::SetValue, A11yActionData::Value(text))
                     if request.node == id(MESSAGE) =>
                 {
@@ -669,5 +677,26 @@ mod macos {
         assert_eq!(folder.flag("AXDisclosing"), Some(true));
         let save = child(&root, "AXButton", "Save");
         assert_eq!(save.flag("AXExpanded"), None);
+    }
+
+    fn showing_menus() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        let save = child(&root, "AXButton", "Save");
+        assert!(
+            save.actions().contains(&"AXShowMenu".to_owned()),
+            "{:?}",
+            save.actions()
+        );
+        let folder = child(&root, "AXRow", "Folder");
+        assert!(!folder.actions().contains(&"AXShowMenu".to_owned()));
+        save.perform("AXShowMenu").expect("AXShowMenu on the button succeeds");
+        assert_eq!(
+            session.expect("action"),
+            "action ShowContextMenu node=1 data=None wakes=2"
+        );
+        session.expect("applied status=Menu");
     }
 }

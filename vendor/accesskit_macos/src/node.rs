@@ -1203,6 +1203,26 @@ declare_class!(
                 .unwrap_or(false)
         }
 
+        #[method(accessibilityPerformShowMenu)]
+        fn show_menu(&self) -> bool {
+            self.resolve_with_context(|node, tree, context| {
+                if !node.supports_action(Action::ShowContextMenu, &filter) {
+                    return false;
+                }
+                let Some((target_node, target_tree)) = tree.state().locate_node(node.id()) else {
+                    return false;
+                };
+                context.do_action(ActionRequest {
+                    action: Action::ShowContextMenu,
+                    target_tree,
+                    target_node,
+                    data: None,
+                });
+                true
+            })
+            .unwrap_or(false)
+        }
+
         #[method(isAccessibilityModal)]
         fn is_modal(&self) -> bool {
             self.resolve(|node| node.is_modal())
@@ -1306,6 +1326,9 @@ declare_class!(
                 }
                 if selector == sel!(isAccessibilityDisclosed) {
                     return node.role() == Role::TreeItem && node.data().is_expanded().is_some();
+                }
+                if selector == sel!(accessibilityPerformShowMenu) {
+                    return node.supports_action(Action::ShowContextMenu, &filter);
                 }
                 if selector == sel!(accessibilityAttributeValue:) {
                     return node.has_braille_label()

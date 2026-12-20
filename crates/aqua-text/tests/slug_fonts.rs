@@ -1,5 +1,3 @@
-#![cfg(windows)]
-
 use aqua_text::raster::{place_glyph, GlyphImage, Rasterizer};
 use aqua_text::slug::{SlugCache, SlugLookup};
 use aqua_text::{FontManager, FontSlant, TextLayout, TextStyle};

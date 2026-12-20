@@ -4,6 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use aqua_fonts_system::{FaceBytes, FontDatabase, Generic, Query, Stretch, Style, Weight, ID};
 use aqua_media::hash::FastMap;
+use icu_properties::props::EmojiPresentation;
+use icu_properties::CodePointSetData;
 use skrifa::raw::TableProvider;
 use skrifa::MetadataProvider;
 use unicode_segmentation::UnicodeSegmentation;
@@ -24,6 +26,9 @@ const COLOR_FONT_POSTSCRIPT: [&str; 5] = [
     ".AppleColorEmojiUI",
     "TwemojiMozilla",
 ];
+
+const TEXT_PRESENTATION: char = '\u{fe0e}';
+const EMOJI_PRESENTATION: char = '\u{fe0f}';
 
 const EMOJI_FAMILIES: [&str; 4] = [
     "Segoe UI Emoji",
@@ -1167,7 +1172,9 @@ impl FontManager {
         let candidates = self.fallback_candidates(style);
         let mut runs: Vec<(std::ops::Range<usize>, Option<Arc<FontEntry>>, bool)> = Vec::new();
         for (index, grapheme) in text.grapheme_indices(true) {
-            let slot = if grapheme.is_ascii() || grapheme.chars().all(|ch| primary.covers(ch)) {
+            let slot = if let Some(slot) = emoji_slot(&primary, &candidates, grapheme) {
+                Some(slot)
+            } else if grapheme.is_ascii() || grapheme.chars().all(|ch| primary.covers(ch)) {
                 None
             } else {
                 select_cluster(
@@ -1240,6 +1247,29 @@ impl FontManager {
             self.formation_cache.insert(key, result);
         }
         result
+    }
+}
+
+fn presents_as_emoji(grapheme: &str) -> bool {
+    let emoji_presentation = CodePointSetData::new::<EmojiPresentation>();
+    !grapheme.is_ascii()
+        && !grapheme.contains(TEXT_PRESENTATION)
+        && (grapheme.contains(EMOJI_PRESENTATION)
+            || grapheme
+                .chars()
+                .find(|ch| !default_ignorable(*ch))
+                .is_some_and(|ch| emoji_presentation.contains(ch)))
+}
+
+fn emoji_slot(primary: &FontEntry, candidates: &[Arc<FontEntry>], grapheme: &str) -> Option<usize> {
+    match !primary.is_emoji() && presents_as_emoji(grapheme) {
+        true => candidates.iter().position(|candidate| {
+            candidate.is_emoji()
+                && grapheme
+                    .chars()
+                    .all(|ch| default_ignorable(ch) || candidate.covers(ch))
+        }),
+        false => None,
     }
 }
 

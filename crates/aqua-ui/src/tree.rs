@@ -1248,7 +1248,7 @@ pub struct LeafText {
 pub struct MeasureMemo {
     epoch: u64,
     max_width_bits: u32,
-    size: Size,
+    measured: crate::layout::Measured,
 }
 
 /// Per-frame dirty statistics. Proves that a local update costs work
@@ -6222,19 +6222,79 @@ fn leaf_measure<'a>(
 ) -> taffy::tree::LayoutOutput
        + 'a {
     let epoch = measurer.memo_epoch();
-    move |input, _, ctx, style| {
+    move |input, _, mut ctx, style| {
+        use taffy::util::ResolveOrZero as _;
         *measured += 1;
         aqua_core::checkpoint::reach();
-        taffy::compute_leaf_layout(
+        let mut content_baseline = None;
+        let mut output = taffy::compute_leaf_layout(
             input,
             style,
             |_, _| 0.0,
-            |known, available| match scale {
-                Some(scale) => measure_leaf_encoded(known, available, ctx, measurer, scale, epoch),
-                None => measure_leaf(known, available, ctx, measurer, epoch),
+            |known, available| {
+                let measured = match scale {
+                    Some(scale) => measure_leaf_encoded(
+                        known,
+                        available,
+                        ctx.as_deref_mut(),
+                        measurer,
+                        scale,
+                        epoch,
+                    ),
+                    None => measure_leaf(known, available, ctx.as_deref_mut(), measurer, epoch),
+                };
+                content_baseline = measured.first_baseline;
+                measured.size
             },
-        )
+        );
+        let content_baseline = content_baseline.or_else(|| {
+            let inset = |edge: taffy::style::LengthPercentage| {
+                edge.resolve_or_zero(input.parent_size.width, |_, _| 0.0)
+            };
+            let width = output.size.width
+                - inset(style.padding.left)
+                - inset(style.padding.right)
+                - inset(style.border.left)
+                - inset(style.border.right);
+            let known = taffy::geometry::Size {
+                width: Some(width.max(0.0)),
+                height: None,
+            };
+            let available = taffy::geometry::Size {
+                width: AvailableSpace::Definite(width.max(0.0)),
+                height: AvailableSpace::MaxContent,
+            };
+            match scale {
+                Some(scale) => measure_leaf_encoded(
+                    known,
+                    available,
+                    ctx.as_deref_mut(),
+                    measurer,
+                    scale,
+                    epoch,
+                ),
+                None => measure_leaf(known, available, ctx.as_deref_mut(), measurer, epoch),
+            }
+            .first_baseline
+        });
+        if let Some(baseline) = content_baseline {
+            let top = style
+                .padding
+                .top
+                .resolve_or_zero(input.parent_size.width, |_, _| 0.0)
+                + style
+                    .border
+                    .top
+                    .resolve_or_zero(input.parent_size.width, |_, _| 0.0);
+            output.baselines = taffy::tree::Baselines::from_first(Some(top + baseline));
+        }
+        output
     }
+}
+
+struct LeafMeasurement {
+    size: taffy::geometry::Size<f32>,
+    first_baseline: Option<f32>,
 }
 
 fn measure_leaf_encoded(
@@ -6244,7 +6304,7 @@ fn measure_leaf_encoded(
     measurer: &dyn TextMeasurer,
     scale: f32,
     epoch: Option<u64>,
-) -> taffy::geometry::Size<f32> {
+) -> LeafMeasurement {
     let available = |value| match value {
         AvailableSpace::Definite(value) => AvailableSpace::Definite(value / scale),
         other => other,
@@ -6263,12 +6323,15 @@ fn measure_leaf_encoded(
         epoch,
     );
     let device = crate::layout::editor::snap_measured_size_to_device_pixels(
-        Size::new(logical.width, logical.height),
+        Size::new(logical.size.width, logical.size.height),
         scale,
     );
-    taffy::geometry::Size {
-        width: device.w,
-        height: device.h,
+    LeafMeasurement {
+        size: taffy::geometry::Size {
+            width: device.w,
+            height: device.h,
+        },
+        first_baseline: logical.first_baseline.map(|baseline| baseline * scale),
     }
 }
 
@@ -6278,56 +6341,63 @@ fn measure_leaf(
     ctx: Option<&mut LeafCtx>,
     measurer: &dyn TextMeasurer,
     epoch: Option<u64>,
-) -> taffy::geometry::Size<f32> {
+) -> LeafMeasurement {
     let mut size = taffy::geometry::Size {
         width: known_dimensions.width.unwrap_or(0.0),
         height: known_dimensions.height.unwrap_or(0.0),
     };
-    if let Some(LeafCtx { text: Some(leaf) }) = ctx {
-        let LeafText {
-            text,
-            font_size: _,
-            text_style,
-            spans,
-            multiline,
-            memo,
-        } = leaf.as_mut();
-        let max_width = if *multiline {
-            match available_space.width {
-                AvailableSpace::Definite(w) => Some(w),
-                AvailableSpace::MinContent => Some(0.0),
-                AvailableSpace::MaxContent => None,
-            }
-        } else {
-            None
+    let Some(LeafCtx { text: Some(leaf) }) = ctx else {
+        return LeafMeasurement {
+            size,
+            first_baseline: None,
         };
-        let max_width_bits = max_width.map_or(u32::MAX, f32::to_bits);
-        let remembered = epoch.and_then(|epoch| {
-            (*memo).filter(|memo| memo.epoch == epoch && memo.max_width_bits == max_width_bits)
-        });
-        let measured = match remembered {
-            Some(memo) => memo.size,
-            None => {
-                let measured =
-                    measurer.measure_styled(text, text_style, spans, max_width, *multiline);
-                if let Some(epoch) = epoch {
-                    *memo = Some(MeasureMemo {
-                        epoch,
-                        max_width_bits,
-                        size: measured,
-                    });
-                }
-                measured
+    };
+    let LeafText {
+        text,
+        font_size: _,
+        text_style,
+        spans,
+        multiline,
+        memo,
+    } = leaf.as_mut();
+    let max_width = if *multiline {
+        match available_space.width {
+            AvailableSpace::Definite(w) => Some(w),
+            AvailableSpace::MinContent => Some(0.0),
+            AvailableSpace::MaxContent => None,
+        }
+    } else {
+        None
+    };
+    let max_width_bits = max_width.map_or(u32::MAX, f32::to_bits);
+    let remembered = epoch.and_then(|epoch| {
+        (*memo).filter(|memo| memo.epoch == epoch && memo.max_width_bits == max_width_bits)
+    });
+    let measured = match remembered {
+        Some(memo) => memo.measured,
+        None => {
+            let measured =
+                measurer.measure_with_baseline(text, text_style, spans, max_width, *multiline);
+            if let Some(epoch) = epoch {
+                *memo = Some(MeasureMemo {
+                    epoch,
+                    max_width_bits,
+                    measured,
+                });
             }
-        };
-        if known_dimensions.width.is_none() {
-            size.width = measured.w;
+            measured
         }
-        if known_dimensions.height.is_none() {
-            size.height = measured.h;
-        }
+    };
+    if known_dimensions.width.is_none() {
+        size.width = measured.size.w;
     }
-    size
+    if known_dimensions.height.is_none() {
+        size.height = measured.size.h;
+    }
+    LeafMeasurement {
+        size,
+        first_baseline: Some(measured.first_baseline),
+    }
 }
 
 #[cfg(test)]

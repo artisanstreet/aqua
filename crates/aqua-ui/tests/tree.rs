@@ -626,3 +626,41 @@ fn committed_bounds_do_not_survive_cache_reset_or_slot_reuse() {
     assert_eq!(tree.rect(old), None);
     assert_eq!(tree.rect(new).unwrap().w, 25.0);
 }
+
+#[test]
+fn baseline_aligned_row_lines_up_text_of_different_sizes_and_padding() {
+    use aqua_ui::element::{lower_specs, ui};
+    use aqua_ui::style::{px, Align, Style};
+    let label = |text: &str, size: f32, top: f32| {
+        ui::Text::new(text)
+            .style(
+                Style::new()
+                    .font_size(size)
+                    .padding_insets(aqua_core::Insets {
+                        top,
+                        ..aqua_core::Insets::default()
+                    }),
+            )
+            .build()
+    };
+    let element = ui::Container::new()
+        .style(
+            Style::new()
+                .row()
+                .width(px(400.0))
+                .align(Align::Baseline.into()),
+        )
+        .child(label("Large", 32.0, 0.0))
+        .child(label("small", 12.0, 0.0))
+        .child(label("padded", 12.0, 30.0))
+        .build();
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(lower_specs(&element).unwrap().remove(0));
+    tree.compute_layout(Size::new(400.0, 300.0), &NaiveMeasurer)
+        .unwrap();
+    let children = tree.get(root).unwrap().children.clone();
+    let top = |index: usize| tree.rect(children[index]).unwrap().y;
+    let large_baseline = top(0) + 32.0 * 0.9;
+    assert!((top(1) + 12.0 * 0.9 - large_baseline).abs() < 0.01);
+    assert!((top(2) + 30.0 + 12.0 * 0.9 - large_baseline).abs() < 0.01);
+}

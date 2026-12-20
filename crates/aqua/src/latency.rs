@@ -67,7 +67,7 @@ fn percentile(sorted: &[f64], q: f64) -> f64 {
 
 impl InputLatency {
     pub fn from_environment() -> Option<Self> {
-        let mode = match std::env::var("AQUA_INPUT_LATENCY").ok()?.as_str() {
+        let mode = match crate::switches::var("AQUA_INPUT_LATENCY").ok()?.as_str() {
             "1" => Mode::Summary,
             "2" => Mode::Detail,
             _ => return None,

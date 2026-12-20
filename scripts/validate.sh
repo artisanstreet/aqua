@@ -136,6 +136,15 @@ case "$host" in
     ;;
 esac
 
+echo "== web build and wasm-bindgen tests =="
+if ! rustup target list --installed | grep -qx wasm32-unknown-unknown; then
+  report "scripts/web-check.sh" SKIP "(rustup target add wasm32-unknown-unknown)"
+elif ! command -v "${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER:-wasm-bindgen-test-runner}" >/dev/null 2>&1; then
+  report "scripts/web-check.sh" SKIP "(wasm-bindgen-test-runner is not on PATH)"
+else
+  run "scripts/web-check.sh" "$logs/web.log" "$root/scripts/web-check.sh"
+fi
+
 if [[ "$smoke" == true ]]; then
   echo "== showcase smoke =="
   showcase="${CARGO_TARGET_DIR:-$root/target}/debug/examples/showcase"

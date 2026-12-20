@@ -1,3 +1,12 @@
+#[cfg(target_arch = "wasm32")]
+macro_rules! eprintln {
+    () => {
+        $crate::web::console::line("")
+    };
+    ($($argument:tt)*) => {
+        $crate::web::console::line(&::std::format!($($argument)*))
+    };
+}
 macro_rules! zone {
     ($name:literal) => {
         #[cfg(feature = "tracy")]
@@ -44,6 +53,7 @@ host_module!(paste);
 host_module!(profile);
 host_module!(render);
 host_module!(runtime);
+host_module!(switches);
 host_module!(zoom);
 mod services;
 #[cfg(feature = "testing")]

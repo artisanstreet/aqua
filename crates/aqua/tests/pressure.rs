@@ -183,3 +183,12 @@ fn this_kernel_accepts_an_unprivileged_memory_stall_trigger() {
         "a 150 ms stall in a 2 s window is a trigger an unprivileged process may register"
     );
 }
+
+#[test]
+fn a_browser_heap_within_five_percent_of_its_limit_is_low() {
+    use aqua::render::pressure::heap_near_limit;
+    assert_eq!(heap_near_limit(3_900.0, 4_096.0), Some(true));
+    assert_eq!(heap_near_limit(3_800.0, 4_096.0), Some(false));
+    assert_eq!(heap_near_limit(10.0, 0.0), None);
+    assert_eq!(heap_near_limit(f64::NAN, 4_096.0), None);
+}

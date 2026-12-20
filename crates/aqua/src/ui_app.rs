@@ -600,7 +600,7 @@ impl Aqua {
         app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
-        app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
+        app.set_frame_stats(crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
         opening.into_iter().for_each(|spec| {
@@ -614,7 +614,7 @@ impl Aqua {
         app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
-        app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
+        app.set_frame_stats(crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
         self.run(app)

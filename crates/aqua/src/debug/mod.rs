@@ -34,8 +34,8 @@ static DEBUG: OnceLock<Debug> = OnceLock::new();
 
 #[must_use]
 pub fn requested() -> bool {
-    std::env::var_os(PANEL_ENV).is_some_and(|value| value == "1")
-        || std::env::var_os(LOG_ENV).is_some_and(|path| !path.is_empty())
+    crate::switches::var_os(PANEL_ENV).is_some_and(|value| value == "1")
+        || crate::switches::var_os(LOG_ENV).is_some_and(|path| !path.is_empty())
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
@@ -52,8 +52,8 @@ fn panel_window_available() -> bool {
 }
 
 pub fn init_from_environment() -> bool {
-    let panel = std::env::var_os(PANEL_ENV).is_some_and(|value| value == "1");
-    let log = std::env::var_os(LOG_ENV)
+    let panel = crate::switches::var_os(PANEL_ENV).is_some_and(|value| value == "1");
+    let log = crate::switches::var_os(LOG_ENV)
         .filter(|path| !path.is_empty())
         .and_then(|path| match log::Log::open(path.as_ref()) {
             Ok(log) => Some(log),

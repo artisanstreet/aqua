@@ -18,7 +18,7 @@ pub struct Config {
 
 impl Config {
     pub fn from_environment() -> Self {
-        let millis = std::env::var("AQUA_PROFILE_SPIKE_MS")
+        let millis = crate::switches::var("AQUA_PROFILE_SPIKE_MS")
             .ok()
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(SPIKE_DEFAULT_MS);
@@ -35,7 +35,7 @@ pub struct Output {
 
 impl Output {
     pub fn from_environment() -> Self {
-        let file = std::env::var_os("AQUA_PROFILE_OUT")
+        let file = crate::switches::var_os("AQUA_PROFILE_OUT")
             .and_then(|path| File::options().create(true).append(true).open(path).ok());
         Self {
             file: Mutex::new(file),

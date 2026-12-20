@@ -220,6 +220,61 @@ fn raw_inline_glyph_tracks_shaped_slot_and_replaces_on_command() {
     assert_eq!(tint, None);
 }
 
+#[test]
+fn inline_image_fills_its_cell_and_moves_with_the_text_before_it() {
+    use aqua_core::{DisplayItem, ImageId, RawId};
+    use aqua_text::{StyledSpan, TextStyle};
+    use aqua_ui::tree::{TextInlinePaint, TextInlinePaintContent};
+    let image = ImageId::from_raw(RawId {
+        index: 7,
+        generation: 0,
+    });
+    let shown = |before: &str| {
+        let text = format!("{before}\u{fffc} b");
+        let cell = before.len()..before.len() + '\u{fffc}'.len_utf8();
+        let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+        runtime
+            .mount(|_| {
+                UiText::new(text.clone())
+                    .editable(true)
+                    .external_text_input(true)
+                    .spans(vec![
+                        StyledSpan::new(before, TextStyle::default()),
+                        StyledSpan::new("\u{fffc}", TextStyle::default())
+                            .inline_cell(24.0)
+                            .unwrap(),
+                        StyledSpan::new(" b", TextStyle::default()),
+                    ])
+                    .inline_paints(vec![TextInlinePaint {
+                        bytes: cell.clone(),
+                        content: TextInlinePaintContent::Image {
+                            image: image.into(),
+                            size: 18.0,
+                            radius: 4.0,
+                        },
+                    }])
+                    .build()
+            })
+            .unwrap();
+        runtime.set_viewport(300.0, 100.0, 1.0);
+        runtime.build_frame().unwrap();
+        let shown = runtime
+            .scene()
+            .ordered()
+            .find_map(|(_, item)| match item {
+                DisplayItem::Image { bounds, layer, .. } => Some((*bounds, *layer)),
+                _ => None,
+            })
+            .unwrap();
+        shown
+    };
+    let (near, layer) = shown("a");
+    let (far, _) = shown("a longer line");
+    assert_eq!(layer, aqua_core::scene::media_layer(image));
+    assert!((near.w - 18.0).abs() < 0.01 && (near.h - 18.0).abs() < 0.01);
+    assert!(far.x > near.x + 18.0);
+}
+
 fn fixture(editable: bool, texts: &[&str]) -> (Runtime, Vec<NodeId>, SharedFonts) {
     let fonts = SharedFonts::new();
     let mut runtime = Runtime::new(fonts.clone(), SharedRuns::new());

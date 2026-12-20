@@ -2277,6 +2277,36 @@ impl Runtime {
                                     },
                                 ));
                             }
+                            aqua_ui::tree::TextInlinePaintContent::Image {
+                                image,
+                                size,
+                                radius,
+                            } => {
+                                let snapped = |at: f32| (at * self.scale).round() / self.scale;
+                                let x = snapped(left + (side - *size) / 2.0);
+                                let y = snapped(line_top + (line_height - *size) / 2.0);
+                                let bounds = Rect::from_edges(x, y, x + *size, y + *size);
+                                items.push((
+                                    key(0),
+                                    DisplayItem::PushRoundedClip {
+                                        bounds,
+                                        corners: aqua_core::CornerRadii::uniform(*radius),
+                                    },
+                                ));
+                                items.push((
+                                    key(1),
+                                    DisplayItem::Image {
+                                        bounds,
+                                        layer: aqua_core::scene::media_layer(image.id()),
+                                        fit: aqua_core::image::ImageFit::Cover,
+                                        position: Point::new(0.5, 0.5),
+                                        source: Rect::from_edges(0.0, 0.0, 1.0, 1.0),
+                                        opacity: *opacity,
+                                        rounded_clip: 0.0,
+                                    },
+                                ));
+                                items.push((key(2), DisplayItem::PopClip));
+                            }
                             aqua_ui::tree::TextInlinePaintContent::Swatch {
                                 fill,
                                 edge,

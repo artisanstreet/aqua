@@ -183,6 +183,11 @@ pub enum TextInlinePaintContent {
         edge: aqua_core::Hsla,
         centered: bool,
     },
+    Image {
+        image: aqua_core::ImageRef,
+        size: f32,
+        radius: f32,
+    },
 }
 
 pub trait NativeTextModel {

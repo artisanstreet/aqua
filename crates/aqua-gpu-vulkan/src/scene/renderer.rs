@@ -28,19 +28,10 @@ const MAX_INPUTS: usize = CUSTOM_INPUTS;
 const ROW_BOX_BLUR: CustomShaderId = CustomShaderId(1);
 const INSTANCE_ALIGNMENT: u64 = 16;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SceneOptions {
     pub transient_ceiling: Option<u64>,
     pub timestamps: bool,
-}
-
-impl Default for SceneOptions {
-    fn default() -> Self {
-        Self {
-            transient_ceiling: None,
-            timestamps: true,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

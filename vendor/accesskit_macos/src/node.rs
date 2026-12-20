@@ -122,7 +122,7 @@ fn ns_role(node: &NodeRef) -> &'static NSAccessibilityRole {
             Role::Grid => NSAccessibilityTableRole,
             Role::Group => NSAccessibilityGroupRole,
             Role::Header => NSAccessibilityGroupRole,
-            Role::Heading => ns_string!("Heading"),
+            Role::Heading => ns_string!("AXHeading"),
             Role::Iframe => NSAccessibilityGroupRole,
             Role::IframePresentational => NSAccessibilityGroupRole,
             Role::ImeCandidate => NSAccessibilityUnknownRole,
@@ -344,6 +344,11 @@ impl NodeWrapper<'_> {
     pub(crate) fn value(&self) -> Option<Value> {
         if let Some(toggled) = self.0.toggled() {
             return Some(Value::Bool(toggled != Toggled::False));
+        }
+        if self.0.role() == Role::Heading {
+            if let Some(level) = self.0.level() {
+                return Some(Value::Number((level + 1) as f64));
+            }
         }
         if self.0.role() == Role::Tab {
             // On Mac, tabs are exposed as radio buttons, and are treated as checkable.

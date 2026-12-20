@@ -34,6 +34,7 @@ mod linux {
     const FRAME: u32 = 23;
     const PUSH_BUTTON: u32 = 43;
     const ENTRY: u32 = 79;
+    const HEADING: u32 = 83;
     const DIALOG: u32 = 16;
     const COLLAPSED: u32 = 5;
     const EXPANDABLE: u32 = 9;
@@ -656,6 +657,20 @@ mod linux {
         assert_eq!(bits & (1 << COLLAPSED), 0);
     }
 
+    fn a_heading_reports_its_declared_level(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Headings", "Inbox");
+        update.nodes[2].semantic.role = Role::Heading(2);
+        update.nodes[2].semantic.level = Some(2);
+        attached.publish(client, &update);
+        let heading = client.descendant(&client.window("Headings"), "Inbox");
+        assert_eq!(client.role(&heading), HEADING);
+        let attributes: HashMap<String, String> =
+            client.call(&heading, ACCESSIBLE, "GetAttributes", &());
+        assert_eq!(attributes.get("level").map(String::as_str), Some("2"));
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -702,6 +717,10 @@ mod linux {
             (
                 "a_disclosure_reports_collapsed_and_then_expanded",
                 a_disclosure_reports_collapsed_and_then_expanded,
+            ),
+            (
+                "a_heading_reports_its_declared_level",
+                a_heading_reports_its_declared_level,
             ),
         ];
         for (name, test) in tests {

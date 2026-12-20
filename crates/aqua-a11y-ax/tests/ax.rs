@@ -37,6 +37,8 @@ mod macos {
     const MESSAGE: u32 = 3;
     const FOLDER: u32 = 4;
     const DISCLOSURE: (f64, f64, f64, f64) = (20.0, 160.0, 200.0, 24.0);
+    const HEADING: u32 = 5;
+    const TITLE_LINE: (f64, f64, f64, f64) = (20.0, 200.0, 200.0, 24.0);
 
     pub fn main() {
         match std::env::var_os(APP) {
@@ -45,7 +47,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 8] = [
+    const ALL: [Case; 9] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -74,6 +76,10 @@ mod macos {
         case(
             "a_context_menu_is_offered_as_ax_show_menu_and_arrives_as_show_context_menu",
             showing_menus,
+        ),
+        case(
+            "a_heading_is_an_ax_heading_whose_value_is_its_level",
+            heading_levels,
         ),
     ];
 
@@ -158,8 +164,22 @@ mod macos {
             let mut save = node(SAVE, Role::Button, "Save", physical(scale, BUTTON), vec![]);
             save.semantic.focusable = true;
             save.semantic.context_menu = true;
-            let mut folder = node(FOLDER, Role::TreeItem, "Folder", physical(scale, DISCLOSURE), vec![]);
+            let mut folder = node(
+                FOLDER,
+                Role::TreeItem,
+                "Folder",
+                physical(scale, DISCLOSURE),
+                vec![],
+            );
             folder.semantic.expanded = Some(self.expanded);
+            let mut heading = node(
+                HEADING,
+                Role::Heading(2),
+                "Inbox",
+                physical(scale, TITLE_LINE),
+                vec![],
+            );
+            heading.semantic.level = Some(2);
             AccessTreeUpdate {
                 root: id(ROOT),
                 focus: id(self.focus),
@@ -169,12 +189,13 @@ mod macos {
                         Role::Group,
                         "",
                         physical(scale, (0.0, 0.0, SIZE.0, SIZE.1)),
-                        vec![id(SAVE), id(2), id(MESSAGE), id(FOLDER)],
+                        vec![id(SAVE), id(2), id(MESSAGE), id(FOLDER), id(HEADING)],
                     ),
                     save,
                     node(2, Role::Text, &self.status, physical(scale, STATUS), vec![]),
                     field,
                     folder,
+                    heading,
                 ],
             }
         }
@@ -506,7 +527,16 @@ mod macos {
             .iter()
             .map(|child| child.role().unwrap_or_default())
             .collect();
-        assert_eq!(roles, ["AXButton", "AXStaticText", "AXTextField", "AXRow"]);
+        assert_eq!(
+            roles,
+            [
+                "AXButton",
+                "AXStaticText",
+                "AXTextField",
+                "AXRow",
+                "AXHeading"
+            ]
+        );
         assert_eq!(
             root.parent().and_then(|parent| parent.title()).as_deref(),
             Some(TITLE),
@@ -692,11 +722,25 @@ mod macos {
         );
         let folder = child(&root, "AXRow", "Folder");
         assert!(!folder.actions().contains(&"AXShowMenu".to_owned()));
-        save.perform("AXShowMenu").expect("AXShowMenu on the button succeeds");
+        save.perform("AXShowMenu")
+            .expect("AXShowMenu on the button succeeds");
         assert_eq!(
             session.expect("action"),
             "action ShowContextMenu node=1 data=None wakes=2"
         );
         session.expect("applied status=Menu");
+    }
+
+    fn heading_levels() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        let heading = root
+            .children()
+            .into_iter()
+            .find(|child| child.role().as_deref() == Some("AXHeading"))
+            .unwrap_or_else(|| panic!("the tree has an AXHeading: {:?}", root.descendants()));
+        assert_eq!(heading.number("AXValue"), Some(2.0));
     }
 }

@@ -157,6 +157,13 @@ impl A11yBridge {
         .then(|| pack_node_id(mirror.focus))
     }
 
+    pub fn focus_in_modal(&self) -> bool {
+        match &self.shared().link {
+            Link::Mirroring(mirror) => mirror.focus_in_modal(),
+            Link::Dormant(_) | Link::Awaiting => false,
+        }
+    }
+
     pub fn epoch(&self) -> u64 {
         self.shared().epoch
     }
@@ -236,6 +243,25 @@ impl A11yBridge {
 }
 
 impl Mirror {
+    fn focus_in_modal(&self) -> bool {
+        let Some(modal) = self.nodes.values().find(|node| node.semantic.modal) else {
+            return false;
+        };
+        let mut pending = vec![modal.semantic.node];
+        while let Some(id) = pending.pop() {
+            if id == self.focus {
+                return true;
+            }
+            pending.extend(
+                self.nodes
+                    .get(&id)
+                    .into_iter()
+                    .flat_map(|node| node.children.iter().copied()),
+            );
+        }
+        false
+    }
+
     fn retire(self) -> Seen {
         Seen {
             root: self.root,

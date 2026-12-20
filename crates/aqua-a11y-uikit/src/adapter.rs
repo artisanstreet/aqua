@@ -136,6 +136,10 @@ unsafe impl AccessHooks for Hooks {
     unsafe fn text_span(&self, range: NonNull<c_void>) -> Option<(usize, usize)> {
         TextRange::range(unsafe { range.cast().as_ref() }).map(|range| (range.start, range.end))
     }
+
+    fn dismissible(&self) -> bool {
+        self.shared.bridge.focus_in_modal()
+    }
 }
 
 pub struct UiAccessAdapter {

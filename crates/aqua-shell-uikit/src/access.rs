@@ -14,4 +14,5 @@ pub unsafe trait AccessHooks {
     fn text_range(&self, start: usize, end: usize) -> NonNull<c_void>;
     unsafe fn text_offset(&self, position: NonNull<c_void>) -> Option<usize>;
     unsafe fn text_span(&self, range: NonNull<c_void>) -> Option<(usize, usize)>;
+    fn dismissible(&self) -> bool;
 }

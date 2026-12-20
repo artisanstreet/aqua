@@ -1006,3 +1006,47 @@ fn the_editing_focus_is_the_focused_text_field() {
         bridge.snapshot(&update).unwrap();
     }
 }
+
+#[test]
+fn escape_can_dismiss_a_modal_only_while_focus_is_inside_it_and_a_client_is_mirrored() {
+    use accesskit::DeactivationHandler;
+    use aqua_a11y::BridgeDeactivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut root = plain(1, Role::Group);
+    let mut dialog = plain(2, Role::Dialog);
+    let mut name = plain(3, Role::TextField);
+    let outside = plain(4, Role::Button);
+    name.semantic.focusable = true;
+    dialog.children = vec![name.semantic.node];
+    root.children = vec![dialog.semantic.node, outside.semantic.node];
+    dialog.semantic.modal = true;
+    let mut update = AccessTreeUpdate {
+        root: root.semantic.node,
+        focus: name.semantic.node,
+        nodes: vec![root, dialog, name, outside],
+    };
+    assert_eq!(bridge.snapshot(&update), None);
+    assert!(!bridge.focus_in_modal());
+
+    bridge.connect();
+    bridge.snapshot(&update).unwrap();
+    assert!(bridge.focus_in_modal());
+
+    update.focus = update.nodes[3].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert!(!bridge.focus_in_modal());
+
+    update.focus = update.nodes[1].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert!(bridge.focus_in_modal());
+
+    update.nodes[1].semantic.modal = false;
+    bridge.snapshot(&update).unwrap();
+    assert!(!bridge.focus_in_modal());
+
+    update.nodes[1].semantic.modal = true;
+    bridge.snapshot(&update).unwrap();
+    BridgeDeactivationHandler::new(bridge.clone()).deactivate_accessibility();
+    assert!(!bridge.focus_in_modal());
+}

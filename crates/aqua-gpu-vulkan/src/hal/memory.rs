@@ -71,6 +71,25 @@ impl Access {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sampling {
+    Direct,
+    Mirrored,
+    Unavailable,
+}
+
+impl Sampling {
+    pub fn of(usage: vk::ImageUsageFlags, allocated: Extent, shown: Extent) -> Self {
+        let sampled = usage.contains(vk::ImageUsageFlags::SAMPLED) && allocated == shown;
+        let copied = usage.contains(vk::ImageUsageFlags::TRANSFER_SRC);
+        match (sampled, copied) {
+            (true, _) => Sampling::Direct,
+            (false, true) => Sampling::Mirrored,
+            (false, false) => Sampling::Unavailable,
+        }
+    }
+}
+
 pub const COLOR: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
     aspect_mask: vk::ImageAspectFlags::COLOR,
     base_mip_level: 0,
@@ -85,6 +104,7 @@ pub struct ImageRef<'a> {
     pub view: vk::ImageView,
     pub format: vk::Format,
     pub extent: Extent,
+    pub sampling: Sampling,
     pub access: &'a Cell<Access>,
 }
 
@@ -143,6 +163,7 @@ pub struct Image {
     memory: vk::DeviceMemory,
     format: vk::Format,
     extent: Extent,
+    sampling: Sampling,
     access: Cell<Access>,
     _token: Token,
 }
@@ -217,6 +238,7 @@ impl Image {
             memory,
             format: desc.format,
             extent: desc.extent,
+            sampling: Sampling::of(desc.usage, desc.extent, desc.extent),
             access: Cell::new(Access::Undefined),
             _token: record(desc.label, desc.kind, desc.bytes.max(requirements.size)),
         })
@@ -228,6 +250,7 @@ impl Image {
             view: self.view,
             format: self.format,
             extent: self.extent,
+            sampling: self.sampling,
             access: &self.access,
         }
     }

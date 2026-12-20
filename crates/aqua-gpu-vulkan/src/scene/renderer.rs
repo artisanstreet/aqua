@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use aqua_graph::{
-    Blend, CustomShaderId, Extent, FramePlan, LoadOp, PassKind, ShaderId, TextureRef,
+    Blend, CustomShaderId, Extent, FramePlan, LoadOp, Pass, PassKind, ShaderId, TextureRef,
 };
 use ash::vk;
 
@@ -14,7 +14,7 @@ use super::pipeline::{Kind, PipelineStats, Pipelines};
 use super::transients::Transients;
 use super::Error;
 use crate::hal::budget::Trim;
-use crate::hal::{Access, Device, Image, ImageDesc, ImageRef};
+use crate::hal::{Access, Device, Image, ImageDesc, ImageRef, Sampling};
 use crate::ledger::Kind as LedgerKind;
 use crate::lifetimes::Precision;
 use crate::memo::ColorMemo;
@@ -42,6 +42,7 @@ pub struct SceneStats {
     pub draws: u32,
     pub barriers: u32,
     pub upload_bytes: u64,
+    pub mirror_copies: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -373,8 +374,61 @@ pub struct SceneRenderer {
     shared: Shared,
     pipelines: Pipelines,
     transients: Transients,
+    mirror: Option<Image>,
     scratch: Scratch,
     uniform_slot: u64,
+}
+
+fn samples_surface(pass: &Pass) -> bool {
+    let sampled = |reference: TextureRef| reference == TextureRef::Surface;
+    pass.reads.iter().copied().any(sampled)
+        || match &pass.kind {
+            PassKind::Images { instances } => instances.iter().any(|instance| {
+                sampled(instance.source) || instance.mask.is_some_and(|mask| sampled(mask.source))
+            }),
+            _ => false,
+        }
+}
+
+fn mirror_surface(
+    device: &Device,
+    frame: &mut Frame<'_>,
+    surface: ImageRef<'_>,
+    mirror: ImageRef<'_>,
+) {
+    let mut barriers: Vec<_> = surface
+        .transition(Access::TransferSource)
+        .into_iter()
+        .collect();
+    barriers.extend(mirror.transition(Access::TransferDestination));
+    frame.barrier(&barriers);
+    let layers = vk::ImageSubresourceLayers {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        mip_level: 0,
+        base_array_layer: 0,
+        layer_count: 1,
+    };
+    let region = vk::ImageCopy {
+        src_subresource: layers,
+        src_offset: vk::Offset3D::default(),
+        dst_subresource: layers,
+        dst_offset: vk::Offset3D::default(),
+        extent: vk::Extent3D {
+            width: surface.extent.width,
+            height: surface.extent.height,
+            depth: 1,
+        },
+    };
+    unsafe {
+        device.raw.cmd_copy_image(
+            frame.command(),
+            surface.image,
+            vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+            mirror.image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            &[region],
+        )
+    };
 }
 
 impl SceneRenderer {
@@ -407,6 +461,7 @@ impl SceneRenderer {
             },
             pipelines: Pipelines::new(device, cache, compiler)?,
             transients: Transients::new(options.transient_ceiling),
+            mirror: None,
             scratch: Scratch::default(),
             uniform_slot: CONSTANT_BYTES.next_multiple_of(alignment) + alignment,
         })
@@ -453,14 +508,47 @@ impl SceneRenderer {
         self.transients.textures()
     }
 
+    pub fn mirror_bytes(&self) -> u64 {
+        self.mirror
+            .as_ref()
+            .map_or(0, |mirror| mirror.extent().texels() * 4)
+    }
+
     pub fn trim(&mut self, trim: &Trim) -> u64 {
         if trim.shrink_upload_ring {
             self.scratch = Scratch::default();
         }
         match trim.free_transients {
-            true => self.transients.trim(),
+            true => {
+                let mirror = self.mirror_bytes();
+                self.mirror = None;
+                self.transients.trim() + mirror
+            }
             false => 0,
         }
+    }
+
+    fn ensure_mirror(&mut self, target: ImageRef<'_>) -> Result<(), Error> {
+        let current = self.mirror.as_ref().is_some_and(|mirror| {
+            mirror.extent() == target.extent && mirror.format() == target.format
+        });
+        if current {
+            return Ok(());
+        }
+        self.mirror = Some(Image::new(
+            &self.shared.device,
+            ImageDesc {
+                extent: target.extent,
+                format: target.format,
+                usage: vk::ImageUsageFlags::SAMPLED
+                    | vk::ImageUsageFlags::TRANSFER_DST
+                    | vk::ImageUsageFlags::TRANSFER_SRC,
+                label: "surface_mirror",
+                kind: LedgerKind::Texture,
+                bytes: target.extent.texels() * 4,
+            },
+        )?);
+        Ok(())
     }
 
     pub fn prepare(&mut self, plan: &FramePlan) -> u64 {
@@ -509,6 +597,22 @@ impl SceneRenderer {
         if self.shared.dummy.as_ref().access.get() == Access::Undefined {
             clear_image(frame, &self.shared.dummy);
         }
+        let mirrored = match (target.sampling, plan.passes.iter().any(samples_surface)) {
+            (Sampling::Direct, _) | (_, false) => false,
+            (Sampling::Mirrored, true) => true,
+            (Sampling::Unavailable, true) => {
+                return Err(Error::Unsupported(
+                    "a pass that samples a surface which can be neither sampled nor copied",
+                ))
+            }
+        };
+        if mirrored {
+            self.ensure_mirror(target)?;
+        }
+        let surface_reads = match (mirrored, self.mirror.as_ref()) {
+            (true, Some(mirror)) => mirror.as_ref(),
+            _ => target,
+        };
         let base = frame.stream.push(INSTANCE_ALIGNMENT, &self.scratch.bytes);
         let mut stats = SceneStats {
             passes: plan.passes.len() as u32,
@@ -530,19 +634,38 @@ impl SceneRenderer {
             transients: &self.transients,
             textures,
             target,
+            surface_reads,
             uploads: &self.scratch.uploads,
             base,
         };
+        let mut mirror_current = false;
         for (index, pass) in plan.passes.iter().enumerate() {
             let Some(&write) = pass.writes.first() else {
                 continue;
             };
+            if mirrored && !mirror_current && samples_surface(pass) {
+                if let Some(group) = active.take() {
+                    stats.draws += self.shared.render_group(frame, &group)?;
+                    stats.render_passes += 1;
+                }
+                if let Some(color) = pending_surface_clear.take() {
+                    self.shared.clear_surface(frame, target, repaint, color)?;
+                    stats.render_passes += 1;
+                }
+                frame.mark("surface_mirror");
+                mirror_surface(&self.shared.device, frame, target, surface_reads);
+                stats.mirror_copies += 1;
+                mirror_current = true;
+            }
+            if write == TextureRef::Surface {
+                mirror_current = false;
+            }
             let out = context.resolve(write)?;
             let reads = pass
                 .reads
                 .iter()
                 .take(MAX_INPUTS)
-                .map(|reference| context.resolve(*reference))
+                .map(|reference| context.read(*reference))
                 .collect::<Result<Vec<_>, _>>()?;
             if reads.iter().any(|read| read.same_image(&out)) {
                 return Err(Error::Unsupported("a pass that samples its own target"));
@@ -1073,6 +1196,7 @@ struct Context<'a> {
     transients: &'a Transients,
     textures: &'a PersistentTextures,
     target: ImageRef<'a>,
+    surface_reads: ImageRef<'a>,
     uploads: &'a [Upload],
     base: u64,
 }
@@ -1080,6 +1204,15 @@ struct Context<'a> {
 impl<'a> Context<'a> {
     fn resolve(&self, reference: TextureRef) -> Result<ImageRef<'a>, Error> {
         resolve(reference, self.target, self.transients, self.textures)
+    }
+
+    fn read(&self, reference: TextureRef) -> Result<ImageRef<'a>, Error> {
+        resolve(
+            reference,
+            self.surface_reads,
+            self.transients,
+            self.textures,
+        )
     }
 }
 
@@ -1253,10 +1386,10 @@ fn draws<'a>(
                     Blend::Replace => Kind::ImageReplace,
                 };
                 let pipeline = pipelines.get(pipeline_kind, format, &shared.layouts)?;
-                let source = context.resolve(first.source)?;
+                let source = context.read(first.source)?;
                 let mask = first
                     .mask
-                    .map(|mask| context.resolve(mask.source))
+                    .map(|mask| context.read(mask.source))
                     .transpose()?;
                 if source.same_image(&out) || mask.is_some_and(|mask| mask.same_image(&out)) {
                     return Err(Error::Unsupported("a pass that samples its own target"));
@@ -1299,204 +1432,5 @@ fn draws<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    use aqua_core::geometry::Rect;
-    use aqua_core::Oklch;
-    use aqua_graph::{Pass, SolidColor, SolidInstance};
-
-    use super::*;
-    use crate::hal::selection::AdapterPreference;
-    use crate::hal::{Descriptors, DeviceOptions, Error as DeviceError, Validation};
-    use crate::scene::dxc::ShaderCompiler;
-    use crate::scene::formats::SurfaceFormat;
-    use crate::scene::frames::Frames;
-
-    #[test]
-    fn partial_repaint_preserves_outside_pixels_when_initial_clear_is_folded() {
-        let options = DeviceOptions {
-            preference: AdapterPreference::Software,
-            validation: Validation::On,
-            descriptors: Descriptors::Automatic,
-        };
-        let device = match Device::create(&options) {
-            Ok(device) => device,
-            Err(
-                DeviceError::NoAdapter { .. }
-                | DeviceError::Loader(_)
-                | DeviceError::MissingLayer { .. },
-            ) => return,
-            Err(error) => panic!("failed to create Vulkan device: {error}"),
-        };
-        let extent = Extent {
-            width: 32,
-            height: 32,
-        };
-        let format = SurfaceFormat::Bgra8Unorm;
-        let compiler = RuntimeCompiler::load(&ShaderCompiler::Disabled);
-        let mut renderer =
-            SceneRenderer::new(&device, None, SceneOptions::default(), compiler).unwrap();
-        let mut frames = Frames::new(&device, false).unwrap();
-        let textures = PersistentTextures::new(&device);
-        let surface = Image::new(
-            &device,
-            ImageDesc {
-                extent,
-                format: format.vulkan(),
-                usage: vk::ImageUsageFlags::COLOR_ATTACHMENT
-                    | vk::ImageUsageFlags::SAMPLED
-                    | vk::ImageUsageFlags::TRANSFER_SRC
-                    | vk::ImageUsageFlags::TRANSFER_DST,
-                label: "repaint_test_surface",
-                kind: LedgerKind::Texture,
-                bytes: extent.texels() * format.texel_bytes(),
-            },
-        )
-        .unwrap();
-
-        // Frame 1: fill the whole surface with red.
-        let red = Oklch::from_hex("#d62828").unwrap();
-        let frame1 = FramePlan {
-            extent,
-            clear: red,
-            textures: vec![],
-            passes: vec![],
-            heap_bytes: 0,
-            final_barriers: vec![],
-            text_tone: Default::default(),
-        };
-        let ring = renderer.prepare(&frame1);
-        let mut frame = frames.begin(ring).unwrap();
-        let stats1 = renderer
-            .record(&mut frame, &frame1, surface.as_ref(), &textures, None)
-            .unwrap();
-        frame.submit().unwrap();
-        assert_eq!(stats1.render_passes, 1);
-
-        let before = frames
-            .read_image(surface.as_ref(), format.texel_bytes())
-            .unwrap();
-        let before_rgba = format.to_rgba8(&before, extent.width as usize, extent.height as usize);
-        let pixel = |buf: &[u8], x: usize, y: usize| -> [u8; 4] {
-            let idx = (y * extent.width as usize + x) * 4;
-            buf[idx..idx + 4].try_into().unwrap()
-        };
-        let red_px = pixel(&before_rgba, 2, 2);
-        assert!(
-            red_px[0] > 180 && red_px[2] < 60,
-            "expected red, got {red_px:?}"
-        );
-
-        // Frame 2: !clears_surface_first (two LoadOp::Load surface passes) with partial repaint [8..24, 8..24].
-        // The initial blue clear must be folded into the single coalesced surface pass AND clipped to repaint!
-        let blue = Oklch::from_hex("#1d3557").unwrap();
-        let green = Oklch::from_hex("#2a9d8f").unwrap();
-        let yellow = Oklch::from_hex("#e9c46a").unwrap();
-        let frame2 = FramePlan {
-            extent,
-            clear: blue,
-            textures: vec![],
-            heap_bytes: 0,
-            final_barriers: vec![],
-            text_tone: Default::default(),
-            passes: vec![
-                Pass {
-                    kind: PassKind::Solids {
-                        instances: vec![SolidInstance {
-                            bounds: Rect {
-                                x: 0.0,
-                                y: 0.0,
-                                w: 16.0,
-                                h: 32.0,
-                            },
-                            fill: SolidColor::Oklch(green),
-                        }],
-                    },
-                    reads: vec![],
-                    writes: vec![TextureRef::Surface],
-                    load: LoadOp::Load,
-                    constants: vec![],
-                    barriers: vec![],
-                },
-                Pass {
-                    kind: PassKind::Solids {
-                        instances: vec![SolidInstance {
-                            bounds: Rect {
-                                x: 16.0,
-                                y: 16.0,
-                                w: 16.0,
-                                h: 16.0,
-                            },
-                            fill: SolidColor::Oklch(yellow),
-                        }],
-                    },
-                    reads: vec![],
-                    writes: vec![TextureRef::Surface],
-                    load: LoadOp::Load,
-                    constants: vec![],
-                    barriers: vec![],
-                },
-            ],
-        };
-        let repaint = vk::Rect2D {
-            offset: vk::Offset2D { x: 8, y: 8 },
-            extent: vk::Extent2D {
-                width: 16,
-                height: 16,
-            },
-        };
-        let ring = renderer.prepare(&frame2);
-        let mut frame = frames.begin(ring).unwrap();
-        let stats2 = renderer
-            .record(
-                &mut frame,
-                &frame2,
-                surface.as_ref(),
-                &textures,
-                Some(repaint),
-            )
-            .unwrap();
-        frame.submit().unwrap();
-        assert_eq!(stats2.passes, 2);
-        assert_eq!(
-            stats2.render_passes, 1,
-            "initial clear + two LoadOp::Load surface passes must coalesce into 1 render pass"
-        );
-
-        let after = frames
-            .read_image(surface.as_ref(), format.texel_bytes())
-            .unwrap();
-        let after_rgba = format.to_rgba8(&after, extent.width as usize, extent.height as usize);
-
-        // Pixels outside repaint [8..24, 8..24] must remain untouched (red)!
-        for &(x, y) in &[(2, 2), (2, 16), (28, 2), (28, 28), (12, 4), (18, 28)] {
-            assert_eq!(
-                pixel(&after_rgba, x, y),
-                red_px,
-                "pixel ({x}, {y}) outside repaint must stay untouched"
-            );
-        }
-        // Inside repaint:
-        // (12, 12) is covered by pass 1 (green)
-        let inside_green = pixel(&after_rgba, 12, 12);
-        assert!(
-            inside_green[1] > 120 && inside_green[0] < 80,
-            "expected green at (12, 12), got {inside_green:?}"
-        );
-        // (20, 10) is NOT covered by pass 1 or pass 2 -> must be cleared to blue!
-        let inside_blue = pixel(&after_rgba, 20, 10);
-        assert!(
-            inside_blue[2] > 60 && inside_blue[0] < 50,
-            "expected blue clear at (20, 10), got {inside_blue:?}"
-        );
-        // (20, 20) is covered by pass 2 (yellow)
-        let inside_yellow = pixel(&after_rgba, 20, 20);
-        assert!(
-            inside_yellow[0] > 180 && inside_yellow[1] > 150,
-            "expected yellow at (20, 20), got {inside_yellow:?}"
-        );
-
-        assert!(device.validating());
-        let errors = device.validation_errors();
-        assert!(errors.is_empty(), "validation errors: {errors:?}");
-    }
-}
+#[path = "../../tests/scene/renderer.rs"]
+mod tests;

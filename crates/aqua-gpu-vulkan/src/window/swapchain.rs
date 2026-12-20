@@ -7,7 +7,7 @@ use aqua_protocol::{PresentHint, WaylandSurface};
 use ash::vk;
 
 use super::sizing::{fit, settle, Fit, Sizing};
-use crate::hal::{Access, Checked, Device, Error, ImageRef, Presenting, COLOR};
+use crate::hal::{Access, Checked, Device, Error, ImageRef, Presenting, Sampling, COLOR};
 use crate::ledger::{record, Kind, Token};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,6 +104,7 @@ struct SwapImage {
 struct Chain {
     raw: vk::SwapchainKHR,
     images: Vec<SwapImage>,
+    usage: vk::ImageUsageFlags,
     capacity: Extent,
     _token: Token,
 }
@@ -386,6 +387,7 @@ impl Swapchain {
             high,
         );
         let capacity = clamped(extent, &capabilities);
+        let usage = WANTED_USAGE & capabilities.supported_usage_flags;
         let size = vk::Extent2D {
             width: capacity.width,
             height: capacity.height,
@@ -397,7 +399,7 @@ impl Swapchain {
             .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
             .image_extent(size)
             .image_array_layers(1)
-            .image_usage(WANTED_USAGE & capabilities.supported_usage_flags)
+            .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
             .composite_alpha(alpha.mode)
@@ -424,6 +426,7 @@ impl Swapchain {
         Ok(Chain {
             raw,
             images,
+            usage,
             capacity,
             _token: record("swapchain", Kind::Swapchain, bytes),
         })
@@ -533,6 +536,7 @@ impl Swapchain {
             view: image.view,
             format: self.format,
             extent: self.extent,
+            sampling: Sampling::of(self.chain.usage, self.chain.capacity, self.extent),
             access: &image.access,
         }
     }

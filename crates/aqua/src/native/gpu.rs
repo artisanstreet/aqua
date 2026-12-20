@@ -625,6 +625,7 @@ impl WindowHandle {
                 ("gpu transient heap", memory.transient_heap_bytes),
                 ("gpu frame uploads", memory.frame_upload_bytes),
                 ("gpu atlas", memory.atlas_resident_bytes),
+                ("gpu surface mirrors", memory.surface_mirror_bytes),
             ]);
         }
         #[cfg(target_vendor = "apple")]

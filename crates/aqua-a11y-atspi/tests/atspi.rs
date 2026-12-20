@@ -35,6 +35,9 @@ mod linux {
     const PUSH_BUTTON: u32 = 43;
     const ENTRY: u32 = 79;
     const DIALOG: u32 = 16;
+    const COLLAPSED: u32 = 5;
+    const EXPANDABLE: u32 = 9;
+    const EXPANDED: u32 = 10;
     const MULTI_LINE: u32 = 17;
     const SINGLE_LINE: u32 = 26;
     const COMPONENT: &str = "org.a11y.atspi.Component";
@@ -628,6 +631,31 @@ mod linux {
         }
     }
 
+    fn a_disclosure_reports_collapsed_and_then_expanded(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Outline", "Idle");
+        update.nodes[1].semantic.role = Role::TreeItem;
+        update.nodes[1].semantic.label = "Folder".into();
+        update.nodes[1].semantic.expanded = Some(false);
+        attached.publish(client, &update);
+        let folder = client.descendant(&client.window("Outline"), "Folder");
+        let bits = state_bits(client, &folder);
+        assert_ne!(bits & (1 << EXPANDABLE), 0);
+        assert_ne!(bits & (1 << COLLAPSED), 0);
+        assert_eq!(bits & (1 << EXPANDED), 0);
+
+        let mut changed = client.listen("org.a11y.atspi.Event.Object", "StateChanged");
+        update.nodes[1].semantic.expanded = Some(true);
+        attached.adapter.apply(&update);
+        wait_for(&mut changed, "the folder expanding", |message| {
+            signal_kind(message) == "expanded"
+        });
+        let bits = state_bits(client, &folder);
+        assert_ne!(bits & (1 << EXPANDED), 0);
+        assert_eq!(bits & (1 << COLLAPSED), 0);
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -670,6 +698,10 @@ mod linux {
             (
                 "a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line",
                 a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line,
+            ),
+            (
+                "a_disclosure_reports_collapsed_and_then_expanded",
+                a_disclosure_reports_collapsed_and_then_expanded,
             ),
         ];
         for (name, test) in tests {

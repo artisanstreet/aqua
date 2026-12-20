@@ -35,6 +35,8 @@ mod macos {
     const ROOT: u32 = 0;
     const SAVE: u32 = 1;
     const MESSAGE: u32 = 3;
+    const FOLDER: u32 = 4;
+    const DISCLOSURE: (f64, f64, f64, f64) = (20.0, 160.0, 200.0, 24.0);
 
     pub fn main() {
         match std::env::var_os(APP) {
@@ -43,7 +45,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 6] = [
+    const ALL: [Case; 7] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -64,6 +66,10 @@ mod macos {
         case(
             "a_title_change_renames_the_root_while_the_tree_is_unchanged",
             retitling,
+        ),
+        case(
+            "a_disclosure_reports_ax_expanded_and_posts_row_expansion",
+            disclosing,
         ),
     ];
 
@@ -109,6 +115,7 @@ mod macos {
         text: String,
         caret: usize,
         focus: u32,
+        expanded: bool,
     }
 
     impl Model {
@@ -118,6 +125,7 @@ mod macos {
                 text: "hello world".into(),
                 caret: 5,
                 focus: ROOT,
+                expanded: false,
             }
         }
 
@@ -145,6 +153,8 @@ mod macos {
             });
             let mut save = node(SAVE, Role::Button, "Save", physical(scale, BUTTON), vec![]);
             save.semantic.focusable = true;
+            let mut folder = node(FOLDER, Role::TreeItem, "Folder", physical(scale, DISCLOSURE), vec![]);
+            folder.semantic.expanded = Some(self.expanded);
             AccessTreeUpdate {
                 root: id(ROOT),
                 focus: id(self.focus),
@@ -154,11 +164,12 @@ mod macos {
                         Role::Group,
                         "",
                         physical(scale, (0.0, 0.0, SIZE.0, SIZE.1)),
-                        vec![id(SAVE), id(2), id(MESSAGE)],
+                        vec![id(SAVE), id(2), id(MESSAGE), id(FOLDER)],
                     ),
                     save,
                     node(2, Role::Text, &self.status, physical(scale, STATUS), vec![]),
                     field,
+                    folder,
                 ],
             }
         }
@@ -200,6 +211,9 @@ mod macos {
             match words.as_slice() {
                 ["focus", node] => {
                     self.model.focus = node.parse().expect("focus takes a node index");
+                }
+                ["expand", expanded] => {
+                    self.model.expanded = expanded.parse().expect("expand takes a flag");
                 }
                 ["probe"] => report(&format!(
                     "probe epoch={} wakes={}",
@@ -484,7 +498,7 @@ mod macos {
             .iter()
             .map(|child| child.role().unwrap_or_default())
             .collect();
-        assert_eq!(roles, ["AXButton", "AXStaticText", "AXTextField"]);
+        assert_eq!(roles, ["AXButton", "AXStaticText", "AXTextField", "AXRow"]);
         assert_eq!(
             root.parent().and_then(|parent| parent.title()).as_deref(),
             Some(TITLE),
@@ -631,5 +645,29 @@ mod macos {
             .element_at(button.center())
             .expect("hit testing the button's centre finds an element");
         assert_eq!(hit, save, "hit testing returns the button");
+    }
+
+    fn disclosing() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        let folder = child(&root, "AXRow", "Folder");
+        assert_eq!(folder.flag("AXExpanded"), Some(false));
+        assert_eq!(folder.flag("AXDisclosing"), Some(false));
+        let observer = Observer::new(session.child.id()).expect("an AX observer is created");
+        observer
+            .watch(&session.app, "AXRowExpanded")
+            .expect("the app's row expansions can be observed");
+        session.send("expand true");
+        session.expect("applied status=Idle text=hello world focus=0");
+        let expanded = observer
+            .wait("AXRowExpanded", WAIT)
+            .expect("expanding the folder posts AXRowExpanded");
+        assert_eq!(expanded, folder);
+        assert_eq!(folder.flag("AXExpanded"), Some(true));
+        assert_eq!(folder.flag("AXDisclosing"), Some(true));
+        let save = child(&root, "AXButton", "Save");
+        assert_eq!(save.flag("AXExpanded"), None);
     }
 }

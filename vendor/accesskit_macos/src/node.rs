@@ -1191,6 +1191,18 @@ declare_class!(
             .flatten()
         }
 
+        #[method(isAccessibilityExpanded)]
+        fn is_expanded(&self) -> bool {
+            self.resolve(|node| node.data().is_expanded().unwrap_or(false))
+                .unwrap_or(false)
+        }
+
+        #[method(isAccessibilityDisclosed)]
+        fn is_disclosed(&self) -> bool {
+            self.resolve(|node| node.data().is_expanded().unwrap_or(false))
+                .unwrap_or(false)
+        }
+
         #[method(isAccessibilityModal)]
         fn is_modal(&self) -> bool {
             self.resolve(|node| node.is_modal())
@@ -1288,6 +1300,12 @@ declare_class!(
                 }
                 if selector == sel!(isAccessibilityModal) {
                     return node.is_dialog();
+                }
+                if selector == sel!(isAccessibilityExpanded) {
+                    return node.data().is_expanded().is_some();
+                }
+                if selector == sel!(isAccessibilityDisclosed) {
+                    return node.role() == Role::TreeItem && node.data().is_expanded().is_some();
                 }
                 if selector == sel!(accessibilityAttributeValue:) {
                     return node.has_braille_label()

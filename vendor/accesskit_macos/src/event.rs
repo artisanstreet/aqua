@@ -288,6 +288,20 @@ impl TreeChangeHandler for EventGenerator {
                 });
             }
         }
+        let new_expanded = new_node.data().is_expanded();
+        if matches!(new_node.role(), Role::TreeItem | Role::Row)
+            && old_node.data().is_expanded() != new_expanded
+        {
+            if let Some(expanded) = new_expanded {
+                self.events.push(QueuedEvent::Generic {
+                    node_id,
+                    notification: match expanded {
+                        true => unsafe { NSAccessibilityRowExpandedNotification },
+                        false => unsafe { NSAccessibilityRowCollapsedNotification },
+                    },
+                });
+            }
+        }
         if old_wrapper.supports_text_ranges()
             && new_wrapper.supports_text_ranges()
             && old_wrapper.raw_text_selection() != new_wrapper.raw_text_selection()

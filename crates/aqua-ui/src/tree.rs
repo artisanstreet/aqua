@@ -6080,7 +6080,7 @@ impl UiTree {
                 ));
             };
             match paint.focus_ring {
-                crate::style::FocusRing::Custom(ring) => {
+                crate::style::FocusRing::Custom(ring) if self.is_focus_visible(id) => {
                     emit_ring(out, rect, corners, paint.radius, ring);
                 }
                 crate::style::FocusRing::Auto if rec.focusable && self.is_focus_visible(id) => {
@@ -6107,7 +6107,9 @@ impl UiTree {
                     };
                     emit_ring(out, bounds.inflate(ring.width), outer, expand(radius), ring);
                 }
-                crate::style::FocusRing::Auto | crate::style::FocusRing::None => {}
+                crate::style::FocusRing::Auto
+                | crate::style::FocusRing::Custom(_)
+                | crate::style::FocusRing::None => {}
             }
         }
         if group_opacity.is_some() {

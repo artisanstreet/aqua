@@ -13,20 +13,13 @@ pub(super) use workers::Pool;
 #[cfg(not(target_arch = "wasm32"))]
 use workers::Source;
 #[cfg(target_arch = "wasm32")]
-#[derive(Default)]
-pub(super) struct Pool;
+mod ahead;
 #[cfg(target_arch = "wasm32")]
-struct Source(Box<dyn Iterator<Item = Frame>>);
-
+pub(super) use ahead::Pool;
 #[cfg(target_arch = "wasm32")]
-impl Source {
-    fn take(&mut self) -> Result<Taken, ImageAssetError> {
-        Ok(self.0.next().map_or(Taken::Finished, Taken::Frame))
-    }
-}
+use ahead::Source;
 
 pub(super) enum Taken {
-    #[cfg(not(target_arch = "wasm32"))]
     Pending,
     Frame(Frame),
     Finished,
@@ -49,14 +42,11 @@ pub(super) struct Playback {
 impl Playback {
     pub fn start(
         stream: &Arc<Stream>,
-        _pool: &mut Pool,
-        _id: aqua_core::ImageId,
-        _assets: &super::ImageAssets,
+        pool: &mut Pool,
+        id: aqua_core::ImageId,
+        assets: &super::ImageAssets,
     ) -> Result<Self, ImageAssetError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let source = _pool.start(_id, stream, _assets)?;
-        #[cfg(target_arch = "wasm32")]
-        let source = Source(Box::new(stream.playback()));
+        let source = pool.start(id, stream, assets)?;
         Ok(Self {
             source,
             clock: Clock::Paused,
@@ -91,7 +81,6 @@ impl Playback {
             return Ok((self.sequence, Some(due)));
         }
         let frame = match self.source.take()? {
-            #[cfg(not(target_arch = "wasm32"))]
             Taken::Pending => return Ok((self.sequence, None)),
             Taken::Finished => {
                 self.clock = Clock::Finished;

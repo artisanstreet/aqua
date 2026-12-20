@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use ash::vk;
 
-use super::budget::MemoryBudget;
+use super::budget::{estimate, BudgetSource, MemoryBudget};
 use super::error::{Checked, Error};
 use super::instance::{Instance, Purpose, SurfaceLoaders, Validation};
 use super::selection::{choose, Adapter, AdapterPreference, Candidate, Fitness};
@@ -413,10 +413,27 @@ impl Device {
             .ok_or(Error::NoMemoryType { purpose, wanted })
     }
 
-    pub fn memory_budget(&self) -> Option<MemoryBudget> {
-        if !self.info.memory_budget {
-            return None;
+    pub fn memory_budget(&self) -> MemoryBudget {
+        match self.info.memory_budget {
+            true => self.driver_budget(),
+            false => estimate(
+                self.device_local_heaps()
+                    .map(|index| self.memory.memory_heaps[index].size),
+                crate::ledger::snapshot().live_bytes(),
+            ),
         }
+    }
+
+    fn device_local_heaps(&self) -> impl Iterator<Item = usize> + '_ {
+        let heaps = self.memory.memory_heap_count as usize;
+        self.memory.memory_heaps[..heaps]
+            .iter()
+            .enumerate()
+            .filter(|(_, heap)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|(index, _)| index)
+    }
+
+    fn driver_budget(&self) -> MemoryBudget {
         let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
         let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
         unsafe {
@@ -424,19 +441,19 @@ impl Device {
                 .raw
                 .get_physical_device_memory_properties2(self.physical, &mut properties)
         };
-        let heaps = properties.memory_properties.memory_heap_count as usize;
-        let local = properties.memory_properties.memory_heaps[..heaps]
-            .iter()
-            .enumerate()
-            .filter(|(_, heap)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
-            .map(|(index, _)| index);
-        let (budget, usage) = local.fold((0u64, 0u64), |(total, used), index| {
-            (
-                total + budget.heap_budget[index],
-                used + budget.heap_usage[index],
-            )
-        });
-        Some(MemoryBudget { budget, usage })
+        let (total, used) = self
+            .device_local_heaps()
+            .fold((0u64, 0u64), |(total, used), index| {
+                (
+                    total + budget.heap_budget[index],
+                    used + budget.heap_usage[index],
+                )
+            });
+        MemoryBudget {
+            budget: total,
+            usage: used,
+            source: BudgetSource::Driver,
+        }
     }
 
     pub(crate) fn begin_submission(&self) -> u64 {

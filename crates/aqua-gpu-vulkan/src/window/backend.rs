@@ -533,7 +533,7 @@ impl WindowBackend {
         self.gpu.textures.stats()
     }
 
-    pub fn memory_budget(&self) -> Option<MemoryBudget> {
+    pub fn memory_budget(&self) -> MemoryBudget {
         self.gpu.device.memory_budget()
     }
 
@@ -550,8 +550,8 @@ impl WindowBackend {
             frame_upload_bytes: self.gpu.frames.ring_bytes(),
             atlas_resident_bytes: textures.resident_bytes + textures.pooled_bytes,
             surface_mirror_bytes: self.gpu.renderer.mirror_bytes(),
-            local_usage: local.map_or(0, |local| local.usage),
-            local_budget: local.map_or(0, |local| local.budget),
+            local_usage: local.usage,
+            local_budget: local.budget,
         }
     }
 
@@ -581,10 +581,7 @@ impl WindowBackend {
     }
 
     fn pressure(&self) -> crate::hal::budget::Pressure {
-        pressure(self.memory_budget().unwrap_or(MemoryBudget {
-            budget: 0,
-            usage: 0,
-        }))
+        pressure(self.memory_budget())
     }
 
     pub fn surface_extent(&self, surface: SurfaceId) -> Option<Extent> {

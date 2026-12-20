@@ -501,13 +501,20 @@ impl WindowHandle {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(target_vendor = "apple")]
     fn service_budget(&self) -> bool {
         let mut backend = self.hub.backend.borrow_mut();
         backend.service_budget();
         backend.memory_budget().is_some_and(|budget| {
             gpu::hal::budget::pressure(budget) == gpu::hal::budget::Pressure::Hard
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn service_budget(&self) -> bool {
+        let mut backend = self.hub.backend.borrow_mut();
+        backend.service_budget();
+        gpu::hal::budget::pressure(backend.memory_budget()) == gpu::hal::budget::Pressure::Hard
     }
 
     fn finish_startup(&self) {

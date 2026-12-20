@@ -15,6 +15,12 @@ use crate::pipelines::{Pipeline, Pipelines, Program};
 use crate::pool::Transients;
 use crate::stream::{Growth, Rings, Slot, Staging};
 
+#[derive(Clone, Copy)]
+pub struct Gpu<'a> {
+    pub device: &'a wgpu::Device,
+    pub queue: &'a wgpu::Queue,
+}
+
 pub struct Encoder {
     pub pipelines: Pipelines,
     transients: Transients,
@@ -38,12 +44,12 @@ impl Encoder {
 
     pub fn encode(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        Gpu { device, queue }: Gpu<'_>,
         encoder: &mut wgpu::CommandEncoder,
         surface: &Image,
         persistent: &HashMap<TextureHandle, Image>,
         plan: &FramePlan,
+        repaint: Option<[u32; 4]>,
     ) -> Result<(), GpuError> {
         self.staging.reset();
         let transient = self.transients.lease(device, &plan.textures);
@@ -61,6 +67,7 @@ impl Encoder {
             ops: Vec::new(),
             active: None,
             pending_clear: Some(plan.clear),
+            repaint,
         }
         .record(plan);
         let ops = match recorded {
@@ -77,44 +84,6 @@ impl Encoder {
         self.groups.finish_frame();
         self.transients.restore(transient);
         Ok(())
-    }
-
-    pub fn blit(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        source: &Image,
-        output: &Image,
-    ) {
-        self.staging.reset();
-        let pipeline = self.pipelines.builtin(device, Program::Copy, output.format);
-        let uniform = self.staging.uniform(&packing::uniform(
-            source.extent,
-            source.extent,
-            1.0,
-            [0.0; 4],
-            [0.0; 4],
-            None,
-        ));
-        let draw = Draw::new(
-            &pipeline,
-            &self.pipelines.sampler,
-            &self.dummy,
-            &[source],
-            uniform,
-            Geometry::Fullscreen,
-            full(output.extent),
-        );
-        let ops = vec![Op::Render(Batch {
-            target: output.clone(),
-            load: Load::Clear(wgpu::Color::TRANSPARENT),
-            draws: vec![draw],
-        })];
-        if self.rings.upload(device, queue, &self.staging) == Growth::Replaced {
-            self.groups.invalidate();
-        }
-        submit(device, encoder, &self.rings, &mut self.groups, ops);
     }
 }
 
@@ -226,6 +195,7 @@ struct Recorder<'a> {
     ops: Vec<Op>,
     active: Option<Batch>,
     pending_clear: Option<Oklch>,
+    repaint: Option<[u32; 4]>,
 }
 
 impl Recorder<'_> {
@@ -564,9 +534,20 @@ impl Recorder<'_> {
         if target == TextureRef::Surface {
             self.settle_surface();
         }
-        if extent.is_empty() {
+        let destination = [dest_origin[0], dest_origin[1], extent.width, extent.height];
+        let [x, y, width, height] = match (target, self.repaint) {
+            (TextureRef::Surface, Some(region)) => intersect(destination, region),
+            _ => destination,
+        };
+        if width == 0 || height == 0 {
             return Ok(());
         }
+        let source_origin = [
+            source_origin[0] + (x - dest_origin[0]),
+            source_origin[1] + (y - dest_origin[1]),
+        ];
+        let dest_origin = [x, y];
+        let extent = Extent::new(width, height);
         match source.format == output.format {
             true => {
                 self.flush();
@@ -626,6 +607,10 @@ impl Recorder<'_> {
             (LoadOp::DontCare, _) => Some(Load::Clear(wgpu::Color::TRANSPARENT)),
             (LoadOp::Load, _) => None,
         };
+        let (load, draws) = match (target, self.repaint) {
+            (TextureRef::Surface, Some(region)) => self.confine(output, load, draws, region),
+            _ => (load, draws),
+        };
         let continues = self
             .active
             .as_ref()
@@ -671,11 +656,48 @@ impl Recorder<'_> {
     }
 
     fn clear_surface(&mut self, color: Oklch) {
-        self.ops.push(Op::Render(Batch {
-            target: self.textures.surface.clone(),
-            load: Load::Clear(rgba(color)),
-            draws: Vec::new(),
-        }));
+        let surface = self.textures.surface.clone();
+        let batch = match self.repaint {
+            None => Batch {
+                target: surface,
+                load: Load::Clear(rgba(color)),
+                draws: Vec::new(),
+            },
+            Some(region) => Batch {
+                draws: vec![self.clear_draw(&surface, color.to_gpu(), region)],
+                target: surface,
+                load: Load::Keep,
+            },
+        };
+        self.ops.push(Op::Render(batch));
+    }
+
+    fn confine(
+        &mut self,
+        output: &Image,
+        load: Option<Load>,
+        draws: Vec<Draw>,
+        region: [u32; 4],
+    ) -> (Option<Load>, Vec<Draw>) {
+        let mut confined: Vec<Draw> = draws
+            .into_iter()
+            .filter_map(|mut draw| {
+                draw.scissor = intersect(draw.scissor, region);
+                (!is_empty(draw.scissor)).then_some(draw)
+            })
+            .collect();
+        match load {
+            Some(Load::Clear(color)) => {
+                let color = [color.r, color.g, color.b, color.a].map(|channel| channel as f32);
+                confined.insert(0, self.clear_draw(output, color, region));
+                (None, confined)
+            }
+            Some(Load::Keep) | None => (load, confined),
+        }
+    }
+
+    fn clear_draw(&mut self, output: &Image, color: [f32; 4], region: [u32; 4]) -> Draw {
+        self.fullscreen(Program::Clear, output, &[], &color, region)
     }
 
     fn flush(&mut self) {
@@ -761,6 +783,19 @@ fn submit(
 
 fn full(extent: Extent) -> [u32; 4] {
     [0, 0, extent.width, extent.height]
+}
+
+fn intersect([x, y, width, height]: [u32; 4], [rx, ry, rwidth, rheight]: [u32; 4]) -> [u32; 4] {
+    let left = x.max(rx);
+    let top = y.max(ry);
+    let right = (x + width).min(rx + rwidth);
+    let bottom = (y + height).min(ry + rheight);
+    [
+        left,
+        top,
+        right.saturating_sub(left),
+        bottom.saturating_sub(top),
+    ]
 }
 
 fn is_empty([_, _, width, height]: [u32; 4]) -> bool {

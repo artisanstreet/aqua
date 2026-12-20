@@ -3,6 +3,7 @@ use aqua_protocol::{GpuError, SurfaceId, SurfacePixels};
 
 use crate::image::{copy, size};
 use crate::link::Operation;
+use crate::surface::{Retained, Unpresented};
 use crate::WebGpu;
 
 const ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
@@ -35,13 +36,22 @@ impl Order {
 impl WebGpu {
     pub async fn read_pixels(&mut self, surface: SurfaceId) -> Result<SurfacePixels, GpuError> {
         self.healthy()?;
-        let image = self
+        let entry = self
             .surfaces
             .get(&surface)
             .ok_or(GpuError::UnknownSurface(surface))?;
-        let order = Order::of(image.format)?;
-        let extent = image.extent;
-        let texture = image.texture.clone();
+        let shown = self.canvas_id == Some(surface);
+        let texture = match (shown, &self.unpresented, entry.retained) {
+            (true, Unpresented::InCanvas(frame), _) => frame.texture.clone(),
+            (true, Unpresented::Nothing, Retained::Stale) => {
+                return Err(GpuError::Unsupported(
+                    "reading back a canvas frame after it was presented straight to the canvas",
+                ));
+            }
+            _ => entry.image.texture.clone(),
+        };
+        let order = Order::of(texture.format())?;
+        let extent = entry.image.extent;
         let row = (extent.width * 4).next_multiple_of(ROW_ALIGNMENT);
         let scope = self.shared.scope(&self.device);
         let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {

@@ -9,8 +9,11 @@ mod pipelines;
 mod pool;
 mod readback;
 mod stream;
+mod surface;
 
 use std::collections::HashMap;
+
+use aqua_core::Rect;
 
 use aqua_graph::{Extent, FramePlan, TextureFormat, TextureHandle};
 use aqua_protocol::{
@@ -21,10 +24,11 @@ use aqua_protocol::{
 use web_sys::HtmlCanvasElement;
 use web_time::Instant;
 
-use crate::frame::Encoder;
-use crate::link::{Acquired, Events, Link, Operation, Replacement, Shared};
-
+use crate::frame::{Encoder, Gpu};
 use crate::image::{copy, size, Image};
+use crate::link::{Acquired, Events, Link, Operation, Replacement, Shared};
+use crate::surface::{Paint, Repaint, Retained, Surface, Unpresented};
+
 pub use crate::link::DeviceEvent;
 
 fn format(format: TextureFormat) -> wgpu::TextureFormat {
@@ -56,7 +60,8 @@ pub struct WebGpu {
     canvas: wgpu::Surface<'static>,
     canvas_id: Option<SurfaceId>,
     config: wgpu::SurfaceConfiguration,
-    surfaces: HashMap<SurfaceId, Image>,
+    unpresented: Unpresented,
+    surfaces: HashMap<SurfaceId, Surface>,
     textures: HashMap<TextureHandle, Image>,
     next_surface: u32,
     encoder: Encoder,
@@ -103,6 +108,13 @@ impl WebGpu {
         let config = canvas
             .get_default_config(&adapter, 1, 1)
             .ok_or_else(|| failure("the WebGPU canvas offers no compatible format"))?;
+        let config = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            ..config
+        };
         let (shared, events) = Shared::new(instance, blending);
         shared.watch(&device);
         Ok(Self {
@@ -115,6 +127,7 @@ impl WebGpu {
             canvas,
             canvas_id: None,
             config,
+            unpresented: Unpresented::Nothing,
             surfaces: HashMap::new(),
             textures: HashMap::new(),
             next_surface: 1,
@@ -125,10 +138,24 @@ impl WebGpu {
         if self.canvas_id.is_some() {
             return Err(GpuError::Unsupported("a second canvas surface"));
         }
-        let id = self.create_surface(SurfaceTarget::Offscreen(extent))?;
+        let id = self.insert_surface(extent, self.config.format)?;
         self.canvas_id = Some(id);
         self.configure(extent);
         Ok(id)
+    }
+
+    pub fn repaint_bounds(&self, surface: SurfaceId, damage: &[Rect]) -> Option<Rect> {
+        let entry = self.surfaces.get(&surface)?;
+        surface::bounds(damage, entry.retained, entry.image.extent)
+    }
+
+    pub fn execute_damaged(
+        &mut self,
+        plan: &FramePlan,
+        inputs: &FrameInputs,
+        damage: &[Rect],
+    ) -> Result<FrameReport, GpuError> {
+        self.run(plan, inputs, Paint::Damaged(damage))
     }
 
     pub async fn device_event(&self) -> DeviceEvent {
@@ -143,6 +170,7 @@ impl WebGpu {
     }
 
     fn configure(&mut self, extent: Extent) {
+        self.unpresented = Unpresented::Nothing;
         self.config.width = extent.width;
         self.config.height = extent.height;
         self.canvas.configure(&self.device, &self.config);
@@ -187,13 +215,14 @@ impl WebGpu {
         self.scoped(Operation::Recover, |gpu| {
             gpu.encoder = Encoder::new(&gpu.device);
             gpu.textures.clear();
-            for image in gpu.surfaces.values_mut() {
-                *image = Image::new(&gpu.device, image.extent, image.format);
+            gpu.unpresented = Unpresented::Nothing;
+            for entry in gpu.surfaces.values_mut() {
+                *entry = Surface::new(&gpu.device, entry.image.extent, entry.image.format);
             }
             if let Some(extent) = gpu
                 .canvas_id
                 .and_then(|id| gpu.surfaces.get(&id))
-                .map(|image| image.extent)
+                .map(|entry| entry.image.extent)
             {
                 gpu.configure(extent);
             }
@@ -223,44 +252,11 @@ impl GpuBackend for WebGpu {
         let SurfaceTarget::Offscreen(extent) = target else {
             return Err(GpuError::Unsupported("native window handle in the browser"));
         };
-        if !self.check_extent(extent) {
-            return Err(GpuError::Unsupported(
-                "a WebGPU surface that is empty or beyond the device's texture limit",
-            ));
-        }
-        let id = SurfaceId(self.next_surface);
-        self.next_surface = self
-            .next_surface
-            .checked_add(1)
-            .expect("invariant: surface id space");
-        self.scoped(Operation::CreateSurface, |gpu| {
-            let image = Image::new(&gpu.device, extent, wgpu::TextureFormat::Rgba8Unorm);
-            gpu.surfaces.insert(id, image);
-            Ok(id)
-        })
+        self.insert_surface(extent, wgpu::TextureFormat::Rgba8Unorm)
     }
 
     fn resize_surface(&mut self, id: SurfaceId, extent: Extent) -> Result<(), GpuError> {
-        self.healthy()?;
-        if !self.check_extent(extent) {
-            return Err(failure(format!(
-                "resize surface {} to {}x{}, beyond the device's texture limit of {}",
-                id.0, extent.width, extent.height, self.capabilities.max_texture_extent
-            )));
-        }
-        let current = self.surfaces.get(&id).ok_or(GpuError::UnknownSurface(id))?;
-        if current.extent == extent {
-            return Ok(());
-        }
-        let format = current.format;
-        self.scoped(Operation::ResizeSurface(id), |gpu| {
-            gpu.surfaces
-                .insert(id, Image::new(&gpu.device, extent, format));
-            if gpu.canvas_id == Some(id) {
-                gpu.configure(extent);
-            }
-            Ok(())
-        })
+        self.resize(id, extent)
     }
 
     fn destroy_surface(&mut self, id: SurfaceId) -> Result<(), GpuError> {
@@ -269,6 +265,7 @@ impl GpuBackend for WebGpu {
             .ok_or(GpuError::UnknownSurface(id))?;
         if self.canvas_id == Some(id) {
             self.canvas_id = None;
+            self.unpresented = Unpresented::Nothing;
         }
         Ok(())
     }
@@ -278,20 +275,7 @@ impl GpuBackend for WebGpu {
     }
 
     fn execute(&mut self, plan: &FramePlan, inputs: &FrameInputs) -> Result<FrameReport, GpuError> {
-        self.healthy()?;
-        aqua_graph::validate(plan)?;
-        if plan
-            .textures
-            .iter()
-            .any(|texture| !self.check_extent(texture.extent))
-        {
-            return Err(GpuError::Unsupported(
-                "a transient texture that is empty or beyond the device's texture limit",
-            ));
-        }
-        self.scoped(Operation::Execute(inputs.surface), |gpu| {
-            gpu.encode(plan, inputs.surface)
-        })
+        self.run(plan, inputs, Paint::Everything)
     }
 
     fn present(&mut self, id: SurfaceId, _hint: PresentHint) -> Result<PresentTimes, GpuError> {
@@ -339,6 +323,78 @@ impl GpuBackend for WebGpu {
 }
 
 impl WebGpu {
+    fn insert_surface(
+        &mut self,
+        extent: Extent,
+        format: wgpu::TextureFormat,
+    ) -> Result<SurfaceId, GpuError> {
+        self.healthy()?;
+        if !self.check_extent(extent) {
+            return Err(GpuError::Unsupported(
+                "a WebGPU surface that is empty or beyond the device's texture limit",
+            ));
+        }
+        let id = SurfaceId(self.next_surface);
+        self.next_surface = self
+            .next_surface
+            .checked_add(1)
+            .expect("invariant: surface id space");
+        self.scoped(Operation::CreateSurface, |gpu| {
+            let entry = Surface::new(&gpu.device, extent, format);
+            gpu.surfaces.insert(id, entry);
+            Ok(id)
+        })
+    }
+
+    fn resize(&mut self, id: SurfaceId, extent: Extent) -> Result<(), GpuError> {
+        self.healthy()?;
+        if !self.check_extent(extent) {
+            return Err(failure(format!(
+                "resize surface {} to {}x{}, beyond the device's texture limit of {}",
+                id.0, extent.width, extent.height, self.capabilities.max_texture_extent
+            )));
+        }
+        let current = &self
+            .surfaces
+            .get(&id)
+            .ok_or(GpuError::UnknownSurface(id))?
+            .image;
+        if current.extent == extent {
+            return Ok(());
+        }
+        let format = current.format;
+        self.scoped(Operation::ResizeSurface(id), |gpu| {
+            gpu.surfaces
+                .insert(id, Surface::new(&gpu.device, extent, format));
+            if gpu.canvas_id == Some(id) {
+                gpu.configure(extent);
+            }
+            Ok(())
+        })
+    }
+
+    fn run(
+        &mut self,
+        plan: &FramePlan,
+        inputs: &FrameInputs,
+        paint: Paint<'_>,
+    ) -> Result<FrameReport, GpuError> {
+        self.healthy()?;
+        aqua_graph::validate(plan)?;
+        if plan
+            .textures
+            .iter()
+            .any(|texture| !self.check_extent(texture.extent))
+        {
+            return Err(GpuError::Unsupported(
+                "a transient texture that is empty or beyond the device's texture limit",
+            ));
+        }
+        self.scoped(Operation::Execute(inputs.surface), |gpu| {
+            gpu.encode(plan, inputs.surface, paint)
+        })
+    }
+
     fn apply(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         for upload in batch.textures {
             let handle = upload.handle;
@@ -393,47 +449,97 @@ impl WebGpu {
         Ok(())
     }
 
-    fn encode(&mut self, plan: &FramePlan, id: SurfaceId) -> Result<FrameReport, GpuError> {
-        let surface = self.surfaces.get(&id).ok_or(GpuError::UnknownSurface(id))?;
-        if plan.extent != surface.extent {
+    fn encode(
+        &mut self,
+        plan: &FramePlan,
+        id: SurfaceId,
+        paint: Paint<'_>,
+    ) -> Result<FrameReport, GpuError> {
+        let entry = self.surfaces.get(&id).ok_or(GpuError::UnknownSurface(id))?;
+        let extent = entry.image.extent;
+        if plan.extent != extent {
             return Err(GpuError::ExtentMismatch {
                 plan: plan.extent,
-                surface: surface.extent,
+                surface: extent,
             });
         }
+        let retained = entry.retained;
+        let image = entry.image.clone();
         let started = Instant::now();
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        self.encoder.encode(
-            &self.device,
-            &self.queue,
-            &mut encoder,
-            surface,
-            &self.textures,
-            plan,
-        )?;
-        self.queue.submit([encoder.finish()]);
+        let repaint = Repaint::plan(paint, retained, plan);
+        let direct = self.canvas_id == Some(id) && matches!(paint, Paint::Everything);
+        let (target, unpresented) = match direct {
+            true => {
+                self.unpresented = Unpresented::Nothing;
+                let texture = self.acquire(id)?;
+                (
+                    Image::wrap(texture.texture.clone(), extent),
+                    Unpresented::InCanvas(texture),
+                )
+            }
+            false => (image, Unpresented::InSurface),
+        };
+        if repaint != Repaint::Nothing {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.encoder.encode(
+                Gpu {
+                    device: &self.device,
+                    queue: &self.queue,
+                },
+                &mut encoder,
+                &target,
+                &self.textures,
+                plan,
+                repaint.scissor(),
+            )?;
+            self.queue.submit([encoder.finish()]);
+        }
+        let entry = self
+            .surfaces
+            .get_mut(&id)
+            .expect("invariant: the surface being encoded stays registered");
+        entry.retained = match direct {
+            true => Retained::Stale,
+            false => Retained::Current,
+        };
+        if self.canvas_id == Some(id) {
+            self.unpresented = unpresented;
+        }
         Ok(FrameReport::from_plan(plan, started.elapsed()))
     }
 
+    fn acquire(&self, id: SurfaceId) -> Result<wgpu::SurfaceTexture, GpuError> {
+        match self.canvas.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(texture)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => Ok(texture),
+            status => Err(failure(format!(
+                "acquire the WebGPU canvas texture for surface {}: {status:?}",
+                id.0
+            ))),
+        }
+    }
+
     fn show(&mut self, id: SurfaceId) -> Result<PresentTimes, GpuError> {
-        let surface = self.surfaces.get(&id).ok_or(GpuError::UnknownSurface(id))?;
-        if self.canvas_id == Some(id) {
-            let acquired = match self.canvas.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(texture)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
-                status => {
-                    return Err(failure(format!(
-                        "acquire the WebGPU canvas texture for surface {}: {status:?}",
-                        id.0
-                    )))
-                }
-            };
-            let output = Image::wrap(acquired.texture.clone(), surface.extent);
-            let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.encoder
-                .blit(&self.device, &self.queue, &mut encoder, surface, &output);
-            self.queue.submit([encoder.finish()]);
-            acquired.present();
+        let entry = self.surfaces.get(&id).ok_or(GpuError::UnknownSurface(id))?;
+        if self.canvas_id != Some(id) {
+            return Ok(PresentTimes::default());
+        }
+        match std::mem::replace(&mut self.unpresented, Unpresented::Nothing) {
+            Unpresented::Nothing => {}
+            Unpresented::InCanvas(texture) => texture.present(),
+            Unpresented::InSurface => {
+                let source = entry.image.texture.clone();
+                let extent = entry.image.extent;
+                let texture = self.acquire(id)?;
+                let mut encoder = self.device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_texture(
+                    copy(&source, [0, 0]),
+                    copy(&texture.texture, [0, 0]),
+                    size(extent),
+                );
+                self.queue.submit([encoder.finish()]);
+                texture.present();
+            }
         }
         Ok(PresentTimes::default())
     }

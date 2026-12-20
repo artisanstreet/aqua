@@ -21,6 +21,7 @@ pub enum Program {
     BlurDown,
     BlurUp,
     ColorMatrix,
+    Clear,
 }
 
 impl Program {
@@ -42,6 +43,7 @@ impl Program {
             Self::BlurDown => ("vs_fullscreen", "ps_blur_down"),
             Self::BlurUp => ("vs_fullscreen", "ps_blur_up"),
             Self::ColorMatrix => ("vs_fullscreen", "ps_color_matrix"),
+            Self::Clear => ("vs_clear", "ps_clear"),
         }
     }
 
@@ -63,7 +65,7 @@ impl Program {
 
     fn blend(self) -> Option<wgpu::BlendState> {
         match self {
-            Self::Copy | Self::BlurDown | Self::BlurUp | Self::ColorMatrix => None,
+            Self::Copy | Self::BlurDown | Self::BlurUp | Self::ColorMatrix | Self::Clear => None,
             Self::ReplaceErase => {
                 let component = wgpu::BlendComponent {
                     src_factor: wgpu::BlendFactor::Zero,
@@ -169,11 +171,13 @@ impl Pipelines {
             .or_insert_with(|| {
                 let (vertex, fragment) = program.entries();
                 let vertex_source = match program {
+                    Program::Clear => include_str!("clear.wgsl"),
                     Program::Subpixel | Program::Replace => source(fragment),
                     _ => source(vertex),
                 };
                 let generated;
                 let fragment_source = match program {
+                    Program::Clear => include_str!("clear.wgsl"),
                     Program::ReplaceErase | Program::ReplaceAdd => {
                         generated =
                             format!("{}\n{}", source("ps_image"), include_str!("replace.wgsl"));

@@ -13,7 +13,7 @@ use aqua_graph::{
     Blend, CustomPassSpec, Extent, ImageInstance, Linear2, Pass, PassKind, PlanLimits,
     QuadInstance, RenderGraph, ShaderId, TextureFormat, TextureRef,
 };
-use aqua_protocol::{FrameInputs, GpuBackend, SurfaceTarget, UploadBatch};
+use aqua_protocol::{FrameInputs, GpuBackend, PresentHint, SurfaceTarget, UploadBatch};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{console_log, wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::HtmlCanvasElement;
@@ -177,23 +177,34 @@ fn canvas() -> HtmlCanvasElement {
     canvas
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Target {
+    Offscreen,
+    Canvas,
+}
+
 #[wasm_bindgen_test]
 async fn every_shared_case_matches_the_reference() {
-    suite(Blending::DualSourceWhereAvailable).await;
+    suite(Blending::DualSourceWhereAvailable, Target::Offscreen).await;
 }
 
 #[wasm_bindgen_test]
 async fn every_shared_case_matches_the_reference_without_dual_source_blending() {
-    suite(Blending::SingleSource).await;
+    suite(Blending::SingleSource, Target::Offscreen).await;
 }
 
-async fn suite(blending: Blending) {
+#[wasm_bindgen_test]
+async fn every_shared_case_matches_the_reference_when_drawn_straight_into_the_canvas() {
+    suite(Blending::DualSourceWhereAvailable, Target::Canvas).await;
+}
+
+async fn suite(blending: Blending, target: Target) {
     let mut gpu = WebGpu::with_blending(canvas(), blending)
         .await
         .expect("browser WebGPU");
     let capabilities = gpu.capabilities().clone();
     console_log!(
-        "{blending:?}: adapter {:?} on {}",
+        "{blending:?} {target:?}: adapter {:?} on {}",
         capabilities.adapter,
         capabilities.backend
     );
@@ -204,6 +215,7 @@ async fn suite(blending: Blending) {
         ..SuiteConfig::default()
     };
     let mut surfaces = HashMap::new();
+    let mut shown = None;
     let mut failures = Vec::new();
     let mut compared = 0;
     let cases = all_cases(&config)
@@ -222,13 +234,25 @@ async fn suite(blending: Blending) {
             .render_case(&case)
             .unwrap_or_else(|error| panic!("{}: reference: {error}", case.name));
         let extent = case.plan.extent;
-        let surface = match surfaces.get(&(extent.width, extent.height)) {
-            Some(surface) => *surface,
-            None => {
-                let surface = gpu
-                    .create_surface(SurfaceTarget::Offscreen(extent))
-                    .expect("create an offscreen surface");
-                surfaces.insert((extent.width, extent.height), surface);
+        let surface = match (target, shown) {
+            (Target::Offscreen, _) => match surfaces.get(&(extent.width, extent.height)) {
+                Some(surface) => *surface,
+                None => {
+                    let surface = gpu
+                        .create_surface(SurfaceTarget::Offscreen(extent))
+                        .expect("create an offscreen surface");
+                    surfaces.insert((extent.width, extent.height), surface);
+                    surface
+                }
+            },
+            (Target::Canvas, None) => {
+                let surface = gpu.attach_canvas(extent).expect("attach the canvas");
+                shown = Some(surface);
+                surface
+            }
+            (Target::Canvas, Some(surface)) => {
+                gpu.resize_surface(surface, extent)
+                    .expect("resize the canvas");
                 surface
             }
         };
@@ -239,6 +263,10 @@ async fn suite(blending: Blending) {
             Ok(_) => gpu.read_pixels(surface).await,
             Err(error) => Err(error),
         };
+        if let Target::Canvas = target {
+            gpu.present(surface, PresentHint::Vsync)
+                .unwrap_or_else(|error| panic!("{}: present the canvas: {error}", case.name));
+        }
         let actual = match rendered {
             Ok(actual) => actual,
             Err(error) => {
@@ -266,7 +294,7 @@ async fn suite(blending: Blending) {
         }
     }
     console_log!(
-        "{blending:?}: compared {compared} cases, {} failures",
+        "{blending:?} {target:?}: compared {compared} cases, {} failures",
         failures.len()
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));

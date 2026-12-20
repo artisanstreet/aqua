@@ -110,11 +110,10 @@ fn bridge_stays_dormant_until_a_client_activates_then_wakes_for_every_inbound_ev
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
     let mut activation = BridgeActivationHandler::new(bridge.clone());
-    assert!(activation.request_initial_tree().is_none());
+    let snapshot = activation.request_initial_tree().unwrap();
     assert_eq!(bridge.connection(), Connection::Connected);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
-
-    let snapshot = bridge.snapshot(&update).unwrap();
+    assert!(bridge.snapshot(&update).is_none());
     bridge.native_action(&selection_request(
         owner(0),
         snapshot.nodes[0].1.children()[0],
@@ -131,6 +130,62 @@ fn bridge_stays_dormant_until_a_client_activates_then_wakes_for_every_inbound_ev
         }
     ));
     assert!(bridge.drain_actions().is_empty());
+}
+
+#[test]
+fn a_first_client_waits_for_the_runtime_and_gets_the_whole_tree_on_the_next_snapshot() {
+    use accesskit::ActivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let update = AccessTreeUpdate {
+        root: owner(0),
+        focus: owner(0),
+        nodes: vec![text_node(0)],
+    };
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    assert!(activation.request_initial_tree().is_none());
+    assert_eq!(bridge.connection(), Connection::Connected);
+    let full = bridge.snapshot(&update).unwrap();
+    assert_eq!(
+        full.tree.map(|tree| tree.root),
+        Some(pack_node_id(owner(0)))
+    );
+    assert!(full.nodes.len() > 1);
+}
+
+#[test]
+fn a_returning_client_gets_the_last_tree_at_once_unless_it_changed_while_away() {
+    use accesskit::{ActivationHandler, DeactivationHandler};
+    use aqua_a11y::BridgeDeactivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    let mut deactivation = BridgeDeactivationHandler::new(bridge.clone());
+    let mut update = AccessTreeUpdate {
+        root: owner(0),
+        focus: owner(0),
+        nodes: vec![text_node(0)],
+    };
+    assert!(activation.request_initial_tree().is_none());
+    let full = bridge.snapshot(&update).unwrap();
+    deactivation.deactivate_accessibility();
+
+    let initial = activation.request_initial_tree().unwrap();
+    assert_eq!(initial.nodes, full.nodes);
+    assert_eq!(initial.focus, full.focus);
+    assert!(bridge.snapshot(&update).is_none());
+
+    deactivation.deactivate_accessibility();
+    bridge.missed_change();
+    assert!(activation.request_initial_tree().is_none());
+    update.nodes[0].semantic.label = "Renamed while away".to_owned();
+    let current = bridge.snapshot(&update).unwrap();
+    let root = current
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == pack_node_id(owner(0)))
+        .unwrap();
+    assert_eq!(root.1.label(), Some("Renamed while away"));
 }
 
 #[test]

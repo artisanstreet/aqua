@@ -147,6 +147,10 @@ impl AccessSink for UiaSink {
         u64::from(self.adapter.connection() == Connection::Connected)
     }
 
+    fn missed_change(&mut self) {
+        self.adapter.missed_change();
+    }
+
     fn apply(&mut self, update: &AccessTreeUpdate) {
         let started = std::time::Instant::now();
         let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Build);

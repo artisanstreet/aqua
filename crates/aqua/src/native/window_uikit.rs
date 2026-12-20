@@ -133,6 +133,10 @@ impl AccessSink for AccessAdapterSink {
         self.adapter.epoch()
     }
 
+    fn missed_change(&mut self) {
+        self.adapter.missed_change();
+    }
+
     fn apply(&mut self, update: &AccessTreeUpdate) {
         if let Some(inspector) = &self.inspector {
             super::inspector::publish_tree(inspector, update);

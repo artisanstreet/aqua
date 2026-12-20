@@ -190,6 +190,10 @@ impl AccessSink for AtspiSink {
         self.adapter.epoch()
     }
 
+    fn missed_change(&mut self) {
+        self.adapter.missed_change();
+    }
+
     fn apply(&mut self, update: &AccessTreeUpdate) {
         let started = std::time::Instant::now();
         let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Build);

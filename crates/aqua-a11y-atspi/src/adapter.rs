@@ -27,6 +27,10 @@ impl AtspiAdapter {
         self.bridge.connection()
     }
 
+    pub fn missed_change(&self) {
+        self.bridge.missed_change();
+    }
+
     pub fn epoch(&self) -> u64 {
         self.bridge.epoch()
     }

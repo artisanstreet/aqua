@@ -352,10 +352,12 @@ mod linux {
         fn publish(&mut self, client: &Client, update: &AccessTreeUpdate) {
             let mut added = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
             self.adapter.apply(update);
-            wait_for(&mut added, "the window being added", |message| {
-                signal_path(message) == ROOT && signal_kind(message).starts_with("add")
-            });
+            wait_for(&mut added, "the window being added", window_added);
         }
+    }
+
+    fn window_added(message: &Message) -> bool {
+        signal_path(message) == ROOT && signal_kind(message).starts_with("add")
     }
 
     fn id(index: u32) -> NodeId {
@@ -433,12 +435,14 @@ mod linux {
         assert_eq!(attached.adapter.epoch(), 0);
         assert!(!client.applications().contains(&executable_name()));
 
+        let mut added = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
         client.enable(true);
         attached.woken("an assistive client connects");
         assert_eq!(attached.adapter.connection(), Connection::Connected);
         assert_eq!(attached.adapter.epoch(), 1);
-        attached.publish(client, &update);
+        wait_for(&mut added, "the window it last published", window_added);
         assert_eq!(client.role(&client.window("Gate")), FRAME);
+        attached.adapter.apply(&update);
         assert_eq!(attached.wakes(), 1);
     }
 
@@ -520,12 +524,14 @@ mod linux {
         client.enable(false);
         attached.woken("the assistive client leaves");
         assert_eq!(attached.adapter.connection(), Connection::Dormant);
+        let mut added = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
         client.enable(true);
         attached.woken("the assistive client returns");
         assert_eq!(attached.adapter.connection(), Connection::Connected);
         assert_eq!(attached.adapter.epoch(), epoch + 1);
-        attached.publish(client, &update);
+        wait_for(&mut added, "the window it had before leaving", window_added);
         client.descendant(&client.window("Return"), "Save");
+        attached.adapter.apply(&update);
         assert_eq!(attached.wakes(), 3);
     }
 

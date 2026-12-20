@@ -1,6 +1,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
+use aqua_core::Rect;
 use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
@@ -12,12 +14,14 @@ use crate::native_window::NativeWindow;
 
 pub(super) struct Surface {
     pub(super) viewport: Cell<Viewport>,
+    pub(super) refresh: Cell<Option<Duration>>,
 }
 
 impl Surface {
-    pub(super) fn new(viewport: Viewport) -> Self {
+    pub(super) fn new(viewport: Viewport, refresh: Option<Duration>) -> Self {
         Self {
             viewport: Cell::new(viewport),
+            refresh: Cell::new(refresh),
         }
     }
 }
@@ -59,6 +63,29 @@ impl BrowserWindow {
         };
         window.publish_title();
         window
+    }
+
+    fn describe_display(&self) -> Result<DisplayInfo, wasm_bindgen::JsValue> {
+        let screen = self.browser.screen()?;
+        let ratio = self.browser.device_pixel_ratio();
+        let physical = |x: i32, y: i32, width: i32, height: i32| Rect {
+            x: (f64::from(x) * ratio) as f32,
+            y: (f64::from(y) * ratio) as f32,
+            w: (f64::from(width) * ratio) as f32,
+            h: (f64::from(height) * ratio) as f32,
+        };
+        Ok(DisplayInfo {
+            name: None,
+            physical_bounds: physical(0, 0, screen.width()?, screen.height()?),
+            physical_work_area: physical(
+                screen.avail_left()?,
+                screen.avail_top()?,
+                screen.avail_width()?,
+                screen.avail_height()?,
+            ),
+            scale_factor: ratio,
+            refresh: self.surface.refresh.get(),
+        })
     }
 
     fn publish_title(&self) {
@@ -147,7 +174,13 @@ impl NativeWindow for BrowserWindow {
     }
 
     fn display(&self) -> Option<DisplayInfo> {
-        None
+        match self.describe_display() {
+            Ok(display) => Some(display),
+            Err(error) => {
+                web_sys::console::warn_1(&error);
+                None
+            }
+        }
     }
 
     fn set_badge(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {

@@ -1988,10 +1988,8 @@ impl Aqua {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn render_browser_frame(&self) {
-        if let Some(service) = &self.render_service {
-            service.frame();
-        }
+    pub(crate) fn render_browser_frame(&self) -> Option<WallInstant> {
+        self.render_service.as_ref().and_then(RenderService::frame)
     }
 
     pub fn draw_ready(&mut self, app: &mut impl Application, now: Instant) {

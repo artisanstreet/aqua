@@ -126,10 +126,11 @@ impl RenderService {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn frame(&self) {
+    pub fn frame(&self) -> Option<WallInstant> {
         let mut slots = self.slots.borrow_mut();
-        if !apply_controls(&self.shared, &mut slots) {
-            tick_slots(&mut slots, WallInstant::now());
+        match apply_controls(&self.shared, &mut slots) {
+            true => None,
+            false => tick_slots(&mut slots, WallInstant::now()),
         }
     }
 

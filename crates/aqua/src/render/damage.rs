@@ -144,21 +144,31 @@ fn push_blur(
         .into_iter()
         .fold(blur.bounds, transformed)
         .inflate(BLUR_EDGE_PAD);
-    let clips: Vec<Rect> = clips.collect();
+    let within = clips.reduce(Rect::intersect);
+    let shown = within.map_or(bounds, |within| bounds.intersect(within));
+    if shown.is_empty() {
+        return;
+    }
     let upright = worlds
         .iter()
         .all(|world| world.is_axis_aligned() && world.a == world.d);
     let scale: f32 = worlds.iter().map(|world| world.a.abs()).product();
-    list.push(match blur.local_radius {
-        Some(radius) if clips.is_empty() && upright => BlurZone::Local {
-            bounds,
-            radius: radius * scale,
+    let radius = blur.radius * scale;
+    push_unique(
+        list,
+        match (blur.sampling, within) {
+            (Sampling::Backdrop, _) if upright => BlurZone::Local {
+                bounds: shown,
+                radius,
+            },
+            (Sampling::Backdrop | Sampling::Shaped, Some(within)) => BlurZone::Sampled {
+                bounds: shown,
+                radius,
+                within,
+            },
+            _ => BlurZone::Whole(shown),
         },
-        _ => BlurZone::Whole(bounds),
-    });
-    for clip in clips {
-        push_unique(list, BlurZone::Whole(clip));
-    }
+    );
 }
 
 fn flatten_blurs(
@@ -376,25 +386,40 @@ impl CachedTraits {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Sampling {
+    Backdrop,
+    Shaped,
+    Content,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Blurred {
     bounds: Rect,
-    local_radius: Option<f32>,
+    radius: f32,
+    sampling: Sampling,
 }
 
 fn blurred(item: &DisplayItem) -> Option<Blurred> {
     match item {
         DisplayItem::BackdropBlur { bounds, radius } => Some(Blurred {
             bounds: *bounds,
-            local_radius: Some(*radius),
+            radius: *radius,
+            sampling: Sampling::Backdrop,
         }),
-        DisplayItem::BackdropBlurRounded { bounds, .. }
+        DisplayItem::BackdropBlurRounded { bounds, radius, .. }
         | DisplayItem::BackdropBlurPath {
             transformed_window_logical_bounds: bounds,
+            radius,
             ..
-        }
-        | DisplayItem::PushContentBlur { bounds, .. } => Some(Blurred {
+        } => Some(Blurred {
             bounds: *bounds,
-            local_radius: None,
+            radius: *radius,
+            sampling: Sampling::Shaped,
+        }),
+        DisplayItem::PushContentBlur { bounds, radius } => Some(Blurred {
+            bounds: *bounds,
+            radius: *radius,
+            sampling: Sampling::Content,
         }),
         _ => None,
     }
@@ -460,7 +485,7 @@ pub(super) fn transformed(rect: Rect, transform: Transform2D) -> Rect {
 struct Space {
     base: Transform2D,
     worlds: Vec<Transform2D>,
-    clips: Vec<Option<Rect>>,
+    clips: Vec<Rect>,
 }
 
 impl Space {
@@ -490,16 +515,13 @@ impl Space {
             DisplayItem::PopTransform => {
                 self.worlds.pop();
             }
-            DisplayItem::PushClip { bounds, radius } => {
-                let placed = (*radius > 0.0).then(|| self.place(*bounds));
+            DisplayItem::PushClip { bounds, .. }
+            | DisplayItem::PushRoundedClip { bounds, .. }
+            | DisplayItem::PushPathClip { bounds, .. }
+            | DisplayItem::PushContentMask { bounds } => {
+                let placed = self.place(*bounds);
                 self.clips.push(placed);
             }
-            DisplayItem::PushRoundedClip { bounds, .. }
-            | DisplayItem::PushPathClip { bounds, .. } => {
-                let placed = self.place(*bounds);
-                self.clips.push(Some(placed));
-            }
-            DisplayItem::PushContentMask { .. } => self.clips.push(None),
             DisplayItem::PopClip => {
                 self.clips.pop();
             }
@@ -550,7 +572,7 @@ fn eval_node_trait(item: &DisplayItem, env: &ScopeEnv, ink: &mut InkCache<'_>) -
             let mut painted = Space {
                 base: env.world,
                 worlds: Vec::new(),
-                clips: env.clips.iter().copied().map(Some).collect(),
+                clips: env.clips.to_vec(),
             };
             for child in &output {
                 if painted.enter(child) {
@@ -561,7 +583,7 @@ fn eval_node_trait(item: &DisplayItem, env: &ScopeEnv, ink: &mut InkCache<'_>) -
                         &mut out.blurs,
                         blur,
                         [painted.local(), painted.base],
-                        painted.clips.iter().flatten().copied(),
+                        painted.clips.iter().copied(),
                     );
                 }
             }
@@ -689,7 +711,7 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
             None => {
                 let env = ScopeEnv {
                     world: space.local(),
-                    clips: space.clips.iter().flatten().copied().collect(),
+                    clips: space.clips.iter().copied().collect(),
                     pulse: match pulses.as_slice() {
                         [] => PulseContext::None,
                         [only] => PulseContext::Single(*only),
@@ -798,7 +820,12 @@ impl DamagePlanner {
             .copied()
             .collect();
         self.staged_lifted = Some(last.lifted.to_vec());
-        let unchanged = last.settled
+        let settled = last.settled
+            && self
+                .committed
+                .as_ref()
+                .is_some_and(|committed| !committed.awaits_text());
+        let unchanged = settled
             && self.committed.is_some()
             && self.viewport == Some(viewport)
             && self.committed_revision == Some(revision);
@@ -817,7 +844,7 @@ impl DamagePlanner {
             );
         }
 
-        if last.settled
+        if settled
             && self.viewport == Some(viewport)
             && let Some(before) = self.committed.as_ref()
             && let Some(committed_rev) = self.committed_revision

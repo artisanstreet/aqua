@@ -7,15 +7,15 @@ const MAX_LOCAL_ZONES: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum BlurZone {
     Whole(Rect),
-    Local { bounds: Rect, radius: f32 },
-}
-
-impl BlurZone {
-    fn bounds(self) -> Rect {
-        match self {
-            BlurZone::Whole(bounds) | BlurZone::Local { bounds, .. } => bounds,
-        }
-    }
+    Local {
+        bounds: Rect,
+        radius: f32,
+    },
+    Sampled {
+        bounds: Rect,
+        radius: f32,
+        within: Rect,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -55,16 +55,27 @@ impl DeviceZones {
         let mut whole = Vec::new();
         let mut local = Vec::new();
         for zone in zones {
-            let bounds = placed(zone.bounds());
-            match zone {
+            let (bounds, reach_of) = match *zone {
+                BlurZone::Whole(bounds) => (placed(bounds), None),
+                BlurZone::Local { bounds, radius } => (placed(bounds), Some(radius)),
+                BlurZone::Sampled {
+                    bounds,
+                    radius,
+                    within,
+                } => (
+                    placed(bounds)
+                        .inflate(reach(radius * scale))
+                        .intersect(placed(within)),
+                    None,
+                ),
+            };
+            match reach_of {
                 _ if bounds.is_empty() => {}
-                BlurZone::Local { radius, .. } if locals <= MAX_LOCAL_ZONES => {
-                    local.push(LocalZone {
-                        bounds,
-                        reach: reach(radius * scale),
-                    });
-                }
-                BlurZone::Local { .. } | BlurZone::Whole(_) => whole.push(bounds),
+                Some(radius) if locals <= MAX_LOCAL_ZONES => local.push(LocalZone {
+                    bounds,
+                    reach: reach(radius * scale),
+                }),
+                _ => whole.push(bounds),
             }
         }
         Self {
@@ -102,10 +113,10 @@ impl DeviceZones {
                     }
                 }
             }
-            let Some(bound) = spreading.iter().map(|seen| seen.rect).reduce(Rect::union) else {
-                break;
-            };
-            let Some(index) = waiting.iter().position(|zone| bound.overlaps(*zone)) else {
+            let Some(index) = waiting
+                .iter()
+                .position(|zone| spreading.iter().any(|seen| seen.rect.overlaps(*zone)))
+            else {
                 break;
             };
             spreading.push(Spread {

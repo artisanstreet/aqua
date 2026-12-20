@@ -47,7 +47,7 @@ fn a_repaint_over_a_backdrop_blur_draws_what_the_blur_samples_around_it() {
 }
 
 #[test]
-fn backdrop_inside_a_rounded_layer_expands_the_snapshot_cull() {
+fn a_backdrop_inside_a_rounded_clip_redraws_only_what_the_blur_samples() {
     let mut scene = Scene::new();
     let runs = SharedRuns::new();
     let mut planner = DamagePlanner::new();
@@ -73,13 +73,137 @@ fn backdrop_inside_a_rounded_layer_expands_the_snapshot_cull() {
     scene.insert(DisplayItem::PopClip);
     planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
     planner.commit();
-    let region = Rect {
-        x: 150.0,
-        y: 120.0,
+    let beside = Rect {
+        x: 60.0,
+        y: 60.0,
         w: 5.0,
         h: 5.0,
     };
-    assert_eq!(planner.repaint_bounds(region), clip);
+    assert_eq!(planner.repaint_bounds(beside), beside);
+    assert_eq!(
+        planner.repaint(beside),
+        aqua_graph::Repaint::exactly(beside)
+    );
+    let over = Rect {
+        x: 165.0,
+        y: 125.0,
+        w: 5.0,
+        h: 5.0,
+    };
+    let repaint = planner.repaint(over);
+    assert_eq!(repaint.shown, over);
+    assert_eq!(repaint.drawn, over.inflate(aqua_graph::blur::reach(2.0)));
+}
+
+#[test]
+fn a_rounded_glass_inside_a_rounded_clip_widens_damage_only_as_far_as_it_samples() {
+    let mut scene = Scene::new();
+    let runs = SharedRuns::new();
+    let mut planner = DamagePlanner::new();
+    let glass = Rect {
+        x: 160.0,
+        y: 120.0,
+        w: 40.0,
+        h: 30.0,
+    };
+    scene.insert(DisplayItem::PushRoundedClip {
+        bounds: Rect {
+            x: 20.0,
+            y: 20.0,
+            w: 360.0,
+            h: 260.0,
+        },
+        corners: aqua_core::geometry::CornerRadii::uniform(16.0),
+    });
+    scene.insert(DisplayItem::BackdropBlurRounded {
+        bounds: glass,
+        radius: 2.0,
+        corners: aqua_core::geometry::CornerRadii::uniform(6.0),
+    });
+    scene.insert(DisplayItem::PopClip);
+    planner.plan(&scene, &runs, SIZE, 1.0, LastLowering::SETTLED);
+    planner.commit();
+    let touching = Rect {
+        x: 170.0,
+        y: 125.0,
+        w: 4.0,
+        h: 4.0,
+    };
+    let expanded = planner.repaint_bounds(touching);
+    let sampled = glass.inflate(2.0 + aqua_graph::blur::reach(2.0));
+    assert!(
+        expanded.x >= sampled.x - 1.0
+            && expanded.right() <= sampled.right() + 1.0
+            && expanded.bottom() <= sampled.bottom() + 1.0,
+        "{expanded:?}"
+    );
+    assert!(
+        expanded.x <= glass.x && expanded.right() >= glass.right(),
+        "{expanded:?}"
+    );
+    let far = Rect {
+        x: 40.0,
+        y: 40.0,
+        w: 4.0,
+        h: 4.0,
+    };
+    assert_eq!(planner.repaint_bounds(far), far);
+}
+
+#[test]
+fn separate_changes_beside_a_glass_do_not_redraw_it_through_their_union() {
+    let mut rig = rig();
+    rig.scene.insert(DisplayItem::BackdropBlurRounded {
+        bounds: Rect {
+            x: 150.0,
+            y: 120.0,
+            w: 100.0,
+            h: 60.0,
+        },
+        radius: 6.0,
+        corners: aqua_core::geometry::CornerRadii::uniform(8.0),
+    });
+    let left = rig.scene.insert(block(20.0, 140.0));
+    let right = rig.scene.insert(block(340.0, 140.0));
+    settle(&mut rig, 1.0);
+    rig.scene.update(left, block(21.0, 140.0));
+    rig.scene.update(right, block(341.0, 140.0));
+    let plan = settle(&mut rig, 1.0);
+    assert!(untouched(regions(&plan), 200.0, 150.0), "{plan:?}");
+}
+
+#[test]
+fn scrolling_a_clipped_list_damages_only_its_viewport() {
+    let mut rig = rig();
+    let viewport = Rect {
+        x: 20.0,
+        y: 100.0,
+        w: 160.0,
+        h: 120.0,
+    };
+    rig.scene.insert(DisplayItem::PushClip {
+        bounds: viewport,
+        radius: 0.0,
+    });
+    let scroll = rig
+        .scene
+        .insert(DisplayItem::PushTransform(Transform2D::translate(0.0, 0.0)));
+    for row in 0..400 {
+        rig.scene.insert(block(30.0, 100.0 + row as f32 * 24.0));
+    }
+    rig.scene.insert(DisplayItem::PopTransform);
+    rig.scene.insert(DisplayItem::PopClip);
+    settle(&mut rig, 1.0);
+    rig.scene.update(
+        scroll,
+        DisplayItem::PushTransform(Transform2D::translate(0.0, -36.0)),
+    );
+    let plan = settle(&mut rig, 1.0);
+    let bound = regions(&plan).iter().copied().reduce(Rect::union).unwrap();
+    assert!(
+        bound.y >= viewport.y - 2.0 && bound.bottom() <= viewport.bottom() + 2.0,
+        "{plan:?}"
+    );
 }
 
 fn block(x: f32, y: f32) -> DisplayItem {
@@ -1465,6 +1589,36 @@ mod differential {
         [41, 42]
             .into_iter()
             .for_each(|seed| redraw_parts_of(&stacked, 1.0, seed));
+    }
+
+    #[test]
+    fn redrawing_part_of_blurs_inside_rounded_clips_matches_the_full_render() {
+        let clipped = [
+            DisplayItem::PushRoundedClip {
+                bounds: Rect {
+                    x: 10.0,
+                    y: 8.0,
+                    w: 140.0,
+                    h: 104.0,
+                },
+                corners: aqua_core::geometry::CornerRadii::uniform(14.0),
+            },
+            frost(20.0, 16.0, 120.0, 88.0, 2.0),
+            DisplayItem::BackdropBlurRounded {
+                bounds: Rect {
+                    x: 40.0,
+                    y: 30.0,
+                    w: 70.0,
+                    h: 50.0,
+                },
+                radius: 2.0,
+                corners: aqua_core::geometry::CornerRadii::uniform(8.0),
+            },
+            DisplayItem::PopClip,
+        ];
+        [61, 62]
+            .into_iter()
+            .for_each(|seed| redraw_parts_of(&clipped, 1.0, seed));
     }
 
     #[test]

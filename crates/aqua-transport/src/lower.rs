@@ -320,7 +320,10 @@ enum Group {
 impl Group {
     fn opened_by(command: &PaintCommand) -> Option<Group> {
         match command {
-            PaintCommand::PushClip(_) => Some(Group::Clip),
+            PaintCommand::PushClip(_)
+            | PaintCommand::PushRoundedClip { .. }
+            | PaintCommand::PushCornerClip { .. }
+            | PaintCommand::PushMask { .. } => Some(Group::Clip),
             PaintCommand::PushOpacity(_) => Some(Group::Opacity),
             PaintCommand::PushContentBlur { .. } => Some(Group::Blur),
             _ => None,

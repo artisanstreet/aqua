@@ -390,6 +390,18 @@ impl Model {
         }
     }
 
+    pub fn event_mark(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn abandon_composition(&mut self, mark: usize) {
+        self.events.truncate(mark);
+        self.composition = None;
+        self.last_marked = None;
+        self.replaced = 0..0;
+        self.last_edit = None;
+    }
+
     pub fn discard_composition(&mut self) -> Option<TextChange> {
         let range = self.composition.take()?;
         self.last_marked = None;

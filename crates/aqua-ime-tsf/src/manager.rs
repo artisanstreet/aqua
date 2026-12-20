@@ -147,7 +147,7 @@ impl Active {
     }
 
     fn unfocus(&mut self, hwnd: HWND) -> Result<(), TsfError> {
-        self.terminate();
+        self.abandon();
         crate::keystroke::leave_focus();
         self.enabled = false;
         unsafe {
@@ -181,6 +181,12 @@ impl Active {
         if let Ok(services) = self.context.cast::<ITfContextOwnerCompositionServices>() {
             let _ = unsafe { services.TerminateComposition(None) };
         }
+    }
+
+    fn abandon(&self) {
+        let mark = self.shared.model.borrow().event_mark();
+        self.terminate();
+        self.shared.model.borrow_mut().abandon_composition(mark);
     }
 
     fn cancel(&self) {
@@ -250,7 +256,7 @@ impl ImeBackend for TsfIme {
             ImeCommand::Enable(document) => {
                 let active = self.activate(&document)?;
                 if active.enabled {
-                    active.cancel();
+                    active.abandon();
                 }
                 let notify = active.shared.model.borrow_mut().apply_document(&document);
                 active.shared.notify(notify);

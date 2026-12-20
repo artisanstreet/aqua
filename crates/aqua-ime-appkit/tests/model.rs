@@ -334,7 +334,7 @@ fn a_range_across_lines_reports_only_its_first_line() {
 }
 
 #[test]
-fn disabling_while_composing_commits_and_removes_the_client() {
+fn disabling_while_composing_leaves_the_commit_to_the_runtime_and_removes_the_client() {
     let mut session = enabled("", range(0, 0));
     session.set_marked_text("\u{304b}", range(1, 1), None);
     drained(&mut session);
@@ -342,7 +342,7 @@ fn disabling_while_composing_commits_and_removes_the_client() {
         .command(ImeCommand::Disable)
         .expect("disabling is never refused");
     assert_eq!(effects, vec![Effect::Discard, Effect::Remove]);
-    assert_eq!(drained(&mut session), vec![commit("\u{304b}")]);
+    assert!(drained(&mut session).is_empty());
     assert_eq!(session.insert_text("a", None), Inserted::Typed);
     assert!(drained(&mut session).is_empty());
 }
@@ -391,4 +391,19 @@ fn secure_input_is_held_exactly_while_a_password_field_is_focused() {
         .unwrap();
     let blurred = session.command(ImeCommand::Disable).unwrap();
     assert_eq!(blurred, vec![Effect::Secure(false), Effect::Remove]);
+}
+
+#[test]
+fn moving_to_another_field_mid_composition_swallows_the_input_methods_late_commit() {
+    let mut session = enabled("ab", range(2, 2));
+    session.set_marked_text("\u{304b}", range(1, 1), None);
+    drained(&mut session);
+    let effects = session
+        .command(ImeCommand::Enable(document("cd", range(0, 0))))
+        .expect("enabling is never refused");
+    assert_eq!(effects, vec![Effect::Discard, Effect::Invalidate]);
+    assert_eq!(session.marked_range(), None);
+    assert_eq!(session.insert_text("\u{304b}", None), Inserted::Taken);
+    assert!(drained(&mut session).is_empty());
+    assert_eq!(session.insert_text("x", None), Inserted::Typed);
 }

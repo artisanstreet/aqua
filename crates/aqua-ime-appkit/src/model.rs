@@ -286,19 +286,14 @@ impl Session {
                 vec![Effect::Install, Effect::Invalidate],
             ),
             (ImeCommand::Enable(document), Phase::Active(active)) => {
-                let mut effects = Vec::new();
-                if active.marked().is_some() {
-                    self.events.push(ImeEvent::Composition(Composition::Cancel));
-                    effects.push(Effect::Discard);
-                }
-                effects.push(Effect::Invalidate);
-                (
-                    Phase::Active(Active {
-                        document,
-                        input: Input::Idle,
-                    }),
-                    effects,
-                )
+                let (input, effects) = match active.input {
+                    Input::Composing(marked) => (
+                        Input::Ended { echo: marked.text },
+                        vec![Effect::Discard, Effect::Invalidate],
+                    ),
+                    Input::Idle | Input::Ended { .. } => (Input::Idle, vec![Effect::Invalidate]),
+                };
+                (Phase::Active(Active { document, input }), effects)
             }
             (ImeCommand::Update(_), Phase::Off) => (Phase::Off, Vec::new()),
             (ImeCommand::Update(document), Phase::Active(mut active)) => {
@@ -315,12 +310,7 @@ impl Session {
             }
             (ImeCommand::Disable, Phase::Off) => (Phase::Off, Vec::new()),
             (ImeCommand::Disable, Phase::Active(active)) => match active.input {
-                Input::Composing(marked) => {
-                    self.events.push(ImeEvent::Composition(Composition::Commit {
-                        text: marked.text,
-                    }));
-                    (Phase::Off, vec![Effect::Discard, Effect::Remove])
-                }
+                Input::Composing(_) => (Phase::Off, vec![Effect::Discard, Effect::Remove]),
                 Input::Idle | Input::Ended { .. } => (Phase::Off, vec![Effect::Remove]),
             },
             (ImeCommand::CommitComposition, Phase::Active(mut active)) => {

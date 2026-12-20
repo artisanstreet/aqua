@@ -442,6 +442,31 @@ pub fn dispatch_ime(tree: &mut UiTree, event: &ImeEvent) -> bool {
     }
 }
 
+pub fn commit_composition(tree: &mut UiTree, id: NodeId) -> bool {
+    let committed = tree
+        .edit_text(id, |tc| match tc.backing {
+            crate::tree::TextBacking::Editable(ref mut ed) => ed.commit_composition(),
+            crate::tree::TextBacking::Static(_) => false,
+        })
+        .unwrap_or(false);
+    if committed {
+        tree.sync_text_leaf(id);
+        let text = tree.get(id).and_then(|r| match r.kind {
+            NodeKind::Text(ref t) => Some(t.text().to_string()),
+            _ => None,
+        });
+        tree.fire_action(ActionEvent {
+            source: None,
+            node: id,
+            kind: ActionKind::TextChanged,
+            text,
+            focused: None,
+            request: None,
+        });
+    }
+    committed
+}
+
 pub fn text_is_composing(tree: &UiTree) -> bool {
     tree.focused().is_some_and(|id| !tree.is_disabled(id) && tree.get(id).is_some_and(|record| {
         matches!(&record.kind, NodeKind::Text(text) if matches!(&text.backing, crate::tree::TextBacking::Editable(editor) if editor.is_composing()))

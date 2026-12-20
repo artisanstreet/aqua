@@ -320,3 +320,25 @@ fn an_unchanged_document_sends_nothing_so_in_flight_input_method_commits_stay_va
         .unwrap();
     assert_eq!(wire.sent[sent..], ["update"]);
 }
+
+#[test]
+fn moving_to_another_field_mid_composition_drops_the_input_methods_late_commit() {
+    let (mut session, mut wire) = composing("かな");
+    session
+        .command(
+            ImeCommand::Enable(document("cd", 0, (0, 0), false)),
+            &mut wire,
+        )
+        .unwrap();
+    assert!(drained(&mut session).is_empty());
+    session.done(commit("かな", wire.commits));
+    assert!(drained(&mut session).is_empty());
+    session.done(commit("z", wire.commits));
+    assert_eq!(
+        drained(&mut session),
+        vec![ImeEvent::Replace {
+            range: Utf16Range::new(0, 0),
+            text: "z".into(),
+        }]
+    );
+}

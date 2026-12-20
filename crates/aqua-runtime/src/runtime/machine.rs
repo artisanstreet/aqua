@@ -33,6 +33,13 @@ enum ImeState {
     On(ImeProbe),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CompositionEnd {
+    #[default]
+    Unreported,
+    Reported,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AccessKey {
     epoch: u64,
@@ -80,6 +87,7 @@ pub(super) struct Bridge {
     viewport: Option<(Size, f32)>,
     ime: ImeState,
     ime_area: Option<Rect>,
+    composition_end: CompositionEnd,
     access: AccessState,
     pastes: HashSet<RequestId>,
     primary_pastes: HashMap<RequestId, PrimaryPaste>,
@@ -108,6 +116,7 @@ impl Bridge {
             viewport: None,
             ime: ImeState::Off,
             ime_area: None,
+            composition_end: CompositionEnd::Unreported,
             access: AccessState::Detached,
             pastes: HashSet::new(),
             primary_pastes: HashMap::new(),
@@ -433,7 +442,10 @@ impl Runtime {
 
     fn ime_event(&mut self, event: ImeEvent, out: &mut RuntimeOutput) {
         let routed = match event {
-            ImeEvent::Composition(composition) => CoreInputEvent::Ime(composition),
+            ImeEvent::Composition(composition) => {
+                self.bridge.composition_end = CompositionEnd::Reported;
+                CoreInputEvent::Ime(composition)
+            }
             ImeEvent::Replace { range, text } => CoreInputEvent::ImeReplace {
                 start: range.start,
                 end: range.end,
@@ -669,7 +681,29 @@ impl Runtime {
         }
     }
 
+    fn settle_composition(&mut self, probe: Option<ImeProbe>, out: &mut RuntimeOutput) {
+        let ended = std::mem::take(&mut self.bridge.composition_end);
+        let ImeState::On(previous) = self.bridge.ime else {
+            return;
+        };
+        match probe {
+            Some(probe) if probe.node == previous.node => {
+                if previous.composing && !probe.composing && ended == CompositionEnd::Unreported {
+                    out.ime.push(ImeCommand::CancelComposition);
+                }
+            }
+            Some(_) | None => {
+                if aqua_ui::events::commit_composition(&mut self.tree, previous.node) {
+                    let reason = self.input_redraw(true);
+                    self.request_frame(out, reason);
+                }
+            }
+        }
+    }
+
     fn sync_ime(&mut self, out: &mut RuntimeOutput) {
+        let probe = self.ime_probe();
+        self.settle_composition(probe, out);
         let probe = self.ime_probe();
         let state = self.bridge.ime;
         let command = match (state, probe) {

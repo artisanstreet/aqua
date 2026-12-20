@@ -293,10 +293,8 @@ impl Session {
         match (command, &mut self.phase) {
             (ImeCommand::Reconvert, _) => return Err(Refusal::Reconversion),
             (ImeCommand::Enable(document), Phase::Active(active)) => {
-                if active.composing.take().is_some() {
-                    self.events.push(ImeEvent::Composition(Composition::Cancel));
-                }
-                self.reset(document, Guard::Open, link);
+                let guard = active.composing.take().map_or(Guard::Open, Guard::Echo);
+                self.reset(document, guard, link);
             }
             (ImeCommand::Enable(document), _) => match self.focused {
                 true => self.activate(document, Guard::Open, link),
@@ -319,11 +317,7 @@ impl Session {
                 }
             }
             (ImeCommand::Update(_), Phase::Off) => {}
-            (ImeCommand::Disable, Phase::Active(active)) => {
-                if let Some(preedit) = active.composing.take() {
-                    self.events
-                        .push(ImeEvent::Composition(Composition::Commit { text: preedit }));
-                }
+            (ImeCommand::Disable, Phase::Active(_)) => {
                 link.disable();
                 self.phase = Phase::Off;
             }

@@ -83,6 +83,19 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
 
+fn document(text: &str, selection: (u32, u32), traits: ImeTraits) -> ImeDocument {
+    ImeDocument {
+        window_start: 0,
+        total_len: text.encode_utf16().count() as u32,
+        text: text.to_string(),
+        selection: Utf16Range::new(selection.0, selection.1),
+        selection_reversed: false,
+        traits,
+        area: AREA,
+        geometry: aqua_protocol::ImeGeometry::UNAVAILABLE,
+    }
+}
+
 struct Rig {
     hwnd: HWND,
     ime: TsfIme,
@@ -116,17 +129,8 @@ impl Rig {
         .expect("window");
         let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         let mut ime = TsfIme::from_hwnd(hwnd.0 as isize);
-        ime.command(ImeCommand::Enable(ImeDocument {
-            window_start: 0,
-            total_len: text.encode_utf16().count() as u32,
-            text: text.to_string(),
-            selection: Utf16Range::new(selection.0, selection.1),
-            selection_reversed: false,
-            traits,
-            area: AREA,
-            geometry: aqua_protocol::ImeGeometry::UNAVAILABLE,
-        }))
-        .expect("enable");
+        ime.command(ImeCommand::Enable(document(text, selection, traits)))
+            .expect("enable");
         let thread_mgr: ITfThreadMgr =
             unsafe { CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) }.unwrap();
         let client = unsafe { thread_mgr.Activate() }.unwrap();
@@ -373,4 +377,32 @@ fn a_password_field_disables_keyboard_text_services_and_declares_its_scope() {
     drop(rig);
     let plain = Rig::new("ab", (2, 2));
     assert_eq!(plain.keyboard_disabled(), 0);
+}
+
+#[test]
+fn moving_to_another_field_mid_composition_ends_the_service_composition_silently() {
+    let mut rig = Rig::new("ab", (2, 2));
+    rig.begin();
+    rig.set_text("kan", Some(3));
+    rig.events();
+    rig.ime
+        .command(ImeCommand::Enable(document(
+            "cd",
+            (0, 0),
+            ImeTraits::default(),
+        )))
+        .unwrap();
+    assert_eq!(rig.service.terminated.get(), 1);
+    assert_eq!(rig.events(), Vec::new());
+}
+
+#[test]
+fn disabling_mid_composition_ends_the_service_composition_silently() {
+    let mut rig = Rig::new("ab", (2, 2));
+    rig.begin();
+    rig.set_text("kan", Some(3));
+    rig.events();
+    rig.ime.command(ImeCommand::Disable).unwrap();
+    assert_eq!(rig.service.terminated.get(), 1);
+    assert_eq!(rig.events(), Vec::new());
 }

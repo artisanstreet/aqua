@@ -1,9 +1,11 @@
 #[path = "../src/retained.rs"]
 mod retained;
 
-use aqua_core::{Oklch, Rect};
+use aqua_core::scene::TextGradient;
+use aqua_core::{Oklch, Rect, Transform2D};
 use aqua_graph::{
-    plan_paint_with, CustomPassSpec, Extent, PaintCommand, PlanLimits, Quad, ToneCurve,
+    plan_paint_with, Coverage, CustomPassSpec, Extent, Glyph, GlyphRun, Linear2, PaintCommand,
+    PlanLimits, Quad, SlugInstance, SlugRun, TextInk, TextureHandle, ToneCurve,
 };
 use retained::{fingerprint_commands, RetainedPlan};
 
@@ -218,4 +220,74 @@ fn oversized_scenes_do_not_qualify_for_retention() {
     let mut cache = RetainedPlan::default();
     store(&mut cache, &commands);
     assert!(!cache.bounded());
+}
+
+fn ink(end: Oklch) -> TextInk {
+    TextInk::new(
+        TextGradient::Linear {
+            start: [0.0, 0.0],
+            end: [1.0, 0.0],
+            colors: [Oklch::new(0.7, 0.1, 30.0), end],
+        },
+        Rect {
+            x: 4.0,
+            y: 4.0,
+            w: 40.0,
+            h: 12.0,
+        },
+        Transform2D::IDENTITY,
+    )
+    .unwrap()
+}
+
+fn inked_text(end: Oklch) -> Vec<PaintCommand> {
+    let bounds = Rect {
+        x: 4.0,
+        y: 4.0,
+        w: 10.0,
+        h: 12.0,
+    };
+    vec![
+        PaintCommand::Glyphs(GlyphRun {
+            ink: Some(ink(end)),
+            atlas: TextureHandle(1),
+            coverage: Coverage::Text,
+            glyphs: vec![Glyph {
+                bounds,
+                texels: bounds,
+                color: Oklch::WHITE,
+            }]
+            .into(),
+        }),
+        PaintCommand::Slug(SlugRun {
+            ink: Some(ink(end)),
+            store: TextureHandle(2),
+            glyphs: vec![SlugInstance {
+                origin: [20.0, 16.0],
+                linear: Linear2::IDENTITY,
+                glyph: 3,
+                em_bounds: [0.0, -10.0, 8.0, 0.0],
+                color: Oklch::WHITE,
+                clip: None,
+                opacity: 1.0,
+            }]
+            .into(),
+            shimmer: None,
+        }),
+    ]
+}
+
+#[test]
+fn changing_only_the_text_gradient_replans_glyph_and_slug_runs() {
+    let mut cache = RetainedPlan::default();
+    store(&mut cache, &inked_text(Oklch::new(0.5, 0.2, 260.0)));
+    let recolored = inked_text(Oklch::new(0.6, 0.2, 140.0));
+    let expected = plan_paint_with(
+        Extent::new(64, 64),
+        Oklch::BLACK,
+        &recolored,
+        PlanLimits::default(),
+    )
+    .unwrap();
+    assert!(reuse(&mut cache, &recolored).is_none_or(|plan| plan == &expected));
 }

@@ -344,3 +344,116 @@ fn a_wheel_past_the_overscan_window_re_emits_the_scene() {
         .iter()
         .any(|ty| (*ty + 466.2).abs() < 1e-2));
 }
+
+fn click(rig: &mut Rig, secs: f64, x: f32, y: f32) {
+    support::tick(&mut rig.runtime, secs);
+    let pointer = aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Mouse,
+        position: Point::new(x, y),
+        buttons: 1,
+    };
+    rig.runtime.step(support_input(InputEvent::PointerDown(
+        pointer,
+        aqua_core::PointerButton::Primary,
+    )));
+    rig.runtime.step(support_input(InputEvent::PointerUp(
+        aqua_core::PointerEvent {
+            buttons: 0,
+            ..pointer
+        },
+        aqua_core::PointerButton::Primary,
+    )));
+}
+
+#[test]
+fn presses_land_on_rows_where_a_wheel_glide_presents_them() {
+    let pressed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    let log = pressed.clone();
+    runtime
+        .mount(move |_| {
+            Scroll::new()
+                .style(Style::new().width(px(200.0)).height(px(100.0)))
+                .child(
+                    Container::new()
+                        .style(
+                            Style::new()
+                                .axis(Axis::Column)
+                                .width(px(200.0))
+                                .height(px(2000.0))
+                                .flex_shrink(0.0),
+                        )
+                        .children((0..40).map(|row| {
+                            let log = log.clone();
+                            aqua_ui::element::ui::Button::builder()
+                                .style(
+                                    Style::new()
+                                        .width(px(200.0))
+                                        .height(px(50.0))
+                                        .flex_shrink(0.0),
+                                )
+                                .on_activate(move || log.borrow_mut().push(row))
+                                .build()
+                        }))
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    support::resize(&mut runtime, 300.0, 200.0, 1.0);
+    let mut rig = Rig::new(runtime);
+    rig.app_frame(0.0);
+    rig.wheel(1.0, 1.0);
+    assert!((offset(&rig) - 77.7).abs() < 1e-3);
+    click(&mut rig, 1.0, 100.0, 25.0);
+    rig.render_only(3.0);
+    click(&mut rig, 3.0, 100.0, 25.0);
+    assert_eq!(*pressed.borrow(), vec![0, 2]);
+}
+
+#[test]
+fn presses_follow_a_translation_the_render_side_is_still_animating() {
+    let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime.set_viewport(300.0, 200.0, 1.0);
+    let (moved, set_moved) = runtime.scope().signal(false);
+    let count = pressed.clone();
+    runtime
+        .mount_reactive((moved,), move |(moved,)| {
+            let count = count.clone();
+            Container::new()
+                .style(Style::new().width(px(300.0)).height(px(200.0)))
+                .child(
+                    Container::new()
+                        .style(Style::new().width(px(50.0)).height(px(50.0)).transform(
+                            aqua_core::Transform2D::translate(if moved { 200.0 } else { 0.0 }, 0.0),
+                        ))
+                        .animate(
+                            aqua_ui::motion::Animate::new()
+                                .translate(aqua_ui::motion::Motion::tween(1.0, Easing::Linear)),
+                        )
+                        .child(
+                            aqua_ui::element::ui::Button::builder()
+                                .style(Style::new().width(px(50.0)).height(px(50.0)))
+                                .on_activate(move || count.set(count.get() + 1))
+                                .build(),
+                        )
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    let mut rig = Rig::new(runtime);
+    rig.app_frame(0.0);
+    rig.app_frame(0.016);
+    set_moved.set(true);
+    rig.app_frame(1.0);
+    click(&mut rig, 1.5, 225.0, 25.0);
+    assert_eq!(pressed.get(), 0);
+    click(&mut rig, 1.5, 125.0, 25.0);
+    assert_eq!(pressed.get(), 1);
+    rig.render_only(3.0);
+    click(&mut rig, 3.0, 225.0, 25.0);
+    assert_eq!(pressed.get(), 2);
+}

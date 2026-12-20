@@ -354,6 +354,7 @@ pub struct Runtime {
     color_profile: aqua_core::ColorProfile,
     interaction: TextInteraction,
     glides: crate::render::scroll::ScrollGlides,
+    presented_tracks: aqua_motion::TrackSet,
     motion_rt: aqua_ui::motion::runtime::MotionRuntime,
     selection_background: Option<aqua_core::BackgroundPaint>,
     selection_ink: Option<aqua_core::Hsla>,
@@ -505,6 +506,7 @@ impl Runtime {
             color_profile: aqua_core::ColorProfile::AquaLinear,
             interaction: TextInteraction::default(),
             glides: crate::render::scroll::ScrollGlides::default(),
+            presented_tracks: aqua_motion::TrackSet::default(),
             motion_rt: aqua_ui::motion::runtime::MotionRuntime::default(),
             selection_background: None,
             selection_ink: None,
@@ -1195,6 +1197,15 @@ impl Runtime {
         event: &CoreInputEvent,
         default: impl FnOnce(&mut Self) -> Option<bool>,
     ) -> bool {
+        if matches!(
+            event,
+            CoreInputEvent::PointerDown(..)
+                | CoreInputEvent::PointerMove(..)
+                | CoreInputEvent::PointerUp(..)
+                | CoreInputEvent::Scroll { .. }
+        ) {
+            self.present_motion();
+        }
         let consumed = self.handle_input_with_default_inner(event, default);
         if let Some(view) = self.view.as_mut() {
             view.observe_collection_scrolls(&self.tree);

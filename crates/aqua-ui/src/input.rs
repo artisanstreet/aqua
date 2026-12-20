@@ -898,7 +898,7 @@ pub fn visual_bounds(tree: &UiTree, node: NodeId) -> Option<Rect> {
 }
 
 pub fn local_position(tree: &UiTree, node: NodeId, point: Point) -> Option<Point> {
-    unproject(tree.visual_transform(node)?, point)
+    unproject(tree.presented_transform(node)?, point)
 }
 
 pub(crate) fn unproject(transform: aqua_core::Transform2D, point: Point) -> Option<Point> {

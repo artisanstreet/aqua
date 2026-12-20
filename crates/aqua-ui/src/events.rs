@@ -14,12 +14,12 @@ fn find_target(tree: &UiTree, at: Point) -> Option<NodeId> {
         if hit_test_excluded(tree, portal) {
             continue;
         }
-        if let Some(hit) = hit_node(tree, portal, at, VisualSpace::ROOT) {
+        if let Some(hit) = hit_node(tree, portal, at, VisualSpace::presented(tree)) {
             return Some(hit);
         }
     }
     let root = tree.root()?;
-    hit_node(tree, root, at, VisualSpace::ROOT)
+    hit_node(tree, root, at, VisualSpace::presented(tree))
 }
 
 fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
@@ -37,13 +37,13 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
     }
 }
 
-fn hit_node(tree: &UiTree, id: NodeId, at: Point, mut space: VisualSpace) -> Option<NodeId> {
+fn hit_node(tree: &UiTree, id: NodeId, at: Point, mut space: VisualSpace<'_>) -> Option<NodeId> {
     let record = tree.get(id)?;
     if record.hit_test_excluded {
         return None;
     }
     let bounds = record.bounds?;
-    let (transform, clips) = space.enter(record, bounds);
+    let (transform, clips) = space.enter(id, record, bounds);
     let local = crate::input::unproject(transform, at);
     let shape = HitShape::of(record, bounds.size(), clips);
     let inside = local.is_some_and(|local| shape.contains(local));

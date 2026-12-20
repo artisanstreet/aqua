@@ -1357,19 +1357,51 @@ struct TimelineRun {
     done: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct VisualSpace {
-    offset: Point,
-    world: Transform2D,
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MotionPresentation {
+    pub layers: HashMap<NodeId, Point>,
+    pub translations: HashMap<NodeId, Point>,
+    pub content_shifts: HashMap<NodeId, Point>,
 }
 
-impl VisualSpace {
+impl MotionPresentation {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty() && self.translations.is_empty() && self.content_shifts.is_empty()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct VisualSpace<'a> {
+    offset: Point,
+    world: Transform2D,
+    presentation: Option<&'a MotionPresentation>,
+}
+
+impl<'a> VisualSpace<'a> {
     pub(crate) const ROOT: Self = Self {
         offset: Point::ZERO,
         world: Transform2D::IDENTITY,
+        presentation: None,
     };
 
-    pub(crate) fn enter(&mut self, record: &NodeRecord, bounds: Rect) -> (Transform2D, bool) {
+    pub(crate) fn presented(tree: &'a UiTree) -> Self {
+        Self {
+            presentation: (!tree.motion_presentation.is_empty())
+                .then_some(&tree.motion_presentation),
+            ..Self::ROOT
+        }
+    }
+
+    pub(crate) fn enter(
+        &mut self,
+        id: NodeId,
+        record: &NodeRecord,
+        bounds: Rect,
+    ) -> (Transform2D, bool) {
+        if let Some(layer) = self.presentation.and_then(|p| p.layers.get(&id)) {
+            self.world = Transform2D::translate(layer.x, layer.y).then(self.world);
+        }
         let rect = bounds.translate(self.offset.x, self.offset.y);
         let (transform, clips) = match &record.kind {
             NodeKind::Box(content) => match &content.paint {
@@ -1377,16 +1409,32 @@ impl VisualSpace {
                 _ => (None, false),
             },
             NodeKind::Scroll(scroll) => {
-                self.offset.x -= scroll.offset.x;
-                self.offset.y -= scroll.offset.y;
+                let shift = self
+                    .presentation
+                    .and_then(|p| p.content_shifts.get(&id))
+                    .copied()
+                    .unwrap_or(Point::ZERO);
+                self.offset.x -= scroll.offset.x - shift.x;
+                self.offset.y -= scroll.offset.y - shift.y;
                 (record.paint().transform, true)
             }
             _ => (record.paint().transform, false),
         };
-        if let Some(transform) = transform {
-            let anchored = Transform2D::translate(-rect.x, -rect.y)
+        let presented = self.presentation.and_then(|p| p.translations.get(&id));
+        let anchored = transform.map(|transform| {
+            Transform2D::translate(-rect.x, -rect.y)
                 .then(transform)
-                .then(Transform2D::translate(rect.x, rect.y));
+                .then(Transform2D::translate(rect.x, rect.y))
+        });
+        let anchored = match (anchored, presented) {
+            (anchored, Some(at)) => Some(Transform2D {
+                tx: at.x,
+                ty: at.y,
+                ..anchored.unwrap_or(Transform2D::IDENTITY)
+            }),
+            (anchored, None) => anchored,
+        };
+        if let Some(anchored) = anchored {
             self.world = anchored.then(self.world);
         }
         (
@@ -1405,6 +1453,7 @@ struct PointerHit {
 
 pub struct UiTree {
     last_hit: std::cell::Cell<Option<PointerHit>>,
+    motion_presentation: MotionPresentation,
     timelines: HashMap<NodeId, TimelineRun>,
     timeline_clock: f64,
     timelines_reduced: bool,
@@ -1568,6 +1617,7 @@ impl UiTree {
             non_fill_version: 0,
             encoded_paint: false,
             last_hit: std::cell::Cell::default(),
+            motion_presentation: MotionPresentation::default(),
             portal_roots: std::collections::HashSet::new(),
             follow_caret_queue: Vec::new(),
             portal_order: Vec::new(),
@@ -2999,18 +3049,40 @@ impl UiTree {
     }
 
     pub fn visual_transform(&self, node: NodeId) -> Option<Transform2D> {
+        self.transform_in(node, VisualSpace::ROOT)
+    }
+
+    pub fn presented_transform(&self, node: NodeId) -> Option<Transform2D> {
+        self.transform_in(node, VisualSpace::presented(self))
+    }
+
+    pub fn present_motion(&mut self, presentation: MotionPresentation) -> bool {
+        if self.motion_presentation == presentation {
+            return false;
+        }
+        self.motion_presentation = presentation;
+        self.last_hit.take();
+        true
+    }
+
+    fn transform_in(&self, node: NodeId, space: VisualSpace<'_>) -> Option<Transform2D> {
         thread_local! {
             static PATH: RefCell<Vec<NodeId>> = const { RefCell::new(Vec::new()) };
         }
         let mut path = PATH.with(|path| std::mem::take(&mut *path.borrow_mut()));
         path.clear();
-        let result = self.visual_transform_along(node, &mut path);
+        let result = self.transform_along(node, &mut path, space);
         path.clear();
         PATH.with(|slot| *slot.borrow_mut() = path);
         result
     }
 
-    fn visual_transform_along(&self, node: NodeId, path: &mut Vec<NodeId>) -> Option<Transform2D> {
+    fn transform_along(
+        &self,
+        node: NodeId,
+        path: &mut Vec<NodeId>,
+        mut space: VisualSpace<'_>,
+    ) -> Option<Transform2D> {
         let mut current = Some(node);
         while let Some(id) = current {
             path.push(id);
@@ -3019,11 +3091,10 @@ impl UiTree {
             }
             current = self.get(id)?.parent;
         }
-        let mut space = VisualSpace::ROOT;
         let mut transform = Transform2D::IDENTITY;
         for &id in path.iter().rev() {
             let record = self.get(id)?;
-            (transform, _) = space.enter(record, record.bounds?);
+            (transform, _) = space.enter(id, record, record.bounds?);
         }
         Some(transform)
     }

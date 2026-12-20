@@ -437,14 +437,26 @@ struct Walk {
     surface: Rect,
     now_secs: f64,
     reduced_motion: bool,
-    pulses: Vec<f32>,
-    spins: usize,
+    pulses: Vec<Pulsing>,
+    spins: Vec<Spinning>,
     item: (u32, u32),
     lifted: bool,
     cull: Option<Rect>,
     clips: Vec<Rect>,
     layer: Option<LayerBuild>,
     layers: Vec<MotionLayer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pulsing {
+    Still,
+    Breathing(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spinning {
+    Still,
+    Turning { start: usize },
 }
 
 struct LayerBox {
@@ -628,7 +640,7 @@ impl Walk {
             now_secs: parent.now_secs,
             reduced_motion: parent.reduced_motion,
             pulses: Vec::new(),
-            spins: 0,
+            spins: Vec::new(),
             item: (0, 0),
             lifted: false,
             cull: None,
@@ -679,7 +691,7 @@ impl Walk {
         radii: Radii,
         paint: Option<Paint>,
         border: Option<Border>,
-    ) {
+    ) -> Option<Visibility> {
         if let Some(LayerBuild {
             content: LayerContent::Breathing { boxes, .. },
             ..
@@ -691,10 +703,29 @@ impl Walk {
                 paint,
                 border,
             });
-            return;
+            return None;
         }
-        if !self.hidden(bounds, 0.0) {
+        let visibility = self.visibility(bounds, 0.0);
+        if visibility == Visibility::Shown {
             shape::emit_box(&mut self.out, bounds, radii, paint, border);
+        }
+        Some(visibility)
+    }
+
+    fn emit_pulsed_box(
+        &mut self,
+        bounds: Rect,
+        radii: Radii,
+        paint: Option<Paint>,
+        border: Option<Border>,
+    ) {
+        let breathing = matches!(self.pulses.last(), Some(Pulsing::Breathing(_)));
+        let seen = match self.emit_box(bounds, radii, paint, border) {
+            Some(Visibility::Shown | Visibility::Culled) => !self.off_surface(bounds),
+            Some(Visibility::Clipped) | None => false,
+        };
+        if breathing && seen {
+            self.report.pulsing = true;
         }
     }
 
@@ -766,16 +797,10 @@ impl Walk {
         }
     }
 
-    fn pulse_factor(&mut self) -> f32 {
-        if self.layer.is_some() || self.reduced_motion {
-            return 1.0;
-        }
-        match self.pulses.last().copied() {
-            Some(factor) => {
-                self.report.pulsing = true;
-                factor
-            }
-            None => 1.0,
+    fn pulse_factor(&self) -> f32 {
+        match (self.layer.is_some(), self.pulses.last()) {
+            (false, Some(Pulsing::Breathing(factor))) => *factor,
+            _ => 1.0,
         }
     }
 }
@@ -1410,7 +1435,7 @@ impl Lowering {
             now_secs: now.as_secs_f64(),
             reduced_motion: self.reduced_motion,
             pulses: Vec::new(),
-            spins: 0,
+            spins: Vec::new(),
             item: (0, 0),
             lifted: false,
             clips: Vec::new(),
@@ -1708,7 +1733,7 @@ impl Lowering {
         let reasons = [
             walk.lifted,
             walk.cull.is_some(),
-            !walk.pulses.is_empty() || walk.spins > 0,
+            !walk.pulses.is_empty() || !walk.spins.is_empty(),
             !self.text.is_balanced(),
             self.transition.is_some() || self.begun.is_some(),
             !is_translation(local),
@@ -1731,7 +1756,7 @@ impl Lowering {
             && walk.open.is_empty()
             && walk.clips.is_empty()
             && walk.pulses.is_empty()
-            && walk.spins == 0
+            && walk.spins.is_empty()
             && !walk.lifted
             && walk.cull.is_none()
             && self.text.is_balanced()
@@ -1744,7 +1769,7 @@ impl Lowering {
     }
 
     fn item_context(&self, item: &DisplayItem, walk: &Walk) -> Option<span::Context> {
-        (patch_start(item) && self.text.is_balanced() && walk.pulses.is_empty() && walk.spins == 0)
+        (patch_start(item) && self.text.is_balanced() && walk.pulses.is_empty() && walk.spins.is_empty())
             .then(|| span::Context {
                 affine: walk.at().0,
                 clip: walk.clips.last().copied(),
@@ -2302,7 +2327,7 @@ impl Lowering {
                 });
                 let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
                 let paint = scale_paint(Paint::Solid(*fill), factor);
-                walk.emit_box(bounds, radii, Some(paint), Some(border));
+                walk.emit_pulsed_box(bounds, radii, Some(paint), Some(border));
             }
             DisplayItem::BackgroundPaint {
                 bounds,
@@ -2313,7 +2338,7 @@ impl Lowering {
                 let bounds = snapped(at.rect(*bounds));
                 let paint = scale_paint(background_paint(*background, bounds), factor);
                 let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
-                walk.emit_box(bounds, radii, Some(paint), None);
+                walk.emit_pulsed_box(bounds, radii, Some(paint), None);
             }
             DisplayItem::HslaBorder {
                 bounds,
@@ -2330,7 +2355,7 @@ impl Lowering {
                 });
                 let bounds = snapped(at.rect(*bounds));
                 let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
-                walk.emit_box(bounds, radii, None, Some(border));
+                walk.emit_pulsed_box(bounds, radii, None, Some(border));
             }
             DisplayItem::Shadow {
                 bounds,
@@ -2685,35 +2710,51 @@ impl Lowering {
                 });
             }
             DisplayItem::PushSpin(spin) => {
-                if walk.reduced_motion {
-                    walk.transforms.push(at.nested(Transform2D::IDENTITY));
-                    walk.spins += 1;
-                } else {
-                    let cycle = Cycle::Turn {
-                        period: f64::from(spin.period_ms) / 1000.0,
-                    };
-                    let turn = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
-                    let local = Transform2D::rotate_about(spin.center, turn * std::f32::consts::TAU);
-                    walk.transforms.push(at.nested(local));
-                    walk.spins += 1;
-                    walk.report.spinning = true;
+                let cycle = Cycle::Turn {
+                    period: f64::from(spin.period_ms) / 1000.0,
+                };
+                match !walk.reduced_motion && cycle.moves() {
+                    true => {
+                        let turn = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
+                        let local =
+                            Transform2D::rotate_about(spin.center, turn * std::f32::consts::TAU);
+                        walk.transforms.push(at.nested(local));
+                        walk.spins.push(Spinning::Turning {
+                            start: walk.out.len(),
+                        });
+                    }
+                    false => {
+                        walk.transforms.push(at.nested(Transform2D::IDENTITY));
+                        walk.spins.push(Spinning::Still);
+                    }
                 }
             }
-            DisplayItem::PopSpin => match walk.transforms.pop() {
-                None => walk.skip(Unsupported::UnbalancedScope),
-                Some(_) => walk.spins = walk.spins.saturating_sub(1),
+            DisplayItem::PopSpin => match (walk.transforms.pop(), walk.spins.pop()) {
+                (Some(_), Some(Spinning::Turning { start })) => {
+                    let mut painted = walk.out[start..].to_vec();
+                    let seen = walk
+                        .clips
+                        .last()
+                        .map_or(walk.surface, |clip| clip.intersect(walk.surface));
+                    super::cull::cull(&mut painted, seen);
+                    walk.report.spinning |= !painted.is_empty();
+                }
+                (Some(_), Some(_)) => {}
+                _ => walk.skip(Unsupported::UnbalancedScope),
             },
             DisplayItem::PushQuadPulse(pulse) => {
-                if walk.reduced_motion {
-                    walk.pulses.push(1.0);
-                } else {
-                    let cycle = Cycle::Pulse {
-                        period: f64::from(pulse.period_ms) / 1000.0,
-                        floor: pulse.min_opacity,
-                    };
-                    let factor = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
-                    walk.pulses.push(factor);
-                }
+                let cycle = Cycle::Pulse {
+                    period: f64::from(pulse.period_ms) / 1000.0,
+                    floor: pulse.min_opacity,
+                };
+                walk.pulses.push(match !walk.reduced_motion && cycle.moves() {
+                    true => Pulsing::Breathing(self.pulse_cycles.sample(
+                        walk.item,
+                        cycle,
+                        walk.now_secs,
+                    )),
+                    false => Pulsing::Still,
+                });
             }
             DisplayItem::PopQuadPulse => {
                 if walk.pulses.pop().is_none() {
@@ -2726,7 +2767,11 @@ impl Lowering {
                 self.text.push_map(placed_map(*map, walk.at()), None)
             }
             DisplayItem::PushHslTextShimmer(shimmer) => {
-                if walk.reduced_motion {
+                let swept = at.rect(shimmer.map.bounds);
+                let still = walk.reduced_motion
+                    || walk.off_surface(swept)
+                    || walk.visibility(swept, 0.0) == Visibility::Clipped;
+                if still {
                     self.text.push_map(placed_map(shimmer.map, walk.at()), None);
                 } else {
                     self.shimmer.phase(shimmer, walk.now_secs);

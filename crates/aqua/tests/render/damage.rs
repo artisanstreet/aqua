@@ -2252,3 +2252,41 @@ fn incremental_planner_matches_full_scan_reference_across_randomized_mutations()
         }
     }
 }
+
+#[test]
+fn motion_that_cannot_change_damages_nothing_once_settled() {
+    let mut rig = rig();
+    for push in [
+        DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
+            start_ms: 0,
+            period_ms: 0,
+            min_opacity: 0.4,
+        }),
+        DisplayItem::PushQuadPulse(aqua_core::scene::QuadPulse {
+            start_ms: 0,
+            period_ms: 1600,
+            min_opacity: 1.0,
+        }),
+    ] {
+        rig.scene.insert(push);
+        rig.scene.insert(quad(300.0, 200.0));
+        rig.scene.insert(DisplayItem::PopQuadPulse);
+    }
+    rig.scene
+        .insert(DisplayItem::PushSpin(aqua_core::scene::Spin {
+            center: aqua_core::Point::new(110.0, 210.0),
+            period_ms: 0,
+        }));
+    rig.scene.insert(quad(100.0, 200.0));
+    rig.scene.insert(DisplayItem::PopSpin);
+    settle(&mut rig, 1.0);
+    assert_eq!(
+        settle(&mut rig, 1.0),
+        Plan::Regions(vec![Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1.0,
+            h: 1.0
+        }])
+    );
+}

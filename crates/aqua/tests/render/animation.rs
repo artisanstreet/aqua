@@ -160,3 +160,140 @@ fn a_shimmer_keeps_its_clock_while_another_region_repaints() {
         .expect("the shimmer is still in its delay");
     assert!((400_000..700_000).contains(&rest), "{rest}");
 }
+
+fn quad_at(x: f32, y: f32) -> DisplayItem {
+    DisplayItem::Quad {
+        bounds: Rect {
+            x,
+            y,
+            w: 20.0,
+            h: 20.0,
+        },
+        corners: CornerRadii::default(),
+        fill: Oklch::from_hex("#ffffff").unwrap(),
+        border_widths: Insets::uniform(0.0),
+        border_color: Oklch::TRANSPARENT,
+        dashed: false,
+    }
+}
+
+fn clip_far() -> DisplayItem {
+    DisplayItem::PushClip {
+        bounds: Rect {
+            x: 150.0,
+            y: 70.0,
+            w: 20.0,
+            h: 20.0,
+        },
+        radius: 0.0,
+    }
+}
+
+fn scene_of(items: Vec<DisplayItem>) -> Scene {
+    let mut scene = Scene::new();
+    items.into_iter().for_each(|item| {
+        scene.insert(item);
+    });
+    scene
+}
+
+fn pulse(period_ms: u32, min_opacity: f32) -> DisplayItem {
+    DisplayItem::PushQuadPulse(QuadPulse {
+        start_ms: 0,
+        period_ms,
+        min_opacity,
+    })
+}
+
+fn spin(period_ms: u32) -> DisplayItem {
+    DisplayItem::PushSpin(aqua_core::scene::Spin {
+        center: aqua_core::Point::new(20.0, 20.0),
+        period_ms,
+    })
+}
+
+fn report_of(scene: &Scene) -> aqua::render::lower::LowerReport {
+    let mut lowering = lowering();
+    lowering.commands(scene, SIZE, 1.0, Instant::from_secs_f64(0.2));
+    lowering
+        .commands(scene, SIZE, 1.0, Instant::from_secs_f64(0.4))
+        .2
+}
+
+#[test]
+fn only_a_pulse_that_is_seen_and_changes_keeps_frames_coming() {
+    let breathing = |items: Vec<DisplayItem>| report_of(&scene_of(items)).pulsing;
+    assert!(breathing(vec![
+        pulse(1600, 0.4),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopQuadPulse
+    ]));
+    assert!(!breathing(vec![
+        clip_far(),
+        pulse(1600, 0.4),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopQuadPulse,
+        DisplayItem::PopClip,
+    ]));
+    assert!(!breathing(vec![
+        pulse(1600, 0.4),
+        quad_at(400.0, 10.0),
+        DisplayItem::PopQuadPulse
+    ]));
+    assert!(!breathing(vec![
+        pulse(0, 0.4),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopQuadPulse
+    ]));
+    assert!(!breathing(vec![
+        pulse(1600, 1.0),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopQuadPulse
+    ]));
+}
+
+#[test]
+fn only_a_spinner_that_is_seen_and_turns_keeps_frames_coming() {
+    let turning = |items: Vec<DisplayItem>| report_of(&scene_of(items)).spinning;
+    assert!(turning(vec![
+        spin(900),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopSpin
+    ]));
+    assert!(!turning(vec![
+        clip_far(),
+        spin(900),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopSpin,
+        DisplayItem::PopClip,
+    ]));
+    assert!(!turning(vec![
+        DisplayItem::PushTransform(aqua_core::Transform2D::translate(500.0, 0.0)),
+        spin(900),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopSpin,
+        DisplayItem::PopTransform,
+    ]));
+    assert!(!turning(vec![
+        spin(0),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopSpin
+    ]));
+}
+
+#[test]
+fn a_shimmer_clipped_out_of_view_lets_the_frame_loop_rest() {
+    let mut items = vec![clip_far()];
+    items.extend(shimmering_scene().ordered().map(|(_, item)| item.clone()));
+    items.push(DisplayItem::PopClip);
+    assert!(!report_of(&scene_of(items)).shimmering);
+    let mut idle = shimmering_scene();
+    let shimmer = idle.ordered().next().map(|(id, _)| id).unwrap();
+    let Some((_, DisplayItem::PushHslTextShimmer(sweep))) = idle.ordered().next() else {
+        unreachable!()
+    };
+    let mut sweep = *sweep;
+    sweep.duration = std::time::Duration::ZERO;
+    idle.update(shimmer, DisplayItem::PushHslTextShimmer(sweep));
+    assert!(!report_of(&idle).shimmering);
+}

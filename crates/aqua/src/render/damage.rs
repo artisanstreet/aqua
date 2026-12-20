@@ -4,6 +4,7 @@ use aqua_core::geometry::{Point, Transform2D};
 use aqua_core::hash::FastMap;
 use aqua_core::NodeId;
 use aqua_core::{DisplayItem, Rect, Size};
+use aqua_motion::Cycle;
 use aqua_graph::Repaint;
 use aqua_scene::{DamageTracker, FootprintPatch, Footprints, Scene, TextExtent};
 use aqua_text::{RunId, RunRegistry, SharedRuns};
@@ -626,8 +627,8 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
         ..CachedTraits::default()
     };
     let mut space = Space::of_scene();
-    let mut pulses: Vec<LayerKey> = Vec::new();
-    let mut spins: Vec<Spinning> = Vec::new();
+    let mut pulses: Vec<Option<LayerKey>> = Vec::new();
+    let mut spins: Vec<Option<Spinning>> = Vec::new();
     let mut maps: Vec<Option<Rect>> = Vec::new();
     let mut current_env_idx: Option<u32> = None;
 
@@ -639,27 +640,31 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
         }
         match item {
             DisplayItem::PushSpin(spin) => {
-                spins.push(Spinning {
+                let turning = Cycle::Turn {
+                    period: f64::from(spin.period_ms) / 1000.0,
+                }
+                .moves();
+                spins.push(turning.then(|| Spinning {
                     key: layer_key(id),
                     center: space.place_point(spin.center),
                     painted: None,
-                });
+                }));
                 current_env_idx = None;
                 traits.node_env.push(u32::MAX);
                 continue;
             }
             DisplayItem::PopSpin => {
-                if let Some(spun) = spins.pop()
+                if let Some(Some(spun)) = spins.pop()
                     && let Some(painted) = spun.painted
                 {
                     let reach = swept(painted, spun.center);
-                    match spins.last_mut() {
+                    match spins.iter_mut().rev().flatten().next() {
                         Some(outer) => {
                             outer.painted =
                                 Some(outer.painted.map_or(reach, |rect| rect.union(reach)));
                         }
                         None => traits.spin_moving.push(MotionReach {
-                            layer: pulses.is_empty().then_some(spun.key),
+                            layer: pulses.iter().all(Option::is_none).then_some(spun.key),
                             reach,
                         }),
                     }
@@ -668,8 +673,13 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
                 traits.node_env.push(u32::MAX);
                 continue;
             }
-            DisplayItem::PushQuadPulse(_) => {
-                pulses.push(layer_key(id));
+            DisplayItem::PushQuadPulse(pulse) => {
+                let breathing = Cycle::Pulse {
+                    period: f64::from(pulse.period_ms) / 1000.0,
+                    floor: pulse.min_opacity,
+                }
+                .moves();
+                pulses.push(breathing.then(|| layer_key(id)));
                 current_env_idx = None;
                 traits.node_env.push(u32::MAX);
                 continue;
@@ -687,7 +697,12 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
                 continue;
             }
             DisplayItem::PushHslTextShimmer(shimmer) => {
-                maps.push(Some(space.place(shimmer.map.bounds)));
+                let sweeping = Cycle::Sweep {
+                    delay: shimmer.delay.as_secs_f64(),
+                    duration: shimmer.duration.as_secs_f64(),
+                }
+                .moves();
+                maps.push(sweeping.then(|| space.place(shimmer.map.bounds)));
                 current_env_idx = None;
                 traits.node_env.push(u32::MAX);
                 continue;
@@ -700,7 +715,7 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
             }
             _ => {}
         }
-        if let Some(spun) = spins.last_mut()
+        if let Some(spun) = spins.iter_mut().rev().flatten().next()
             && let Some(bounds) = item.bounds()
         {
             let placed = space.place(bounds);
@@ -712,13 +727,16 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
                 let env = ScopeEnv {
                     world: space.local(),
                     clips: space.clips.iter().copied().collect(),
-                    pulse: match pulses.as_slice() {
-                        [] => PulseContext::None,
-                        [only] => PulseContext::Single(*only),
-                        _ => PulseContext::Nested,
+                    pulse: {
+                        let mut breathing = pulses.iter().flatten();
+                        match (breathing.next(), breathing.next()) {
+                            (None, _) => PulseContext::None,
+                            (Some(only), None) => PulseContext::Single(*only),
+                            (Some(_), Some(_)) => PulseContext::Nested,
+                        }
                     },
                     shimmer: maps.iter().rev().find_map(|map| *map),
-                    in_spin: !spins.is_empty(),
+                    in_spin: spins.iter().any(Option::is_some),
                 };
                 let idx = traits.envs.len() as u32;
                 traits.envs.push(env);

@@ -706,6 +706,14 @@ impl WindowHandle {
         self.generation
     }
 
+    #[cfg(target_os = "linux")]
+    fn adapters_exhausted(&self) -> bool {
+        matches!(
+            self.hub.backend.borrow().recovery(),
+            gpu::window::Recovery::Exhausted { .. }
+        )
+    }
+
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn inject_removal(&self) {
         self.hub.backend.borrow().inject_device_removal();

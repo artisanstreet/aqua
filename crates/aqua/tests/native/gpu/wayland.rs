@@ -75,7 +75,7 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
             recovery: RecoverySignal::default(),
             damage: Rc::default(),
         },
-        renderer: Renderer::Direct(Box::new(Direct::new())),
+        renderer: Renderer::Direct(Box::new(Direct::new(Gpu::Promotable))),
     };
     let surface = SurfaceId(0);
     let handle = TextureHandle(7);
@@ -219,7 +219,7 @@ fn the_shm_renderer_presents_only_the_damaged_region_over_the_frame_it_showed() 
             recovery: RecoverySignal::default(),
             damage: damage.clone(),
         },
-        renderer: Renderer::Direct(Box::new(Direct::new())),
+        renderer: Renderer::Direct(Box::new(Direct::new(Gpu::Promotable))),
     };
     let surface = WINDOW_SURFACE;
     let fill = |color: &str| {
@@ -303,4 +303,122 @@ fn system_memory_reads_total_and_available_from_meminfo() {
     assert_eq!(memory.usage, 15_000_000 * 1024);
     assert_eq!(pressure(memory), Pressure::Soft);
     assert_eq!(system_memory("MemTotal: 16000000 kB\n"), None);
+}
+
+#[test]
+fn a_window_whose_every_adapter_was_lost_repeatedly_keeps_drawing_effects_in_shared_memory() {
+    let Some(compositor) = Compositor::start() else {
+        return;
+    };
+    compositor.attach().unwrap();
+    let app = "org.aqua.ShmFallback";
+    compositor
+        .command(&format!("for_window [app_id=\"^{app}$\"] floating enable"))
+        .unwrap();
+    let shell = aqua_shell_wayland::Window::create(&WindowOptions {
+        app_id: Some(aqua_shell::AppId::new(app).unwrap()),
+        logical_size: (200.0, 120.0),
+        ..WindowOptions::default()
+    })
+    .unwrap();
+    let (width, height) = shell.inner_size();
+    let extent = Extent::new(width, height);
+    let lease = Rc::new(shell.surface_lease().unwrap());
+    let window = Window {
+        id: shell.id(),
+        lease: lease.clone(),
+        extent,
+        alpha: Alpha::Opaque,
+        fonts: SharedFonts::without_system_fonts(),
+        recovery: RecoverySignal::default(),
+        damage: Rc::default(),
+    };
+    let gpu = match window.open() {
+        Ok(gpu) => gpu,
+        Err(error) if std::env::var("AQUA_REQUIRE_GPU").as_deref() != Ok("1") => {
+            eprintln!("Vulkan unavailable for the shm fallback test: {error}");
+            return;
+        }
+        Err(error) => panic!("{error}"),
+    };
+    let software = gpu.handle.capabilities().features.software;
+    let mut device = WindowDevice {
+        window,
+        renderer: Renderer::Vulkan(gpu),
+    };
+    let surface = WINDOW_SURFACE;
+    let white = |bounds: aqua_core::Rect| {
+        PaintCommand::Quad(Quad {
+            bounds,
+            radius: 0.0,
+            border_width: 0.0,
+            fill: Oklch::WHITE,
+            border_color: Oklch::TRANSPARENT,
+        })
+    };
+    let middle = aqua_core::Rect {
+        x: width as f32 / 4.0,
+        y: height as f32 / 4.0,
+        w: width as f32 / 2.0,
+        h: height as f32 / 2.0,
+    };
+    let effect = plan_paint(
+        extent,
+        Oklch::BLACK,
+        &[
+            PaintCommand::PushOpacity(0.5),
+            white(extent.bounds()),
+            white(middle),
+            PaintCommand::PopOpacity,
+        ],
+    )
+    .unwrap();
+    assert!(
+        !effect.textures.is_empty(),
+        "group opacity needs an offscreen layer the packed renderer cannot draw"
+    );
+    let mut losses = 0;
+    while device.driver().is_some() {
+        losses += 1;
+        assert!(
+            losses <= 8,
+            "the window kept recovering on adapters that were lost repeatedly"
+        );
+        device.driver().unwrap().inject_removal();
+        assert!(device.execute(&effect, &FrameInputs::new(surface)).is_err());
+        device
+            .recover()
+            .expect("recovery either rebuilds the device or falls back to shared memory");
+    }
+    if software {
+        assert_eq!(losses, 3, "the only adapter is excluded on its third loss");
+    }
+    assert_eq!(device.capabilities().backend, "wayland-shm");
+    device
+        .wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)
+        .unwrap();
+    device.execute(&effect, &FrameInputs::new(surface)).unwrap();
+    device.present(surface, PresentHint::Vsync).unwrap();
+    assert_eq!(
+        lease.wait_ready(Duration::from_secs(2)).unwrap(),
+        FrameWait::Ready
+    );
+    let rect = compositor.view_rect(app).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let pixel = capture(&compositor, false)
+            .unwrap()
+            .bgra_at(
+                (rect.x + rect.width / 2) as u32,
+                (rect.y + rect.height / 2) as u32,
+            )
+            .unwrap();
+        if pixel[..3].iter().all(|channel| channel.abs_diff(128) <= 2) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "half-opaque white over black composes to 128, found {pixel:?}"
+        );
+    }
 }

@@ -7,7 +7,7 @@ use ash::vk;
 use super::budget::{estimate, BudgetSource, MemoryBudget};
 use super::error::{Checked, Error};
 use super::instance::{Instance, Purpose, SurfaceLoaders, Validation};
-use super::selection::{choose, Adapter, AdapterPreference, Candidate, Fitness};
+use super::selection::{choose_excluding, Adapter, AdapterPreference, Candidate, Fitness};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Descriptors {
@@ -203,6 +203,7 @@ fn select(
     instance: &ash::Instance,
     preference: &AdapterPreference,
     purpose: Purpose,
+    excluded: &[String],
 ) -> Result<Probe, Error> {
     let devices =
         unsafe { instance.enumerate_physical_devices() }.checked("vkEnumeratePhysicalDevices")?;
@@ -218,13 +219,16 @@ fn select(
             fitness: fitness(instance, probe, purpose),
         })
         .collect();
-    match choose(preference, &candidates) {
+    match choose_excluding(preference, &candidates, excluded) {
         Some(index) => Ok(probes.swap_remove(index)),
         None => Err(Error::NoAdapter {
             preference: preference.clone(),
             found: candidates
                 .iter()
                 .map(|candidate| match &candidate.fitness {
+                    Fitness::Usable if excluded.contains(&candidate.name) => {
+                        format!("{} (lost repeatedly)", candidate.name)
+                    }
                     Fitness::Usable => format!("{} ({:?})", candidate.name, candidate.kind),
                     Fitness::Lacks(what) => format!("{} (lacks {what})", candidate.name),
                 })
@@ -236,16 +240,27 @@ fn select(
 
 impl Device {
     pub fn create(options: &DeviceOptions) -> Result<Arc<Self>, Error> {
-        Self::create_for(options, Purpose::Offscreen)
+        Self::create_for(options, Purpose::Offscreen, &[])
     }
 
     pub fn create_presenting(options: &DeviceOptions) -> Result<Arc<Self>, Error> {
-        Self::create_for(options, Purpose::Present)
+        Self::create_for(options, Purpose::Present, &[])
     }
 
-    fn create_for(options: &DeviceOptions, purpose: Purpose) -> Result<Arc<Self>, Error> {
+    pub fn create_presenting_excluding(
+        options: &DeviceOptions,
+        excluded: &[String],
+    ) -> Result<Arc<Self>, Error> {
+        Self::create_for(options, Purpose::Present, excluded)
+    }
+
+    fn create_for(
+        options: &DeviceOptions,
+        purpose: Purpose,
+        excluded: &[String],
+    ) -> Result<Arc<Self>, Error> {
         let instance = Instance::new(options.validation, purpose)?;
-        let chosen = select(&instance.raw, &options.preference, purpose)?;
+        let chosen = select(&instance.raw, &options.preference, purpose, excluded)?;
         let family = chosen
             .family
             .expect("a usable adapter always has a graphics and compute queue");

@@ -73,10 +73,19 @@ fn wanted(preference: &AdapterPreference, candidate: &Candidate) -> bool {
 }
 
 pub fn choose(preference: &AdapterPreference, candidates: &[Candidate]) -> Option<usize> {
+    choose_excluding(preference, candidates, &[])
+}
+
+pub fn choose_excluding(
+    preference: &AdapterPreference,
+    candidates: &[Candidate],
+    excluded: &[String],
+) -> Option<usize> {
     candidates
         .iter()
         .enumerate()
         .filter(|(_, candidate)| candidate.fitness == Fitness::Usable)
+        .filter(|(_, candidate)| !excluded.contains(&candidate.name))
         .filter(|(_, candidate)| wanted(preference, candidate))
         .min_by_key(|(index, candidate)| (candidate.kind.rank(), *index))
         .map(|(index, _)| index)

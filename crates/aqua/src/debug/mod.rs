@@ -4,7 +4,7 @@ use web_time::Instant;
 pub mod history;
 pub mod log;
 pub mod panel;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub mod window;
 
 use history::{History, Sample, Thread};
@@ -21,6 +21,7 @@ struct Debug {
     log: Option<log::Log>,
     history: Mutex<History>,
     watched: Mutex<Option<Watched>>,
+    panel_window: Mutex<Option<isize>>,
 }
 
 #[derive(Clone)]
@@ -37,6 +38,19 @@ pub fn requested() -> bool {
         || std::env::var_os(LOG_ENV).is_some_and(|path| !path.is_empty())
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn panel_window_available() -> bool {
+    true
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn panel_window_available() -> bool {
+    eprintln!(
+        "aqua: {PANEL_ENV}=1 is unsupported on this target: there is no debug panel window here; use {LOG_ENV} for frame history"
+    );
+    false
+}
+
 pub fn init_from_environment() -> bool {
     let panel = std::env::var_os(PANEL_ENV).is_some_and(|value| value == "1");
     let log = std::env::var_os(LOG_ENV)
@@ -51,6 +65,7 @@ pub fn init_from_environment() -> bool {
                 None
             }
         });
+    let panel = panel && panel_window_available();
     if !panel && log.is_none() {
         return false;
     }
@@ -61,6 +76,7 @@ pub fn init_from_environment() -> bool {
             log,
             history: Mutex::new(History::default()),
             watched: Mutex::new(None),
+            panel_window: Mutex::new(None),
         })
         .is_ok()
 }
@@ -139,8 +155,24 @@ fn lock(history: &Mutex<History>) -> std::sync::MutexGuard<'_, History> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+pub fn panel_window(hwnd: isize) {
+    if let Some(debug) = DEBUG.get() {
+        *debug
+            .panel_window
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(hwnd);
+    }
+}
+
 pub fn watch(stats: Arc<RenderStats>, hwnd: isize) {
     if let Some(debug) = DEBUG.get() {
+        let panel = *debug
+            .panel_window
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if panel == Some(hwnd) {
+            return;
+        }
         debug
             .watched
             .lock()

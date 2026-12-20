@@ -10,6 +10,8 @@ mod attach_uikit;
 mod attach_wayland;
 #[cfg(windows)]
 mod attach_win32;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod debug_panel;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 pub(crate) mod gpu;
 #[cfg(windows)]

@@ -21,6 +21,8 @@ use super::attach_appkit::Desktop;
 use super::attach_uikit::Desktop;
 #[cfg(target_os = "linux")]
 use super::attach_wayland::Desktop;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::debug_panel::{DebugPanel, Routed};
 use super::gpu;
 #[cfg(windows)]
 use super::hook::TsfHook;
@@ -49,6 +51,8 @@ pub(super) struct Host<A: Application> {
     file_drop_pending: Vec<AquaWindowId>,
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub(super) desktop: Desktop,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    debug_panel: Option<DebugPanel>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -398,6 +402,58 @@ impl<A: Application + 'static> Host<A> {
         }
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn open_debug_panel(&mut self) {
+        match DebugPanel::open(&self.aqua) {
+            Ok(panel) => self.debug_panel = Some(panel),
+            Err(error) => eprintln!("aqua: the debug panel window did not open: {error}"),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn route_debug_panel(&mut self, id: AquaWindowId, event: &ShellEvent) -> bool {
+        let Some(panel) = &self.debug_panel else {
+            return false;
+        };
+        match panel.route(id, event) {
+            Routed::Elsewhere => false,
+            Routed::Handled => true,
+            Routed::Closed => {
+                if let Some(panel) = self.debug_panel.take() {
+                    panel.close();
+                }
+                true
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn observe_debug_panel(&mut self) {
+        let Some(panel) = &self.debug_panel else {
+            return;
+        };
+        if !panel.running() {
+            if let Some(panel) = self.debug_panel.take() {
+                panel.close();
+            }
+            return;
+        }
+        let watched = crate::debug::watched()
+            .and_then(|watched| AquaWindowId::new(watched.hwnd as u64))
+            .and_then(|id| {
+                let window = *self.shell.get(&id)?;
+                let size = self.aqua.windows.get(&id)?.observed.inner_size;
+                Some((
+                    window,
+                    aqua_core::Size {
+                        w: size.width as f32,
+                        h: size.height as f32,
+                    },
+                ))
+            });
+        panel.observe(watched);
+    }
+
     fn input(&mut self, id: AquaWindowId, input: InputEvent) {
         if matches!(input, InputEvent::PointerDown(..))
             && let Some(native) = self
@@ -426,6 +482,10 @@ impl<A: Application + 'static> Host<A> {
 
 impl<A: Application + 'static> Handler for Host<A> {
     fn window_event(&mut self, id: aqua_protocol::WindowId, event: ShellEvent) {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.route_debug_panel(id, &event) {
+            return;
+        }
         if !self.aqua.windows.contains_key(&id) {
             return;
         }
@@ -545,6 +605,8 @@ impl<A: Application + 'static> Handler for Host<A> {
         self.aqua.draw_ready(&mut self.app, now);
         aqua_core::checkpoint::reach();
         self.aqua.report_host_stats();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        self.observe_debug_panel();
         self.publish_inspector();
         if self.aqua.quit_requested() {
             shell::quit();
@@ -610,6 +672,8 @@ fn start<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<Host<A>, St
         file_drop_pending: Vec::new(),
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         desktop: Desktop::new(app_id),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        debug_panel: None,
     };
     host.app.on_editing_conventions(crate::keys::conventions());
     super::startup_mark("host_ready");
@@ -621,6 +685,10 @@ fn start<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<Host<A>, St
         host.app
             .on_window_request_error(&WindowRequest::Create(options), &error);
         return Err(format!("startup window failed: {message}"));
+    }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if crate::debug::panel() {
+        host.open_debug_panel();
     }
     Ok(host)
 }

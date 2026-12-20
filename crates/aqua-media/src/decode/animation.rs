@@ -7,6 +7,7 @@ use image::{AnimationDecoder, ImageDecoder};
 use super::color::{ColorSpace, Conversion};
 use super::{DecodedImage, MediaError, MAX_IMAGE_DIM};
 
+mod repeat;
 pub mod stored;
 pub mod stream;
 
@@ -176,14 +177,18 @@ fn managed(
     )
 }
 
-fn image_frames<'a>(
-    decoder: impl AnimationDecoder<'a>,
-    conversion: Conversion,
-) -> (AnimationLoops, FrameStream<'a>) {
-    let loops = match decoder.loop_count() {
+fn declared_loops<'a>(decoder: &impl AnimationDecoder<'a>) -> AnimationLoops {
+    match decoder.loop_count() {
         image::metadata::LoopCount::Infinite => AnimationLoops::Infinite,
         image::metadata::LoopCount::Finite(count) => AnimationLoops::Count(count),
-    };
+    }
+}
+
+fn image_frames<'a>(
+    decoder: impl AnimationDecoder<'a>,
+    loops: AnimationLoops,
+    conversion: Conversion,
+) -> (AnimationLoops, FrameStream<'a>) {
     let frames = decoder.into_frames().map(move |frame| {
         let frame = frame.map_err(decode_error)?;
         let delay = Duration::from(frame.delay());
@@ -208,7 +213,7 @@ pub enum AnimationFormat {
 }
 
 pub fn reader_frames<'a>(
-    reader: impl BufRead + Seek + 'a,
+    mut reader: impl BufRead + Seek + 'a,
     format: AnimationFormat,
     max_bytes: u64,
 ) -> Result<(AnimationLoops, FrameStream<'a>), MediaError> {
@@ -218,26 +223,43 @@ pub fn reader_frames<'a>(
     limits.max_alloc = Some(max_bytes);
     let frames = match format {
         AnimationFormat::Gif => {
+            let loops = repeat::gif_loops(&mut reader)?;
             let mut decoder = image::codecs::gif::GifDecoder::new(reader).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
             let conversion = embedded(&mut decoder)?;
-            image_frames(decoder, conversion)
+            image_frames(decoder, loops, conversion)
         }
         AnimationFormat::WebP => {
             let mut decoder =
                 image::codecs::webp::WebPDecoder::new(reader).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
             let conversion = embedded(&mut decoder)?;
-            image_frames(decoder, conversion)
+            let loops = declared_loops(&decoder);
+            image_frames(decoder, loops, conversion)
         }
         AnimationFormat::Png => {
             let mut decoder = image::codecs::png::PngDecoder::with_limits(reader, limits)
                 .map_err(decode_error)?;
             let conversion = embedded(&mut decoder)?;
-            image_frames(decoder.apng().map_err(decode_error)?, conversion)
+            let decoder = decoder.apng().map_err(decode_error)?;
+            let loops = declared_loops(&decoder);
+            image_frames(decoder, loops, conversion)
         }
     };
     Ok(frames)
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn avif_loops(plays: aqua_avif::Loops) -> AnimationLoops {
+    match plays {
+        aqua_avif::Loops::Forever => AnimationLoops::Infinite,
+        aqua_avif::Loops::Times(times) => match u32::try_from(times.get()) {
+            Ok(times) => AnimationLoops::Count(
+                NonZeroU32::new(times).expect("invariant: a non-zero play count stays non-zero"),
+            ),
+            Err(_) => AnimationLoops::Infinite,
+        },
+    }
 }
 
 pub fn frame_stream<'a>(
@@ -259,7 +281,8 @@ pub fn frame_stream<'a>(
             }
             let error = |error: aqua_avif::AvifError| MediaError::Decode(error.to_string());
             let samples = bytes.as_ref().len();
-            let sequence = aqua_avif::sequence(bytes, max_pixels, samples).map_err(error)?;
+            let (plays, sequence) =
+                aqua_avif::sequence(bytes, max_pixels, samples).map_err(error)?;
             let mut conversion = None;
             let frames: FrameStream<'_> = Box::new(sequence.map(move |sample| {
                 let (decoded, delay) = sample.map_err(error)?;
@@ -273,7 +296,7 @@ pub fn frame_stream<'a>(
                     delay,
                 })
             }));
-            return Ok((AnimationLoops::Infinite, frames));
+            return Ok((avif_loops(plays), frames));
         }
         _ => return Err(MediaError::UnsupportedFormat),
     };
@@ -290,7 +313,7 @@ fn preview_frames<Frame>(
     let mut ends = Vec::new();
     let mut expanded = 0u64;
     let mut elapsed = Duration::ZERO;
-    let (_, source) = frame_stream(bytes, max_bytes.min(64 * 1024 * 1024))?;
+    let (loops, source) = frame_stream(bytes, max_bytes.min(64 * 1024 * 1024))?;
     for frame in source {
         if frames.len() >= MAX_PREVIEW_FRAMES {
             return Err(MediaError::OverBudget);
@@ -314,7 +337,7 @@ fn preview_frames<Frame>(
     Ok(DecodedAnimation {
         frames,
         ends,
-        loops: AnimationLoops::Infinite,
+        loops,
     })
 }
 

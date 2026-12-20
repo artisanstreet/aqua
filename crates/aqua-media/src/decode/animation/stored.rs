@@ -118,6 +118,10 @@ impl Animation {
         }
     }
 
+    pub fn loops(&self) -> super::AnimationLoops {
+        self.timeline.loops()
+    }
+
     pub fn sample(&self, elapsed: Duration) -> super::AnimationSample {
         self.timeline.sample(elapsed)
     }

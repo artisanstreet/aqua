@@ -107,6 +107,7 @@ fn sequence_pairs_each_color_sample_with_its_alpha_track() {
     let bytes = include_bytes!("fixtures/motion-alpha.avif");
     let frames = aqua_avif::sequence(bytes, 1024, 3)
         .unwrap()
+        .1
         .collect::<Result<Vec<_>, _>>()
         .unwrap();
     assert_eq!(frames.len(), 3);
@@ -120,10 +121,23 @@ fn sequence_pairs_each_color_sample_with_its_alpha_track() {
 fn sequence_rejects_zero_pixel_limit_without_decoding() {
     let bytes = include_bytes!("fixtures/motion-alpha.avif");
     assert!(aqua_avif::sequence(bytes, 1, 10)
-        .and_then(|mut frames| frames.next().transpose())
+        .and_then(|(_, mut frames)| frames.next().transpose())
         .is_err());
     assert_eq!(
         aqua_avif::sequence(bytes, 0, 10).map(|_| ()),
         Err(AvifError::TooManyPixels(0))
     );
+}
+
+#[test]
+fn sequences_report_how_many_times_their_edit_list_plays() {
+    let (loops, _) =
+        aqua_avif::sequence(include_bytes!("fixtures/loop-twice.avif"), 1024, 10).unwrap();
+    assert_eq!(
+        loops,
+        aqua_avif::Loops::Times(std::num::NonZeroU64::new(2).unwrap())
+    );
+    let (loops, _) =
+        aqua_avif::sequence(include_bytes!("fixtures/motion-alpha.avif"), 1024, 10).unwrap();
+    assert_eq!(loops, aqua_avif::Loops::Forever);
 }

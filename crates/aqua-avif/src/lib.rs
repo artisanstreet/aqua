@@ -1,7 +1,7 @@
 mod color;
 mod decoder;
 mod sequence;
-pub use sequence::sequence;
+pub use sequence::{sequence, Loops};
 
 use std::fmt;
 

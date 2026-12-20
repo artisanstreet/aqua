@@ -15,6 +15,7 @@ use crate::{
 };
 
 use aqua_core::image::ImageFit;
+use aqua_media::decode::animation::{stored::Animation, AnimationLoops};
 use aqua_media::decode::Detail;
 
 use super::{Admission, Data, Extent, ImageAssetError, ImageAssets};
@@ -65,12 +66,73 @@ pub struct ManagedUiApp {
 
 const IMAGE_PLOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
+#[derive(Clone, Copy)]
+enum PreviewClock {
+    Idle,
+    Since(Instant),
+    Finished,
+}
+
 struct PreviewInstance {
     source: ImageId,
     layer: ImageId,
     frame: usize,
-    last_frame_time: Option<Instant>,
+    plays: u32,
+    clock: PreviewClock,
     observed: Option<Instant>,
+}
+
+impl PreviewInstance {
+    fn idle(&mut self) {
+        if let PreviewClock::Since(_) = self.clock {
+            self.clock = PreviewClock::Idle;
+        }
+    }
+
+    fn pause(&mut self) {
+        self.idle();
+        self.observed = None;
+    }
+
+    fn advance(&mut self, animation: &Animation, now: Instant, active: bool) {
+        let count = animation.frames().len();
+        let last = match (self.clock, active && count > 1) {
+            (PreviewClock::Finished, _) => return,
+            (_, false) => return self.idle(),
+            (PreviewClock::Idle, true) => {
+                self.clock = PreviewClock::Since(now);
+                return;
+            }
+            (PreviewClock::Since(last), true) => last,
+        };
+        let elapsed = now.saturating_duration_since(last);
+        let delay = animation.frames()[self.frame].delay;
+        if elapsed < delay {
+            return;
+        }
+        let since = PreviewClock::Since(now - (elapsed - delay));
+        match (self.frame + 1 == count, animation.loops()) {
+            (true, AnimationLoops::Count(plays)) if self.plays + 1 >= plays.get() => {
+                self.clock = PreviewClock::Finished;
+            }
+            (true, _) => {
+                self.plays = self.plays.saturating_add(1);
+                self.frame = 0;
+                self.clock = since;
+            }
+            (false, _) => {
+                self.frame += 1;
+                self.clock = since;
+            }
+        }
+    }
+
+    fn deadline(&self, animation: &Animation) -> Option<Instant> {
+        match self.clock {
+            PreviewClock::Since(last) => Some(last + animation.frames()[self.frame].delay),
+            PreviewClock::Idle | PreviewClock::Finished => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -221,7 +283,8 @@ impl ImageState {
                         source,
                         layer,
                         frame: 0,
-                        last_frame_time: None,
+                        plays: 0,
+                        clock: PreviewClock::Idle,
                         observed: None,
                     },
                 );
@@ -383,25 +446,9 @@ impl ImageState {
                     instance.frame = instance.frame.min(animation.frames().len() - 1);
                     if instance.observed != Some(now) {
                         instance.observed = Some(now);
-                        if self.active && animation.frames().len() > 1 {
-                            if let Some(last) = instance.last_frame_time {
-                                let elapsed = now.saturating_duration_since(last);
-                                let delay = animation.frames()[instance.frame].delay;
-                                if elapsed >= delay {
-                                    instance.frame =
-                                        (instance.frame + 1) % animation.frames().len();
-                                    instance.last_frame_time = Some(now - (elapsed - delay));
-                                }
-                            } else {
-                                instance.last_frame_time = Some(now);
-                            }
-                        } else {
-                            instance.last_frame_time = None;
-                        }
+                        instance.advance(animation, now, self.active);
                     }
-                    let deadline = instance
-                        .last_frame_time
-                        .map(|last| last + animation.frames()[instance.frame].delay);
+                    let deadline = instance.deadline(animation);
                     return (instance.frame, deadline);
                 }
                 let start = *self.started.entry(id).or_insert(now);
@@ -852,8 +899,7 @@ impl Application for ManagedUiApp {
                         playback.pause();
                     }
                     for instance in state.preview_instances.values_mut() {
-                        instance.last_frame_time = None;
-                        instance.observed = None;
+                        instance.pause();
                     }
                 }
             }

@@ -185,6 +185,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "AvifError",
             "Cicp",
             "Color",
+            "Loops",
             "Rgba",
             "Samples",
         ],

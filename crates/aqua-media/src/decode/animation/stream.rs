@@ -14,6 +14,7 @@ pub struct Stream {
     encoded: Source,
     poster: Arc<super::DecodedImage>,
     delay: Duration,
+    loops: AnimationLoops,
 }
 
 #[derive(Clone)]
@@ -26,16 +27,15 @@ enum Source {
 }
 
 impl Source {
-    fn frames(&self) -> Result<FrameStream<'static>, MediaError> {
-        let (_, frames) = match self {
-            Self::Memory(encoded) => frame_stream(Arc::clone(encoded), FRAME_BYTES)?,
+    fn frames(&self) -> Result<(AnimationLoops, FrameStream<'static>), MediaError> {
+        match self {
+            Self::Memory(encoded) => frame_stream(Arc::clone(encoded), FRAME_BYTES),
             Self::File { format, reopen } => {
                 let file = reopen()
                     .map_err(|error| MediaError::Decode(format!("open animation: {error}")))?;
-                reader_frames(std::io::BufReader::new(file), *format, FRAME_BYTES)?
+                reader_frames(std::io::BufReader::new(file), *format, FRAME_BYTES)
             }
-        };
-        Ok(frames)
+        }
     }
 }
 
@@ -64,7 +64,7 @@ impl Preview {
     }
 
     fn read(encoded: Source) -> Result<Self, MediaError> {
-        let mut frames = encoded.frames()?;
+        let (loops, mut frames) = encoded.frames()?;
         let first = timed(frames.next().ok_or(MediaError::Empty)??);
         let mut short = vec![first];
         if let Some(second) = frames.next() {
@@ -75,10 +75,11 @@ impl Preview {
                     encoded,
                     poster: Arc::new(first.image),
                     delay: first.delay,
+                    loops,
                 }));
             }
         }
-        DecodedAnimation::new(short, AnimationLoops::Infinite).map(Self::Short)
+        DecodedAnimation::new(short, loops).map(Self::Short)
     }
 }
 
@@ -99,16 +100,24 @@ impl Stream {
         self.delay
     }
 
+    pub fn loops(&self) -> AnimationLoops {
+        self.loops
+    }
+
     pub fn playback(&self) -> impl Iterator<Item = Result<AnimationFrame, MediaError>> + use<> {
         let encoded = self.encoded.clone();
+        let mut plays = Plays::new(self.loops);
         let mut current: Option<FrameStream<'static>> = None;
         let mut opening = true;
         std::iter::from_fn(move || {
             if let Some(frame) = current.as_mut().and_then(Iterator::next) {
                 return Some(frame.map(timed));
             }
+            if !opening && !plays.another() {
+                return None;
+            }
             let mut frames = match encoded.frames() {
-                Ok(stream) => stream,
+                Ok((_, stream)) => stream,
                 Err(error) => return Some(Err(error)),
             };
             if opening {
@@ -125,5 +134,30 @@ impl Stream {
             current = Some(frames);
             Some(frame.map(timed))
         })
+    }
+}
+
+enum Plays {
+    Forever,
+    Remaining(u32),
+}
+
+impl Plays {
+    fn new(loops: AnimationLoops) -> Self {
+        match loops {
+            AnimationLoops::Infinite => Self::Forever,
+            AnimationLoops::Count(count) => Self::Remaining(count.get() - 1),
+        }
+    }
+
+    fn another(&mut self) -> bool {
+        match self {
+            Self::Forever => true,
+            Self::Remaining(0) => false,
+            Self::Remaining(left) => {
+                *left -= 1;
+                true
+            }
+        }
     }
 }

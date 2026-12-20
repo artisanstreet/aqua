@@ -12,13 +12,11 @@ use aqua_ui::motion::ReducedMotion;
 use aqua_ui::tree::{MediaContent, NodeKind};
 use support::{Frame, Painter};
 
-fn gif() -> Vec<u8> {
+fn gif(repeat: image::codecs::gif::Repeat) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
         let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
-        encoder
-            .set_repeat(image::codecs::gif::Repeat::Finite(1))
-            .unwrap();
+        encoder.set_repeat(repeat).unwrap();
         for color in [[255, 0, 0, 255], [0, 255, 0, 255]] {
             encoder
                 .encode_frame(image::Frame::from_parts(
@@ -70,7 +68,9 @@ fn previews_have_per_mount_clocks_and_pause_and_restart_without_losing_frame() {
 
 fn previews_run(mut renderer: Painter, fonts: SharedFonts, runs: SharedRuns) {
     let assets = ImageAssets::default();
-    let image = assets.decode_preview(Arc::<[u8]>::from(gif())).unwrap();
+    let image = assets
+        .decode_preview(Arc::<[u8]>::from(gif(image::codecs::gif::Repeat::Infinite)))
+        .unwrap();
     let timeout = WallInstant::now() + Duration::from_secs(5);
     while image.status() == ImageStatus::Pending {
         assert!(WallInstant::now() < timeout);
@@ -162,6 +162,9 @@ fn long_gif() -> Vec<u8> {
     let mut bytes = Vec::new();
     {
         let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        encoder
+            .set_repeat(image::codecs::gif::Repeat::Infinite)
+            .unwrap();
         for index in 0..515 {
             let channel = if index == 514 { 255 } else { index as u8 % 100 };
             encoder
@@ -290,4 +293,81 @@ fn test_long_previews(open: impl FnOnce(&ImageAssets) -> aqua::ImageHandle) {
     let restarted = frames(&mut app, 15510);
     assert_eq!(restarted.len(), 2);
     assert!(restarted.iter().all(|frame| frame.rgba[0] == 0));
+}
+
+fn finite_gif(frames: &[[u8; 4]]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        encoder
+            .set_repeat(image::codecs::gif::Repeat::Finite(1))
+            .unwrap();
+        for color in frames {
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(1, 1, image::Rgba(*color)),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(30, 1),
+                ))
+                .unwrap();
+        }
+    }
+    bytes
+}
+
+fn played_colors(encoded: Vec<u8>, painted_at: &[u64]) -> Vec<[u8; 4]> {
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let mut renderer = support::painters(&fonts, &runs).remove(0);
+    let assets = ImageAssets::default();
+    let image = assets.decode_preview(Arc::<[u8]>::from(encoded)).unwrap();
+    let timeout = WallInstant::now() + Duration::from_secs(5);
+    while image.status() == ImageStatus::Pending {
+        assert!(WallInstant::now() < timeout);
+        std::thread::yield_now();
+    }
+    let mut ui = UiApp::new(fonts, runs);
+    ui.mount(|_| {
+        ui::Container::new()
+            .style(Style::new().row().width(px(64.0)).height(px(32.0)))
+            .child(
+                ui::Media::new(image.clone())
+                    .style(Style::new().width(px(32.0)).height(px(32.0)))
+                    .build(),
+            )
+            .build()
+    })
+    .unwrap();
+    ui.set_viewport(64.0, 32.0, 1.0);
+    let mut app = ManagedUiApp::new(ui, assets);
+    let mut window = ObservedWindowState::new(
+        AquaWindowId::new(1).unwrap(),
+        "preview".into(),
+        LogicalSize::new(64.0, 32.0),
+    );
+    window.focused = true;
+    painted_at
+        .iter()
+        .map(|ms| {
+            let mut frame = paint(&mut app, &mut renderer, &window, *ms);
+            while color(&frame, 16)[3] == 0 {
+                assert!(
+                    WallInstant::now() < timeout,
+                    "waiting for the frame at {ms} ms"
+                );
+                std::thread::yield_now();
+                frame = paint(&mut app, &mut renderer, &window, *ms);
+            }
+            color(&frame, 16)
+        })
+        .collect()
+}
+
+#[test]
+fn previews_stop_on_their_last_frame_once_the_declared_plays_are_over() {
+    let red = [255, 0, 0, 255];
+    let green = [0, 255, 0, 255];
+    let colors = played_colors(finite_gif(&[red, green]), &[0, 30, 60, 90, 120, 150, 180]);
+    assert_eq!(colors, [red, green, red, green, green, green, green]);
 }

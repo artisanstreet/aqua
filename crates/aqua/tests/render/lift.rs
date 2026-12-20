@@ -179,32 +179,63 @@ fn a_pulse_wrapping_its_dot_in_a_translation_and_a_full_opacity_group_still_lift
 }
 
 #[test]
-fn a_pulse_wrapping_its_dot_in_a_scaled_or_faded_group_stays_in_the_frame() {
-    for (push, pop) in [
-        (
-            DisplayItem::PushTransform(aqua_core::Transform2D::scale(2.0, 2.0)),
-            DisplayItem::PopTransform,
-        ),
-        (DisplayItem::PushOpacity(0.5), DisplayItem::PopOpacity),
-    ] {
+fn a_pulse_wrapping_its_dot_in_a_faded_group_stays_in_the_frame() {
+    let scene = scene(vec![
+        background(),
+        DisplayItem::PushQuadPulse(QuadPulse {
+            start_ms: 0,
+            period_ms: 1600,
+            min_opacity: 0.4,
+        }),
+        DisplayItem::PushOpacity(0.5),
+        quad(dot(), "#33cc66"),
+        DisplayItem::PopOpacity,
+        DisplayItem::PopQuadPulse,
+    ]);
+    let mut lowering = lifting();
+
+    let lowered = lower(&mut lowering, &scene, 0.8);
+
+    assert!(lowered.layers.is_empty());
+    assert!(lowering.last_report().pulsing);
+}
+
+#[test]
+fn a_pulse_under_a_zoom_lifts_and_its_layer_covers_the_zoomed_dot() {
+    for (outside, inside) in [(2.0, 1.0), (1.0, 2.0)] {
+        let zoom = |by: f32| DisplayItem::PushTransform(aqua_core::Transform2D::scale(by, by));
         let scene = scene(vec![
             background(),
+            zoom(outside),
             DisplayItem::PushQuadPulse(QuadPulse {
                 start_ms: 0,
                 period_ms: 1600,
                 min_opacity: 0.4,
             }),
-            push,
+            zoom(inside),
             quad(dot(), "#33cc66"),
-            pop,
+            DisplayItem::PopTransform,
             DisplayItem::PopQuadPulse,
+            DisplayItem::PopTransform,
         ]);
         let mut lowering = lifting();
 
         let lowered = lower(&mut lowering, &scene, 0.8);
 
-        assert!(lowered.layers.is_empty());
-        assert!(lowering.last_report().pulsing);
+        assert!(!lowering.last_report().pulsing);
+        let [layer] = lowered.layers.as_slice() else {
+            panic!("one compositor layer, got {:?}", lowered.layers);
+        };
+        let [painted] = quads(&layer.commands)[..] else {
+            panic!("the dot is the layer's only quad");
+        };
+        let zoomed = 2.0 * SCALE;
+        assert!(
+            (painted.bounds.w - dot().w * zoomed).abs() < 1e-3,
+            "{painted:?}"
+        );
+        let left = layer.origin[0] as f32 + painted.bounds.x;
+        assert!((left - dot().x * zoomed).abs() < 1e-3, "{layer:?}");
     }
 }
 
@@ -295,15 +326,19 @@ fn a_pulse_inside_a_rounded_faded_panel_lifts_with_the_panel_fade_baked_in() {
     let [layer] = lowered.layers.as_slice() else {
         panic!("one compositor layer, got {:?}", lowered.layers);
     };
+    assert!(layer
+        .commands
+        .iter()
+        .any(|command| matches!(command, PaintCommand::PushOpacity(opacity) if (opacity - 0.5).abs() < 1e-6)));
     let [painted] = quads(&layer.commands)[..] else {
         panic!("the dot is the layer's only quad");
     };
-    assert!((painted.fill.alpha - 0.5).abs() < 1e-6);
+    assert!((painted.fill.alpha - 1.0).abs() < 1e-6);
     assert!(!lowering.last_report().pulsing);
 }
 
 #[test]
-fn a_pulse_in_a_rounded_corner_or_without_compositor_support_stays_in_the_frame() {
+fn a_pulse_in_a_rounded_corner_lifts_with_the_corner_cut_into_its_layer() {
     let tight = Rect {
         x: 16.0,
         y: 26.0,
@@ -312,8 +347,38 @@ fn a_pulse_in_a_rounded_corner_or_without_compositor_support_stays_in_the_frame(
     };
     let mut lowering = lifting();
     let lowered = lower(&mut lowering, &scene(rounded(tight, 1.0)), 0.0);
-    assert!(lowered.layers.is_empty(), "the corner would cut the dot");
-    assert!(lowering.last_report().pulsing);
+    let [layer] = lowered.layers.as_slice() else {
+        panic!("one compositor layer, got {:?}", lowered.layers);
+    };
+    let Some(PaintCommand::PushRoundedClip { rect, radius }) = layer.commands.first() else {
+        panic!("the corner opens the layer, got {:?}", layer.commands);
+    };
+    assert!((radius - 8.0 * SCALE).abs() < 1e-3);
+    assert!((layer.origin[0] as f32 + rect.x - tight.x * SCALE).abs() < 1e-3);
+    assert!(matches!(layer.commands.last(), Some(PaintCommand::PopClip)));
+    assert!(!lowering.last_report().pulsing);
+}
+
+#[test]
+fn a_spinner_in_a_rounded_corner_or_a_pulse_without_compositor_support_stays_in_the_frame() {
+    let mut items = vec![DisplayItem::PushClip {
+        bounds: Rect {
+            x: 36.0,
+            y: 16.0,
+            w: 80.0,
+            h: 60.0,
+        },
+        radius: 10.0,
+    }];
+    items.extend(turning(900));
+    items.push(DisplayItem::PopClip);
+    let mut lowering = lifting();
+    let lowered = lower(&mut lowering, &scene(items), 0.0);
+    assert!(
+        lowered.layers.is_empty(),
+        "the corner would turn with the icon"
+    );
+    assert!(lowering.last_report().spinning);
 
     let mut plain = Lowering::new(SharedFonts::new(), SharedRuns::new());
     let lowered = lower(&mut plain, &scene(pulsing("#33cc66")), 0.0);
@@ -500,4 +565,61 @@ fn incremental_lift_updates_when_later_content_covers_and_uncovers_a_pulse() {
         ),
     );
     assert_eq!(lowering.lifted_pulses(&s), vec![expected]);
+}
+
+#[test]
+fn a_pulse_holding_an_icon_lifts_with_the_icon_in_its_layer() {
+    let mut items = vec![background()];
+    items.extend([
+        DisplayItem::PushQuadPulse(QuadPulse {
+            start_ms: 0,
+            period_ms: 1600,
+            min_opacity: 0.4,
+        }),
+        quad(dot(), "#33cc66"),
+    ]);
+    items.extend(
+        turning(900)
+            .into_iter()
+            .filter(|item| matches!(item, DisplayItem::SvgMask { .. })),
+    );
+    items.push(DisplayItem::PopQuadPulse);
+    let mut lowering = lifting();
+
+    let lowered = lower(&mut lowering, &scene(items), 0.8);
+
+    assert!(!lowering.last_report().pulsing);
+    assert_eq!(
+        quads(&lowered.commands).len(),
+        1,
+        "only the background stays"
+    );
+    let [layer] = lowered.layers.as_slice() else {
+        panic!("one compositor layer, got {:?}", lowered.layers);
+    };
+    assert_eq!(quads(&layer.commands).len(), 1);
+    assert!(layer
+        .commands
+        .iter()
+        .any(|command| matches!(command, PaintCommand::Slug(_) | PaintCommand::Image(_))));
+    assert!(layer.extent.width as f32 >= (TURNING_ICON.right() - dot().x) * SCALE);
+}
+
+#[test]
+fn a_lifted_spinner_keeps_its_layer_through_a_repaint_elsewhere() {
+    let mut items = vec![background()];
+    items.extend(turning(900));
+    let scene = scene(items);
+    let mut lowering = lifting();
+    let whole = lower(&mut lowering, &scene, 0.0);
+    lowering.set_cull(Some(Rect {
+        x: 150.0,
+        y: 70.0,
+        w: 20.0,
+        h: 20.0,
+    }));
+
+    let partial = lower(&mut lowering, &scene, 0.1);
+
+    assert_eq!(partial.layers, whole.layers);
 }

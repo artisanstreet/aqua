@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use aqua_core::geometry::{Point, Transform2D};
+use aqua_core::geometry::{CornerRadii, Point, Transform2D};
 use aqua_core::{DisplayItem, Rect};
 use aqua_scene::{Scene, TextExtent};
 use aqua_transport::LayerKey;
@@ -13,7 +13,7 @@ const REACH_MARGIN: f32 = 1.0;
 pub(super) enum Scope {
     Transform,
     PlainClip,
-    Rounded { rect: Rect, radius: f32 },
+    Rounded { rect: Rect, corners: CornerRadii },
     Path,
     Opacity(f32),
     Blur,
@@ -64,24 +64,22 @@ impl Motion {
         }
     }
 
-    fn holds(self, item: &DisplayItem) -> bool {
-        let boxed = matches!(
-            item,
+    fn holds(item: &DisplayItem, ink: &mut dyn FnMut(u64) -> Option<TextExtent>) -> bool {
+        match item {
             DisplayItem::Quad { .. }
-                | DisplayItem::BackgroundPaint { .. }
-                | DisplayItem::HslaBorder { .. }
-        );
-        let drawn = matches!(
-            item,
-            DisplayItem::SvgMask { .. }
-                | DisplayItem::TransformedSvg { .. }
-                | DisplayItem::Vector { .. }
-                | DisplayItem::VectorPath { .. }
-        );
-        match self {
-            Motion::Pulse => boxed,
-            Motion::Spin { .. } => boxed || drawn,
+            | DisplayItem::BackgroundPaint { .. }
+            | DisplayItem::HslaBorder { .. }
+            | DisplayItem::SvgMask { .. }
+            | DisplayItem::TransformedSvg { .. }
+            | DisplayItem::Vector { .. }
+            | DisplayItem::VectorPath { .. } => true,
+            DisplayItem::Text { run, .. } => ink(run.id).is_some(),
+            _ => false,
         }
+    }
+
+    fn bakes_corners(self) -> bool {
+        matches!(self, Motion::Pulse)
     }
 }
 
@@ -134,14 +132,15 @@ impl Pulse {
     }
 }
 
-fn is_translation(local: &Transform2D) -> bool {
-    local.a == 1.0 && local.d == 1.0 && local.b == 0.0 && local.c == 0.0
+fn keeps_shape(local: &Transform2D) -> bool {
+    local.a == local.d && local.a > 0.0 && local.b == 0.0 && local.c == 0.0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Lifted {
     pub opacity: f32,
     pub reach: Rect,
+    pub corners: Vec<(Rect, CornerRadii)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -214,9 +213,7 @@ impl Walk {
     }
 
     fn eligible(&self) -> bool {
-        let world = self.world();
-        let translation = world.a == 1.0 && world.d == 1.0 && world.b == 0.0 && world.c == 0.0;
-        translation
+        keeps_shape(&self.world())
             && self.scopes.iter().all(|scope| {
                 matches!(
                     scope,
@@ -263,12 +260,20 @@ impl Walk {
         close_pos: usize,
     ) {
         let reach = reach.map(|painted| motion.reach(painted));
-        match reach.map(|reach| (reach, self.corner(reach, rounded))) {
-            Some((reach, None)) => {
-                self.closed.push((key, Lifted { opacity, reach }));
+        let cut = |walk: &Self, reach: Rect| walk.corners(reach, rounded);
+        match reach.map(|reach| (reach, cut(self, reach))) {
+            Some((reach, corners)) if corners.is_empty() || motion.bakes_corners() => {
+                self.closed.push((
+                    key,
+                    Lifted {
+                        opacity,
+                        reach,
+                        corners,
+                    },
+                ));
                 self.closed_reaches.push((close_pos, reach));
             }
-            Some((_, Some(rect))) => self.verdicts.push((key, Verdict::Corner(rect))),
+            Some((_, corners)) => self.verdicts.push((key, Verdict::Corner(corners[0].0))),
             None => self.verdicts.push((key, Verdict::Empty)),
         }
     }
@@ -295,16 +300,16 @@ impl Walk {
             .product()
     }
 
-    fn corner(&self, reach: Rect, rounded: usize) -> Option<Rect> {
+    fn corners(&self, reach: Rect, rounded: usize) -> Vec<(Rect, CornerRadii)> {
         self.scopes
             .iter()
             .filter_map(|scope| match scope {
-                Scope::Rounded { rect, radius } => Some((*rect, *radius)),
+                Scope::Rounded { rect, corners } => Some((*rect, *corners)),
                 _ => None,
             })
             .take(rounded)
-            .find(|(rect, radius)| !clear_of_corners(reach, *rect, *radius))
-            .map(|(rect, _)| rect)
+            .filter(|(rect, corners)| !clear_of_corners(reach, *rect, widest(*corners)))
+            .collect()
     }
 
     fn open(&mut self, scope: Scope) {
@@ -336,6 +341,23 @@ impl Walk {
             clear
         });
     }
+}
+
+fn scaled(corners: CornerRadii, by: f32) -> CornerRadii {
+    CornerRadii {
+        top_left: corners.top_left * by,
+        top_right: corners.top_right * by,
+        bottom_right: corners.bottom_right * by,
+        bottom_left: corners.bottom_left * by,
+    }
+}
+
+fn widest(corners: CornerRadii) -> f32 {
+    corners
+        .top_left
+        .max(corners.top_right)
+        .max(corners.bottom_right)
+        .max(corners.bottom_left)
 }
 
 fn clear_of_corners(reach: Rect, rect: Rect, radius: f32) -> bool {
@@ -420,7 +442,7 @@ pub(super) fn liftable_pulses(
                 continue;
             }
             (Pulse::Collecting { .. }, DisplayItem::PushTransform(local), None)
-                if is_translation(local) =>
+                if keeps_shape(local) =>
             {
                 walk.worlds.push(local.then(walk.world()));
                 transform_spans.push((position, walk.world()));
@@ -470,7 +492,7 @@ pub(super) fn liftable_pulses(
                 },
                 held,
                 None,
-            ) if motion.holds(held) => {
+            ) if Motion::holds(held, ink) => {
                 let placed = painted_bounds_of(held, ink)
                     .map(|bounds| walk.place(bounds).inflate(REACH_MARGIN));
                 walk.pulse = Pulse::Collecting {
@@ -506,17 +528,13 @@ pub(super) fn liftable_pulses(
             DisplayItem::PushClip { bounds, radius } => walk.open(match *radius > 0.0 {
                 true => Scope::Rounded {
                     rect: walk.place(*bounds),
-                    radius: *radius,
+                    corners: CornerRadii::uniform(*radius * walk.world().a),
                 },
                 false => Scope::PlainClip,
             }),
             DisplayItem::PushRoundedClip { bounds, corners } => walk.open(Scope::Rounded {
                 rect: walk.place(*bounds),
-                radius: corners
-                    .top_left
-                    .max(corners.top_right)
-                    .max(corners.bottom_right)
-                    .max(corners.bottom_left),
+                corners: scaled(*corners, walk.world().a),
             }),
             DisplayItem::PushPathClip { .. } => walk.open(Scope::Path),
             DisplayItem::PushContentMask { .. } => walk.open(Scope::PlainClip),
@@ -545,7 +563,7 @@ pub(super) fn liftable_pulses(
         scope_positions.clear();
         transform_spans.clear();
     }
-    let lifted = walk.closed.iter().copied().collect();
+    let lifted = walk.closed.iter().cloned().collect();
     walk.verdicts.extend(
         walk.closed
             .into_iter()

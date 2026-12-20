@@ -482,31 +482,14 @@ enum Spinning {
     Turning { start: usize },
 }
 
-struct LayerBox {
-    bounds: Rect,
-    radii: Radii,
-    paint: Option<Paint>,
-    border: Option<Border>,
-}
-
 struct LayerBuild {
     key: LayerKey,
     clip: Option<Rect>,
+    corners: Vec<PaintCommand>,
     opacity: f32,
-    content: LayerContent,
-}
-
-enum LayerContent {
-    Breathing {
-        breathing: Breathing,
-        boxes: Vec<LayerBox>,
-    },
-    Turning {
-        period_ms: u32,
-        reach: Rect,
-        center: Point,
-        start: usize,
-    },
+    reach: Rect,
+    start: usize,
+    motion: LayerMotion,
 }
 
 struct LayerFrame {
@@ -559,52 +542,33 @@ impl LayerFrame {
 
 impl LayerBuild {
     fn finish(self, out: &mut Vec<PaintCommand>) -> Option<MotionLayer> {
-        match self.content {
-            LayerContent::Breathing { breathing, boxes } => {
-                let painted = boxes.iter().map(|layer| layer.bounds).reduce(Rect::union)?;
-                let frame = LayerFrame::around(painted, self.clip)?;
-                let mut commands = Vec::with_capacity(boxes.len() * 2);
-                for layer in boxes {
-                    let bounds = Rect {
-                        x: layer.bounds.x - frame.left,
-                        y: layer.bounds.y - frame.top,
-                        ..layer.bounds
-                    };
-                    let paint = layer.paint.map(|paint| scale_paint(paint, self.opacity));
-                    let border = layer.border.map(|border| Border {
-                        color: with_factor(border.color, self.opacity),
-                        ..border
-                    });
-                    shape::emit_box(&mut commands, bounds, layer.radii, paint, border);
-                }
-                Some(frame.layer(self.key, LayerMotion::Breathing(breathing), commands))
-            }
-            LayerContent::Turning {
-                period_ms,
-                reach,
-                center,
-                start,
-            } => {
-                let mut commands = out.split_off(start);
-                let frame = LayerFrame::around(reach, self.clip)?;
-                if commands.is_empty() {
-                    return None;
-                }
-                lift_commands(
-                    &mut commands,
-                    Transform2D::translate(-frame.left, -frame.top),
-                );
-                if self.opacity < 1.0 {
-                    commands.insert(0, PaintCommand::PushOpacity(self.opacity));
-                    commands.push(PaintCommand::PopOpacity);
-                }
-                let turning = LayerMotion::Turning {
-                    period_ms,
-                    center: [center.x - frame.left, center.y - frame.top],
-                };
-                Some(frame.layer(self.key, turning, commands))
-            }
+        let content = out.split_off(self.start);
+        let frame = LayerFrame::around(self.reach, self.clip)?;
+        if content.is_empty() {
+            return None;
         }
+        let closes = self.corners.len();
+        let mut commands = self.corners;
+        if self.opacity < 1.0 {
+            commands.push(PaintCommand::PushOpacity(self.opacity));
+        }
+        commands.extend(content);
+        if self.opacity < 1.0 {
+            commands.push(PaintCommand::PopOpacity);
+        }
+        commands.extend(std::iter::repeat_n(PaintCommand::PopClip, closes));
+        lift_commands(
+            &mut commands,
+            Transform2D::translate(-frame.left, -frame.top),
+        );
+        let motion = match self.motion {
+            LayerMotion::Turning { period_ms, center } => LayerMotion::Turning {
+                period_ms,
+                center: [center[0] - frame.left, center[1] - frame.top],
+            },
+            breathing => breathing,
+        };
+        Some(frame.layer(self.key, motion, commands))
     }
 }
 
@@ -679,7 +643,7 @@ impl Walk {
     }
 
     fn visibility_padded(&mut self, rect: Rect, pad: f32) -> Visibility {
-        if self.lifted || self.open.contains(&Scope::Blur) {
+        if self.lifted || self.layer.is_some() || self.open.contains(&Scope::Blur) {
             return Visibility::Shown;
         }
         let outside =
@@ -721,25 +685,12 @@ impl Walk {
         radii: Radii,
         paint: Option<Paint>,
         border: Option<Border>,
-    ) -> Option<Visibility> {
-        if let Some(LayerBuild {
-            content: LayerContent::Breathing { boxes, .. },
-            ..
-        }) = self.layer.as_mut()
-        {
-            boxes.push(LayerBox {
-                bounds,
-                radii,
-                paint,
-                border,
-            });
-            return None;
-        }
+    ) -> Visibility {
         let visibility = self.visibility(bounds, 0.0);
         if visibility == Visibility::Shown {
             shape::emit_box(&mut self.out, bounds, radii, paint, border);
         }
-        Some(visibility)
+        visibility
     }
 
     fn emit_pulsed_box(
@@ -751,8 +702,8 @@ impl Walk {
     ) {
         let breathing = matches!(self.pulses.last(), Some(Pulsing::Breathing(_)));
         let seen = match self.emit_box(bounds, radii, paint, border) {
-            Some(Visibility::Shown | Visibility::Culled) => !self.off_surface(bounds),
-            Some(Visibility::Clipped) | None => false,
+            Visibility::Shown | Visibility::Culled => !self.off_surface(bounds),
+            Visibility::Clipped => false,
         };
         if breathing && seen {
             self.report.pulsing = true;
@@ -2786,17 +2737,25 @@ impl Lowering {
             }
             DisplayItem::PushQuadPulse(pulse) if self.liftable.contains_key(&walk.layer_key()) => {
                 let key = walk.layer_key();
+                let lifted = &self.liftable[&key];
                 walk.layer = Some(LayerBuild {
                     key,
                     clip: walk.clips.last().copied(),
-                    opacity: self.liftable[&key].opacity,
-                    content: LayerContent::Breathing {
-                        breathing: Breathing {
-                            period_ms: pulse.period_ms,
-                            floor: pulse.min_opacity,
-                        },
-                        boxes: Vec::new(),
-                    },
+                    corners: lifted
+                        .corners
+                        .iter()
+                        .map(|(rect, corners)| {
+                            Radii::scaled(*corners, walk.base.scale())
+                                .clip(walk.base.rect(*rect))
+                        })
+                        .collect(),
+                    opacity: lifted.opacity,
+                    reach: walk.base.rect(lifted.reach),
+                    start: walk.out.len(),
+                    motion: LayerMotion::Breathing(Breathing {
+                        period_ms: pulse.period_ms,
+                        floor: pulse.min_opacity,
+                    }),
                 });
             }
             DisplayItem::PopQuadPulse | DisplayItem::PopSpin if walk.layer.is_some() => {
@@ -2810,16 +2769,18 @@ impl Lowering {
             }
             DisplayItem::PushSpin(spin) if self.liftable.contains_key(&walk.layer_key()) => {
                 let key = walk.layer_key();
-                let lifted = self.liftable[&key];
+                let lifted = &self.liftable[&key];
+                let center = at.0.apply(spin.center);
                 walk.layer = Some(LayerBuild {
                     key,
                     clip: walk.clips.last().copied(),
+                    corners: Vec::new(),
                     opacity: lifted.opacity,
-                    content: LayerContent::Turning {
+                    reach: walk.base.rect(lifted.reach),
+                    start: walk.out.len(),
+                    motion: LayerMotion::Turning {
                         period_ms: spin.period_ms,
-                        reach: walk.base.rect(lifted.reach),
-                        center: at.0.apply(spin.center),
-                        start: walk.out.len(),
+                        center: [center.x, center.y],
                     },
                 });
             }
@@ -4148,40 +4109,77 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
         }
     };
     let mut approximated = 0;
+    let wrap = |leaf: PaintCommand| match linear.is_identity() {
+        true => leaf,
+        false => PaintCommand::Linear {
+            linear,
+            leaf: Box::new(leaf),
+        },
+    };
     for command in commands.iter_mut() {
         let replacement = match command {
-            PaintCommand::Quad(quad) => Some(PaintCommand::Linear {
-                linear,
-                leaf: Box::new(PaintCommand::Quad(Quad {
-                    bounds: place(quad.bounds),
-                    ..*quad
-                })),
-            }),
+            PaintCommand::Quad(quad) => Some(wrap(PaintCommand::Quad(Quad {
+                bounds: place(quad.bounds),
+                ..*quad
+            }))),
             PaintCommand::GradientQuad(item) => {
                 let moved = place(item.quad.bounds);
                 let (dx, dy) = (moved.x - item.quad.bounds.x, moved.y - item.quad.bounds.y);
-                Some(PaintCommand::Linear {
-                    linear,
-                    leaf: Box::new(PaintCommand::GradientQuad(GradientQuad {
-                        quad: Quad {
-                            bounds: moved,
-                            ..item.quad
-                        },
-                        gradient: Gradient {
-                            start: [item.gradient.start[0] + dx, item.gradient.start[1] + dy],
-                            end: [item.gradient.end[0] + dx, item.gradient.end[1] + dy],
-                            ..item.gradient
-                        },
-                    })),
+                Some(wrap(PaintCommand::GradientQuad(GradientQuad {
+                    quad: Quad {
+                        bounds: moved,
+                        ..item.quad
+                    },
+                    gradient: Gradient {
+                        start: [item.gradient.start[0] + dx, item.gradient.start[1] + dy],
+                        end: [item.gradient.end[0] + dx, item.gradient.end[1] + dy],
+                        ..item.gradient
+                    },
+                })))
+            }
+            PaintCommand::Image(image) => Some(wrap(PaintCommand::Image(Image {
+                bounds: place(image.bounds),
+                ..*image
+            }))),
+            PaintCommand::Linear {
+                linear: inner,
+                leaf,
+            } => {
+                let mut moved = [(**leaf).clone()];
+                approximated += lift_commands(&mut moved, lift);
+                let [moved] = moved;
+                Some(match moved {
+                    PaintCommand::Linear { linear: outer, leaf } => PaintCommand::Linear {
+                        linear: inner.then(outer),
+                        leaf,
+                    },
+                    leaf => PaintCommand::Linear {
+                        linear: *inner,
+                        leaf: Box::new(leaf),
+                    },
                 })
             }
-            PaintCommand::Image(image) => Some(PaintCommand::Linear {
-                linear,
-                leaf: Box::new(PaintCommand::Image(Image {
-                    bounds: place(image.bounds),
-                    ..*image
-                })),
-            }),
+            PaintCommand::Glyphs(run) if linear.is_identity() => {
+                let shift = |rect: Rect| Rect {
+                    x: rect.x + lift.tx,
+                    y: rect.y + lift.ty,
+                    ..rect
+                };
+                Some(PaintCommand::Glyphs(GlyphRun {
+                    ink: run.ink.and_then(|ink| ink.transformed(lift)),
+                    glyphs: run
+                        .glyphs
+                        .iter()
+                        .map(|glyph| Glyph {
+                            bounds: shift(glyph.bounds),
+                            ..*glyph
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                    atlas: run.atlas,
+                    coverage: run.coverage,
+                }))
+            }
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
                 ink: run.ink.and_then(|ink| ink.transformed(lift)),
                 store: run.store,

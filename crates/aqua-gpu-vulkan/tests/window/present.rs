@@ -308,3 +308,70 @@ fn switching_the_present_hint_rebuilds_the_swapchain_in_the_matching_mode() {
         Flow::Done
     });
 }
+
+#[test]
+fn a_frame_without_a_free_image_stays_owed_until_the_compositor_returns_one() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let Some(gpu) = RenderThread::start() else {
+        return;
+    };
+    let app = "com.aqua.test.vulkan.starved";
+    let window = support::window(&compositor, app, (200.0, 120.0), (30, 30));
+    let surface = gpu.attach(window, Alpha::Opaque);
+    let extent = extent_of(window);
+    let old = support::solid(extent, srgb(200, 60, 40));
+    let new = support::solid(extent, srgb(30, 70, 190));
+    let hint = PresentHint::Immediate;
+    let first = old.clone();
+    gpu.run(move |backend| support::frame(backend, surface, &first, hint, None));
+    let probe = compositor.clone();
+    let mut starved = false;
+    drive(Duration::from_secs(15), move |_| {
+        let Some(rect) = mapped(&probe, app).filter(|_| shown(&gpu, surface) >= 1) else {
+            return Flow::Wait(Duration::from_millis(10));
+        };
+        if !starved {
+            let held = probe.hold().expect("sway stops");
+            let plan = old.clone();
+            let deferred = gpu.run(move |backend| {
+                (0..12).any(|_| {
+                    backend
+                        .wait_for_frame_slot_with_hint(surface, hint)
+                        .expect("a frame slot");
+                    let deferred = backend.defer_unavailable_frame(surface);
+                    if !deferred {
+                        backend
+                            .execute(&plan, &FrameInputs::new(surface))
+                            .expect("execute");
+                        backend.present(surface, hint).expect("present");
+                    }
+                    deferred
+                })
+            });
+            assert!(
+                deferred,
+                "a frame is deferred once the stopped compositor holds every image"
+            );
+            let owed = gpu.run(move |backend| backend.owed_frame_in(surface));
+            assert!(matches!(owed, Ok(Some(_))), "{owed:?}");
+            drop(held);
+            starved = true;
+        }
+        let plan = new.clone();
+        let owed = gpu.run(move |backend| {
+            support::frame(backend, surface, &plan, hint, None);
+            backend.owed_frame_in(surface).expect("a live surface")
+        });
+        if owed.is_some() {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        let capture = capture(&probe, false).expect("screencopy");
+        if !close(bgr(&capture, rect.x + 20, rect.y + 20), [30, 70, 190], 1) {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        gpu.assert_clean();
+        Flow::Done
+    });
+}

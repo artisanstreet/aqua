@@ -298,6 +298,13 @@ impl WindowDevice {
         }
     }
 
+    pub(super) fn owed_frame_in(&self, _: SurfaceId) -> Option<Duration> {
+        match &self.0 {
+            Renderer::Direct(_) => None,
+            Renderer::Vulkan(gpu) => gpu.handle.owed_frame_in(gpu.surface),
+        }
+    }
+
     pub(super) fn settle_surface(&mut self, _: SurfaceId) -> bool {
         match &mut self.0 {
             Renderer::Direct(_) => false,
@@ -389,6 +396,13 @@ impl GpuBackend for WindowDevice {
                 Ok(())
             }
             Renderer::Vulkan(gpu) => gpu.handle.resize_surface(gpu.surface, extent),
+        }
+    }
+
+    fn defer_unavailable_frame(&mut self, _: SurfaceId) -> bool {
+        match &mut self.0 {
+            Renderer::Direct(_) => false,
+            Renderer::Vulkan(gpu) => gpu.handle.defer_unavailable_frame(gpu.surface),
         }
     }
 

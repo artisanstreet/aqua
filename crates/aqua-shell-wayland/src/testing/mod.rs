@@ -10,7 +10,7 @@ mod peer;
 mod pointer;
 mod screencopy;
 
-pub use compositor::{Compositor, Options, Rect};
+pub use compositor::{Compositor, Held, Options, Rect};
 pub use data_control::{DataControl, Reply, Selection};
 pub use drag_source::{DragReport, DragSource};
 pub use importer::{Import, Importer};

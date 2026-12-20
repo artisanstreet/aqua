@@ -12,7 +12,7 @@ use aqua_protocol::{
 use ash::vk;
 
 use super::damage::{Damage, DamageTracker, PixelRect};
-use super::pacing::{FrameSlot, PaceReport, Pacer, Slot, SurfacePacer, Wait};
+use super::pacing::{starvation_bound, FrameSlot, PaceReport, Pacer, Slot, SurfacePacer, Wait};
 use super::sizing::Sizing;
 use super::swapchain::{Acquire, Alpha, PresentOutcome, Resized, Swapchain, SwapchainError};
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Trim, Visibility};
@@ -120,6 +120,7 @@ struct WindowSurface {
     target: WaylandSurface,
     damage: DamageTracker,
     frame: FrameState,
+    owed: Option<Instant>,
     slot: FrameSlot,
     pacing: Pacer,
     pacer: Box<dyn SurfacePacer>,
@@ -256,6 +257,7 @@ impl WindowSurface {
             swapchain,
             target,
             frame: FrameState::Idle,
+            owed: None,
             slot: FrameSlot::default(),
             pacing: Pacer::default(),
             pacer,
@@ -267,6 +269,7 @@ impl WindowSurface {
             mut swapchain,
             target,
             frame,
+            owed,
             slot,
             mut pacing,
             pacer,
@@ -288,6 +291,7 @@ impl WindowSurface {
             swapchain,
             target,
             frame: FrameState::Idle,
+            owed,
             slot,
             pacing,
             pacer,
@@ -623,6 +627,17 @@ impl WindowBackend {
             .map(|entry| entry.swapchain.offered_modes().to_vec())
     }
 
+    pub fn owed_frame_in(&self, surface: SurfaceId) -> Result<Option<Duration>, GpuError> {
+        let entry = self
+            .surfaces
+            .get(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        let retry = starvation_bound(entry.interval());
+        Ok(entry
+            .owed
+            .map(|since| (since + retry).saturating_duration_since(Instant::now())))
+    }
+
     pub fn frame_slot(&self, surface: SurfaceId) -> Option<Slot> {
         self.surfaces.get(&surface).map(|entry| entry.slot.slot())
     }
@@ -835,6 +850,7 @@ impl WindowBackend {
                 self.phases.present = started.elapsed();
                 match presented.map_err(device_error)? {
                     PresentOutcome::Presented => {
+                        entry.owed = None;
                         entry.damage.commit(image as usize, damage);
                         entry.slot.presented(Instant::now());
                         self.stats.presents += 1;
@@ -1017,6 +1033,19 @@ impl GpuBackend for WindowBackend {
 
     fn wait_for_frame_slot(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
         self.wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)
+    }
+
+    fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
+        let Some(entry) = self.surfaces.get_mut(&surface) else {
+            return false;
+        };
+        if !matches!(entry.frame, FrameState::Unavailable) {
+            return false;
+        }
+        entry.frame = FrameState::Idle;
+        entry.owed = Some(Instant::now());
+        self.stats.unavailable += 1;
+        true
     }
 
     fn wait_for_frame_slot_with_hint(

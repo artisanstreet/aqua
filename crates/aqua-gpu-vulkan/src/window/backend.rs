@@ -617,6 +617,12 @@ impl WindowBackend {
             .map(|entry| entry.swapchain.present_mode())
     }
 
+    pub fn offered_present_modes(&self, surface: SurfaceId) -> Option<Vec<vk::PresentModeKHR>> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.offered_modes().to_vec())
+    }
+
     pub fn frame_slot(&self, surface: SurfaceId) -> Option<Slot> {
         self.surfaces.get(&surface).map(|entry| entry.slot.slot())
     }
@@ -1036,6 +1042,9 @@ impl GpuBackend for WindowBackend {
             Some(Err(error)) => entry.pacer_failed(&error),
         }
         entry.observe_presentations();
+        if matches!(entry.frame, FrameState::Idle) && entry.swapchain.follow(hint)? {
+            entry.damage = DamageTracker::new(entry.swapchain.image_count());
+        }
         let acquired = entry.acquire();
         self.phases.slot_wait = started.elapsed();
         acquired

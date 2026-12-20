@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_graph::Extent;
-use aqua_protocol::WaylandSurface;
+use aqua_protocol::{PresentHint, WaylandSurface};
 use ash::vk;
 
 use super::sizing::{fit, settle, Fit, Sizing};
@@ -137,6 +137,7 @@ pub struct Swapchain {
     format: vk::Format,
     alpha: Alpha,
     mode: vk::PresentModeKHR,
+    modes: Vec<vk::PresentModeKHR>,
     sizing: Sizing,
     extent: Extent,
     chain: Chain,
@@ -167,10 +168,15 @@ const REQUIRED_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
     vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw(),
 );
 
-fn choose_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
-    [vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::IMMEDIATE]
-        .into_iter()
-        .find(|mode| modes.contains(mode))
+pub fn present_mode_for(hint: PresentHint, offered: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+    let preferred: &[vk::PresentModeKHR] = match hint {
+        PresentHint::Immediate => &[vk::PresentModeKHR::IMMEDIATE, vk::PresentModeKHR::MAILBOX],
+        PresentHint::Vsync => &[vk::PresentModeKHR::MAILBOX],
+    };
+    preferred
+        .iter()
+        .copied()
+        .find(|mode| offered.contains(mode))
         .unwrap_or(vk::PresentModeKHR::FIFO)
 }
 
@@ -266,7 +272,8 @@ impl Swapchain {
         sizing: Sizing,
     ) -> Result<Self, SwapchainError> {
         let surface = create_surface(device, target)?;
-        let built = Self::configure(device, surface, alpha).and_then(|(format, mode)| {
+        let built = Self::configure(device, surface, alpha).and_then(|(format, modes)| {
+            let mode = present_mode_for(PresentHint::Vsync, &modes);
             let chain = Self::build(
                 device,
                 surface,
@@ -276,15 +283,16 @@ impl Swapchain {
                 target.extent,
                 vk::SwapchainKHR::null(),
             )?;
-            Ok((format, mode, chain))
+            Ok((format, modes, mode, chain))
         });
         match built {
-            Ok((format, mode, chain)) => Ok(Self {
+            Ok((format, modes, mode, chain)) => Ok(Self {
                 device: Arc::clone(device),
                 surface,
                 format,
                 alpha,
                 mode,
+                modes,
                 sizing,
                 extent: chain.capacity,
                 chain,
@@ -307,7 +315,7 @@ impl Swapchain {
         device: &Device,
         surface: vk::SurfaceKHR,
         alpha: Alpha,
-    ) -> Result<(vk::Format, vk::PresentModeKHR), SwapchainError> {
+    ) -> Result<(vk::Format, Vec<vk::PresentModeKHR>), SwapchainError> {
         let presenting = presenting(device)?;
         let loader = &presenting.loaders.surface;
         let physical = presenting.physical;
@@ -329,7 +337,7 @@ impl Swapchain {
                 supported: capabilities.supported_usage_flags,
             });
         }
-        Ok((choose_format(&formats)?, choose_mode(&modes)))
+        Ok((choose_format(&formats)?, modes))
     }
 
     fn build(
@@ -452,6 +460,25 @@ impl Swapchain {
 
     pub fn present_mode(&self) -> vk::PresentModeKHR {
         self.mode
+    }
+
+    pub fn offered_modes(&self) -> &[vk::PresentModeKHR] {
+        &self.modes
+    }
+
+    pub fn follow(&mut self, hint: PresentHint) -> Result<bool, SwapchainError> {
+        let mode = present_mode_for(hint, &self.modes);
+        if mode == self.mode {
+            return Ok(false);
+        }
+        let previous = std::mem::replace(&mut self.mode, mode);
+        match self.refresh() {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                self.mode = previous;
+                Err(error)
+            }
+        }
     }
 
     pub fn image_count(&self) -> usize {

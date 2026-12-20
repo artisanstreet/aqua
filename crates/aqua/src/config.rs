@@ -700,6 +700,12 @@ fn px_axis(field: &'static str, len: Length) -> Result<f64, ConfigError> {
             field,
             reason: "window sizes take px() only; auto has no meaning here",
         }),
+        Length::MinContent | Length::MaxContent | Length::FitContent => {
+            Err(ConfigError::InvalidSize {
+                field,
+                reason: "window sizes take px() only; content sizes have no content here",
+            })
+        }
     }
 }
 

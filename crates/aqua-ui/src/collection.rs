@@ -321,7 +321,9 @@ fn check_column<T>(col: &Column<T>) -> Result<(), CollectionError> {
     }
     let track_ok = match col.width {
         ColumnWidth::Fixed(Length::Px(v) | Length::Pct(v)) => v.is_finite() && v >= 0.0,
-        ColumnWidth::Fixed(Length::Auto) => false,
+        ColumnWidth::Fixed(
+            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent,
+        ) => false,
         ColumnWidth::Flex(w) => w.is_finite() && w >= 0.0,
     };
     if !track_ok {

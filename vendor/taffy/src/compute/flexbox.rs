@@ -1023,6 +1023,12 @@ fn generate_anonymous_flex_items(
             }
             flex_items.push(item);
         });
+    if flex_items
+        .iter()
+        .any(|item| tree.get_flexbox_child_style(item.node).order() != 0)
+    {
+        flex_items.sort_by_key(|item| tree.get_flexbox_child_style(item.node).order());
+    }
     flex_items
 }
 

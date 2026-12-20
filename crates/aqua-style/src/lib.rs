@@ -8,13 +8,16 @@ pub use paint::PaintValue;
 
 use aqua_core::{CornerRadii, Insets, Oklch, Transform2D};
 use aqua_text::TextStyle;
-use taffy::style::{AlignItems, AlignSelf, JustifyContent};
+use taffy::style::{AlignContent, AlignItems, AlignSelf, JustifyContent};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
     Px(f32),
     Pct(f32),
     Auto,
+    MinContent,
+    MaxContent,
+    FitContent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,7 +83,11 @@ pub struct LayoutStyle {
     pub wrap: bool,
     pub align: AlignItems,
     pub align_self: Option<AlignSelf>,
+    pub align_content: AlignContent,
     pub justify: JustifyContent,
+    pub flex_basis: Length,
+    pub aspect_ratio: Option<f32>,
+    pub order: i32,
     pub gap: f32,
     pub column_gap: Option<f32>,
     pub row_gap: Option<f32>,
@@ -106,7 +113,11 @@ impl Default for LayoutStyle {
             wrap: false,
             align: AlignItems::STRETCH,
             align_self: None,
+            align_content: AlignContent::START,
             justify: JustifyContent::START,
+            flex_basis: Length::Auto,
+            aspect_ratio: None,
+            order: 0,
             gap: 0.0,
             column_gap: None,
             row_gap: None,
@@ -253,13 +264,28 @@ pub const fn auto() -> Length {
     Length::Auto
 }
 
+#[must_use]
+pub const fn min_content() -> Length {
+    Length::MinContent
+}
+
+#[must_use]
+pub const fn max_content() -> Length {
+    Length::MaxContent
+}
+
+#[must_use]
+pub const fn fit_content() -> Length {
+    Length::FitContent
+}
+
 pub const fn px_only(len: Length) -> f32 {
     match len {
         Length::Px(v) => v,
         Length::Pct(_) => {
             panic!("Style::padding/margin/radius accept px() only; Pct has no referent here")
         }
-        Length::Auto => {
+        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent => {
             panic!("Style::padding/margin/radius accept px() only; Auto has no meaning here")
         }
     }
@@ -325,7 +351,11 @@ pub struct Style {
     flex_wrap: Option<bool>,
     align: Option<AlignItems>,
     align_self: Option<Option<AlignSelf>>,
+    align_content: Option<AlignContent>,
     justify: Option<JustifyContent>,
+    flex_basis: Option<Length>,
+    aspect_ratio: Option<Option<f32>>,
+    order: Option<i32>,
     gap: Option<f32>,
     column_gap: Option<Option<f32>>,
     row_gap: Option<Option<f32>>,
@@ -381,7 +411,11 @@ impl Style {
             flex_wrap: None,
             align: None,
             align_self: None,
+            align_content: None,
             justify: None,
+            flex_basis: None,
+            aspect_ratio: None,
+            order: None,
             gap: None,
             column_gap: None,
             row_gap: None,
@@ -436,7 +470,11 @@ impl Style {
             && self.flex_wrap.is_none()
             && self.align.is_none()
             && self.align_self.is_none()
+            && self.align_content.is_none()
             && self.justify.is_none()
+            && self.flex_basis.is_none()
+            && self.aspect_ratio.is_none()
+            && self.order.is_none()
             && self.gap.is_none()
             && self.column_gap.is_none()
             && self.row_gap.is_none()
@@ -568,6 +606,36 @@ impl Style {
     #[must_use]
     pub const fn justify(mut self, justify: JustifyContent) -> Self {
         self.justify = Some(justify);
+        self
+    }
+
+    #[must_use]
+    pub const fn align_content(mut self, align: AlignContent) -> Self {
+        self.align_content = Some(align);
+        self
+    }
+
+    #[must_use]
+    pub const fn flex_basis(mut self, basis: Length) -> Self {
+        self.flex_basis = Some(basis);
+        self
+    }
+
+    #[must_use]
+    pub const fn aspect_ratio(mut self, width_over_height: f32) -> Self {
+        self.aspect_ratio = Some(Some(width_over_height));
+        self
+    }
+
+    #[must_use]
+    pub const fn clear_aspect_ratio(mut self) -> Self {
+        self.aspect_ratio = Some(None);
+        self
+    }
+
+    #[must_use]
+    pub const fn order(mut self, order: i32) -> Self {
+        self.order = Some(order);
         self
     }
 
@@ -1054,7 +1122,11 @@ impl Style {
         take!(flex_wrap);
         take!(align);
         take!(align_self);
+        take!(align_content);
         take!(justify);
+        take!(flex_basis);
+        take!(aspect_ratio);
+        take!(order);
         take!(gap);
         take!(column_gap);
         take!(row_gap);
@@ -1156,8 +1228,20 @@ impl Style {
         if let Some(v) = self.align_self {
             layout.align_self = v;
         }
+        if let Some(v) = self.align_content {
+            layout.align_content = v;
+        }
         if let Some(v) = self.justify {
             layout.justify = v;
+        }
+        if let Some(v) = self.flex_basis {
+            layout.flex_basis = v;
+        }
+        if let Some(v) = self.aspect_ratio {
+            layout.aspect_ratio = v;
+        }
+        if let Some(v) = self.order {
+            layout.order = v;
         }
         if let Some(v) = self.gap {
             layout.gap = v;

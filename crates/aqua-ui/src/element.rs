@@ -328,9 +328,16 @@ fn resolved_layout_style(layout: &LayoutStyle) -> Style {
         .wrap(layout.wrap)
         .align(layout.align)
         .justify(layout.justify)
+        .align_content(layout.align_content)
+        .flex_basis(layout.flex_basis)
+        .order(layout.order)
         .gap(layout.gap)
         .padding_insets(layout.padding)
         .margin_insets(layout.margin);
+    s = match layout.aspect_ratio {
+        Some(ratio) => s.aspect_ratio(ratio),
+        None => s.clear_aspect_ratio(),
+    };
     s = match layout.align_self {
         Some(a) => s.align_self(a),
         None => s.clear_align_self(),

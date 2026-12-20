@@ -146,6 +146,113 @@ fn block(width: f32, height: f32) -> LayoutStyle {
 }
 
 #[test]
+fn order_rearranges_flex_items_without_reordering_children() {
+    let ordered = |order: i32| LayoutStyle {
+        order,
+        ..block(10.0, 10.0)
+    };
+    let laid = Laid::new(
+        &LayoutStyle::default(),
+        &[ordered(2), ordered(-1), ordered(0)],
+    )
+    .compute(100.0, 100.0);
+    assert_eq!(laid.rect(0).0, 20.0);
+    assert_eq!(laid.rect(1).0, 0.0);
+    assert_eq!(laid.rect(2).0, 10.0);
+}
+
+#[test]
+fn order_rearranges_grid_auto_placement() {
+    let grid = LayoutStyle {
+        grid_columns: Some(vec![Length::Px(30.0), Length::Px(30.0)]),
+        ..Default::default()
+    };
+    let ordered = |order: i32| LayoutStyle {
+        order,
+        height: Extent::Length(Length::Px(10.0)),
+        ..Default::default()
+    };
+    let laid = Laid::new(&grid, &[ordered(1), ordered(0), ordered(0)]).compute(100.0, 100.0);
+    assert_eq!((laid.rect(1).0, laid.rect(1).1), (0.0, 0.0));
+    assert_eq!((laid.rect(2).0, laid.rect(2).1), (30.0, 0.0));
+    assert_eq!((laid.rect(0).0, laid.rect(0).1), (0.0, 10.0));
+}
+
+fn assert_ordered_items_keep_their_out_of_flow_descendants(container: taffy::Style) {
+    use taffy::geometry::{Rect, Size};
+    use taffy::prelude::TaffyMaxContent as _;
+    use taffy::style::{LengthPercentageAuto, Position};
+    let mut tree: taffy::TaffyTree<()> = taffy::TaffyTree::new();
+    let fixed = |order: i32| taffy::Style {
+        position: Position::Static,
+        size: Size {
+            width: Dimension::length(10.0),
+            height: Dimension::length(10.0),
+        },
+        flex_shrink: 0.0,
+        order,
+        ..Default::default()
+    };
+    let mut pin = |left: f32| {
+        tree.new_leaf(taffy::Style {
+            position: Position::Absolute,
+            inset: Rect {
+                left: LengthPercentageAuto::length(left),
+                top: LengthPercentageAuto::length(3.0),
+                right: LengthPercentageAuto::AUTO,
+                bottom: LengthPercentageAuto::AUTO,
+            },
+            size: Size {
+                width: Dimension::length(4.0),
+                height: Dimension::length(4.0),
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let late_pin = pin(7.0);
+    let early_pin = pin(50.0);
+    let late = tree.new_with_children(fixed(1), &[late_pin]).unwrap();
+    let early = tree.new_with_children(fixed(0), &[early_pin]).unwrap();
+    let root = tree
+        .new_with_children(
+            taffy::Style {
+                position: Position::Relative,
+                size: Size {
+                    width: Dimension::length(100.0),
+                    height: Dimension::length(100.0),
+                },
+                ..container
+            },
+            &[late, early],
+        )
+        .unwrap();
+    tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+    assert_eq!(tree.layout(late).unwrap().location.x, 10.0);
+    assert_eq!(tree.layout(early).unwrap().location.x, 0.0);
+    let placed = |node| {
+        let layout = tree.layout(node).unwrap();
+        (layout.size.width, layout.location.x, layout.location.y)
+    };
+    assert_eq!(placed(late_pin), (4.0, 7.0, 3.0));
+    assert_eq!(placed(early_pin), (4.0, 50.0, 3.0));
+}
+
+#[test]
+fn ordered_flex_items_keep_their_out_of_flow_descendants() {
+    assert_ordered_items_keep_their_out_of_flow_descendants(taffy::Style::default());
+}
+
+#[test]
+fn ordered_grid_items_keep_their_out_of_flow_descendants() {
+    let grid = to_taffy(&LayoutStyle {
+        grid_columns: Some(vec![Length::Px(10.0), Length::Px(10.0)]),
+        ..Default::default()
+    });
+    assert_ordered_items_keep_their_out_of_flow_descendants(grid);
+}
+
+#[test]
 fn aspect_ratio_derives_the_missing_dimension() {
     let laid = Laid::new(
         &LayoutStyle {

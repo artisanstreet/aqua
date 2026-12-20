@@ -104,6 +104,7 @@ pub struct LayoutStyle {
     pub justify: JustifyContent,
     pub flex_basis: Length,
     pub aspect_ratio: Option<f32>,
+    pub order: i32,
     pub gap: f32,
     pub column_gap: Option<f32>,
     pub row_gap: Option<f32>,
@@ -133,6 +134,7 @@ impl Default for LayoutStyle {
             justify: JustifyContent::START,
             flex_basis: Length::Auto,
             aspect_ratio: None,
+            order: 0,
             gap: 0.0,
             column_gap: None,
             row_gap: None,
@@ -370,6 +372,7 @@ pub struct Style {
     justify: Option<JustifyContent>,
     flex_basis: Option<Length>,
     aspect_ratio: Option<Option<f32>>,
+    order: Option<i32>,
     gap: Option<f32>,
     column_gap: Option<Option<f32>>,
     row_gap: Option<Option<f32>>,
@@ -429,6 +432,7 @@ impl Style {
             justify: None,
             flex_basis: None,
             aspect_ratio: None,
+            order: None,
             gap: None,
             column_gap: None,
             row_gap: None,
@@ -487,6 +491,7 @@ impl Style {
             && self.justify.is_none()
             && self.flex_basis.is_none()
             && self.aspect_ratio.is_none()
+            && self.order.is_none()
             && self.gap.is_none()
             && self.column_gap.is_none()
             && self.row_gap.is_none()
@@ -654,6 +659,12 @@ impl Style {
     #[must_use]
     pub const fn clear_aspect_ratio(mut self) -> Self {
         self.aspect_ratio = Some(None);
+        self
+    }
+
+    #[must_use]
+    pub const fn order(mut self, order: i32) -> Self {
+        self.order = Some(order);
         self
     }
 
@@ -1144,6 +1155,7 @@ impl Style {
         take!(justify);
         take!(flex_basis);
         take!(aspect_ratio);
+        take!(order);
         take!(gap);
         take!(column_gap);
         take!(row_gap);
@@ -1256,6 +1268,9 @@ impl Style {
         }
         if let Some(v) = self.aspect_ratio {
             layout.aspect_ratio = v;
+        }
+        if let Some(v) = self.order {
+            layout.order = v;
         }
         if let Some(v) = self.gap {
             layout.gap = v;

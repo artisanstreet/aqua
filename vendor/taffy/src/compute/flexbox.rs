@@ -1023,6 +1023,12 @@ fn generate_anonymous_flex_items(
             }
             flex_items.push(item);
         });
+    if flex_items
+        .iter()
+        .any(|item| tree.get_flexbox_child_style(item.node).order() != 0)
+    {
+        flex_items.sort_by_key(|item| tree.get_flexbox_child_style(item.node).order());
+    }
     flex_items
 }
 
@@ -3334,13 +3340,16 @@ fn collect_oof_candidates(
     flex_lines: &mut [FlexLine],
     candidates: &mut OofCandidates,
 ) {
-    // Lines are contiguous slices of the items in document order (reversal is applied to
-    // positions, not storage), so walking the lines yields items sorted by `order`
-    let mut items = flex_lines
+    // Lines hold the items in `order`-property order, so re-sort the items that bubbled
+    // candidates by document position (`item.order`) before interleaving them with the
+    // out-of-flow children
+    let mut bubbled: Vec<&mut FlexItem> = flex_lines
         .iter_mut()
         .flat_map(|line| line.items.iter_mut())
         .filter(|item| !item.oof_candidates.is_empty())
-        .peekable();
+        .collect();
+    bubbled.sort_by_key(|item| item.order);
+    let mut items = bubbled.into_iter().peekable();
 
     let dir = constants.dir;
     let container_size = constants.container_size;

@@ -240,3 +240,107 @@ fn an_odd_sized_buffer_that_lags_an_integer_scale_change_never_breaks_the_connec
         Flow::Done
     });
 }
+
+#[test]
+fn small_live_resizes_reuse_a_cropped_swapchain_until_it_settles_to_the_window() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let Some(gpu) = RenderThread::start() else {
+        return;
+    };
+    let app = "com.aqua.test.vulkan.slack";
+    let window = support::window(&compositor, app, (320.0, 200.0), (20, 20));
+    let surface = gpu.attach(window, Alpha::Opaque);
+    render_at(&gpu, surface, extent_of(window));
+    let first = gpu.run(move |backend| backend.swapchain_builds(surface));
+    let steps = [(340, 210), (360, 230), (370, 240)];
+    let probe = compositor.clone();
+    let mut sent = 0;
+    let mut settled = false;
+    drive(Duration::from_secs(30), move |context| {
+        let Some(placed) = mapped(&probe, app) else {
+            return Flow::Wait(Duration::from_millis(10));
+        };
+        let wanted = match sent {
+            0 => None,
+            step => Some(steps[step - 1]),
+        };
+        let arrived = wanted.is_none_or(|(width, height)| {
+            context.count(|event| *event == ShellEvent::Resized { width, height }) > 0
+                && (placed.width, placed.height) == (width as i32, height as i32)
+        });
+        if !arrived {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        let before = shown(&gpu, surface);
+        render_at(&gpu, surface, extent_of(window));
+        if shown(&gpu, surface) <= before {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        let (capacity, builds) = gpu.run(move |backend| {
+            (
+                backend.surface_capacity(surface),
+                backend.swapchain_builds(surface),
+            )
+        });
+        let capture = capture(&probe, false).expect("screencopy");
+        let corner = bgr(
+            &capture,
+            placed.x + placed.width - 1,
+            placed.y + placed.height - 1,
+        );
+        assert!(
+            close(corner, [70, 110, 160], 1),
+            "the bottom-right pixel of {placed:?} is painted: {corner:?}"
+        );
+        if sent < steps.len() {
+            if sent > 0 {
+                assert_eq!(
+                    capacity,
+                    Some(Extent {
+                        width: 384,
+                        height: 256
+                    }),
+                    "a small growth allocates one stepped swapchain"
+                );
+                assert_eq!(
+                    builds,
+                    first.map(|first| first + 1),
+                    "later steps inside the slack reuse it"
+                );
+            }
+            let (width, height) = steps[sent];
+            probe
+                .command(&format!(
+                    "[app_id=\"{app}\"] resize set width {width} px height {height} px"
+                ))
+                .expect("sway resizes the floating window");
+            sent += 1;
+            return Flow::Wait(Duration::from_millis(5));
+        }
+        if !settled {
+            assert!(gpu.run(move |backend| backend
+                .settle_surface(surface)
+                .expect("the swapchain settles")));
+            settled = true;
+            return Flow::Wait(Duration::from_millis(5));
+        }
+        assert_eq!(
+            capacity,
+            Some(Extent {
+                width: 370,
+                height: 240
+            }),
+            "settling allocates exactly the window"
+        );
+        assert!(
+            !gpu.run(move |backend| backend
+                .settle_surface(surface)
+                .expect("a settled swapchain stays")),
+            "a settled swapchain is left alone"
+        );
+        gpu.assert_clean();
+        Flow::Done
+    });
+}

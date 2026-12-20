@@ -6,6 +6,7 @@ use aqua_graph::Extent;
 use aqua_protocol::WaylandSurface;
 use ash::vk;
 
+use super::sizing::{fit, settle, Fit, Sizing};
 use crate::hal::{Access, Checked, Device, Error, ImageRef, Presenting, COLOR};
 use crate::ledger::{record, Kind, Token};
 
@@ -84,10 +85,11 @@ impl Semaphores {
             .for_each(|(_, hold)| *hold = Hold::Free);
     }
 
-    fn settle(&mut self) {
+    fn retarget(&mut self, serial: u64) {
         self.entries
             .iter_mut()
-            .for_each(|(_, hold)| *hold = Hold::Free);
+            .filter(|(_, hold)| matches!(hold, Hold::Presented(_)))
+            .for_each(|(_, hold)| *hold = Hold::Submitted(serial));
     }
 }
 
@@ -100,8 +102,19 @@ struct SwapImage {
 struct Chain {
     raw: vk::SwapchainKHR,
     images: Vec<SwapImage>,
-    extent: Extent,
+    capacity: Extent,
     _token: Token,
+}
+
+struct Retired {
+    chain: Chain,
+    serial: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resized {
+    InPlace,
+    Rebuilt,
 }
 
 pub enum Acquire {
@@ -124,7 +137,11 @@ pub struct Swapchain {
     format: vk::Format,
     alpha: Alpha,
     mode: vk::PresentModeKHR,
+    sizing: Sizing,
+    extent: Extent,
     chain: Chain,
+    retired: Vec<Retired>,
+    built: u64,
     semaphores: Semaphores,
 }
 
@@ -211,11 +228,42 @@ fn clamp(wanted: u32, low: u32, high: u32) -> u32 {
     wanted.clamp(low.max(1), high.max(low.max(1)))
 }
 
+fn clamped(extent: Extent, capabilities: &vk::SurfaceCapabilitiesKHR) -> Extent {
+    Extent {
+        width: clamp(
+            extent.width,
+            capabilities.min_image_extent.width,
+            capabilities.max_image_extent.width,
+        ),
+        height: clamp(
+            extent.height,
+            capabilities.min_image_extent.height,
+            capabilities.max_image_extent.height,
+        ),
+    }
+}
+
+fn capabilities(
+    device: &Device,
+    surface: vk::SurfaceKHR,
+) -> Result<vk::SurfaceCapabilitiesKHR, SwapchainError> {
+    let presenting = presenting(device)?;
+    let capabilities = unsafe {
+        presenting
+            .loaders
+            .surface
+            .get_physical_device_surface_capabilities(presenting.physical, surface)
+    }
+    .checked("vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
+    Ok(capabilities)
+}
+
 impl Swapchain {
     pub fn new(
         device: &Arc<Device>,
         target: &WaylandSurface,
         alpha: Alpha,
+        sizing: Sizing,
     ) -> Result<Self, SwapchainError> {
         let surface = create_surface(device, target)?;
         let built = Self::configure(device, surface, alpha).and_then(|(format, mode)| {
@@ -237,7 +285,11 @@ impl Swapchain {
                 format,
                 alpha,
                 mode,
+                sizing,
+                extent: chain.capacity,
                 chain,
+                retired: Vec::new(),
+                built: 1,
                 semaphores: Semaphores {
                     entries: Vec::new(),
                 },
@@ -290,13 +342,7 @@ impl Swapchain {
         old: vk::SwapchainKHR,
     ) -> Result<Chain, SwapchainError> {
         let presenting = presenting(device)?;
-        let capabilities = unsafe {
-            presenting
-                .loaders
-                .surface
-                .get_physical_device_surface_capabilities(presenting.physical, surface)
-        }
-        .checked("vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
+        let capabilities = capabilities(device, surface)?;
         let high = match capabilities.max_image_count {
             0 => u32::MAX,
             count => count,
@@ -306,17 +352,10 @@ impl Swapchain {
             capabilities.min_image_count,
             high,
         );
+        let capacity = clamped(extent, &capabilities);
         let size = vk::Extent2D {
-            width: clamp(
-                extent.width,
-                capabilities.min_image_extent.width,
-                capabilities.max_image_extent.width,
-            ),
-            height: clamp(
-                extent.height,
-                capabilities.min_image_extent.height,
-                capabilities.max_image_extent.height,
-            ),
+            width: capacity.width,
+            height: capacity.height,
         };
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
@@ -352,10 +391,7 @@ impl Swapchain {
         Ok(Chain {
             raw,
             images,
-            extent: Extent {
-                width: size.width,
-                height: size.height,
-            },
+            capacity,
             _token: record("swapchain", Kind::Swapchain, bytes),
         })
     }
@@ -391,7 +427,19 @@ impl Swapchain {
     }
 
     pub fn extent(&self) -> Extent {
-        self.chain.extent
+        self.extent
+    }
+
+    pub fn capacity(&self) -> Extent {
+        self.chain.capacity
+    }
+
+    pub fn built(&self) -> u64 {
+        self.built
+    }
+
+    pub fn retired(&self) -> usize {
+        self.retired.len()
     }
 
     pub fn format(&self) -> vk::Format {
@@ -411,10 +459,19 @@ impl Swapchain {
     }
 
     pub fn bytes(&self) -> u64 {
-        u64::from(self.chain.extent.width)
-            * u64::from(self.chain.extent.height)
+        let retired: u64 = self
+            .retired
+            .iter()
+            .map(|retired| Self::chain_bytes(&retired.chain))
+            .sum();
+        Self::chain_bytes(&self.chain) + retired
+    }
+
+    fn chain_bytes(chain: &Chain) -> u64 {
+        u64::from(chain.capacity.width)
+            * u64::from(chain.capacity.height)
             * 4
-            * self.chain.images.len() as u64
+            * chain.images.len() as u64
     }
 
     pub fn image(&self, index: u32) -> ImageRef<'_> {
@@ -423,12 +480,13 @@ impl Swapchain {
             image: image.image,
             view: image.view,
             format: self.format,
-            extent: self.chain.extent,
+            extent: self.extent,
             access: &image.access,
         }
     }
 
     pub fn acquire(&mut self, timeout: Duration) -> Result<Acquire, Error> {
+        self.reap();
         let semaphore = self.semaphores.take(&self.device)?;
         let presenting = self
             .device
@@ -510,25 +568,74 @@ impl Swapchain {
 
     pub fn release(&mut self, semaphore: vk::Semaphore) -> Result<(), Error> {
         let waited = self.device.wait_semaphore(semaphore);
-        self.semaphores.set(semaphore, Hold::Submitted(u64::MAX));
+        self.semaphores
+            .set(semaphore, Hold::Submitted(self.device.next_serial()));
         waited
     }
 
-    pub fn resize(&mut self, extent: Extent) -> Result<(), SwapchainError> {
-        self.device.idle()?;
+    pub fn resize(&mut self, extent: Extent) -> Result<Resized, SwapchainError> {
+        let wanted = clamped(extent, &capabilities(&self.device, self.surface)?);
+        let resized = match fit(self.sizing, self.chain.capacity, wanted) {
+            Fit::Reuse => Resized::InPlace,
+            Fit::Allocate(capacity) => {
+                self.rebuild(capacity)?;
+                Resized::Rebuilt
+            }
+        };
+        self.extent = Extent {
+            width: wanted.width.min(self.chain.capacity.width),
+            height: wanted.height.min(self.chain.capacity.height),
+        };
+        Ok(resized)
+    }
+
+    pub fn settle(&mut self) -> Result<Resized, SwapchainError> {
+        match settle(self.chain.capacity, self.extent) {
+            Fit::Reuse => Ok(Resized::InPlace),
+            Fit::Allocate(capacity) => {
+                self.rebuild(capacity)?;
+                self.extent = self.chain.capacity;
+                Ok(Resized::Rebuilt)
+            }
+        }
+    }
+
+    pub fn refresh(&mut self) -> Result<(), SwapchainError> {
+        self.rebuild(self.chain.capacity)?;
+        self.extent = Extent {
+            width: self.extent.width.min(self.chain.capacity.width),
+            height: self.extent.height.min(self.chain.capacity.height),
+        };
+        Ok(())
+    }
+
+    fn rebuild(&mut self, capacity: Extent) -> Result<(), SwapchainError> {
+        self.reap();
         let chain = Self::build(
             &self.device,
             self.surface,
             self.format,
             self.alpha,
             self.mode,
-            extent,
+            capacity,
             self.chain.raw,
         )?;
-        let mut old = std::mem::replace(&mut self.chain, chain);
-        Self::destroy_chain(&self.device, &mut old);
-        self.semaphores.settle();
+        let serial = self.device.next_serial();
+        let old = std::mem::replace(&mut self.chain, chain);
+        self.retired.push(Retired { chain: old, serial });
+        self.semaphores.retarget(serial);
+        self.built += 1;
         Ok(())
+    }
+
+    fn reap(&mut self) {
+        let completed = self.device.completed_serial();
+        let (done, waiting): (Vec<Retired>, Vec<Retired>) = std::mem::take(&mut self.retired)
+            .into_iter()
+            .partition(|retired| retired.serial <= completed);
+        self.retired = waiting;
+        done.into_iter()
+            .for_each(|mut retired| Self::destroy_chain(&self.device, &mut retired.chain));
     }
 
     fn destroy_chain(device: &Device, chain: &mut Chain) {
@@ -549,7 +656,12 @@ impl Swapchain {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
-        let _ = self.device.idle();
+        if let Err(error) = self.device.idle() {
+            eprintln!("aqua: destroying a swapchain without an idle device: {error}");
+        }
+        std::mem::take(&mut self.retired)
+            .into_iter()
+            .for_each(|mut retired| Self::destroy_chain(&self.device, &mut retired.chain));
         Self::destroy_chain(&self.device, &mut self.chain);
         self.semaphores
             .entries

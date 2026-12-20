@@ -13,6 +13,7 @@ use ash::vk;
 
 use super::damage::{Damage, DamageTracker, PixelRect};
 use super::pacing::{FrameSlot, PaceReport, Pacer, Slot, SurfacePacer, Wait};
+use super::sizing::Sizing;
 use super::swapchain::{Acquire, Alpha, PresentOutcome, Swapchain, SwapchainError};
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Trim, Visibility};
 use crate::hal::{Access, Device, DeviceOptions};
@@ -172,6 +173,13 @@ impl From<SwapchainError> for GpuError {
     }
 }
 
+fn sizing(pacer: &dyn SurfacePacer) -> Sizing {
+    match pacer.crops() {
+        true => Sizing::Slack,
+        false => Sizing::Exact,
+    }
+}
+
 fn device_error(error: crate::hal::Error) -> GpuError {
     SceneError::from(error).into()
 }
@@ -242,7 +250,7 @@ impl WindowSurface {
         alpha: Alpha,
         pacer: Box<dyn SurfacePacer>,
     ) -> Result<Self, GpuError> {
-        let swapchain = Swapchain::new(device, &target, alpha)?;
+        let swapchain = Swapchain::new(device, &target, alpha, sizing(pacer.as_ref()))?;
         Ok(Self {
             damage: DamageTracker::new(swapchain.image_count()),
             swapchain,
@@ -268,7 +276,12 @@ impl WindowSurface {
         let extent = swapchain.extent();
         Self::release(&mut swapchain, frame);
         drop(swapchain);
-        let swapchain = Swapchain::new(device, &WaylandSurface { extent, ..target }, alpha)?;
+        let swapchain = Swapchain::new(
+            device,
+            &WaylandSurface { extent, ..target },
+            alpha,
+            sizing(pacer.as_ref()),
+        )?;
         pacing.restart();
         Ok(Self {
             damage: DamageTracker::new(swapchain.image_count()),
@@ -332,8 +345,7 @@ impl WindowSurface {
         };
         let acquired = match self.swapchain.acquire(limit).map_err(device_error)? {
             Acquire::Stale => {
-                let extent = self.swapchain.extent();
-                self.swapchain.resize(extent)?;
+                self.swapchain.refresh()?;
                 self.damage = DamageTracker::new(self.swapchain.image_count());
                 self.swapchain.acquire(limit).map_err(device_error)?
             }
@@ -565,6 +577,40 @@ impl WindowBackend {
             .map(|entry| entry.swapchain.extent())
     }
 
+    pub fn surface_capacity(&self, surface: SurfaceId) -> Option<Extent> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.capacity())
+    }
+
+    pub fn swapchain_builds(&self, surface: SurfaceId) -> Option<u64> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.built())
+    }
+
+    pub fn retired_swapchains(&self, surface: SurfaceId) -> Option<usize> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.retired())
+    }
+
+    pub fn settle_surface(&mut self, surface: SurfaceId) -> Result<bool, GpuError> {
+        let entry = self
+            .surfaces
+            .get_mut(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        if entry.swapchain.capacity() == entry.swapchain.extent() {
+            return Ok(false);
+        }
+        let started = Instant::now();
+        entry.settle();
+        entry.swapchain.settle()?;
+        entry.damage = DamageTracker::new(entry.swapchain.image_count());
+        self.phases.resize = started.elapsed();
+        Ok(true)
+    }
+
     pub fn present_mode(&self, surface: SurfaceId) -> Option<vk::PresentModeKHR> {
         self.surfaces
             .get(&surface)
@@ -776,7 +822,9 @@ impl WindowBackend {
                 };
                 let rects: Vec<vk::RectLayerKHR> =
                     damage.present_rects().iter().map(layer).collect();
-                entry.pacer.before_present(entry.swapchain.extent());
+                entry
+                    .pacer
+                    .before_present(entry.swapchain.capacity(), entry.swapchain.extent());
                 let presented = entry.swapchain.present(image, rendered, &rects);
                 self.phases.present = started.elapsed();
                 match presented.map_err(device_error)? {
@@ -789,8 +837,7 @@ impl WindowBackend {
                         }
                     }
                     PresentOutcome::Stale => {
-                        let extent = entry.swapchain.extent();
-                        entry.swapchain.resize(extent)?;
+                        entry.swapchain.refresh()?;
                         entry.damage = DamageTracker::new(entry.swapchain.image_count());
                     }
                 }

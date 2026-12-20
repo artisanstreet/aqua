@@ -191,6 +191,25 @@ impl SurfaceLease {
         self.prepare(&mut locked(&self.frames), buffer)
     }
 
+    pub fn crops(&self) -> bool {
+        self.core.viewport.is_some() && self.geometry().scaling == Scaling::Viewport
+    }
+
+    pub fn before_cropped_present(
+        &self,
+        buffer: (u32, u32),
+        content: (u32, u32),
+    ) -> SurfaceGeometry {
+        let geometry = self.before_present(content);
+        if let Some(viewport) = &self.core.viewport {
+            match buffer == content {
+                true => viewport.set_source(-1.0, -1.0, -1.0, -1.0),
+                false => viewport.set_source(0.0, 0.0, f64::from(content.0), f64::from(content.1)),
+            }
+        }
+        geometry
+    }
+
     fn prepare(&self, frames: &mut Frames, buffer: (u32, u32)) -> SurfaceGeometry {
         let qh = frames.queue.handle();
         let sequence = frames.events.next;

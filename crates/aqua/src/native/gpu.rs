@@ -543,8 +543,14 @@ impl WindowHandle {
     fn settle_surfaces(&mut self) {}
 
     #[cfg(target_os = "linux")]
-    fn settle_surface(&mut self, _surface: SurfaceId) -> bool {
-        false
+    fn settle_surface(&mut self, surface: SurfaceId) -> bool {
+        match self.hub.backend.borrow_mut().settle_surface(surface) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("aqua: swapchain settle failed: {error}");
+                true
+            }
+        }
     }
 
     #[cfg(target_vendor = "apple")]
@@ -1037,11 +1043,7 @@ impl FrameTarget for WindowTarget {
         }
         if self.settle_at.is_some_and(|at| at <= now) {
             self.settle_at = None;
-            return self
-                .frames
-                .backend_mut()
-                .driver_mut()
-                .is_some_and(|driver| driver.settle_surface(self.surface));
+            return self.frames.backend_mut().settle_surface(self.surface);
         }
         self.frames
             .backend()

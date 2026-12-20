@@ -1,5 +1,7 @@
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
@@ -13,6 +15,16 @@ use objc2_foundation::{
     MainThreadMarker, NSBundle, NSDistributedNotificationCenter, NSNotification,
     NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
 };
+
+pub fn request_termination() -> Arc<AtomicBool> {
+    let answered = Arc::new(AtomicBool::new(false));
+    let flag = answered.clone();
+    DispatchQueue::main().exec_async(move || {
+        crate::app::shared(main_thread()).terminate(None);
+        flag.store(true, Ordering::Release);
+    });
+    answered
+}
 
 fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("tests drive AppKit from the main thread")

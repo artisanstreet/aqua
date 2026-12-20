@@ -12,12 +12,16 @@ fn main() {
 mod cases {
     use super::support::{self, case, events_of, script, stage, Case};
     use aqua_core::{InputEvent, Key, KeyEvent, Modifiers};
+    use aqua_protocol::{Instant, WindowId};
     use aqua_shell_appkit::testing::inject::{self, Keystroke};
-    use aqua_shell_appkit::testing::{self, Caption};
-    use aqua_shell_appkit::{ShellEvent, Window};
+    use aqua_shell_appkit::testing::{self, desktop, Caption};
+    use aqua_shell_appkit::{now, run, schedule, Handler, ShellEvent, Window};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    pub const ALL: [Case; 6] = [
+    pub const ALL: [Case; 8] = [
         case(
             "a_new_window_reports_its_backing_scale_before_its_physical_size",
             scale_first,
@@ -36,6 +40,14 @@ mod cases {
             red_button,
         ),
         case("command_q_asks_every_window_to_close", command_q),
+        case(
+            "termination_waits_for_the_windows_to_close_and_then_proceeds",
+            termination_proceeds,
+        ),
+        case(
+            "a_window_that_stays_open_cancels_termination",
+            termination_vetoed,
+        ),
     ];
 
     const LIMIT: Duration = Duration::from_secs(20);
@@ -279,5 +291,72 @@ mod cases {
             !typed_q,
             "the menu owns Command-Q, so the app never sees the key"
         );
+    }
+
+    struct ClosesOnRequest {
+        windows: Vec<Window>,
+        asked: bool,
+    }
+
+    impl Handler for ClosesOnRequest {
+        fn window_event(&mut self, id: WindowId, event: ShellEvent) {
+            if event == ShellEvent::CloseRequested {
+                self.windows
+                    .iter()
+                    .filter(|window| window.id() == id)
+                    .for_each(|window| window.destroy());
+            }
+        }
+
+        fn tick(&mut self, _now: Instant) -> Option<Instant> {
+            if !std::mem::replace(&mut self.asked, true) {
+                drop(desktop::request_termination());
+            }
+            None
+        }
+    }
+
+    fn termination_proceeds() {
+        if !support::appkit() {
+            return;
+        }
+        let windows = ["first", "second"]
+            .map(|title| Window::create(&support::options(title, (320.0, 240.0))).expect("window"))
+            .to_vec();
+        schedule(now());
+        run(ClosesOnRequest {
+            windows,
+            asked: false,
+        })
+        .expect("the loop runs");
+        panic!("the loop returned, so AppKit was told to cancel instead of to terminate");
+    }
+
+    fn termination_vetoed() {
+        if !support::appkit() {
+            return;
+        }
+        let window = Window::create(&support::options("stays", (320.0, 240.0))).expect("window");
+        let answered = Rc::new(RefCell::new(None));
+        let request = answered.clone();
+        let log = script(
+            LIMIT,
+            vec![stage(
+                "terminate",
+                move || *request.borrow_mut() = Some(desktop::request_termination()),
+                move |cx| {
+                    cx.saw(|event| *event == ShellEvent::CloseRequested)
+                        && answered
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|answered| answered.load(Ordering::Acquire))
+                },
+            )],
+        );
+        assert!(
+            events_of(&log, window.id()).contains(&ShellEvent::CloseRequested),
+            "the window was asked to close"
+        );
+        assert!(window.is_visible(), "the window stayed open");
     }
 }

@@ -4,7 +4,9 @@ use objc2_app_kit::{NSEventTrackingRunLoopMode, NSModalPanelRunLoopMode};
 use objc2_core_foundation::{CFRunLoop, CFRunLoopMode};
 use objc2_foundation::{MainThreadMarker, NSString};
 
-pub(crate) use aqua_shell_apple::looping::{callback_done, emit, quit, Waker};
+pub(crate) use aqua_shell_apple::looping::{
+    callback_done, emit, in_turn, now, quit, running, schedule, Waker,
+};
 
 pub(crate) fn install(_mtm: MainThreadMarker) {
     let main = CFRunLoop::main().expect("invariant: the process has a main run loop");

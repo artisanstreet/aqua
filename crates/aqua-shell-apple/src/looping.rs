@@ -47,6 +47,7 @@ thread_local! {
     static TIMER: RefCell<Option<ArmedTimer>> = const { RefCell::new(None) };
     static STOPPING: Cell<bool> = const { Cell::new(false) };
     static PLATFORM: Cell<Option<Platform>> = const { Cell::new(None) };
+    static AFTER_TURN: Cell<Option<fn()>> = const { Cell::new(None) };
 }
 
 struct WakeSource(NonNull<CFRunLoopSource>);
@@ -169,6 +170,10 @@ pub fn install(platform: Platform) {
     let _ = WAKE_SOURCE.set(WakeSource(raw.cast()));
 }
 
+pub fn after_each_turn(hook: fn()) {
+    AFTER_TURN.set(Some(hook));
+}
+
 pub fn now() -> Instant {
     crate::clock::now()
 }
@@ -198,6 +203,10 @@ pub fn nudge() {
 
 pub fn running() -> bool {
     PHASE.with_borrow(|phase| !matches!(phase, Phase::Idle))
+}
+
+pub fn in_turn() -> bool {
+    PHASE.with_borrow(|phase| matches!(phase, Phase::InTurn))
 }
 
 pub fn callback_done() {
@@ -240,6 +249,9 @@ fn drain() {
     };
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| turn(handler.as_mut())));
     PHASE.set(Phase::Running { handler });
+    if let (Ok(()), Some(hook)) = (&outcome, AFTER_TURN.get()) {
+        hook();
+    }
     if let Err(payload) = outcome {
         LOOP.with_borrow_mut(|state| {
             state.panic.get_or_insert(payload);

@@ -1,3 +1,4 @@
+use crate::model::termination::{Reply, Termination, Verdict};
 use aqua_shell::ShellEvent;
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
@@ -43,11 +44,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
-            for id in crate::state::window_ids() {
-                crate::looping::emit(id, ShellEvent::CloseRequested);
-            }
-            crate::looping::callback_done();
-            NSApplicationTerminateReply::TerminateCancel
+            ask_to_terminate()
         }
 
         #[unsafe(method(applicationDidFinishLaunching:))]
@@ -81,6 +78,49 @@ impl AppDelegate {
 
 thread_local! {
     static DELEGATE: RefCell<Option<Retained<AppDelegate>>> = const { RefCell::new(None) };
+    static TERMINATION: RefCell<Termination> = const { RefCell::new(Termination::Idle) };
+}
+
+fn ask_to_terminate() -> NSApplicationTerminateReply {
+    if crate::looping::in_turn() {
+        dispatch2::DispatchQueue::main().exec_async(|| {
+            let mtm =
+                MainThreadMarker::new().expect("invariant: the main queue runs on the main thread");
+            shared(mtm).terminate(None);
+        });
+        return NSApplicationTerminateReply::TerminateCancel;
+    }
+    let open = match crate::looping::running() {
+        true => crate::state::window_ids(),
+        false => Vec::new(),
+    };
+    let (next, reply) = Termination::ask(&open);
+    TERMINATION.set(next);
+    match reply {
+        Reply::Now => NSApplicationTerminateReply::TerminateNow,
+        Reply::Later => {
+            for id in open {
+                crate::looping::emit(id, ShellEvent::CloseRequested);
+            }
+            crate::looping::schedule(crate::looping::now());
+            NSApplicationTerminateReply::TerminateLater
+        }
+    }
+}
+
+fn settle_termination() {
+    let open = crate::state::window_ids();
+    let verdict = TERMINATION.with_borrow_mut(|termination| {
+        let (next, verdict) = std::mem::take(termination).settle(&open);
+        *termination = next;
+        verdict
+    });
+    let mtm = MainThreadMarker::new().expect("invariant: the loop runs on the main thread");
+    match verdict {
+        Verdict::Undecided => {}
+        Verdict::Terminate => shared(mtm).replyToApplicationShouldTerminate(true),
+        Verdict::Cancel => shared(mtm).replyToApplicationShouldTerminate(false),
+    }
 }
 
 fn item(
@@ -242,6 +282,7 @@ pub(crate) fn ensure(mtm: MainThreadMarker) {
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     DELEGATE.set(Some(delegate));
     crate::looping::install(mtm);
+    aqua_shell_apple::looping::after_each_turn(settle_termination);
 }
 
 pub(crate) fn run(mtm: MainThreadMarker) {

@@ -7,12 +7,77 @@ use crate::style::LineMode;
 #[derive(Clone, Debug)]
 struct EditRecord {
     kind: EditKind,
-    before: Selection,
-    after: Selection,
+    before: Cursors,
+    after: Cursors,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Cursors {
+    primary: Selection,
+    others: Vec<Selection>,
+}
+
+impl From<Selection> for Cursors {
+    fn from(primary: Selection) -> Self {
+        Self {
+            primary,
+            others: Vec::new(),
+        }
+    }
+}
+
+fn touches(earlier: &Selection, later: &Selection) -> bool {
+    let (earlier, later) = (earlier.range(), later.range());
+    later.start < earlier.end
+        || (later.start == earlier.end && (earlier.is_empty() || later.is_empty()))
+}
+
+fn oriented(range: std::ops::Range<usize>, forward: bool) -> Selection {
+    if forward {
+        Selection::new(range.start, range.end)
+    } else {
+        Selection::new(range.end, range.start)
+    }
+}
+
+fn merged(primary: Selection, others: Vec<Selection>) -> Cursors {
+    let mut all: Vec<(Selection, bool)> = others
+        .into_iter()
+        .map(|selection| (selection, false))
+        .chain(std::iter::once((primary, true)))
+        .collect();
+    all.sort_by_key(|(selection, is_primary)| {
+        (selection.range().start, selection.range().end, !is_primary)
+    });
+    let mut kept: Vec<(Selection, bool)> = Vec::with_capacity(all.len());
+    for (selection, is_primary) in all {
+        match kept.last_mut() {
+            Some((last, last_primary)) if touches(last, &selection) => {
+                let start = last.range().start.min(selection.range().start);
+                let end = last.range().end.max(selection.range().end);
+                let leader = if is_primary { selection } else { *last };
+                *last = oriented(start..end, leader.caret >= leader.anchor);
+                *last_primary |= is_primary;
+            }
+            _ => kept.push((selection, is_primary)),
+        }
+    }
+    let primary = kept
+        .iter()
+        .find_map(|(selection, is_primary)| is_primary.then_some(*selection))
+        .expect("invariant: merging keeps the primary cursor");
+    Cursors {
+        primary,
+        others: kept
+            .into_iter()
+            .filter_map(|(selection, is_primary)| (!is_primary).then_some(selection))
+            .collect(),
+    }
 }
 
 #[derive(Clone, Debug)]
 enum EditKind {
+    Splices(Vec<Splice>),
     Insert {
         pos: usize,
         text: String,
@@ -32,6 +97,12 @@ impl EditKind {
     fn fold_newlines(&mut self) {
         let fold = |text: &mut String| *text = text.replace('\n', " ");
         match self {
+            Self::Splices(splices) => {
+                for splice in splices {
+                    fold(&mut splice.deleted);
+                    fold(&mut splice.inserted);
+                }
+            }
             Self::Insert { text, .. } | Self::Delete { text, .. } => fold(text),
             Self::Replace {
                 deleted, inserted, ..
@@ -155,6 +226,7 @@ struct Composition {
 pub struct TextEditor {
     model: TextModel,
     selection: Selection,
+    others: Vec<Selection>,
     line_mode: LineMode,
     ime: Option<Composition>,
     projection: Projection,
@@ -172,6 +244,7 @@ impl TextEditor {
         Self {
             model: TextModel::new(String::new()),
             selection: Selection::default(),
+            others: Vec::new(),
             line_mode,
             ime: None,
             projection: Projection::Internal,
@@ -237,6 +310,70 @@ impl TextEditor {
         let anchor = snap_nearest(&self.model, selection.anchor.min(len));
         let caret = snap_nearest(&self.model, selection.caret.min(len));
         self.selection = Selection::new(anchor, caret);
+        self.others.clear();
+    }
+
+    pub fn selections(&self) -> Vec<Selection> {
+        let mut all = self.others.clone();
+        all.push(self.selection);
+        all.sort_by_key(|selection| selection.range().start);
+        all
+    }
+
+    pub fn cursor_count(&self) -> usize {
+        self.others.len() + 1
+    }
+
+    pub fn add_cursor(&mut self, at: usize) {
+        self.add_selection(Selection::caret_at(at));
+    }
+
+    pub fn add_selection(&mut self, selection: Selection) {
+        self.cancel_composition();
+        self.break_typing_group();
+        let len = self.model.len_bytes();
+        let snapped = Selection::new(
+            snap_nearest(&self.model, selection.anchor.min(len)),
+            snap_nearest(&self.model, selection.caret.min(len)),
+        );
+        let mut others = std::mem::take(&mut self.others);
+        others.push(self.selection);
+        self.set_cursors(merged(snapped, others));
+    }
+
+    pub fn clear_extra_cursors(&mut self) -> bool {
+        let had = !self.others.is_empty();
+        self.others.clear();
+        had
+    }
+
+    pub fn selected_texts(&self) -> Vec<&str> {
+        self.selections()
+            .into_iter()
+            .filter(|selection| !selection.is_caret())
+            .filter_map(|selection| self.model.text().get(selection.range()))
+            .collect()
+    }
+
+    fn cursors(&self) -> Cursors {
+        Cursors {
+            primary: self.selection,
+            others: self.others.clone(),
+        }
+    }
+
+    fn set_cursors(&mut self, cursors: Cursors) {
+        let len = self.model.len_bytes();
+        let clamp = |mut selection: Selection| {
+            selection.clamp(len);
+            selection
+        };
+        let normal = merged(
+            clamp(cursors.primary),
+            cursors.others.into_iter().map(clamp).collect(),
+        );
+        self.selection = normal.primary;
+        self.others = normal.others;
     }
 
     pub fn caret_position(&self) -> CaretPosition {
@@ -305,14 +442,21 @@ impl TextEditor {
         let Some(splice) = Splice::between(self.model.text(), &text) else {
             return;
         };
-        let before = self.selection;
+        let before = self.cursors();
         self.model.set_text(text);
         let len = self.model.len_bytes();
-        self.selection = Selection::new(
-            snap_nearest(&self.model, splice.map(before.anchor).min(len)),
-            snap_nearest(&self.model, splice.map(before.caret).min(len)),
+        let map = |selection: Selection| {
+            Selection::new(
+                snap_nearest(&self.model, splice.map(selection.anchor).min(len)),
+                snap_nearest(&self.model, splice.map(selection.caret).min(len)),
+            )
+        };
+        let mapped = merged(
+            map(before.primary),
+            before.others.iter().copied().map(map).collect(),
         );
-        let after = self.selection;
+        self.set_cursors(mapped);
+        let after = self.cursors();
         self.push_record(EditRecord {
             kind: splice.kind(),
             before,
@@ -332,6 +476,9 @@ impl TextEditor {
     pub fn insert(&mut self, s: &str) -> usize {
         self.commit_composition_if_any_without_record();
         let s = self.apply_line_policy(s);
+        if !self.others.is_empty() {
+            return self.insert_each(&s);
+        }
         if s.is_empty() && self.selection.is_caret() {
             return self.selection.caret;
         }
@@ -351,8 +498,8 @@ impl TextEditor {
                         pos: range.start,
                         text: deleted,
                     },
-                    before,
-                    after: Selection::caret_at(range.start),
+                    before: before.into(),
+                    after: Selection::caret_at(range.start).into(),
                 });
             } else {
                 self.push_record(EditRecord {
@@ -361,8 +508,8 @@ impl TextEditor {
                         deleted,
                         inserted: s,
                     },
-                    before,
-                    after: Selection::caret_at(caret),
+                    before: before.into(),
+                    after: Selection::caret_at(caret).into(),
                 });
             }
         } else if !(self.try_merge_insert(range.start, &s, before, caret)) {
@@ -371,8 +518,8 @@ impl TextEditor {
                     pos: range.start,
                     text: s,
                 },
-                before,
-                after: Selection::caret_at(caret),
+                before: before.into(),
+                after: Selection::caret_at(caret).into(),
             });
         }
         self.merge_typing = merge_next;
@@ -393,13 +540,16 @@ impl TextEditor {
             return false;
         }
         if let Some(record) = self.undo_stack.last_mut() {
-            record.before = before;
+            record.before = before.into();
         }
         true
     }
 
     pub fn delete_backward(&mut self) -> bool {
         self.break_typing_group();
+        if !self.others.is_empty() {
+            return self.delete_each(|editor, at| editor.model.prev_grapheme(at));
+        }
         if !self.selection.is_caret() {
             self.delete_selection();
             return true;
@@ -418,8 +568,8 @@ impl TextEditor {
                 pos: prev,
                 text: removed,
             },
-            before,
-            after: self.selection,
+            before: before.into(),
+            after: self.selection.into(),
         });
         self.redo_stack.clear();
         true
@@ -427,6 +577,9 @@ impl TextEditor {
 
     pub fn delete_forward(&mut self) -> bool {
         self.break_typing_group();
+        if !self.others.is_empty() {
+            return self.delete_each(|editor, at| editor.model.next_grapheme(at));
+        }
         if !self.selection.is_caret() {
             self.delete_selection();
             return true;
@@ -445,8 +598,8 @@ impl TextEditor {
                 pos: caret,
                 text: removed,
             },
-            before,
-            after: self.selection,
+            before: before.into(),
+            after: self.selection.into(),
         });
         self.redo_stack.clear();
         true
@@ -454,6 +607,12 @@ impl TextEditor {
 
     pub fn delete_selection(&mut self) {
         self.break_typing_group();
+        if !self.others.is_empty() {
+            self.commit_composition_if_any_without_record();
+            let ranges = self.selections().iter().map(Selection::range).collect();
+            self.splice_each(ranges, "");
+            return;
+        }
         let range = self.selection.range();
         if range.is_empty() {
             return;
@@ -468,8 +627,8 @@ impl TextEditor {
                 pos: range.start,
                 text: removed,
             },
-            before,
-            after: self.selection,
+            before: before.into(),
+            after: self.selection.into(),
         });
         self.redo_stack.clear();
     }
@@ -478,6 +637,7 @@ impl TextEditor {
         self.cancel_composition();
         self.break_typing_group();
         let pos = snap_nearest(&self.model, pos.min(self.model.len_bytes()));
+        self.others.clear();
         if extend {
             self.selection.extend_to(pos);
         } else {
@@ -486,38 +646,57 @@ impl TextEditor {
         }
     }
 
-    pub fn move_left(&mut self, extend: bool) {
+    fn move_each(&mut self, extend: bool, target: impl Fn(&Self, Selection) -> usize) {
         self.cancel_composition();
-        let p = if !extend && !self.selection.is_caret() {
-            self.selection.range().start
-        } else {
-            self.model.prev_grapheme(self.selection.caret)
+        self.break_typing_group();
+        let len = self.model.len_bytes();
+        let step = |selection: Selection| {
+            let pos = snap_nearest(&self.model, target(self, selection).min(len));
+            if extend {
+                Selection::new(selection.anchor, pos)
+            } else {
+                Selection::caret_at(pos)
+            }
         };
-        self.move_caret_to(p, extend);
+        let moved = merged(
+            step(self.selection),
+            self.others.iter().copied().map(step).collect(),
+        );
+        self.set_cursors(moved);
+    }
+
+    pub fn move_left(&mut self, extend: bool) {
+        self.move_each(extend, |editor, selection| {
+            if !extend && !selection.is_caret() {
+                selection.range().start
+            } else {
+                editor.model.prev_grapheme(selection.caret)
+            }
+        });
     }
 
     pub fn move_right(&mut self, extend: bool) {
-        self.cancel_composition();
-        let p = if !extend && !self.selection.is_caret() {
-            self.selection.range().end
-        } else {
-            self.model.next_grapheme(self.selection.caret)
-        };
-        self.move_caret_to(p, extend);
+        self.move_each(extend, |editor, selection| {
+            if !extend && !selection.is_caret() {
+                selection.range().end
+            } else {
+                editor.model.next_grapheme(selection.caret)
+            }
+        });
     }
 
     pub fn move_word_left(&mut self, extend: bool) {
-        self.cancel_composition();
-        let p = self.model.prev_word(self.selection.caret);
-        self.move_caret_to(p, extend);
+        self.move_each(extend, |editor, selection| {
+            editor.model.prev_word(selection.caret)
+        });
     }
 
     pub fn move_word_right(&mut self, extend: bool) {
-        self.cancel_composition();
-        let p = self
-            .model
-            .next_word(self.selection.caret, self.word_behavior());
-        self.move_caret_to(p, extend);
+        self.move_each(extend, |editor, selection| {
+            editor
+                .model
+                .next_word(selection.caret, editor.word_behavior())
+        });
     }
 
     pub fn move_to_start(&mut self, extend: bool) {
@@ -563,8 +742,11 @@ impl TextEditor {
         })
     }
 
-    fn delete_toward(&mut self, target: impl FnOnce(&Self, usize) -> usize) -> bool {
+    fn delete_toward(&mut self, target: impl Fn(&Self, usize) -> usize) -> bool {
         self.cancel_composition();
+        if !self.others.is_empty() {
+            return self.delete_each(target);
+        }
         let before = self.selection;
         if self.selection.is_caret() {
             let at = self.selection.caret;
@@ -576,15 +758,169 @@ impl TextEditor {
         }
         self.delete_selection();
         if let Some(record) = self.undo_stack.last_mut() {
-            record.before = before;
+            record.before = before.into();
         }
         true
     }
 
+    fn delete_each(&mut self, target: impl Fn(&Self, usize) -> usize) -> bool {
+        self.commit_composition_if_any_without_record();
+        let ranges = self
+            .selections()
+            .into_iter()
+            .map(|selection| {
+                if selection.is_caret() {
+                    let to = target(self, selection.caret);
+                    selection.caret.min(to)..selection.caret.max(to)
+                } else {
+                    selection.range()
+                }
+            })
+            .collect();
+        self.splice_each(ranges, "")
+    }
+
+    fn insert_each(&mut self, s: &str) -> usize {
+        self.vertical_column = None;
+        self.caret_affinity = CaretAffinity::Downstream;
+        let merge_next = !s.contains(char::is_whitespace);
+        if !self.try_merge_insert_each(s) {
+            let ranges = self.selections().iter().map(Selection::range).collect();
+            self.splice_each(ranges, s);
+        }
+        self.merge_typing = merge_next;
+        self.selection.caret
+    }
+
+    fn splice_each(&mut self, ranges: Vec<std::ops::Range<usize>>, inserted: &str) -> bool {
+        let before = self.cursors();
+        let mut spans: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            match spans.last_mut() {
+                Some(last)
+                    if range.start < last.end
+                        || (range.start == last.end
+                            && (range.is_empty() || last.start == last.end)) =>
+                {
+                    last.end = last.end.max(range.end);
+                }
+                _ => spans.push(range),
+            }
+        }
+        let splices: Vec<Splice> = spans
+            .into_iter()
+            .filter(|range| !range.is_empty() || !inserted.is_empty())
+            .map(|range| Splice {
+                pos: range.start,
+                deleted: self.model.text()[range].to_owned(),
+                inserted: inserted.to_owned(),
+            })
+            .collect();
+        if splices.is_empty() {
+            return false;
+        }
+        for splice in splices.iter().rev() {
+            self.model.replace_exact(
+                splice.pos..splice.pos + splice.deleted.len(),
+                &splice.inserted,
+            );
+        }
+        let len = self.model.len_bytes();
+        let map = |selection: Selection| {
+            let range = selection.range();
+            let mut shift = 0isize;
+            let mut owned = None;
+            for splice in &splices {
+                let end = splice.pos + splice.deleted.len();
+                if splice.pos <= range.start && range.end <= end {
+                    owned = Some(splice.pos.saturating_add_signed(shift) + splice.inserted.len());
+                    break;
+                }
+                if end > range.start {
+                    break;
+                }
+                shift += splice.inserted.len() as isize - splice.deleted.len() as isize;
+            }
+            let at = owned.unwrap_or_else(|| range.start.saturating_add_signed(shift));
+            Selection::caret_at(snap_nearest(&self.model, at.min(len)))
+        };
+        let after = merged(
+            map(before.primary),
+            before.others.iter().copied().map(map).collect(),
+        );
+        self.set_cursors(after);
+        let after = self.cursors();
+        self.push_record(EditRecord {
+            kind: EditKind::Splices(splices),
+            before,
+            after,
+        });
+        self.redo_stack.clear();
+        true
+    }
+
+    fn try_merge_insert_each(&mut self, s: &str) -> bool {
+        if !self.merge_typing || s.chars().count() != 1 {
+            return false;
+        }
+        let carets: Vec<usize> = self
+            .selections()
+            .iter()
+            .map(|selection| selection.caret)
+            .collect();
+        if self
+            .selections()
+            .iter()
+            .any(|selection| !selection.is_caret())
+        {
+            return false;
+        }
+        let Some(EditRecord {
+            kind: EditKind::Splices(splices),
+            ..
+        }) = self.undo_stack.last()
+        else {
+            return false;
+        };
+        let ends: Vec<usize> = splice_ends(splices);
+        if ends != carets {
+            return false;
+        }
+        for caret in carets.iter().rev() {
+            self.model.replace_exact(*caret..*caret, s);
+        }
+        let shifted = |selection: Selection| {
+            let index = carets
+                .iter()
+                .position(|caret| *caret == selection.caret)
+                .expect("invariant: every cursor is one of the merged carets");
+            Selection::caret_at(selection.caret + s.len() * (index + 1))
+        };
+        let after = merged(
+            shifted(self.selection),
+            self.others.iter().copied().map(shifted).collect(),
+        );
+        self.set_cursors(after);
+        let after = self.cursors();
+        let record = self
+            .undo_stack
+            .last_mut()
+            .expect("invariant: the merged record is still on the undo stack");
+        let EditKind::Splices(splices) = &mut record.kind else {
+            unreachable!("invariant: the merged record holds splices");
+        };
+        for splice in splices.iter_mut() {
+            splice.inserted.push_str(s);
+        }
+        record.after = after;
+        self.redo_stack.clear();
+        true
+    }
+
     pub fn move_line_boundary(&mut self, end: bool, extend: bool) {
-        self.cancel_composition();
-        let target = self.line_boundary(self.selection.caret, end);
-        self.move_caret_to(target, extend);
+        self.move_each(extend, |editor, selection| {
+            editor.line_boundary(selection.caret, end)
+        });
     }
 
     fn line_boundary(&self, at: usize, end: bool) -> usize {
@@ -601,13 +937,23 @@ impl TextEditor {
     }
 
     pub fn move_vertical(&mut self, up: bool, extend: bool) {
+        let goal = self.vertical_column;
+        let (_, column) = self.vertical_target(self.selection.caret, up, goal);
+        self.move_each(extend, |editor, selection| {
+            let goal = if selection == editor.selection {
+                goal
+            } else {
+                None
+            };
+            editor.vertical_target(selection.caret, up, goal).0
+        });
+        self.vertical_column = Some(column);
+    }
+
+    fn vertical_target(&self, at: usize, up: bool, goal: Option<usize>) -> (usize, usize) {
         use unicode_segmentation::UnicodeSegmentation;
-        self.cancel_composition();
-        let at = self.selection.caret;
         let start = self.text()[..at].rfind('\n').map_or(0, |i| i + 1);
-        let column = self
-            .vertical_column
-            .unwrap_or_else(|| self.text()[start..at].graphemes(true).count());
+        let column = goal.unwrap_or_else(|| self.text()[start..at].graphemes(true).count());
         let text = self.text();
         let current_end = text[at..].find('\n').map_or(text.len(), |i| at + i);
         let row = if up {
@@ -627,14 +973,14 @@ impl TextEditor {
                 .nth(column)
                 .map_or(row.end, |(i, _)| row.start + i)
         });
-        self.move_caret_to(target, extend);
-        self.vertical_column = Some(column);
+        (target, column)
     }
 
     pub fn select_all(&mut self) {
         self.cancel_composition();
         self.break_typing_group();
         self.selection = Selection::new(0, self.model.len_bytes());
+        self.others.clear();
     }
 
     pub fn can_undo(&self) -> bool {
@@ -652,6 +998,13 @@ impl TextEditor {
         };
         self.cancel_composition();
         match &rec.kind {
+            EditKind::Splices(splices) => {
+                let ends = splice_ends(splices);
+                for (splice, end) in splices.iter().zip(ends).rev() {
+                    let start = end - splice.inserted.len();
+                    self.model.replace_exact(start..end, &splice.deleted);
+                }
+            }
             EditKind::Insert { pos, text } => {
                 let end = pos + text.len();
                 self.model.replace_exact(*pos..end, "");
@@ -669,8 +1022,7 @@ impl TextEditor {
                 self.model.replace_exact(*pos..*pos, deleted);
             }
         }
-        self.selection = rec.before;
-        self.selection.clamp(self.model.len_bytes());
+        self.set_cursors(rec.before.clone());
         self.redo_stack.push(rec);
         true
     }
@@ -682,6 +1034,14 @@ impl TextEditor {
         };
         self.cancel_composition();
         match &rec.kind {
+            EditKind::Splices(splices) => {
+                for splice in splices.iter().rev() {
+                    self.model.replace_exact(
+                        splice.pos..splice.pos + splice.deleted.len(),
+                        &splice.inserted,
+                    );
+                }
+            }
             EditKind::Insert { pos, text } => {
                 self.model.replace_exact(*pos..*pos, text);
             }
@@ -699,8 +1059,7 @@ impl TextEditor {
                 self.model.replace_exact(*pos..*pos, inserted);
             }
         }
-        self.selection = rec.after;
-        self.selection.clamp(self.model.len_bytes());
+        self.set_cursors(rec.after.clone());
         self.undo_stack.push(rec);
         true
     }
@@ -753,6 +1112,7 @@ impl TextEditor {
         };
         self.model.set_text(text);
         self.selection = selection;
+        self.others.clear();
         self.vertical_column = None;
         self.projection = match ime {
             Some(_) => {
@@ -782,8 +1142,8 @@ impl TextEditor {
         if !merged {
             self.push_record(EditRecord {
                 kind: splice.kind(),
-                before,
-                after,
+                before: before.into(),
+                after: after.into(),
             });
         }
         self.merge_typing = merge_next && pure_insert;
@@ -792,6 +1152,7 @@ impl TextEditor {
 
     pub fn set_composition(&mut self, text: &str, cursor: std::ops::Range<usize>) {
         let text = self.apply_line_policy(text);
+        self.others.clear();
         let carried = self.ime.take().and_then(|old| {
             let caret = self.selection.caret.min(self.model.len_bytes());
             if old.start == caret {
@@ -847,16 +1208,16 @@ impl TextEditor {
                     deleted: r.deleted,
                     inserted: c.text,
                 },
-                before: r.before,
-                after,
+                before: r.before.into(),
+                after: after.into(),
             }),
             None => self.push_record(EditRecord {
                 kind: EditKind::Insert {
                     pos: c.start,
                     text: c.text,
                 },
-                before: Selection::caret_at(c.start),
-                after,
+                before: Selection::caret_at(c.start).into(),
+                after: after.into(),
             }),
         }
         self.redo_stack.clear();
@@ -917,7 +1278,7 @@ impl TextEditor {
         match &mut last.kind {
             EditKind::Insert { pos: p, text } if *p + text.len() == pos => {
                 text.push_str(s);
-                last.after = Selection::caret_at(caret);
+                last.after = Selection::caret_at(caret).into();
                 let _ = before;
                 true
             }
@@ -938,8 +1299,8 @@ impl TextEditor {
                     pos: r.pos,
                     text: r.deleted,
                 },
-                before: r.before,
-                after,
+                before: r.before.into(),
+                after: after.into(),
             });
         } else {
             self.selection
@@ -960,6 +1321,17 @@ impl TextEditor {
                 .collapse_to(fallback.min(self.model.len_bytes())),
         }
     }
+}
+
+fn splice_ends(splices: &[Splice]) -> Vec<usize> {
+    splices
+        .iter()
+        .scan(0isize, |shift, splice| {
+            let start = splice.pos.checked_add_signed(*shift)?;
+            *shift += splice.inserted.len() as isize - splice.deleted.len() as isize;
+            Some(start + splice.inserted.len())
+        })
+        .collect()
 }
 
 fn snap_nearest(model: &TextModel, at: usize) -> usize {

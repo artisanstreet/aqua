@@ -505,6 +505,112 @@ mod semantics {
     }
 
     #[test]
+    fn a_screen_reader_opens_the_context_menu_an_element_offers() {
+        let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+        runtime.set_viewport(300.0, 200.0, 1.0);
+        runtime
+            .mount(|_| {
+                Container::new()
+                    .child(
+                        Container::new()
+                            .style(Style::new().width(px(120.0)).height(px(32.0)))
+                            .build()
+                            .role(Role::Button)
+                            .aria_label("Thread")
+                            .focusable(true)
+                            .context_menu(|| {
+                                Container::new()
+                                    .style(Style::new().width(px(140.0)).height(px(32.0)))
+                                    .child(Text::builder().arg("Rename").build())
+                                    .build()
+                                    .role(Role::Menu)
+                            }),
+                    )
+                    .child(
+                        Container::new()
+                            .style(Style::new().width(px(120.0)).height(px(32.0)))
+                            .build()
+                            .role(Role::Button)
+                            .aria_label("Plain")
+                            .focusable(true),
+                    )
+                    .build()
+            })
+            .unwrap();
+        runtime.build_frame().unwrap();
+        let offers = |label: &str| {
+            nodes(&runtime)
+                .into_iter()
+                .find(|node| node.semantic.label == label)
+                .unwrap()
+                .semantic
+                .context_menu
+        };
+        assert!(offers("Thread"));
+        assert!(!offers("Plain"));
+        assert!(labelled(&runtime, "Rename").is_none());
+
+        let thread = labelled(&runtime, "Thread").unwrap();
+        support::access(
+            &mut runtime,
+            request(thread, A11yAction::ShowContextMenu, A11yActionData::None),
+        );
+        runtime.build_frame().unwrap();
+        assert!(labelled(&runtime, "Rename").is_some());
+    }
+
+    #[test]
+    fn an_element_with_its_own_context_menu_offers_it_and_hears_the_request() {
+        let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+        runtime.set_viewport(300.0, 200.0, 1.0);
+        let opened = Rc::new(std::cell::Cell::new(0));
+        let counted = Rc::clone(&opened);
+        runtime
+            .mount(move |_| {
+                let counted = Rc::clone(&counted);
+                Container::new()
+                    .child(
+                        Container::new()
+                            .style(Style::new().width(px(120.0)).height(px(32.0)))
+                            .build()
+                            .role(Role::Image)
+                            .aria_label("Preview")
+                            .focusable(true)
+                            .on_accessibility_context_menu(move || counted.set(counted.get() + 1)),
+                    )
+                    .child(
+                        Container::new()
+                            .style(Style::new().width(px(120.0)).height(px(32.0)))
+                            .build()
+                            .role(Role::Slider)
+                            .aria_label("Volume")
+                            .focusable(true)
+                            .on_accessibility_request(|_| {}),
+                    )
+                    .build()
+            })
+            .unwrap();
+        runtime.build_frame().unwrap();
+        let offers = |label: &str| {
+            nodes(&runtime)
+                .into_iter()
+                .find(|node| node.semantic.label == label)
+                .unwrap()
+                .semantic
+                .context_menu
+        };
+        assert!(offers("Preview"));
+        assert!(!offers("Volume"));
+
+        let preview = labelled(&runtime, "Preview").unwrap();
+        support::access(
+            &mut runtime,
+            request(preview, A11yAction::ShowContextMenu, A11yActionData::None),
+        );
+        assert_eq!(opened.get(), 1);
+    }
+
+    #[test]
     fn custom_ranges_and_context_menus_accept_assistive_requests() {
         let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
         runtime.set_viewport(300.0, 200.0, 1.0);

@@ -3351,6 +3351,21 @@ impl Runtime {
         {
             return;
         }
+        if request.action == A11yAction::ShowContextMenu
+            && self
+                .tree
+                .has_action(request.node, ActionKind::ShowContextMenu)
+        {
+            self.tree.fire_action(ActionEvent {
+                source: None,
+                node: request.node,
+                kind: ActionKind::ShowContextMenu,
+                text: None,
+                focused: None,
+                request: None,
+            });
+            return;
+        }
         if let Some(custom) = self.custom_access_request(request) {
             self.tree.fire_action(ActionEvent {
                 source: None,

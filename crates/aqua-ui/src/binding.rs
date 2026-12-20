@@ -1968,6 +1968,7 @@ fn bind_new(
             .filter_map(|binding| match binding {
                 ElementBinding::OnAction { kind, .. } => Some(*kind),
                 ElementBinding::Popup { .. } => Some(ActionKind::Activate),
+                ElementBinding::ContextMenu(_) => Some(ActionKind::ShowContextMenu),
                 ElementBinding::SubscribeEdit { .. } => Some(ActionKind::TextChanged),
                 _ => None,
             })
@@ -2317,6 +2318,19 @@ fn apply_bindings(
                 );
             }
             ElementBinding::ContextMenu(content) => {
+                let announced = sink.clone();
+                let requested = content.clone();
+                tree.set_bound_action_callback(
+                    id,
+                    ActionKind::ShowContextMenu,
+                    Box::new(move |_| {
+                        announced.push(UiCommand::OpenPopup {
+                            node: id,
+                            content: Box::new(requested()),
+                            options: crate::popup::PopupOptions::menu(),
+                        })
+                    }),
+                );
                 tree.listen_input_bound(
                     id,
                     crate::input::InputKind::PointerDown,

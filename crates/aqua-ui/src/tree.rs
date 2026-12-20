@@ -843,6 +843,7 @@ pub enum ActionKind {
     /// Enter in a single-line editable field.
     Submit,
     AccessibilityRequest,
+    ShowContextMenu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2482,6 +2483,7 @@ impl UiTree {
                     .copied()
                     .filter(|target| visible_set.contains(target))
                     .collect(),
+                context_menu: self.has_action(id, ActionKind::ShowContextMenu),
             });
         }
         out

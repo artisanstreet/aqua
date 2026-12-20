@@ -133,6 +133,9 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
             node.add_action(Action::Expand);
             node.add_action(Action::Collapse);
         }
+        if item.semantic.context_menu {
+            node.add_action(Action::ShowContextMenu);
+        }
     }
     if let Some(scroll) = item.semantic.scroll {
         node.set_scroll_x(scroll.x);

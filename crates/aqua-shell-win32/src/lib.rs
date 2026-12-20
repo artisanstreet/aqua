@@ -27,6 +27,8 @@ pub mod dialogs;
 #[cfg(windows)]
 mod drop_target;
 #[cfg(windows)]
+mod foreground;
+#[cfg(windows)]
 mod gaps;
 #[cfg(windows)]
 mod handle;
@@ -51,6 +53,8 @@ mod window;
 #[cfg(windows)]
 mod wndproc;
 
+#[cfg(windows)]
+pub use foreground::Activation;
 #[cfg(windows)]
 pub use handle::NativeHandle;
 #[cfg(windows)]

@@ -755,3 +755,87 @@ fn clipboard_window_messages_reach_the_handler_as_control_shortcuts() {
     );
     window.destroy();
 }
+
+fn shown() -> WindowOptions {
+    WindowOptions {
+        visible: true,
+        ..hidden()
+    }
+}
+
+fn wait_for(event: ShellEvent) -> Step {
+    Box::new(move |log| events_of(log).contains(&event))
+}
+
+fn once(body: impl FnOnce() + 'static) -> Step {
+    let body = RefCell::new(Some(body));
+    Box::new(move |_| {
+        if let Some(body) = body.borrow_mut().take() {
+            body();
+        }
+        true
+    })
+}
+
+#[test]
+fn restoring_a_minimized_window_shows_it_again_and_reports_the_change() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.minimize()),
+            wait_for(ShellEvent::Minimized(true)),
+            once(move || window.restore()),
+            wait_for(ShellEvent::Minimized(false)),
+        ],
+    );
+    assert!(!window.is_minimized());
+    assert!(window.is_visible());
+    window.destroy();
+}
+
+#[test]
+fn restoring_a_window_that_is_not_minimized_keeps_it_maximized() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.toggle_maximize()),
+            wait_for(ShellEvent::Maximized(true)),
+            once(move || window.restore()),
+        ],
+    );
+    assert!(window.is_maximized());
+    window.destroy();
+}
+
+#[test]
+fn activating_a_minimized_window_restores_it_and_brings_it_to_the_foreground() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    let other = Window::create(&shown()).expect("other window");
+    let outcome = Rc::new(RefCell::new(None));
+    let seen = outcome.clone();
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.minimize()),
+            wait_for(ShellEvent::Minimized(true)),
+            once(move || {
+                other.activate();
+            }),
+            once(move || *seen.borrow_mut() = Some(window.activate())),
+            wait_for(ShellEvent::Minimized(false)),
+        ],
+    );
+    assert_eq!(
+        *outcome.borrow(),
+        Some(aqua_shell_win32::Activation::Foreground)
+    );
+    assert!(window.is_foreground());
+    assert!(!window.is_minimized());
+    window.destroy();
+    other.destroy();
+}

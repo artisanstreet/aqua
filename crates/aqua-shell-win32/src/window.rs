@@ -1,4 +1,5 @@
 use crate::event::{win32, Chrome, ShellError, ShellEvent, WindowKind, WindowOptions};
+use crate::foreground::Activation;
 use crate::handle::NativeHandle;
 use crate::looping::Waker;
 use crate::material::{self, MaterialOutcome};
@@ -493,6 +494,25 @@ impl Window {
         let activate = state::window(self.hwnd, |w| w.kind == WindowKind::Normal).unwrap_or(true);
         let command = if activate { SW_SHOW } else { SW_SHOWNOACTIVATE };
         let _ = unsafe { ShowWindow(self.hwnd(), command) };
+    }
+
+    pub fn is_minimized(self) -> bool {
+        unsafe { IsIconic(self.hwnd()).as_bool() }
+    }
+
+    pub fn restore(self) {
+        if self.is_minimized() {
+            let _ = unsafe { ShowWindow(self.hwnd(), SW_RESTORE) };
+        }
+    }
+
+    pub fn activate(self) -> Activation {
+        match (self.is_minimized(), self.is_visible()) {
+            (true, _) => self.restore(),
+            (false, false) => self.show(),
+            (false, true) => {}
+        }
+        crate::foreground::bring_forward(self.hwnd())
     }
 
     pub fn present_bgra(self, width: u32, height: u32, pixels: &[u8]) -> bool {

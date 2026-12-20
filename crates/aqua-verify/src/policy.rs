@@ -299,6 +299,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "local_time",
             "prefs",
             "taskbar",
+            "Activation",
             "NativeHandle",
             "now",
             "pump_sent_messages",

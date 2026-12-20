@@ -3,7 +3,7 @@ use aqua_core::{ClickSettings, CursorIcon, Rect};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge};
-use aqua_shell_win32::Window;
+use aqua_shell_win32::{Activation, Window};
 use aqua_transport::Inspector;
 
 use crate::native_window::NativeWindow;
@@ -64,7 +64,7 @@ impl NativeWindow for Win32Window {
     fn set_minimized(&self, minimized: bool) {
         match minimized {
             true => self.window.minimize(),
-            false => self.window.show(),
+            false => self.window.restore(),
         }
     }
 
@@ -79,7 +79,13 @@ impl NativeWindow for Win32Window {
     }
 
     fn activate(&self) {
-        self.window.show();
+        match self.window.activate() {
+            Activation::Foreground => {}
+            Activation::Refused => eprintln!(
+                "aqua: window {:#x} was refused the foreground and flashes its taskbar button instead",
+                self.window.raw_hwnd()
+            ),
+        }
     }
 
     fn set_outer_position(&self, x: i32, y: i32) {

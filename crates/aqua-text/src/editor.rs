@@ -1,4 +1,4 @@
-use crate::layout::{CaretAffinity, CaretPosition};
+use crate::layout::{CaretAffinity, CaretPosition, TextLayout};
 use crate::model::TextModel;
 use crate::navigation::WordBehavior;
 use crate::selection::Selection;
@@ -245,6 +245,7 @@ pub struct TextEditor {
     undo_depth: UndoDepth,
     merge_typing: bool,
     vertical_column: Option<usize>,
+    visual_goal: Option<f32>,
     caret_affinity: CaretAffinity,
     conventions: aqua_core::EditingConventions,
     kill: Kill,
@@ -264,6 +265,7 @@ impl TextEditor {
             undo_depth: UndoDepth::DEFAULT,
             merge_typing: false,
             vertical_column: None,
+            visual_goal: None,
             caret_affinity: CaretAffinity::Downstream,
             conventions: aqua_core::EditingConventions::default(),
             kill: Kill::Empty,
@@ -723,6 +725,7 @@ impl TextEditor {
         self.caret_affinity = CaretAffinity::Downstream;
         self.merge_typing = false;
         self.vertical_column = None;
+        self.visual_goal = None;
     }
 
     pub fn insert_paste(&mut self, text: &str) -> usize {
@@ -1113,6 +1116,83 @@ impl TextEditor {
                 .map_or(row.end, |(i, _)| row.start + i)
         });
         (target, column)
+    }
+
+    pub fn move_lines(&mut self, up: bool, extend: bool, count: usize) {
+        for _ in 0..count {
+            self.move_vertical(up, extend);
+        }
+    }
+
+    pub fn move_visual_line(&mut self, layout: &TextLayout, up: bool, extend: bool) -> bool {
+        self.move_visual(layout, extend, |layout, position, goal_x| {
+            layout.vertical_position(position, up, goal_x)
+        })
+    }
+
+    pub fn move_page(
+        &mut self,
+        layout: &TextLayout,
+        up: bool,
+        extend: bool,
+        page_height: f32,
+    ) -> bool {
+        self.move_visual(layout, extend, |layout, position, goal_x| {
+            let caret = layout.caret_position(position)?;
+            let distance = if up { -page_height } else { page_height };
+            layout.hit_position(goal_x, caret.y_top + caret.height * 0.5 + distance)
+        })
+    }
+
+    fn move_visual(
+        &mut self,
+        layout: &TextLayout,
+        extend: bool,
+        target: impl Fn(&TextLayout, CaretPosition, f32) -> Option<CaretPosition>,
+    ) -> bool {
+        if self.is_composing() {
+            return false;
+        }
+        let primary = self.caret_position();
+        let Some(caret) = layout.caret_position(primary) else {
+            return false;
+        };
+        let goal = self.visual_goal.unwrap_or(caret.x);
+        let Some(landing) = target(layout, primary, goal) else {
+            return false;
+        };
+        let step = |selection: Selection, position: CaretPosition| {
+            let len = self.model.len_bytes();
+            let at = snap_nearest(&self.model, position.byte.min(len));
+            if extend {
+                Selection::new(selection.anchor, at)
+            } else {
+                Selection::caret_at(at)
+            }
+        };
+        let others = self
+            .others
+            .iter()
+            .map(|selection| {
+                let position = CaretPosition {
+                    byte: selection.caret,
+                    affinity: CaretAffinity::Downstream,
+                };
+                let landed = layout
+                    .caret_position(position)
+                    .and_then(|caret| target(layout, position, caret.x))
+                    .unwrap_or(position);
+                step(*selection, landed)
+            })
+            .collect();
+        let moved = merged(step(self.selection, landing), others);
+        self.break_typing_group();
+        self.set_cursors(moved);
+        if self.selection.caret == landing.byte {
+            self.caret_affinity = landing.affinity;
+        }
+        self.visual_goal = Some(goal);
+        true
     }
 
     pub fn select_all(&mut self) {

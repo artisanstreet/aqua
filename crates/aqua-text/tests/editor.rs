@@ -213,3 +213,63 @@ fn kills_append_only_while_uninterrupted_and_transpose_swaps_before_a_line_end()
     let mut single = TextEditor::with_text("one", LineMode::Single);
     assert!(!single.open_line());
 }
+
+fn wrapped(text: &str) -> (aqua_text::TextLayout, std::sync::Arc<aqua_text::LaidOut>) {
+    let mut fonts = aqua_text::FontManager::new();
+    let mut layout = aqua_text::TextLayout::new();
+    layout.set_text(text, &aqua_text::TextStyle::default());
+    layout.set_wrap(aqua_text::WrapMode::Word);
+    layout.set_max_width(Some(75.0));
+    let laid = layout.layout(&mut fonts);
+    (layout, laid)
+}
+
+#[test]
+fn visual_line_and_page_movement_follow_wrapped_rows_and_keep_the_goal_x() {
+    let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    let (layout, laid) = wrapped(text);
+    assert!(laid.lines.len() >= 4);
+    let row = |editor: &TextEditor| {
+        let caret = layout.caret_position(editor.caret_position()).unwrap();
+        laid.lines
+            .iter()
+            .position(|line| line.y_top == caret.y_top)
+            .unwrap()
+    };
+    let mut editor = TextEditor::with_text(text, LineMode::Multi);
+    editor.set_caret(2);
+    let start_x = layout.caret(2).unwrap().x;
+    assert!(editor.move_visual_line(&layout, false, false));
+    assert_eq!(row(&editor), 1);
+    let below = editor.selection().caret;
+    assert!(editor.move_visual_line(&layout, false, true));
+    assert_eq!(row(&editor), 2);
+    assert_eq!(editor.selection().anchor, below);
+    assert!(editor.move_visual_line(&layout, true, false));
+    assert!(editor.move_visual_line(&layout, true, false));
+    assert_eq!(editor.selection(), Selection::caret_at(2));
+    let height = laid.lines[0].height;
+    assert!(editor.move_page(&layout, false, false, height * 3.0));
+    assert_eq!(row(&editor), 3);
+    let x = layout.caret_position(editor.caret_position()).unwrap().x;
+    assert!((x - start_x).abs() < laid.lines[3].height);
+    assert!(editor.move_page(&layout, true, false, height * 10.0));
+    assert_eq!(row(&editor), 0);
+}
+
+#[test]
+fn visual_line_movement_moves_every_cursor() {
+    let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    let (layout, laid) = wrapped(text);
+    let mut editor = TextEditor::with_text(text, LineMode::Multi);
+    editor.set_caret(laid.lines[0].display_range.start);
+    editor.add_cursor(laid.lines[1].display_range.start);
+    assert!(editor.move_visual_line(&layout, false, false));
+    let starts: Vec<usize> = laid.lines[1..3]
+        .iter()
+        .map(|line| line.display_range.start)
+        .collect();
+    assert_eq!(carets(&editor), starts);
+    editor.move_lines(true, false, 5);
+    assert_eq!(carets(&editor), vec![0]);
+}

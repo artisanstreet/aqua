@@ -475,10 +475,7 @@ mod linux {
         wait_for(&mut renamed, "the status text change", |message| {
             signal_kind(message) == "accessible-name"
         });
-        assert!(client
-            .children(&window_object)
-            .iter()
-            .any(|child| client.name(child) == "Saved"));
+        client.descendant(&window_object, "Saved");
         assert_eq!(attached.wakes(), 2);
     }
 
@@ -531,6 +528,23 @@ mod linux {
         assert_eq!(attached.wakes(), 3);
     }
 
+    fn a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        attached.adapter.set_window_name("Draft");
+        attached.publish(client, &window("", "Idle"));
+        let path = client.window("Draft").1.as_str().to_owned();
+        let mut renamed = client.listen("org.a11y.atspi.Event.Object", "PropertyChange");
+        attached.adapter.set_window_name("Draft edited");
+        wait_for(&mut renamed, "the window title change", |message| {
+            signal_path(message) == path && signal_kind(message) == "accessible-name"
+        });
+        assert_eq!(
+            client.name(&client.window("Draft edited")).as_str(),
+            "Draft edited"
+        );
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -557,6 +571,10 @@ mod linux {
             (
                 "a_returning_screen_reader_gets_the_full_tree_under_a_new_epoch",
                 a_returning_screen_reader_gets_the_full_tree_under_a_new_epoch,
+            ),
+            (
+                "a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged",
+                a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged,
             ),
         ];
         for (name, test) in tests {

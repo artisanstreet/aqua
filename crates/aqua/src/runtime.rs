@@ -49,6 +49,7 @@ pub trait AccessSink {
     fn apply(&mut self, update: &AccessTreeUpdate);
     fn drain_actions(&mut self) -> Vec<A11yActionRequest>;
     fn window_focus(&mut self, _focused: bool) {}
+    fn window_title(&mut self, _title: &str) {}
 }
 
 pub trait ImeSink {
@@ -1155,6 +1156,9 @@ impl Aqua {
                 }
                 if let Some(record) = self.windows.get_mut(&id) {
                     record.observed.title = title.clone();
+                    if let Some(sink) = record.access.as_mut() {
+                        sink.window_title(title);
+                    }
                 }
             }
             WindowRequest::SetInnerSize(_, size) => {

@@ -5,6 +5,7 @@ use accesskit::{NodeId as AkNodeId, TreeId, TreeInfo, TreeUpdate};
 use aqua_core::{NodeId, Point};
 use aqua_protocol::{A11yActionRequest, A11yNode, AccessTreeUpdate};
 
+use crate::frame::Frame;
 use crate::tree::{compute_parent_origins, pack_node_id, space_origin, A11yTree};
 
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
@@ -16,8 +17,10 @@ pub enum Connection {
     Connected,
 }
 
-#[derive(Default)]
 struct Shared {
+    frame: Frame,
+    title: String,
+    focus: Option<AkNodeId>,
     connection: Connection,
     epoch: u64,
     actions: VecDeque<A11yActionRequest>,
@@ -30,7 +33,14 @@ struct Shared {
 }
 
 impl Shared {
+    fn present(&mut self, root: NodeId, snapshot: TreeUpdate) -> TreeUpdate {
+        self.focus = Some(snapshot.focus);
+        let root = pack_node_id(root);
+        self.frame.present(&self.title, root, snapshot)
+    }
+
     fn clear_cache(&mut self) {
+        self.focus = None;
         self.cached_root = None;
         self.cached_focus = None;
         self.cached_nodes.clear();
@@ -46,10 +56,46 @@ pub struct A11yBridge {
 
 impl A11yBridge {
     pub fn new(waker: WakeFn) -> Arc<Self> {
+        Self::framed(waker, Frame::Bare)
+    }
+
+    pub fn framed(waker: WakeFn, frame: Frame) -> Arc<Self> {
         Arc::new(Self {
-            shared: Mutex::new(Shared::default()),
+            shared: Mutex::new(Shared {
+                frame,
+                title: String::new(),
+                focus: None,
+                connection: Connection::default(),
+                epoch: 0,
+                actions: VecDeque::new(),
+                tree: A11yTree::default(),
+                cached_root: None,
+                cached_focus: None,
+                cached_nodes: HashMap::new(),
+                parent_origins: HashMap::new(),
+                published: HashMap::new(),
+            }),
             waker,
         })
+    }
+
+    pub fn retitle(&self, title: &str) -> Option<TreeUpdate> {
+        let mut shared = self.shared();
+        if shared.title == title {
+            return None;
+        }
+        shared.title = title.to_owned();
+        let (Connection::Connected, Some(root), Some(focus)) =
+            (shared.connection, shared.cached_root, shared.focus)
+        else {
+            return None;
+        };
+        let root = pack_node_id(root);
+        let root_node = shared
+            .published
+            .get(&root)
+            .unwrap_or_else(|| panic!("invariant: the published tree holds its root {root:?}"));
+        shared.frame.retitled(&shared.title, root, root_node, focus)
     }
 
     fn shared(&self) -> MutexGuard<'_, Shared> {
@@ -103,7 +149,7 @@ impl A11yBridge {
                     shared.parent_origins = compute_parent_origins(&update.nodes);
                     shared.cached_root = Some(update.root);
                     shared.cached_focus = Some(update.focus);
-                    return Some(snapshot);
+                    return Some(shared.present(update.root, snapshot));
                 }
 
                 let root_changed = shared.cached_root != Some(update.root);
@@ -237,12 +283,13 @@ impl A11yBridge {
                 shared.cached_root = Some(update.root);
                 shared.cached_focus = Some(update.focus);
 
-                Some(TreeUpdate {
+                let snapshot = TreeUpdate {
                     nodes,
                     tree: Some(TreeInfo::new(pack_node_id(update.root))),
                     tree_id: TreeId::ROOT,
                     focus,
-                })
+                };
+                Some(shared.present(update.root, snapshot))
             }
         }
     }

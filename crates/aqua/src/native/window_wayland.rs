@@ -214,4 +214,8 @@ impl AccessSink for AtspiSink {
     fn window_focus(&mut self, focused: bool) {
         self.adapter.focus(focused);
     }
+
+    fn window_title(&mut self, title: &str) {
+        self.adapter.set_window_name(title);
+    }
 }

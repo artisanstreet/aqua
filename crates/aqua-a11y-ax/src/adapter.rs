@@ -5,19 +5,11 @@ use std::sync::Arc;
 
 use accesskit_macos::{Adapter, NSPoint, QueuedEvents};
 use aqua_a11y::accesskit::TreeUpdate;
-use aqua_a11y::{A11yBridge, BridgeActionHandler, BridgeActivationHandler, Connection, WakeFn};
+use aqua_a11y::{
+    A11yBridge, BridgeActionHandler, BridgeActivationHandler, Connection, Frame, WakeFn,
+};
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate};
 use aqua_shell_appkit::{AccessHooks, Window};
-
-fn titled(mut snapshot: TreeUpdate, title: &str) -> TreeUpdate {
-    let root = snapshot.tree.as_ref().map(|tree| tree.root);
-    for (id, node) in &mut snapshot.nodes {
-        if Some(*id) == root && node.label().is_none() && !title.is_empty() {
-            node.set_label(title);
-        }
-    }
-    snapshot
-}
 
 struct Routed {
     adapter: Adapter,
@@ -71,7 +63,6 @@ pub struct AxAdapter {
     window: Window,
     shared: Shared,
     bridge: Arc<A11yBridge>,
-    title: String,
 }
 
 impl AxAdapter {
@@ -82,7 +73,7 @@ impl AxAdapter {
                 window.id()
             )
         });
-        let bridge = A11yBridge::new(waker);
+        let bridge = A11yBridge::framed(waker, Frame::Titled);
         let adapter = unsafe {
             Adapter::new(
                 view.as_ptr(),
@@ -101,7 +92,6 @@ impl AxAdapter {
             window,
             shared,
             bridge,
-            title: String::new(),
         }
     }
 
@@ -114,19 +104,22 @@ impl AxAdapter {
     }
 
     pub fn set_window_title(&mut self, title: &str) {
-        if self.title != title {
-            self.title = title.to_owned();
+        if let Some(update) = self.bridge.retitle(title) {
+            self.publish(update);
         }
     }
 
     pub fn apply(&mut self, update: &AccessTreeUpdate) {
         if let Some(snapshot) = self.bridge.snapshot(update) {
-            let title = self.title.as_str();
-            let events = routed(&self.shared, |routed| {
-                routed.adapter.update_if_active(|| titled(snapshot, title))
-            });
-            raise(events);
+            self.publish(snapshot);
         }
+    }
+
+    fn publish(&mut self, update: TreeUpdate) {
+        let events = routed(&self.shared, |routed| {
+            routed.adapter.update_if_active(|| update)
+        });
+        raise(events);
     }
 
     pub fn focus(&mut self, focused: bool) {

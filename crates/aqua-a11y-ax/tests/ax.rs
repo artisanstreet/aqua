@@ -43,7 +43,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 5] = [
+    const ALL: [Case; 6] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -60,6 +60,10 @@ mod macos {
         case(
             "element_frames_lie_inside_the_window_on_screen_and_hit_test_back",
             framing,
+        ),
+        case(
+            "a_title_change_renames_the_root_while_the_tree_is_unchanged",
+            retitling,
         ),
     ];
 
@@ -202,6 +206,12 @@ mod macos {
                     self.adapter.epoch(),
                     self.wakes()
                 )),
+                ["title", title @ ..] => {
+                    let title = title.join(" ");
+                    self.window.set_title(&title);
+                    self.adapter.set_window_title(&title);
+                    report(&format!("titled {title}"));
+                }
                 ["quit"] => quit(),
                 other => panic!("the probe app got an unknown command {other:?}"),
             }
@@ -532,6 +542,18 @@ mod macos {
         assert_eq!(changed, field);
         assert_eq!(field.value().as_deref(), Some("hello there"));
         assert_eq!(field.selected_range(), Some((11, 11)));
+    }
+
+    fn retitling() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        assert_eq!(root.title().as_deref(), Some(TITLE));
+        session.send("title aqua ax edited");
+        session.expect("titled aqua ax edited");
+        assert_eq!(root.title().as_deref(), Some("aqua ax edited"));
+        assert_eq!(session.wakes(), "probe epoch=1 wakes=1");
     }
 
     fn focusing() {

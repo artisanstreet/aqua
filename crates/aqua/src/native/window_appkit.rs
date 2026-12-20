@@ -179,4 +179,8 @@ impl AccessSink for AxSink {
     fn window_focus(&mut self, focused: bool) {
         self.adapter.focus(focused);
     }
+
+    fn window_title(&mut self, title: &str) {
+        self.adapter.set_window_title(title);
+    }
 }

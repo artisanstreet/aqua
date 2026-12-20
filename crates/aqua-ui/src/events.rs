@@ -197,32 +197,29 @@ fn focus_position(tree: &UiTree, order: &[NodeId]) -> Option<usize> {
     order.iter().position(|node| *node == focused)
 }
 
-pub fn focus_next(tree: &mut UiTree) -> Option<NodeId> {
+#[must_use]
+pub fn tab_target(tree: &UiTree, reverse: bool) -> Option<NodeId> {
     let order = focusable_nodes(tree);
-    if order.is_empty() {
-        tree.set_focused(None);
-        return None;
-    }
-    let next = match focus_position(tree, &order) {
-        None => order[0],
-        Some(pos) => order[(pos + 1) % order.len()],
+    let last = order.len().checked_sub(1)?;
+    let index = match (focus_position(tree, &order), reverse) {
+        (None, false) => 0,
+        (None, true) => last,
+        (Some(pos), false) => (pos + 1) % order.len(),
+        (Some(pos), true) => (pos + last) % order.len(),
     };
-    tree.set_focused(Some(next));
-    Some(next)
+    Some(order[index])
+}
+
+pub fn focus_next(tree: &mut UiTree) -> Option<NodeId> {
+    let next = tab_target(tree, false);
+    tree.set_focused(next);
+    next
 }
 
 pub fn focus_prev(tree: &mut UiTree) -> Option<NodeId> {
-    let order = focusable_nodes(tree);
-    if order.is_empty() {
-        tree.set_focused(None);
-        return None;
-    }
-    let prev = match focus_position(tree, &order) {
-        None => order[order.len() - 1],
-        Some(pos) => order[(pos + order.len() - 1) % order.len()],
-    };
-    tree.set_focused(Some(prev));
-    Some(prev)
+    let prev = tab_target(tree, true);
+    tree.set_focused(prev);
+    prev
 }
 
 #[must_use]
@@ -554,15 +551,24 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
     match event.key {
         Key::Named(NamedKey::Tab) => {
             let reverse = event.modifiers.contains(Modifiers::SHIFT);
-            if !tree.step_link_focus(reverse) {
-                match reverse {
-                    true => focus_prev(tree),
-                    false => focus_next(tree),
-                };
-                tree.enter_link_focus(reverse);
+            if tree.step_link_focus(reverse) {
+                if let Some(focused) = tree.focused() {
+                    tree.scroll_into_view(focused);
+                }
+                return true;
             }
-            if let Some(focused) = tree.focused() {
-                tree.scroll_into_view(focused);
+            let to = tab_target(tree, reverse);
+            match crate::navigation::unmounted_row_between(tree, tree.focused(), to, reverse) {
+                Some(row) => tree
+                    .control_router
+                    .request(crate::controls::ControlRequest::FocusCollectionRow(row)),
+                None => {
+                    tree.set_focused(to);
+                    tree.enter_link_focus(reverse);
+                    if let Some(focused) = tree.focused() {
+                        tree.scroll_into_view(focused);
+                    }
+                }
             }
             true
         }

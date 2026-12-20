@@ -18,6 +18,7 @@ use aqua_text::{
 use aqua_ui::{
     collection_runtime::{CollectionRowRegistration, SelectionBatchOwner},
     events::hit_test,
+    navigation::{self, RowFocus},
     tree::{ActionEvent, ActionKind, NodeKind, TextBacking},
 };
 
@@ -269,6 +270,28 @@ impl TextInteraction {
 }
 
 impl Runtime {
+    pub(super) fn focus_collection_row(&mut self, focus: RowFocus) {
+        let revealed = self.view.as_mut().is_some_and(|view| {
+            view.reveal_collection_index(&mut self.tree, focus.container, focus.index)
+        }) || self.bound_popups.values_mut().any(|popup| {
+            popup
+                .view
+                .reveal_collection_index(&mut self.tree, focus.container, focus.index)
+        });
+        if revealed && let Err(error) = self.layout() {
+            self.last_build_error = Some(error);
+            return;
+        }
+        let target = navigation::mounted_row(&self.tree, focus.container, focus.index)
+            .and_then(|row| navigation::row_focus_target(&self.tree, row, focus.edge))
+            .or(focus.fallback);
+        if let Some(target) = target
+            && self.tree.set_focused(Some(target))
+        {
+            self.tree.scroll_into_view(target);
+        }
+    }
+
     pub fn drag_snapshot(&self) -> Option<aqua_ui::input::DragSnapshot> {
         self.tree.drag_snapshot()
     }

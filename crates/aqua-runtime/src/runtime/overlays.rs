@@ -640,6 +640,7 @@ impl Runtime {
                 ControlRequest::HighlightSelect { owner, index } => {
                     self.highlight_select(owner, index)
                 }
+                ControlRequest::FocusCollectionRow(focus) => self.focus_collection_row(focus),
             }
         }
         self.advance_tooltip();

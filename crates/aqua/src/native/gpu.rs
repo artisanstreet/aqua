@@ -335,13 +335,27 @@ impl WindowHandle {
     fn print_ledger(&self, label: &str) {
         let backend = self.hub.backend.borrow();
         #[cfg(windows)]
-        let usage = backend
-            .memory_breakdown()
-            .map_or(0, |memory| memory.local_usage);
-        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-        let usage = backend.memory_breakdown().local_usage;
+        let (source, usage) = (
+            "dxgi_usage_mib",
+            backend
+                .memory_breakdown()
+                .map_or(0, |memory| memory.local_usage),
+        );
+        #[cfg(target_os = "linux")]
+        let (source, usage) = (
+            match backend.memory_budget().source {
+                gpu::hal::budget::BudgetSource::Driver => "vulkan_budget_usage_mib",
+                gpu::hal::budget::BudgetSource::Estimated => "vulkan_ledger_usage_mib",
+            },
+            backend.memory_breakdown().local_usage,
+        );
+        #[cfg(target_vendor = "apple")]
+        let (source, usage) = (
+            "metal_allocated_mib",
+            backend.memory_breakdown().local_usage,
+        );
         eprintln!(
-            "aqua-ledger {label} dxgi_usage_mib={:.2} {}",
+            "aqua-ledger {label} {source}={:.2} {}",
             usage as f64 / 1048576.0,
             backend.ledger().render()
         );

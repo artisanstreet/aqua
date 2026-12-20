@@ -33,8 +33,8 @@ fn row_spec(rng: &mut Lcg, depth: u32) -> NodeSpec {
         } else {
             Axis::Column
         },
-        padding: aqua_core::Insets::uniform(rng.next(4) as f32),
-        gap: rng.next(3) as f32,
+        padding: aqua_core::Insets::uniform(rng.next(4) as f32).into(),
+        gap: aqua_ui::style::Spacing::Px(rng.next(3) as f32),
         ..LayoutStyle::default()
     };
     let mut node = NodeSpec::new(NodeKind::Box(BoxContent::default()), style);
@@ -86,7 +86,7 @@ fn incremental_commit_matches_a_full_commit_after_random_mutations() {
         match rng.next(5) {
             0 => {
                 let mut style = tree.get(pick).unwrap().style.clone();
-                style.padding = aqua_core::Insets::uniform(rng.next(6) as f32);
+                style.padding = aqua_core::Insets::uniform(rng.next(6) as f32).into();
                 tree.set_style(pick, style);
             }
             1 => {

@@ -331,9 +331,9 @@ fn resolved_layout_style(layout: &LayoutStyle) -> Style {
         .align_content(layout.align_content)
         .flex_basis(layout.flex_basis)
         .order(layout.order)
-        .gap(layout.gap)
-        .padding_insets(layout.padding)
-        .margin_insets(layout.margin);
+        .gap_spacing(layout.gap)
+        .padding_edges(layout.padding)
+        .margin_edges(layout.margin);
     s = match layout.aspect_ratio {
         Some(ratio) => s.aspect_ratio(ratio),
         None => s.clear_aspect_ratio(),
@@ -343,11 +343,11 @@ fn resolved_layout_style(layout: &LayoutStyle) -> Style {
         None => s.clear_align_self(),
     };
     s = match layout.column_gap {
-        Some(g) => s.column_gap(g),
+        Some(g) => s.column_gap_spacing(g),
         None => s.clear_column_gap(),
     };
     s = match layout.row_gap {
-        Some(g) => s.row_gap(g),
+        Some(g) => s.row_gap_spacing(g),
         None => s.clear_row_gap(),
     };
     s = match layout.grid_columns.clone() {
@@ -495,7 +495,7 @@ macro_rules! layout_sugar {
 
         /// Gap between children, both axes.
         pub fn gap(mut self, gap: impl Into<Length>) -> Self {
-            self.style.gap = crate::style::px_only(gap.into());
+            self.style.gap = gap.into().into();
             self
         }
 
@@ -513,13 +513,7 @@ macro_rules! layout_sugar {
 
         /// Uniform inner spacing in logical px.
         pub fn padding(mut self, padding: impl Into<Length>) -> Self {
-            let p = crate::style::px_only(padding.into());
-            self.style.padding = aqua_core::Insets {
-                left: p,
-                right: p,
-                top: p,
-                bottom: p,
-            };
+            self.style.padding = crate::style::Edges::uniform(padding.into().into());
             self
         }
 
@@ -547,7 +541,7 @@ macro_rules! layout_sugar {
         /// Uniform corner radius. Per-corner radii are not renderable and
         /// are rejected loudly at lowering — use this, not `corners`.
         pub fn radius(mut self, radius: impl NumberArg) -> Self {
-            self.paint.radius = radius.into_f32();
+            self.paint.radius = crate::style::Radius::Px(radius.into_f32());
             self
         }
 
@@ -1556,14 +1550,14 @@ impl Button {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
                 height: crate::style::Extent::Length(Length::Px(32.0)),
-                padding: aqua_core::Insets::hv(10.0, 0.0),
+                padding: aqua_core::Insets::hv(10.0, 0.0).into(),
                 align: Align::Center.into(),
                 justify: Justify::Center.into(),
-                gap: 6.0,
+                gap: crate::style::Spacing::Px(6.0),
                 ..LayoutStyle::default()
             },
             paint: Paint {
-                radius: 8.0,
+                radius: crate::style::Radius::Px(8.0),
                 ..Paint::default()
             },
             typo: TypoChain::default(),
@@ -1691,7 +1685,7 @@ impl Checkbox {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
                 align: Align::Center.into(),
-                gap: 8.0,
+                gap: crate::style::Spacing::Px(8.0),
                 ..LayoutStyle::default()
             },
             paint: Paint::default(),
@@ -1823,7 +1817,7 @@ impl Slider {
                 width: crate::style::Extent::Length(Length::Px(160.0)),
                 height: crate::style::Extent::Length(Length::Px(24.0)),
                 align: Align::Center.into(),
-                padding: aqua_core::Insets::hv(6.0, 0.0),
+                padding: aqua_core::Insets::hv(6.0, 0.0).into(),
                 ..LayoutStyle::default()
             },
             paint: Paint::default(),
@@ -1934,12 +1928,12 @@ impl Dropdown {
                 min_height: Length::Px(24.0),
                 height: crate::style::Extent::Length(Length::Px(32.0)),
                 align: Align::Center.into(),
-                padding: aqua_core::Insets::hv(10.0, 0.0),
-                gap: 6.0,
+                padding: aqua_core::Insets::hv(10.0, 0.0).into(),
+                gap: crate::style::Spacing::Px(6.0),
                 ..LayoutStyle::default()
             },
             paint: Paint {
-                radius: 8.0,
+                radius: crate::style::Radius::Px(8.0),
                 ..Paint::default()
             },
             typo: TypoChain::default(),
@@ -2050,11 +2044,11 @@ impl Tabs {
         Self {
             style: LayoutStyle {
                 height: crate::style::Extent::Length(Length::Px(32.0)),
-                padding: aqua_core::Insets::uniform(3.0),
+                padding: aqua_core::Insets::uniform(3.0).into(),
                 ..LayoutStyle::default()
             },
             paint: Paint {
-                radius: 8.0,
+                radius: crate::style::Radius::Px(8.0),
                 ..Paint::default()
             },
             typo: TypoChain::default(),
@@ -2424,10 +2418,9 @@ impl Element {
         let tooltip = kind == OverlayKind::Tooltip;
         if self.part.is_none() && Part::Popup.skin(&self.base_paint()).fill {
             self.part = Some(if tooltip { Part::Tooltip } else { Part::Popup });
-            if self
-                .style_opt()
-                .is_some_and(|style| style.padding == aqua_core::Insets::default())
-            {
+            if self.style_opt().is_some_and(|style| {
+                style.padding == crate::style::Edges::<crate::style::Spacing>::ZERO
+            }) {
                 self = self.style(Style::new().padding_insets(if tooltip {
                     aqua_core::Insets::hv(12.0, 6.0)
                 } else {
@@ -2438,7 +2431,7 @@ impl Element {
                     })
                 }));
             }
-            if self.resolved_paint().radius == 0.0 {
+            if self.resolved_paint().radius == crate::style::Radius::ZERO {
                 self = self.style(Style::new().radius(Length::Px(if tooltip { 6.0 } else { 8.0 })));
             }
         }
@@ -3999,7 +3992,7 @@ mod tests {
             NodeKind::Box(_) => {}
             other => panic!("expected Box, got {other:?}"),
         }
-        assert_eq!(specs[0].style.gap, 16.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(16.0));
         assert_eq!(
             specs[0].style.width,
             crate::style::Extent::Length(Length::Px(200.0))
@@ -4130,7 +4123,7 @@ mod tests {
             crate::style::Extent::Length(Length::Px(100.0))
         );
         // Set by the second style: wins.
-        assert_eq!(specs[0].style.gap, 16.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(16.0));
     }
 
     #[test]
@@ -4159,7 +4152,7 @@ mod tests {
             specs[0].style.width,
             crate::style::Extent::Length(Length::Px(30.0))
         );
-        assert_eq!(specs[0].style.gap, 4.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(4.0));
     }
 
     #[test]
@@ -4169,7 +4162,7 @@ mod tests {
         let el = Container::builder()
             .width(10)
             .style(LayoutStyle {
-                gap: 9.0,
+                gap: crate::style::Spacing::Px(9.0),
                 ..LayoutStyle::default()
             })
             .build();
@@ -4178,7 +4171,7 @@ mod tests {
             specs[0].style.width,
             crate::style::Extent::Length(Length::Auto)
         );
-        assert_eq!(specs[0].style.gap, 9.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(9.0));
     }
 
     #[test]
@@ -4194,7 +4187,7 @@ mod tests {
         assert_eq!(specs.len(), 1);
         let paint = box_paint_of(&specs[0]);
         assert_eq!(paint.fill, Some(Oklch::WHITE));
-        assert_eq!(paint.radius, 6.0);
+        assert_eq!(paint.radius, crate::style::Radius::Px(6.0));
         // Exactly the explicit child: structure unchanged by styling.
         assert_eq!(specs[0].children.len(), 1);
         // The generic seam carries the same paint for non-box readers.
@@ -4418,16 +4411,16 @@ mod tests {
         // stays zero (no build/lower coercion can clobber it).
         let el = Checkbox::builder().label("x").build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.gap, 8.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(8.0));
         let el = Checkbox::builder().label("x").gap(0).build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.gap, 0.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(0.0));
         let el = Checkbox::builder()
             .label("x")
             .styles([Style::new().gap(12.0)])
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.gap, 12.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(12.0));
     }
 
     #[test]
@@ -4740,6 +4733,6 @@ mod tests {
             specs[0].style.width,
             crate::style::Extent::Length(Length::Px(200.0))
         );
-        assert_eq!(specs[0].style.gap, 4.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(4.0));
     }
 }

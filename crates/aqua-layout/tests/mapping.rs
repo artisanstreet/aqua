@@ -5,7 +5,7 @@ use core::num::{NonZeroI16, NonZeroU16};
 use aqua_style::{
     auto_fill, fr, minmax, px, repeat, AutoRepeat, AutoTemplate, Axis, Extent, FixedTrack,
     GridLine, GridPlacement, GridTemplate, GridTrack, LayoutStyle, Length, MaxTrack, MinTrack,
-    NonEmpty, Style, Track,
+    NonEmpty, Spacing, Style, Track,
 };
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{Dimension, Display, FlexDirection};
@@ -14,7 +14,7 @@ use taffy::style::{Dimension, Display, FlexDirection};
 fn flex_row_maps_to_taffy() {
     let style = LayoutStyle {
         axis: Axis::Row,
-        gap: 8.0,
+        gap: Spacing::Px(8.0),
         width: Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
@@ -523,4 +523,133 @@ fn children_place_themselves_on_lines_and_span_tracks() {
     assert_eq!(laid.rect(0), (0.0, 0.0, 200.0, 20.0));
     assert_eq!(laid.rect(1), (0.0, 20.0, 100.0, 40.0));
     assert_eq!(laid.rect(2), (200.0, 0.0, 100.0, 20.0));
+}
+
+#[test]
+fn percentage_padding_resolves_against_the_containing_block_width() {
+    let parent = LayoutStyle {
+        width: Extent::Length(Length::Px(400.0)),
+        height: Extent::Length(Length::Px(300.0)),
+        align: taffy::style::AlignItems::START,
+        ..Default::default()
+    };
+    let padded = LayoutStyle {
+        width: Extent::Length(Length::Px(100.0)),
+        height: Extent::Length(Length::Px(50.0)),
+        padding: aqua_style::Edges::uniform(Spacing::Pct(10.0)),
+        ..Default::default()
+    };
+    let inner = LayoutStyle {
+        flex_grow: 1.0,
+        ..Default::default()
+    };
+    let mut tree: taffy::TaffyTree<f32> = taffy::TaffyTree::new();
+    let leaf = tree.new_leaf(to_taffy(&inner)).unwrap();
+    let middle = tree.new_with_children(to_taffy(&padded), &[leaf]).unwrap();
+    let root = tree
+        .new_with_children(to_taffy(&parent), &[middle])
+        .unwrap();
+    tree.compute_layout(
+        root,
+        taffy::geometry::Size {
+            width: taffy::style::AvailableSpace::Definite(400.0),
+            height: taffy::style::AvailableSpace::Definite(300.0),
+        },
+    )
+    .unwrap();
+    let laid = tree.layout(middle).unwrap();
+    assert_eq!(laid.padding.left, 40.0);
+    assert_eq!(laid.padding.top, 40.0);
+    assert_eq!(tree.layout(leaf).unwrap().location.x, 40.0);
+}
+
+#[test]
+fn auto_margins_absorb_free_space_on_their_side() {
+    let row = LayoutStyle {
+        width: Extent::Length(Length::Px(200.0)),
+        height: Extent::Length(Length::Px(100.0)),
+        ..Default::default()
+    };
+    let centered = LayoutStyle {
+        margin: aqua_style::Edges::<aqua_style::Offset>::AUTO,
+        ..block(40.0, 20.0)
+    };
+    let pushed = LayoutStyle {
+        margin: aqua_style::Edges {
+            left: aqua_style::Offset::Auto,
+            ..aqua_style::Edges::<aqua_style::Offset>::ZERO
+        },
+        ..block(20.0, 20.0)
+    };
+    let laid = Laid::new(&row, &[centered.clone()]).compute(200.0, 100.0);
+    assert_eq!((laid.rect(0).0, laid.rect(0).1), (80.0, 40.0));
+    let laid = Laid::new(&row, &[block(20.0, 20.0), pushed]).compute(200.0, 100.0);
+    assert_eq!(laid.rect(1).0, 180.0);
+}
+
+#[test]
+fn percentage_margins_and_gaps_resolve_against_the_container() {
+    let row = LayoutStyle {
+        width: Extent::Length(Length::Px(200.0)),
+        height: Extent::Length(Length::Px(100.0)),
+        gap: Spacing::Pct(10.0),
+        ..Default::default()
+    };
+    let shifted = LayoutStyle {
+        margin: aqua_style::Edges {
+            left: aqua_style::Offset::Pct(25.0),
+            ..aqua_style::Edges::<aqua_style::Offset>::ZERO
+        },
+        ..block(10.0, 10.0)
+    };
+    let laid = Laid::new(&row, &[shifted, block(10.0, 10.0)]).compute(200.0, 100.0);
+    assert_eq!(laid.rect(0).0, 50.0);
+    assert_eq!(laid.rect(1).0, 80.0);
+}
+
+#[test]
+fn auto_gap_is_the_normal_zero_gap() {
+    let style = Style::new()
+        .gap_spacing(Length::Auto.into())
+        .resolve_layout();
+    let laid = Laid::new(
+        &LayoutStyle {
+            width: Extent::Length(Length::Px(100.0)),
+            ..style
+        },
+        &[block(10.0, 10.0), block(10.0, 10.0)],
+    )
+    .compute(100.0, 100.0);
+    assert_eq!(laid.rect(1).0, 10.0);
+}
+
+#[test]
+fn absolute_insets_accept_percentages_and_auto() {
+    let parent = LayoutStyle {
+        width: Extent::Length(Length::Px(200.0)),
+        height: Extent::Length(Length::Px(100.0)),
+        ..Default::default()
+    };
+    let pinned = LayoutStyle {
+        absolute: Some(aqua_style::Absolute {
+            left: aqua_style::Offset::Pct(50.0),
+            top: aqua_style::Offset::Auto,
+            right: aqua_style::Offset::Auto,
+            bottom: aqua_style::Offset::Pct(10.0),
+        }),
+        ..block(20.0, 20.0)
+    };
+    let stretched = LayoutStyle {
+        absolute: Some(aqua_style::Absolute {
+            left: aqua_style::Offset::Pct(25.0),
+            right: aqua_style::Offset::Pct(25.0),
+            top: aqua_style::Offset::Px(0.0),
+            bottom: aqua_style::Offset::Auto,
+        }),
+        height: Extent::Length(Length::Px(10.0)),
+        ..Default::default()
+    };
+    let laid = Laid::new(&parent, &[pinned, stretched]).compute(200.0, 100.0);
+    assert_eq!((laid.rect(0).0, laid.rect(0).1), (100.0, 70.0));
+    assert_eq!((laid.rect(1).0, laid.rect(1).2), (50.0, 100.0));
 }

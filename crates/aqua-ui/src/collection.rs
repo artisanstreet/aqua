@@ -391,17 +391,29 @@ fn row_chrome(what: &'static str, styles: &[Style]) -> Result<RowChrome, Collect
     if resolved.grid_columns.is_some() || resolved.grid_rows.is_some() {
         return Err(bad("grid tracks are unsupported on rows".into()));
     }
-    let gap = resolved.column_gap.unwrap_or(resolved.gap);
+    let gap = resolved
+        .column_gap
+        .unwrap_or(resolved.gap)
+        .fixed()
+        .ok_or_else(|| bad("gap must be px".into()))?;
+    let padding = resolved
+        .padding
+        .fixed()
+        .ok_or_else(|| bad("padding must be px".into()))?;
+    let margin = resolved
+        .margin
+        .fixed()
+        .ok_or_else(|| bad("margins must be px".into()))?;
     for (name, v) in [
         ("gap", gap),
-        ("padding.left", resolved.padding.left),
-        ("padding.right", resolved.padding.right),
-        ("padding.top", resolved.padding.top),
-        ("padding.bottom", resolved.padding.bottom),
-        ("margin.left", resolved.margin.left),
-        ("margin.right", resolved.margin.right),
-        ("margin.top", resolved.margin.top),
-        ("margin.bottom", resolved.margin.bottom),
+        ("padding.left", padding.left),
+        ("padding.right", padding.right),
+        ("padding.top", padding.top),
+        ("padding.bottom", padding.bottom),
+        ("margin.left", margin.left),
+        ("margin.right", margin.right),
+        ("margin.top", margin.top),
+        ("margin.bottom", margin.bottom),
     ] {
         if !v.is_finite() {
             return Err(bad(format!("{name} must be finite")));
@@ -410,18 +422,14 @@ fn row_chrome(what: &'static str, styles: &[Style]) -> Result<RowChrome, Collect
     if gap < 0.0 {
         return Err(bad("gap must be >= 0".into()));
     }
-    if resolved.padding.left < 0.0
-        || resolved.padding.right < 0.0
-        || resolved.padding.top < 0.0
-        || resolved.padding.bottom < 0.0
-    {
+    if padding.left < 0.0 || padding.right < 0.0 || padding.top < 0.0 || padding.bottom < 0.0 {
         return Err(bad("padding must be >= 0".into()));
     }
     Ok(RowChrome {
-        pad_l: resolved.padding.left,
-        pad_r: resolved.padding.right,
-        mar_l: resolved.margin.left,
-        mar_r: resolved.margin.right,
+        pad_l: padding.left,
+        pad_r: padding.right,
+        mar_l: margin.left,
+        mar_r: margin.right,
         gap,
     })
 }
@@ -457,29 +465,21 @@ fn check_row_chrome_match(header: &RowChrome, body: &RowChrome) -> Result<(), Co
     Ok(())
 }
 
-/// Sanitized shared chrome for layout math (infallible): row styles win when
-/// present, else header styles. Returns `(pad_l, pad_r, gap)` with insane
-/// inputs sanitized to zero; validation is the loud gate, this is the
-/// defensive fallback.
-fn table_chrome(row_styles: &[Style], header_styles: &[Style]) -> (f32, f32, f32) {
-    let src = if row_styles.is_empty() {
-        header_styles
+fn table_chrome(
+    row_styles: &[Style],
+    header_styles: &[Style],
+) -> Result<(f32, f32, f32), CollectionError> {
+    let chrome = if row_styles.is_empty() {
+        row_chrome("header_styles", header_styles)?
     } else {
-        row_styles
+        row_chrome("row_styles", row_styles)?
     };
-    let resolved = Style::compose(src).resolve_layout();
-    let sane = |v: f32| {
-        if v.is_finite() && v >= 0.0 {
-            v
-        } else {
-            0.0
-        }
-    };
-    (
-        sane(resolved.padding.left),
-        sane(resolved.padding.right),
-        sane(resolved.column_gap.unwrap_or(resolved.gap)),
-    )
+    Ok((chrome.pad_l, chrome.pad_r, chrome.gap))
+}
+
+fn validated_table_chrome(row_styles: &[Style], header_styles: &[Style]) -> (f32, f32, f32) {
+    table_chrome(row_styles, header_styles)
+        .expect("invariant: table row and header chrome is checked by validate before layout")
 }
 
 /// Common inset reserved up front: `padL + padR + gap * (cols - 1)`.
@@ -496,7 +496,9 @@ fn chrome_inset(pad_l: f32, pad_r: f32, gap: f32, cols: usize) -> f32 {
 /// assigned border-box column width. Top/bottom cell margins are allowed.
 fn check_cell_styles(styles: &[Style]) -> Result<(), CollectionError> {
     let resolved = Style::compose(styles).resolve_layout();
-    if resolved.margin.left != 0.0 || resolved.margin.right != 0.0 {
+    if resolved.margin.left != crate::style::Offset::ZERO
+        || resolved.margin.right != crate::style::Offset::ZERO
+    {
         return Err(CollectionError::Validation(
             "table cell_styles must not set left/right margin: margins sit \
              outside the fixed tracks and would shift column x positions; put \
@@ -1265,15 +1267,10 @@ impl<T> Table<T> {
         self.columns.len()
     }
 
-    /// Shared width plan for `available_width` (same math the source uses for
-    /// header, rows, and horizontal scroll): the common inset
-    /// (`padL + padR + gap * (cols - 1)`) is reserved up front and tracks
-    /// allocate against the remainder. Pure sizing: visits no cells.
-    #[must_use]
-    pub fn column_widths(&self, available_width: f32) -> Vec<f32> {
-        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles);
+    pub fn column_widths(&self, available_width: f32) -> Result<Vec<f32>, CollectionError> {
+        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles)?;
         let inset = chrome_inset(pad_l, pad_r, gap, self.columns.len());
-        plan_widths(&self.track_specs(), available_width, inset)
+        Ok(plan_widths(&self.track_specs(), available_width, inset))
     }
 
     /// Fail loudly on missing columns/factories/keys, duplicate keys/column
@@ -1381,7 +1378,7 @@ impl<T> TableSource<T> {
         {
             return widths.clone();
         }
-        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles);
+        let (pad_l, pad_r, gap) = validated_table_chrome(&self.row_styles, &self.header_styles);
         let inset = chrome_inset(pad_l, pad_r, gap, self.columns.len());
         let widths = plan_widths(&self.track_specs(), available, inset);
         *self.plan_cache.borrow_mut() = Some((bits, widths.clone()));
@@ -1390,7 +1387,7 @@ impl<T> TableSource<T> {
 
     /// Common inset for the current style lists (see [`table_chrome`]).
     fn inset(&self) -> f32 {
-        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles);
+        let (pad_l, pad_r, gap) = validated_table_chrome(&self.row_styles, &self.header_styles);
         chrome_inset(pad_l, pad_r, gap, self.columns.len())
     }
 

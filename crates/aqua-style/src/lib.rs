@@ -3,6 +3,7 @@
 pub mod grid;
 pub mod motion;
 mod paint;
+pub mod spacing;
 pub mod timeline;
 
 pub use grid::{
@@ -10,6 +11,7 @@ pub use grid::{
     GridLine, GridPlacement, GridTemplate, GridTrack, Limit, MaxTrack, MinTrack, NonEmpty, Track,
 };
 pub use paint::PaintValue;
+pub use spacing::{Edges, Offset, Radius, Spacing};
 
 use aqua_core::{CornerRadii, Insets, Oklch, Transform2D};
 use aqua_text::TextStyle;
@@ -110,11 +112,11 @@ pub struct LayoutStyle {
     pub flex_basis: Length,
     pub aspect_ratio: Option<f32>,
     pub order: i32,
-    pub gap: f32,
-    pub column_gap: Option<f32>,
-    pub row_gap: Option<f32>,
-    pub padding: Insets,
-    pub margin: Insets,
+    pub gap: Spacing,
+    pub column_gap: Option<Spacing>,
+    pub row_gap: Option<Spacing>,
+    pub padding: Edges<Spacing>,
+    pub margin: Edges<Offset>,
     pub grid_columns: Option<GridTemplate>,
     pub grid_rows: Option<GridTemplate>,
     pub grid_auto_columns: Vec<Track>,
@@ -145,11 +147,11 @@ impl Default for LayoutStyle {
             flex_basis: Length::Auto,
             aspect_ratio: None,
             order: 0,
-            gap: 0.0,
+            gap: Spacing::ZERO,
             column_gap: None,
             row_gap: None,
-            padding: Insets::default(),
-            margin: Insets::default(),
+            padding: Edges::<Spacing>::ZERO,
+            margin: Edges::<Offset>::ZERO,
             grid_columns: None,
             grid_rows: None,
             grid_auto_columns: Vec::new(),
@@ -162,13 +164,7 @@ impl Default for LayoutStyle {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Absolute {
-    pub left: Option<f32>,
-    pub top: Option<f32>,
-    pub right: Option<f32>,
-    pub bottom: Option<f32>,
-}
+pub type Absolute = Edges<Offset>;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fill {
@@ -266,7 +262,7 @@ pub struct Paint {
     pub text_shimmer: Option<aqua_core::scene::TextShimmer>,
     pub fill: Option<Oklch>,
     pub background_paint: Option<aqua_core::BackgroundPaint>,
-    pub radius: f32,
+    pub radius: Radius,
     pub corners: Option<CornerRadii>,
     pub border: Option<Border>,
     pub hsla_border: Option<HslaBorder>,
@@ -309,18 +305,6 @@ pub const fn max_content() -> Extent {
 #[must_use]
 pub const fn fit_content() -> Extent {
     Extent::FitContent
-}
-
-pub const fn px_only(len: Length) -> f32 {
-    match len {
-        Length::Px(v) => v,
-        Length::Pct(_) => {
-            panic!("Style::padding/margin/radius accept px() only; Pct has no referent here")
-        }
-        Length::Auto => {
-            panic!("Style::padding/margin/radius accept px() only; Auto has no meaning here")
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -388,11 +372,11 @@ pub struct Style {
     flex_basis: Option<Length>,
     aspect_ratio: Option<Option<f32>>,
     order: Option<i32>,
-    gap: Option<f32>,
-    column_gap: Option<Option<f32>>,
-    row_gap: Option<Option<f32>>,
-    padding: Option<Insets>,
-    margin: Option<Insets>,
+    gap: Option<Spacing>,
+    column_gap: Option<Option<Spacing>>,
+    row_gap: Option<Option<Spacing>>,
+    padding: Option<Edges<Spacing>>,
+    margin: Option<Edges<Offset>>,
     grid_columns: Option<Option<GridTemplate>>,
     grid_rows: Option<Option<GridTemplate>>,
     grid_auto_columns: Option<Vec<Track>>,
@@ -403,7 +387,7 @@ pub struct Style {
     absolute: Option<Option<Absolute>>,
     fill: Option<Option<Oklch>>,
     background_paint: Option<Option<aqua_core::BackgroundPaint>>,
-    radius: Option<f32>,
+    radius: Option<Radius>,
     corners: Option<Option<CornerRadii>>,
     border: Option<Option<Border>>,
     hsla_border: Option<Option<HslaBorder>>,
@@ -700,12 +684,24 @@ impl Style {
 
     #[must_use]
     pub const fn gap(mut self, gap: f32) -> Self {
+        self.gap = Some(Spacing::Px(gap));
+        self
+    }
+
+    #[must_use]
+    pub const fn gap_spacing(mut self, gap: Spacing) -> Self {
         self.gap = Some(gap);
         self
     }
 
     #[must_use]
     pub const fn column_gap(mut self, gap: f32) -> Self {
+        self.column_gap = Some(Some(Spacing::Px(gap)));
+        self
+    }
+
+    #[must_use]
+    pub const fn column_gap_spacing(mut self, gap: Spacing) -> Self {
         self.column_gap = Some(Some(gap));
         self
     }
@@ -718,6 +714,12 @@ impl Style {
 
     #[must_use]
     pub const fn row_gap(mut self, gap: f32) -> Self {
+        self.row_gap = Some(Some(Spacing::Px(gap)));
+        self
+    }
+
+    #[must_use]
+    pub const fn row_gap_spacing(mut self, gap: Spacing) -> Self {
         self.row_gap = Some(Some(gap));
         self
     }
@@ -730,24 +732,36 @@ impl Style {
 
     #[must_use]
     pub const fn padding(mut self, pad: Length) -> Self {
-        self.padding = Some(Insets::uniform(px_only(pad)));
+        self.padding = Some(Edges::uniform(Spacing::from_length(pad)));
         self
     }
 
     #[must_use]
     pub const fn padding_insets(mut self, pad: Insets) -> Self {
+        self.padding = Some(Edges::<Spacing>::px(pad));
+        self
+    }
+
+    #[must_use]
+    pub const fn padding_edges(mut self, pad: Edges<Spacing>) -> Self {
         self.padding = Some(pad);
         self
     }
 
     #[must_use]
     pub const fn margin(mut self, m: Length) -> Self {
-        self.margin = Some(Insets::uniform(px_only(m)));
+        self.margin = Some(Edges::uniform(Offset::from_length(m)));
         self
     }
 
     #[must_use]
     pub const fn margin_insets(mut self, m: Insets) -> Self {
+        self.margin = Some(Edges::<Offset>::px(m));
+        self
+    }
+
+    #[must_use]
+    pub const fn margin_edges(mut self, m: Edges<Offset>) -> Self {
         self.margin = Some(m);
         self
     }
@@ -856,11 +870,17 @@ impl Style {
         right: Option<f32>,
         bottom: Option<f32>,
     ) -> Self {
+        const fn edge(value: Option<f32>) -> Offset {
+            match value {
+                Some(v) => Offset::Px(v),
+                None => Offset::Auto,
+            }
+        }
         self.absolute = Some(Some(Absolute {
-            left,
-            top,
-            right,
-            bottom,
+            left: edge(left),
+            top: edge(top),
+            right: edge(right),
+            bottom: edge(bottom),
         }));
         self
     }
@@ -899,7 +919,7 @@ impl Style {
 
     #[must_use]
     pub const fn radius(mut self, r: Length) -> Self {
-        self.radius = Some(px_only(r));
+        self.radius = Some(Radius::from_length(r));
         self
     }
 
@@ -1585,43 +1605,6 @@ mod tests {
         assert_eq!(W, Length::Px(120.0));
         assert_eq!(P, Length::Pct(50.0));
         assert_eq!(A, Length::Auto);
-        assert_eq!(px_only(px(8.0)), 8.0);
-    }
-
-    #[test]
-    fn px_only_rejects_pct_and_auto() {
-        let before = Style::new().width(px(1.0)).resolve_layout();
-        assert_eq!(before.width, Extent::Length(Length::Px(1.0)));
-    }
-
-    #[test]
-    #[should_panic(expected = "px() only")]
-    fn padding_rejects_pct() {
-        let _ = Style::new().padding(pct(10.0));
-    }
-
-    #[test]
-    #[should_panic(expected = "px() only")]
-    fn padding_rejects_auto() {
-        let _ = Style::new().padding(auto());
-    }
-
-    #[test]
-    #[should_panic(expected = "px() only")]
-    fn margin_rejects_pct() {
-        let _ = Style::new().margin(pct(10.0));
-    }
-
-    #[test]
-    #[should_panic(expected = "px() only")]
-    fn radius_rejects_pct() {
-        let _ = Style::new().radius(pct(10.0));
-    }
-
-    #[test]
-    #[should_panic(expected = "px() only")]
-    fn radius_rejects_auto() {
-        let _ = Style::new().radius(auto());
     }
 
     #[test]
@@ -1630,8 +1613,8 @@ mod tests {
             .padding_insets(Insets::hv(12.0, 4.0))
             .margin_insets(Insets::uniform(2.0));
         let layout = s.resolve_layout();
-        assert_eq!(layout.padding, Insets::hv(12.0, 4.0));
-        assert_eq!(layout.margin, Insets::uniform(2.0));
+        assert_eq!(layout.padding.fixed(), Some(Insets::hv(12.0, 4.0)));
+        assert_eq!(layout.margin.fixed(), Some(Insets::uniform(2.0)));
     }
 
     #[test]
@@ -1643,12 +1626,12 @@ mod tests {
             ..Default::default()
         };
         let mut paint = Paint {
-            radius: 7.0,
+            radius: Radius::Px(7.0),
             ..Default::default()
         };
         Style::new().apply_to(&mut layout, &mut paint);
         assert_eq!(layout.width, Extent::Length(Length::Px(33.0)));
-        assert_eq!(paint.radius, 7.0);
+        assert_eq!(paint.radius, Radius::Px(7.0));
     }
 
     #[test]
@@ -1659,7 +1642,7 @@ mod tests {
         assert!(paint.clip);
         let layout = S.resolve_layout();
         assert_eq!(layout.flex_grow, 1.0);
-        assert_eq!(layout.gap, 8.0);
+        assert_eq!(layout.gap, Spacing::Px(8.0));
     }
 
     #[test]
@@ -1677,9 +1660,9 @@ mod tests {
         let layout = S.resolve_layout();
         assert_eq!(layout.width, Extent::Length(Length::Px(120.0)));
         assert_eq!(layout.height, Extent::Length(Length::Px(80.0)));
-        assert_eq!(layout.padding, Insets::uniform(8.0));
+        assert_eq!(layout.padding.fixed(), Some(Insets::uniform(8.0)));
         let paint = S.resolve_paint();
-        assert_eq!(paint.radius, 6.0);
+        assert_eq!(paint.radius, Radius::Px(6.0));
         assert_eq!(paint.fill, Some(Oklch::new(0.6, 0.1, 250.0)));
         assert!(paint.clip);
         let typo = S.resolve_typography();
@@ -1701,9 +1684,9 @@ mod tests {
         let layout = s.resolve_layout();
         assert_eq!(layout.width, Extent::Length(Length::Px(120.0)));
         assert_eq!(layout.height, Extent::Length(Length::Pct(50.0)));
-        assert_eq!(layout.padding, Insets::uniform(8.0));
+        assert_eq!(layout.padding.fixed(), Some(Insets::uniform(8.0)));
         let paint = s.resolve_paint();
-        assert_eq!(paint.radius, 6.0);
+        assert_eq!(paint.radius, Radius::Px(6.0));
         assert_eq!(paint.fill, Some(Oklch::WHITE));
         let typo = s.resolve_typography();
         assert_eq!(typo.font_size, 14.0);
@@ -1724,7 +1707,7 @@ mod tests {
         let composed = Style::compose(&[base, over]);
         let layout = composed.resolve_layout();
         assert_eq!(layout.width, Extent::Length(Length::Px(100.0)));
-        assert_eq!(layout.gap, 16.0);
+        assert_eq!(layout.gap, Spacing::Px(16.0));
         assert_eq!(composed.resolve_paint().fill, Some(Oklch::WHITE));
         assert_eq!(composed.text_color_opt(), Some(Oklch::BLACK));
     }

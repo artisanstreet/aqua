@@ -769,7 +769,7 @@ fn table_shares_one_width_plan_and_styles_merge() {
         composed.resolve_layout().width,
         aqua::style::Extent::Length(aqua_ui::style::Length::Px(100.0))
     );
-    assert_eq!(composed.resolve_layout().gap, 8.0);
+    assert_eq!(composed.resolve_layout().gap, aqua::Spacing::Px(8.0));
 
     let items: Vec<NameValue> = (0..200u64)
         .map(|i| NameValue {

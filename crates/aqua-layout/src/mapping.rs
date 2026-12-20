@@ -1,7 +1,6 @@
-use aqua_core::Insets;
 use aqua_style::{
-    AutoRepeat, Axis, Extent, GridFlow, GridLine, GridPlacement, GridTemplate, GridTrack,
-    LayoutStyle, Length, Limit, MaxTrack, MinTrack, Track,
+    AutoRepeat, Axis, Edges, Extent, GridFlow, GridLine, GridPlacement, GridTemplate, GridTrack,
+    LayoutStyle, Length, Limit, MaxTrack, MinTrack, Offset, Spacing, Track,
 };
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{
@@ -10,8 +9,28 @@ use taffy::style::{
     MinTrackSizingFunction, Position, RepetitionCount, TrackSizingFunction,
 };
 
-fn length(value: f32) -> LengthPercentage {
-    LengthPercentage::length(value)
+fn spacing(value: Spacing) -> LengthPercentage {
+    match value {
+        Spacing::Px(v) => LengthPercentage::length(v),
+        Spacing::Pct(p) => LengthPercentage::percent(p / 100.0),
+    }
+}
+
+fn offset(value: Offset) -> LengthPercentageAuto {
+    match value {
+        Offset::Px(v) => LengthPercentageAuto::length(v),
+        Offset::Pct(p) => LengthPercentageAuto::percent(p / 100.0),
+        Offset::Auto => LengthPercentageAuto::AUTO,
+    }
+}
+
+fn edges<T: Copy, U>(value: Edges<T>, f: impl Fn(T) -> U) -> taffy::geometry::Rect<U> {
+    taffy::geometry::Rect {
+        left: f(value.left),
+        right: f(value.right),
+        top: f(value.top),
+        bottom: f(value.bottom),
+    }
 }
 
 pub fn dimension(value: Length) -> Dimension {
@@ -124,12 +143,6 @@ fn placement(value: GridPlacement) -> taffy::geometry::Line<taffy::style::GridPl
 
 #[must_use]
 pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
-    let rect = |i: Insets| taffy::geometry::Rect {
-        left: LengthPercentage::length(i.left),
-        right: LengthPercentage::length(i.right),
-        top: LengthPercentage::length(i.top),
-        bottom: LengthPercentage::length(i.bottom),
-    };
     let is_grid = s.grid_columns.is_some() || s.grid_rows.is_some();
     let display = if is_grid {
         Display::Grid
@@ -188,40 +201,21 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
         align_content: s.align_content,
         justify_content: s.justify,
         gap: taffy::geometry::Size {
-            width: length(s.column_gap.unwrap_or(s.gap)),
-            height: length(s.row_gap.unwrap_or(s.gap)),
+            width: spacing(s.column_gap.unwrap_or(s.gap)),
+            height: spacing(s.row_gap.unwrap_or(s.gap)),
         },
-        padding: rect(s.padding),
-        margin: taffy::geometry::Rect {
-            left: LengthPercentageAuto::length(s.margin.left),
-            right: LengthPercentageAuto::length(s.margin.right),
-            top: LengthPercentageAuto::length(s.margin.top),
-            bottom: LengthPercentageAuto::length(s.margin.bottom),
-        },
+        padding: edges(s.padding, spacing),
+        margin: edges(s.margin, offset),
         grid: grid_style,
         position: if s.absolute.is_some() {
             Position::Absolute
         } else {
             Position::Relative
         },
-        inset: taffy::geometry::Rect {
-            left: s
-                .absolute
-                .and_then(|a| a.left)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-            right: s
-                .absolute
-                .and_then(|a| a.right)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-            top: s
-                .absolute
-                .and_then(|a| a.top)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-            bottom: s
-                .absolute
-                .and_then(|a| a.bottom)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-        },
+        inset: s.absolute.map_or_else(
+            || edges(Edges::<Offset>::AUTO, offset),
+            |a| edges(a, offset),
+        ),
         ..Default::default()
     }
 }

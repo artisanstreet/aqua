@@ -2650,6 +2650,21 @@ impl UiTree {
         self.content.get(&id.raw()).copied()
     }
 
+    #[must_use]
+    pub fn padding(&self, id: NodeId) -> Option<aqua_core::Insets> {
+        let record = self.get(id)?;
+        record.style.padding.fixed().or_else(|| {
+            let layout = self.taffy.layout(*self.tmap.get(&id.raw())?).ok()?;
+            let scale = self.layout_pixel_scale.unwrap_or(1.0);
+            Some(aqua_core::Insets {
+                left: layout.padding.left / scale,
+                right: layout.padding.right / scale,
+                top: layout.padding.top / scale,
+                bottom: layout.padding.bottom / scale,
+            })
+        })
+    }
+
     /// Number of live nodes.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -2966,10 +2981,10 @@ impl UiTree {
             self.set_focused(Some(parent));
         }
         style.absolute = Some(crate::style::Absolute {
-            left: Some(rect.x - parent_rect.x),
-            top: Some(rect.y - parent_rect.y),
-            right: None,
-            bottom: None,
+            left: crate::style::Offset::Px(rect.x - parent_rect.x),
+            top: crate::style::Offset::Px(rect.y - parent_rect.y),
+            right: crate::style::Offset::Auto,
+            bottom: crate::style::Offset::Auto,
         });
         style.width = crate::style::Extent::Length(crate::style::Length::Px(rect.w));
         style.height = crate::style::Extent::Length(crate::style::Length::Px(rect.h));
@@ -5563,9 +5578,10 @@ impl UiTree {
         if let Some(opacity) = group_opacity {
             out.push((id, DisplayItem::PushOpacity(opacity)));
         }
+        let own_radius = paint.radius.resolve(rect.size());
         let corners = paint
             .corners
-            .unwrap_or_else(|| aqua_core::geometry::CornerRadii::uniform(paint.radius));
+            .unwrap_or_else(|| aqua_core::geometry::CornerRadii::uniform(own_radius));
         for layer in paint.shadows.iter().filter(|layer| !layer.inset) {
             out.push((
                 id,
@@ -5644,7 +5660,7 @@ impl UiTree {
                     id,
                     DisplayItem::Rect {
                         bounds: rect,
-                        radius: paint.corners.map_or(paint.radius, |r| r.top_left),
+                        radius: paint.corners.map_or(own_radius, |r| r.top_left),
                         fill: paint.fill.unwrap_or(Oklch::TRANSPARENT),
                         border_width: if paint.shadows.is_empty() {
                             paint.border.map_or(0.0, |x| x.width)
@@ -5829,10 +5845,12 @@ impl UiTree {
                 out.push((
                     id,
                     DisplayItem::Text {
-                        at: [
-                            rect.x + rec.style.padding.left,
-                            rect.y + rec.style.padding.top,
-                        ],
+                        at: {
+                            let padding = self
+                                .padding(id)
+                                .expect("invariant: a painted text node has a laid-out record");
+                            [rect.x + padding.left, rect.y + padding.top]
+                        },
                         gradient: paint.text_gradient.map(|gradient| (gradient, rect)),
                         run: TextRun {
                             id: self.run_id_for(id),
@@ -6039,7 +6057,7 @@ impl UiTree {
                 id,
                 DisplayItem::Rect {
                     bounds: rect,
-                    radius: paint.corners.map_or(paint.radius, |r| r.top_left),
+                    radius: paint.corners.map_or(own_radius, |r| r.top_left),
                     fill: Oklch::TRANSPARENT,
                     border_width: border.width,
                     border_color: border.color,
@@ -6081,7 +6099,7 @@ impl UiTree {
             };
             match paint.focus_ring {
                 crate::style::FocusRing::Custom(ring) => {
-                    emit_ring(out, rect, corners, paint.radius, ring);
+                    emit_ring(out, rect, corners, own_radius, ring);
                 }
                 crate::style::FocusRing::Auto if rec.focusable && self.is_focus_visible(id) => {
                     let ring = self.control_theme.focus_ring();
@@ -6093,10 +6111,10 @@ impl UiTree {
                             rec.children.first().and_then(|child| self.get(*child))
                         && let Some(bounds) = indicator.bounds
                     {
-                        let radius = indicator.paint().radius;
+                        let radius = indicator.paint().radius.resolve(bounds.size());
                         (bounds, radius, aqua_core::CornerRadii::uniform(radius))
                     } else {
-                        (rect, paint.radius, corners)
+                        (rect, own_radius, corners)
                     };
                     let expand = |radius: f32| radius + ring.width;
                     let outer = aqua_core::CornerRadii {
@@ -6433,7 +6451,7 @@ mod tests {
                 }),
                 opacity: Some(0.5),
                 clip: true,
-                radius: 6.0,
+                radius: crate::style::Radius::Px(6.0),
                 ..Default::default()
             };
             let id = tree.mount_spec(spec);

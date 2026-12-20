@@ -351,13 +351,19 @@ fn resolved_layout_style(layout: &LayoutStyle) -> Style {
         None => s.clear_row_gap(),
     };
     s = match layout.grid_columns.clone() {
-        Some(t) => s.grid_columns(t),
+        Some(t) => s.grid_columns_template(t),
         None => s.clear_grid_columns(),
     };
     s = match layout.grid_rows.clone() {
-        Some(t) => s.grid_rows(t),
+        Some(t) => s.grid_rows_template(t),
         None => s.clear_grid_rows(),
     };
+    s = s
+        .grid_auto_columns(layout.grid_auto_columns.clone())
+        .grid_auto_rows(layout.grid_auto_rows.clone())
+        .grid_flow(layout.grid_flow)
+        .grid_column(layout.grid_column)
+        .grid_row(layout.grid_row);
     s = match layout.absolute {
         Some(a) => s.absolute(a),
         None => s.clear_absolute(),

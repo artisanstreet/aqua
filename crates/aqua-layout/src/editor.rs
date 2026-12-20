@@ -1,6 +1,9 @@
 use aqua_core::{Insets, Point, Rect, Size};
 
-use aqua_style::{Absolute, Extent, LayoutStyle, Length};
+use aqua_style::{
+    Absolute, AutoTemplate, Extent, FixedTrack, GridTemplate, GridTrack, LayoutStyle, Length,
+    Limit, MaxTrack, MinTrack, Track,
+};
 
 pub fn round_half_toward_zero(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
@@ -87,6 +90,70 @@ fn insets(value: Insets, scale_factor: f32) -> Insets {
     }
 }
 
+fn track(value: Track, scale_factor: f32) -> Track {
+    Track {
+        min: match value.min {
+            MinTrack::Px(v) => MinTrack::Px(round_to_device_pixel(v, scale_factor)),
+            other => other,
+        },
+        max: match value.max {
+            MaxTrack::Px(v) => MaxTrack::Px(round_to_device_pixel(v, scale_factor)),
+            MaxTrack::FitContent(Limit::Px(v)) => {
+                MaxTrack::FitContent(Limit::Px(round_to_device_pixel(v, scale_factor)))
+            }
+            other => other,
+        },
+    }
+}
+
+fn limit(value: Limit, scale_factor: f32) -> Limit {
+    match value {
+        Limit::Px(v) => Limit::Px(round_to_device_pixel(v, scale_factor)),
+        other => other,
+    }
+}
+
+fn fixed_track(value: FixedTrack, scale_factor: f32) -> FixedTrack {
+    let scaled = track(value.track(), scale_factor);
+    match value {
+        FixedTrack::Exact(exact) => FixedTrack::Exact(limit(exact, scale_factor)),
+        FixedTrack::AtLeast(min, _) => FixedTrack::AtLeast(limit(min, scale_factor), scaled.max),
+        FixedTrack::AtMost(_, max) => FixedTrack::AtMost(scaled.min, limit(max, scale_factor)),
+    }
+}
+
+fn grid_track(value: &GridTrack, scale_factor: f32) -> GridTrack {
+    match value {
+        GridTrack::Single(single) => GridTrack::Single(track(*single, scale_factor)),
+        GridTrack::Repeat(count, tracks) => {
+            GridTrack::Repeat(*count, tracks.map(|t| track(*t, scale_factor)))
+        }
+    }
+}
+
+fn grid_template(value: &GridTemplate, scale_factor: f32) -> GridTemplate {
+    let fixed = |tracks: &Vec<FixedTrack>| {
+        tracks
+            .iter()
+            .map(|t| fixed_track(*t, scale_factor))
+            .collect()
+    };
+    match value {
+        GridTemplate::Explicit(tracks) => GridTemplate::Explicit(
+            tracks
+                .iter()
+                .map(|template| grid_track(template, scale_factor))
+                .collect(),
+        ),
+        GridTemplate::Auto(auto) => GridTemplate::Auto(AutoTemplate {
+            before: fixed(&auto.before),
+            repeat: auto.repeat,
+            tracks: auto.tracks.map(|t| fixed_track(*t, scale_factor)),
+            after: fixed(&auto.after),
+        }),
+    }
+}
+
 pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
     let mut scaled = style.clone();
     scaled.width = extent(style.width, scale_factor);
@@ -113,18 +180,23 @@ pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
         (scaled.padding.top, scaled.padding.bottom) =
             snap_absolute_pair(style.padding.top, style.padding.bottom, scale_factor);
     }
-    scaled.grid_columns = style.grid_columns.as_ref().map(|tracks| {
+    let templates = |tracks: &Option<GridTemplate>| {
         tracks
-            .iter()
-            .map(|track| length(*track, scale_factor))
-            .collect()
-    });
-    scaled.grid_rows = style.grid_rows.as_ref().map(|tracks| {
-        tracks
-            .iter()
-            .map(|track| length(*track, scale_factor))
-            .collect()
-    });
+            .as_ref()
+            .map(|template| grid_template(template, scale_factor))
+    };
+    scaled.grid_columns = templates(&style.grid_columns);
+    scaled.grid_rows = templates(&style.grid_rows);
+    scaled.grid_auto_columns = style
+        .grid_auto_columns
+        .iter()
+        .map(|t| track(*t, scale_factor))
+        .collect();
+    scaled.grid_auto_rows = style
+        .grid_auto_rows
+        .iter()
+        .map(|t| track(*t, scale_factor))
+        .collect();
     scaled.absolute = style.absolute.map(|absolute| Absolute {
         left: absolute
             .left

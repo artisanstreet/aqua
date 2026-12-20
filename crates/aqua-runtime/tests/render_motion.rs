@@ -457,3 +457,164 @@ fn presses_follow_a_translation_the_render_side_is_still_animating() {
     click(&mut rig, 3.0, 225.0, 25.0);
     assert_eq!(pressed.get(), 2);
 }
+
+fn hsla(h: f32, s: f32, l: f32) -> aqua_core::Hsla {
+    aqua_core::Hsla { h, s, l, a: 1.0 }
+}
+
+fn hsla_painted(on: bool) -> aqua_ui::element::Element {
+    let (background, border) = match on {
+        true => (hsla(0.66, 1.0, 0.5), hsla(0.33, 1.0, 0.5)),
+        false => (hsla(0.0, 1.0, 0.5), hsla(0.16, 1.0, 0.5)),
+    };
+    Container::new()
+        .style(Style::new().width(px(300.0)).height(px(200.0)))
+        .child(
+            Container::new()
+                .style(
+                    Style::new()
+                        .width(px(100.0))
+                        .height(px(40.0))
+                        .background_paint(aqua_core::BackgroundPaint::Solid(background))
+                        .hsla_border(aqua_core::Insets::uniform(2.0), border, false),
+                )
+                .animate(
+                    aqua_ui::motion::Animate::new()
+                        .fill(aqua_ui::motion::Motion::tween(1.0, Easing::Linear))
+                        .border_color(aqua_ui::motion::Motion::tween(1.0, Easing::Linear)),
+                )
+                .build(),
+        )
+        .build()
+}
+
+fn hsla_paints(rig: &Rig) -> (Vec<aqua_core::Hsla>, Vec<aqua_core::Hsla>) {
+    let mut backgrounds = Vec::new();
+    let mut borders = Vec::new();
+    for (_, item) in rig.render.scene().ordered() {
+        match item {
+            DisplayItem::BackgroundPaint {
+                background: aqua_core::BackgroundPaint::Solid(color),
+                ..
+            } => backgrounds.push(*color),
+            DisplayItem::HslaBorder { color, .. } => borders.push(*color),
+            _ => {}
+        }
+    }
+    (backgrounds, borders)
+}
+
+fn rgb(color: aqua_core::Hsla) -> [f32; 3] {
+    let [r, g, b, _] = color.to_srgba();
+    [r, g, b]
+}
+
+fn close(left: [f32; 3], right: [f32; 3]) -> bool {
+    left.iter().zip(right).all(|(l, r)| (l - r).abs() < 0.01)
+}
+
+#[test]
+fn hsla_backgrounds_and_borders_blend_on_the_render_side() {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime.set_viewport(300.0, 200.0, 1.0);
+    let (on, set_on) = runtime.scope().signal(false);
+    runtime
+        .mount_reactive((on,), |(on,)| hsla_painted(on))
+        .unwrap();
+    let mut rig = Rig::new(runtime);
+    rig.app_frame(0.0);
+    rig.app_frame(0.016);
+    let (backgrounds, borders) = hsla_paints(&rig);
+    assert!(close(rgb(backgrounds[0]), rgb(hsla(0.0, 1.0, 0.5))));
+    assert!(close(rgb(borders[0]), rgb(hsla(0.16, 1.0, 0.5))));
+    set_on.set(true);
+    rig.app_frame(1.0);
+    rig.render_only(1.5);
+    let (backgrounds, borders) = hsla_paints(&rig);
+    let [background] = backgrounds.as_slice() else {
+        panic!("one background, got {backgrounds:?}");
+    };
+    let [border] = borders.as_slice() else {
+        panic!("one border, got {borders:?}");
+    };
+    for (mid, from, to) in [
+        (*background, hsla(0.0, 1.0, 0.5), hsla(0.66, 1.0, 0.5)),
+        (*border, hsla(0.16, 1.0, 0.5), hsla(0.33, 1.0, 0.5)),
+    ] {
+        assert!(!close(rgb(mid), rgb(from)) && !close(rgb(mid), rgb(to)));
+    }
+    rig.render_only(3.0);
+    let (backgrounds, borders) = hsla_paints(&rig);
+    assert!(close(rgb(backgrounds[0]), rgb(hsla(0.66, 1.0, 0.5))));
+    assert!(close(rgb(borders[0]), rgb(hsla(0.33, 1.0, 0.5))));
+}
+
+fn outlined(filled: bool) -> aqua_ui::element::Element {
+    let fill = match filled {
+        true => aqua_core::Oklch::from_hsl(0.0, 1.0, 0.5, 1.0),
+        false => aqua_core::Oklch::TRANSPARENT,
+    };
+    Container::new()
+        .style(Style::new().width(px(300.0)).height(px(200.0)))
+        .child(
+            Container::new()
+                .style(
+                    Style::new()
+                        .width(px(100.0))
+                        .height(px(40.0))
+                        .corners(aqua_core::CornerRadii {
+                            top_left: 6.0,
+                            ..aqua_core::CornerRadii::uniform(0.0)
+                        })
+                        .background(fill)
+                        .border(aqua_ui::style::Border {
+                            width: 2.0,
+                            color: aqua_core::Oklch::from_hsl(220.0, 1.0, 0.5, 1.0),
+                        }),
+                )
+                .animate(
+                    aqua_ui::motion::Animate::new()
+                        .fill(aqua_ui::motion::Motion::tween(1.0, Easing::Linear)),
+                )
+                .build(),
+        )
+        .build()
+}
+
+fn fill_alphas(rig: &Rig) -> Vec<f32> {
+    rig.render
+        .scene()
+        .ordered()
+        .filter_map(|(_, item)| match item {
+            DisplayItem::Quad {
+                fill,
+                border_widths,
+                ..
+            } if border_widths.left <= 0.0 => Some(fill.alpha),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_outlined_box_fades_its_fill_out_to_transparent() {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime.set_viewport(300.0, 200.0, 1.0);
+    let (filled, set_filled) = runtime.scope().signal(true);
+    runtime
+        .mount_reactive((filled,), |(filled,)| outlined(filled))
+        .unwrap();
+    let mut rig = Rig::new(runtime);
+    rig.app_frame(0.0);
+    rig.app_frame(0.016);
+    assert_eq!(fill_alphas(&rig), vec![1.0]);
+    set_filled.set(false);
+    rig.app_frame(1.0);
+    rig.render_only(1.5);
+    let [mid] = fill_alphas(&rig)[..] else {
+        panic!("one fill");
+    };
+    assert!(mid > 0.1 && mid < 0.9, "mid-fade alpha {mid}");
+    rig.render_only(3.0);
+    assert!(fill_alphas(&rig).iter().all(|alpha| *alpha < 0.01));
+}

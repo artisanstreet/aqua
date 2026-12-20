@@ -5038,6 +5038,8 @@ impl UiTree {
             }
             committed += 1;
             self.trace_work(id, crate::program::WorkStage::LayoutCommitted);
+            let anchor_shift =
+                previous.and_then(|old| self.scroll_anchor_shift(id, old, device_scale));
             let Some(rec) = self.nodes.get_mut(id.raw()) else {
                 continue;
             };
@@ -5058,6 +5060,10 @@ impl UiTree {
                 let extent = Size::new(extent.w / device_scale, extent.h / device_scale);
                 self.content.insert(id.raw(), extent);
                 if let NodeKind::Scroll(scroll) = &mut rec.kind {
+                    if let Some(shift) = anchor_shift {
+                        scroll.offset =
+                            Point::new(scroll.offset.x + shift.x, scroll.offset.y + shift.y);
+                    }
                     scroll.offset.x = scroll.offset.x.clamp(0.0, (extent.w - rect.w).max(0.0));
                     scroll.offset.y = scroll.offset.y.clamp(0.0, (extent.h - rect.h).max(0.0));
                 }
@@ -5067,6 +5073,70 @@ impl UiTree {
             }
         }
         (committed, visited)
+    }
+
+    fn scroll_anchor(&self, scroll: NodeId, view: Rect) -> Option<NodeId> {
+        let overlaps = |bounds: Rect| {
+            bounds.bottom() > view.y
+                && bounds.y < view.bottom()
+                && bounds.right() > view.x
+                && bounds.x < view.right()
+        };
+        let mut candidates = self.nodes.get(scroll.raw())?.children.as_slice();
+        let mut anchor = None;
+        while let Some((node, record, bounds)) = candidates.iter().find_map(|child| {
+            let record = self.nodes.get(child.raw())?;
+            record
+                .bounds
+                .filter(|bounds| overlaps(*bounds))
+                .map(|bounds| (*child, record, bounds))
+        }) {
+            anchor = Some(node);
+            if bounds.y >= view.y
+                || record.children.is_empty()
+                || matches!(record.kind, NodeKind::Scroll(_))
+            {
+                break;
+            }
+            candidates = record.children.as_slice();
+        }
+        anchor
+    }
+
+    fn scroll_anchor_shift(&self, scroll: NodeId, old: Rect, device_scale: f32) -> Option<Point> {
+        let record = self.nodes.get(scroll.raw())?;
+        let NodeKind::Scroll(content) = &record.kind else {
+            return None;
+        };
+        let in_collection = |node: Option<NodeId>| {
+            node.and_then(|node| self.nodes.get(node.raw()))
+                .is_some_and(|record| record.semantics.collection.is_some())
+        };
+        if content.offset == Point::ZERO
+            || in_collection(Some(scroll))
+            || in_collection(record.parent)
+        {
+            return None;
+        }
+        let view = Rect::from_origin_size(
+            Point::new(old.x + content.offset.x, old.y + content.offset.y),
+            old.size(),
+        );
+        let anchor = self.scroll_anchor(scroll, view)?;
+        let before = self.nodes.get(anchor.raw())?.bounds?;
+        let mut placed = Point::ZERO;
+        let mut current = anchor;
+        while current != scroll {
+            let layout = self.taffy.layout(*self.tmap.get(&current.raw())?).ok()?;
+            placed = Point::new(placed.x + layout.location.x, placed.y + layout.location.y);
+            current = self.nodes.get(current.raw())?.parent?;
+        }
+        let shift = Point::new(
+            placed.x / device_scale - (before.x - old.x),
+            placed.y / device_scale - (before.y - old.y),
+        );
+        let pixel = 1.0 / device_scale;
+        (shift.x.abs() >= pixel || shift.y.abs() >= pixel).then_some(shift)
     }
 
     pub fn compute_layout(

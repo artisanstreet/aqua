@@ -51,6 +51,8 @@ pub struct MemoryPressure {
     low: bool,
     #[cfg(windows)]
     handle: Option<windows::Win32::Foundation::HANDLE>,
+    #[cfg(windows)]
+    strain: Strain,
     #[cfg(target_os = "linux")]
     source: linux::Source,
     #[cfg(target_os = "linux")]
@@ -160,7 +162,15 @@ fn open() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::System::Memory::{
         CreateMemoryResourceNotification, LowMemoryResourceNotification,
     };
-    unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) }.ok()
+    match unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) } {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!(
+                "aqua: low memory notifications are unavailable: CreateMemoryResourceNotification failed: {error}"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -190,6 +200,8 @@ impl MemoryPressure {
             low: false,
             #[cfg(windows)]
             handle: open(),
+            #[cfg(windows)]
+            strain: Strain::Calm,
             #[cfg(target_os = "linux")]
             source: linux::open_source(),
             #[cfg(target_os = "linux")]
@@ -218,14 +230,14 @@ impl MemoryPressure {
     }
 
     #[cfg(windows)]
-    fn sample(&mut self, _now: Instant) -> bool {
+    fn sample(&mut self, now: Instant) -> bool {
         let injected = match INJECTED.load(Ordering::Acquire) {
             0 => None,
             raw => Some(windows::Win32::Foundation::HANDLE(raw as *mut _)),
         };
-        SIMULATED.load(Ordering::Acquire)
-            || self.handle.is_some_and(signalled)
-            || injected.is_some_and(signalled)
+        let low = self.handle.is_some_and(signalled) || injected.is_some_and(signalled);
+        self.strain = self.strain.observe(now, low);
+        SIMULATED.load(Ordering::Acquire) || self.strain.low()
     }
 
     #[cfg(target_os = "linux")]

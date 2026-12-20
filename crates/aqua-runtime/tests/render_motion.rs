@@ -618,3 +618,52 @@ fn an_outlined_box_fades_its_fill_out_to_transparent() {
     rig.render_only(3.0);
     assert!(fill_alphas(&rig).iter().all(|alpha| *alpha < 0.01));
 }
+
+fn content_shift(rig: &Rig) -> Point {
+    rig.render
+        .scene()
+        .ordered()
+        .find_map(|(_, item)| match item {
+            DisplayItem::PushTransform(t) => Some(Point::new(t.tx, t.ty)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn horizontal_wheel_notches_glide_like_vertical_ones() {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            Scroll::new()
+                .style(Style::new().width(px(200.0)).height(px(100.0)))
+                .child(
+                    Container::new()
+                        .style(
+                            Style::new()
+                                .width(px(2000.0))
+                                .height(px(100.0))
+                                .flex_shrink(0.0),
+                        )
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    support::resize(&mut runtime, 300.0, 200.0, 1.0);
+    let mut rig = Rig::new(runtime);
+    rig.app_frame(0.0);
+    rig.runtime.step(support_input(InputEvent::Scroll {
+        at: Point::new(20.0, 20.0),
+        delta: ScrollDelta { x: 16.0, y: 0.0 },
+    }));
+    rig.app_frame(1.0);
+    let root = rig.runtime.tree().root().unwrap();
+    let logical = rig.runtime.tree().scroll_offset(root).unwrap();
+    assert!((logical.x - 77.7).abs() < 1e-3 && logical.y == 0.0);
+    rig.render_only(1.02);
+    let shift = content_shift(&rig);
+    assert!(shift.x > 0.0 && shift.x < 77.7 && shift.y == 0.0);
+    rig.render_only(3.0);
+    assert_eq!(content_shift(&rig), Point::ZERO);
+}

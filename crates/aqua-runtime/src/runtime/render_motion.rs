@@ -372,8 +372,7 @@ impl Runtime {
             .glides
             .shifts(|track| tracks.value(track))
             .into_iter()
-            .filter(|(_, shift)| *shift != 0.0)
-            .map(|(node, shift)| (node, Point::new(0.0, shift)))
+            .filter(|(_, shift)| *shift != Point::ZERO)
             .collect();
         self.tree.present_motion(MotionPresentation {
             layers,

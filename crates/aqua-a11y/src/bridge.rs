@@ -36,7 +36,8 @@ impl Shared {
     fn present(&mut self, root: NodeId, snapshot: TreeUpdate) -> TreeUpdate {
         self.focus = Some(snapshot.focus);
         let root = pack_node_id(root);
-        self.frame.present(&self.title, root, snapshot)
+        self.frame
+            .present(&self.title, root, self.published.get(&root), snapshot)
     }
 
     fn clear_cache(&mut self) {

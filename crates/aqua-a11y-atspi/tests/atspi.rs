@@ -34,6 +34,7 @@ mod linux {
     const FRAME: u32 = 23;
     const PUSH_BUTTON: u32 = 43;
     const ENTRY: u32 = 79;
+    const DIALOG: u32 = 16;
     const LAUNCHER_PATHS: &[&str] = &[
         "/usr/libexec/at-spi-bus-launcher",
         "/usr/lib/at-spi2-core/at-spi-bus-launcher",
@@ -545,6 +546,21 @@ mod linux {
         );
     }
 
+    fn the_app_root_keeps_its_own_role_inside_the_window_frame(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        attached.adapter.set_window_name("Preferences");
+        let mut update = window("General", "Idle");
+        update.nodes[0].semantic.role = Role::Dialog;
+        attached.publish(client, &update);
+        let frame = client.window("Preferences");
+        assert_eq!(client.role(&frame), FRAME);
+        let content = client.children(&frame);
+        assert_eq!(content.len(), 1);
+        assert_eq!(client.role(&content[0]), DIALOG);
+        assert_eq!(client.name(&content[0]), "General");
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -575,6 +591,10 @@ mod linux {
             (
                 "a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged",
                 a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged,
+            ),
+            (
+                "the_app_root_keeps_its_own_role_inside_the_window_frame",
+                the_app_root_keeps_its_own_role_inside_the_window_frame,
             ),
         ];
         for (name, test) in tests {

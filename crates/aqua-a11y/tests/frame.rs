@@ -44,6 +44,12 @@ fn published(update: &TreeUpdate, id: AkNodeId) -> &Node {
         .1
 }
 
+fn frame_of(update: &TreeUpdate) -> AkNodeId {
+    let root = update.tree.as_ref().map(|tree| tree.root).unwrap();
+    assert_ne!(root, pack_node_id(id(0)));
+    root
+}
+
 fn connected(frame: Frame) -> Arc<A11yBridge> {
     let bridge = A11yBridge::framed(Arc::new(|| {}), frame);
     bridge.connect();
@@ -71,22 +77,31 @@ fn a_titled_root_follows_the_window_title_until_the_app_names_it() {
 }
 
 #[test]
-fn a_window_frame_presents_the_app_root_as_the_titled_window() {
+fn a_window_frame_wraps_the_app_root_without_changing_its_role() {
     let bridge = connected(Frame::Window);
-    let root = pack_node_id(id(0));
     bridge.retitle("Preferences");
-    let full = bridge.snapshot(&window("")).unwrap();
-    assert_eq!(full.tree.as_ref().map(|tree| tree.root), Some(root));
-    assert_eq!(published(&full, root).role(), AkRole::Window);
-    assert_eq!(published(&full, root).label(), Some("Preferences"));
+    let full = bridge.snapshot(&window("General")).unwrap();
+    let window_node = frame_of(&full);
+    let frame = published(&full, window_node);
+    assert_eq!(frame.role(), AkRole::Window);
+    assert_eq!(frame.label(), Some("Preferences"));
+    assert_eq!(frame.children(), [pack_node_id(id(0))]);
+    assert_eq!(published(&full, pack_node_id(id(0))).role(), AkRole::Group);
 
     let retitled = bridge.retitle("Preferences (unsaved)").unwrap();
     assert_eq!(retitled.nodes.len(), 1);
-    assert_eq!(published(&retitled, root).role(), AkRole::Window);
     assert_eq!(
-        published(&retitled, root).label(),
+        published(&retitled, window_node).label(),
         Some("Preferences (unsaved)")
     );
+    assert_eq!(frame_of(&retitled), window_node);
+}
+
+#[test]
+fn an_untitled_window_frame_borrows_the_app_root_name() {
+    let bridge = connected(Frame::Window);
+    let full = bridge.snapshot(&window("Gate")).unwrap();
+    assert_eq!(published(&full, frame_of(&full)).label(), Some("Gate"));
 }
 
 #[test]
@@ -95,10 +110,7 @@ fn a_title_set_while_no_client_listens_arrives_with_the_next_full_tree() {
     assert!(bridge.retitle("Offline").is_none());
     bridge.connect();
     let full = bridge.snapshot(&window("")).unwrap();
-    assert_eq!(
-        published(&full, pack_node_id(id(0))).label(),
-        Some("Offline")
-    );
+    assert_eq!(published(&full, frame_of(&full)).label(), Some("Offline"));
 }
 
 #[test]

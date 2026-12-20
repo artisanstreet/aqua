@@ -57,6 +57,20 @@ struct Laid {
 }
 
 impl Laid {
+    fn new(parent: &LayoutStyle, children: &[LayoutStyle]) -> Self {
+        let mut tree: taffy::TaffyTree<f32> = taffy::TaffyTree::new();
+        let children: Vec<_> = children
+            .iter()
+            .map(|style| tree.new_leaf(to_taffy(style)).unwrap())
+            .collect();
+        let root = tree.new_with_children(to_taffy(parent), &children).unwrap();
+        Self {
+            tree,
+            root,
+            children,
+        }
+    }
+
     fn with_text(parent: &LayoutStyle, children: &[(LayoutStyle, f32)]) -> Self {
         let mut tree: taffy::TaffyTree<f32> = taffy::TaffyTree::new();
         let children: Vec<_> = children
@@ -120,6 +134,74 @@ impl Laid {
             layout.size.height,
         )
     }
+}
+
+fn block(width: f32, height: f32) -> LayoutStyle {
+    LayoutStyle {
+        width: Extent::Length(Length::Px(width)),
+        height: Extent::Length(Length::Px(height)),
+        flex_shrink: 0.0,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn aspect_ratio_derives_the_missing_dimension() {
+    let laid = Laid::new(
+        &LayoutStyle {
+            align: taffy::style::AlignItems::START,
+            ..Default::default()
+        },
+        &[LayoutStyle {
+            width: Extent::Length(Length::Px(120.0)),
+            aspect_ratio: Some(3.0),
+            ..Default::default()
+        }],
+    )
+    .compute(400.0, 400.0);
+    assert_eq!(laid.rect(0).3, 40.0);
+}
+
+#[test]
+fn flex_basis_sets_the_starting_size_before_free_space_is_shared() {
+    let item = |basis: f32| LayoutStyle {
+        flex_basis: Length::Px(basis),
+        flex_grow: 1.0,
+        height: Extent::Length(Length::Px(10.0)),
+        ..Default::default()
+    };
+    let laid = Laid::new(
+        &LayoutStyle {
+            width: Extent::Length(Length::Px(100.0)),
+            ..Default::default()
+        },
+        &[item(40.0), item(0.0)],
+    )
+    .compute(100.0, 100.0);
+    assert_eq!(laid.rect(0).2, 70.0);
+    assert_eq!(laid.rect(1).2, 30.0);
+}
+
+#[test]
+fn align_content_distributes_wrapped_lines() {
+    let wrapping = |align_content| LayoutStyle {
+        width: Extent::Length(Length::Px(100.0)),
+        height: Extent::Length(Length::Px(100.0)),
+        wrap: true,
+        align_content,
+        ..Default::default()
+    };
+    let items = [block(60.0, 10.0), block(60.0, 10.0)];
+    let start =
+        Laid::new(&wrapping(taffy::style::AlignContent::START), &items).compute(100.0, 100.0);
+    assert_eq!(start.rect(1).1, 10.0);
+    let center =
+        Laid::new(&wrapping(taffy::style::AlignContent::CENTER), &items).compute(100.0, 100.0);
+    assert_eq!(center.rect(0).1, 40.0);
+    assert_eq!(center.rect(1).1, 50.0);
+    let between = Laid::new(&wrapping(taffy::style::AlignContent::SPACE_BETWEEN), &items)
+        .compute(100.0, 100.0);
+    assert_eq!(between.rect(1).1, 90.0);
 }
 
 #[test]

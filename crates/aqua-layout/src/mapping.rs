@@ -2,8 +2,8 @@ use aqua_core::Insets;
 use aqua_style::{Axis, Extent, LayoutStyle, Length};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{
-    AlignContent, Dimension, Display, FlexDirection, FlexWrap, LengthPercentage,
-    LengthPercentageAuto, MaxTrackSizingFunction, MinTrackSizingFunction, Position,
+    Dimension, Display, FlexDirection, FlexWrap, LengthPercentage, LengthPercentageAuto,
+    MaxTrackSizingFunction, MinTrackSizingFunction, Position,
 };
 
 fn length(value: Length) -> LengthPercentage {
@@ -96,6 +96,8 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
             width: auto_length(s.max_width),
             height: auto_length(s.max_height),
         },
+        aspect_ratio: s.aspect_ratio,
+        flex_basis: dimension(s.flex_basis),
         flex_grow: s.flex_grow,
         flex_shrink: s.flex_shrink,
         flex_direction: match s.axis {
@@ -109,7 +111,7 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
         },
         align_items: s.align,
         align_self: s.align_self,
-        align_content: AlignContent::START,
+        align_content: s.align_content,
         justify_content: s.justify,
         gap: taffy::geometry::Size {
             width: length(Length::Px(s.column_gap.unwrap_or(s.gap))),

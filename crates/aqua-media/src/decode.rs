@@ -1,4 +1,5 @@
 pub mod animation;
+pub mod browser;
 pub mod color;
 pub mod still;
 
@@ -79,7 +80,8 @@ impl std::fmt::Display for MediaError {
             MediaError::Empty => write!(f, "media: empty input"),
             MediaError::UnsupportedFormat => {
                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                let enabled = "png, jpeg, webp, gif, bmp, tiff, ico, heic";
+                let enabled =
+                    "png, jpeg, webp, gif, bmp, tiff, ico, heic, and avif through the browser";
                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
                 let enabled = "png, jpeg, webp, gif, bmp, tiff, ico, avif, heic";
                 write!(f, "media: unsupported format (enabled: {enabled})")

@@ -1,12 +1,17 @@
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod color;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod decoder;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 mod sequence;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+mod still;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use sequence::{sequence, Loops};
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use still::decode;
 
 use std::fmt;
-
-use oxideav_heif::props::{Colr, ItemProperties};
-use oxideav_heif::HeifFile;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AvifError {
@@ -57,13 +62,16 @@ pub struct Rgba {
     pub color: Color,
 }
 
-fn parse(bytes: &[u8]) -> Result<avif_parse::AvifData, AvifError> {
+pub(crate) fn parse(bytes: &[u8]) -> Result<avif_parse::AvifData, AvifError> {
     std::panic::catch_unwind(|| avif_parse::read_avif(&mut &bytes[..]))
         .map_err(|_| AvifError::Container("malformed container".into()))?
         .map_err(|error| AvifError::Container(error.to_string()))
 }
 
-fn extent(avif: &avif_parse::AvifData, max_pixels: u64) -> Result<(u32, u32), AvifError> {
+pub(crate) fn extent(
+    avif: &avif_parse::AvifData,
+    max_pixels: u64,
+) -> Result<(u32, u32), AvifError> {
     let metadata = avif
         .primary_item_metadata()
         .map_err(|error| AvifError::Container(error.to_string()))?;
@@ -78,52 +86,6 @@ fn extent(avif: &avif_parse::AvifData, max_pixels: u64) -> Result<(u32, u32), Av
     }
 }
 
-pub(crate) fn declared(colors: &[&Colr]) -> Option<Color> {
-    let icc = colors.iter().find_map(|color| match color {
-        Colr::Icc { profile, .. } => Some(Color::Icc(profile.clone())),
-        _ => None,
-    });
-    let coded = colors.iter().find_map(|color| match color {
-        Colr::Nclx {
-            primaries,
-            transfer,
-            ..
-        } => Some(Color::Coded(Cicp {
-            primaries: *primaries,
-            transfer: *transfer,
-        })),
-        _ => None,
-    });
-    icc.or(coded)
-}
-
-fn container_color(bytes: &[u8]) -> Result<Option<Color>, AvifError> {
-    let container = |error: oxideav_heif::HeifError| AvifError::Container(error.to_string());
-    let file = HeifFile::parse_borrowed(bytes).map_err(container)?;
-    let meta = file.meta().map_err(container)?;
-    let primary = meta
-        .primary_item()
-        .ok_or(AvifError::Container("missing primary item".into()))?;
-    let properties = ItemProperties::resolve(meta, primary.id).map_err(container)?;
-    Ok(declared(&properties.colrs()))
-}
-
 pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), AvifError> {
     extent(&parse(bytes)?, u64::MAX)
-}
-
-pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Rgba, AvifError> {
-    let avif = parse(bytes)?;
-    extent(&avif, max_pixels)?;
-    let declared = container_color(bytes)?;
-    let mut image = decoder::with_picture(&avif.primary_item, max_pixels, |picture| {
-        color::rgba(picture, declared)
-    })??;
-    if let Some(alpha) = &avif.alpha_item {
-        let premultiplied = avif.premultiplied_alpha;
-        decoder::with_picture(alpha, max_pixels, |picture| {
-            color::apply_alpha(&mut image, picture, premultiplied)
-        })??;
-    }
-    Ok(image)
 }

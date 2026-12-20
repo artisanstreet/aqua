@@ -166,12 +166,9 @@ fn extent(bytes: &[u8], format: StillFormat) -> Result<(u32, u32), MediaError> {
         (_, Some(container)) => ImageReader::with_format(Cursor::new(bytes), container)
             .into_dimensions()
             .map_err(failed),
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         (StillFormat::Avif, _) => {
             aqua_avif::dimensions(bytes).map_err(|error| MediaError::Decode(error.to_string()))
         }
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        (StillFormat::Avif, _) => Err(MediaError::UnsupportedFormat),
         _ => heic_rs::probe(bytes)
             .map(|info| (info.width, info.height))
             .map_err(|error| MediaError::Decode(truncate(error.to_string()))),
@@ -315,7 +312,7 @@ fn load(bytes: &[u8], format: StillFormat) -> Result<Sourced, MediaError> {
     }
 }
 
-fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
+pub(super) fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
     if bytes.is_empty() {
         return Err(MediaError::Empty);
     }
@@ -326,7 +323,7 @@ fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
     Ok((format, dimensions))
 }
 
-fn validate_dimensions((width, height): (u32, u32)) -> Result<(), MediaError> {
+pub(super) fn validate_dimensions((width, height): (u32, u32)) -> Result<(), MediaError> {
     if width == 0 || height == 0 {
         return Err(MediaError::Decode("zero-sized image".into()));
     }
@@ -418,8 +415,7 @@ fn resize(
     })
 }
 
-pub fn decode_whole(bytes: &[u8]) -> Result<DecodedImage, MediaError> {
-    let (format, (width, height)) = admitted(bytes)?;
+pub(super) fn validate_whole((width, height): (u32, u32)) -> Result<(), MediaError> {
     if width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
         return Err(MediaError::DimensionsTooLarge(width, height));
     }
@@ -427,6 +423,17 @@ pub fn decode_whole(bytes: &[u8]) -> Result<DecodedImage, MediaError> {
     if pixels > super::MAX_IMAGE_PIXELS {
         return Err(MediaError::TooManyPixels(pixels));
     }
+    Ok(())
+}
+
+pub(super) fn admitted_whole(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
+    let (format, extent) = admitted(bytes)?;
+    validate_whole(extent)?;
+    Ok((format, extent))
+}
+
+pub fn decode_whole(bytes: &[u8]) -> Result<DecodedImage, MediaError> {
+    let (format, (width, height)) = admitted_whole(bytes)?;
     let _serial = serialize_large_decode((width, height));
     let image = oriented(bytes, format)?
         .managed(ColorSpace::Srgb)?

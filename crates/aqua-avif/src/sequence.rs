@@ -64,7 +64,7 @@ pub fn sequence(
     let plays = loops(track)?;
     let declared = track
         .primary_entry()
-        .and_then(|entry| crate::declared(&entry.colr.iter().collect::<Vec<_>>()));
+        .and_then(|entry| crate::still::declared(&entry.colr.iter().collect::<Vec<_>>()));
     let mut decoder = decoder::open(max_pixels)?;
     let mut alpha = movie
         .alpha_track_of(track.track_id)

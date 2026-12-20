@@ -160,7 +160,6 @@ pub fn is_animated(bytes: &[u8]) -> bool {
             }
             false
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         Some(super::StillFormat::Avif) => super::still::brands(bytes).any(|brand| brand == b"avis"),
         _ => false,
     }

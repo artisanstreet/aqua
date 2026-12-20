@@ -269,6 +269,22 @@ impl Frame<'_> {
             })
     }
 
+    pub fn overwrite_pass(
+        &self,
+        out: View<'_>,
+    ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>, Error> {
+        let descriptor = MTLRenderPassDescriptor::new();
+        let attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
+        attachment.setTexture(Some(out.raw));
+        attachment.setStoreAction(MTLStoreAction::Store);
+        attachment.setLoadAction(MTLLoadAction::DontCare);
+        self.command
+            .renderCommandEncoderWithDescriptor(&descriptor)
+            .ok_or(Error::Unavailable {
+                call: "renderCommandEncoderWithDescriptor",
+            })
+    }
+
     pub fn clear(&self, out: View<'_>) -> Result<(), Error> {
         self.render_pass(out, Some([0.0; 4]))?.endEncoding();
         Ok(())

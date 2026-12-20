@@ -116,7 +116,7 @@ impl Gpu {
     ) -> Result<Self, Error> {
         let device = Device::create(&options.device)?;
         let mut renderer = SceneRenderer::new(&device, cache, options.scene, compiler.clone())?;
-        renderer.warm(options.format.metal())?;
+        renderer.warm(options.format.metal(), &[])?;
         Ok(Self {
             textures: PersistentTextures::new(&device),
             frames: Frames::new(&device),

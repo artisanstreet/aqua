@@ -1,3 +1,4 @@
+pub mod damage;
 pub mod pacing;
 
 #[cfg(target_vendor = "apple")]

@@ -32,10 +32,11 @@ pub enum Kind {
     ColorMatrix,
     Solid,
     Srgba,
+    Clear,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Quad,
         Kind::Shadow,
         Kind::GlyphSubpixel,
@@ -50,6 +51,7 @@ impl Kind {
         Kind::ColorMatrix,
         Kind::Solid,
         Kind::Srgba,
+        Kind::Clear,
     ];
 }
 
@@ -94,6 +96,10 @@ fn shaders(kind: Kind) -> Shaders {
     match kind {
         Kind::Srgba => instanced("vs_srgba", "ps_solid", Layout::Srgba),
         Kind::Solid => instanced("vs_solid", "ps_solid", Layout::Solid),
+        Kind::Clear => Shaders {
+            blend: Blending::Opaque,
+            ..instanced("vs_solid", "ps_solid", Layout::Solid)
+        },
         Kind::Quad => instanced("vs_quad", "ps_quad", floats(10, QUAD_STRIDE)),
         Kind::Shadow => instanced("vs_shadow", "ps_shadow", floats(5, SHADOW_STRIDE)),
         Kind::GlyphSubpixel => Shaders {
@@ -348,10 +354,11 @@ impl Pipelines {
         Ok(pipeline)
     }
 
-    pub fn warm(&mut self, format: MTLPixelFormat) -> Result<(), Error> {
+    pub fn warm(&mut self, format: MTLPixelFormat, required: &[Kind]) -> Result<(), Error> {
         let wanted: Vec<Kind> = Kind::ALL
             .into_iter()
             .filter(|kind| match &self.hint {
+                _ if required.contains(kind) => true,
                 None => FIRST_FRAME.contains(kind),
                 Some(hint) => {
                     hint.contains(&label(*kind)) || hint.contains(&first_frame_label(*kind))

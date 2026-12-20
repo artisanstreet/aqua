@@ -3,6 +3,8 @@ mod composition;
 #[cfg(target_os = "macos")]
 mod custom;
 #[cfg(target_os = "macos")]
+mod damage;
+#[cfg(target_os = "macos")]
 mod pacing;
 #[cfg(target_os = "macos")]
 mod present;
@@ -28,10 +30,18 @@ fn main() {
 mod cases {
     use super::support::{case, Case};
 
-    pub const ALL: [Case; 12] = [
+    pub const ALL: [Case; 14] = [
         case(
             "the_presented_drawable_equals_the_offscreen_render",
             super::present::drawable_equals_offscreen,
+        ),
+        case(
+            "an_opaque_partial_frame_equals_the_full_repaint_of_the_same_scene",
+            super::damage::opaque_partial_frames,
+        ),
+        case(
+            "a_premultiplied_partial_frame_equals_the_full_repaint_of_the_same_scene",
+            super::damage::premultiplied_partial_frames,
         ),
         case(
             "the_screen_shows_what_was_presented",

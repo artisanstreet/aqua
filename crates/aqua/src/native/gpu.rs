@@ -616,6 +616,7 @@ impl WindowHandle {
                 ("gpu local budget", memory.local_budget),
                 ("gpu unattributed", memory.unattributed()),
                 ("gpu drawables", memory.drawable_bytes),
+                ("gpu canvases", memory.canvas_bytes),
                 ("gpu transient heap", memory.transient_heap_bytes),
                 ("gpu frame uploads", memory.frame_upload_bytes),
                 ("gpu atlas", memory.atlas_resident_bytes),

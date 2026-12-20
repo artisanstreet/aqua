@@ -2,6 +2,7 @@ use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use aqua_core::Oklch;
 use aqua_graph::{
     Blend, CustomShaderId, Extent, FramePlan, LoadOp, PassKind, ShaderId, TextureRef,
 };
@@ -27,8 +28,11 @@ use crate::hal::{Device, Error as DeviceError, Texture, TextureDesc, View};
 use crate::ledger::Kind as LedgerKind;
 use crate::lifetimes::Precision;
 use crate::memo::ColorMemo;
-use crate::pack::{pack_quad_with, pack_shadow_with, QUAD_STRIDE, SHADOW_STRIDE, SOLID_STRIDE};
+use crate::pack::{
+    pack_quad_with, pack_shadow_with, SolidGpu, QUAD_STRIDE, SHADOW_STRIDE, SOLID_STRIDE,
+};
 use crate::sprite::{pack_glyph_with, pack_image, pack_slug_with, SPRITE_STRIDE};
+use crate::window::damage::PixelRect;
 
 pub const CONSTANT_FLOATS: usize = 36;
 const BOX_BLUR_THREADS: MTLSize = MTLSize {
@@ -243,47 +247,12 @@ impl Scratch {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Rect {
-    left: u32,
-    top: u32,
-    right: u32,
-    bottom: u32,
-}
-
-impl Rect {
-    fn full(extent: Extent) -> Self {
-        Self {
-            left: 0,
-            top: 0,
-            right: extent.width,
-            bottom: extent.height,
-        }
-    }
-
-    fn bounded(bounds: aqua_core::geometry::Rect, extent: Extent) -> Self {
-        let clamp = |value: f32, limit: u32| (value.max(0.0) as u64).min(limit as u64) as u32;
-        let left = clamp(bounds.x.floor(), extent.width);
-        let top = clamp(bounds.y.floor(), extent.height);
-        Self {
-            left,
-            top,
-            right: clamp((bounds.x + bounds.w).ceil(), extent.width).max(left),
-            bottom: clamp((bounds.y + bounds.h).ceil(), extent.height).max(top),
-        }
-    }
-
-    fn is_empty(self) -> bool {
-        self.right <= self.left || self.bottom <= self.top
-    }
-
-    fn scissor(self) -> MTLScissorRect {
-        MTLScissorRect {
-            x: self.left as usize,
-            y: self.top as usize,
-            width: (self.right - self.left) as usize,
-            height: (self.bottom - self.top) as usize,
-        }
+fn scissor_rect(rect: PixelRect) -> MTLScissorRect {
+    MTLScissorRect {
+        x: rect.left as usize,
+        y: rect.top as usize,
+        width: (rect.right - rect.left) as usize,
+        height: (rect.bottom - rect.top) as usize,
     }
 }
 
@@ -323,6 +292,7 @@ fn constants(
 #[derive(Clone, Copy)]
 enum Vertices {
     None,
+    Inline(SolidGpu),
     One(u64),
     Two(u64, u64),
 }
@@ -424,8 +394,8 @@ impl SceneRenderer {
         })
     }
 
-    pub fn warm(&mut self, format: MTLPixelFormat) -> Result<(), Error> {
-        self.pipelines.warm(format)
+    pub fn warm(&mut self, format: MTLPixelFormat, required: &[Kind]) -> Result<(), Error> {
+        self.pipelines.warm(format, required)
     }
 
     pub fn custom_passes(&self) -> bool {
@@ -491,7 +461,38 @@ impl SceneRenderer {
         textures: &PersistentTextures,
     ) -> Result<SceneStats, Error> {
         let upload_bytes = self.pack(frame, plan);
-        self.record_packed(frame, plan, target, textures, upload_bytes)
+        self.record_packed(frame, plan, target, textures, upload_bytes, None)
+    }
+
+    pub fn present_canvas(
+        &mut self,
+        frame: &Frame<'_>,
+        canvas: View<'_>,
+        target: View<'_>,
+    ) -> Result<(), Error> {
+        let pipeline = self.pipelines.get(Kind::Copy, target.format)?;
+        let encoder = frame.overwrite_pass(target)?;
+        encoder.setViewport(MTLViewport {
+            originX: 0.0,
+            originY: 0.0,
+            width: target.extent.width as f64,
+            height: target.extent.height as f64,
+            znear: 0.0,
+            zfar: 1.0,
+        });
+        self.shared.draw(
+            &encoder,
+            frame,
+            &Draw {
+                pipeline,
+                constants: constants(target.extent, 1.0, [0.0; 4], [0.0; 4], canvas.extent, None),
+                sources: [canvas, self.shared.dummy.view()],
+                vertices: Vertices::None,
+                instances: 1,
+            },
+        );
+        encoder.endEncoding();
+        Ok(())
     }
 
     pub fn record_packed(
@@ -501,6 +502,7 @@ impl SceneRenderer {
         target: View<'_>,
         textures: &PersistentTextures,
         upload_bytes: u64,
+        repaint: Option<PixelRect>,
     ) -> Result<SceneStats, Error> {
         assert_eq!(
             self.scratch.uploads.len(),
@@ -531,13 +533,16 @@ impl SceneRenderer {
             pass.writes.first() == Some(&TextureRef::Surface)
                 && matches!(pass.load, LoadOp::Clear(_))
         });
+        let repaint = Repaint::of(repaint, plan.extent);
         if !clears_surface_first {
-            active.open(
+            self.shared.open_surface(
+                &mut active,
+                &mut self.pipelines,
                 frame,
-                TextureRef::Surface,
                 target,
-                Some(plan.clear.to_gpu()),
-                Rect::full(plan.extent),
+                repaint,
+                Some(plan.clear),
+                PixelRect::full(plan.extent),
             )?;
         }
         for (index, pass) in plan.passes.iter().enumerate() {
@@ -550,6 +555,7 @@ impl SceneRenderer {
                 textures,
                 target,
                 uploads: &self.scratch.uploads,
+                repaint,
             };
             stats.draws += record_pass(
                 &context,
@@ -572,13 +578,36 @@ impl SceneRenderer {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Repaint {
+    Whole(PixelRect),
+    Within(PixelRect),
+}
+
+impl Repaint {
+    fn of(region: Option<PixelRect>, extent: Extent) -> Self {
+        let whole = PixelRect::full(extent);
+        match region.map(|region| region.intersect(whole)) {
+            Some(region) if region != whole => Repaint::Within(region),
+            Some(_) | None => Repaint::Whole(whole),
+        }
+    }
+
+    fn confine(self, write: TextureRef, scissor: PixelRect) -> PixelRect {
+        match (self, write) {
+            (Repaint::Within(bound), TextureRef::Surface) => scissor.intersect(bound),
+            _ => scissor,
+        }
+    }
+}
+
 #[derive(Default)]
 struct ActivePass {
     count: u32,
     open: Option<(
         TextureRef,
         Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>,
-        Rect,
+        PixelRect,
     )>,
 }
 
@@ -589,7 +618,7 @@ impl ActivePass {
         target: TextureRef,
         out: View<'_>,
         clear: Option<[f32; 4]>,
-        scissor: Rect,
+        scissor: PixelRect,
     ) -> Result<&ProtocolObject<dyn MTLRenderCommandEncoder>, Error> {
         let reuse = clear.is_none()
             && self
@@ -600,7 +629,7 @@ impl ActivePass {
             let (_, encoder, current_scissor) = self.open.as_mut().unwrap();
             if *current_scissor != scissor {
                 if !scissor.is_empty() {
-                    encoder.setScissorRect(scissor.scissor());
+                    encoder.setScissorRect(scissor_rect(scissor));
                 }
                 *current_scissor = scissor;
             }
@@ -618,7 +647,7 @@ impl ActivePass {
             zfar: 1.0,
         });
         if !scissor.is_empty() {
-            encoder.setScissorRect(scissor.scissor());
+            encoder.setScissorRect(scissor_rect(scissor));
         }
         self.open = Some((target, encoder, scissor));
         Ok(&self.open.as_ref().unwrap().1)
@@ -639,17 +668,62 @@ impl Drop for ActivePass {
 
 impl Shared {
     #[allow(clippy::too_many_arguments)]
+    fn open_surface<'e>(
+        &self,
+        active: &'e mut ActivePass,
+        pipelines: &mut Pipelines,
+        frame: &Frame<'_>,
+        out: View<'_>,
+        repaint: Repaint,
+        clear: Option<Oklch>,
+        scissor: PixelRect,
+    ) -> Result<&'e ProtocolObject<dyn MTLRenderCommandEncoder>, Error> {
+        let scissor = repaint.confine(TextureRef::Surface, scissor);
+        match (repaint, clear) {
+            (Repaint::Within(bound), Some(color)) => {
+                let pipeline = pipelines.get(Kind::Clear, out.format)?;
+                let encoder = active.open(frame, TextureRef::Surface, out, None, bound)?;
+                self.draw(encoder, frame, &self.fill(pipeline, out, bound, color));
+                active.open(frame, TextureRef::Surface, out, None, scissor)
+            }
+            (Repaint::Whole(_), clear) | (Repaint::Within(_), clear @ None) => active.open(
+                frame,
+                TextureRef::Surface,
+                out,
+                clear.map(Oklch::to_gpu),
+                scissor,
+            ),
+        }
+    }
+
+    fn fill<'v>(
+        &'v self,
+        pipeline: RenderPipeline,
+        out: View<'_>,
+        bound: PixelRect,
+        color: Oklch,
+    ) -> Draw<'v> {
+        let rect = bound.to_rect();
+        Draw {
+            pipeline,
+            constants: constants(out.extent, 1.0, [0.0; 4], [0.0; 4], out.extent, None),
+            sources: [self.dummy.view(), self.dummy.view()],
+            vertices: Vertices::Inline(SolidGpu {
+                bounds: [rect.x, rect.y, rect.w, rect.h],
+                fill: color.to_srgba(),
+                color_space: 1,
+            }),
+            instances: 1,
+        }
+    }
+
     fn render_into(
         &self,
-        active: &mut ActivePass,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
         frame: &Frame<'_>,
-        target: TextureRef,
-        out: View<'_>,
-        clear: Option<[f32; 4]>,
-        scissor: Rect,
+        scissor: PixelRect,
         draws: &[Draw<'_>],
     ) -> Result<u32, Error> {
-        let encoder = active.open(frame, target, out, clear, scissor)?;
         if !scissor.is_empty() {
             draws
                 .iter()
@@ -658,15 +732,10 @@ impl Shared {
         Ok(draws.len() as u32)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn custom_into(
         &self,
-        active: &mut ActivePass,
-        frame: &Frame<'_>,
-        target: TextureRef,
-        out: View<'_>,
-        clear: Option<[f32; 4]>,
-        scissor: Rect,
+        encoder: &ProtocolObject<dyn MTLRenderCommandEncoder>,
+        scissor: PixelRect,
         pipeline: &RenderPipeline,
         parameters: &[f32],
         inputs: &[View<'_>; CUSTOM_INPUTS],
@@ -677,7 +746,6 @@ impl Shared {
                 "custom pass parameters above 4096 bytes",
             ));
         }
-        let encoder = active.open(frame, target, out, clear, scissor)?;
         if !scissor.is_empty() {
             encoder.setRenderPipelineState(pipeline);
             unsafe {
@@ -717,6 +785,10 @@ impl Shared {
             encoder.setFragmentSamplerState_atIndex(Some(&self.sampler), SAMPLER_SLOT);
             match draw.vertices {
                 Vertices::None => {}
+                Vertices::Inline(instance) => {
+                    let (bytes, length) = bytes_of(&instance);
+                    encoder.setVertexBytes_length_atIndex(bytes, length, INSTANCES as usize);
+                }
                 Vertices::One(offset) => {
                     encoder.setVertexBuffer_offset_atIndex(
                         Some(ring),
@@ -830,11 +902,37 @@ struct Context<'a> {
     textures: &'a PersistentTextures,
     target: View<'a>,
     uploads: &'a [Upload],
+    repaint: Repaint,
 }
 
 impl<'a> Context<'a> {
     fn resolve(&self, reference: TextureRef) -> Result<View<'a>, Error> {
         resolve(reference, self.target, self.transients, self.textures)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open<'e>(
+        &self,
+        active: &'e mut ActivePass,
+        pipelines: &mut Pipelines,
+        frame: &Frame<'_>,
+        write: TextureRef,
+        out: View<'_>,
+        clear: Option<Oklch>,
+        scissor: PixelRect,
+    ) -> Result<&'e ProtocolObject<dyn MTLRenderCommandEncoder>, Error> {
+        match write {
+            TextureRef::Surface => self.shared.open_surface(
+                active,
+                pipelines,
+                frame,
+                out,
+                self.repaint,
+                clear,
+                scissor,
+            ),
+            _ => active.open(frame, write, out, clear.map(Oklch::to_gpu), scissor),
+        }
     }
 }
 
@@ -887,17 +985,30 @@ fn record_pass(
                     .height
                     .min(source_extent.height.saturating_sub(source_origin[1]))
                     .min(extent.height.saturating_sub(dest_origin[1]));
-                if width == 0 || height == 0 {
+                let written = context.repaint.confine(
+                    write,
+                    PixelRect {
+                        left: dest_origin[0],
+                        top: dest_origin[1],
+                        right: dest_origin[0] + width,
+                        bottom: dest_origin[1] + height,
+                    },
+                );
+                if written.is_empty() {
                     return Ok(0);
                 }
+                let shift = [written.left - dest_origin[0], written.top - dest_origin[1]];
                 active.close();
                 shared.copy(
                     frame,
                     source,
-                    *source_origin,
+                    [source_origin[0] + shift[0], source_origin[1] + shift[1]],
                     out,
-                    *dest_origin,
-                    Extent { width, height },
+                    [written.left, written.top],
+                    Extent {
+                        width: written.right - written.left,
+                        height: written.bottom - written.top,
+                    },
                 )?;
                 return Ok(1);
             }
@@ -927,13 +1038,17 @@ fn record_pass(
                 vertices: Vertices::None,
                 instances: 1,
             };
-            let scissor = Rect {
-                left: dest_origin[0],
-                top: dest_origin[1],
-                right,
-                bottom,
-            };
-            shared.render_into(active, frame, write, out, None, scissor, &[draw])
+            let scissor = context.repaint.confine(
+                write,
+                PixelRect {
+                    left: dest_origin[0],
+                    top: dest_origin[1],
+                    right,
+                    bottom,
+                },
+            );
+            let encoder = context.open(active, pipelines, frame, write, out, None, scissor)?;
+            shared.render_into(encoder, frame, scissor, &[draw])
         }
         PassKind::Compute {
             shader: ShaderId::Custom(id),
@@ -979,16 +1094,16 @@ fn record_pass(
             }
             let pipeline = custom.graphics(spec, out.format)?;
             let clear = match pass.load {
-                LoadOp::Clear(color) => Some(color.to_gpu()),
+                LoadOp::Clear(color) => Some(color),
                 LoadOp::Load | LoadOp::DontCare => None,
             };
+            let scissor = context
+                .repaint
+                .confine(write, PixelRect::bounded(spec.bounds, extent));
+            let encoder = context.open(active, pipelines, frame, write, out, clear, scissor)?;
             shared.custom_into(
-                active,
-                frame,
-                write,
-                out,
-                clear,
-                Rect::bounded(spec.bounds, extent),
+                encoder,
+                scissor,
                 &pipeline,
                 &parameters(&spec.params),
                 &inputs,
@@ -999,13 +1114,17 @@ fn record_pass(
                 return Err(Error::Unsupported("write to a persistent texture"));
             }
             let clear = match pass.load {
-                LoadOp::Clear(color) => Some(color.to_gpu()),
+                LoadOp::Clear(color) => Some(color),
                 LoadOp::Load | LoadOp::DontCare => None,
             };
-            let encoder = active.open(frame, write, out, clear, Rect::full(extent))?;
-            emit_draws(
-                context, pipelines, frame, encoder, plan, index, kind, out, reads, sources,
-            )
+            let scissor = context.repaint.confine(write, PixelRect::full(extent));
+            let encoder = context.open(active, pipelines, frame, write, out, clear, scissor)?;
+            match scissor.is_empty() {
+                true => Ok(0),
+                false => emit_draws(
+                    context, pipelines, frame, encoder, plan, index, kind, out, reads, sources,
+                ),
+            }
         }
     }
 }

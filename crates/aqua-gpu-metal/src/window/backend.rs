@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aqua_core::geometry::Rect;
-use aqua_graph::{Extent, FramePlan, TextureRef};
+use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::{
     DeviceStatus, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError, GpuReadback,
     PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfacePixels, SurfaceTarget,
@@ -11,7 +11,7 @@ use aqua_protocol::{
 };
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2_metal::MTLCommandBuffer;
+use objc2_metal::{MTLCommandBuffer, MTLTextureUsage};
 use objc2_quartz_core::CAMetalLayer;
 
 use super::layer::{Alpha, Drawable, Layer, PresentedWake};
@@ -19,11 +19,14 @@ use super::pacing::{
     presentation, FrameSlot, InFlight, PaceReport, Pacer, Queue, Screen, Slot, SurfacePacer, Wait,
 };
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Pressure, Trim, Visibility};
-use crate::hal::{Device, DeviceOptions};
+use crate::hal::{Device, DeviceOptions, Texture, TextureDesc};
+use crate::ledger::Kind as LedgerKind;
 use crate::scene::{
     capabilities, staging_bytes, Error as SceneError, Frames, PersistentStats, PersistentTextures,
-    PipelineStats, RuntimeCompiler, SceneOptions, SceneRenderer, ShaderCompiler, SurfaceFormat,
+    PipelineKind, PipelineStats, RuntimeCompiler, SceneOptions, SceneRenderer, ShaderCompiler,
+    SurfaceFormat,
 };
+use crate::window::damage::{damage_bounds, repaint_region, PixelRect};
 
 const PRESENT_LABEL: &str = "aqua present";
 
@@ -82,6 +85,8 @@ pub struct WindowStats {
     pub unavailable: u64,
     pub recoveries: u32,
     pub last_repaint_area: i64,
+    pub scissored_frames: u64,
+    pub skipped_pixels: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,6 +102,7 @@ pub struct PhaseTimes {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MemoryBreakdown {
     pub drawable_bytes: u64,
+    pub canvas_bytes: u64,
     pub transient_heap_bytes: u64,
     pub frame_upload_bytes: u64,
     pub atlas_resident_bytes: u64,
@@ -107,6 +113,7 @@ pub struct MemoryBreakdown {
 impl MemoryBreakdown {
     pub fn attributed(&self) -> u64 {
         self.drawable_bytes
+            + self.canvas_bytes
             + self.transient_heap_bytes
             + self.frame_upload_bytes
             + self.atlas_resident_bytes
@@ -127,9 +134,56 @@ enum FrameState {
     Unavailable,
 }
 
+enum Canvas {
+    Absent,
+    Blank(Texture),
+    Painted(Texture),
+}
+
+impl Canvas {
+    fn painted_at(&self, extent: Extent) -> bool {
+        matches!(self, Canvas::Painted(texture) if texture.extent() == extent)
+    }
+
+    fn bytes(&self) -> u64 {
+        match self {
+            Canvas::Absent => 0,
+            Canvas::Blank(texture) | Canvas::Painted(texture) => texture.extent().texels() * 4,
+        }
+    }
+
+    fn forget(&mut self) {
+        *self = match std::mem::replace(self, Canvas::Absent) {
+            Canvas::Painted(texture) | Canvas::Blank(texture) => Canvas::Blank(texture),
+            Canvas::Absent => Canvas::Absent,
+        };
+    }
+
+    fn take(&mut self, device: &Device, extent: Extent) -> Result<(Texture, bool), GpuError> {
+        match std::mem::replace(self, Canvas::Absent) {
+            Canvas::Painted(texture) if texture.extent() == extent => Ok((texture, true)),
+            Canvas::Blank(texture) if texture.extent() == extent => Ok((texture, false)),
+            Canvas::Absent | Canvas::Blank(_) | Canvas::Painted(_) => Texture::new(
+                device,
+                TextureDesc {
+                    extent,
+                    format: super::layer::FORMAT,
+                    usage: MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
+                    label: "window_canvas",
+                    kind: LedgerKind::Swapchain,
+                    bytes: extent.texels() * 4,
+                },
+            )
+            .map(|texture| (texture, false))
+            .map_err(device_error),
+        }
+    }
+}
+
 struct WindowSurface {
     window: WindowId,
     layer: Layer,
+    canvas: Canvas,
     frame: FrameState,
     slot: FrameSlot,
     pacing: Pacer,
@@ -185,7 +239,10 @@ impl Gpu {
     ) -> Result<Self, GpuError> {
         let device = Device::create(&options.device).map_err(device_error)?;
         let mut renderer = SceneRenderer::new(&device, cache, options.scene, compiler.clone())?;
-        renderer.warm(super::layer::FORMAT)?;
+        renderer.warm(
+            super::layer::FORMAT,
+            &[PipelineKind::Copy, PipelineKind::Clear],
+        )?;
         Ok(Self {
             textures: PersistentTextures::new(&device),
             frames: Frames::new(&device),
@@ -302,6 +359,7 @@ impl WindowBackend {
                     alpha,
                     !self.options.readable_surface,
                 ),
+                canvas: Canvas::Absent,
                 frame: FrameState::Idle,
                 slot: FrameSlot::default(),
                 pacing: Pacer::default(),
@@ -378,7 +436,7 @@ impl WindowBackend {
     }
 
     pub fn incremental_present(&self) -> bool {
-        false
+        true
     }
 
     pub fn stats(&self) -> WindowStats {
@@ -431,6 +489,11 @@ impl WindowBackend {
                 .values()
                 .map(|entry| entry.layer.bytes())
                 .sum(),
+            canvas_bytes: self
+                .surfaces
+                .values()
+                .map(|entry| entry.canvas.bytes())
+                .sum(),
             transient_heap_bytes: self.gpu.renderer.transient_bytes(),
             frame_upload_bytes: self.gpu.frames.ring_bytes(),
             atlas_resident_bytes: textures.resident_bytes + textures.pooled_bytes,
@@ -449,6 +512,12 @@ impl WindowBackend {
         if trim.evict_idle_resources {
             freed += gpu.textures.drain_pool();
         }
+        if trim.free_transients {
+            for entry in self.surfaces.values_mut() {
+                freed += entry.canvas.bytes();
+                entry.canvas = Canvas::Absent;
+            }
+        }
         freed
     }
 
@@ -457,6 +526,7 @@ impl WindowBackend {
         if visibility == Visibility::Hidden {
             for entry in self.surfaces.values_mut() {
                 entry.frame = FrameState::Idle;
+                entry.canvas = Canvas::Absent;
                 entry.layer.release_drawables();
             }
         }
@@ -502,23 +572,29 @@ impl WindowBackend {
         self.surfaces.get(&surface).map(WindowSurface::interval)
     }
 
-    pub fn repaint_bounds(&self, surface: SurfaceId, _damage: &[Rect]) -> Option<Rect> {
-        self.surface_extent(surface).map(whole)
+    pub fn repaint_bounds(&self, surface: SurfaceId, damage: &[Rect]) -> Option<Rect> {
+        let entry = self.surfaces.get(&surface)?;
+        let extent = entry.layer.extent();
+        match entry.canvas.painted_at(extent) {
+            true => damage_bounds(damage, extent).map(PixelRect::to_rect),
+            false => Some(whole(extent)),
+        }
     }
 
     pub fn execute_damaged(
         &mut self,
         plan: &FramePlan,
         inputs: &FrameInputs,
-        _damage: &[Rect],
+        damage: &[Rect],
     ) -> Result<FrameReport, GpuError> {
-        self.execute_frame(plan, inputs.surface)
+        self.execute_frame(plan, inputs.surface, Some(damage))
     }
 
     fn execute_frame(
         &mut self,
         plan: &FramePlan,
         surface: SurfaceId,
+        damage: Option<&[Rect]>,
     ) -> Result<FrameReport, GpuError> {
         let started = Instant::now();
         if self.gpu.device.validating() || cfg!(debug_assertions) {
@@ -536,12 +612,9 @@ impl WindowBackend {
                 surface: extent,
             });
         }
-        let needs_read = self.options.readable_surface
-            || plan
-                .passes
-                .iter()
-                .any(|pass| pass.reads.contains(&TextureRef::Surface));
-        entry.layer.set_framebuffer_only(!needs_read);
+        entry
+            .layer
+            .set_framebuffer_only(!self.options.readable_surface);
         let gpu = &mut self.gpu;
         gpu.device.check("frame execute").map_err(device_error)?;
         let record_started = Instant::now();
@@ -557,6 +630,7 @@ impl WindowBackend {
             FrameState::Acquired(drawable) | FrameState::Rendered { drawable, .. } => drawable,
             FrameState::Unavailable => {
                 entry.frame = FrameState::Unavailable;
+                entry.canvas.forget();
                 frame.submit();
                 uploaded?;
                 self.stats.unavailable += 1;
@@ -572,18 +646,38 @@ impl WindowBackend {
             }
             FrameState::Idle => unreachable!("acquire leaves a surface with a drawable or none"),
         };
-        let recorded = uploaded.and_then(|_| {
-            gpu.renderer.record_packed(
-                &mut frame,
-                plan,
-                drawable.view(),
-                &gpu.textures,
-                upload_bytes,
-            )
-        });
+        let (canvas, painted) = match entry.canvas.take(&gpu.device, extent) {
+            Ok(canvas) => canvas,
+            Err(error) => {
+                frame.submit();
+                entry.frame = FrameState::Acquired(drawable);
+                return Err(error);
+            }
+        };
+        let repaint = match (damage, painted) {
+            (Some(rects), true) => repaint_region(plan, rects),
+            (Some(_), false) | (None, _) => None,
+        };
+        let recorded = uploaded
+            .and_then(|_| {
+                gpu.renderer.record_packed(
+                    &mut frame,
+                    plan,
+                    canvas.view(),
+                    &gpu.textures,
+                    upload_bytes,
+                    repaint,
+                )
+            })
+            .and_then(|stats| {
+                gpu.renderer
+                    .present_canvas(&frame, canvas.view(), drawable.view())
+                    .map(|()| stats)
+            });
         let (slot, command) = frame.finish();
         match recorded {
             Ok(stats) => {
+                entry.canvas = Canvas::Painted(canvas);
                 entry.frame = FrameState::Rendered {
                     drawable,
                     command: Some((slot, command)),
@@ -595,7 +689,13 @@ impl WindowBackend {
                     ..self.phases
                 };
                 self.stats.frames += 1;
-                self.stats.last_repaint_area = i64::from(extent.width) * i64::from(extent.height);
+                let total = extent.texels();
+                let area = repaint.map_or(total, PixelRect::area);
+                if repaint.is_some() {
+                    self.stats.scissored_frames += 1;
+                }
+                self.stats.skipped_pixels += total - area;
+                self.stats.last_repaint_area = area as i64;
                 Ok(FrameReport {
                     passes: stats.passes,
                     instances: stats.instances,
@@ -607,6 +707,7 @@ impl WindowBackend {
                 })
             }
             Err(error) => {
+                entry.canvas = Canvas::Blank(canvas);
                 command.commit();
                 gpu.frames.track(slot, command);
                 entry.frame = FrameState::Rendered {
@@ -673,6 +774,7 @@ impl WindowBackend {
         self.pending.clear();
         self.surfaces.values_mut().for_each(|entry| {
             entry.settle();
+            entry.canvas = Canvas::Absent;
             entry.layer.attach(&gpu.device.raw);
             entry.pacing.restart();
         });
@@ -759,7 +861,7 @@ impl GpuBackend for WindowBackend {
     }
 
     fn execute(&mut self, plan: &FramePlan, inputs: &FrameInputs) -> Result<FrameReport, GpuError> {
-        self.execute_frame(plan, inputs.surface)
+        self.execute_frame(plan, inputs.surface, None)
     }
 
     fn present(
@@ -793,6 +895,7 @@ impl GpuBackend for WindowBackend {
         }
         let started = Instant::now();
         entry.settle();
+        entry.canvas = Canvas::Absent;
         entry.layer.resize(extent);
         self.phases.resize = started.elapsed();
         Ok(())

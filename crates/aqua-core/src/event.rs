@@ -355,6 +355,7 @@ pub enum InputEvent {
     PointerCancel {
         contact: u64,
     },
+    PointerLeft,
     Scroll {
         at: Point,
         delta: ScrollDelta,

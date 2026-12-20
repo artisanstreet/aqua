@@ -244,6 +244,32 @@ fn hover_is_once_per_node_and_cursor_inherits_from_hovered_path() {
 }
 
 #[test]
+fn leaving_the_window_ends_hover_on_the_whole_path_and_resets_the_cursor() {
+    let (mut tree, root, child) = fixture();
+    let leaves = Rc::new(RefCell::new(Vec::new()));
+    for node in [root, child] {
+        let output = leaves.clone();
+        tree.listen_input(
+            node,
+            InputKind::PointerLeave,
+            EventPhase::Bubble,
+            Rc::new(move |event| {
+                output.borrow_mut().push(event.current_target);
+                InputResponse::default()
+            }),
+        );
+    }
+    tree.set_cursor(child, CursorIcon::Grab);
+    dispatch_input(&mut tree, &InputEvent::PointerMove(pointer(20.0, 20.0, 0)));
+    assert_eq!(tree.cursor(), CursorIcon::Grab);
+    dispatch_input(&mut tree, &InputEvent::PointerLeft);
+    assert_eq!(*leaves.borrow(), vec![child, root]);
+    assert_eq!(tree.cursor(), CursorIcon::Default);
+    dispatch_input(&mut tree, &InputEvent::PointerLeft);
+    assert_eq!(leaves.borrow().len(), 2);
+}
+
+#[test]
 fn gestures_reach_the_node_under_them_with_their_phase() {
     let (mut tree, root, child) = fixture();
     let seen = Rc::new(RefCell::new(Vec::new()));

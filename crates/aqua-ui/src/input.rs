@@ -346,6 +346,7 @@ impl RoutedInput {
                 InputEvent::PointerUp(..) => InputKind::PointerUp,
                 InputEvent::PointerMove(_) => InputKind::PointerMove,
                 InputEvent::PointerCancel { .. } => InputKind::PointerCancel,
+                InputEvent::PointerLeft => InputKind::PointerLeave,
                 InputEvent::Scroll { .. } => InputKind::Scroll,
                 InputEvent::Gesture { .. } => InputKind::Gesture,
                 InputEvent::KeyDown(_) => InputKind::KeyDown,
@@ -1536,6 +1537,20 @@ pub fn route_external_file_drag(
     }
 }
 
+fn leave_hovered(tree: &mut UiTree) {
+    let hovered = std::mem::take(&mut tree.input.hovered);
+    let Some(pointer) = tree.input.last_pointer else {
+        return;
+    };
+    for node in hovered {
+        tree.queue_interaction_event(
+            node,
+            crate::tree::interaction::InteractionEvent::Hover(false),
+        );
+        route(tree, node, RoutedInput::PointerLeave(pointer), &|_, _| true);
+    }
+}
+
 pub fn route_input(
     tree: &mut UiTree,
     event: &InputEvent,
@@ -1625,15 +1640,10 @@ pub fn route_input(
             );
         }
         tree.input.captures.clear();
-        if let Some(pointer) = tree.input.last_pointer {
-            for node in std::mem::take(&mut tree.input.hovered) {
-                tree.queue_interaction_event(
-                    node,
-                    crate::tree::interaction::InteractionEvent::Hover(false),
-                );
-                route(tree, node, RoutedInput::PointerLeave(pointer), &|_, _| true);
-            }
-        }
+        leave_hovered(tree);
+    }
+    if matches!(event, InputEvent::PointerLeft) {
+        leave_hovered(tree);
     }
     if let InputEvent::PointerDown(pointer, _)
     | InputEvent::PointerUp(pointer, _)
@@ -1750,6 +1760,7 @@ pub fn route_input(
         | InputEvent::PointerUp(pointer, _)
         | InputEvent::PointerMove(pointer) => hit_test(tree, pointer.position),
         InputEvent::Scroll { at, .. } | InputEvent::Gesture { at, .. } => hit_test(tree, *at),
+        InputEvent::PointerLeft => None,
         _ => tree.focused().or_else(|| tree.root()),
     });
     let mut outcome = target

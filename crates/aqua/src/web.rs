@@ -408,6 +408,14 @@ fn input_listeners<A: Application + 'static>(
     }
     listeners.push(Listener::install(
         &target,
+        "pointerleave",
+        state,
+        |state, _: web_sys::PointerEvent| {
+            state.input(InputEvent::PointerLeft);
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
         "wheel",
         state,
         |state, event: WheelEvent| {

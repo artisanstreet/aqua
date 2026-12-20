@@ -510,7 +510,8 @@ impl<A: Application + 'static> Handler for Host<A> {
                 self.window_event(id, WindowEvent::ThemeChanged(id, scheme));
             }
             ShellEvent::Redraw => self.aqua.scheduler.request_frame(id, FrameReason::EXPLICIT),
-            ShellEvent::PointerEntered | ShellEvent::PointerLeft | ShellEvent::RawMouse { .. } => {}
+            ShellEvent::PointerLeft => self.input(id, InputEvent::PointerLeft),
+            ShellEvent::PointerEntered | ShellEvent::RawMouse { .. } => {}
             ShellEvent::CaptionHover(control) => self.caption_hover(id, control),
         }
     }

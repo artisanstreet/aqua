@@ -122,6 +122,7 @@ impl Zoom {
                 gesture: *gesture,
             },
             InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft
             | InputEvent::KeyDown(_)
             | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)

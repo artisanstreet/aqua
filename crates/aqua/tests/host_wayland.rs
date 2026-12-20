@@ -44,6 +44,7 @@ mod wayland {
     const APP_ID: &str = "org.aqua.HostWayland";
     const RECORDER_ID: &str = "org.aqua.HostWayland.Recorder";
     const SERVICES_ID: &str = "org.aqua.HostWayland.Services";
+    const HOVER_ID: &str = "org.aqua.HostWayland.Hover";
     const OPENED_URL: &str = "https://example.com/aqua?from=host-wayland";
     const CHOSEN: &str = "/tmp/aqua-host-wayland-chosen.txt";
     const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -75,6 +76,7 @@ mod wayland {
         match std::env::var(CHILD).as_deref() {
             Ok("recorder") => recorder(),
             Ok("services") => services(),
+            Ok("hover") => hover(),
             Ok(_) => child(),
             Err(_) => parent(),
         }
@@ -231,6 +233,28 @@ mod wayland {
         let result = Aqua::new(config).and_then(|aqua| aqua.run(Services::default()));
         if let Err(error) = result {
             eprintln!("host_wayland: the services app failed: {error}");
+            std::process::exit(1);
+        }
+    }
+
+    fn hover() {
+        let app_id = AppId::new(HOVER_ID).expect("the hover app id is valid");
+        let result = aqua::App::new()
+            .config(
+                aqua::Config::default()
+                    .app_id(app_id)
+                    .window(aqua::Window::new().title("aqua host wayland hover")),
+            )
+            .run_with_context(|_cx: &Context| {
+                aqua::ui::Container::new()
+                    .styles([aqua::style::Style::new()
+                        .width(aqua::pct(100.0))
+                        .height(aqua::pct(100.0))])
+                    .build()
+                    .on_hover_change(|hovered| report(&format!("hover {hovered}")))
+            });
+        if let Err(error) = result {
+            eprintln!("host_wayland: the hover app failed: {error}");
             std::process::exit(1);
         }
     }
@@ -1034,6 +1058,47 @@ mod wayland {
         );
     }
 
+    fn moving_the_pointer_to_another_window_ends_hover(desktop: &Desktop) {
+        let pointer = VirtualPointer::new(&desktop.compositor).expect("the virtual pointer binds");
+        let (mut neighbour, _) = desktop.spawn_recorder();
+        desktop.mapped(RECORDER_ID, 1);
+        let (mut app, lines) = desktop.spawn_reporting("hover", "the hover app");
+        let (_, rect) = desktop.mapped(HOVER_ID, 1)[0];
+        let (_, beside) = desktop.mapped(RECORDER_ID, 1)[0];
+        let mut nudge = 0;
+        within("the app to report hover", || {
+            nudge = (nudge + 1) % 16;
+            pointer
+                .move_to(
+                    (rect.x + 16 + nudge) as u32,
+                    (rect.y + rect.height - 16) as u32,
+                )
+                .expect("the pointer moves over the window");
+            lines
+                .saw_within(TICK * 10, |line| line == "hover true")
+                .then_some(())
+        });
+        pointer
+            .move_to(
+                (beside.x + beside.width / 2) as u32,
+                (beside.y + beside.height / 2) as u32,
+            )
+            .expect("the pointer moves over the neighbouring window");
+        lines.expect("hover ending when the pointer left", |line| {
+            line == "hover false"
+        });
+        desktop.kill(&format!("[app_id=\"^{HOVER_ID}$\"]"));
+        desktop.kill(&format!("[app_id=\"^{RECORDER_ID}$\"]"));
+        assert!(
+            app.exit().success(),
+            "the hover app quits when its window closes"
+        );
+        assert!(
+            neighbour.exit().success(),
+            "the recorder quits when its window closes"
+        );
+    }
+
     fn button_pixels(desktop: &Desktop, window: Rect) -> Vec<[u8; 4]> {
         let shot = capture(&desktop.compositor, false).expect("sway captures the output");
         (window.y..window.y + 40)
@@ -1144,6 +1209,10 @@ mod wayland {
             (
                 "opening_a_url_and_a_file_dialog_hand_the_portal_the_window_and_an_activation_token",
                 opening_a_url_and_a_file_dialog_hand_the_portal_the_window_and_an_activation_token,
+            ),
+            (
+                "moving_the_pointer_to_another_window_ends_hover",
+                moving_the_pointer_to_another_window_ends_hover,
             ),
             (
                 "text_renders_with_fonts_found_through_fontconfig_alone",

@@ -239,3 +239,59 @@ fn rotated_clips_reject_points_inside_their_bounding_box_only() {
     assert_eq!(hit_test(&tree, Point::new(0.0, 70.0)), Some(child));
     assert_eq!(hit_test(&tree, Point::new(53.0, 95.5)), None);
 }
+
+#[test]
+fn tabbing_scrolls_each_newly_focused_node_into_its_scroller() {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+    let runtime = aqua_reactive::Runtime::new();
+    let mut tree = UiTree::new();
+    let mut view = aqua_ui::binding::View::new(runtime.create_scope(), tree.command_sink());
+    let rows = (0..10).map(|row| {
+        aqua_ui::element::Container::new()
+            .style(
+                aqua_ui::style::Style::new()
+                    .height(aqua_ui::style::px(40.0))
+                    .flex_shrink(0.0),
+            )
+            .build()
+            .focusable(true)
+            .with_key(row)
+    });
+    let scroller = view
+        .set_content(
+            &mut tree,
+            vec![aqua_ui::element::Scroll::new()
+                .style(
+                    aqua_ui::style::Style::new()
+                        .axis(aqua_ui::style::Axis::Column)
+                        .width(aqua_ui::style::px(200.0))
+                        .height(aqua_ui::style::px(100.0)),
+                )
+                .children(rows)
+                .build()],
+        )
+        .unwrap()[0];
+    view.compute_layout(&mut tree, Size::new(200.0, 100.0), &NaiveMeasurer)
+        .unwrap();
+    let viewport = tree.visual_rect(scroller).unwrap();
+    let tab = |tree: &mut UiTree, modifiers| {
+        aqua_ui::events::dispatch_input(
+            tree,
+            &InputEvent::KeyDown(KeyEvent {
+                key: Key::Named(NamedKey::Tab),
+                modifiers,
+                repeat: false,
+            }),
+        );
+    };
+    for _ in 0..10 {
+        tab(&mut tree, Modifiers::NONE);
+        let focused = tree.visual_rect(tree.focused().unwrap()).unwrap();
+        assert!(focused.y >= viewport.y && focused.bottom() <= viewport.bottom());
+    }
+    assert_eq!(tree.scroll_offset(scroller), Some(Point::new(0.0, 300.0)));
+    for _ in 0..9 {
+        tab(&mut tree, Modifiers::SHIFT);
+    }
+    assert_eq!(tree.scroll_offset(scroller), Some(Point::new(0.0, 0.0)));
+}

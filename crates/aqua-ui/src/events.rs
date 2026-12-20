@@ -554,15 +554,16 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
     match event.key {
         Key::Named(NamedKey::Tab) => {
             let reverse = event.modifiers.contains(Modifiers::SHIFT);
-            if tree.step_link_focus(reverse) {
-                return true;
+            if !tree.step_link_focus(reverse) {
+                match reverse {
+                    true => focus_prev(tree),
+                    false => focus_next(tree),
+                };
+                tree.enter_link_focus(reverse);
             }
-            if reverse {
-                focus_prev(tree);
-            } else {
-                focus_next(tree);
+            if let Some(focused) = tree.focused() {
+                tree.scroll_into_view(focused);
             }
-            tree.enter_link_focus(reverse);
             true
         }
         _ => {

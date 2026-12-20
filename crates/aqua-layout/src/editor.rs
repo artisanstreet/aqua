@@ -1,6 +1,8 @@
 use aqua_core::{Insets, Point, Rect, Size};
 
-use aqua_style::{Absolute, GridTrack, LayoutStyle, Length, Limit, MaxTrack, MinTrack, Track};
+use aqua_style::{
+    Edges, GridTrack, LayoutStyle, Length, Limit, MaxTrack, MinTrack, Offset, Spacing, Track,
+};
 
 pub fn round_half_toward_zero(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
@@ -71,12 +73,27 @@ fn length(value: Length, scale_factor: f32) -> Length {
     }
 }
 
-fn insets(value: Insets, scale_factor: f32) -> Insets {
-    Insets {
-        left: round_to_device_pixel(value.left, scale_factor),
-        right: round_to_device_pixel(value.right, scale_factor),
-        top: round_to_device_pixel(value.top, scale_factor),
-        bottom: round_to_device_pixel(value.bottom, scale_factor),
+fn spacing(value: Spacing, scale_factor: f32) -> Spacing {
+    match value {
+        Spacing::Px(v) => Spacing::Px(round_to_device_pixel(v, scale_factor)),
+        Spacing::Pct(p) => Spacing::Pct(p),
+    }
+}
+
+fn offset(value: Offset, scale_factor: f32) -> Offset {
+    match value {
+        Offset::Px(v) => Offset::Px(round_to_device_pixel(v, scale_factor)),
+        other => other,
+    }
+}
+
+fn snap_padding_pair(first: Spacing, second: Spacing, scale_factor: f32) -> (Spacing, Spacing) {
+    match (first, second) {
+        (Spacing::Px(first), Spacing::Px(second)) => {
+            let (first, second) = snap_absolute_pair(first, second, scale_factor);
+            (Spacing::Px(first), Spacing::Px(second))
+        }
+        (first, second) => (spacing(first, scale_factor), spacing(second, scale_factor)),
     }
 }
 
@@ -115,22 +132,18 @@ pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
     scaled.max_width = length(style.max_width, scale_factor);
     scaled.max_height = length(style.max_height, scale_factor);
     scaled.flex_basis = length(style.flex_basis, scale_factor);
-    scaled.gap = round_to_device_pixel(style.gap, scale_factor);
-    scaled.column_gap = style
-        .column_gap
-        .map(|v| round_to_device_pixel(v, scale_factor));
-    scaled.row_gap = style
-        .row_gap
-        .map(|v| round_to_device_pixel(v, scale_factor));
-    scaled.margin = insets(style.margin, scale_factor);
-    scaled.padding = insets(style.padding, scale_factor);
+    scaled.gap = spacing(style.gap, scale_factor);
+    scaled.column_gap = style.column_gap.map(|v| spacing(v, scale_factor));
+    scaled.row_gap = style.row_gap.map(|v| spacing(v, scale_factor));
+    scaled.margin = style.margin.map(|v| offset(v, scale_factor));
+    scaled.padding = style.padding.map(|v| spacing(v, scale_factor));
     if style.width == Length::Auto {
         (scaled.padding.left, scaled.padding.right) =
-            snap_absolute_pair(style.padding.left, style.padding.right, scale_factor);
+            snap_padding_pair(style.padding.left, style.padding.right, scale_factor);
     }
     if style.height == Length::Auto {
         (scaled.padding.top, scaled.padding.bottom) =
-            snap_absolute_pair(style.padding.top, style.padding.bottom, scale_factor);
+            snap_padding_pair(style.padding.top, style.padding.bottom, scale_factor);
     }
     let templates = |tracks: &Option<Vec<GridTrack>>| {
         tracks.as_ref().map(|tracks| {
@@ -152,17 +165,8 @@ pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
         .iter()
         .map(|t| track(*t, scale_factor))
         .collect();
-    scaled.absolute = style.absolute.map(|absolute| Absolute {
-        left: absolute
-            .left
-            .map(|v| round_to_device_pixel(v, scale_factor)),
-        right: absolute
-            .right
-            .map(|v| round_to_device_pixel(v, scale_factor)),
-        top: absolute.top.map(|v| round_to_device_pixel(v, scale_factor)),
-        bottom: absolute
-            .bottom
-            .map(|v| round_to_device_pixel(v, scale_factor)),
-    });
+    scaled.absolute = style
+        .absolute
+        .map(|absolute: Edges<Offset>| absolute.map(|v| offset(v, scale_factor)));
     crate::mapping::to_taffy(&scaled)
 }

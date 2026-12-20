@@ -456,7 +456,7 @@ impl Runtime {
         }
         let caret = layout.caret_position(CaretPosition { byte, affinity })?;
         let height = layout.laid_out()?.size.1 / self.scale;
-        let padding = record.style.padding;
+        let padding = self.tree.padding(node)?;
         let origin = self
             .tree
             .visual_transform(node)?
@@ -492,7 +492,7 @@ impl Runtime {
             run: entry.run,
             run_revision: entry.registry_rev,
             transform: self.tree.visual_transform(node)?,
-            padding: record.style.padding,
+            padding: self.tree.padding(node)?,
             scroll_x: entry.scroll_x,
             scale: self.scale,
         })
@@ -1348,7 +1348,7 @@ impl Runtime {
         } else {
             text_caret_position(t)?
         };
-        let padding = rec.style.padding;
+        let padding = self.tree.padding(focused)?;
         let scroll_x = self
             .text_runs
             .get(&focused)
@@ -1682,7 +1682,7 @@ impl Runtime {
             }
             parent = record.parent;
         }
-        let p = self.tree.get(node)?.style.padding;
+        let p = self.tree.padding(node)?;
         Some(Rect::from_edges(
             r.x + p.left,
             r.y + p.top,
@@ -1693,7 +1693,7 @@ impl Runtime {
 
     fn text_local_point(&self, node: NodeId, at: Point) -> Option<Point> {
         let point = aqua_ui::input::local_position(&self.tree, node, at)?;
-        let padding = self.tree.get(node)?.style.padding;
+        let padding = self.tree.padding(node)?;
         let scroll = self
             .text_runs
             .get(&node)
@@ -1706,7 +1706,7 @@ impl Runtime {
 
     fn text_world_rect(&self, node: NodeId) -> Option<Rect> {
         let rect = self.tree.rect(node)?;
-        let padding = self.tree.get(node)?.style.padding;
+        let padding = self.tree.padding(node)?;
         let transform = self.tree.visual_transform(node)?;
         let start = transform.apply(Point::new(padding.left, padding.top));
         let end = transform.apply(Point::new(

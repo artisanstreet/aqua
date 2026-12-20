@@ -73,9 +73,9 @@ fn absolute_boxes_reflow_their_contents_without_revisiting_siblings() {
         width: Length::Px(125.35),
         height: Length::Px(43.65),
         absolute: Some(aqua_style::Absolute {
-            left: Some(17.35),
-            top: Some(8.75),
-            ..Default::default()
+            left: aqua_style::Offset::Px(17.35),
+            top: aqua_style::Offset::Px(8.75),
+            ..aqua_style::Absolute::AUTO
         }),
         ..LayoutStyle::default()
     };

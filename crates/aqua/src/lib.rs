@@ -99,7 +99,9 @@ host_export!(aqua_runtime::Scheduler);
 
 host_export!(aqua_ui::element::ui as ui_builders);
 host_export!(aqua_ui::style::{auto, pct, px, Axis, Style, Typography});
-host_export!(aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer});
+host_export!(aqua_ui::style::{
+    Border, Edges, Length, Offset, Paint, Radius, Shadow, ShadowLayer, Spacing
+});
 host_export!(aqua_ui::ActivationSource);
 
 pub mod ui {

@@ -214,10 +214,10 @@ impl OverlayHost {
 
         let mut provisional = request.content;
         provisional.style.absolute = Some(Absolute {
-            left: Some(anchor.x),
-            top: Some(anchor.y),
-            right: None,
-            bottom: None,
+            left: crate::style::Offset::Px(anchor.x),
+            top: crate::style::Offset::Px(anchor.y),
+            right: crate::style::Offset::Auto,
+            bottom: crate::style::Offset::Auto,
         });
         let popup_root = mount_detached(tree, Some(root), provisional);
 
@@ -286,10 +286,10 @@ impl OverlayHost {
         {
             let mut style = rec.style.clone();
             style.absolute = Some(Absolute {
-                left: Some(bounds.x),
-                top: Some(bounds.y),
-                right: None,
-                bottom: None,
+                left: crate::style::Offset::Px(bounds.x),
+                top: crate::style::Offset::Px(bounds.y),
+                right: crate::style::Offset::Auto,
+                bottom: crate::style::Offset::Auto,
             });
             tree.set_style(popup_root, style);
         }
@@ -400,10 +400,10 @@ impl OverlayHost {
         {
             let mut style = rec.style.clone();
             style.absolute = Some(Absolute {
-                left: Some(bounds.x),
-                top: Some(bounds.y),
-                right: None,
-                bottom: None,
+                left: crate::style::Offset::Px(bounds.x),
+                top: crate::style::Offset::Px(bounds.y),
+                right: crate::style::Offset::Auto,
+                bottom: crate::style::Offset::Auto,
             });
             tree.set_interaction_base_absolute(root, style.absolute);
             tree.set_style(root, style);
@@ -486,10 +486,10 @@ impl OverlayHost {
             {
                 let mut style = rec.style.clone();
                 style.absolute = Some(Absolute {
-                    left: Some(bounds.x),
-                    top: Some(bounds.y),
-                    right: None,
-                    bottom: None,
+                    left: crate::style::Offset::Px(bounds.x),
+                    top: crate::style::Offset::Px(bounds.y),
+                    right: crate::style::Offset::Auto,
+                    bottom: crate::style::Offset::Auto,
                 });
                 tree.set_style(root, style);
             }

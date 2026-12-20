@@ -450,11 +450,9 @@ pub fn container_style(desc: &CollectionDescriptor) -> (LayoutStyle, Paint) {
 #[must_use]
 pub fn body_gap(desc: &CollectionDescriptor) -> f32 {
     let (layout, _) = container_style(desc);
-    let g = layout.row_gap.unwrap_or(layout.gap);
-    if g.is_finite() && g >= 0.0 {
-        g
-    } else {
-        0.0
+    match layout.row_gap.unwrap_or(layout.gap).fixed() {
+        Some(g) if g.is_finite() && g >= 0.0 => g,
+        _ => 0.0,
     }
 }
 /// Shell shape for a descriptor (agreed contract with the View driver owner,

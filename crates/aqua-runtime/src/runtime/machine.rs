@@ -619,7 +619,9 @@ impl Runtime {
         };
         let source = text.text();
         let placeholder = text.is_placeholder();
-        let padding = record.style.padding;
+        let Some(padding) = self.tree.padding(node) else {
+            return empty;
+        };
         let place = |x: f32, y: f32| {
             transform.apply(Point::new(
                 padding.left - entry.scroll_x + x / self.scale,

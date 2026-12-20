@@ -1026,7 +1026,7 @@ impl Runtime {
         }
         self.sync_text_runs_for(Some(node));
         let transform = self.tree.visual_transform(node)?;
-        let record = self.tree.get(node)?;
+        let padding = self.tree.padding(node)?;
         let entry = self.text_runs.get(&node)?;
         let guard = self.runs.lock();
         let handle = guard.resolve(entry.run)?;
@@ -1034,7 +1034,6 @@ impl Runtime {
             byte,
             affinity: CaretAffinity::Downstream,
         })?;
-        let padding = record.style.padding;
         let start = transform.apply(Point::new(
             padding.left - entry.scroll_x + caret.x / self.scale,
             padding.top + caret.y_top / self.scale,
@@ -1058,7 +1057,7 @@ impl Runtime {
         let Some(transform) = self.tree.visual_transform(node) else {
             return Vec::new();
         };
-        let Some(record) = self.tree.get(node) else {
+        let Some(padding) = self.tree.padding(node) else {
             return Vec::new();
         };
         let Some(entry) = self.text_runs.get(&node) else {
@@ -1068,7 +1067,6 @@ impl Runtime {
         let Some(run) = guard.resolve(entry.run) else {
             return Vec::new();
         };
-        let padding = record.style.padding;
         run.layout
             .selection_rects(range)
             .into_iter()
@@ -1924,7 +1922,7 @@ impl Runtime {
         }
         let node = gesture.scroll?;
         let bounds = self.tree.rect(node)?;
-        let padding = self.tree.get(node)?.style.padding;
+        let padding = self.tree.padding(node)?;
         let rect = Rect::from_edges(
             padding.left,
             padding.top,

@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use accesskit::{NodeId as AkNodeId, TreeId, TreeInfo, TreeUpdate};
-use aqua_core::{NodeId, Point};
+use aqua_core::{NodeId, Point, Role};
 use aqua_protocol::{A11yActionRequest, A11yNode, AccessTreeUpdate};
 
 use crate::frame::Frame;
@@ -142,6 +142,19 @@ impl A11yBridge {
 
     pub fn connection(&self) -> Connection {
         self.shared().link.connection()
+    }
+
+    pub fn editing_focus(&self) -> Option<AkNodeId> {
+        let shared = self.shared();
+        let Link::Mirroring(mirror) = &shared.link else {
+            return None;
+        };
+        let focused = mirror.nodes.get(&mirror.focus)?;
+        matches!(
+            focused.semantic.role,
+            Role::TextField | Role::TextArea | Role::PasswordField
+        )
+        .then(|| pack_node_id(mirror.focus))
     }
 
     pub fn epoch(&self) -> u64 {

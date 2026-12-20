@@ -966,3 +966,43 @@ fn described_by_forwards_to_accesskit_on_open_and_clears_on_close() {
         .expect("trigger node in closed AccessKit update");
     assert!(ak_trigger.described_by().is_empty());
 }
+
+#[test]
+fn the_editing_focus_is_the_focused_text_field() {
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut root = plain(1, Role::Group);
+    let field = plain(2, Role::TextField);
+    let mut button = plain(3, Role::Button);
+    button.semantic.focusable = true;
+    root.children = vec![field.semantic.node, button.semantic.node];
+    let mut update = AccessTreeUpdate {
+        root: root.semantic.node,
+        focus: field.semantic.node,
+        nodes: vec![root, field, button],
+    };
+    assert_eq!(bridge.snapshot(&update), None);
+    assert_eq!(bridge.editing_focus(), None);
+
+    bridge.connect();
+    bridge.snapshot(&update).unwrap();
+    assert_eq!(
+        bridge.editing_focus(),
+        Some(pack_node_id(update.nodes[1].semantic.node))
+    );
+
+    update.focus = update.nodes[2].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert_eq!(bridge.editing_focus(), None);
+
+    for role in [Role::PasswordField, Role::TextArea] {
+        update.nodes[1].semantic.role = role;
+        update.focus = update.nodes[1].semantic.node;
+        bridge.snapshot(&update).unwrap();
+        assert_eq!(
+            bridge.editing_focus(),
+            Some(pack_node_id(update.nodes[1].semantic.node))
+        );
+        update.focus = update.nodes[2].semantic.node;
+        bridge.snapshot(&update).unwrap();
+    }
+}

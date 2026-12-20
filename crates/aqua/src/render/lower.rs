@@ -44,7 +44,7 @@ use super::shown::Shown;
 use super::span::{self, SpanCache};
 use super::text::{ShimmerClocks, TextScope, TextStack};
 use super::transition::{Phase, Settings, Transition};
-use super::vector::{gradient_axis, rotation_steps, VectorCache};
+use super::vector::{gradient_axis, VectorCache};
 
 const MESH_TAG: u64 = 0xC000_0000_0000_0000;
 const SLUG_TEXT_PX: f32 = 160.0;
@@ -443,6 +443,7 @@ struct Walk {
     reduced_motion: bool,
     pulses: Vec<Pulsing>,
     spins: Vec<Spinning>,
+    collapsed: usize,
     item: (u32, u32),
     lifted: bool,
     cull: Option<Rect>,
@@ -663,6 +664,7 @@ impl Walk {
             reduced_motion: parent.reduced_motion,
             pulses: Vec::new(),
             spins: Vec::new(),
+            collapsed: 0,
             item: (0, 0),
             lifted: false,
             cull: None,
@@ -1506,6 +1508,7 @@ impl Lowering {
             reduced_motion: self.reduced_motion,
             pulses: Vec::new(),
             spins: Vec::new(),
+            collapsed: 0,
             item: (0, 0),
             lifted: false,
             clips: Vec::new(),
@@ -1801,7 +1804,7 @@ impl Lowering {
     fn span_origin(&mut self, walk: &Walk, local: &Transform2D) -> Option<(f32, f32)> {
         let at = walk.at();
         let reasons = [
-            walk.lifted,
+            walk.lifted || walk.collapsed > 0,
             walk.cull.is_some(),
             !walk.pulses.is_empty() || !walk.spins.is_empty(),
             !self.text.is_balanced(),
@@ -1814,7 +1817,7 @@ impl Lowering {
             return None;
         }
         let next = snapped_nest(walk, at, local);
-        next.finite().then_some((next.0.tx, next.0.ty))
+        (next.finite() && next.scale() > f32::EPSILON).then_some((next.0.tx, next.0.ty))
     }
 
     fn at_baseline(&self, walk: &Walk) -> bool {
@@ -1827,6 +1830,7 @@ impl Lowering {
             && walk.clips.is_empty()
             && walk.pulses.is_empty()
             && walk.spins.is_empty()
+            && walk.collapsed == 0
             && !walk.lifted
             && walk.cull.is_none()
             && self.text.is_balanced()
@@ -2313,15 +2317,25 @@ impl Lowering {
     }
 
     fn emit(&mut self, item: &DisplayItem, walk: &mut Walk) {
+        if walk.collapsed > 0 {
+            match item {
+                DisplayItem::PushTransform(_) => walk.collapsed += 1,
+                DisplayItem::PopTransform => walk.collapsed -= 1,
+                _ => {}
+            }
+            return;
+        }
         let current = walk.at();
         let stays = matches!(
             item,
             DisplayItem::PushTransform(_)
                 | DisplayItem::PopTransform
                 | DisplayItem::PushPathClip { .. }
+                | DisplayItem::VectorPath { .. }
                 | DisplayItem::PushSpin(_)
                 | DisplayItem::PopSpin
                 | DisplayItem::Text { .. }
+                | DisplayItem::Shader { .. }
                 | DisplayItem::PushHslTextColorMap(_)
                 | DisplayItem::PushHslTextShimmer(_)
         );
@@ -2331,10 +2345,10 @@ impl Lowering {
                 let lift = Transform2D::scale(1.0 / walk.base.scale(), 1.0 / walk.base.scale())
                     .then(current.0);
                 let saved = std::mem::take(&mut walk.transforms);
-                walk.lifted = true;
+                let lifted = std::mem::replace(&mut walk.lifted, true);
                 let start = walk.out.len();
                 self.emit_item(item, walk);
-                walk.lifted = false;
+                walk.lifted = lifted;
                 walk.transforms = saved;
                 let approximated = lift_commands(&mut walk.out[start..], lift);
                 walk.report.approximated += approximated;
@@ -2473,14 +2487,11 @@ impl Lowering {
             DisplayItem::PushPathClip { bounds, path } => {
                 let rect = outward(at.rect(*bounds));
                 walk.open_clip(rect);
-                let command = match self.path_mask(path, at, walk) {
-                    Some(tiles) => PaintCommand::PushMask {
-                        bounds: rect,
-                        tiles,
-                    },
-                    None => PaintCommand::PushClip(rect),
-                };
-                walk.out.push(command);
+                let tiles = self.path_mask(path, at, walk);
+                walk.out.push(PaintCommand::PushMask {
+                    bounds: rect,
+                    tiles,
+                });
             }
             DisplayItem::PushContentMask { bounds } => {
                 let rect = outward(at.rect(*bounds));
@@ -2524,17 +2535,20 @@ impl Lowering {
                 radius,
                 corners,
             } => {
-                let radii = Radii::scaled(*corners, s);
-                walk.note(match radii.is_uniform() {
-                    true => Fidelity::Exact,
-                    false => Fidelity::Approximated,
-                });
-                walk.out.push(PaintCommand::BackdropBlur(BackdropBlur {
-                    bounds: at.rect(*bounds),
-                    radius: radius * s,
-                    corner_radius: radii.max(),
-                    mask: None,
-                }));
+                let bounds = at.rect(*bounds);
+                let radii = Radii::scaled(*corners, s).fitted(bounds);
+                let blur = |corner_radius: f32| {
+                    PaintCommand::BackdropBlur(BackdropBlur {
+                        bounds,
+                        radius: radius * s,
+                        corner_radius,
+                        mask: None,
+                    })
+                };
+                match radii.is_uniform() {
+                    true => walk.out.push(blur(radii.max())),
+                    false => walk.out.extend([radii.clip(bounds), blur(0.0), PaintCommand::PopClip]),
+                }
             }
             DisplayItem::BackdropBlurPath {
                 transformed_window_logical_bounds,
@@ -2547,15 +2561,10 @@ impl Lowering {
             }
             DisplayItem::PushTransform(local) => {
                 let next = snapped_nest(walk, at, local);
-                let usable = next.finite() && next.scale() > 0.0;
-                walk.note(match usable {
-                    true => Fidelity::Exact,
-                    false => Fidelity::Approximated,
-                });
-                walk.transforms.push(match usable {
-                    true => next,
-                    false => at,
-                });
+                match next.finite() && next.scale() > f32::EPSILON {
+                    true => walk.transforms.push(next),
+                    false => walk.collapsed = 1,
+                }
             }
             DisplayItem::PopTransform => match walk.transforms.pop() {
                 None => walk.skip(Unsupported::UnbalancedScope),
@@ -2630,7 +2639,7 @@ impl Lowering {
                 if walk.hidden(destination, 0.0) {
                     return;
                 }
-                let vector = self.vectors.svg(source, tint.map(hsla_oklch), 0);
+                let vector = self.vectors.svg(source, tint.map(hsla_oklch));
                 self.emit_vector(vector, destination, *opacity, walk);
             }
             DisplayItem::TransformedSvg {
@@ -2640,25 +2649,24 @@ impl Lowering {
                 opacity,
                 transform,
             } => {
-                let center = bounds.center();
-                let width = bounds.w * transform.scale.x;
-                let height = bounds.h * transform.scale.y;
-                let placed = Rect {
-                    x: center.x + transform.translation.x - width * 0.5,
-                    y: center.y + transform.translation.y - height * 0.5,
-                    w: width,
-                    h: height,
-                };
-                let destination = at.rect(placed);
-                if walk.hidden(destination, destination.w.max(destination.h)) {
+                let placing = transform.placing(*bounds);
+                let placed = at.nested(placing);
+                if !(placed.finite() && placed.scale() > f32::EPSILON)
+                    || walk.hidden(placed.rect(*bounds), 0.0)
+                {
                     return;
                 }
-                let vector = self.vectors.svg(
-                    source,
-                    Some(hsla_oklch(*tint)),
-                    rotation_steps(transform.rotation_radians),
+                walk.transforms.push(placed);
+                self.emit(
+                    &DisplayItem::SvgMask {
+                        bounds: *bounds,
+                        source: source.clone(),
+                        tint: Some(*tint),
+                        opacity: *opacity,
+                    },
+                    walk,
                 );
-                self.emit_vector(vector, destination, *opacity, walk);
+                walk.transforms.pop();
             }
             DisplayItem::VectorPath {
                 path,
@@ -2727,6 +2735,9 @@ impl Lowering {
                 let destination = snapped(at.rect(*bounds));
                 if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden_exact(destination) {
                     return;
+                }
+                if !at.is_exact() {
+                    walk.note(Fidelity::Approximated);
                 }
                 let clock = self.shader_clock(walk.now_secs);
                 let time = match animated {
@@ -3447,10 +3458,10 @@ impl Lowering {
         path: &aqua_core::vector::VectorPath,
         at: Affine,
         walk: &mut Walk,
-    ) -> Option<Vec<aqua_graph::BlurMask>> {
+    ) -> Vec<aqua_graph::BlurMask> {
         let Some(raster) = self.vectors.path(path, at.0) else {
             walk.skip(Unsupported::PathFailed);
-            return None;
+            return Vec::new();
         };
         let mut tiles = Vec::new();
         for raster in self.vectors.tiles(raster) {
@@ -3475,11 +3486,11 @@ impl Lowering {
                 Ok(Slot::Blank { .. }) => {}
                 Err(_) => {
                     walk.skip(Unsupported::PathFailed);
-                    return None;
+                    return Vec::new();
                 }
             }
         }
-        Some(tiles)
+        tiles
     }
 
     fn emit_blur_path(
@@ -3746,15 +3757,25 @@ impl Lowering {
         self.meshes.insert(mesh.id(), key);
         match slot {
             Ok(Slot::Resident(placement)) => {
-                let radius = Radii::scaled(corners, scale).fitted(bounds).max();
+                let radii = Radii::scaled(corners, scale).fitted(bounds);
+                let uniform = radii.is_uniform();
+                if !uniform {
+                    walk.out.push(radii.clip(bounds));
+                }
                 push_image(
                     &mut walk.out,
                     &placement,
                     bounds,
                     full_source(),
                     1.0,
-                    radius,
-                )
+                    match uniform {
+                        true => radii.max(),
+                        false => 0.0,
+                    },
+                );
+                if !uniform {
+                    walk.out.push(PaintCommand::PopClip);
+                }
             }
             _ => walk.skip(Unsupported::MeshFailed),
         }
@@ -4205,6 +4226,21 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                 Some(PaintCommand::PushContentBlur {
                     bounds: Rect::transform(*bounds, lift),
                     radius: *radius * scale,
+                })
+            }
+            PaintCommand::PushColorMatrix { bounds, matrix } => {
+                Some(PaintCommand::PushColorMatrix {
+                    bounds: Rect::transform(*bounds, lift),
+                    matrix: *matrix,
+                })
+            }
+            PaintCommand::PushCustomEffect { bounds, spec } => {
+                approximated += 1;
+                let mut spec = spec.clone();
+                spec.bounds = Rect::transform(spec.bounds, lift);
+                Some(PaintCommand::PushCustomEffect {
+                    bounds: Rect::transform(*bounds, lift),
+                    spec,
                 })
             }
             PaintCommand::BackdropBlur(blur) => {

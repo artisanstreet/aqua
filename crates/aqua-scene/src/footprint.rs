@@ -154,20 +154,6 @@ fn local_rect(item: &DisplayItem, ink: &mut dyn FnMut(&TextRun) -> Option<TextEx
         DisplayItem::Text { at, run, .. } => {
             ink(run).map_or(Kind::Unmeasured, |extent| Kind::Paint(extent.placed(*at)))
         }
-        DisplayItem::SvgMask { bounds, .. } => Kind::Paint(*bounds),
-        DisplayItem::TransformedSvg {
-            bounds, transform, ..
-        } => {
-            let center = bounds.center();
-            let w = bounds.w * transform.scale.x.abs();
-            let h = bounds.h * transform.scale.y.abs();
-            Kind::Paint(Rect {
-                x: center.x + transform.translation.x - w * 0.5,
-                y: center.y + transform.translation.y - h * 0.5,
-                w,
-                h,
-            })
-        }
         other => match other.bounds() {
             Some(rect) => Kind::Paint(rect),
             None if is_group_close(other)

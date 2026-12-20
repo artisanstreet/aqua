@@ -1,34 +1,9 @@
 use std::sync::Arc;
 
-use aqua::render::vector::{gradient_axis, rotated_svg, rotation_steps, VectorCache};
+use aqua::render::vector::{gradient_axis, VectorCache};
 use aqua_core::geometry::Rect;
 use aqua_core::vector::{FillRule, PathCommand, PathPaint, VectorPath};
 use aqua_core::{BackgroundPaint, Hsla, Point, Transform2D};
-
-#[test]
-fn rotation_quantizes_to_whole_steps_and_wraps() {
-    assert_eq!(rotation_steps(0.0), 0);
-    assert_eq!(rotation_steps(std::f32::consts::TAU), 0);
-    assert_eq!(rotation_steps(std::f32::consts::FRAC_PI_2), 30);
-    assert_eq!(rotation_steps(-std::f32::consts::FRAC_PI_2), 90);
-    assert_eq!(rotation_steps(f32::NAN), 0);
-}
-
-#[test]
-fn rotated_svg_wraps_the_original_around_its_view_box_centre() {
-    let source = "<?xml version=\"1.0\"?><svg viewBox=\"0 0 16 8\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"4\" height=\"4\"/></svg>";
-    let wrapped = rotated_svg(source, 30);
-    assert!(wrapped.contains("rotate(90 8 4)"));
-    assert!(wrapped.contains("viewBox=\"0 0 16 8\""));
-    assert!(wrapped.contains("<rect"));
-    assert!(!wrapped.contains("<?xml"));
-}
-
-#[test]
-fn rotated_svg_falls_back_to_width_and_height() {
-    let wrapped = rotated_svg("<svg width=\"20px\" height=\"10\"></svg>", 60);
-    assert!(wrapped.contains("rotate(180 10 5)"));
-}
 
 #[test]
 fn gradient_axes_follow_css_angles() {
@@ -153,15 +128,6 @@ fn mixed_path_bounds_include_controls_and_scaled_arc_reach() {
             to: Point::new(49.5, 41.0),
         }
     );
-}
-
-#[test]
-fn svg_sources_are_shared_per_tint_and_rotation() {
-    let mut cache = VectorCache::default();
-    let svg: Arc<str> = "<svg viewBox=\"0 0 4 4\"></svg>".into();
-    let plain = cache.svg(&svg, None, 0);
-    assert_eq!(plain, cache.svg(&svg, None, 0));
-    assert_ne!(plain, cache.svg(&svg, None, 5));
 }
 
 #[test]
@@ -654,7 +620,7 @@ fn raw_vector_source_caches_bound_bytes_and_release_evicted_sources() {
     let source: Arc<str> =
         format!(r#"<svg viewBox="0 0 24 24"><!--{padding}--><path d="M 0 0 H 24 V 24 Z"/></svg>"#)
             .into();
-    let first = cache.svg(&source, None, 0);
+    let first = cache.svg(&source, None);
     let aqua_core::vector::VectorSource::Svg(svg) = &first else {
         unreachable!()
     };
@@ -666,7 +632,7 @@ fn raw_vector_source_caches_bound_bytes_and_release_evicted_sources() {
             r#"<svg viewBox="0 0 24 24"><!--{padding}{index}--><path d="M 0 0 H 24 V 24 Z"/></svg>"#
         )
         .into();
-        cache.svg(&source, None, 0);
+        cache.svg(&source, None);
         assert!(cache.source_cache_bytes() <= 24 << 20);
     }
     assert!(weak.upgrade().is_none());

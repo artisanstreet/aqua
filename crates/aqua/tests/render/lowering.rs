@@ -1367,3 +1367,288 @@ fn retained_uploads_share_opaque_pixels_and_recover_translucent_masks() {
     aqua_transport::Lowering::device_recovered(&mut lowering);
     upload(&mut lowering, &[0, 0, 0, 0, 120, 40, 5, 128]);
 }
+
+fn painted(frame: &Frame) -> usize {
+    frame
+        .pixels()
+        .filter(|pixel| pixel[0] > 128 && pixel[1] < 64)
+        .count()
+}
+
+#[test]
+fn content_under_a_collapsed_or_broken_transform_paints_nothing() {
+    for transform in [
+        Transform2D::scale(0.0, 0.0),
+        Transform2D::scale(1.0, 0.0),
+        Transform2D::translate(f32::NAN, 0.0),
+    ] {
+        for mut painter in painters() {
+            let frame = paint(
+                &mut painter,
+                vec![
+                    DisplayItem::PushTransform(transform),
+                    quad(rect(8.0, 8.0, 30.0, 20.0), CornerRadii::default()),
+                    DisplayItem::PushTransform(Transform2D::translate(2.0, 2.0)),
+                    quad(rect(30.0, 20.0, 20.0, 20.0), CornerRadii::default()),
+                    DisplayItem::PopTransform,
+                    DisplayItem::PopTransform,
+                ],
+            );
+            assert_eq!(painted(&frame), 0, "{}: {transform:?}", painter.label);
+            let after = paint(
+                &mut painter,
+                vec![
+                    DisplayItem::PushTransform(transform),
+                    quad(rect(8.0, 8.0, 30.0, 20.0), CornerRadii::default()),
+                    DisplayItem::PopTransform,
+                    quad(rect(40.0, 30.0, 10.0, 10.0), CornerRadii::default()),
+                ],
+            );
+            assert_eq!(painted(&after), 100, "{}: {transform:?}", painter.label);
+        }
+    }
+}
+
+fn checkers() -> Vec<DisplayItem> {
+    (0..8)
+        .flat_map(|column| {
+            (0..6).map(move |row| DisplayItem::Rect {
+                bounds: rect(column as f32 * 8.0, row as f32 * 8.0, 8.0, 8.0),
+                radius: 0.0,
+                fill: match (column + row) % 2 {
+                    0 => Oklch::from_srgb8(250, 250, 250, 1.0),
+                    _ => Oklch::from_srgb8(0, 0, 0, 1.0),
+                },
+                border_width: 0.0,
+                border_color: Oklch::TRANSPARENT,
+                shadow: None,
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn a_backdrop_blur_keeps_each_of_its_own_corner_radii() {
+    let glass = rect(8.0, 8.0, 48.0, 32.0);
+    for mut painter in painters() {
+        let mut items = checkers();
+        items.push(DisplayItem::BackdropBlurRounded {
+            bounds: glass,
+            radius: 6.0,
+            corners: CornerRadii {
+                top_left: 0.0,
+                top_right: 14.0,
+                bottom_right: 0.0,
+                bottom_left: 14.0,
+            },
+        });
+        let blurred = painter.paint(&scene_of(items), SIZE, 1.0);
+        let sharp = painter.paint(&scene_of(checkers()), SIZE, 1.0);
+        let changed = |x: usize, y: usize| blurred.pixel(x, y) != sharp.pixel(x, y);
+        assert!(changed(9, 9), "{}: square corner left sharp", painter.label);
+        assert!(
+            changed(54, 38),
+            "{}: square corner left sharp",
+            painter.label
+        );
+        assert!(!changed(54, 9), "{}: rounded corner blurred", painter.label);
+        assert!(!changed(9, 38), "{}: rounded corner blurred", painter.label);
+        assert_eq!(painter.report.approximated, 0, "{}", painter.label);
+    }
+}
+
+#[test]
+fn a_rotated_shader_is_painted_where_its_rotation_places_it() {
+    let lowered = |items: Vec<DisplayItem>| {
+        let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
+        let (commands, _, _) =
+            lowering.commands(&scene_of(items), SIZE, 2.0, aqua_protocol::Instant::ZERO);
+        commands
+            .into_iter()
+            .find_map(|command| match command {
+                aqua_graph::PaintCommand::PushCustomEffect { bounds, .. } => Some(bounds),
+                _ => None,
+            })
+            .expect("a shader pass")
+    };
+    let shader = DisplayItem::Shader {
+        bounds: rect(0.0, 0.0, 20.0, 10.0),
+        program: Arc::new(aqua_core::shader::FragmentShader {
+            name: "test.turned".into(),
+            compiled: None,
+            hlsl: "float4 shade() : SV_Target { return 1.0; }".into(),
+            entry: "shade".into(),
+            reference: None,
+        }),
+        parameters: Arc::from([0.0f32; 4]),
+        animated: false,
+    };
+    let turned = Transform2D::rotate(0.3).then(Transform2D::translate(30.0, 12.0));
+    let bounds = lowered(vec![
+        DisplayItem::PushTransform(turned),
+        shader,
+        DisplayItem::PopTransform,
+    ]);
+    let expected = rect(0.0, 0.0, 20.0, 10.0)
+        .transform(turned)
+        .transform(Transform2D::scale(2.0, 2.0));
+    assert!(
+        (bounds.x - expected.x).abs() <= 1.0
+            && (bounds.y - expected.y).abs() <= 1.0
+            && (bounds.right() - expected.right()).abs() <= 1.0
+            && (bounds.bottom() - expected.bottom()).abs() <= 1.0,
+        "{bounds:?} vs {expected:?}"
+    );
+}
+
+const ARROW: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\"><rect x=\"0\" y=\"0\" width=\"20\" height=\"20\" fill=\"#ffffff\"/></svg>";
+
+fn turned_svg(radians: f32) -> DisplayItem {
+    DisplayItem::TransformedSvg {
+        bounds: rect(22.0, 14.0, 20.0, 20.0),
+        source: Arc::from(ARROW),
+        tint: Hsla {
+            h: 0.0,
+            s: 1.0,
+            l: 0.5,
+            a: 1.0,
+        },
+        opacity: 1.0,
+        transform: aqua_core::scene::SvgTransform {
+            scale: Point::new(1.0, 1.0),
+            translation: Point::ZERO,
+            rotation_radians: radians,
+        },
+    }
+}
+
+#[test]
+fn a_rotated_svg_turns_smoothly_and_keeps_its_corners() {
+    for mut painter in painters() {
+        let square = paint(&mut painter, vec![turned_svg(0.0)]);
+        let diamond = paint(&mut painter, vec![turned_svg(std::f32::consts::FRAC_PI_4)]);
+        let nudged = paint(
+            &mut painter,
+            vec![turned_svg(std::f32::consts::FRAC_PI_4 + 0.01)],
+        );
+        let area = |frame: &Frame| painted(frame) as f32;
+        assert!(
+            (area(&diamond) - area(&square)).abs() < area(&square) * 0.12,
+            "{}: {} vs {}",
+            painter.label,
+            area(&diamond),
+            area(&square)
+        );
+        assert!(
+            painted(&diamond) > 0 && diamond.pixel(32, 24)[0] > 128,
+            "{}",
+            painter.label
+        );
+        assert!(
+            diamond.pixel(32, 11)[0] > 128,
+            "{}: tip clipped",
+            painter.label
+        );
+        assert_ne!(diamond.rgba8, nudged.rgba8, "{}", painter.label);
+    }
+}
+
+#[test]
+fn a_tinted_path_under_a_rotation_is_painted_turned() {
+    let bar = VectorPath {
+        commands_local: vec![
+            PathCommand::Move(Point::new(0.0, 0.0)),
+            PathCommand::Line(Point::new(40.0, 0.0)),
+            PathCommand::Line(Point::new(40.0, 6.0)),
+            PathCommand::Line(Point::new(0.0, 6.0)),
+            PathCommand::Close,
+        ],
+        origin_window_logical: Point::new(12.0, 21.0),
+        element_transform: Transform2D::IDENTITY,
+        style: PathPaint::Fill {
+            rule: FillRule::NonZero,
+        },
+        background: BackgroundPaint::Solid(Hsla {
+            h: 0.0,
+            s: 1.0,
+            l: 0.5,
+            a: 1.0,
+        }),
+    };
+    for mut painter in painters() {
+        let frame = paint(
+            &mut painter,
+            vec![
+                DisplayItem::PushTransform(Transform2D::rotate_about(
+                    Point::new(32.0, 24.0),
+                    std::f32::consts::FRAC_PI_2,
+                )),
+                DisplayItem::VectorPath {
+                    transformed_window_logical_bounds: rect(12.0, 21.0, 40.0, 6.0),
+                    path: Arc::new(bar.clone()),
+                },
+                DisplayItem::PopTransform,
+            ],
+        );
+        let red = |x: usize, y: usize| {
+            let pixel = frame.pixel(x, y);
+            pixel[0] > 128 && pixel[1] < 64
+        };
+        assert!(
+            red(32, 8) && red(32, 40),
+            "{}: the turned bar",
+            painter.label
+        );
+        assert!(
+            !red(16, 24) && !red(48, 24),
+            "{}: the unturned bar",
+            painter.label
+        );
+    }
+}
+
+#[test]
+fn a_rotated_svg_reports_the_area_it_covers() {
+    let item = turned_svg(std::f32::consts::FRAC_PI_4);
+    let covered = item.bounds().expect("an svg has bounds");
+    let half = 10.0 * std::f32::consts::SQRT_2;
+    assert!((covered.w - 2.0 * half).abs() < 0.01, "{covered:?}");
+    assert!((covered.x - (32.0 - half)).abs() < 0.01, "{covered:?}");
+}
+
+#[test]
+fn a_path_clip_that_yields_no_outline_hides_its_content_and_says_so() {
+    let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
+    let path = VectorPath {
+        commands_local: Vec::new(),
+        origin_window_logical: Point::ZERO,
+        element_transform: Transform2D::IDENTITY,
+        style: PathPaint::Fill {
+            rule: FillRule::NonZero,
+        },
+        background: BackgroundPaint::Solid(Hsla {
+            h: 0.0,
+            s: 1.0,
+            l: 0.5,
+            a: 1.0,
+        }),
+    };
+    let scene = scene_of(vec![
+        DisplayItem::PushPathClip {
+            bounds: rect(4.0, 4.0, 30.0, 30.0),
+            path: Arc::new(path),
+        },
+        quad(rect(4.0, 4.0, 30.0, 30.0), CornerRadii::default()),
+        DisplayItem::PopClip,
+    ]);
+    let (commands, _, report) = lowering.commands(&scene, SIZE, 1.0, aqua_protocol::Instant::ZERO);
+    let plan =
+        aqua_graph::plan_paint(aqua_graph::Extent::new(64, 48), Oklch::BLACK, &commands).unwrap();
+    let mut backend = aqua_gpu_ref::RefBackend::new();
+    let frame = aqua_gpu_ref::conformance::render(&mut backend, &plan).unwrap();
+    assert!(
+        frame.rgba8.chunks(4).all(|pixel| pixel[0] < 64),
+        "content showed through a failed path clip"
+    );
+    assert!(report.unsupported() > 0);
+}

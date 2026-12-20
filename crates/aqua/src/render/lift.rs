@@ -360,9 +360,6 @@ pub(super) fn painted_bounds_of(
             );
             Some(ink(run.id).map_or(origin, |extent| extent.placed(*at)))
         }
-        DisplayItem::SvgMask { bounds, .. } | DisplayItem::TransformedSvg { bounds, .. } => {
-            Some(*bounds)
-        }
         DisplayItem::PushClip { .. }
         | DisplayItem::PushRoundedClip { .. }
         | DisplayItem::PushPathClip { .. }

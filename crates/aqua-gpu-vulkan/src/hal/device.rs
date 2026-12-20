@@ -443,8 +443,12 @@ impl Device {
         self.submitted.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    pub(crate) fn next_serial(&self) -> u64 {
+        self.submitted.load(Ordering::SeqCst) + 1
+    }
+
     pub(crate) fn retire(&self, garbage: Garbage) {
-        let serial = self.submitted.load(Ordering::SeqCst) + 1;
+        let serial = self.next_serial();
         self.graveyard
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

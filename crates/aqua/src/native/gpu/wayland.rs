@@ -298,6 +298,13 @@ impl WindowDevice {
         }
     }
 
+    pub(super) fn settle_surface(&mut self, _: SurfaceId) -> bool {
+        match &mut self.0 {
+            Renderer::Direct(_) => false,
+            Renderer::Vulkan(gpu) => gpu.handle.settle_surface(gpu.surface),
+        }
+    }
+
     pub(super) fn release_idle(&mut self) {
         match &mut self.0 {
             Renderer::Direct(direct) => {

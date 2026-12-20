@@ -1,5 +1,6 @@
 pub mod damage;
 pub mod pacing;
+pub mod sizing;
 
 #[cfg(target_os = "linux")]
 mod backend;

@@ -29,7 +29,8 @@ pub struct PacerError {
 }
 
 pub trait SurfacePacer {
-    fn before_present(&mut self, buffer: Extent);
+    fn crops(&self) -> bool;
+    fn before_present(&mut self, buffer: Extent, content: Extent);
     fn wait_ready(&mut self, timeout: Duration) -> Result<FrameWait, PacerError>;
     fn take_presented(&mut self) -> Vec<Presentation>;
     fn refresh(&self) -> Option<Duration>;

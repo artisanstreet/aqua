@@ -1,5 +1,6 @@
 mod damage;
 mod pacing;
+mod sizing;
 
 #[cfg(target_os = "linux")]
 mod occlusion;

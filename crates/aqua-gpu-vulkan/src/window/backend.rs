@@ -83,6 +83,7 @@ pub struct MemoryBreakdown {
     pub transient_heap_bytes: u64,
     pub frame_upload_bytes: u64,
     pub atlas_resident_bytes: u64,
+    pub surface_mirror_bytes: u64,
     pub local_usage: u64,
     pub local_budget: u64,
 }
@@ -93,6 +94,7 @@ impl MemoryBreakdown {
             + self.transient_heap_bytes
             + self.frame_upload_bytes
             + self.atlas_resident_bytes
+            + self.surface_mirror_bytes
     }
 
     pub fn unattributed(&self) -> u64 {
@@ -545,6 +547,7 @@ impl WindowBackend {
             transient_heap_bytes: self.gpu.renderer.transient_bytes(),
             frame_upload_bytes: self.gpu.frames.ring_bytes(),
             atlas_resident_bytes: textures.resident_bytes + textures.pooled_bytes,
+            surface_mirror_bytes: self.gpu.renderer.mirror_bytes(),
             local_usage: local.map_or(0, |local| local.usage),
             local_budget: local.map_or(0, |local| local.budget),
         }

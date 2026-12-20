@@ -1,5 +1,6 @@
 use crate::layout::{CaretAffinity, CaretPosition};
 use crate::model::TextModel;
+use crate::navigation::WordBehavior;
 use crate::selection::Selection;
 use crate::style::LineMode;
 
@@ -54,6 +55,7 @@ pub struct TextEditor {
     merge_typing: bool,
     vertical_column: Option<usize>,
     caret_affinity: CaretAffinity,
+    conventions: aqua_core::EditingConventions,
 }
 
 impl TextEditor {
@@ -70,7 +72,20 @@ impl TextEditor {
             merge_typing: false,
             vertical_column: None,
             caret_affinity: CaretAffinity::Downstream,
+            conventions: aqua_core::EditingConventions::default(),
         }
+    }
+
+    pub fn conventions(&self) -> aqua_core::EditingConventions {
+        self.conventions
+    }
+
+    pub fn set_conventions(&mut self, conventions: aqua_core::EditingConventions) {
+        self.conventions = conventions;
+    }
+
+    fn word_behavior(&self) -> WordBehavior {
+        WordBehavior::for_conventions(self.conventions)
     }
 
     pub fn with_text(text: &str, line_mode: LineMode) -> Self {
@@ -374,7 +389,9 @@ impl TextEditor {
 
     pub fn move_word_right(&mut self, extend: bool) {
         self.cancel_composition();
-        let p = self.model.next_word(self.selection.caret);
+        let p = self
+            .model
+            .next_word(self.selection.caret, self.word_behavior());
         self.move_caret_to(p, extend);
     }
 
@@ -416,7 +433,7 @@ impl TextEditor {
             if backward {
                 editor.model.prev_word(at)
             } else {
-                editor.model.next_word(at)
+                editor.model.next_word(at, editor.word_behavior())
             }
         })
     }

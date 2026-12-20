@@ -21,6 +21,14 @@ impl WordBehavior {
     pub const fn platform() -> Self {
         Self::SkipSpaces
     }
+
+    #[must_use]
+    pub const fn for_conventions(conventions: aqua_core::EditingConventions) -> Self {
+        match conventions {
+            aqua_core::EditingConventions::Mac => Self::StopAtWordEnd,
+            aqua_core::EditingConventions::Pc => Self::SkipSpaces,
+        }
+    }
 }
 
 const fn is_line_break(character: char) -> bool {

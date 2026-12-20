@@ -124,9 +124,20 @@ fn option_left_moves_by_word_under_mac_conventions() {
     assert!(field.press(named(NamedKey::Left), OPTION));
     assert_eq!(field.selection(), (6, 6));
     assert!(field.press(named(NamedKey::Right), OPTION.union(Modifiers::SHIFT)));
-    assert_eq!(field.selection(), (6, 12));
+    assert_eq!(field.selection(), (6, 11));
     assert!(!field.press(named(NamedKey::Left), CONTROL));
-    assert_eq!(field.selection(), (6, 12));
+    assert_eq!(field.selection(), (6, 11));
+}
+
+#[test]
+fn option_right_stops_at_word_ends_under_mac_conventions() {
+    let mut field = Field::new(EditingConventions::Mac, "hello brave world", 0);
+    assert!(field.press(named(NamedKey::Right), OPTION));
+    assert_eq!(field.selection(), (5, 5));
+    assert!(field.press(named(NamedKey::Right), OPTION));
+    assert_eq!(field.selection(), (11, 11));
+    assert!(field.press(named(NamedKey::Delete), OPTION));
+    assert_eq!(field.text(), "hello brave");
 }
 
 #[test]

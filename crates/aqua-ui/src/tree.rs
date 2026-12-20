@@ -4561,6 +4561,7 @@ impl UiTree {
         id: NodeId,
         edit: impl FnOnce(&mut TextEditor) -> R,
     ) -> Option<R> {
+        let conventions = self.editing;
         let (result, content_changed) = {
             let record = self.nodes.get_mut(id.raw())?;
             let NodeKind::Text(text) = &mut record.kind else {
@@ -4569,6 +4570,7 @@ impl UiTree {
             let TextBacking::Editable(editor) = &mut text.backing else {
                 return None;
             };
+            editor.set_conventions(conventions);
             let revision = editor.revision();
             let composing = editor.is_composing();
             let result = edit(editor);

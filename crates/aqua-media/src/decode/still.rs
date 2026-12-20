@@ -8,8 +8,14 @@ use super::color::{ColorSpace, Conversion, SourceColor};
 use super::{truncate, DecodedImage, MediaError, MAX_IMAGE_DIM};
 
 pub const MAX_SOURCE_DIM: u32 = 65_535;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub const MAX_SOURCE_PIXELS: u64 = 128 * 1024 * 1024;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub const MAX_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub const MAX_DETAIL_PIXELS: u64 = 32 * 1024 * 1024;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub const MAX_DETAIL_PIXELS: u64 = 8 * 1024 * 1024;
 
 const SERIAL_PIXELS: u64 = 32 * 1024 * 1024;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]

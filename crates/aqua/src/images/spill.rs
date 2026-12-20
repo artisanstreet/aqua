@@ -48,6 +48,8 @@ impl Default for SpillConfig {
 }
 
 pub(super) struct Arena {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    id: u64,
     dir: PathBuf,
     budget: u64,
     file: OnceLock<File>,
@@ -79,7 +81,11 @@ pub(super) struct ArenaUse {
 
 impl Arena {
     pub(super) fn new(dir: PathBuf, budget: u64) -> Arc<Self> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        static NEXT_ARENA: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         Arc::new(Self {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            id: NEXT_ARENA.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             dir,
             budget,
             file: OnceLock::new(),
@@ -87,6 +93,7 @@ impl Arena {
         })
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub(super) fn open(&self) -> Result<&File, SpillFailure> {
         if let Some(file) = self.file.get() {
             return Ok(file);
@@ -134,6 +141,7 @@ impl Arena {
         std::mem::take(&mut self.space().freed)
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn wrote(&self, end: u64) {
         let mut space = self.space();
         space.file_len = space.file_len.max(end);
@@ -176,6 +184,8 @@ impl Arena {
     }
 
     fn free(&self, offset: u64, len: u64) {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        aqua_media::blob::forget((self.id, offset));
         let mut space = self.space();
         space.used -= len;
         space.freed = true;
@@ -226,6 +236,20 @@ impl Extent {
 }
 
 impl Place {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    fn write(&self, bytes: &[u8]) -> Result<(), SpillFailure> {
+        aqua_media::blob::keep((self.arena.id, self.offset), bytes)
+            .map_err(|error| SpillFailure::new(SpillStep::Write, &error))
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    async fn read(&self) -> std::io::Result<Arc<[u8]>> {
+        aqua_media::blob::read((self.arena.id, self.offset))
+            .await
+            .map(Arc::from)
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn write(&self, bytes: &[u8]) -> Result<(), SpillFailure> {
         let file = self.arena.open()?;
         let written = write_at(file, bytes, self.offset);
@@ -233,6 +257,7 @@ impl Place {
         written.map_err(|error| SpillFailure::new(SpillStep::Write, &error))
     }
 
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     fn read(&self) -> std::io::Result<Arc<[u8]>> {
         let len = usize::try_from(self.len).expect("invariant: an extent holds an in-memory file");
         let file = self
@@ -291,6 +316,11 @@ fn read_at(file: &File, mut bytes: &mut [u8], mut offset: u64) -> std::io::Resul
 pub(super) struct Encoded {
     pending_bytes: usize,
     storage: Mutex<Storage>,
+}
+
+enum Location {
+    Memory(Input),
+    Spilled(Place),
 }
 
 enum Storage {
@@ -395,18 +425,37 @@ impl Encoded {
         written.map(|()| *storage = Storage::Spilled(extent))
     }
 
-    pub(super) fn read(&self) -> Result<Input, SpillFailure> {
-        let place = match &*self.storage() {
-            Storage::File(file) => return Ok(Input::File(Arc::clone(file))),
+    fn location(&self) -> Location {
+        match &*self.storage() {
+            Storage::File(file) => Location::Memory(Input::File(Arc::clone(file))),
             Storage::Held(bytes) | Storage::Spilling { bytes, .. } => {
-                return Ok(Input::Resident(Arc::clone(bytes)))
+                Location::Memory(Input::Resident(Arc::clone(bytes)))
             }
-            Storage::Spilled(extent) => extent.place(),
-        };
-        place
-            .read()
-            .map(Input::Resident)
-            .map_err(|error| SpillFailure::new(SpillStep::Read, &error))
+            Storage::Spilled(extent) => Location::Spilled(extent.place()),
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(super) fn read(&self) -> Result<Input, SpillFailure> {
+        match self.location() {
+            Location::Memory(input) => Ok(input),
+            Location::Spilled(place) => place
+                .read()
+                .map(Input::Resident)
+                .map_err(|error| SpillFailure::new(SpillStep::Read, &error)),
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub(super) async fn read(&self) -> Result<Input, SpillFailure> {
+        match self.location() {
+            Location::Memory(input) => Ok(input),
+            Location::Spilled(place) => place
+                .read()
+                .await
+                .map(Input::Resident)
+                .map_err(|error| SpillFailure::new(SpillStep::Read, &error)),
+        }
     }
 }
 
@@ -444,19 +493,9 @@ fn create(dir: &std::path::Path) -> std::io::Result<File> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, all(target_arch = "wasm32", target_os = "unknown"))))]
 fn create(dir: &std::path::Path) -> std::io::Result<File> {
     tempfile::tempfile_in(dir)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn write_at(_file: &File, _bytes: &[u8], _offset: u64) -> std::io::Result<()> {
-    Err(std::io::ErrorKind::Unsupported.into())
-}
-
-#[cfg(not(any(unix, windows)))]
-fn read_at(_file: &File, _bytes: &mut [u8], _offset: u64) -> std::io::Result<()> {
-    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

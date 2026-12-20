@@ -353,6 +353,7 @@ struct State {
 enum SpillerPhase {
     Idle,
     Running,
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     Waiting(std::thread::Thread),
     Backoff { until: web_time::Instant },
 }
@@ -368,6 +369,7 @@ struct Spiller {
 
 impl Drop for Spiller {
     fn drop(&mut self) {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         if let SpillerPhase::Waiting(thread) = &self.phase {
             thread.unpark();
         }
@@ -581,7 +583,7 @@ impl ImageAssets {
                 wake: Some(wake),
                 fonts: None,
                 spiller: Spiller {
-                    arena: spill::Arena::new(spill.dir, spill_capacity(budget.spilled_bytes)),
+                    arena: spill::Arena::new(spill.dir, budget.spilled_bytes),
                     retry_after: spill.retry_after,
                     queue: VecDeque::new(),
                     phase: SpillerPhase::Idle,
@@ -820,6 +822,7 @@ impl ImageAssets {
     fn spill_offscreen(&self, keep: &std::collections::HashSet<ImageId>) {
         let mut state = lock(&self.state);
         match state.spiller.phase {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             SpillerPhase::Waiting(_) => return,
             SpillerPhase::Backoff { until } if web_time::Instant::now() < until => return,
             SpillerPhase::Backoff { .. } => state.spiller.phase = SpillerPhase::Idle,
@@ -1037,13 +1040,6 @@ fn decode_failure(error: MediaError) -> ImageAssetError {
     }
 }
 
-fn spill_capacity(budget: u64) -> u64 {
-    match cfg!(any(unix, windows)) {
-        true => budget,
-        false => 0,
-    }
-}
-
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn_worker(shared: &Arc<Mutex<State>>) {
     let weak = Arc::downgrade(shared);
@@ -1094,11 +1090,29 @@ fn next_job(weak: &Weak<Mutex<State>>) -> Option<NextJob> {
     })
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn job_input(weak: &Weak<Mutex<State>>, next: NextJob) -> Option<(NextJob, Input)> {
     let loaded = match &next.job.load {
         Load::Ready(input) => Ok(input.clone()),
         Load::Disk => next.job.encoded.read(),
     };
+    accept(weak, next, loaded)
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn job_input(weak: &Weak<Mutex<State>>, next: NextJob) -> Option<(NextJob, Input)> {
+    let loaded = match &next.job.load {
+        Load::Ready(input) => Ok(input.clone()),
+        Load::Disk => next.job.encoded.read().await,
+    };
+    accept(weak, next, loaded)
+}
+
+fn accept(
+    weak: &Weak<Mutex<State>>,
+    next: NextJob,
+    loaded: Result<Input, SpillFailure>,
+) -> Option<(NextJob, Input)> {
     match loaded {
         Ok(input) => {
             #[cfg(test)]
@@ -1180,7 +1194,7 @@ async fn browser_worker(weak: Weak<Mutex<State>>) {
             );
             continue;
         }
-        let Some((next, input)) = job_input(&weak, next) else {
+        let Some((next, input)) = job_input(&weak, next).await else {
             continue;
         };
         let result = decode_in_browser(input, &next).await;
@@ -1329,6 +1343,7 @@ fn decode_input(
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn_spiller(shared: &Arc<Mutex<State>>) {
     let weak = Arc::downgrade(shared);
     let spiller = std::thread::Builder::new()
@@ -1422,6 +1437,52 @@ fn spawn_spiller(shared: &Arc<Mutex<State>>) {
         state.spiller.phase = SpillerPhase::Backoff {
             until: web_time::Instant::now() + state.spiller.retry_after,
         };
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn spawn_spiller(shared: &Arc<Mutex<State>>) {
+    wasm_bindgen_futures::spawn_local(browser_spiller(Arc::downgrade(shared)));
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn browser_spiller(weak: Weak<Mutex<State>>) {
+    loop {
+        let yielded = aqua_media::decode::browser::yield_now().await;
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        let spilled = match yielded {
+            Err(error) => Err(SpillFailure::new(
+                SpillStep::Thread,
+                &std::io::Error::other(error.to_string()),
+            )),
+            Ok(()) => {
+                let next = lock(&shared).spiller.queue.pop_front();
+                let Some(next) = next else {
+                    let wake = {
+                        let mut state = lock(&shared);
+                        state.spiller.phase = SpillerPhase::Idle;
+                        let freed = state.spiller.arena.take_freed();
+                        freed.then(|| state.wake.clone()).flatten()
+                    };
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                    return;
+                };
+                next.upgrade().map_or(Ok(()), |encoded| encoded.finish_spill())
+            }
+        };
+        if let Err(failure) = spilled {
+            let mut state = lock(&shared);
+            state.spiller.record(failure);
+            state.spiller.abandon_queue();
+            state.spiller.phase = SpillerPhase::Backoff {
+                until: web_time::Instant::now() + state.spiller.retry_after,
+            };
+            return;
+        }
     }
 }
 

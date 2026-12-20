@@ -14,7 +14,10 @@ use aqua_core::id::{ImageId, RawId};
 use aqua_core::scene::LAYER_MAX_GENERATION;
 
 pub const MAX_IMAGE_DIM: u32 = 8192;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 pub const MAX_SVG_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_SVG_NODES: usize = 100_000;
 

@@ -1,0 +1,101 @@
+use aqua_graph::Extent;
+use aqua_protocol::{GpuError, SurfaceId, SurfacePixels};
+
+use crate::{copy, size, WebGpu};
+
+const ROW_ALIGNMENT: u32 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+
+#[derive(Clone, Copy)]
+enum Order {
+    Rgba,
+    Bgra,
+}
+
+impl Order {
+    fn of(format: wgpu::TextureFormat) -> Result<Self, GpuError> {
+        match format {
+            wgpu::TextureFormat::Rgba8Unorm => Ok(Self::Rgba),
+            wgpu::TextureFormat::Bgra8Unorm => Ok(Self::Bgra),
+            _ => Err(GpuError::Unsupported(
+                "WebGPU readback of a surface that is not 8-bit RGBA or BGRA",
+            )),
+        }
+    }
+
+    fn rgba8(self, [first, green, third, alpha]: [u8; 4]) -> [u8; 4] {
+        match self {
+            Self::Rgba => [first, green, third, alpha],
+            Self::Bgra => [third, green, first, alpha],
+        }
+    }
+}
+
+impl WebGpu {
+    pub async fn read_pixels(&mut self, surface: SurfaceId) -> Result<SurfacePixels, GpuError> {
+        self.healthy()?;
+        let image = self
+            .surfaces
+            .get(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        let order = Order::of(image.format)?;
+        let extent = image.extent;
+        let texture = image.texture.clone();
+        let row = (extent.width * 4).next_multiple_of(ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Aqua WebGPU readback"),
+            size: u64::from(row) * u64::from(extent.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            copy(&texture, [0, 0]),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: Some(extent.height),
+                },
+            },
+            size(extent),
+        );
+        self.queue.submit([encoder.finish()]);
+        let (sender, receiver) = async_channel::bounded(1);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |mapped| {
+                match sender.try_send(mapped) {
+                    Ok(()) | Err(async_channel::TrySendError::Closed(_)) => {}
+                    Err(async_channel::TrySendError::Full(_)) => {
+                        unreachable!("a readback channel carries its only mapping")
+                    }
+                }
+            });
+        receiver
+            .recv()
+            .await
+            .expect("invariant: wgpu settles every buffer mapping it accepts")
+            .map_err(|error| {
+                GpuError::DeviceFailure(format!(
+                    "map WebGPU readback of surface {}: {error}",
+                    surface.0
+                ))
+            })?;
+        let rgba8 = unpack(&buffer.slice(..).get_mapped_range(), extent, row, order);
+        buffer.unmap();
+        Ok(SurfacePixels { extent, rgba8 })
+    }
+}
+
+fn unpack(mapped: &[u8], extent: Extent, row: u32, order: Order) -> Vec<u8> {
+    let width = extent.width as usize;
+    mapped
+        .chunks_exact(row as usize)
+        .take(extent.height as usize)
+        .flat_map(|line| {
+            let (texels, _) = line[..width * 4].as_chunks::<4>();
+            texels.iter().flat_map(move |texel| order.rgba8(*texel))
+        })
+        .collect()
+}

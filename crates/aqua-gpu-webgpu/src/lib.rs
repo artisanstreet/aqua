@@ -3,6 +3,7 @@
 mod frame;
 mod packing;
 mod pipelines;
+mod readback;
 
 use std::collections::HashMap;
 use std::sync::{
@@ -13,7 +14,8 @@ use std::sync::{
 use aqua_graph::{Extent, FramePlan, TextureFormat, TextureHandle};
 use aqua_protocol::{
     FeatureTier, Features, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError,
-    PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfaceTarget, TextureOp, UploadBatch,
+    GpuReadback, PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfacePixels,
+    SurfaceTarget, TextureOp, UploadBatch,
 };
 use web_sys::HtmlCanvasElement;
 use web_time::Instant;
@@ -376,5 +378,16 @@ fn copy(texture: &wgpu::Texture, origin: [u32; 2]) -> wgpu::TexelCopyTextureInfo
             z: 0,
         },
         aspect: wgpu::TextureAspect::All,
+    }
+}
+
+impl GpuReadback for WebGpu {
+    fn read_surface(&mut self, surface: SurfaceId) -> Result<SurfacePixels, GpuError> {
+        self.surfaces
+            .get(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        Err(GpuError::Unsupported(
+            "blocking readback in the browser; await WebGpu::read_pixels instead",
+        ))
     }
 }

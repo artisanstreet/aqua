@@ -11,7 +11,14 @@ aqua-core = { path = "../aqua-core" }
 aqua-graph = { path = "../aqua-graph" }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-shaders = { path = "../aqua-shaders" }
+async-channel = "2"
 bytemuck = "1"
 web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
 web-time = "1.1"
 wgpu = { version = "29.0.4", default-features = false, features = ["std", "webgpu", "wgsl", "fragile-send-sync-non-atomic-wasm"] }
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+aqua-gpu-ref = { path = "../aqua-gpu-ref" }
+wasm-bindgen = "0.2"
+wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = ["Document", "Element", "HtmlCanvasElement", "Node", "Window"] }

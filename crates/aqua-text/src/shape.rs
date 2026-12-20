@@ -155,6 +155,7 @@ pub(crate) struct ShapedRun {
     pub entry: Option<Arc<FontEntry>>,
     pub size_px: f32,
     pub line_height: f32,
+    pub cap_height: f32,
     pub glyphs: Vec<RunGlyph>,
 }
 
@@ -220,6 +221,7 @@ pub(crate) struct ShapedParagraph {
     pub empty_line_height: f32,
     pub empty_ascent: f32,
     pub empty_descent: f32,
+    pub empty_cap_height: f32,
     pub breaks: std::sync::OnceLock<Vec<usize>>,
 }
 
@@ -479,10 +481,17 @@ pub(crate) fn shape_paragraph(
                 tab,
             ));
         }
+        let cap_height = match piece.fallback {
+            true => fonts.primary(&span.style).unwrap_or_else(|| entry.clone()),
+            false => entry.clone(),
+        }
+        .cap_height_em()
+            * size_px;
         runs.push(ShapedRun {
             entry: Some(entry),
             size_px,
             line_height,
+            cap_height,
             glyphs: run_glyphs,
         });
     }
@@ -497,16 +506,20 @@ pub(crate) fn shape_paragraph(
             )
         },
     );
-    let (empty_ascent, empty_descent) = context
+    let (empty_ascent, empty_descent, empty_cap_height) = context
         .spans
         .get(empty_span)
         .and_then(|span| {
             fonts.primary(&span.style).map(|entry| {
                 let size = (span.style.size_px * context.scale).max(1.0);
-                (entry.ascent_em() * size, entry.descent_em() * size)
+                (
+                    entry.ascent_em() * size,
+                    entry.descent_em() * size,
+                    entry.cap_height_em() * size,
+                )
             })
         })
-        .unwrap_or((0.0, 0.0));
+        .unwrap_or((0.0, 0.0, 0.0));
     clusters.shrink_to_fit();
     runs.shrink_to_fit();
     ShapedParagraph {
@@ -518,6 +531,7 @@ pub(crate) fn shape_paragraph(
         empty_line_height,
         empty_ascent,
         empty_descent,
+        empty_cap_height,
         breaks: std::sync::OnceLock::new(),
     }
 }

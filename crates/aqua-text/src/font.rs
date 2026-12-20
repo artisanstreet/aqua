@@ -189,6 +189,7 @@ pub struct FontEntry {
     units_per_em: f32,
     ascent: f32,
     descent: f32,
+    cap_height: f32,
     max_width: f32,
     space: f32,
     color: bool,
@@ -292,6 +293,7 @@ impl FontEntry {
             units_per_em,
             ascent: metrics.ascent / units_per_em,
             descent: -metrics.descent / units_per_em,
+            cap_height: metrics.cap_height.unwrap_or(metrics.ascent) / units_per_em,
             max_width: metrics.max_width.unwrap_or(0.0) / units_per_em,
             space,
             color,
@@ -346,6 +348,10 @@ impl FontEntry {
 
     pub fn descent_em(&self) -> f32 {
         self.descent
+    }
+
+    pub fn cap_height_em(&self) -> f32 {
+        self.cap_height
     }
 
     pub fn max_width_em(&self) -> f32 {

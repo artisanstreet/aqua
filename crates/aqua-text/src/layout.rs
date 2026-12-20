@@ -44,6 +44,7 @@ pub struct LaidLine {
     pub y_top: f32,
     pub height: f32,
     pub baseline_y: f32,
+    pub cap_height: f32,
     pub width: f32,
     pub rtl: bool,
     pub glyphs: Vec<LaidGlyph>,
@@ -175,6 +176,7 @@ struct PendingLine {
     height: f32,
     ascent: f32,
     descent: f32,
+    cap_height: f32,
 }
 
 #[derive(Clone, PartialEq)]
@@ -227,12 +229,13 @@ fn place_paragraph(
         .enumerate()
         .map(|(index, range)| {
             let placed = lines::place_line(paragraph, range, index == last);
-            let (height, ascent, descent) = line_metrics(paragraph, &placed.clusters);
+            let (height, ascent, descent, cap_height) = line_metrics(paragraph, &placed.clusters);
             PendingLine {
                 placed,
                 height,
                 ascent,
                 descent,
+                cap_height,
             }
         })
         .collect();
@@ -334,6 +337,7 @@ fn finish_paragraph_into(
             y_top,
             height: line.height,
             baseline_y,
+            cap_height: line.cap_height,
             width: placed.content_width,
             rtl: placed.rtl,
             glyphs,
@@ -423,26 +427,32 @@ fn span_colors(spans: &[StyledSpan]) -> SpanColors {
     SpanColors { ends, colors }
 }
 
-fn line_metrics(paragraph: &ShapedParagraph, range: &std::ops::Range<usize>) -> (f32, f32, f32) {
+fn line_metrics(
+    paragraph: &ShapedParagraph,
+    range: &std::ops::Range<usize>,
+) -> (f32, f32, f32, f32) {
     if range.is_empty() {
         return (
             paragraph.empty_line_height,
             paragraph.empty_ascent,
             paragraph.empty_descent,
+            paragraph.empty_cap_height,
         );
     }
     let mut height = 0.0f32;
     let mut ascent = 0.0f32;
     let mut descent = 0.0f32;
+    let mut cap_height = 0.0f32;
     for cluster in &paragraph.clusters[range.clone()] {
         let run = &paragraph.runs[cluster.run()];
         height = height.max(run.line_height);
+        cap_height = cap_height.max(run.cap_height);
         if let Some(entry) = &run.entry {
             ascent = ascent.max(entry.ascent_em() * run.size_px);
             descent = descent.max(entry.descent_em() * run.size_px);
         }
     }
-    (height, ascent, descent)
+    (height, ascent, descent, cap_height)
 }
 
 pub(crate) fn paragraph_ranges(display: &str) -> Vec<std::ops::Range<usize>> {
@@ -1113,25 +1123,33 @@ impl TextLayout {
         })
     }
 
+    pub fn caret_line(&self, position: CaretPosition) -> Option<&LaidLine> {
+        let laid = self.cached.as_ref()?;
+        let byte = self.to_display(position.byte);
+        match position.affinity {
+            CaretAffinity::Upstream => laid
+                .lines
+                .iter()
+                .find(|line| byte >= line.display_range.start && byte <= line.display_range.end),
+            CaretAffinity::Downstream => laid
+                .lines
+                .iter()
+                .rev()
+                .find(|line| byte >= line.display_range.start && byte <= line.display_range.end),
+        }
+        .or_else(|| {
+            laid.lines
+                .iter()
+                .rev()
+                .find(|line| byte >= line.display_range.start)
+        })
+        .or_else(|| laid.lines.first())
+    }
+
     pub fn caret_position(&self, position: CaretPosition) -> Option<CaretRect> {
         let laid = self.cached.as_ref()?;
         let byte = self.to_display(position.byte);
-        let line =
-            match position.affinity {
-                CaretAffinity::Upstream => laid.lines.iter().find(|line| {
-                    byte >= line.display_range.start && byte <= line.display_range.end
-                }),
-                CaretAffinity::Downstream => laid.lines.iter().rev().find(|line| {
-                    byte >= line.display_range.start && byte <= line.display_range.end
-                }),
-            }
-            .or_else(|| {
-                laid.lines
-                    .iter()
-                    .rev()
-                    .find(|line| byte >= line.display_range.start)
-            })
-            .or_else(|| laid.lines.first())?;
+        let line = self.caret_line(position)?;
         let preferred = line.glyphs.iter().find(|glyph| match position.affinity {
             CaretAffinity::Upstream => glyph.display_byte_end == byte,
             CaretAffinity::Downstream => glyph.display_byte_start == byte,
@@ -1916,6 +1934,7 @@ fn pixel_wrapped_lines(lines: Vec<LaidLine>, text: &str, width: f32) -> Vec<Laid
                 y_top: line.y_top + offset,
                 height: line.height,
                 baseline_y: line.baseline_y + offset,
+                cap_height: line.cap_height,
                 width: end_x - origin,
                 rtl: line.rtl,
                 glyphs,

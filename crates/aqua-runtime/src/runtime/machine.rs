@@ -41,6 +41,25 @@ enum CompositionEnd {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImeRequestError {
+    NoTextInput,
+    NoComposition,
+}
+
+impl std::fmt::Display for ImeRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ImeRequestError::NoTextInput => {
+                write!(f, "no focused text field holds the input method")
+            }
+            ImeRequestError::NoComposition => write!(f, "the focused text field is not composing"),
+        }
+    }
+}
+
+impl std::error::Error for ImeRequestError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AccessKey {
     epoch: u64,
     focus: NodeId,
@@ -87,6 +106,7 @@ pub(super) struct Bridge {
     viewport: Option<(Size, f32)>,
     ime: ImeState,
     ime_area: Option<Rect>,
+    ime_requests: Vec<ImeCommand>,
     composition_end: CompositionEnd,
     access: AccessState,
     pastes: HashSet<RequestId>,
@@ -116,6 +136,7 @@ impl Bridge {
             viewport: None,
             ime: ImeState::Off,
             ime_area: None,
+            ime_requests: Vec::new(),
             composition_end: CompositionEnd::Unreported,
             access: AccessState::Detached,
             pastes: HashSet::new(),
@@ -681,6 +702,35 @@ impl Runtime {
         }
     }
 
+    pub fn commit_composition(&mut self) -> Result<(), ImeRequestError> {
+        self.request_composing(ImeCommand::CommitComposition)
+    }
+
+    pub fn cancel_composition(&mut self) -> Result<(), ImeRequestError> {
+        self.request_composing(ImeCommand::CancelComposition)
+    }
+
+    pub fn reconvert_selection(&mut self) -> Result<(), ImeRequestError> {
+        match self.bridge.ime {
+            ImeState::On(_) => {
+                self.bridge.ime_requests.push(ImeCommand::Reconvert);
+                Ok(())
+            }
+            ImeState::Off => Err(ImeRequestError::NoTextInput),
+        }
+    }
+
+    fn request_composing(&mut self, command: ImeCommand) -> Result<(), ImeRequestError> {
+        match self.bridge.ime {
+            ImeState::On(probe) if probe.composing => {
+                self.bridge.ime_requests.push(command);
+                Ok(())
+            }
+            ImeState::On(_) => Err(ImeRequestError::NoComposition),
+            ImeState::Off => Err(ImeRequestError::NoTextInput),
+        }
+    }
+
     fn settle_composition(&mut self, probe: Option<ImeProbe>, out: &mut RuntimeOutput) {
         let ended = std::mem::take(&mut self.bridge.composition_end);
         let ImeState::On(previous) = self.bridge.ime else {
@@ -693,6 +743,7 @@ impl Runtime {
                 }
             }
             Some(_) | None => {
+                self.bridge.ime_requests.clear();
                 if aqua_ui::events::commit_composition(&mut self.tree, previous.node) {
                     let reason = self.input_redraw(true);
                     self.request_frame(out, reason);
@@ -728,6 +779,7 @@ impl Runtime {
             }
         };
         out.ime.extend(command);
+        out.ime.append(&mut self.bridge.ime_requests);
         let area = probe.and_then(|probe| probe.area);
         if area.is_some() && area != self.bridge.ime_area {
             out.ime_area = area;

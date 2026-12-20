@@ -8,7 +8,7 @@ use aqua_protocol::{
     Utf16Range,
 };
 use aqua_protocol::{RenderInput, RenderWake};
-use aqua_runtime::{RenderSide, Runtime};
+use aqua_runtime::{ImeRequestError, RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::motion::{Easing, MotionKind, MotionValue};
@@ -471,6 +471,52 @@ fn a_composition_the_app_drops_is_cancelled_on_the_platform_too() {
         clicked.ime.contains(&ImeCommand::CancelComposition),
         "{:?}",
         clicked.ime
+    );
+}
+
+#[test]
+fn the_app_can_ask_the_platform_to_commit_cancel_or_reconvert() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    assert_eq!(
+        runtime.reconvert_selection(),
+        Err(ImeRequestError::NoTextInput)
+    );
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    assert_eq!(
+        runtime.commit_composition(),
+        Err(ImeRequestError::NoComposition)
+    );
+    assert_eq!(runtime.reconvert_selection(), Ok(()));
+    let reconverting = runtime.step(frame_input(0.05));
+    assert_eq!(reconverting.ime, vec![ImeCommand::Reconvert]);
+    composing(&mut runtime, "かな");
+    runtime.step(frame_input(0.1));
+    assert_eq!(runtime.commit_composition(), Ok(()));
+    assert_eq!(runtime.cancel_composition(), Ok(()));
+    let asked = runtime.step(frame_input(0.15));
+    assert_eq!(
+        asked.ime,
+        vec![ImeCommand::CommitComposition, ImeCommand::CancelComposition]
+    );
+}
+
+#[test]
+fn a_request_for_a_composition_the_runtime_already_committed_on_blur_is_dropped() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    composing(&mut runtime, "かな");
+    runtime.step(frame_input(0.1));
+    assert_eq!(runtime.commit_composition(), Ok(()));
+    aqua_ui::events::focus_next(runtime.tree_mut());
+    let moved = runtime.step(frame_input(0.2));
+    assert!(
+        !moved.ime.contains(&ImeCommand::CommitComposition),
+        "{:?}",
+        moved.ime
     );
 }
 

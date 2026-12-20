@@ -225,18 +225,23 @@ pub fn focus_prev(tree: &mut UiTree) -> Option<NodeId> {
     Some(prev)
 }
 
+fn scroll_target_moves(tree: &UiTree, id: NodeId, delta: ScrollDelta) -> bool {
+    let Some(offset) = tree.scroll_offset(id) else {
+        return false;
+    };
+    let max = tree.scroll_limit(id);
+    let moves = |current: f32, change: f32, limit: f32| {
+        change != 0.0 && (current + change).clamp(0.0, limit) != current
+    };
+    moves(offset.x, delta.x, max.x) || moves(offset.y, delta.y, max.y)
+}
+
 #[must_use]
 pub fn scroll_target(tree: &UiTree, at: Point, delta: ScrollDelta) -> Option<NodeId> {
     let mut target = hit_test(tree, at);
     while let Some(id) = target {
-        if let Some(offset) = tree.scroll_offset(id) {
-            let max = tree.scroll_limit(id);
-            let moves = |current: f32, change: f32, limit: f32| {
-                change != 0.0 && (current + change).clamp(0.0, limit) != current
-            };
-            if moves(offset.x, delta.x, max.x) || moves(offset.y, delta.y, max.y) {
-                return Some(id);
-            }
+        if scroll_target_moves(tree, id, delta) {
+            return Some(id);
         }
         if tree.is_portal(id) {
             break;
@@ -246,19 +251,28 @@ pub fn scroll_target(tree: &UiTree, at: Point, delta: ScrollDelta) -> Option<Nod
     None
 }
 
+fn scroll_by(tree: &mut UiTree, node: NodeId, requested: Point) -> bool {
+    let Some(before) = tree.scroll_offset(node) else {
+        return false;
+    };
+    tree.note_scroll(node);
+    tree.scroll_to(
+        node,
+        Point::new(before.x + requested.x, before.y + requested.y),
+    )
+}
+
 pub fn dispatch_scroll(tree: &mut UiTree, at: Point, delta: ScrollDelta) -> bool {
+    let requested = Point::new(delta.x, delta.y);
+    if let Some(node) = tree.latched_scroller() {
+        scroll_by(tree, node, requested);
+        return true;
+    }
     let mut target = hit_test(tree, at);
     while let Some(id) = target {
-        let is_scroll = matches!(tree.get(id).map(|r| &r.kind), Some(NodeKind::Scroll(_)));
-        if is_scroll {
-            let cur = match tree.get(id) {
-                Some(rec) => match rec.kind {
-                    NodeKind::Scroll(ref s) => s.offset,
-                    _ => unreachable!(),
-                },
-                None => return false,
-            };
-            if tree.scroll_to(id, Point::new(cur.x + delta.x, cur.y + delta.y)) {
+        if tree.scroll_offset(id).is_some() {
+            if scroll_target_moves(tree, id, delta) {
+                scroll_by(tree, id, requested);
                 return true;
             }
             let contains_prompt = tree.get(id).is_some_and(|record| record.children.iter().any(|child| {

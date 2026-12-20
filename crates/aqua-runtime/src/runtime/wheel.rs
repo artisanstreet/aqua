@@ -1,5 +1,4 @@
 use aqua_core::{InputEvent, Point};
-use aqua_ui::events;
 
 use super::Runtime;
 use crate::glide;
@@ -15,14 +14,14 @@ impl Runtime {
         if self.host.service().modal_blocker().is_some() {
             return false;
         }
-        let vertical = aqua_core::ScrollDelta { x: 0.0, y: pixels };
-        let Some(node) = events::scroll_target(&self.tree, *at, vertical) else {
+        let Some(node) = self.tree.wheel_target(*at, Point::new(0.0, pixels)) else {
             return false;
         };
         let (Some(offset), max) = (self.tree.scroll_offset(node), self.tree.scroll_limit(node))
         else {
             return false;
         };
+        self.tree.note_scroll(node);
         let target = (offset.y + pixels).clamp(0.0, max.y.max(0.0));
         let moved = self.tree.scroll_to(node, Point::new(offset.x, target));
         let applied = self

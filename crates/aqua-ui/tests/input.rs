@@ -684,6 +684,7 @@ fn nested_scroll_chains_at_edges_and_portals_keep_wheel_inside_their_scope() {
     assert!(dispatch_scroll(&mut tree, at, wheel));
     assert_eq!(tree.scroll_offset(inner).unwrap().y, 100.0);
     assert_eq!(tree.scroll_offset(root).unwrap().y, 0.0);
+    tree.advance_control_clock(1.0);
     assert!(dispatch_scroll(
         &mut tree,
         at,
@@ -692,6 +693,7 @@ fn nested_scroll_chains_at_edges_and_portals_keep_wheel_inside_their_scope() {
     assert_eq!(tree.scroll_offset(root).unwrap().y, 20.0);
     tree.scroll_to(root, Point::ZERO);
     tree.mark_portal(inner);
+    tree.advance_control_clock(2.0);
     assert!(!dispatch_scroll(&mut tree, at, wheel));
     assert_eq!(tree.scroll_offset(root).unwrap().y, 0.0);
 }

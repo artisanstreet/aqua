@@ -1,9 +1,14 @@
 #![forbid(unsafe_code)]
 
+pub mod grid;
 pub mod motion;
 mod paint;
 pub mod timeline;
 
+pub use grid::{
+    fr, minmax, repeat, GridFlow, GridLine, GridPlacement, GridTrack, Limit, MaxTrack, MinTrack,
+    Repeat, Track,
+};
 pub use paint::PaintValue;
 
 use aqua_core::{CornerRadii, Insets, Oklch, Transform2D};
@@ -93,8 +98,13 @@ pub struct LayoutStyle {
     pub row_gap: Option<f32>,
     pub padding: Insets,
     pub margin: Insets,
-    pub grid_columns: Option<Vec<Length>>,
-    pub grid_rows: Option<Vec<Length>>,
+    pub grid_columns: Option<Vec<GridTrack>>,
+    pub grid_rows: Option<Vec<GridTrack>>,
+    pub grid_auto_columns: Vec<Track>,
+    pub grid_auto_rows: Vec<Track>,
+    pub grid_flow: GridFlow,
+    pub grid_column: GridPlacement,
+    pub grid_row: GridPlacement,
     pub absolute: Option<Absolute>,
 }
 
@@ -125,6 +135,11 @@ impl Default for LayoutStyle {
             margin: Insets::default(),
             grid_columns: None,
             grid_rows: None,
+            grid_auto_columns: Vec::new(),
+            grid_auto_rows: Vec::new(),
+            grid_flow: GridFlow::Row,
+            grid_column: GridPlacement::AUTO,
+            grid_row: GridPlacement::AUTO,
             absolute: None,
         }
     }
@@ -361,8 +376,13 @@ pub struct Style {
     row_gap: Option<Option<f32>>,
     padding: Option<Insets>,
     margin: Option<Insets>,
-    grid_columns: Option<Option<Vec<Length>>>,
-    grid_rows: Option<Option<Vec<Length>>>,
+    grid_columns: Option<Option<Vec<GridTrack>>>,
+    grid_rows: Option<Option<Vec<GridTrack>>>,
+    grid_auto_columns: Option<Vec<Track>>,
+    grid_auto_rows: Option<Vec<Track>>,
+    grid_flow: Option<GridFlow>,
+    grid_column: Option<GridPlacement>,
+    grid_row: Option<GridPlacement>,
     absolute: Option<Option<Absolute>>,
     fill: Option<Option<Oklch>>,
     background_paint: Option<Option<aqua_core::BackgroundPaint>>,
@@ -423,6 +443,11 @@ impl Style {
             margin: None,
             grid_columns: None,
             grid_rows: None,
+            grid_auto_columns: None,
+            grid_auto_rows: None,
+            grid_flow: None,
+            grid_column: None,
+            grid_row: None,
             absolute: None,
             fill: None,
             background_paint: None,
@@ -482,6 +507,11 @@ impl Style {
             && self.margin.is_none()
             && self.grid_columns.is_none()
             && self.grid_rows.is_none()
+            && self.grid_auto_columns.is_none()
+            && self.grid_auto_rows.is_none()
+            && self.grid_flow.is_none()
+            && self.grid_column.is_none()
+            && self.grid_row.is_none()
             && self.absolute.is_none()
             && self.fill.is_none()
             && self.background_paint.is_none()
@@ -694,14 +724,14 @@ impl Style {
     }
 
     #[must_use]
-    pub fn grid_columns(mut self, tracks: Vec<Length>) -> Self {
-        self.grid_columns = Some(Some(tracks));
+    pub fn grid_columns<T: Into<GridTrack>>(mut self, tracks: impl IntoIterator<Item = T>) -> Self {
+        self.grid_columns = Some(Some(tracks.into_iter().map(Into::into).collect()));
         self
     }
 
     #[must_use]
-    pub fn grid_columns_slice(mut self, tracks: &[Length]) -> Self {
-        self.grid_columns = Some(Some(tracks.to_vec()));
+    pub fn grid_columns_slice<T: Into<GridTrack> + Clone>(mut self, tracks: &[T]) -> Self {
+        self.grid_columns = Some(Some(tracks.iter().cloned().map(Into::into).collect()));
         self
     }
 
@@ -712,14 +742,14 @@ impl Style {
     }
 
     #[must_use]
-    pub fn grid_rows(mut self, tracks: Vec<Length>) -> Self {
-        self.grid_rows = Some(Some(tracks));
+    pub fn grid_rows<T: Into<GridTrack>>(mut self, tracks: impl IntoIterator<Item = T>) -> Self {
+        self.grid_rows = Some(Some(tracks.into_iter().map(Into::into).collect()));
         self
     }
 
     #[must_use]
-    pub fn grid_rows_slice(mut self, tracks: &[Length]) -> Self {
-        self.grid_rows = Some(Some(tracks.to_vec()));
+    pub fn grid_rows_slice<T: Into<GridTrack> + Clone>(mut self, tracks: &[T]) -> Self {
+        self.grid_rows = Some(Some(tracks.iter().cloned().map(Into::into).collect()));
         self
     }
 
@@ -730,9 +760,44 @@ impl Style {
     }
 
     #[must_use]
-    pub fn grid(mut self, columns: &[Length], rows: &[Length]) -> Self {
-        self.grid_columns = Some(Some(columns.to_vec()));
-        self.grid_rows = Some(Some(rows.to_vec()));
+    pub fn grid<C: Into<GridTrack> + Clone, R: Into<GridTrack> + Clone>(
+        self,
+        columns: &[C],
+        rows: &[R],
+    ) -> Self {
+        self.grid_columns_slice(columns).grid_rows_slice(rows)
+    }
+
+    #[must_use]
+    pub fn grid_auto_columns<T: Into<Track>>(
+        mut self,
+        tracks: impl IntoIterator<Item = T>,
+    ) -> Self {
+        self.grid_auto_columns = Some(tracks.into_iter().map(Into::into).collect());
+        self
+    }
+
+    #[must_use]
+    pub fn grid_auto_rows<T: Into<Track>>(mut self, tracks: impl IntoIterator<Item = T>) -> Self {
+        self.grid_auto_rows = Some(tracks.into_iter().map(Into::into).collect());
+        self
+    }
+
+    #[must_use]
+    pub const fn grid_flow(mut self, flow: GridFlow) -> Self {
+        self.grid_flow = Some(flow);
+        self
+    }
+
+    #[must_use]
+    pub const fn grid_column(mut self, placement: GridPlacement) -> Self {
+        self.grid_column = Some(placement);
+        self
+    }
+
+    #[must_use]
+    pub const fn grid_row(mut self, placement: GridPlacement) -> Self {
+        self.grid_row = Some(placement);
         self
     }
 
@@ -1134,6 +1199,11 @@ impl Style {
         take!(margin);
         take!(grid_columns);
         take!(grid_rows);
+        take!(grid_auto_columns);
+        take!(grid_auto_rows);
+        take!(grid_flow);
+        take!(grid_column);
+        take!(grid_row);
         take!(absolute);
         take!(fill);
         take!(background_paint);
@@ -1263,6 +1333,21 @@ impl Style {
         }
         if let Some(v) = self.grid_rows.clone() {
             layout.grid_rows = v;
+        }
+        if let Some(v) = self.grid_auto_columns.clone() {
+            layout.grid_auto_columns = v;
+        }
+        if let Some(v) = self.grid_auto_rows.clone() {
+            layout.grid_auto_rows = v;
+        }
+        if let Some(v) = self.grid_flow {
+            layout.grid_flow = v;
+        }
+        if let Some(v) = self.grid_column {
+            layout.grid_column = v;
+        }
+        if let Some(v) = self.grid_row {
+            layout.grid_row = v;
         }
         if let Some(v) = self.absolute {
             layout.absolute = v;
@@ -1657,7 +1742,10 @@ mod tests {
         let layout = s.resolve_layout();
         assert_eq!(
             layout.grid_columns,
-            Some(vec![Length::Px(40.0), Length::Auto])
+            Some(vec![
+                GridTrack::Single(Track::px(40.0)),
+                GridTrack::Single(Track::AUTO)
+            ])
         );
     }
 

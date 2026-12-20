@@ -1,6 +1,6 @@
 use aqua_core::{Insets, Point, Rect, Size};
 
-use aqua_style::{Absolute, LayoutStyle, Length};
+use aqua_style::{Absolute, GridTrack, LayoutStyle, Length, Limit, MaxTrack, MinTrack, Track};
 
 pub fn round_half_toward_zero(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
@@ -80,6 +80,32 @@ fn insets(value: Insets, scale_factor: f32) -> Insets {
     }
 }
 
+fn track(value: Track, scale_factor: f32) -> Track {
+    Track {
+        min: match value.min {
+            MinTrack::Px(v) => MinTrack::Px(round_to_device_pixel(v, scale_factor)),
+            other => other,
+        },
+        max: match value.max {
+            MaxTrack::Px(v) => MaxTrack::Px(round_to_device_pixel(v, scale_factor)),
+            MaxTrack::FitContent(Limit::Px(v)) => {
+                MaxTrack::FitContent(Limit::Px(round_to_device_pixel(v, scale_factor)))
+            }
+            other => other,
+        },
+    }
+}
+
+fn grid_track(value: &GridTrack, scale_factor: f32) -> GridTrack {
+    match value {
+        GridTrack::Single(single) => GridTrack::Single(track(*single, scale_factor)),
+        GridTrack::Repeat(count, tracks) => GridTrack::Repeat(
+            *count,
+            tracks.iter().map(|t| track(*t, scale_factor)).collect(),
+        ),
+    }
+}
+
 pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
     let mut scaled = style.clone();
     scaled.width = length(style.width, scale_factor);
@@ -106,18 +132,26 @@ pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
         (scaled.padding.top, scaled.padding.bottom) =
             snap_absolute_pair(style.padding.top, style.padding.bottom, scale_factor);
     }
-    scaled.grid_columns = style.grid_columns.as_ref().map(|tracks| {
-        tracks
-            .iter()
-            .map(|track| length(*track, scale_factor))
-            .collect()
-    });
-    scaled.grid_rows = style.grid_rows.as_ref().map(|tracks| {
-        tracks
-            .iter()
-            .map(|track| length(*track, scale_factor))
-            .collect()
-    });
+    let templates = |tracks: &Option<Vec<GridTrack>>| {
+        tracks.as_ref().map(|tracks| {
+            tracks
+                .iter()
+                .map(|template| grid_track(template, scale_factor))
+                .collect()
+        })
+    };
+    scaled.grid_columns = templates(&style.grid_columns);
+    scaled.grid_rows = templates(&style.grid_rows);
+    scaled.grid_auto_columns = style
+        .grid_auto_columns
+        .iter()
+        .map(|t| track(*t, scale_factor))
+        .collect();
+    scaled.grid_auto_rows = style
+        .grid_auto_rows
+        .iter()
+        .map(|t| track(*t, scale_factor))
+        .collect();
     scaled.absolute = style.absolute.map(|absolute| Absolute {
         left: absolute
             .left

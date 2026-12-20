@@ -358,6 +358,12 @@ fn resolved_layout_style(layout: &LayoutStyle) -> Style {
         Some(t) => s.grid_rows(t),
         None => s.clear_grid_rows(),
     };
+    s = s
+        .grid_auto_columns(layout.grid_auto_columns.clone())
+        .grid_auto_rows(layout.grid_auto_rows.clone())
+        .grid_flow(layout.grid_flow)
+        .grid_column(layout.grid_column)
+        .grid_row(layout.grid_row);
     s = match layout.absolute {
         Some(a) => s.absolute(a),
         None => s.clear_absolute(),

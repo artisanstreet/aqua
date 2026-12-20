@@ -1,9 +1,13 @@
 use aqua_core::Insets;
-use aqua_style::{Axis, LayoutStyle, Length};
+use aqua_style::{
+    Axis, GridFlow, GridLine, GridPlacement, GridTrack, LayoutStyle, Length, Limit, MaxTrack,
+    MinTrack, Repeat, Track,
+};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{
-    Dimension, Display, FlexDirection, FlexWrap, LengthPercentage, LengthPercentageAuto,
-    MaxTrackSizingFunction, MinTrackSizingFunction, Position,
+    Dimension, Display, FlexDirection, FlexWrap, GridAutoFlow, GridTemplateComponent,
+    GridTemplateRepetition, LengthPercentage, LengthPercentageAuto, MaxTrackSizingFunction,
+    MinTrackSizingFunction, Position, RepetitionCount, TrackSizingFunction,
 };
 
 fn length(value: f32) -> LengthPercentage {
@@ -32,57 +36,93 @@ fn bound(value: Length) -> LengthPercentageAuto {
 }
 
 #[must_use]
-pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
-    use taffy::style::{GridTemplateComponent, TrackSizingFunction};
-    let track = |t: Length| {
-        let (min, max) = match t {
-            Length::Px(v) => (
-                MinTrackSizingFunction::length(v),
-                MaxTrackSizingFunction::length(v),
-            ),
-            Length::Pct(p) => (
-                MinTrackSizingFunction::percent(p / 100.0),
-                MaxTrackSizingFunction::percent(p / 100.0),
-            ),
-            Length::Auto => (MinTrackSizingFunction::AUTO, MaxTrackSizingFunction::AUTO),
-            Length::MinContent => (
-                MinTrackSizingFunction::min_content(),
-                MaxTrackSizingFunction::min_content(),
-            ),
-            Length::MaxContent => (
-                MinTrackSizingFunction::max_content(),
-                MaxTrackSizingFunction::max_content(),
-            ),
-            Length::FitContent => (
-                MinTrackSizingFunction::AUTO,
-                MaxTrackSizingFunction::fit_content_percent(1.0),
-            ),
-        };
-        GridTemplateComponent::Single(TrackSizingFunction { min, max })
+pub fn track(value: Track) -> TrackSizingFunction {
+    let min = match value.min {
+        MinTrack::Px(v) => MinTrackSizingFunction::length(v),
+        MinTrack::Pct(p) => MinTrackSizingFunction::percent(p / 100.0),
+        MinTrack::Auto => MinTrackSizingFunction::AUTO,
+        MinTrack::MinContent => MinTrackSizingFunction::min_content(),
+        MinTrack::MaxContent => MinTrackSizingFunction::max_content(),
     };
+    let max = match value.max {
+        MaxTrack::Px(v) => MaxTrackSizingFunction::length(v),
+        MaxTrack::Pct(p) => MaxTrackSizingFunction::percent(p / 100.0),
+        MaxTrack::Fr(f) => MaxTrackSizingFunction::fr(f),
+        MaxTrack::Auto => MaxTrackSizingFunction::AUTO,
+        MaxTrack::MinContent => MaxTrackSizingFunction::min_content(),
+        MaxTrack::MaxContent => MaxTrackSizingFunction::max_content(),
+        MaxTrack::FitContent(Limit::Px(v)) => MaxTrackSizingFunction::fit_content_px(v),
+        MaxTrack::FitContent(Limit::Pct(p)) => {
+            MaxTrackSizingFunction::fit_content_percent(p / 100.0)
+        }
+    };
+    TrackSizingFunction { min, max }
+}
+
+fn template(value: &GridTrack) -> GridTemplateComponent<String> {
+    match value {
+        GridTrack::Single(single) => GridTemplateComponent::Single(track(*single)),
+        GridTrack::Repeat(count, tracks) => GridTemplateComponent::Repeat(GridTemplateRepetition {
+            count: match count {
+                Repeat::Count(n) => RepetitionCount::Count(*n),
+                Repeat::AutoFill => RepetitionCount::AutoFill,
+                Repeat::AutoFit => RepetitionCount::AutoFit,
+            },
+            tracks: tracks.iter().map(|t| track(*t)).collect(),
+            line_names: Vec::new(),
+        }),
+    }
+}
+
+fn grid_line(value: GridLine) -> taffy::style::GridPlacement<String> {
+    match value {
+        GridLine::Auto => taffy::style::GridPlacement::Auto,
+        GridLine::Line(index) => taffy::style::GridPlacement::Line(index.into()),
+        GridLine::Span(tracks) => taffy::style::GridPlacement::Span(tracks),
+    }
+}
+
+fn placement(value: GridPlacement) -> taffy::geometry::Line<taffy::style::GridPlacement<String>> {
+    taffy::geometry::Line {
+        start: grid_line(value.start),
+        end: grid_line(value.end),
+    }
+}
+
+#[must_use]
+pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
     let rect = |i: Insets| taffy::geometry::Rect {
         left: LengthPercentage::length(i.left),
         right: LengthPercentage::length(i.right),
         top: LengthPercentage::length(i.top),
         bottom: LengthPercentage::length(i.bottom),
     };
-    let display = if s.grid_columns.is_some() || s.grid_rows.is_some() {
-        taffy::style::Display::Grid
+    let is_grid = s.grid_columns.is_some() || s.grid_rows.is_some();
+    let display = if is_grid {
+        Display::Grid
     } else {
         Display::Flex
     };
-    let grid_style = (s.grid_columns.is_some() || s.grid_rows.is_some()).then(|| {
+    let templates = |tracks: &Option<Vec<GridTrack>>| {
+        tracks
+            .as_ref()
+            .map(|tracks| tracks.iter().map(template).collect())
+            .unwrap_or_default()
+    };
+    let grid_style = (is_grid || !s.grid_column.is_auto() || !s.grid_row.is_auto()).then(|| {
         Box::new(taffy::style::GridStyle {
-            grid_template_columns: s
-                .grid_columns
-                .as_ref()
-                .map(|tracks| tracks.iter().map(|t| track(*t)).collect())
-                .unwrap_or_default(),
-            grid_template_rows: s
-                .grid_rows
-                .as_ref()
-                .map(|tracks| tracks.iter().map(|t| track(*t)).collect())
-                .unwrap_or_default(),
+            grid_template_columns: templates(&s.grid_columns),
+            grid_template_rows: templates(&s.grid_rows),
+            grid_auto_columns: s.grid_auto_columns.iter().map(|t| track(*t)).collect(),
+            grid_auto_rows: s.grid_auto_rows.iter().map(|t| track(*t)).collect(),
+            grid_auto_flow: match s.grid_flow {
+                GridFlow::Row => GridAutoFlow::Row,
+                GridFlow::Column => GridAutoFlow::Column,
+                GridFlow::RowDense => GridAutoFlow::RowDense,
+                GridFlow::ColumnDense => GridAutoFlow::ColumnDense,
+            },
+            grid_column: placement(s.grid_column),
+            grid_row: placement(s.grid_row),
             ..Default::default()
         })
     });

@@ -1,6 +1,9 @@
 use aqua_core::Insets;
 use aqua_layout::mapping::{dimension, to_taffy};
-use aqua_style::{px, Axis, LayoutStyle, Length, Style};
+use aqua_style::{
+    fr, minmax, px, repeat, Axis, GridLine, GridPlacement, GridTrack, LayoutStyle, Length,
+    MaxTrack, MinTrack, Repeat, Style, Track,
+};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{Dimension, Display, FlexDirection};
 
@@ -21,7 +24,7 @@ fn flex_row_maps_to_taffy() {
 #[test]
 fn grid_tracks_map() {
     let style = LayoutStyle {
-        grid_columns: Some(vec![Length::Px(40.0), Length::Auto]),
+        grid_columns: Some(vec![Length::Px(40.0).into(), Length::Auto.into()]),
         ..Default::default()
     };
     let mapped = to_taffy(&style);
@@ -164,7 +167,7 @@ fn order_rearranges_flex_items_without_reordering_children() {
 #[test]
 fn order_rearranges_grid_auto_placement() {
     let grid = LayoutStyle {
-        grid_columns: Some(vec![Length::Px(30.0), Length::Px(30.0)]),
+        grid_columns: Some(vec![Length::Px(30.0).into(), Length::Px(30.0).into()]),
         ..Default::default()
     };
     let ordered = |order: i32| LayoutStyle {
@@ -265,4 +268,100 @@ fn content_size_keywords_size_items_from_their_content() {
     assert_eq!(laid.rect(3).2, 40.0);
     assert_eq!(laid.rect(4).2, 100.0);
     assert_eq!(laid.rect(4).3, 20.0);
+}
+
+fn cell() -> LayoutStyle {
+    LayoutStyle {
+        height: Length::Px(10.0),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn fr_tracks_share_the_space_left_after_fixed_tracks() {
+    let grid = LayoutStyle {
+        width: Length::Px(400.0),
+        grid_columns: Some(vec![
+            GridTrack::from(Track::px(100.0)),
+            fr(1.0).into(),
+            fr(2.0).into(),
+        ]),
+        ..Default::default()
+    };
+    let laid = Laid::new(&grid, &[cell(), cell(), cell()]).compute(400.0, 100.0);
+    assert_eq!((laid.rect(0).0, laid.rect(0).2), (0.0, 100.0));
+    assert_eq!((laid.rect(1).0, laid.rect(1).2), (100.0, 100.0));
+    assert_eq!((laid.rect(2).0, laid.rect(2).2), (200.0, 200.0));
+}
+
+#[test]
+fn minmax_tracks_grow_to_their_maximum_and_never_shrink_below_their_minimum() {
+    let grid = |width: f32| LayoutStyle {
+        width: Length::Px(width),
+        grid_columns: Some(vec![repeat(
+            Repeat::Count(2),
+            [minmax(MinTrack::Px(50.0), MaxTrack::Px(120.0))],
+        )]),
+        ..Default::default()
+    };
+    let roomy = Laid::new(&grid(400.0), &[cell(), cell()]).compute(400.0, 100.0);
+    assert_eq!((roomy.rect(0).2, roomy.rect(1).0), (120.0, 120.0));
+    let tight = Laid::new(&grid(80.0), &[cell(), cell()]).compute(80.0, 100.0);
+    assert_eq!((tight.rect(0).2, tight.rect(1).0), (50.0, 50.0));
+}
+
+#[test]
+fn auto_fill_repeats_as_many_tracks_as_fit() {
+    let grid = LayoutStyle {
+        width: Length::Px(250.0),
+        grid_columns: Some(vec![repeat(Repeat::AutoFill, [Track::px(80.0)])]),
+        ..Default::default()
+    };
+    let laid = Laid::new(&grid, &[cell(), cell(), cell(), cell()]).compute(250.0, 100.0);
+    assert_eq!((laid.rect(0).0, laid.rect(0).1), (0.0, 0.0));
+    assert_eq!((laid.rect(2).0, laid.rect(2).1), (160.0, 0.0));
+    assert_eq!((laid.rect(3).0, laid.rect(3).1), (0.0, 10.0));
+}
+
+#[test]
+fn counted_repeat_expands_its_track_list() {
+    let grid = LayoutStyle {
+        width: Length::Px(300.0),
+        grid_columns: Some(vec![repeat(Repeat::Count(2), [Track::px(20.0), fr(1.0)])]),
+        ..Default::default()
+    };
+    let laid = Laid::new(&grid, &[cell(), cell(), cell(), cell()]).compute(300.0, 100.0);
+    assert_eq!(laid.rect(1).2, 130.0);
+    assert_eq!(laid.rect(2).0, 150.0);
+    assert_eq!(laid.rect(3).0, 170.0);
+}
+
+#[test]
+fn children_place_themselves_on_lines_and_span_tracks() {
+    let grid = LayoutStyle {
+        width: Length::Px(300.0),
+        grid_columns: Some(vec![repeat(Repeat::Count(3), [fr(1.0)])]),
+        grid_auto_rows: vec![Track::px(20.0)],
+        ..Default::default()
+    };
+    let wide = LayoutStyle {
+        grid_column: GridPlacement::span(2),
+        ..Default::default()
+    };
+    let placed = LayoutStyle {
+        grid_column: GridPlacement::lines(1, 2),
+        grid_row: GridPlacement::from_line(2, 2),
+        ..Default::default()
+    };
+    let tail = LayoutStyle {
+        grid_column: GridPlacement {
+            start: GridLine::Line(-2),
+            end: GridLine::Auto,
+        },
+        ..Default::default()
+    };
+    let laid = Laid::new(&grid, &[wide, placed, tail]).compute(300.0, 200.0);
+    assert_eq!(laid.rect(0), (0.0, 0.0, 200.0, 20.0));
+    assert_eq!(laid.rect(1), (0.0, 20.0, 100.0, 40.0));
+    assert_eq!(laid.rect(2), (200.0, 0.0, 100.0, 20.0));
 }

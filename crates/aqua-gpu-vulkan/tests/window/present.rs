@@ -398,6 +398,11 @@ fn a_transparent_window_falls_back_to_a_mode_the_surface_offers_instead_of_faili
         "premultiplied pixels are never composited as straight alpha"
     );
     assert_eq!(
+        shown(Alpha::Premultiplied, Mode::POST_MULTIPLIED),
+        Some((Mode::POST_MULTIPLIED, Alpha::Opaque)),
+        "the renderer can force opaque pixels for a straight-alpha-only surface"
+    );
+    assert_eq!(
         shown(Alpha::Opaque, Mode::PRE_MULTIPLIED),
         Some((Mode::PRE_MULTIPLIED, Alpha::Opaque)),
         "opaque content looks the same under any blend"

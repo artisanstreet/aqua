@@ -373,3 +373,51 @@ fn a_backdrop_blur_over_a_surface_with_resize_slack_samples_the_shown_area_only(
     );
     assert!(slack.mirror_copies > 0);
 }
+
+#[test]
+fn the_straight_alpha_fallback_preserves_color_and_makes_every_pixel_opaque() {
+    let Some(device) = validating_device() else {
+        return;
+    };
+    let extent = Extent::new(31, 17);
+    let format = SurfaceFormat::Bgra8Unorm;
+    let compiler = RuntimeCompiler::load(&ShaderCompiler::Disabled);
+    let mut renderer =
+        SceneRenderer::new(&device, None, SceneOptions::default(), compiler).unwrap();
+    let mut frames = Frames::new(&device, false).unwrap();
+    let textures = PersistentTextures::new(&device);
+    let surface = Image::new(
+        &device,
+        ImageDesc {
+            extent,
+            format: format.vulkan(),
+            usage: vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_SRC,
+            label: "opaque_fallback",
+            kind: LedgerKind::Texture,
+            bytes: extent.texels() * format.texel_bytes(),
+        },
+    )
+    .unwrap();
+    let clear = Oklch::from_srgb8(40, 120, 200, 0.5);
+    let plan = aqua_graph::plan_paint(extent, clear, &[]).unwrap();
+    let ring = renderer.prepare(&plan) + renderer.opaque_alpha_bytes();
+    let mut frame = frames.begin(ring).unwrap();
+    let target = surface.as_ref();
+    renderer
+        .record(&mut frame, &plan, target, &textures, None)
+        .unwrap();
+    renderer
+        .force_opaque_alpha(&mut frame, target, None)
+        .unwrap();
+    frame.submit().unwrap();
+    let pixels = frames.read_image(target, format.texel_bytes()).unwrap();
+    for pixel @ [blue, green, red, alpha] in pixels.as_chunks::<4>().0 {
+        assert_eq!(*alpha, 255, "{pixel:?}");
+        assert!(
+            blue.abs_diff(100) <= 1 && green.abs_diff(60) <= 1 && red.abs_diff(20) <= 1,
+            "{pixel:?}"
+        );
+    }
+    let errors = device.validation_errors();
+    assert!(errors.is_empty(), "validation errors: {errors:?}");
+}

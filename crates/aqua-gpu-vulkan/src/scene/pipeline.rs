@@ -29,10 +29,11 @@ pub enum Kind {
     ColorMatrix,
     Solid,
     Srgba,
+    OpaqueAlpha,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Quad,
         Kind::Shadow,
         Kind::GlyphSubpixel,
@@ -47,6 +48,7 @@ impl Kind {
         Kind::ColorMatrix,
         Kind::Solid,
         Kind::Srgba,
+        Kind::OpaqueAlpha,
     ];
 }
 
@@ -63,6 +65,7 @@ pub(super) enum Layout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Blending {
     Opaque,
+    AlphaOnly,
     Over,
     Dual,
 }
@@ -89,6 +92,10 @@ fn shaders(kind: Kind) -> Shaders {
         blend,
     };
     match kind {
+        Kind::OpaqueAlpha => Shaders {
+            blend: Blending::AlphaOnly,
+            ..instanced("vs_srgba", "ps_solid", Layout::Srgba)
+        },
         Kind::Srgba => instanced("vs_srgba", "ps_solid", Layout::Srgba),
         Kind::Solid => instanced("vs_solid", "ps_solid", Layout::Solid),
         Kind::Quad => instanced("vs_quad", "ps_quad", floats(10, QUAD_STRIDE)),
@@ -173,20 +180,23 @@ fn blend_attachment(blending: Blending) -> vk::PipelineColorBlendAttachmentState
             vk::BlendFactor::ONE_MINUS_SRC1_COLOR,
             vk::BlendFactor::ONE_MINUS_SRC1_ALPHA,
         ),
-        Blending::Opaque | Blending::Over => (
+        Blending::Opaque | Blending::Over | Blending::AlphaOnly => (
             vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
             vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
         ),
     };
     vk::PipelineColorBlendAttachmentState {
-        blend_enable: (blending != Blending::Opaque).into(),
+        blend_enable: matches!(blending, Blending::Over | Blending::Dual).into(),
         src_color_blend_factor: vk::BlendFactor::ONE,
         dst_color_blend_factor: destination,
         color_blend_op: vk::BlendOp::ADD,
         src_alpha_blend_factor: vk::BlendFactor::ONE,
         dst_alpha_blend_factor: destination_alpha,
         alpha_blend_op: vk::BlendOp::ADD,
-        color_write_mask: vk::ColorComponentFlags::RGBA,
+        color_write_mask: match blending {
+            Blending::AlphaOnly => vk::ColorComponentFlags::A,
+            Blending::Over | Blending::Dual | Blending::Opaque => vk::ColorComponentFlags::RGBA,
+        },
     }
 }
 

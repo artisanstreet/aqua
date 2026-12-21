@@ -11,6 +11,12 @@ pub(crate) enum Queued {
     Wake,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PointerArea {
+    Client,
+    Frame,
+}
+
 pub(crate) struct WindowState {
     pub id: WindowId,
     pub scale: f64,
@@ -30,8 +36,7 @@ pub(crate) struct WindowState {
     pub cursor: CursorIcon,
     pub redraw_pending: bool,
     pub resized_since_paint: bool,
-    pub tracking_client: bool,
-    pub tracking_nc: bool,
+    pub tracking: Option<PointerArea>,
     pub hover: Option<CaptionControl>,
     pub buttons_down: u8,
     pub raw_mouse: bool,

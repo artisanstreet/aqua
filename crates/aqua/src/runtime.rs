@@ -287,7 +287,7 @@ impl AppCtx<'_> {
     #[track_caller]
     pub fn request_frame(&mut self, id: AquaWindowId, reason: FrameReason) {
         static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *TRACE.get_or_init(|| std::env::var_os("AQUA_TRACE_REQ").is_some()) {
+        if *TRACE.get_or_init(|| crate::switches::var_os("AQUA_TRACE_REQ").is_some()) {
             eprintln!("req-frame {} {:?}", std::panic::Location::caller(), reason);
         }
         self.requested_frames.insert(id);
@@ -568,7 +568,7 @@ struct FrameStats {
 
 impl FrameStats {
     fn from_environment() -> Option<Self> {
-        std::env::var_os("AQUA_FRAME_STATS")
+        crate::switches::var_os("AQUA_FRAME_STATS")
             .is_some_and(|value| value == "1")
             .then(|| Self {
                 window_start: WallInstant::now(),
@@ -579,7 +579,7 @@ impl FrameStats {
                 submit_max: Duration::ZERO,
                 build_total: Duration::ZERO,
                 build_max: Duration::ZERO,
-                per_frame: std::env::var_os("AQUA_PERF").is_some_and(|value| value == "1"),
+                per_frame: crate::switches::var_os("AQUA_PERF").is_some_and(|value| value == "1"),
             })
     }
 
@@ -677,6 +677,8 @@ impl Aqua {
         mut config: AquaConfig,
         prefs: OsPreferences,
     ) -> Result<Self, String> {
+        #[cfg(target_arch = "wasm32")]
+        crate::web::install_diagnostics();
         crate::debug::init_from_environment();
         crate::profile::init_from_environment();
         config
@@ -703,7 +705,7 @@ impl Aqua {
         if crate::profile::enabled() {
             eprintln!("aqua: clipboard backend: {clipboard_backend:?}");
         }
-        let smoke_frames = std::env::var("AQUA_SMOKE_FRAMES")
+        let smoke_frames = crate::switches::var("AQUA_SMOKE_FRAMES")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&n| n > 0);
@@ -711,7 +713,7 @@ impl Aqua {
             eprintln!("aqua: smoke mode — exiting after {n} presented frames");
         }
         #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-        let smoke_deadline = std::env::var("AQUA_SMOKE_MS")
+        let smoke_deadline = crate::switches::var("AQUA_SMOKE_MS")
             .ok()
             .and_then(|v| v.parse::<u64>().ok())
             .filter(|&ms| ms > 0)

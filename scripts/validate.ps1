@@ -1,56 +1,79 @@
-# Canonical Aqua validation (Windows / PowerShell). Owner: verification agent.
-# Mirrors scripts/validate.sh. No push/publish.
-# Usage: scripts/validate.ps1 [-Smoke]
-# Strict GPU mode: $env:AQUA_REQUIRE_GPU=1 turns a no-adapter SKIP into FAIL.
 param([switch]$Smoke)
-$ErrorActionPreference = "Continue"
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
-Set-Location (Join-Path $here "..")
-$jobs = if ($env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS } else { "2" }
-$env:CARGO_BUILD_JOBS = $jobs
-$pass = 0; $fail = 0; $skip = 0
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
+Set-Location $root
+$backend = "aqua-gpu-d3d11"
+if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "2" }
+$logs = if ($env:AQUA_VALIDATE_LOGS) { $env:AQUA_VALIDATE_LOGS } else { Join-Path $env:TEMP "aqua-validate" }
+if (Test-Path $logs) { Remove-Item -Recurse -Force $logs }
+New-Item -ItemType Directory -Path $logs | Out-Null
+$script:pass = 0; $script:fail = 0; $script:skip = 0; $script:last = "PASS"
+
 function Report($name, $status, $detail = "") {
   Write-Output "[$status] $name $detail"
+  $script:last = $status
   switch ($status) { "PASS" { $script:pass++ } "FAIL" { $script:fail++ } "SKIP" { $script:skip++ } }
 }
-function Run-Test($crate, $extraArgs = @()) {
-  # Compile errors are FAIL, never SKIP. Only missing GPU hardware may SKIP.
-  $log = Join-Path $env:TEMP "aqua-test-$crate.log"
-  & cargo test -p $crate -- --nocapture @extraArgs > $log 2>&1
+
+function Invoke-Step($name, $log, [string[]]$command) {
+  $ErrorActionPreference = "Continue"
+  & $command[0] $command[1..($command.Length - 1)] *> $log
   $code = $LASTEXITCODE
-  $txt = Get-Content $log -Raw
-  if ($txt -match "SKIP-NO-ADAPTER") {
-    if ($env:AQUA_REQUIRE_GPU -eq "1") { Report "cargo test -p $crate" "FAIL" "(AQUA_REQUIRE_GPU=1 but adapter missing)" }
-    else { Report "cargo test -p $crate" "SKIP" "(no GPU adapter: untested-GPU, not a pixel pass)" }
-    return
+  $text = Get-Content $log -Raw
+  if ($code -eq 0) {
+    $markers = [regex]::Matches($text, "SKIP-[A-Z0-9-]+") | ForEach-Object { $_.Value } | Sort-Object -Unique
+    if ($markers) { Report $name "SKIP" "(environment missing: $($markers -join ' '); see $log)" }
+    else { Report $name "PASS" }
   }
-  if ($code -eq 0) { Report "cargo test -p $crate" "PASS"; return }
-  if ($txt -match "could not compile") { Report "cargo test -p $crate" "FAIL" "(peer crate mid-edit; see $log)"; return }
-  if ($txt -match "no usable GPU adapter") {
-    if ($env:AQUA_REQUIRE_GPU -eq "1") { Report "cargo test -p $crate" "FAIL" "(AQUA_REQUIRE_GPU=1 and no adapter)" }
-    else { Report "cargo test -p $crate" "SKIP" "(no GPU adapter: untested-GPU, not a pixel pass)" }
-    return
-  }
-  Report "cargo test -p $crate" "FAIL" "(see $log)"
+  elseif ($text -match "(?m)^error\[E\d+\]|error: could not compile") { Report $name "FAIL" "(does not compile; see $log)" }
+  else { Report $name "FAIL" "(see $log)" }
 }
+
+$metadata = (& cargo metadata --no-deps --format-version 1) | ConvertFrom-Json
+$packages = $metadata.packages | ForEach-Object { $_.name } | Sort-Object
+$backendTests = ($metadata.packages | Where-Object { $_.name -eq $backend }).targets |
+  Where-Object { $_.kind -contains "test" } | ForEach-Object { $_.name } | Sort-Object
+if ($backendTests -notcontains "conformance") { throw "$backend has no conformance test target" }
+
 Write-Output "== fmt =="
-& cargo fmt --check > (Join-Path $env:TEMP "aqua-fmt.log") 2>&1
-if ($LASTEXITCODE -eq 0) { Report "cargo fmt --check" "PASS" } else { Report "cargo fmt --check" "FAIL" }
-foreach ($p in @("aqua-core","aqua-reactive","aqua-platform","aqua-text","aqua-ui")) { Run-Test $p }
-Run-Test "aqua-render" @("--test-threads=1")
-Run-Test "aqua" @("--test-threads=1")
-Write-Output "== clippy (all targets) =="
-& cargo clippy --workspace --all-targets -- -D warnings > (Join-Path $env:TEMP "aqua-clippy.log") 2>&1
-if ($LASTEXITCODE -eq 0) { Report "cargo clippy --workspace --all-targets" "PASS" } else { Report "cargo clippy --workspace --all-targets" "FAIL" }
-Write-Output "== windows target (whole workspace, all targets) =="
-& cargo check --workspace --all-targets --target x86_64-pc-windows-msvc > (Join-Path $env:TEMP "aqua-windows.log") 2>&1
-if ($LASTEXITCODE -eq 0) { Report "windows-msvc check --workspace --all-targets" "PASS" } else { Report "windows check" "FAIL" }
-if ($Smoke) {
-  Write-Output "== smoke =="
-  $env:AQUA_SMOKE_FRAMES = "120"
-  & cargo run -p aqua --example showcase -- --smoke-test > (Join-Path $env:TEMP "aqua-smoke.log") 2>&1
-  if ($LASTEXITCODE -eq 0) { Report "showcase smoke" "PASS" } else { Report "showcase smoke" "FAIL" }
+Invoke-Step "cargo fmt --check" (Join-Path $logs "fmt.log") @("cargo", "fmt", "--check")
+
+Write-Output "== compile every test target =="
+Invoke-Step "cargo test --workspace --no-run" (Join-Path $logs "compile.log") @("cargo", "test", "--workspace", "--no-run")
+
+if ($script:last -ne "FAIL") {
+  Write-Output "== $backend conformance against the reference rasterizer =="
+  Invoke-Step "conformance $backend" (Join-Path $logs "conformance-$backend.log") @("cargo", "test", "-p", $backend, "--test", "conformance", "--", "--nocapture", "--test-threads=1")
+
+  Write-Output "== package tests =="
+  foreach ($package in $packages) {
+    $log = Join-Path $logs "test-$package.log"
+    if ($package -eq $backend) {
+      $selection = @("--lib") + ($backendTests | Where-Object { $_ -ne "conformance" } | ForEach-Object { @("--test", $_) })
+      Invoke-Step "cargo test -p $package" $log (@("cargo", "test", "-p", $package) + $selection + @("--", "--nocapture", "--test-threads=1"))
+    }
+    elseif ($package -like "aqua-gpu-*") {
+      Invoke-Step "cargo test -p $package" $log @("cargo", "test", "-p", $package, "--", "--nocapture", "--test-threads=1")
+    }
+    else {
+      Invoke-Step "cargo test -p $package" $log @("cargo", "test", "-p", $package, "--", "--nocapture")
+    }
+  }
 }
+else {
+  Report "package tests and conformance" "FAIL" "(not run: the workspace does not compile; see $(Join-Path $logs 'compile.log'))"
+}
+
+Write-Output "== clippy =="
+Invoke-Step "cargo clippy --workspace --all-targets" (Join-Path $logs "clippy.log") @("cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings")
+
+if ($Smoke) {
+  Write-Output "== showcase smoke =="
+  $env:AQUA_SMOKE_FRAMES = "120"
+  Invoke-Step "showcase smoke" (Join-Path $logs "smoke.log") @("cargo", "run", "-p", "aqua", "--example", "showcase")
+  Remove-Item Env:AQUA_SMOKE_FRAMES
+}
+
 Write-Output ""
-Write-Output "validate: $pass passed, $fail failed, $skip skipped"
-if ($fail -ne 0) { exit 1 }
+Write-Output "validate: $($script:pass) passed, $($script:fail) failed, $($script:skip) skipped (logs in $logs)"
+if ($script:fail -ne 0) { exit 1 }

@@ -200,7 +200,7 @@ pub fn status_memory(status: &str) -> std::io::Result<ProcessMemory> {
 }
 
 pub fn memory_report_enabled() -> bool {
-    std::env::var_os("AQUA_MEMORY_REPORT").is_some_and(|value| value == "1")
+    crate::switches::var_os("AQUA_MEMORY_REPORT").is_some_and(|value| value == "1")
 }
 
 #[cfg(windows)]

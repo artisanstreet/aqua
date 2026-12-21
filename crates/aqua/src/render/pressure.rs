@@ -33,6 +33,13 @@ impl Strain {
     }
 }
 
+pub fn heap_near_limit(used: f64, limit: f64) -> Option<bool> {
+    match used.is_finite() && limit.is_finite() && used >= 0.0 && limit > 0.0 {
+        true => Some((limit - used) * 100.0 < limit * LOW_AVAILABLE_PERCENT as f64),
+        false => None,
+    }
+}
+
 pub fn low_available(meminfo: &str) -> Option<bool> {
     let field = |name: &str| {
         meminfo.lines().find_map(|line| {
@@ -51,6 +58,8 @@ pub struct MemoryPressure {
     low: bool,
     #[cfg(windows)]
     handle: Option<windows::Win32::Foundation::HANDLE>,
+    #[cfg(windows)]
+    strain: Strain,
     #[cfg(target_os = "linux")]
     source: linux::Source,
     #[cfg(target_os = "linux")]
@@ -59,6 +68,64 @@ pub struct MemoryPressure {
     source: crate::native::platform::shell::pressure::PressureSource,
     #[cfg(target_vendor = "apple")]
     strain: Strain,
+    #[cfg(target_arch = "wasm32")]
+    source: web::Source,
+    #[cfg(target_arch = "wasm32")]
+    strain: Strain,
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use wasm_bindgen::{JsCast, JsValue};
+
+    #[derive(Debug)]
+    pub(super) enum Source {
+        HeapLimit { performance: JsValue },
+        Unavailable,
+    }
+
+    fn property(object: &JsValue, name: &str) -> Option<JsValue> {
+        js_sys::Reflect::get(object, &JsValue::from_str(name))
+            .ok()
+            .filter(|value| !value.is_undefined() && !value.is_null())
+    }
+
+    fn number(object: &JsValue, name: &str) -> Option<f64> {
+        property(object, name)
+            .and_then(|value| value.dyn_into::<js_sys::Number>().ok())
+            .map(|value| value.value_of())
+    }
+
+    pub(super) fn open_source() -> Source {
+        let performance = property(&js_sys::global(), "performance");
+        match performance {
+            Some(performance)
+                if property(&performance, "memory").is_some_and(|memory| memory.is_object()) =>
+            {
+                Source::HeapLimit { performance }
+            }
+            _ => {
+                web_sys::console::warn_1(&JsValue::from_str(
+                    "aqua: memory pressure is unsupported in this browser: performance.memory is missing, so caches are not trimmed for memory pressure here",
+                ));
+                Source::Unavailable
+            }
+        }
+    }
+
+    pub(super) fn stalled(source: &Source) -> bool {
+        match source {
+            Source::HeapLimit { performance } => property(performance, "memory")
+                .and_then(|memory| {
+                    super::heap_near_limit(
+                        number(&memory, "usedJSHeapSize")?,
+                        number(&memory, "jsHeapSizeLimit")?,
+                    )
+                })
+                .unwrap_or(false),
+            Source::Unavailable => false,
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -160,7 +227,15 @@ fn open() -> Option<windows::Win32::Foundation::HANDLE> {
     use windows::Win32::System::Memory::{
         CreateMemoryResourceNotification, LowMemoryResourceNotification,
     };
-    unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) }.ok()
+    match unsafe { CreateMemoryResourceNotification(LowMemoryResourceNotification) } {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            eprintln!(
+                "aqua: low memory notifications are unavailable: CreateMemoryResourceNotification failed: {error}"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -190,9 +265,15 @@ impl MemoryPressure {
             low: false,
             #[cfg(windows)]
             handle: open(),
+            #[cfg(windows)]
+            strain: Strain::Calm,
             #[cfg(target_os = "linux")]
             source: linux::open_source(),
             #[cfg(target_os = "linux")]
+            strain: Strain::Calm,
+            #[cfg(target_arch = "wasm32")]
+            source: web::open_source(),
+            #[cfg(target_arch = "wasm32")]
             strain: Strain::Calm,
         }
     }
@@ -218,14 +299,14 @@ impl MemoryPressure {
     }
 
     #[cfg(windows)]
-    fn sample(&mut self, _now: Instant) -> bool {
+    fn sample(&mut self, now: Instant) -> bool {
         let injected = match INJECTED.load(Ordering::Acquire) {
             0 => None,
             raw => Some(windows::Win32::Foundation::HANDLE(raw as *mut _)),
         };
-        SIMULATED.load(Ordering::Acquire)
-            || self.handle.is_some_and(signalled)
-            || injected.is_some_and(signalled)
+        let low = self.handle.is_some_and(signalled) || injected.is_some_and(signalled);
+        self.strain = self.strain.observe(now, low);
+        SIMULATED.load(Ordering::Acquire) || self.strain.low()
     }
 
     #[cfg(target_os = "linux")]
@@ -240,7 +321,18 @@ impl MemoryPressure {
         SIMULATED.load(Ordering::Acquire) || self.strain.low()
     }
 
-    #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
+    #[cfg(target_arch = "wasm32")]
+    fn sample(&mut self, now: Instant) -> bool {
+        self.strain = self.strain.observe(now, web::stalled(&self.source));
+        SIMULATED.load(Ordering::Acquire) || self.strain.low()
+    }
+
+    #[cfg(not(any(
+        windows,
+        target_os = "linux",
+        target_vendor = "apple",
+        target_arch = "wasm32"
+    )))]
     fn sample(&mut self, _now: Instant) -> bool {
         SIMULATED.load(Ordering::Acquire)
     }

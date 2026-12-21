@@ -32,7 +32,7 @@ thread_local! {
 pub fn enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("AQUA_WAKE_STATS").is_some_and(|value| value == "1"))
+    *ENABLED.get_or_init(|| crate::switches::var_os("AQUA_WAKE_STATS").is_some_and(|value| value == "1"))
 }
 
 fn flags(cause: &RunCause) -> String {

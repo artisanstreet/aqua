@@ -19,10 +19,16 @@ use crate::{Application, Aqua};
 
 mod access;
 mod clipboard;
+pub(crate) mod console;
 mod prefs;
 mod renderer;
+pub mod switches;
 mod viewport;
 mod window;
+
+pub fn install_diagnostics() {
+    console::install_panic_hook();
+}
 
 use access::{DomMirror, MirrorHandle};
 use renderer::Renderer;
@@ -200,6 +206,7 @@ pub struct PreparedCanvas {
 }
 
 pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValue> {
+    install_diagnostics();
     let browser =
         web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
     canvas.set_tab_index(-1);

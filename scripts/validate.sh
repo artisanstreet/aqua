@@ -1,89 +1,164 @@
 #!/usr/bin/env bash
-# Canonical Aqua validation (Linux). Owner: verification agent.
-# No push/publish. Usage:
-#   scripts/validate.sh [--smoke]
-# --smoke runs the WSLg showcase smoke (finite frames, auto-close).
-# Strict GPU mode: AQUA_REQUIRE_GPU=1 turns a no-adapter SKIP into FAIL.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+root=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+cd "$root"
 
-JOBS="${CARGO_BUILD_JOBS:-2}"
-export CARGO_BUILD_JOBS="$JOBS"
+usage() {
+  echo "usage: scripts/validate.sh [--smoke]" >&2
+  exit 2
+}
 
-pass=0; fail=0; skip=0
-report() { # $1=name $2=status(PASS/FAIL/SKIP) $3=detail
-  echo "[$2] $1 ${3:-}"
+smoke=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--smoke) smoke=true ;;
+  *) usage ;;
+esac
+
+case "$(uname -s)" in
+  Linux) host=linux backend=aqua-gpu-vulkan ;;
+  Darwin) host=macos backend=aqua-gpu-metal ;;
+  *)
+    echo "validate.sh runs on Linux and macOS; run scripts/validate.ps1 on Windows" >&2
+    exit 2
+    ;;
+esac
+
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+logs="${AQUA_VALIDATE_LOGS:-${TMPDIR:-/tmp}/aqua-validate}"
+rm -rf "$logs"
+mkdir -p "$logs"
+
+pass=0
+fail=0
+skip=0
+last=PASS
+report() {
+  echo "[$2] $1${3:+ $3}"
+  last=$2
   case "$2" in
-    PASS) pass=$((pass+1));; FAIL) fail=$((fail+1));; SKIP) skip=$((skip+1));;
+    PASS) pass=$((pass + 1)) ;;
+    FAIL) fail=$((fail + 1)) ;;
+    SKIP) skip=$((skip + 1)) ;;
   esac
 }
 
+skipped_markers() {
+  { grep -oE 'SKIP-[A-Z0-9-]+' "$1" || true; } | sort -u | tr '\n' ' ' | sed 's/ $//'
+}
+
+run() {
+  local name=$1 log=$2
+  shift 2
+  if "$@" >"$log" 2>&1; then
+    local markers
+    markers=$(skipped_markers "$log")
+    if [[ -n "$markers" ]]; then
+      report "$name" SKIP "(environment missing: $markers; see $log)"
+    else
+      report "$name" PASS
+    fi
+  elif grep -qE '^error\[E[0-9]+\]|error: could not compile' "$log"; then
+    report "$name" FAIL "(does not compile; see $log)"
+  else
+    report "$name" FAIL "(see $log)"
+  fi
+}
+
+metadata="$logs/metadata.json"
+cargo metadata --no-deps --format-version 1 >"$metadata"
+packages=$(jq -r '.packages[].name' "$metadata" | sort)
+backend_tests=$(jq -r --arg backend "$backend" \
+  '.packages[] | select(.name == $backend) | .targets[] | select(.kind == ["test"]) | .name' "$metadata" | sort)
+grep -qx conformance <<<"$backend_tests" || {
+  echo "validate.sh: $backend has no conformance test target" >&2
+  exit 1
+}
+
 echo "== fmt =="
-if cargo fmt --check >/tmp/opencode-fmt.log 2>&1; then report "cargo fmt --check" PASS; else report "cargo fmt --check" FAIL "(see /tmp/opencode-fmt.log)"; fi
+run "cargo fmt --check" "$logs/fmt.log" cargo fmt --check
 
-echo "== targeted tests (shared target lock; compile errors are FAIL, never SKIP) =="
-for p in aqua-core aqua-reactive aqua-scene aqua-protocol aqua-platform aqua-text aqua-ui aqua-runtime; do
-  if CARGO_BUILD_JOBS="$JOBS" cargo test -p "$p" -- --nocapture >/tmp/opencode-test-$p.log 2>&1; then
-    report "cargo test -p $p" PASS
-  else
-    report "cargo test -p $p" FAIL "(see /tmp/opencode-test-$p.log)"
-  fi
-done
+echo "== compile every test target =="
+run "cargo test --workspace --no-run" "$logs/compile.log" cargo test --workspace --no-run
 
-echo "== render + facade verification (GPU serial; --nocapture so SKIP lines are visible) =="
-for t in "aqua-render:--test-threads=1" "aqua:--test-threads=1"; do
-  p="${t%%:*}"; args="${t#*:}"
-  if CARGO_BUILD_JOBS="$JOBS" cargo test -p "$p" -- --nocapture "$args" >/tmp/opencode-test-$p.log 2>&1; then
-    if grep -q "SKIP-NO-ADAPTER" /tmp/opencode-test-$p.log; then
-      if [[ "${AQUA_REQUIRE_GPU:-0}" == "1" ]]; then
-        report "cargo test -p $p" FAIL "(AQUA_REQUIRE_GPU=1 but adapter missing)"
-      else
-        report "cargo test -p $p" SKIP "(no GPU adapter: untested-GPU, not a pixel pass)"
-      fi
-    else
-      report "cargo test -p $p" PASS
-    fi
-  else
-    if grep -q "could not compile" /tmp/opencode-test-$p.log; then
-      report "cargo test -p $p" FAIL "(peer crate mid-edit; see /tmp/opencode-test-$p.log)"
-    elif grep -q "no usable GPU adapter" /tmp/opencode-test-$p.log; then
-      if [[ "${AQUA_REQUIRE_GPU:-0}" == "1" ]]; then
-        report "cargo test -p $p" FAIL "(AQUA_REQUIRE_GPU=1 and no adapter)"
-      else
-        report "cargo test -p $p" SKIP "(no GPU adapter: untested-GPU, not a pixel pass)"
-      fi
-    else
-      report "cargo test -p $p" FAIL "(see /tmp/opencode-test-$p.log)"
-    fi
-  fi
-done
+if [[ "$last" != FAIL ]]; then
+  echo "== $backend conformance against the reference rasterizer =="
+  run "conformance $backend" "$logs/conformance-$backend.log" \
+    cargo test -p "$backend" --test conformance -- --nocapture --test-threads=1
 
-echo "== clippy (all targets: lib + examples + tests + all crates) =="
-if CARGO_BUILD_JOBS="$JOBS" cargo clippy --workspace --all-targets -- -D warnings >/tmp/opencode-clippy.log 2>&1; then
-  report "cargo clippy --workspace --all-targets" PASS
+  echo "== package tests =="
+  for package in $packages; do
+    case "$package" in
+      "$backend")
+        selection=(--lib)
+        while read -r target; do
+          [[ "$target" == conformance ]] || selection+=(--test "$target")
+        done <<<"$backend_tests"
+        run "cargo test -p $package" "$logs/test-$package.log" \
+          cargo test -p "$package" "${selection[@]}" -- --nocapture --test-threads=1
+        ;;
+      aqua-gpu-*)
+        run "cargo test -p $package" "$logs/test-$package.log" \
+          cargo test -p "$package" -- --nocapture --test-threads=1
+        ;;
+      *)
+        run "cargo test -p $package" "$logs/test-$package.log" \
+          cargo test -p "$package" -- --nocapture
+        ;;
+    esac
+  done
 else
-  report "cargo clippy --workspace --all-targets" FAIL "(see /tmp/opencode-clippy.log)"
+  report "package tests and conformance" FAIL "(not run: the workspace does not compile; see $logs/compile.log)"
 fi
 
-echo "== windows cross-check (whole workspace, all targets) =="
-if cargo check --workspace --all-targets --target x86_64-pc-windows-gnu >/tmp/opencode-windows.log 2>&1; then
-  report "windows-gnu check --workspace --all-targets" PASS
+echo "== clippy =="
+run "cargo clippy --workspace --all-targets" "$logs/clippy.log" \
+  cargo clippy --workspace --all-targets -- -D warnings
+
+case "$host" in
+  linux)
+    echo "== windows cross-check =="
+    if command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
+      run "cargo check --target x86_64-pc-windows-gnu" "$logs/windows.log" \
+        cargo check --workspace --all-targets --target x86_64-pc-windows-gnu
+    else
+      report "cargo check --target x86_64-pc-windows-gnu" SKIP "(x86_64-w64-mingw32-gcc is not on PATH)"
+    fi
+    ;;
+  macos)
+    echo "== iOS cross-check =="
+    if rustup target list --installed | grep -qx aarch64-apple-ios; then
+      run "cargo check --target aarch64-apple-ios" "$logs/ios.log" \
+        cargo check --workspace --target aarch64-apple-ios
+    else
+      report "cargo check --target aarch64-apple-ios" SKIP "(rustup target add aarch64-apple-ios)"
+    fi
+    ;;
+esac
+
+echo "== web build and wasm-bindgen tests =="
+if ! rustup target list --installed | grep -qx wasm32-unknown-unknown; then
+  report "scripts/web-check.sh" SKIP "(rustup target add wasm32-unknown-unknown)"
+elif ! command -v "${CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER:-wasm-bindgen-test-runner}" >/dev/null 2>&1; then
+  report "scripts/web-check.sh" SKIP "(wasm-bindgen-test-runner is not on PATH)"
 else
-  report "windows-gnu check --workspace --all-targets" FAIL "(see /tmp/opencode-windows.log)"
+  run "scripts/web-check.sh" "$logs/web.log" "$root/scripts/web-check.sh"
 fi
 
-if [[ "${1:-}" == "--smoke" ]]; then
-  echo "== WSLg smoke =="
-  showcase="${CARGO_TARGET_DIR:-$(cd "$(dirname "$0")/.." && pwd)/target}/debug/examples/showcase"
-  if CARGO_BUILD_JOBS="$JOBS" cargo build -p aqua --example showcase >/tmp/opencode-smoke.log 2>&1 &&
-    DISPLAY="${DISPLAY:-:0}" WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-0}" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
-      AQUA_SMOKE_FRAMES=120 timeout 120 "$showcase" --smoke-test >>/tmp/opencode-smoke.log 2>&1; then
-    report "showcase smoke (finite frames)" PASS
+if [[ "$smoke" == true ]]; then
+  echo "== showcase smoke =="
+  showcase="${CARGO_TARGET_DIR:-$root/target}/debug/examples/showcase"
+  case "$host" in
+    linux) launch=(env AQUA_REQUIRE_WAYLAND=1 "$root/tools/wayland-headless.sh" env AQUA_SMOKE_FRAMES=120 timeout 120 "$showcase") ;;
+    macos) launch=(env AQUA_SMOKE_FRAMES=120 "$showcase") ;;
+  esac
+  if cargo build -p aqua --example showcase >"$logs/smoke.log" 2>&1; then
+    run "showcase smoke" "$logs/smoke-run.log" "${launch[@]}"
   else
-    report "showcase smoke (finite frames)" FAIL "(see /tmp/opencode-smoke.log)"
+    report "showcase smoke" FAIL "(does not build; see $logs/smoke.log)"
   fi
 fi
 
 echo
-echo "validate: $pass passed, $fail failed, $skip skipped"
+echo "validate: $pass passed, $fail failed, $skip skipped (logs in $logs)"
 [[ "$fail" -eq 0 ]]

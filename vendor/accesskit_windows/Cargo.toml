@@ -46,6 +46,9 @@ version = "0.25.1"
 [dependencies.accesskit_consumer]
 version = "0.39.1"
 
+[dependencies.accesskit_navigation]
+path = "../accesskit_navigation"
+
 [dependencies.hashbrown]
 version = "0.17"
 features = ["default-hasher"]

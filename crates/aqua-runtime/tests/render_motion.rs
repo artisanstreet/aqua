@@ -1,4 +1,4 @@
-use aqua_core::{DisplayItem, InputEvent, NodeId, Point, ScrollDelta};
+use aqua_core::{DisplayItem, InputEvent, NodeId, Point, ScrollDelta, ScrollSource};
 use aqua_motion::{Easing, MotionKind, MotionValue, Property};
 use aqua_protocol::{Instant, Machine, RenderCommand, RenderInput, RuntimeInput, RuntimeOutput};
 use aqua_runtime::{PopupOptions, RenderSide, Runtime};
@@ -620,6 +620,24 @@ fn an_outlined_box_fades_its_fill_out_to_transparent() {
     assert!(fill_alphas(&rig).iter().all(|alpha| *alpha < 0.01));
 }
 
+fn swipe(rig: &mut Rig, secs: f64, y: f32, source: ScrollSource) {
+    support::tick(&mut rig.runtime, secs);
+    rig.runtime.step(support_input(InputEvent::Scroll {
+        at: Point::new(20.0, 20.0),
+        delta: ScrollDelta { x: 0.0, y },
+        source,
+    }));
+}
+
+fn pixels(rig: &mut Rig, secs: f64, x: f32, y: f32) {
+    support::tick(&mut rig.runtime, secs);
+    rig.runtime.step(support_input(InputEvent::Scroll {
+        at: Point::new(20.0, 20.0),
+        delta: ScrollDelta { x, y },
+        source: ScrollSource::Fingers,
+    }));
+}
+
 fn content_shift(rig: &Rig) -> Point {
     rig.render
         .scene()
@@ -629,6 +647,16 @@ fn content_shift(rig: &Rig) -> Point {
             _ => None,
         })
         .unwrap()
+}
+
+fn physics(
+    overscroll: aqua_ui::scroll_gesture::Overscroll,
+    momentum: aqua_ui::scroll_gesture::Momentum,
+) -> aqua_ui::scroll_gesture::ScrollPhysics {
+    aqua_ui::scroll_gesture::ScrollPhysics {
+        overscroll,
+        momentum,
+    }
 }
 
 #[test]
@@ -670,22 +698,13 @@ fn horizontal_wheel_notches_glide_like_vertical_ones() {
     assert_eq!(content_shift(&rig), Point::ZERO);
 }
 
-fn pixels(rig: &mut Rig, secs: f64, x: f32, y: f32) {
-    support::tick(&mut rig.runtime, secs);
-    rig.runtime.step(support_input(InputEvent::Scroll {
-        at: Point::new(20.0, 20.0),
-        delta: ScrollDelta { x, y },
-        source: aqua_core::ScrollSource::Wheel,
-    }));
-}
-
 #[test]
 fn elastic_physics_pulls_the_content_past_its_edge_and_springs_it_back() {
-    use aqua_ui::scroll_gesture::{Overscroll, ScrollPhysics};
+    use aqua_ui::scroll_gesture::{Momentum, Overscroll};
     let mut rig = Rig::new(scroller());
-    rig.runtime.tree_mut().set_scroll_physics(ScrollPhysics {
-        overscroll: Overscroll::Elastic,
-    });
+    rig.runtime
+        .tree_mut()
+        .set_scroll_physics(physics(Overscroll::Elastic, Momentum::System));
     rig.app_frame(0.0);
     pixels(&mut rig, 1.0, 0.0, -20.0);
     rig.app_frame(1.0);
@@ -697,10 +716,160 @@ fn elastic_physics_pulls_the_content_past_its_edge_and_springs_it_back() {
     rig.render_only(3.0);
     assert_eq!(content_shift(&rig), Point::ZERO);
 
-    rig.runtime.tree_mut().set_scroll_physics(ScrollPhysics {
-        overscroll: Overscroll::Clamp,
-    });
+    rig.runtime
+        .tree_mut()
+        .set_scroll_physics(physics(Overscroll::Clamp, Momentum::System));
     pixels(&mut rig, 5.0, 0.0, -20.0);
     rig.app_frame(5.0);
     assert_eq!(content_shift(&rig), Point::ZERO);
+}
+
+fn flung() -> (Rig, f32) {
+    use aqua_ui::scroll_gesture::{Momentum, Overscroll};
+    let mut rig = Rig::new(scroller());
+    rig.runtime
+        .tree_mut()
+        .set_scroll_physics(physics(Overscroll::Clamp, Momentum::Synthesized));
+    rig.app_frame(0.0);
+    for step in 0..6 {
+        pixels(&mut rig, 1.0 + f64::from(step) * 0.01, 0.0, 12.0);
+    }
+    let lifted = offset(&rig);
+    assert!((lifted - 72.0).abs() < 1e-3);
+    rig.app_frame(1.2);
+    (rig, lifted)
+}
+
+#[test]
+fn a_quick_finger_lift_coasts_on_with_synthesized_momentum() {
+    let (mut rig, lifted) = flung();
+    let coasted = offset(&rig) - lifted;
+    assert!(coasted > 300.0 && coasted < 500.0, "{coasted}");
+    let start = content_shift(&rig).y;
+    assert!(start > coasted * 0.8, "{start}");
+    rig.render_only(1.4);
+    let mid = content_shift(&rig).y;
+    assert!(mid > 0.0 && mid < start);
+    rig.render_only(4.0);
+    assert_eq!(content_shift(&rig), Point::ZERO);
+}
+
+#[test]
+fn touching_down_mid_coast_stops_the_content_where_it_is_shown() {
+    let (mut rig, _) = flung();
+    let target = offset(&rig);
+    rig.render_only(1.4);
+    let shown = target - content_shift(&rig).y;
+    support::tick(&mut rig.runtime, 1.4);
+    let pointer = aqua_core::PointerEvent {
+        contact: 0,
+        kind: aqua_core::PointerKind::Touch,
+        position: Point::new(20.0, 20.0),
+        buttons: 1,
+    };
+    rig.runtime.step(support_input(InputEvent::PointerDown(
+        pointer,
+        aqua_core::PointerButton::Primary,
+    )));
+    rig.app_frame(1.4);
+    assert!(
+        (offset(&rig) - shown).abs() < 1.0,
+        "{} vs {shown}",
+        offset(&rig)
+    );
+    assert_eq!(content_shift(&rig), Point::ZERO);
+}
+
+#[test]
+fn touch_pans_and_wheels_never_coast_on_synthesized_momentum() {
+    use aqua_ui::scroll_gesture::{Momentum, Overscroll};
+    for source in [ScrollSource::Touch, ScrollSource::Wheel] {
+        let mut rig = Rig::new(scroller());
+        rig.runtime
+            .tree_mut()
+            .set_scroll_physics(physics(Overscroll::Clamp, Momentum::Synthesized));
+        rig.app_frame(0.0);
+        for step in 0..6 {
+            swipe(&mut rig, 1.0 + f64::from(step) * 0.01, 2.0, source);
+        }
+        let held = offset(&rig);
+        rig.app_frame(1.2);
+        rig.app_frame(1.5);
+        assert_eq!(offset(&rig), held, "{source:?}");
+        assert_eq!(content_shift(&rig), Point::ZERO, "{source:?}");
+    }
+}
+
+fn nested_scrollers() -> Runtime {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            Scroll::new()
+                .style(
+                    Style::new()
+                        .axis(Axis::Column)
+                        .width(px(200.0))
+                        .height(px(200.0)),
+                )
+                .child(
+                    Scroll::new()
+                        .style(
+                            Style::new()
+                                .width(px(200.0))
+                                .height(px(100.0))
+                                .flex_shrink(0.0),
+                        )
+                        .child(
+                            Container::new()
+                                .style(
+                                    Style::new()
+                                        .width(px(200.0))
+                                        .height(px(300.0))
+                                        .flex_shrink(0.0),
+                                )
+                                .build(),
+                        )
+                        .build(),
+                )
+                .child(
+                    Container::new()
+                        .style(
+                            Style::new()
+                                .width(px(200.0))
+                                .height(px(600.0))
+                                .flex_shrink(0.0),
+                        )
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    support::resize(&mut runtime, 300.0, 200.0, 1.0);
+    runtime
+}
+
+#[test]
+fn a_pause_inside_a_touchpad_swipe_keeps_it_on_the_inner_scroller() {
+    use aqua_ui::scroll_gesture::{Momentum, Overscroll};
+    let mut rig = Rig::new(nested_scrollers());
+    rig.runtime
+        .tree_mut()
+        .set_scroll_physics(physics(Overscroll::Clamp, Momentum::Synthesized));
+    rig.app_frame(0.0);
+    let outer = rig.runtime.tree().root().unwrap();
+    let inner = rig.runtime.tree().get(outer).unwrap().children[0];
+    rig.runtime
+        .tree_mut()
+        .scroll_to(inner, Point::new(0.0, 196.0));
+    for step in 0..4 {
+        pixels(&mut rig, 1.0 + f64::from(step) * 0.016, 0.0, 1.0);
+    }
+    rig.app_frame(1.1);
+    rig.app_frame(1.15);
+    pixels(&mut rig, 1.15, 0.0, 6.0);
+    pixels(&mut rig, 1.166, 0.0, 6.0);
+    rig.app_frame(1.17);
+    let scroll = |node| rig.runtime.tree().scroll_offset(node).unwrap().y;
+    assert_eq!(scroll(inner), 200.0);
+    assert_eq!(scroll(outer), 0.0);
 }

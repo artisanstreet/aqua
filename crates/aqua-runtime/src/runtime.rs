@@ -1206,6 +1206,12 @@ impl Runtime {
         ) {
             self.present_motion();
         }
+        if matches!(
+            event,
+            CoreInputEvent::PointerDown(..) | CoreInputEvent::Scroll { .. }
+        ) {
+            self.catch_coast();
+        }
         let consumed = self.handle_input_with_default_inner(event, default);
         self.settle_overscroll();
         if let Some(view) = self.view.as_mut() {
@@ -1456,7 +1462,7 @@ impl Runtime {
             self.layout().map_err(RuntimeError::Build)?;
         }
         aqua_core::checkpoint::reach();
-        if self.advance_text_selection() {
+        if self.advance_text_selection() | self.lift_scroll() {
             let _span = probe::span(Phase::Layout);
             self.layout().map_err(RuntimeError::Build)?;
             if let Some(view) = self.view.as_mut() {
@@ -1638,6 +1644,7 @@ impl Runtime {
         Ok([
             self.host.motion_deadline(now),
             self.selection_deadline(),
+            self.tree.scroll_lift_deadline(),
             self.tooltip_deadline(),
             timelines.then_some(now),
         ]

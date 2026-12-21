@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
 use aqua_core::{NodeId, Point};
-use aqua_motion::{AppMotion, Binding, MotionValue, Property, Seconds, TrackId};
+use aqua_motion::{AppMotion, Binding, MotionKind, MotionValue, Property, Seconds, TrackId};
 
 use crate::glide;
 
 struct Glide {
     track: Option<TrackId>,
     pending: Point,
+    kind: MotionKind,
 }
 
 #[derive(Default)]
@@ -16,12 +17,14 @@ pub struct ScrollGlides {
 }
 
 impl ScrollGlides {
-    pub fn push(&mut self, node: NodeId, applied: Point) {
+    pub fn push(&mut self, node: NodeId, applied: Point, kind: MotionKind) {
         let glide = self.glides.entry(node).or_insert(Glide {
             track: None,
             pending: Point::ZERO,
+            kind,
         });
         glide.pending = Point::new(glide.pending.x + applied.x, glide.pending.y + applied.y);
+        glide.kind = kind;
     }
 
     #[must_use]
@@ -94,13 +97,7 @@ impl ScrollGlides {
             if glide.pending != Point::ZERO {
                 let delta = MotionValue::Pair(glide.pending.x, glide.pending.y);
                 if tracks
-                    .shift(
-                        track,
-                        delta,
-                        MotionValue::Pair(0.0, 0.0),
-                        glide::kind(),
-                        now,
-                    )
+                    .shift(track, delta, MotionValue::Pair(0.0, 0.0), glide.kind, now)
                     .is_ok()
                 {
                     glide.pending = Point::ZERO;

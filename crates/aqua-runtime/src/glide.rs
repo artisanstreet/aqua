@@ -1,5 +1,5 @@
 use aqua_core::{Point, ScrollDelta};
-use aqua_motion::{MotionKind, SpringParams};
+use aqua_motion::{Easing, MotionKind, SpringParams};
 
 pub const NOTCH_PIXELS: f32 = 77.7;
 pub const GLIDE_SECS: f32 = 0.25;
@@ -23,4 +23,12 @@ pub fn notch_pixels(delta: ScrollDelta) -> Option<Point> {
 #[must_use]
 pub fn kind() -> MotionKind {
     MotionKind::Spring(SpringParams::from_duration_bounce(GLIDE_SECS, 0.0))
+}
+
+#[must_use]
+pub fn fling_kind() -> MotionKind {
+    MotionKind::Tween {
+        duration_secs: aqua_ui::scroll_gesture::FLING_SECS,
+        easing: Easing::SmoothOut,
+    }
 }

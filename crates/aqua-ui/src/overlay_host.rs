@@ -523,13 +523,14 @@ impl OverlayHost {
         tree: &mut UiTree,
         at: Point,
         delta: aqua_core::ScrollDelta,
+        source: aqua_core::ScrollSource,
     ) -> bool {
         let consumed = match self.service.route_scroll(at) {
             crate::overlay::ScrollOutcome::DeliveredToOverlay { .. } => {
-                dispatch_scroll(tree, at, delta)
+                dispatch_scroll(tree, at, delta, source)
             }
             crate::overlay::ScrollOutcome::BlockedByModal { .. } => true,
-            crate::overlay::ScrollOutcome::Ignored => dispatch_scroll(tree, at, delta),
+            crate::overlay::ScrollOutcome::Ignored => dispatch_scroll(tree, at, delta, source),
         };
         if consumed {
             self.reanchor_all(tree);
@@ -677,7 +678,9 @@ impl OverlayHost {
         match event {
             InputEvent::PointerDown(..) => events::dispatch_default(tree, event),
             InputEvent::KeyDown(key) => self.route_key(tree, key).1,
-            InputEvent::Scroll { at, delta, .. } => self.handle_scroll(tree, *at, *delta),
+            InputEvent::Scroll { at, delta, source } => {
+                self.handle_scroll(tree, *at, *delta, *source)
+            }
             InputEvent::TextInput { .. }
             | InputEvent::Ime(_)
             | InputEvent::ImeReplace { .. }
@@ -1238,7 +1241,8 @@ mod tests {
         assert!(host.handle_scroll(
             &mut tree,
             Point::new(10.0, 280.0),
-            ScrollDelta { x: 0.0, y: 50.0 }
+            ScrollDelta { x: 0.0, y: 50.0 },
+            aqua_core::ScrollSource::Wheel
         ));
     }
 
@@ -1509,7 +1513,8 @@ mod tests {
         assert!(host.handle_scroll(
             &mut tree,
             Point::new(10.0, 10.0),
-            ScrollDelta { x: 0.0, y: 20.0 }
+            ScrollDelta { x: 0.0, y: 20.0 },
+            aqua_core::ScrollSource::Wheel
         ));
         let after = match tree.get(scroller).unwrap().kind {
             NodeKind::Scroll(ref s) => s.offset,

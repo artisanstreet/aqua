@@ -2,7 +2,7 @@ use crate::scroll_gesture::Overscroll;
 use crate::tree::{ActionEvent, ActionKind, NodeKind, UiTree, VisualSpace};
 use aqua_core::{
     DeletionUnit, Direction, EditCommand, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, Motion,
-    NamedKey, NodeId, Point, PointerButton, Rect, ScrollDelta,
+    NamedKey, NodeId, Point, PointerButton, Rect, ScrollDelta, ScrollSource,
 };
 
 #[must_use]
@@ -252,16 +252,16 @@ pub fn scroll_target(tree: &UiTree, at: Point, delta: ScrollDelta) -> Option<Nod
     None
 }
 
-fn scroll_by(tree: &mut UiTree, node: NodeId, requested: Point) -> bool {
+fn scroll_by(tree: &mut UiTree, node: NodeId, requested: Point, source: ScrollSource) -> bool {
     let Some(before) = tree.scroll_offset(node) else {
         return false;
     };
-    tree.note_scroll(node);
     let moved = tree.scroll_to(
         node,
         Point::new(before.x + requested.x, before.y + requested.y),
     );
     let after = tree.scroll_offset(node).unwrap_or(before);
+    tree.note_scroll(node, source, requested);
     tree.queue_overscroll(
         node,
         Point::new(
@@ -272,10 +272,15 @@ fn scroll_by(tree: &mut UiTree, node: NodeId, requested: Point) -> bool {
     moved
 }
 
-pub fn dispatch_scroll(tree: &mut UiTree, at: Point, delta: ScrollDelta) -> bool {
+pub fn dispatch_scroll(
+    tree: &mut UiTree,
+    at: Point,
+    delta: ScrollDelta,
+    source: ScrollSource,
+) -> bool {
     let requested = Point::new(delta.x, delta.y);
     if let Some(node) = tree.latched_scroller() {
-        scroll_by(tree, node, requested);
+        scroll_by(tree, node, requested, source);
         return true;
     }
     let mut elastic = None;
@@ -287,7 +292,7 @@ pub fn dispatch_scroll(tree: &mut UiTree, at: Point, delta: ScrollDelta) -> bool
                 elastic.get_or_insert(id);
             }
             if scroll_target_moves(tree, id, delta) {
-                scroll_by(tree, id, requested);
+                scroll_by(tree, id, requested, source);
                 return true;
             }
             let contains_prompt = tree.get(id).is_some_and(|record| record.children.iter().any(|child| {
@@ -309,7 +314,7 @@ pub fn dispatch_scroll(tree: &mut UiTree, at: Point, delta: ScrollDelta) -> bool
     }
     match elastic {
         Some(node) if tree.scroll_physics().overscroll == Overscroll::Elastic => {
-            scroll_by(tree, node, requested);
+            scroll_by(tree, node, requested, source);
             true
         }
         _ => false,
@@ -859,7 +864,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             tree.clear_presses();
             false
         }
-        InputEvent::Scroll { at, delta, .. } => dispatch_scroll(tree, *at, *delta),
+        InputEvent::Scroll { at, delta, source } => dispatch_scroll(tree, *at, *delta, *source),
         InputEvent::KeyDown(k) => dispatch_key(tree, k),
         InputEvent::KeyUp(key) => {
             let pending = tree.pending_keyboard_activation.take();
@@ -1268,7 +1273,8 @@ mod tests {
         assert!(dispatch_scroll(
             &mut tree,
             Point::new(10.0, 10.0),
-            ScrollDelta { x: 0.0, y: 50.0 }
+            ScrollDelta { x: 0.0, y: 50.0 },
+            aqua_core::ScrollSource::Wheel
         ));
         let off = match tree.get(scroller).unwrap().kind {
             NodeKind::Scroll(s) => s.offset,

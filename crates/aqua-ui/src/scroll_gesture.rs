@@ -1,8 +1,13 @@
-use aqua_core::{NodeId, Point};
+use aqua_core::{NodeId, Point, ScrollSource};
 
 use crate::tree::UiTree;
 
 pub const LATCH_SECS: f64 = 0.3;
+pub const LIFT_SECS: f64 = 0.06;
+const SAMPLE_SECS: f64 = 0.1;
+const FLING_MIN_SPEED: f32 = 120.0;
+pub const FLING_DECAY_SECS: f32 = 0.325;
+pub const FLING_SECS: f64 = FLING_DECAY_SECS as f64 / 0.22;
 const BAND_SHARE: f32 = 0.15;
 const BAND_STIFFNESS: f32 = 0.55;
 
@@ -14,8 +19,16 @@ pub enum Overscroll {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Momentum {
+    #[default]
+    System,
+    Synthesized,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct ScrollPhysics {
     pub overscroll: Overscroll,
+    pub momentum: Momentum,
 }
 
 impl ScrollPhysics {
@@ -25,7 +38,14 @@ impl ScrollPhysics {
             true => Overscroll::Elastic,
             false => Overscroll::Clamp,
         };
-        Self { overscroll }
+        let momentum = match cfg!(any(target_os = "ios", target_os = "linux")) {
+            true => Momentum::Synthesized,
+            false => Momentum::System,
+        };
+        Self {
+            overscroll,
+            momentum,
+        }
     }
 }
 
@@ -33,24 +53,139 @@ impl ScrollPhysics {
 pub enum ScrollGesture {
     #[default]
     Idle,
-    Latched {
+    Touching {
+        node: NodeId,
+        source: ScrollSource,
+        last: f64,
+        velocity: Point,
+    },
+    Lifted {
         node: NodeId,
         last: f64,
     },
+    Coasting {
+        node: NodeId,
+        last: f64,
+        until: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fling {
+    pub node: NodeId,
+    pub distance: Point,
 }
 
 impl ScrollGesture {
     #[must_use]
     pub fn latched(self, now: f64) -> Option<NodeId> {
         match self {
-            Self::Latched { node, last } if now - last <= LATCH_SECS && now >= last => Some(node),
-            Self::Latched { .. } | Self::Idle => None,
+            Self::Touching { node, last, .. }
+            | Self::Lifted { node, last }
+            | Self::Coasting { node, last, .. }
+                if now - last <= LATCH_SECS && now >= last =>
+            {
+                Some(node)
+            }
+            _ => None,
         }
     }
 
     #[must_use]
-    pub fn record(self, node: NodeId, now: f64) -> Self {
-        Self::Latched { node, last: now }
+    pub fn coasting(self, now: f64) -> Option<NodeId> {
+        match self {
+            Self::Coasting { node, until, .. } if now < until => Some(node),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn caught(self) -> Self {
+        match self {
+            Self::Coasting { node, last, .. } => Self::Lifted { node, last },
+            other => other,
+        }
+    }
+
+    #[must_use]
+    pub fn record(self, node: NodeId, source: ScrollSource, now: f64, delta: Point) -> Self {
+        let velocity = match self {
+            Self::Touching {
+                node: latched,
+                source: previous,
+                last,
+                velocity,
+            } if latched == node
+                && previous == source
+                && now > last
+                && now - last <= SAMPLE_SECS =>
+            {
+                let elapsed = (now - last) as f32;
+                let sample = Point::new(delta.x / elapsed, delta.y / elapsed);
+                Point::new(
+                    sample.x * 0.6 + velocity.x * 0.4,
+                    sample.y * 0.6 + velocity.y * 0.4,
+                )
+            }
+            _ => Point::ZERO,
+        };
+        Self::Touching {
+            node,
+            source,
+            last: now,
+            velocity,
+        }
+    }
+
+    #[must_use]
+    pub fn lift_deadline(self, physics: ScrollPhysics) -> Option<f64> {
+        match (self, physics.momentum) {
+            (
+                Self::Touching {
+                    source: ScrollSource::Fingers,
+                    last,
+                    ..
+                },
+                Momentum::Synthesized,
+            ) => Some(last + LIFT_SECS),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn lift(self, now: f64, physics: ScrollPhysics) -> (Self, Option<Fling>) {
+        let Some(deadline) = self.lift_deadline(physics) else {
+            return (self, None);
+        };
+        let Self::Touching {
+            node,
+            last,
+            velocity,
+            ..
+        } = self
+        else {
+            unreachable!("lift deadline exists only while fingers are touching");
+        };
+        if now < deadline {
+            return (self, None);
+        }
+        match velocity.x.hypot(velocity.y) >= FLING_MIN_SPEED {
+            true => (
+                Self::Coasting {
+                    node,
+                    last,
+                    until: now + FLING_SECS,
+                },
+                Some(Fling {
+                    node,
+                    distance: Point::new(
+                        velocity.x * FLING_DECAY_SECS,
+                        velocity.y * FLING_DECAY_SECS,
+                    ),
+                }),
+            ),
+            false => (Self::Lifted { node, last }, None),
+        }
     }
 }
 
@@ -72,26 +207,32 @@ impl UiTree {
         self.scroll_physics
     }
 
+    #[must_use]
+    pub fn scroll_gesture(&self) -> ScrollGesture {
+        self.scroll_gesture
+    }
+
     pub fn take_overscroll(&mut self) -> Vec<(NodeId, Point)> {
         std::mem::take(&mut self.overscroll)
     }
 
-    pub(crate) fn queue_overscroll(&mut self, node: NodeId, excess: Point) {
-        let range = self.scroll_limit(node);
-        let along = |excess: f32, range: f32| match range > 0.0 && excess.abs() > 0.01 {
-            true => excess,
-            false => 0.0,
-        };
-        let excess = Point::new(along(excess.x, range.x), along(excess.y, range.y));
-        let elastic = self.scroll_physics.overscroll == Overscroll::Elastic;
-        if elastic && excess != Point::ZERO {
-            self.overscroll.push((node, excess));
-        }
+    #[must_use]
+    pub fn scroll_lift_deadline(&self) -> Option<f64> {
+        self.scroll_gesture.lift_deadline(self.scroll_physics)
     }
 
-    #[must_use]
-    pub fn scroll_gesture(&self) -> ScrollGesture {
-        self.scroll_gesture
+    pub fn lift_scroll_gesture(&mut self) -> Option<Fling> {
+        let (gesture, fling) = self
+            .scroll_gesture
+            .lift(self.control_clock(), self.scroll_physics);
+        self.scroll_gesture = gesture;
+        fling.filter(|fling| self.scroll_offset(fling.node).is_some())
+    }
+
+    pub fn stop_coasting(&mut self) -> Option<NodeId> {
+        let node = self.scroll_gesture.coasting(self.control_clock())?;
+        self.scroll_gesture = self.scroll_gesture.caught();
+        Some(node)
     }
 
     #[must_use]
@@ -118,7 +259,22 @@ impl UiTree {
         })
     }
 
-    pub fn note_scroll(&mut self, node: NodeId) {
-        self.scroll_gesture = self.scroll_gesture.record(node, self.control_clock());
+    pub fn note_scroll(&mut self, node: NodeId, source: ScrollSource, delta: Point) {
+        self.scroll_gesture = self
+            .scroll_gesture
+            .record(node, source, self.control_clock(), delta);
+    }
+
+    pub(crate) fn queue_overscroll(&mut self, node: NodeId, excess: Point) {
+        let range = self.scroll_limit(node);
+        let along = |excess: f32, range: f32| match range > 0.0 && excess.abs() > 0.01 {
+            true => excess,
+            false => 0.0,
+        };
+        let excess = Point::new(along(excess.x, range.x), along(excess.y, range.y));
+        let elastic = self.scroll_physics.overscroll == Overscroll::Elastic;
+        if elastic && excess != Point::ZERO {
+            self.overscroll.push((node, excess));
+        }
     }
 }

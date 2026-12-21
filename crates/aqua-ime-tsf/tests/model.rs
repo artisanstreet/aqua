@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Rect};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect};
 use aqua_ime_tsf::model::{Model, Selection};
 use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, ImeLine, ImeStop, Utf16Range};
 
@@ -44,17 +44,57 @@ fn composition_lifecycle_emits_start_updates_and_commit() {
             ImeEvent::Composition(Composition::Start),
             ImeEvent::Composition(Composition::Update {
                 marked: "k".into(),
-                cursor: Some((1, 1))
+                cursor: Some((1, 1)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Update {
                 marked: "か".into(),
-                cursor: Some((3, 3))
+                cursor: Some((3, 3)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit { text: "か".into() }),
         ]
     );
     assert_eq!(model.composition(), None);
     assert_eq!(model.total_len(), 3);
+}
+
+#[test]
+fn a_display_attribute_change_restyles_the_same_preedit_in_byte_offsets_once() {
+    let mut model = Model::new(&document("ab", (2, 2)));
+    model.start_composition(Some(2..2));
+    model.insert_at_selection(&units("か😀な")).unwrap();
+    model.update_composition(2..6);
+    drain(&mut model);
+    let spans = [
+        (0..3, PreeditUnderline::Dotted),
+        (3..5, PreeditUnderline::Thick),
+        (5..10, PreeditUnderline::Thin),
+    ];
+    model.style_composition(&spans);
+    model.style_composition(&spans);
+    model.update_composition(2..6);
+    assert_eq!(
+        drain(&mut model),
+        [ImeEvent::Composition(Composition::Update {
+            marked: "か😀な".into(),
+            cursor: Some((10, 10)),
+            clauses: vec![
+                PreeditClause {
+                    range: 0..3,
+                    underline: PreeditUnderline::Dotted
+                },
+                PreeditClause {
+                    range: 3..7,
+                    underline: PreeditUnderline::Thick
+                },
+                PreeditClause {
+                    range: 7..10,
+                    underline: PreeditUnderline::Thin
+                },
+            ],
+        })]
+    );
 }
 
 #[test]
@@ -75,7 +115,8 @@ fn cursor_offsets_are_bytes_of_marked_text_across_surrogate_pairs() {
         events.last(),
         Some(&ImeEvent::Composition(Composition::Update {
             marked: "a😀b".into(),
-            cursor: Some((5, 5))
+            cursor: Some((5, 5)),
+            clauses: Vec::new()
         }))
     );
 }
@@ -113,7 +154,8 @@ fn reconversion_replaces_selected_range_through_text_store() {
         events.last(),
         Some(&ImeEvent::Composition(Composition::Update {
             marked: "へんかん".into(),
-            cursor: Some((12, 12))
+            cursor: Some((12, 12)),
+            clauses: Vec::new()
         }))
     );
     assert_eq!(model.composition(), Some(0..4));
@@ -211,7 +253,8 @@ fn composition_wrapped_around_a_just_made_insertion_does_not_commit_twice() {
             ImeEvent::Composition(Composition::Start),
             ImeEvent::Composition(Composition::Update {
                 marked: "!".into(),
-                cursor: Some((1, 1))
+                cursor: Some((1, 1)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit { text: "!".into() }),
         ]

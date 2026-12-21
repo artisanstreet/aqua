@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Rect, TextPurpose};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect, TextPurpose};
 use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeTraits, Utf16Range};
 
 pub const SURROUNDING_LIMIT: usize = 4000;
@@ -222,6 +222,21 @@ fn inserted_at_selection(document: &mut ImeDocument, text: &str) {
     replaced(document, selection, text);
 }
 
+fn clauses_around(marked: &str, cursor: Option<(usize, usize)>) -> Vec<PreeditClause> {
+    let Some((start, end)) = cursor.filter(|(start, end)| start < end) else {
+        return Vec::new();
+    };
+    [
+        (0..start, PreeditUnderline::Thin),
+        (start..end, PreeditUnderline::Thick),
+        (end..marked.len(), PreeditUnderline::Thin),
+    ]
+    .into_iter()
+    .filter(|(range, _)| !range.is_empty())
+    .map(|(range, underline)| PreeditClause { range, underline })
+    .collect()
+}
+
 impl Session {
     pub fn new(focused: bool) -> Session {
         Session {
@@ -407,12 +422,19 @@ impl Session {
         let preedit = batch.preedit.filter(|_| !concealed(&active.document));
         match (preedit, active.composing.is_some()) {
             (Some((marked, cursor)), composing) => {
+                let cursor = cursor.map(|(anchor, caret)| {
+                    (
+                        floor_boundary(&marked, anchor.min(caret)),
+                        floor_boundary(&marked, anchor.max(caret)),
+                    )
+                });
                 if !composing {
                     events.push(ImeEvent::Composition(Composition::Start));
                 }
                 events.push(ImeEvent::Composition(Composition::Update {
                     marked: marked.clone(),
                     cursor,
+                    clauses: clauses_around(&marked, cursor),
                 }));
                 active.composing = Some(marked);
             }

@@ -267,6 +267,7 @@ fn a_preedit_then_commit_from_the_input_method_inserts_the_committed_text_once()
             ImeEvent::Composition(Composition::Update {
                 marked: "にほん".into(),
                 cursor: Some((9, 9)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit {
                 text: "日本".into()

@@ -358,6 +358,7 @@ fn a_password_field_never_hands_its_plaintext_or_a_composition_to_the_ime() {
         aqua_core::ImeEvent::Update {
             marked: "ka".to_string(),
             cursor: None,
+            clauses: Vec::new(),
         },
     )));
     let field = runtime.tree().focused().unwrap();
@@ -406,6 +407,7 @@ fn composing(runtime: &mut Runtime, marked: &str) {
         aqua_core::ImeEvent::Update {
             marked: marked.to_string(),
             cursor: None,
+            clauses: Vec::new(),
         },
     )));
 }

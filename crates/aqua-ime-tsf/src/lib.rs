@@ -1,6 +1,8 @@
 pub mod keystroke;
 pub mod model;
 
+#[cfg(windows)]
+mod attribute;
 #[cfg(all(windows, feature = "double"))]
 pub mod double;
 #[cfg(windows)]

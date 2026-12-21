@@ -193,13 +193,21 @@ fn position(value: i32) -> Result<u32> {
     u32::try_from(value).map_err(|_| Error::from_hresult(TS_E_INVALIDPOS))
 }
 
-fn extent(range: &ITfRange) -> Option<Range<u32>> {
-    let acp = range.cast::<ITfRangeACP>().ok()?;
+pub(crate) fn extent(range: &ITfRange) -> Result<Range<u32>> {
+    let acp = range.cast::<ITfRangeACP>()?;
     let (mut anchor, mut count) = (0i32, 0i32);
-    unsafe { acp.GetExtent(&mut anchor, &mut count) }.ok()?;
-    let start = u32::try_from(anchor).ok()?;
-    let len = u32::try_from(count).ok()?;
-    Some(start..start + len)
+    unsafe { acp.GetExtent(&mut anchor, &mut count) }?;
+    if anchor < 0 || count < 0 {
+        return Err(Error::from_hresult(TS_E_INVALIDPOS));
+    }
+    let start = anchor.cast_unsigned();
+    Ok(start..start + count.cast_unsigned())
+}
+
+fn composition_extent(view: Ref<ITfCompositionView>) -> Result<Option<Range<u32>>> {
+    view.as_ref()
+        .map(|view| extent(&unsafe { view.GetRange() }?))
+        .transpose()
 }
 
 #[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]
@@ -641,10 +649,7 @@ fn slice_of<'a>(text: &windows::core::PCWSTR, cch: u32) -> &'a [u16] {
 
 impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
     fn OnStartComposition(&self, composition: Ref<ITfCompositionView>) -> Result<BOOL> {
-        let range = composition
-            .as_ref()
-            .and_then(|view| unsafe { view.GetRange() }.ok())
-            .and_then(|range| extent(&range));
+        let range = composition_extent(composition)?;
         self.shared.model.borrow_mut().start_composition(range);
         Ok(BOOL(1))
     }
@@ -654,13 +659,10 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
         composition: Ref<ITfCompositionView>,
         range: Ref<ITfRange>,
     ) -> Result<()> {
-        let from_new = range.as_ref().and_then(extent);
-        let range = from_new.or_else(|| {
-            composition
-                .as_ref()
-                .and_then(|view| unsafe { view.GetRange() }.ok())
-                .and_then(|range| extent(&range))
-        });
+        let range = match range.as_ref() {
+            Some(range) => Some(extent(range)?),
+            None => composition_extent(composition)?,
+        };
         if let Some(range) = range {
             self.shared.model.borrow_mut().update_composition(range);
         }

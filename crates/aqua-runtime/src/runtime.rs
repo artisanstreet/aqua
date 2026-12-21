@@ -320,6 +320,45 @@ fn inline_ring(
     }))
 }
 
+fn preedit_strokes(
+    underline: aqua_core::PreeditUnderline,
+    line: Rect,
+    width: f32,
+    field: Rect,
+) -> Vec<Rect> {
+    use aqua_core::PreeditUnderline;
+    if !line.w.is_finite() || line.w <= 0.0 || !width.is_finite() || width <= 0.0 {
+        return Vec::new();
+    }
+    let bottom = line.bottom();
+    let stroke = |left: f32, right: f32, lift: f32, height: f32| {
+        Rect::from_edges(left, bottom - lift - height, right, bottom - lift)
+    };
+    let repeated = |mark: f32, space: f32, height: f32, wave: f32| {
+        let period = (mark + space).max(0.5);
+        let start = ((field.x - line.x) / period).floor() as usize;
+        let end = ((field.right().min(line.right()) - line.x) / period).ceil() as usize;
+        (start..end)
+            .map(|index| {
+                let left = line.x + index as f32 * period;
+                let lift = match index % 2 {
+                    0 => 0.0,
+                    _ => wave,
+                };
+                stroke(left, (left + mark).min(line.right()), lift, height)
+            })
+            .collect()
+    };
+    match underline {
+        PreeditUnderline::None => Vec::new(),
+        PreeditUnderline::Thin => vec![stroke(line.x, line.right(), 0.0, width)],
+        PreeditUnderline::Thick => vec![stroke(line.x, line.right(), 0.0, width * 2.0)],
+        PreeditUnderline::Dotted => repeated(width, width, width, 0.0),
+        PreeditUnderline::Dashed => repeated(width * 4.0, width * 2.0, width, 0.0),
+        PreeditUnderline::Squiggly => repeated(width * 2.0, 0.0, width, width),
+    }
+}
+
 fn shaping_source(t: &TextContent) -> (String, bool) {
     if t.is_placeholder() {
         return (t.placeholder.clone(), false);
@@ -3044,7 +3083,7 @@ impl Runtime {
         if opacity == 0.0 {
             return Vec::new();
         }
-        let (text, origin, editable, selection, caret_byte, composition) =
+        let (text, field, origin, editable, selection, caret_byte, composition) =
             match self.tree.get(focused).and_then(|r| match &r.kind {
                 NodeKind::Text(t) => Some(t),
                 _ => None,
@@ -3056,7 +3095,6 @@ impl Runtime {
                     let Some(origin) = self.text_origin(focused) else {
                         return Vec::new();
                     };
-                    let _ = rect;
                     let selection = match &t.backing {
                         TextBacking::Static(_) => t.selection,
                         TextBacking::Editable(e) => {
@@ -3065,11 +3103,12 @@ impl Runtime {
                         }
                     };
                     let composition = match &t.backing {
-                        TextBacking::Editable(e) => e.composition_range(),
-                        TextBacking::Static(_) => None,
+                        TextBacking::Editable(e) => e.composition_clauses(),
+                        TextBacking::Static(_) => Vec::new(),
                     };
                     (
                         t,
+                        rect,
                         origin,
                         t.is_editable(),
                         selection,
@@ -3192,36 +3231,58 @@ impl Runtime {
                 }
             }
         }
-        if let Some(range) = composition {
+        if !composition.is_empty() {
             let underline = appearance.map_or(Oklch::oklch(0.72, 0.14, 95.0, 1.0), |appearance| {
                 appearance.ime_underline
             });
             let width = hsl_appearance.map_or_else(
                 || {
-                    appearance.map_or(2.0, |appearance| {
-                        appearance.ime_underline_width * self.scale
+                    appearance.map_or(2.0 / self.scale, |appearance| {
+                        appearance.ime_underline_width
                     })
                 },
-                |appearance| appearance.ime_underline_width * self.scale,
+                |appearance| appearance.ime_underline_width,
             );
-            for (i, r) in layout.selection_rects(range).into_iter().enumerate() {
-                out.push((
-                    SceneKey::ImeUnderline {
-                        node: focused,
-                        index: i as u32,
-                    },
-                    paint(
-                        Rect::from_edges(
-                            origin.x + r.x / self.scale,
-                            origin.y + (r.y + r.h - width) / self.scale,
-                            origin.x + (r.x + r.w) / self.scale,
-                            origin.y + (r.y + r.h) / self.scale,
+            let last = composition.len() - 1;
+            composition
+                .iter()
+                .enumerate()
+                .flat_map(|(index, clause)| {
+                    let gap = match index == last {
+                        true => 0.0,
+                        false => 1.0 / self.scale,
+                    };
+                    layout
+                        .selection_rects(clause.range.clone())
+                        .into_iter()
+                        .flat_map(move |r| {
+                            preedit_strokes(
+                                clause.underline,
+                                Rect::from_edges(
+                                    origin.x + r.x / self.scale,
+                                    origin.y + r.y / self.scale,
+                                    origin.x + (r.x + r.w) / self.scale - gap,
+                                    origin.y + (r.y + r.h) / self.scale,
+                                ),
+                                width,
+                                field,
+                            )
+                        })
+                })
+                .enumerate()
+                .for_each(|(i, bounds)| {
+                    out.push((
+                        SceneKey::ImeUnderline {
+                            node: focused,
+                            index: i as u32,
+                        },
+                        paint(
+                            bounds,
+                            underline,
+                            hsl_appearance.map(|appearance| appearance.ime_underline),
                         ),
-                        underline,
-                        hsl_appearance.map(|appearance| appearance.ime_underline),
-                    ),
-                ));
-            }
+                    ));
+                });
         }
         if editable
             && let Some(position) = caret_byte

@@ -1,3 +1,4 @@
+use aqua_core::PreeditClause;
 use aqua_protocol::ImeTraits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,7 @@ pub trait TextInputClient {
     fn set_marked_text(
         &mut self,
         text: &str,
+        clauses: Vec<PreeditClause>,
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     );

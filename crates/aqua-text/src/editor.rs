@@ -3,6 +3,8 @@ use crate::model::TextModel;
 use crate::navigation::WordBehavior;
 use crate::selection::Selection;
 use crate::style::LineMode;
+use aqua_core::{PreeditClause, PreeditUnderline};
+use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Debug)]
 struct EditRecord {
@@ -230,6 +232,7 @@ struct Composition {
     start: usize,
     text: String,
     cursor: std::ops::Range<usize>,
+    clauses: Vec<PreeditClause>,
     replaced: Option<Replaced>,
 }
 
@@ -1314,6 +1317,7 @@ impl TextEditor {
                 start: range.start,
                 text: text[range.clone()].to_owned(),
                 cursor: selection.anchor - range.start..selection.caret - range.start,
+                clauses: Vec::new(),
                 replaced: None,
             })
         } else {
@@ -1370,6 +1374,15 @@ impl TextEditor {
     }
 
     pub fn set_composition(&mut self, text: &str, cursor: std::ops::Range<usize>) {
+        self.set_styled_composition(text, cursor, &[]);
+    }
+
+    pub fn set_styled_composition(
+        &mut self,
+        text: &str,
+        cursor: std::ops::Range<usize>,
+        clauses: &[PreeditClause],
+    ) {
         let text = self.apply_line_policy(text);
         self.others.clear();
         let carried = self.ime.take().and_then(|old| {
@@ -1396,16 +1409,69 @@ impl TextEditor {
             carried.and_then(|old| old.replaced)
         };
         let start = self.selection.caret.min(self.model.len_bytes());
-        let len = text.len();
-        let preedit = TextModel::new(text.clone());
-        let cs = snap_nearest(&preedit, cursor.start.min(len));
-        let ce = snap_nearest(&preedit, cursor.end.min(len));
+        let boundaries: Vec<usize> = text
+            .grapheme_indices(true)
+            .map(|(start, _)| start)
+            .chain([text.len()])
+            .collect();
+        let snap = |at: usize| {
+            let at = at.min(text.len());
+            match boundaries.binary_search(&at) {
+                Ok(_) => at,
+                Err(i) => {
+                    let (left, right) = (boundaries[i - 1], boundaries[i]);
+                    if at - left <= right - at {
+                        left
+                    } else {
+                        right
+                    }
+                }
+            }
+        };
+        let cs = snap(cursor.start);
+        let ce = snap(cursor.end);
+        let mut clauses = clauses
+            .iter()
+            .map(|clause| PreeditClause {
+                range: snap(clause.range.start)..snap(clause.range.end),
+                underline: clause.underline,
+            })
+            .collect::<Vec<_>>();
+        clauses.sort_by_key(|clause| clause.range.start);
+        let mut covered = 0;
+        clauses.retain_mut(|clause| {
+            clause.range.start = clause.range.start.max(covered);
+            covered = covered.max(clause.range.end);
+            !clause.range.is_empty()
+        });
         self.ime = Some(Composition {
             start,
             text,
             cursor: cs..ce,
+            clauses,
             replaced,
         });
+    }
+
+    pub fn composition_clauses(&self) -> Vec<PreeditClause> {
+        let Some(composition) = &self.ime else {
+            return Vec::new();
+        };
+        let start = composition.start;
+        match composition.clauses.is_empty() {
+            true => vec![PreeditClause {
+                range: start..start + composition.text.len(),
+                underline: PreeditUnderline::Thin,
+            }],
+            false => composition
+                .clauses
+                .iter()
+                .map(|clause| PreeditClause {
+                    range: start + clause.range.start..start + clause.range.end,
+                    underline: clause.underline,
+                })
+                .collect(),
+        }
     }
 
     pub fn commit_composition(&mut self) -> bool {

@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Rect};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect};
 use aqua_ime_wayland::model::{Batch, Excerpt, Link, Outgoing, Session, SURROUNDING_LIMIT};
 use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
 
@@ -80,6 +80,37 @@ fn composing(text: &str) -> (Session, Wire) {
     session.done(preedit(text, wire.commits));
     drained(&mut session);
     (session, wire)
+}
+
+#[test]
+fn a_reversed_multibyte_candidate_selection_highlights_only_the_selected_clause() {
+    let (mut session, wire) = composing("か");
+    session.done(Batch {
+        preedit: Some(("か😀な".into(), Some((8, 3)))),
+        serial: wire.commits,
+        ..Batch::default()
+    });
+    assert_eq!(
+        drained(&mut session),
+        [ImeEvent::Composition(Composition::Update {
+            marked: "か😀な".into(),
+            cursor: Some((3, 7)),
+            clauses: vec![
+                PreeditClause {
+                    range: 0..3,
+                    underline: PreeditUnderline::Thin
+                },
+                PreeditClause {
+                    range: 3..7,
+                    underline: PreeditUnderline::Thick
+                },
+                PreeditClause {
+                    range: 7..10,
+                    underline: PreeditUnderline::Thin
+                },
+            ],
+        })],
+    );
 }
 
 #[test]
@@ -226,6 +257,7 @@ fn cancelling_the_composition_ignores_a_late_commit_of_the_discarded_preedit() {
             ImeEvent::Composition(Composition::Update {
                 marked: "か".into(),
                 cursor: Some((3, 3)),
+                clauses: Vec::new()
             }),
         ]
     );

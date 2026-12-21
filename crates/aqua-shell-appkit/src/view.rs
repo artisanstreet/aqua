@@ -284,7 +284,7 @@ define_class!(
 
         #[unsafe(method_id(validAttributesForMarkedText))]
         fn valid_attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
-            NSArray::new()
+            text::marked_attributes()
         }
 
         #[unsafe(method(firstRectForCharacterRange:actualRange:))]

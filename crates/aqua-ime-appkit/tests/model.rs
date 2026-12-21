@@ -67,6 +67,7 @@ fn update(marked: &str, cursor: (usize, usize)) -> ImeEvent {
     composition(Composition::Update {
         marked: marked.into(),
         cursor: Some(cursor),
+        clauses: Vec::new(),
     })
 }
 

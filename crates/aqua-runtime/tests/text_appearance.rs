@@ -1,4 +1,4 @@
-use aqua_core::{DisplayItem, Oklch};
+use aqua_core::{DisplayItem, ImeEvent, InputEvent, Oklch, PreeditClause, PreeditUnderline};
 use aqua_runtime::Runtime;
 use aqua_text::{Selection, SharedFonts, SharedRuns};
 use aqua_ui::{
@@ -6,6 +6,73 @@ use aqua_ui::{
     style::{px, Style},
     tree::{NodeKind, TextAppearance, TextBacking},
 };
+
+#[test]
+fn restyling_the_same_marked_text_replaces_only_the_clause_strokes() {
+    let appearance = TextAppearance {
+        selection: Oklch::from_hex("#ff0000").unwrap(),
+        caret: Oklch::from_hex("#00ff00").unwrap(),
+        caret_width: 1.0,
+        ime_underline: Oklch::from_hex("#0000ff").unwrap(),
+        ime_underline_width: 1.0,
+    };
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            Text::new("a")
+                .editable(true)
+                .text_appearance(appearance)
+                .style(Style::new().width(px(200.0)).height(px(40.0)))
+                .build()
+        })
+        .unwrap();
+    runtime.set_viewport(400.0, 100.0, 2.0);
+    let node = runtime.tree().root().unwrap();
+    runtime.tree_mut().set_focused(Some(node));
+    runtime
+        .tree_mut()
+        .set_text_selection(node, Some(Selection::new(1, 1)));
+    let mut render = |clauses| {
+        runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
+            marked: "abcd".into(),
+            cursor: Some((2, 2)),
+            clauses,
+        }));
+        runtime.build_frame().unwrap();
+        runtime
+            .scene()
+            .ordered()
+            .filter_map(|(_, item)| match item {
+                DisplayItem::Rect { fill, bounds, .. } if *fill == appearance.ime_underline => {
+                    Some(*bounds)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = render(Vec::new());
+    assert_eq!(plain.len(), 1);
+    let styled = render(vec![
+        PreeditClause {
+            range: 0..2,
+            underline: PreeditUnderline::Thick,
+        },
+        PreeditClause {
+            range: 2..4,
+            underline: PreeditUnderline::Dotted,
+        },
+    ]);
+    assert!(styled.len() > 2);
+    assert_eq!(styled[0].x, plain[0].x);
+    assert_eq!(styled[0].h, 2.0 * plain[0].h);
+    assert!(styled[0].right() < styled[1].x);
+    assert!(styled[1..].iter().all(|dot| dot.h == 1.0 && dot.w <= 1.0));
+    assert!(render(vec![PreeditClause {
+        range: 0..4,
+        underline: PreeditUnderline::None
+    }])
+    .is_empty());
+}
 
 #[test]
 fn selection_caret_and_composition_use_text_appearance_in_logical_pixels() {

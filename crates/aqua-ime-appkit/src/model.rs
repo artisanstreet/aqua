@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Point, Rect, TextPurpose};
+use aqua_core::{ImeEvent as Composition, Point, PreeditClause, Rect, TextPurpose};
 use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
 
 fn utf16_len(text: &str) -> u32 {
@@ -69,14 +69,38 @@ pub enum Refusal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedText {
+    pub text: String,
+    pub clauses: Vec<PreeditClause>,
+}
+
+impl From<&str> for MarkedText {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            clauses: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Marked {
     text: String,
+    clauses: Vec<PreeditClause>,
     anchor: u32,
     selected: Utf16Range,
     replaced: Option<String>,
 }
 
 impl Marked {
+    fn update(&self) -> ImeEvent {
+        ImeEvent::Composition(Composition::Update {
+            marked: self.text.clone(),
+            cursor: Some(self.cursor()),
+            clauses: self.clauses.clone(),
+        })
+    }
+
     fn len(&self) -> u32 {
         utf16_len(&self.text)
     }
@@ -396,12 +420,13 @@ impl Session {
 
     pub fn set_marked_text(
         &mut self,
-        text: &str,
+        marked: impl Into<MarkedText>,
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     ) {
+        let MarkedText { text, clauses } = marked.into();
         self.with_active((), |session, active| {
-            let length = utf16_len(text);
+            let length = utf16_len(&text);
             let selected = Utf16Range::new(
                 selected.start.min(length),
                 selected.end.min(length).max(selected.start.min(length)),
@@ -413,14 +438,10 @@ impl Session {
                         .push(ImeEvent::Composition(Composition::Cancel));
                 }
                 Input::Composing(mut marked) => {
-                    marked.text = text.into();
+                    marked.text = text;
+                    marked.clauses = clauses;
                     marked.selected = selected;
-                    session
-                        .events
-                        .push(ImeEvent::Composition(Composition::Update {
-                            marked: marked.text.clone(),
-                            cursor: Some(marked.cursor()),
-                        }));
+                    session.events.push(marked.update());
                     active.input = Input::Composing(marked);
                 }
                 Input::Idle | Input::Ended { .. } if text.is_empty() => {}
@@ -440,7 +461,8 @@ impl Session {
                         replaced(&mut active.document, target, "");
                     }
                     let marked = Marked {
-                        text: text.into(),
+                        text,
+                        clauses,
                         anchor: target.start,
                         selected,
                         replaced: original,
@@ -448,12 +470,7 @@ impl Session {
                     session
                         .events
                         .push(ImeEvent::Composition(Composition::Start));
-                    session
-                        .events
-                        .push(ImeEvent::Composition(Composition::Update {
-                            marked: marked.text.clone(),
-                            cursor: Some(marked.cursor()),
-                        }));
+                    session.events.push(marked.update());
                     active.input = Input::Composing(marked);
                 }
             }
@@ -588,12 +605,7 @@ impl Session {
                 if range.start >= whole.start && range.end <= whole.end {
                     marked.selected =
                         Utf16Range::new(range.start - marked.anchor, range.end - marked.anchor);
-                    session
-                        .events
-                        .push(ImeEvent::Composition(Composition::Update {
-                            marked: marked.text.clone(),
-                            cursor: Some(marked.cursor()),
-                        }));
+                    session.events.push(marked.update());
                     return;
                 }
             }
@@ -621,7 +633,7 @@ impl Session {
         });
         match shortened {
             Some((text, caret)) => {
-                self.set_marked_text(&text, caret, None);
+                self.set_marked_text(text.as_str(), caret, None);
                 Erased::Taken
             }
             None => {

@@ -343,12 +343,29 @@ pub struct KeyEvent {
     pub repeat: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PreeditUnderline {
+    None,
+    Thin,
+    Thick,
+    Dotted,
+    Dashed,
+    Squiggly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreeditClause {
+    pub range: std::ops::Range<usize>,
+    pub underline: PreeditUnderline,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImeEvent {
     Start,
     Update {
         marked: String,
         cursor: Option<(usize, usize)>,
+        clauses: Vec<PreeditClause>,
     },
     Commit {
         text: String,

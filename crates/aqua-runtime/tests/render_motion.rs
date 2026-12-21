@@ -415,6 +415,79 @@ fn presses_land_on_rows_where_a_wheel_glide_presents_them() {
 }
 
 #[test]
+fn presses_on_a_fading_parent_follow_the_rendered_opacity_in_both_directions() {
+    let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime.set_viewport(300.0, 200.0, 1.0);
+    let (shown, set_shown) = runtime.scope().signal(true);
+    let count = pressed.clone();
+    runtime
+        .mount_reactive((shown,), move |(shown,)| {
+            let count = count.clone();
+            Container::new()
+                .style(
+                    Style::new()
+                        .width(px(100.0))
+                        .height(px(80.0))
+                        .opacity(if shown { 1.0 } else { 0.0 }),
+                )
+                .animate(
+                    aqua_ui::motion::Animate::new()
+                        .opacity(aqua_ui::motion::Motion::tween(1.0, Easing::Linear)),
+                )
+                .child(
+                    aqua_ui::element::ui::Button::builder()
+                        .style(Style::new().width(px(100.0)).height(px(80.0)))
+                        .on_activate(move || count.set(count.get() + 1))
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    let mut rig = Rig::new(runtime);
+    rig.app_frame(0.0);
+    rig.app_frame(0.016);
+    set_shown.set(false);
+    rig.app_frame(1.0);
+    click(&mut rig, 1.5, 25.0, 25.0);
+    assert_eq!(pressed.get(), 1);
+    rig.render_only(2.1);
+    click(&mut rig, 2.1, 25.0, 25.0);
+    assert_eq!(pressed.get(), 1);
+    set_shown.set(true);
+    rig.app_frame(3.0);
+    click(&mut rig, 3.0, 25.0, 25.0);
+    assert_eq!(pressed.get(), 1);
+    click(&mut rig, 3.5, 25.0, 25.0);
+    assert_eq!(pressed.get(), 2);
+}
+
+#[test]
+fn a_popup_enters_hit_testing_when_its_fade_becomes_visible() {
+    let (mut rig, popup, _) = popup_rig();
+    rig.app_frame(0.0);
+    assert!(rig.runtime.animate_popup(popup, fade()));
+    rig.app_frame(1.0);
+    let root = rig.runtime.host().popup_root(popup).unwrap();
+    let at = Point::new(35.0, 35.0);
+    let mut target = |time| {
+        support::tick(&mut rig.runtime, time);
+        rig.runtime.step(support_input(InputEvent::PointerMove(
+            aqua_core::PointerEvent {
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
+                contact: 0,
+                kind: aqua_core::PointerKind::Mouse,
+                position: at,
+                buttons: 0,
+            },
+        )));
+        aqua_ui::events::hit_test(rig.runtime.tree(), at)
+    };
+    assert_ne!(target(1.0), Some(root));
+    assert_eq!(target(1.1), Some(root));
+}
+
+#[test]
 fn presses_follow_a_translation_the_render_side_is_still_animating() {
     let pressed = std::rc::Rc::new(std::cell::Cell::new(0));
     let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());

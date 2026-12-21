@@ -28,7 +28,7 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
         let Some(record) = tree.get(node) else {
             return true;
         };
-        if record.hit_test_excluded {
+        if record.hit_test_excluded || tree.presented_transparent(node) {
             return true;
         }
         match record.parent {
@@ -40,7 +40,7 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
 
 fn hit_node(tree: &UiTree, id: NodeId, at: Point, mut space: VisualSpace<'_>) -> Option<NodeId> {
     let record = tree.get(id)?;
-    if record.hit_test_excluded {
+    if record.hit_test_excluded || tree.presented_transparent(id) {
         return None;
     }
     let bounds = record.bounds?;

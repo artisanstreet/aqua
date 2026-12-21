@@ -355,9 +355,18 @@ impl Runtime {
             Some(MotionValue::Pair(x, y)) => Some(Point::new(x, y)),
             _ => None,
         };
-        let translations = self
-            .motion_rt
-            .bindings()
+        let bindings = self.motion_rt.bindings();
+        let transparent = bindings
+            .iter()
+            .map(|(track, binding)| (binding.node, binding.property, *track))
+            .chain(self.host.popup_tracks())
+            .filter_map(|(node, property, track)| {
+                (property == Property::Opacity
+                    && matches!(tracks.value(track), Some(MotionValue::Scalar(alpha)) if alpha <= 0.0))
+                .then_some(node)
+            })
+            .collect();
+        let translations = bindings
             .into_iter()
             .filter(|(_, binding)| binding.property == Property::Translate)
             .filter_map(|(track, binding)| Some((binding.node, pair(track)?)))
@@ -378,6 +387,7 @@ impl Runtime {
             layers,
             translations,
             content_shifts,
+            transparent,
         });
     }
 

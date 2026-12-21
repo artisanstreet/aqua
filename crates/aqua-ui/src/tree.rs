@@ -1376,12 +1376,16 @@ pub struct MotionPresentation {
     pub layers: HashMap<NodeId, Point>,
     pub translations: HashMap<NodeId, Point>,
     pub content_shifts: HashMap<NodeId, Point>,
+    pub transparent: HashSet<NodeId>,
 }
 
 impl MotionPresentation {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.layers.is_empty() && self.translations.is_empty() && self.content_shifts.is_empty()
+        self.layers.is_empty()
+            && self.translations.is_empty()
+            && self.content_shifts.is_empty()
+            && self.transparent.is_empty()
     }
 }
 
@@ -3132,6 +3136,10 @@ impl UiTree {
 
     pub fn presented_transform(&self, node: NodeId) -> Option<Transform2D> {
         self.transform_in(node, VisualSpace::presented(self))
+    }
+
+    pub(crate) fn presented_transparent(&self, node: NodeId) -> bool {
+        self.motion_presentation.transparent.contains(&node)
     }
 
     pub fn present_motion(&mut self, presentation: MotionPresentation) -> bool {

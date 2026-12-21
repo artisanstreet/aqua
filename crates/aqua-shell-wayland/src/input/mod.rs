@@ -1,5 +1,5 @@
 mod keyboard;
-mod keys;
+pub(crate) mod keys;
 mod pointer;
 mod repeat;
 mod touch;

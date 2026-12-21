@@ -180,6 +180,10 @@ pub mod input {
 }
 
 pub mod platform {
+    #[cfg(target_os = "linux")]
+    pub use crate::native::platform::shell::capability::{
+        text_input_capability, TextInputCapability,
+    };
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     #[cfg(target_os = "ios")]
     pub use crate::native::platform::shell::{device, passkeys, web_sign_in};

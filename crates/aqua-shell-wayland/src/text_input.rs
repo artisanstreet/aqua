@@ -1,3 +1,5 @@
+mod v1;
+use crate::capability::TextInputCapability;
 use crate::globals::Globals;
 use crate::state::{self, Shell};
 use crate::window::Window;
@@ -8,6 +10,7 @@ use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
     self, ChangeCause, ContentHint, ContentPurpose, ZwpTextInputV3,
@@ -79,11 +82,29 @@ pub enum TextInputEvent {
     Entered,
     Left,
     Done(TextInputBatch),
+    PreeditV1 {
+        serial: u32,
+        text: String,
+        commit: String,
+        cursor: Option<usize>,
+        clauses: Vec<aqua_core::PreeditClause>,
+    },
+    CommitV1 {
+        serial: u32,
+        text: String,
+        delete: Option<(i32, u32)>,
+        selection: Option<(i32, i32)>,
+    },
+}
+
+enum Input {
+    V1(Box<v1::Input>),
+    V3(ZwpTextInputV3),
 }
 
 #[derive(Default)]
 pub(crate) struct Transport {
-    proxy: Option<ZwpTextInputV3>,
+    proxy: Option<Input>,
     focus: Option<WindowId>,
     commits: u32,
     pending: TextInputBatch,
@@ -91,15 +112,47 @@ pub(crate) struct Transport {
 }
 
 impl Transport {
+    pub(crate) fn capability(&self) -> TextInputCapability {
+        match self.proxy {
+            Some(Input::V3(_)) => TextInputCapability::V3,
+            Some(Input::V1(_)) => TextInputCapability::V1,
+            None => TextInputCapability::Unavailable,
+        }
+    }
+
     pub(crate) fn attach(&mut self, globals: &Globals, seat: &WlSeat, qh: &QueueHandle<Shell>) {
-        if let (None, Some(manager)) = (&self.proxy, &globals.text_input) {
-            self.proxy = Some(manager.get_text_input(seat, qh, ()));
+        if let Some(manager) = &globals.text_input {
+            if !matches!(self.proxy, Some(Input::V3(_))) {
+                self.release();
+                self.proxy = Some(Input::V3(manager.get_text_input(seat, qh, ())));
+            }
+        } else if let (None, Some(manager)) = (&self.proxy, &globals.text_input_v1) {
+            self.proxy = Some(Input::V1(Box::new(v1::Input::new(
+                manager.create_text_input(qh, ()),
+                seat.clone(),
+            ))));
+        }
+    }
+
+    pub(crate) fn keyboard_focus(&mut self, focus: Option<(WindowId, WlSurface)>) {
+        if matches!(self.proxy, Some(Input::V1(_)))
+            && self.focus != focus.as_ref().map(|(window, _)| *window)
+        {
+            self.lose_focus();
+            if let Some((window, surface)) = focus
+                && let Some(Input::V1(input)) = &mut self.proxy
+            {
+                input.focus(surface);
+                self.focus = Some(window);
+                self.push(window, TextInputEvent::Entered);
+            }
         }
     }
 
     pub(crate) fn release(&mut self) {
         self.lose_focus();
-        if let Some(proxy) = self.proxy.take() {
+        self.commits = 0;
+        if let Some(Input::V3(proxy)) = self.proxy.take() {
             proxy.destroy();
         }
     }
@@ -107,8 +160,7 @@ impl Transport {
     pub(crate) fn forget(&mut self, window: WindowId) {
         self.queues.remove(&window);
         if self.focus == Some(window) {
-            self.focus = None;
-            self.pending = TextInputBatch::default();
+            self.lose_focus();
         }
     }
 
@@ -120,26 +172,36 @@ impl Transport {
     }
 
     fn lose_focus(&mut self) {
+        if let Some(Input::V1(input)) = &mut self.proxy {
+            input.blur();
+        }
         self.pending = TextInputBatch::default();
         if let Some(window) = self.focus.take() {
             self.push(window, TextInputEvent::Left);
         }
     }
 
-    fn focused_proxy(&self, window: WindowId) -> Option<&ZwpTextInputV3> {
-        self.proxy.as_ref().filter(|_| self.focus == Some(window))
+    fn focused_proxy(&mut self, window: WindowId) -> Option<&mut Input> {
+        self.proxy.as_mut().filter(|_| self.focus == Some(window))
     }
 
     fn commit(&mut self) -> u32 {
-        if let Some(proxy) = &self.proxy {
-            proxy.commit();
-            self.commits = self.commits.wrapping_add(1);
+        self.commits = self.commits.wrapping_add(1);
+        match self
+            .proxy
+            .as_ref()
+            .expect("invariant: only a focused input commits state")
+        {
+            Input::V3(proxy) => proxy.commit(),
+            Input::V1(input) => input.commit(self.commits),
         }
         self.commits
     }
 
     fn send_state(proxy: &ZwpTextInputV3, state: &TextInputState) {
-        if let Some(surrounding) = &state.surrounding {
+        if let Some(surrounding) = &state.surrounding
+            && state.traits.purpose != TextPurpose::Password
+        {
             proxy.set_surrounding_text(
                 surrounding.text.clone(),
                 i32::try_from(surrounding.cursor).unwrap_or(i32::MAX),
@@ -158,19 +220,29 @@ impl Transport {
     }
 
     fn enable(&mut self, window: WindowId, state: &TextInputState) -> Option<u32> {
-        let proxy = self.focused_proxy(window)?;
-        proxy.enable();
-        Self::send_state(proxy, state);
+        match self.focused_proxy(window)? {
+            Input::V3(proxy) => {
+                proxy.enable();
+                Self::send_state(proxy, state);
+            }
+            Input::V1(input) => input.enable(state),
+        }
         Some(self.commit())
     }
 
     fn update(&mut self, window: WindowId, state: &TextInputState) -> Option<u32> {
-        Self::send_state(self.focused_proxy(window)?, state);
+        match self.focused_proxy(window)? {
+            Input::V3(proxy) => Self::send_state(proxy, state),
+            Input::V1(input) => input.update(state),
+        }
         Some(self.commit())
     }
 
     fn disable(&mut self, window: WindowId) -> Option<u32> {
-        self.focused_proxy(window)?.disable();
+        match self.focused_proxy(window)? {
+            Input::V3(proxy) => proxy.disable(),
+            Input::V1(input) => input.disable(),
+        }
         Some(self.commit())
     }
 }
@@ -182,8 +254,8 @@ pub struct TextInput {
 
 fn unavailable() -> ShellError {
     ShellError::Wayland(
-        "zwp_text_input_manager_v3",
-        "the compositor offers no text-input-v3 on this seat".into(),
+        "Wayland text input",
+        "the compositor offers neither text-input-v3 nor text-input-v1 on this seat".into(),
     )
 }
 
@@ -196,10 +268,11 @@ impl TextInput {
             }
             if !shell.windows.contains_key(&id) {
                 return Err(ShellError::Wayland(
-                    "zwp_text_input_v3",
+                    "Wayland text input",
                     "the window was destroyed".into(),
                 ));
             }
+            shell.sync_input_focus();
             shell.text_input.queues.entry(id).or_default();
             Ok(())
         })
@@ -240,6 +313,7 @@ impl TextInput {
 
     pub fn drain(&self, out: &mut Vec<TextInputEvent>) {
         state::try_with(|shell| {
+            shell.sync_input_focus();
             if let Some(queue) = shell.text_input.queues.get_mut(&self.window) {
                 out.append(queue);
             }
@@ -256,7 +330,22 @@ impl Drop for TextInput {
             }
             shell.text_input.queues.remove(&window);
         });
-        let _ = state::flush();
+        if let Err(error) = state::flush() {
+            eprintln!("aqua: flushing Wayland text input for {window:?}: {error}");
+        }
+    }
+}
+
+impl Shell {
+    fn sync_input_focus(&mut self) {
+        if self.text_input.capability() == TextInputCapability::V1 {
+            let focused = match self.seat.keyboard.as_ref() {
+                Some(keyboard) => keyboard.focus().and_then(|id| self.windows.get(&id)),
+                None => self.windows.values().find(|window| window.states.activated),
+            };
+            self.text_input
+                .keyboard_focus(focused.map(|window| (window.id, window.core.surface.clone())));
+        }
     }
 }
 

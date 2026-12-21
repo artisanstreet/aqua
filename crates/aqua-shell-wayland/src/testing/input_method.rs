@@ -188,7 +188,13 @@ impl Dispatch<ZwpInputMethodV2, ()> for Method {
                 anchor,
             } => state.pending_surrounding = Some((text, cursor, anchor)),
             zwp_input_method_v2::Event::ContentType { hint, purpose } => {
-                state.pending_content = hint.into_result().ok().zip(purpose.into_result().ok());
+                state.pending_content = Some((
+                    hint.into_result()
+                        .expect("invariant: the test compositor advertises a known content hint"),
+                    purpose.into_result().expect(
+                        "invariant: the test compositor advertises a known content purpose",
+                    ),
+                ));
             }
             zwp_input_method_v2::Event::Done => {
                 state.dones = state.dones.wrapping_add(1);

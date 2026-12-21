@@ -6,6 +6,7 @@ use aqua_protocol::{
     ImeBackend, ImeCommand, ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Instant, Utf16Range,
 };
 use aqua_shell::AppId;
+use aqua_shell_wayland::capability::{text_input_capability, TextInputCapability};
 use aqua_shell_wayland::testing::{
     capture, Compositor, ContentHint, ContentPurpose, Edit, InputMethod, Observed, VirtualKeyboard,
     POPUP_BGRA,
@@ -124,6 +125,7 @@ fn rig_with(app: &str, scale: Option<&str>, field: Field) -> Option<Rig> {
     compositor
         .attach()
         .expect("the shell connects to the headless compositor");
+    assert_eq!(text_input_capability(), TextInputCapability::V3);
     if let Some(scale) = scale {
         compositor
             .command(&format!("output HEADLESS-1 scale {scale}"))
@@ -147,6 +149,26 @@ fn rig_with(app: &str, scale: Option<&str>, field: Field) -> Option<Rig> {
         editor: Editor { ime, field },
         _keyboard: keyboard,
     })
+}
+
+#[test]
+fn the_application_can_detect_a_compositor_without_text_input_protocols() {
+    let Some(compositor) = Compositor::start_with(aqua_shell_wayland::testing::Options {
+        hidden_globals: vec![
+            "zwp_text_input_manager_v1".into(),
+            "zwp_text_input_manager_v3".into(),
+        ],
+        ..Default::default()
+    }) else {
+        return;
+    };
+    compositor.attach().unwrap();
+    let window = Window::create(&WindowOptions::default()).unwrap();
+    assert_eq!(text_input_capability(), TextInputCapability::Unavailable);
+    assert!(matches!(
+        WaylandIme::new(window),
+        Err(WaylandImeError::Attach { .. })
+    ));
 }
 
 enum Flow {

@@ -68,6 +68,162 @@ fn preedit(text: &str, serial: u32) -> Batch {
     }
 }
 
+#[test]
+fn v1_styled_preedit_clamps_cursor_and_commits_the_input_methods_fallback_on_blur() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    session
+        .command(
+            ImeCommand::Enable(document("A", 70, (71, 71), false)),
+            &mut wire,
+        )
+        .unwrap();
+    let clauses = vec![PreeditClause {
+        range: 0..3,
+        underline: PreeditUnderline::Thick,
+    }];
+    session.preedit_v1(
+        wire.commits,
+        "にほ".into(),
+        "日本".into(),
+        Some(5),
+        clauses.clone(),
+    );
+    assert_eq!(
+        drained(&mut session),
+        [
+            ImeEvent::Composition(Composition::Start),
+            ImeEvent::Composition(Composition::Update {
+                marked: "にほ".into(),
+                cursor: Some((3, 3)),
+                clauses
+            }),
+        ]
+    );
+    session.left();
+    assert_eq!(
+        drained(&mut session),
+        [ImeEvent::Composition(Composition::Commit {
+            text: "日本".into()
+        })]
+    );
+    session.entered(&mut wire);
+    session.commit_v1(wire.commits - 1, "日本".into(), None, None);
+    assert!(drained(&mut session).is_empty());
+}
+
+#[test]
+fn v1_signed_deletions_and_selection_use_utf8_offsets_relative_to_insertion() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    session
+        .command(
+            ImeCommand::Enable(document("a😀猫z", 40, (44, 44), false)),
+            &mut wire,
+        )
+        .unwrap();
+    session.commit_v1(wire.commits, "犬".into(), Some((-3, 3)), Some((-4, 1)));
+    assert_eq!(
+        drained(&mut session),
+        [
+            ImeEvent::Replace {
+                range: Utf16Range::new(43, 44),
+                text: "犬".into()
+            },
+            ImeEvent::Select {
+                range: Utf16Range::new(41, 45),
+                reversed: true
+            },
+        ]
+    );
+}
+
+#[test]
+fn v1_delete_outside_the_caret_does_not_overwrite_the_intervening_text() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    session
+        .command(
+            ImeCommand::Enable(document("a😀also", 9, (16, 16), false)),
+            &mut wire,
+        )
+        .unwrap();
+    session.commit_v1(wire.commits, "!".into(), Some((-8, 4)), None);
+    assert_eq!(
+        drained(&mut session),
+        [
+            ImeEvent::Replace {
+                range: Utf16Range::new(10, 12),
+                text: String::new()
+            },
+            ImeEvent::Replace {
+                range: Utf16Range::new(14, 14),
+                text: "!".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn v1_does_not_expose_a_marked_or_fallback_value_in_a_password_field() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    let mut field = document("••", 0, (2, 2), false);
+    field.traits.purpose = aqua_core::TextPurpose::Password;
+    session
+        .command(ImeCommand::Enable(field), &mut wire)
+        .unwrap();
+    session.preedit_v1(wire.commits, "x".into(), "y".into(), Some(1), Vec::new());
+    session.left();
+    assert!(drained(&mut session).is_empty());
+}
+
+#[test]
+fn v1_clause_edges_expand_to_scalars_and_discard_ranges_outside_the_text() {
+    let (mut session, wire) = composing("に");
+    session.preedit_v1(
+        wire.commits,
+        "に😀".into(),
+        String::new(),
+        None,
+        vec![
+            PreeditClause {
+                range: 1..1,
+                underline: PreeditUnderline::Dashed,
+            },
+            PreeditClause {
+                range: 10..19,
+                underline: PreeditUnderline::Dashed,
+            },
+            PreeditClause {
+                range: 4..6,
+                underline: PreeditUnderline::Dotted,
+            },
+            PreeditClause {
+                range: 0..3,
+                underline: PreeditUnderline::Thin,
+            },
+        ],
+    );
+    assert_eq!(
+        drained(&mut session),
+        [ImeEvent::Composition(Composition::Update {
+            marked: "に😀".into(),
+            cursor: None,
+            clauses: vec![
+                PreeditClause {
+                    range: 0..3,
+                    underline: PreeditUnderline::Thin
+                },
+                PreeditClause {
+                    range: 3..7,
+                    underline: PreeditUnderline::Dotted
+                },
+            ],
+        })]
+    );
+}
+
 fn composing(text: &str) -> (Session, Wire) {
     let mut wire = Wire::default();
     let mut session = Session::new(true);

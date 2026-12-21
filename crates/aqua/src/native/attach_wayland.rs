@@ -13,6 +13,7 @@ use aqua_shell::AppId;
 use super::gpu;
 use super::inspector::HostInspector;
 use super::looping::Host;
+use super::platform::shell::capability::{text_input_capability, TextInputCapability};
 use super::platform::shell::{prefs, Window};
 use super::window_wayland::{AtspiSink, Badge, WaylandWindow};
 use crate::inbox::AquaUserEvent;
@@ -84,9 +85,11 @@ impl<A: Application + 'static> Host<A> {
             }),
         );
         super::startup_mark("ime_begin");
-        match WaylandIme::new(window) {
-            Ok(ime) => self.aqua.attach_ime(id, Box::new(ime)),
-            Err(error) => eprintln!("aqua: text input unavailable: {error}"),
+        if text_input_capability() != TextInputCapability::Unavailable {
+            match WaylandIme::new(window) {
+                Ok(ime) => self.aqua.attach_ime(id, Box::new(ime)),
+                Err(error) => eprintln!("aqua: text input unavailable: {error}"),
+            }
         }
         super::startup_mark("window_shown");
         if let Err(error) = window.show() {

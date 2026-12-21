@@ -10,6 +10,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_man
 use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::{self, WpPresentation};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
+use wayland_protocols::wp::text_input::zv1::client::zwp_text_input_manager_v1::ZwpTextInputManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
@@ -35,6 +36,7 @@ pub(crate) struct Globals {
     pub data_device: Option<WlDataDeviceManager>,
     pub primary_selection: Option<ZwpPrimarySelectionDeviceManagerV1>,
     pub text_input: Option<ZwpTextInputManagerV3>,
+    pub text_input_v1: Option<ZwpTextInputManagerV1>,
     pub seat: Option<(u32, WlSeat)>,
     pub hidden: Vec<String>,
 }
@@ -56,6 +58,7 @@ impl Globals {
             data_device: None,
             primary_selection: None,
             text_input: None,
+            text_input_v1: None,
             seat: None,
             hidden,
         }
@@ -148,6 +151,10 @@ impl Shell {
             }
             "zwp_text_input_manager_v3" => {
                 globals.text_input = Some(registry.bind(name, 1, qh, ()));
+                self.attach_seat_devices(qh);
+            }
+            "zwp_text_input_manager_v1" => {
+                globals.text_input_v1 = Some(registry.bind(name, 1, qh, ()));
                 self.attach_seat_devices(qh);
             }
             "wl_output" => {
@@ -245,5 +252,6 @@ delegate_noop!(Shell: XdgActivationV1);
 delegate_noop!(Shell: WlDataDeviceManager);
 delegate_noop!(Shell: ZwpPrimarySelectionDeviceManagerV1);
 delegate_noop!(Shell: ZwpTextInputManagerV3);
+delegate_noop!(Shell: ZwpTextInputManagerV1);
 delegate_noop!(Shell: ZxdgOutputManagerV1);
 delegate_noop!(Shell: ignore wayland_client::protocol::wl_surface::WlSurface);

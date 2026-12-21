@@ -10,7 +10,9 @@ pub mod open;
 pub mod prefs;
 
 pub mod capability {
-    pub use aqua_shell_wayland::capability::material_capability;
+    pub use aqua_shell_wayland::capability::{
+        material_capability, text_input_capability, TextInputCapability,
+    };
 
     pub fn query_preferences() -> aqua_protocol::prefs::SystemPrefs {
         super::prefs::query()

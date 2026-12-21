@@ -3,8 +3,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use aqua_core::{
-    Gesture, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Phase, PointerEvent, PointerKind,
-    ScrollPhase,
+    Gesture, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Phase, PointerButton, PointerEvent,
+    PointerKind, ScrollPhase,
 };
 use aqua_graph::Extent;
 use aqua_protocol::{
@@ -262,7 +262,7 @@ impl<A: Application> State<A> {
         if self.pinch_timeout() == Some(Duration::ZERO) {
             self.end_pinch();
         }
-        self.mirror.clear_click_suppression();
+        self.mirror.expire_key();
         self.aqua.pump_inbox(&mut self.app);
         self.mirror.place_layer();
         if self.safe_area.placement != Some(self.canvas_box.placement()) {
@@ -411,7 +411,11 @@ impl<A: Application> State<A> {
                     self.click_kind = kind;
                     self.app.on_click_settings(click_settings(kind));
                 }
-                self.input(InputEvent::PointerDown(pointer, button))
+                let handled = self.input(InputEvent::PointerDown(pointer, button));
+                let touch_press = kind == PointerKind::Touch
+                    && event.is_primary()
+                    && button == PointerButton::Primary;
+                handled || touch_press
             }
             (PointerPhase::Up, Some(button)) => {
                 self.release_press(id);
@@ -683,7 +687,7 @@ impl<A: Application> State<A> {
             event.prevent_default();
             self.show_editor();
             if matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' ')) {
-                self.mirror.suppress_next_click();
+                self.mirror.handled_key();
             }
         } else if self.mirror.dispatch_scroll_key(&key.key, key.modifiers) {
             event.prevent_default();
@@ -1228,6 +1232,9 @@ fn input_listeners<A: Application + 'static>(
             move |state, event: web_sys::PointerEvent| {
                 let handled = state.pointer_press(&event, phase);
                 if matches!(phase, PointerPhase::Down) {
+                    if event.is_primary() {
+                        state.mirror.begin_pointer();
+                    }
                     let active_in_host = state
                         .browser
                         .document()
@@ -1242,8 +1249,8 @@ fn input_listeners<A: Application + 'static>(
                     }
                 } else if matches!(phase, PointerPhase::Up) {
                     state.focus_tapped_field(&event);
-                    if handled {
-                        state.mirror.suppress_next_click();
+                    if handled && event.is_primary() {
+                        state.mirror.handled_pointer(event.pointer_id());
                     }
                 }
                 if handled {
@@ -1355,7 +1362,11 @@ fn input_listeners<A: Application + 'static>(
         &target,
         "click",
         state,
-        |state, event: web_sys::MouseEvent| state.focus_tapped_field(&event),
+        |state, event: web_sys::MouseEvent| {
+            if !state.mirror.finish_click(&event) {
+                state.focus_tapped_field(&event);
+            }
+        },
     )?);
     listeners.push(Listener::install(
         &target,

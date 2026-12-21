@@ -1,11 +1,15 @@
 #![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 
-use aqua::ui::{Container, Text, TextInput};
+use aqua::style::Style;
+use aqua::ui::{Button, Container, Text, TextInput};
 use aqua::web::{prepare, BrowserApp};
-use aqua::{App, UiApp};
+use aqua::{px, App, UiApp};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
-use web_sys::{Element, HtmlCanvasElement, HtmlInputElement, HtmlTextAreaElement};
+use web_sys::{
+    Element, HtmlCanvasElement, HtmlElement, HtmlInputElement, HtmlTextAreaElement, PointerEvent,
+    PointerEventInit,
+};
 
 wasm_bindgen_test_configure!(run_in_browser);
 
@@ -25,7 +29,17 @@ async fn editors(parent: &Element) -> (BrowserApp<UiApp>, HtmlCanvasElement) {
     ui.mount(|scope| {
         let title = scope.signal("Title".to_owned());
         let notes = scope.signal("First\nSecond".to_owned());
+        let update = notes.1;
+        let command = |value: char| {
+            Button::builder()
+                .styles([Style::new().width(px(120.0)).height(px(32.0))])
+                .on_activate(move || update.update(|text| text.push(value)))
+                .child(Text::new(value.to_string()).build())
+                .build()
+        };
         Container::column()
+            .child(command('!'))
+            .child(command('?'))
             .child(TextInput::new(title).build())
             .child(Text::input().multiline(true).bind(notes).build())
             .build()
@@ -92,4 +106,72 @@ async fn a_transformed_parent_keeps_the_mirror_over_the_canvas() {
     assert!((bounds.height() - content.height()).abs() < 0.5);
     drop(app);
     parent.remove();
+}
+
+fn tap_button(first: &HtmlElement, canvas: &HtmlCanvasElement) -> (PointerEventInit, bool) {
+    let bounds = first.get_bounding_client_rect();
+    let tap = PointerEventInit::new();
+    tap.set_bubbles(true);
+    tap.set_cancelable(true);
+    tap.set_client_x((bounds.x() + bounds.width() / 2.0) as i32);
+    tap.set_client_y((bounds.y() + bounds.height() / 2.0) as i32);
+    tap.set_is_primary(true);
+    tap.set_pointer_id(1);
+    tap.set_pointer_type("touch");
+    tap.set_buttons(1);
+    let compatibility_mouse = first
+        .dispatch_event(&PointerEvent::new_with_event_init_dict("pointerdown", &tap).unwrap())
+        .unwrap();
+    tap.set_buttons(0);
+    canvas
+        .dispatch_event(&PointerEvent::new_with_event_init_dict("pointerup", &tap).unwrap())
+        .unwrap();
+    (tap, compatibility_mouse)
+}
+
+#[wasm_bindgen_test]
+async fn a_tap_does_not_refocus_or_activate_a_replacement_control_after_a_frame() {
+    let document = web_sys::window().unwrap().document().unwrap();
+    let (app, canvas) = editors(&document.body().unwrap()).await;
+    let host = canvas.parent_element().unwrap();
+    let first: HtmlElement = control(&host, "button");
+    let other: HtmlElement = control(&host, "button + button");
+    let result: HtmlTextAreaElement = control(&host, "textarea");
+    let title: HtmlInputElement = control(&host, "input");
+    let (tap, compatibility_mouse) = tap_button(&first, &canvas);
+    app.tick_for_test();
+    assert_eq!(result.value(), "First\nSecond!");
+    title.focus().unwrap();
+    app.tick_for_test();
+    if compatibility_mouse {
+        other.focus().unwrap();
+    }
+    tap.set_detail(1);
+    other
+        .dispatch_event(&PointerEvent::new_with_event_init_dict("click", &tap).unwrap())
+        .unwrap();
+    app.tick_for_test();
+    assert_eq!(document.active_element().as_ref(), Some(title.as_ref()));
+    assert_eq!(result.value(), "First\nSecond!");
+    other.click();
+    app.tick_for_test();
+    assert_eq!(result.value(), "First\nSecond!?");
+    drop(app);
+    canvas.remove();
+}
+
+#[wasm_bindgen_test]
+async fn a_touch_without_a_browser_click_leaves_assistive_activation_available() {
+    let document = web_sys::window().unwrap().document().unwrap();
+    let (app, canvas) = editors(&document.body().unwrap()).await;
+    let host = canvas.parent_element().unwrap();
+    let first: HtmlElement = control(&host, "button");
+    let other: HtmlElement = control(&host, "button + button");
+    let result: HtmlTextAreaElement = control(&host, "textarea");
+    tap_button(&first, &canvas);
+    other.click();
+    app.tick_for_test();
+    assert_eq!(result.value(), "First\nSecond!?");
+    drop(app);
+    canvas.remove();
 }

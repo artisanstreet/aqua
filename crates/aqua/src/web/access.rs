@@ -55,7 +55,30 @@ pub(super) struct DomMirror {
 pub(super) struct MirrorHandle {
     shared: Rc<RefCell<Mirror>>,
     syncing_focus: Rc<Cell<bool>>,
-    suppress_click: Rc<Cell<bool>>,
+    handled: Rc<Cell<Option<Activation>>>,
+}
+
+#[derive(Clone, Copy)]
+enum Activation {
+    Keyboard,
+    Pointer(i32),
+}
+
+impl Activation {
+    fn matches(self, click: &Event) -> bool {
+        let Some(mouse) = click.dyn_ref::<MouseEvent>() else {
+            return false;
+        };
+        match self {
+            Self::Keyboard => mouse.detail() == 0,
+            Self::Pointer(id) => {
+                mouse.detail() > 0
+                    && click
+                        .dyn_ref::<web_sys::PointerEvent>()
+                        .is_none_or(|pointer| pointer.pointer_id() == id)
+            }
+        }
+    }
 }
 
 struct AnnouncerChannel {
@@ -241,7 +264,7 @@ impl DomMirror {
             Rc::new(RefCell::new(HashMap::new()));
         let syncing_focus = Rc::new(Cell::new(false));
         let syncing_scroll = Rc::new(Cell::new(false));
-        let suppress_click = Rc::new(Cell::new(false));
+        let handled = Rc::new(Cell::new(None::<Activation>));
         let touched: Rc<RefCell<HashSet<NodeId>>> = Rc::new(RefCell::new(HashSet::new()));
         let editing = Rc::new(Cell::new(None));
 
@@ -285,7 +308,7 @@ impl DomMirror {
 
         let on_click = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
-            let suppress_click = Rc::clone(&suppress_click);
+            let handled = Rc::clone(&handled);
             let touched = Rc::clone(&touched);
             move |event: Event| {
                 let Some((element, node)) = resolve_node(&event) else {
@@ -293,7 +316,7 @@ impl DomMirror {
                 };
                 touched.borrow_mut().insert(node);
                 event.prevent_default();
-                if suppress_click.replace(false) {
+                if handled.get().is_some_and(|input| input.matches(&event)) {
                     return;
                 }
                 if let Some(index) = event
@@ -473,7 +496,7 @@ impl DomMirror {
             MirrorHandle {
                 shared,
                 syncing_focus,
-                suppress_click,
+                handled,
             },
         ))
     }
@@ -503,12 +526,31 @@ impl MirrorHandle {
         self.syncing_focus.get()
     }
 
-    pub(super) fn suppress_next_click(&self) {
-        self.suppress_click.set(true);
+    pub(super) fn handled_key(&self) {
+        self.handled.set(Some(Activation::Keyboard));
     }
 
-    pub(super) fn clear_click_suppression(&self) {
-        self.suppress_click.set(false);
+    pub(super) fn expire_key(&self) {
+        if matches!(self.handled.get(), Some(Activation::Keyboard)) {
+            self.handled.set(None);
+        }
+    }
+
+    pub(super) fn begin_pointer(&self) {
+        self.handled.set(None);
+    }
+
+    pub(super) fn handled_pointer(&self, id: i32) {
+        self.handled.set(Some(Activation::Pointer(id)));
+    }
+
+    pub(super) fn finish_click(&self, click: &MouseEvent) -> bool {
+        if self.handled.get().is_some_and(|input| input.matches(click)) {
+            self.handled.set(None);
+            true
+        } else {
+            false
+        }
     }
 
     pub(super) fn focused_control(&self) -> Option<(NodeId, TextControl)> {

@@ -249,3 +249,47 @@ fn a_render_thread_presents_distinct_shared_buffers_and_recovers_from_invalid_si
         Flow::Done
     });
 }
+
+#[test]
+fn a_shared_frame_after_cropped_presentation_shows_its_whole_buffer() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let app = "com.aqua.test.crop";
+    support::floating(&compositor, app);
+    let window = Window::create(&options(app, (320.0, 240.0))).unwrap();
+    let lease = window.surface_lease().unwrap();
+    drive(&[window], Duration::from_secs(10), move |_| {
+        let Some(rect) = support::ready(&compositor, app) else {
+            return Flow::Wait(Duration::from_millis(10));
+        };
+        let size = window.inner_size();
+        assert!(lease.crops());
+        lease.before_cropped_present(size, (size.0, size.1 / 2));
+        support::paint(window);
+        assert_eq!(
+            lease.wait_ready(Duration::from_secs(1)).unwrap(),
+            FrameWait::Ready
+        );
+        let red = [20, 30, 225, 255];
+        let blue = [215, 60, 20, 255];
+        let half = size.0 as usize * size.1 as usize / 2;
+        let pixels = [red.repeat(half), blue.repeat(half)].concat();
+        lease.present_bgra(size, &pixels).unwrap();
+        assert_eq!(
+            lease.wait_ready(Duration::from_secs(1)).unwrap(),
+            FrameWait::Ready
+        );
+        let screen = aqua_shell_wayland::testing::capture(&compositor, false).unwrap();
+        for (quarter, expected) in [(1, red), (3, blue)] {
+            let sample = screen
+                .bgra_at(
+                    (rect.x + rect.width / 2) as u32,
+                    (rect.y + quarter * rect.height / 4) as u32,
+                )
+                .unwrap();
+            assert_eq!(sample[..3], expected[..3]);
+        }
+        Flow::Done
+    });
+}

@@ -110,6 +110,19 @@ fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fin
             h.write_linear(*linear);
             hash_command(leaf, h, shaders);
         }
+        PaintCommand::Transformed {
+            transform,
+            commands,
+        } => {
+            h.write_u32(22);
+            h.write_linear(aqua_graph::Linear2::of(*transform));
+            h.write_f32(transform.tx);
+            h.write_f32(transform.ty);
+            h.write_usize(commands.len());
+            for command in commands {
+                hash_command(command, h, shaders);
+            }
+        }
         PaintCommand::BackdropBlur(blur) => {
             h.write_u32(8);
             h.write_rect(blur.bounds);
@@ -240,6 +253,7 @@ fn shader_bytes(commands: &[PaintCommand]) -> usize {
                     + spec.params.capacity() * size_of::<f32>()
             }
             PaintCommand::Linear { leaf, .. } => shader_bytes(std::slice::from_ref(leaf)),
+            PaintCommand::Transformed { commands, .. } => shader_bytes(commands),
             _ => 0,
         })
         .sum()
@@ -252,9 +266,33 @@ fn source_instances(commands: &[PaintCommand]) -> usize {
             PaintCommand::Glyphs(run) => run.glyphs.len(),
             PaintCommand::Slug(run) => run.glyphs.len(),
             PaintCommand::Linear { leaf, .. } => source_instances(std::slice::from_ref(leaf)),
+            PaintCommand::Transformed { commands, .. } => source_instances(commands),
             _ => 1,
         })
         .sum()
+}
+
+fn shader_specs<'a>(
+    commands: &'a [PaintCommand],
+    specs: &mut Vec<&'a CustomPassSpec>,
+    pass_order: &mut Vec<usize>,
+) {
+    let mut pending = Vec::new();
+    for command in commands {
+        match command {
+            PaintCommand::PushCustomEffect { spec, .. } => {
+                pending.push(specs.len());
+                specs.push(spec);
+            }
+            PaintCommand::PopCustomEffect => pass_order.push(
+                pending
+                    .pop()
+                    .expect("invariant: the retained plan has balanced shader effects"),
+            ),
+            PaintCommand::Transformed { commands, .. } => shader_specs(commands, specs, pass_order),
+            _ => {}
+        }
+    }
 }
 
 struct Entry {
@@ -314,14 +352,10 @@ impl RetainedPlan {
             return None;
         }
         if entry.shader_params != shader_params {
-            let cmd_specs: Vec<&CustomPassSpec> = commands
-                .iter()
-                .filter_map(|command| match command {
-                    PaintCommand::PushCustomEffect { spec, .. } => Some(spec),
-                    _ => None,
-                })
-                .collect();
-            let mut pass_specs: Vec<&mut CustomPassSpec> = entry
+            let mut cmd_specs = Vec::with_capacity(shader_params.len());
+            let mut pass_order = Vec::with_capacity(shader_params.len());
+            shader_specs(commands, &mut cmd_specs, &mut pass_order);
+            let pass_specs: Vec<&mut CustomPassSpec> = entry
                 .plan
                 .passes
                 .iter_mut()
@@ -342,14 +376,10 @@ impl RetainedPlan {
             {
                 return None;
             }
-            for ((spec, planned), (before, after)) in cmd_specs
-                .into_iter()
-                .zip(pass_specs.iter_mut())
-                .zip(entry.shader_params.iter_mut().zip(shader_params))
-            {
-                if before != after {
-                    planned.params.clone_from(&spec.params);
-                    *before = *after;
+            for (index, planned) in pass_order.into_iter().zip(pass_specs) {
+                if entry.shader_params[index] != shader_params[index] {
+                    planned.params.clone_from(&cmd_specs[index].params);
+                    entry.shader_params[index] = shader_params[index];
                 }
             }
         }

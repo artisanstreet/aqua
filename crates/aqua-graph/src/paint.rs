@@ -3,7 +3,7 @@ pub mod rounded;
 use std::ops::Deref;
 use std::sync::Arc;
 
-use aqua_core::{geometry::Rect, Oklch};
+use aqua_core::{geometry::Rect, Oklch, Transform2D};
 
 use self::rounded::{pieces, Radii};
 use crate::analysis::{intersect, union};
@@ -165,6 +165,10 @@ pub enum PaintCommand {
         linear: Linear2,
         leaf: Box<PaintCommand>,
     },
+    Transformed {
+        transform: Transform2D,
+        commands: Vec<PaintCommand>,
+    },
     BackdropBlur(BackdropBlur),
     PushClip(Rect),
     PushRoundedClip {
@@ -230,6 +234,11 @@ enum Leaf {
     Glyphs(GlyphRun),
     Slug(SlugRun),
     Image(Image, Linear2),
+    Transformed {
+        transform: Transform2D,
+        region: PixelRegion,
+        children: Vec<Node>,
+    },
     Backdrop(BackdropBlur),
 }
 
@@ -314,6 +323,30 @@ fn parse(commands: &[PaintCommand]) -> Result<Vec<Node>, PlanError> {
                     _ => return Err(PlanError::NotTransformable),
                 };
                 push(&mut stack, Node::Leaf(leaf));
+            }
+            PaintCommand::Transformed {
+                transform,
+                commands,
+            } => {
+                let children = parse(commands)?;
+                if !Linear2::of(*transform).is_invertible()
+                    || !transform.tx.is_finite()
+                    || !transform.ty.is_finite()
+                {
+                    continue;
+                }
+                let mut inner = Vec::new();
+                units(&children, None, &mut inner);
+                if let Some(region) = inner.into_iter().reduce(union).and_then(pixel_region) {
+                    push(
+                        &mut stack,
+                        Node::Leaf(Leaf::Transformed {
+                            transform: *transform,
+                            region,
+                            children,
+                        }),
+                    );
+                }
             }
             PaintCommand::Shadow(shadow) => push(&mut stack, Node::Leaf(Leaf::Shadow(*shadow))),
             PaintCommand::Glyphs(run) => push(&mut stack, Node::Leaf(Leaf::Glyphs(run.clone()))),
@@ -432,6 +465,9 @@ fn leaf_bounds(leaf: &Leaf) -> Option<Rect> {
         Leaf::Glyphs(run) => run.glyphs.iter().map(|glyph| glyph.bounds).reduce(union),
         Leaf::Slug(run) => run.glyphs.iter().map(SlugInstance::covered).reduce(union),
         Leaf::Image(image, linear) => Some(linear.cover(image.bounds)),
+        Leaf::Transformed {
+            transform, region, ..
+        } => Some(region.rect.transform(*transform)),
         Leaf::Backdrop(blur) => Some(blur.bounds),
     }
 }
@@ -479,11 +515,14 @@ fn units(nodes: &[Node], clip: Option<Rect>, out: &mut Vec<Rect>) {
                 }
             }
             Node::Effect {
-                bounds, children, ..
+                bounds,
+                effect,
+                children,
             } => {
                 let mut inner = Vec::new();
                 units(children, clip, &mut inner);
-                if !inner.is_empty()
+                let generated = children.is_empty() && matches!(effect, Effect::Custom(_));
+                if (generated || !inner.is_empty())
                     && let Some(rect) = clipped(*bounds, clip)
                 {
                     out.push(rect);
@@ -795,7 +834,7 @@ impl Context {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct PixelRegion {
     rect: Rect,
     extent: Extent,
@@ -1163,6 +1202,12 @@ impl Emitter {
         }
     }
 
+    fn generate(&mut self, spec: &CustomPassSpec, extent: Extent, output: TextureRef) {
+        let mut spec = spec.clone();
+        spec.bounds = extent.bounds();
+        self.draw(PassKind::Custom(spec), Vec::new(), output);
+    }
+
     fn effect(&mut self, bounds: Rect, effect: &Effect, children: &[Node], context: Context) {
         if matches!(effect, Effect::Blur(radius) if *radius <= BLUR_EPSILON) {
             return self.emit(children, context);
@@ -1176,9 +1221,7 @@ impl Emitter {
         };
         if let (Effect::Custom(spec), true) = (effect, children.is_empty()) {
             let output = self.graph.create(region.extent, TextureFormat::Rgba16Float);
-            let mut spec = CustomPassSpec::clone(spec);
-            spec.bounds = region.extent.bounds();
-            self.draw(PassKind::Custom(spec), Vec::new(), output);
+            self.generate(spec, region.extent, output);
             self.composite(output, region, context.opacity, Blend::Over, context);
             return;
         }
@@ -1421,6 +1464,61 @@ impl Emitter {
                 vec![TextureRef::Persistent(image.source)],
                 target,
             ),
+            Leaf::Transformed {
+                transform,
+                region,
+                children,
+            } => {
+                let placed = region.rect.transform(*transform);
+                if clipped(placed, context.clip)
+                    .and_then(|rect| intersect(rect, context.area()))
+                    .is_none()
+                {
+                    return;
+                }
+                let layer = self.graph.create(region.extent, TextureFormat::Rgba16Float);
+                match children.as_slice() {
+                    [Node::Effect {
+                        effect: Effect::Custom(spec),
+                        children,
+                        ..
+                    }] if children.is_empty() => self.generate(spec, region.extent, layer),
+                    _ => self.emit(
+                        children,
+                        Context {
+                            clip: None,
+                            behind: None,
+                            ..context.layer(layer, *region)
+                        },
+                    ),
+                }
+                if self.written(layer) {
+                    let center = transform.apply(region.rect.center());
+                    let bounds = Rect {
+                        x: center.x - region.rect.w * 0.5,
+                        y: center.y - region.rect.h * 0.5,
+                        ..region.rect
+                    };
+                    self.draw(
+                        PassKind::Images {
+                            instances: vec![ImageInstance {
+                                source: layer,
+                                bounds: context.local(bounds),
+                                texels: region.extent.bounds(),
+                                radius: 0.0,
+                                opacity,
+                                clip,
+                                clip_radius: 0.0,
+                                blend: Blend::Over,
+                                linear: Linear2::of(*transform),
+                                mask: None,
+                            }],
+                        },
+                        vec![layer],
+                        target,
+                    );
+                }
+            }
             Leaf::Backdrop(blur) => {
                 if blur.radius <= BLUR_EPSILON {
                     return;

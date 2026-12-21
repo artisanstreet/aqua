@@ -43,8 +43,31 @@ fn reach(command: &PaintCommand) -> Option<Rect> {
         PaintCommand::GradientQuad(item) => Some(item.quad.bounds),
         PaintCommand::Shadow(shadow) => Some(shadow_reach(shadow)),
         PaintCommand::Image(image) => Some(image.bounds),
+        PaintCommand::Slug(run) => run
+            .glyphs
+            .iter()
+            .map(aqua_graph::SlugInstance::covered)
+            .reduce(Rect::union),
         PaintCommand::BackdropBlur(blur) => Some(blur.bounds),
         PaintCommand::Linear { linear, leaf } => reach(leaf).map(|rect| linear.cover(rect)),
+        PaintCommand::Transformed {
+            transform,
+            commands,
+        } => commands
+            .iter()
+            .filter_map(|command| match command {
+                PaintCommand::Glyphs(run) => run
+                    .glyphs
+                    .iter()
+                    .map(|glyph| glyph.bounds)
+                    .reduce(Rect::union),
+                PaintCommand::PushCustomEffect { bounds, .. }
+                | PaintCommand::PushContentBlur { bounds, .. }
+                | PaintCommand::PushColorMatrix { bounds, .. } => Some(*bounds),
+                other => reach(other),
+            })
+            .reduce(Rect::union)
+            .map(|bounds| bounds.transform(*transform)),
         _ => None,
     }
 }

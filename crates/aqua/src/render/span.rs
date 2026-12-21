@@ -198,6 +198,7 @@ pub fn cacheable(commands: &[PaintCommand]) -> Taint {
         matches!(
             command,
             PaintCommand::Linear { .. }
+                | PaintCommand::Transformed { .. }
                 | PaintCommand::PushCustomEffect { .. }
                 | PaintCommand::PushColorMatrix { .. }
         )

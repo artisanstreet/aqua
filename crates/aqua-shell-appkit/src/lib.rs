@@ -41,6 +41,8 @@ mod input;
 #[cfg(target_os = "macos")]
 mod looping;
 #[cfg(target_os = "macos")]
+mod nap;
+#[cfg(target_os = "macos")]
 mod output;
 #[cfg(target_os = "macos")]
 mod state;

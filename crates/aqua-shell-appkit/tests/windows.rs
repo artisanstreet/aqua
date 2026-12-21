@@ -21,7 +21,7 @@ mod cases {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    pub const ALL: [Case; 8] = [
+    pub const ALL: [Case; 9] = [
         case(
             "a_new_window_reports_its_backing_scale_before_its_physical_size",
             scale_first,
@@ -47,6 +47,10 @@ mod cases {
         case(
             "a_window_that_stays_open_cancels_termination",
             termination_vetoed,
+        ),
+        case(
+            "links_opened_before_and_after_the_first_window_all_arrive_in_order",
+            links,
         ),
     ];
 
@@ -358,5 +362,36 @@ mod cases {
             "the window was asked to close"
         );
         assert!(window.is_visible(), "the window stayed open");
+    }
+
+    fn links() {
+        if !support::appkit() {
+            return;
+        }
+        desktop::open_links(&["aqua-test://launch"]);
+        let window = Window::create(&support::options("links", (320.0, 240.0))).expect("window");
+        let log = script(
+            LIMIT,
+            vec![stage(
+                "open",
+                || desktop::open_links(&["aqua-test://thread/7?tab=a%20b", "aqua-test://last"]),
+                |cx| cx.saw(|event| *event == ShellEvent::OpenUrl("aqua-test://last".into())),
+            )],
+        );
+        let opened: Vec<_> = events_of(&log, window.id())
+            .into_iter()
+            .filter_map(|event| match event {
+                ShellEvent::OpenUrl(link) => Some(link),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            opened,
+            [
+                "aqua-test://launch",
+                "aqua-test://thread/7?tab=a%20b",
+                "aqua-test://last"
+            ]
+        );
     }
 }

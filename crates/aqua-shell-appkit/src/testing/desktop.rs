@@ -8,10 +8,12 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::Message;
+use objc2_app_kit::NSApplicationDelegate;
 use objc2_app_kit::{
     NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSMenu, NSModalResponseOK,
     NSRunningApplication, NSWindow, NSWindowWillBeginSheetNotification, NSWorkspace,
 };
+use objc2_foundation::NSArray;
 use objc2_foundation::{
     MainThreadMarker, NSBundle, NSDistributedNotificationCenter, NSNotification,
     NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
@@ -179,4 +181,15 @@ pub fn choose_menu_item(title: &str) -> bool {
         menu.performActionForItemAtIndex(index);
     }
     enabled
+}
+
+pub fn open_links(links: &[&str]) {
+    crate::app::ensure(main_thread());
+    let app = crate::app::shared(main_thread());
+    let urls: Vec<Retained<NSURL>> = links
+        .iter()
+        .map(|link| NSURL::URLWithString(&NSString::from_str(link)).expect("tests open valid URLs"))
+        .collect();
+    let delegate = app.delegate().expect("the app has a delegate");
+    delegate.application_openURLs(&app, &NSArray::from_retained_slice(&urls));
 }

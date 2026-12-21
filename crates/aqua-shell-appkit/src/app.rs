@@ -8,6 +8,7 @@ use objc2_app_kit::{
     NSApplicationTerminateReply, NSEvent, NSEventModifierFlags, NSEventType,
 };
 use objc2_foundation::{MainThreadMarker, NSNotification, NSObject, NSObjectProtocol, NSPoint};
+use objc2_foundation::{NSArray, NSURL};
 use std::cell::RefCell;
 
 define_class!(
@@ -51,6 +52,15 @@ define_class!(
             let app = shared(mtm);
             crate::menu::launched(mtm, &app);
             app.activateIgnoringOtherApps(true);
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn open_urls(&self, _sender: &NSApplication, urls: &NSArray<NSURL>) {
+            crate::link::opened(urls.iter().map(|url| {
+                url.absoluteString()
+                    .expect("invariant: AppKit opens absolute URLs")
+                    .to_string()
+            }));
         }
 
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]

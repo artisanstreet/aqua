@@ -41,6 +41,8 @@ mod drop;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
+mod link;
+#[cfg(target_os = "macos")]
 mod looping;
 #[cfg(target_os = "macos")]
 mod output;

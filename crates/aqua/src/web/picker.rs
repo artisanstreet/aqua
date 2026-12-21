@@ -16,6 +16,10 @@ pub fn accepted<'a>(extensions: impl IntoIterator<Item = &'a str>) -> Vec<String
     }
 }
 
-pub fn split_root(relative: &str) -> (&str, &str) {
-    relative.split_once('/').unwrap_or(("", relative))
+pub fn split_root(relative: &str) -> Option<(&str, &str)> {
+    let (root, name) = relative.split_once('/')?;
+    relative
+        .split('/')
+        .all(|part| !matches!(part, "" | "." | ".."))
+        .then_some((root, name))
 }

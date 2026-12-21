@@ -19,7 +19,7 @@ use aqua_media::atlas::{AtlasConfig, ImageKey, PageId, Placement, Slot, StreamBu
 use aqua_media::reduce::{reduce, reduction_level};
 use aqua_media::residency::{GlyphSlot, Residency, ResidencyConfig, VectorKey, VectorMode};
 use aqua_media::upload::texture_handle;
-use aqua_motion::{Cycle, CycleSet};
+use aqua_motion::CycleSet;
 use aqua_protocol::{Instant, UploadBatch};
 use aqua_scene::Scene;
 use aqua_text::layout::LaidOut;
@@ -541,10 +541,10 @@ impl LayerFrame {
 }
 
 impl LayerBuild {
-    fn finish(self, out: &mut Vec<PaintCommand>) -> Option<MotionLayer> {
+    fn finish(self, out: &mut Vec<PaintCommand>, surface: Rect) -> Option<MotionLayer> {
         let content = out.split_off(self.start);
         let frame = LayerFrame::around(self.reach, self.clip)?;
-        if content.is_empty() {
+        if content.is_empty() || !self.reach.overlaps(surface) {
             return None;
         }
         let closes = self.corners.len();
@@ -701,8 +701,12 @@ impl Walk {
         border: Option<Border>,
     ) {
         let breathing = matches!(self.pulses.last(), Some(Pulsing::Breathing(_)));
+        let start = self.out.len();
         let seen = match self.emit_box(bounds, radii, paint, border) {
-            Visibility::Shown | Visibility::Culled => !self.off_surface(bounds),
+            Visibility::Shown => {
+                (start < self.out.len() || self.pulse_factor() == 0.0) && !self.off_surface(bounds)
+            }
+            Visibility::Culled => !self.off_surface(bounds),
             Visibility::Clipped => false,
         };
         if breathing && seen {
@@ -2275,10 +2279,10 @@ impl Lowering {
 
     fn emit(&mut self, item: &DisplayItem, walk: &mut Walk) {
         if walk.collapsed > 0 {
-            match item {
-                DisplayItem::PushTransform(_) => walk.collapsed += 1,
-                DisplayItem::PopTransform => walk.collapsed -= 1,
-                _ => {}
+            match scope_kind(item) {
+                ScopeKind::Open(_) => walk.collapsed += 1,
+                ScopeKind::Close(_) => walk.collapsed -= 1,
+                ScopeKind::Leaf => {}
             }
             return;
         }
@@ -2296,17 +2300,22 @@ impl Lowering {
                 | DisplayItem::PushHslTextColorMap(_)
                 | DisplayItem::PushHslTextShimmer(_)
         );
-        let faded = fades_with_pulse(item).then(|| walk.pulse_factor());
+        let faded = match (walk.layer.is_none(), walk.pulses.last()) {
+            (true, Some(Pulsing::Breathing(factor))) if fades_with_pulse(item) => Some(*factor),
+            _ => None,
+        };
         let start = walk.out.len();
         self.emit_placed(item, walk, current, stays);
-        if let Some(factor) = faded.filter(|factor| *factor < 1.0)
+        if let Some(factor) = faded
             && walk.out.len() > start
         {
             let mut painted = walk.out[start..].to_vec();
             super::cull::cull(&mut painted, walk.seen());
             walk.report.pulsing |= !painted.is_empty();
-            walk.out.insert(start, PaintCommand::PushOpacity(factor));
-            walk.out.push(PaintCommand::PopOpacity);
+            if factor < 1.0 {
+                walk.out.insert(start, PaintCommand::PushOpacity(factor));
+                walk.out.push(PaintCommand::PopOpacity);
+            }
         }
     }
 
@@ -2474,6 +2483,7 @@ impl Lowering {
                 true => walk.out.push(PaintCommand::PopClip),
                 false => walk.skip(Unsupported::UnbalancedScope),
             },
+            DisplayItem::PushOpacity(opacity) if *opacity <= 0.0 => walk.collapsed = 1,
             DisplayItem::PushOpacity(opacity) => {
                 walk.open.push(Scope::Opacity);
                 walk.out
@@ -2762,7 +2772,7 @@ impl Lowering {
                 if let Some(layer) = walk
                     .layer
                     .take()
-                    .and_then(|layer| layer.finish(&mut walk.out))
+                    .and_then(|layer| layer.finish(&mut walk.out, walk.surface))
                 {
                     walk.layers.push(layer);
                 }
@@ -2785,9 +2795,7 @@ impl Lowering {
                 });
             }
             DisplayItem::PushSpin(spin) => {
-                let cycle = Cycle::Turn {
-                    period: f64::from(spin.period_ms) / 1000.0,
-                };
+                let cycle = super::lift::spin_cycle(spin);
                 match !walk.reduced_motion && cycle.moves() {
                     true => {
                         let turn = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
@@ -2814,10 +2822,7 @@ impl Lowering {
                 _ => walk.skip(Unsupported::UnbalancedScope),
             },
             DisplayItem::PushQuadPulse(pulse) => {
-                let cycle = Cycle::Pulse {
-                    period: f64::from(pulse.period_ms) / 1000.0,
-                    floor: pulse.min_opacity,
-                };
+                let cycle = super::lift::pulse_cycle(pulse);
                 walk.pulses.push(match !walk.reduced_motion && cycle.moves() {
                     true => Pulsing::Breathing(self.pulse_cycles.sample(
                         walk.item,

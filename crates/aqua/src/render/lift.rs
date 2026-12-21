@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use aqua_core::geometry::{CornerRadii, Point, Transform2D};
+use aqua_core::scene::{QuadPulse, Spin};
 use aqua_core::{DisplayItem, Rect};
+use aqua_motion::Cycle;
 use aqua_scene::{Scene, TextExtent};
 use aqua_transport::LayerKey;
 
@@ -38,11 +40,24 @@ enum Motion {
     Spin { center: Point },
 }
 
+pub(super) fn pulse_cycle(pulse: &QuadPulse) -> Cycle {
+    Cycle::Pulse {
+        period: f64::from(pulse.period_ms) / 1000.0,
+        floor: pulse.min_opacity,
+    }
+}
+
+pub(super) fn spin_cycle(spin: &Spin) -> Cycle {
+    Cycle::Turn {
+        period: f64::from(spin.period_ms) / 1000.0,
+    }
+}
+
 impl Motion {
     fn of_push(item: &DisplayItem) -> Option<Motion> {
         match item {
-            DisplayItem::PushQuadPulse(_) => Some(Motion::Pulse),
-            DisplayItem::PushSpin(spin) => Some(Motion::Spin {
+            DisplayItem::PushQuadPulse(pulse) if pulse_cycle(pulse).moves() => Some(Motion::Pulse),
+            DisplayItem::PushSpin(spin) if spin_cycle(spin).moves() => Some(Motion::Spin {
                 center: spin.center,
             }),
             _ => None,
@@ -229,7 +244,7 @@ impl Walk {
             },
             Motion::Pulse => Motion::Pulse,
         };
-        match self.eligible() {
+        match self.eligible() && self.opacity() > 0.0 {
             true => Pulse::Collecting {
                 key,
                 motion,

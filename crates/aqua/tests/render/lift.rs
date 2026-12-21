@@ -623,3 +623,41 @@ fn a_lifted_spinner_keeps_its_layer_through_a_repaint_elsewhere() {
 
     assert_eq!(partial.layers, whole.layers);
 }
+
+#[test]
+fn the_compositor_never_runs_static_or_hidden_cycles() {
+    let mut fixed = vec![turning(0)];
+    for (period_ms, min_opacity) in [(0, 0.4), (900, 1.0)] {
+        fixed.push(vec![
+            DisplayItem::PushQuadPulse(QuadPulse {
+                start_ms: 0,
+                period_ms,
+                min_opacity,
+            }),
+            quad(dot(), "#33cc66"),
+            DisplayItem::PopQuadPulse,
+        ]);
+    }
+    for items in fixed {
+        let mut lowering = lifting();
+        let frame = lower(&mut lowering, &scene(items), 0.0);
+        assert!(frame.layers.is_empty());
+        assert!(!frame.commands.is_empty());
+        assert!(!lowering.last_report().animated());
+    }
+    for (open, close) in [
+        (DisplayItem::PushOpacity(0.0), DisplayItem::PopOpacity),
+        (
+            DisplayItem::PushTransform(aqua_core::Transform2D::translate(400.0, 0.0)),
+            DisplayItem::PopTransform,
+        ),
+    ] {
+        let mut items = vec![open];
+        items.extend(pulsing("#33cc66"));
+        items.push(close);
+        let mut lowering = lifting();
+        let frame = lower(&mut lowering, &scene(items), 0.0);
+        assert!(frame.layers.is_empty());
+        assert!(!lowering.last_report().animated());
+    }
+}

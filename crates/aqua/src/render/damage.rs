@@ -667,10 +667,7 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
         }
         match item {
             DisplayItem::PushSpin(spin) => {
-                let turning = Cycle::Turn {
-                    period: f64::from(spin.period_ms) / 1000.0,
-                }
-                .moves();
+                let turning = super::lift::spin_cycle(spin).moves();
                 spins.push(turning.then(|| Spinning {
                     key: layer_key(id),
                     center: space.place_point(spin.center),
@@ -701,11 +698,7 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
                 continue;
             }
             DisplayItem::PushQuadPulse(pulse) => {
-                let breathing = Cycle::Pulse {
-                    period: f64::from(pulse.period_ms) / 1000.0,
-                    floor: pulse.min_opacity,
-                }
-                .moves();
+                let breathing = super::lift::pulse_cycle(pulse).moves();
                 pulses.push(breathing.then(|| layer_key(id)));
                 current_env_idx = None;
                 traits.node_env.push(u32::MAX);

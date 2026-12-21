@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
 
 use aqua_a11y_atspi::{AtspiAdapter, Connection};
@@ -8,7 +8,9 @@ use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowRequest};
 use aqua_shell::AppId;
-use aqua_shell_wayland::{Unsupported, Window};
+use aqua_shell_wayland::{TitleMask, TitleRaster, Unsupported, Window};
+use aqua_text::raster::{place_glyph, GlyphImage, Rasterizer};
+use aqua_text::{FontFamily, FontWeight, SharedFonts, TextLayout, TextStyle, WrapMode};
 use aqua_transport::Inspector;
 
 use super::platform::shell::prefs;
@@ -39,6 +41,76 @@ impl Badge {
             Ok(launcher) => launcher.set_badge(badge),
             Err(error) => Err(error.clone()),
         }
+    }
+}
+
+pub struct TitleText {
+    fonts: SharedFonts,
+    rasterizer: RefCell<Rasterizer>,
+}
+
+impl TitleText {
+    pub fn new(fonts: SharedFonts) -> Rc<TitleText> {
+        Rc::new(TitleText {
+            fonts,
+            rasterizer: RefCell::new(Rasterizer::new()),
+        })
+    }
+}
+
+fn coverage(image: &GlyphImage) -> (&aqua_text::raster::Bitmap, usize, usize) {
+    match image {
+        GlyphImage::Mask(bitmap) => (bitmap, 1, 0),
+        GlyphImage::SubpixelRgb(bitmap) => (bitmap, 3, 1),
+        GlyphImage::Color(bitmap) => (bitmap, 4, 3),
+    }
+}
+
+impl TitleRaster for TitleText {
+    fn raster(&self, title: &str, size_px: f32, max_width_px: u32) -> Option<TitleMask> {
+        let style = TextStyle {
+            families: vec![FontFamily::SansSerif],
+            size_px,
+            line_height_px: (size_px * 1.3).ceil(),
+            weight: FontWeight(600),
+            ..TextStyle::default()
+        };
+        let mut layout = TextLayout::new();
+        layout.set_wrap(WrapMode::None);
+        layout.set_text(title, &style);
+        let mut fonts = self.fonts.lock();
+        let laid = layout.layout(&mut fonts);
+        let line = laid.lines.first().filter(|line| !line.glyphs.is_empty())?;
+        let width = (line.width.ceil() as u32).clamp(1, max_width_px.max(1));
+        let height = line.height.ceil().max(1.0) as u32;
+        let mut alpha = vec![0u8; width as usize * height as usize];
+        let mut rasterizer = self.rasterizer.borrow_mut();
+        for glyph in &line.glyphs {
+            let placement = place_glyph(glyph, 0.0, line.baseline_y - line.y_top, true);
+            let Some(image) = rasterizer.rasterize(&mut fonts, &placement.key) else {
+                continue;
+            };
+            let (bitmap, stride, channel) = coverage(&image);
+            let left = i64::from(placement.x) + i64::from(bitmap.left);
+            let top = i64::from(placement.y) - i64::from(bitmap.top);
+            for row in 0..bitmap.height as i64 {
+                for column in 0..bitmap.width as i64 {
+                    let (x, y) = (left + column, top + row);
+                    if x < 0 || y < 0 || x >= i64::from(width) || y >= i64::from(height) {
+                        continue;
+                    }
+                    let source = bitmap.data
+                        [((row * i64::from(bitmap.width) + column) as usize) * stride + channel];
+                    let target = &mut alpha[(y * i64::from(width) + x) as usize];
+                    *target = (*target).max(source);
+                }
+            }
+        }
+        Some(TitleMask {
+            width,
+            height,
+            alpha,
+        })
     }
 }
 
@@ -79,6 +151,10 @@ impl NativeWindow for WaylandWindow {
     }
     fn set_title(&self, title: &str) {
         self.window.set_title(title);
+    }
+
+    fn set_dark(&self, dark: bool) {
+        self.window.set_dark(dark);
     }
 
     fn set_logical_size(&self, width: f64, height: f64) {

@@ -8,6 +8,7 @@ use wayland_client::{delegate_noop, Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
+use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::{self, WpPresentation};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
@@ -22,6 +23,7 @@ pub(crate) const CLOCK_MONOTONIC: u32 = 1;
 
 pub(crate) struct Globals {
     pub compositor: Option<WlCompositor>,
+    pub subcompositor: Option<WlSubcompositor>,
     pub shm: Option<WlShm>,
     pub wm_base: Option<XdgWmBase>,
     pub decoration: Option<ZxdgDecorationManagerV1>,
@@ -43,6 +45,7 @@ impl Globals {
     pub(crate) fn new(hidden: Vec<String>) -> Self {
         Self {
             compositor: None,
+            subcompositor: None,
             shm: None,
             wm_base: None,
             decoration: None,
@@ -95,6 +98,9 @@ impl Shell {
         match interface {
             "wl_compositor" => {
                 globals.compositor = Some(registry.bind(name, version.min(6), qh, ()));
+            }
+            "wl_subcompositor" => {
+                globals.subcompositor = Some(registry.bind(name, 1, qh, ()));
             }
             "wl_shm" => globals.shm = Some(registry.bind(name, 1, qh, ())),
             "xdg_wm_base" => globals.wm_base = Some(registry.bind(name, version.min(6), qh, ())),

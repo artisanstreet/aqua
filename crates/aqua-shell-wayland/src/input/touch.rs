@@ -1,7 +1,9 @@
+use crate::chrome::Hit;
 use crate::looping::emit;
 use crate::state::Shell;
+use crate::titlebar::Decoration;
 use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
-use aqua_protocol::WindowId;
+use aqua_protocol::{CaptionControl, WindowId};
 use aqua_shell::ShellEvent;
 use std::collections::HashMap;
 use wayland_client::protocol::wl_touch::{self, WlTouch};
@@ -13,9 +15,18 @@ struct Contact {
     at: (f64, f64),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Armed {
+    contact: i32,
+    window: WindowId,
+    control: CaptionControl,
+    at: (f64, f64),
+}
+
 pub(crate) struct Touch {
     proxy: WlTouch,
     contacts: HashMap<i32, Contact>,
+    armed: Option<Armed>,
 }
 
 fn contact_id(id: i32) -> u64 {
@@ -37,11 +48,13 @@ impl Touch {
         Self {
             proxy,
             contacts: HashMap::new(),
+            armed: None,
         }
     }
 
     pub(crate) fn forget(&mut self, window: WindowId) {
         self.contacts.retain(|_, contact| contact.window != window);
+        self.armed = self.armed.filter(|armed| armed.window != window);
     }
 
     fn down(&mut self, window: WindowId, id: i32, at: (f64, f64)) {
@@ -99,6 +112,44 @@ impl Drop for Touch {
     }
 }
 
+fn titlebar_down(shell: &mut Shell, window: WindowId, contact: i32, serial: u32, at: (f64, f64)) {
+    let seat = shell.globals.seat.as_ref().map(|(_, seat)| seat.clone());
+    let Some(state) = shell.windows.get(&window) else {
+        return;
+    };
+    let hit = crate::titlebar::hit(state, at);
+    let toplevel = state
+        .role
+        .toplevel()
+        .map(|toplevel| toplevel.toplevel.clone());
+    match (hit, seat, toplevel) {
+        (Hit::Control(control), ..) => {
+            if let Some(touch) = shell.seat.touch.as_mut() {
+                touch.armed = Some(Armed {
+                    contact,
+                    window,
+                    control,
+                    at,
+                });
+            }
+            crate::titlebar::set_pressed(shell, window, Some(control));
+        }
+        (Hit::Edge(edge), Some(seat), Some(toplevel)) => toplevel.resize(&seat, serial, edge),
+        (Hit::Caption, Some(seat), Some(toplevel)) => toplevel._move(&seat, serial),
+        (Hit::Edge(_) | Hit::Caption | Hit::Client, ..) => {}
+    }
+}
+
+fn titlebar_up(shell: &mut Shell, armed: Armed) {
+    crate::titlebar::set_pressed(shell, armed.window, None);
+    let still_over = shell.windows.get(&armed.window).is_some_and(|window| {
+        crate::titlebar::hit(window, armed.at) == Hit::Control(armed.control)
+    });
+    if still_over {
+        super::pointer::activate_control(shell, armed.window, armed.control);
+    }
+}
+
 impl Dispatch<WlTouch, ()> for Shell {
     fn event(
         state: &mut Self,
@@ -108,8 +159,7 @@ impl Dispatch<WlTouch, ()> for Shell {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let seat = &mut state.seat;
-        let Some(touch) = seat.touch.as_mut() else {
+        let Some(touch) = state.seat.touch.as_mut() else {
             return;
         };
         match event {
@@ -121,15 +171,39 @@ impl Dispatch<WlTouch, ()> for Shell {
                 y,
                 ..
             } => {
-                seat.serial = Some(serial);
-                if let Some(window) = surface.data::<WindowId>().copied() {
-                    seat.interacted = Some(window);
-                    touch.down(window, id, (x, y));
+                state.seat.serial = Some(serial);
+                match (
+                    surface.data::<WindowId>().copied(),
+                    surface.data::<Decoration>().copied(),
+                ) {
+                    (Some(window), _) => {
+                        touch.down(window, id, (x, y));
+                        state.seat.interacted = Some(window);
+                    }
+                    (None, Some(Decoration(window))) => {
+                        state.seat.interacted = Some(window);
+                        titlebar_down(state, window, id, serial, (x, y));
+                    }
+                    (None, None) => {}
                 }
             }
-            wl_touch::Event::Up { id, .. } => touch.up(id),
-            wl_touch::Event::Motion { id, x, y, .. } => touch.moved(id, (x, y)),
-            wl_touch::Event::Cancel => touch.cancel(),
+            wl_touch::Event::Up { id, .. } => {
+                match touch.armed.take_if(|armed| armed.contact == id) {
+                    Some(armed) => titlebar_up(state, armed),
+                    None => touch.up(id),
+                }
+            }
+            wl_touch::Event::Motion { id, x, y, .. } => match touch.armed.as_mut() {
+                Some(armed) if armed.contact == id => armed.at = (x, y),
+                _ => touch.moved(id, (x, y)),
+            },
+            wl_touch::Event::Cancel => {
+                let armed = touch.armed.take();
+                touch.cancel();
+                if let Some(armed) = armed {
+                    crate::titlebar::set_pressed(state, armed.window, None);
+                }
+            }
             _ => {}
         }
     }

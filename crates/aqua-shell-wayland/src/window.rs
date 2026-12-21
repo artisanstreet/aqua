@@ -1,4 +1,4 @@
-use crate::decoration::{self, Frame, Negotiation};
+use crate::decoration::{self, Frame, Negotiation, Style};
 use crate::lease::{SurfaceCore, SurfaceGeometry, SurfaceLease};
 use crate::looping::{emit, Waker};
 use crate::output::Monitor;
@@ -45,18 +45,6 @@ fn rounded(logical: (f64, f64)) -> (i32, i32) {
         logical.0.round().max(1.0) as i32,
         logical.1.round().max(1.0) as i32,
     )
-}
-
-fn initial_frame(shell: &Shell, spec: &Spec) -> Frame {
-    match shell.globals.decoration.is_some() {
-        true => match decoration::requested(spec) {
-            wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode::ServerSide => {
-                Frame::Server
-            }
-            _ => Frame::Client { band: None },
-        },
-        false => decoration::negotiated(spec, Negotiation::Unavailable),
-    }
 }
 
 fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
@@ -111,10 +99,16 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
         resizable: options.resizable && options.kind == WindowKind::Normal,
         minimizable: options.minimizable,
         maximizable: options.maximizable,
+        closable: options.closable,
+        dark: options.dark,
         alpha_surface: options.alpha_surface,
         owner: options.owner,
     };
-    let frame = initial_frame(shell, &spec);
+    let negotiation = match shell.globals.decoration.is_some() {
+        true => Negotiation::Pending,
+        false => Negotiation::Unavailable,
+    };
+    let style = decoration::style(&spec, negotiation, shell.globals.subcompositor.is_some());
     shell.windows.insert(
         id,
         WindowState {
@@ -130,7 +124,7 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
                 value: 1.0,
             },
             states: States::default(),
-            frame,
+            frame: Frame::App,
             outputs: Vec::new(),
             regions: DragRegions::default(),
             rects: DragRects::default(),
@@ -141,8 +135,10 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
             probe: crate::occlusion::Probe::Idle,
             announced: None,
             file_drop: false,
+            title_raster: None,
         },
     );
+    crate::titlebar::adopt(shell, id, style);
     toplevel::rescale(shell, id);
     id
 }
@@ -256,6 +252,12 @@ impl Window {
                 toplevel.toplevel.set_title(title.to_owned());
             }
         });
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
+    }
+
+    pub fn set_title_raster(self, raster: std::rc::Rc<dyn crate::TitleRaster>) {
+        state::window(self.id, |window| window.title_raster = Some(raster));
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
     }
 
     pub fn title(self) -> String {
@@ -283,8 +285,14 @@ impl Window {
         crate::capability::material_capability(material)
     }
 
-    pub fn set_dark(self, _dark: bool) -> bool {
-        false
+    pub fn set_dark(self, dark: bool) -> bool {
+        let drawn = state::window(self.id, |window| {
+            window.spec.dark = dark;
+            window.frame.style() == Style::Drawn
+        })
+        .unwrap_or(false);
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
+        drawn
     }
 
     pub fn set_topmost(self, topmost: bool) -> Result<(), Unsupported> {
@@ -310,17 +318,9 @@ impl Window {
     }
 
     pub fn set_min_logical_size(self, size: Option<(f64, f64)>) {
-        state::with(|shell| {
-            let Some(window) = shell.windows.get_mut(&self.id) else {
-                return;
-            };
+        state::window(self.id, |window| {
             window.spec.min_logical = size.map(rounded);
-            if window.spec.resizable
-                && let Some(toplevel) = window.role.toplevel()
-            {
-                let (width, height) = window.spec.min_logical.unwrap_or((0, 0));
-                toplevel.toplevel.set_min_size(width, height);
-            }
+            toplevel::apply_limits(window);
         });
     }
 
@@ -334,15 +334,8 @@ impl Window {
                     if let Some(window) = shell.windows.get_mut(&self.id) {
                         window.logical = rounded((width, height));
                         window.restore = window.logical;
-                        if !window.spec.resizable
-                            && let Some(toplevel) = window.role.toplevel()
-                        {
-                            toplevel
-                                .toplevel
-                                .set_min_size(window.logical.0, window.logical.1);
-                            toplevel
-                                .toplevel
-                                .set_max_size(window.logical.0, window.logical.1);
+                        if !window.spec.resizable {
+                            toplevel::apply_limits(window);
                         }
                     }
                     toplevel::announce(shell, self.id);
@@ -404,7 +397,7 @@ impl Window {
     }
 
     pub fn has_server_decorations(self) -> bool {
-        state::window(self.id, |window| window.frame == Frame::Server).unwrap_or(false)
+        state::window(self.id, |window| window.frame.style() == Style::Server).unwrap_or(false)
     }
 
     pub fn activate(self) -> Result<(), Unsupported> {

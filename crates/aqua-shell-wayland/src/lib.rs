@@ -53,6 +53,10 @@ mod state;
 #[cfg(target_os = "linux")]
 mod text_input;
 #[cfg(target_os = "linux")]
+mod title;
+#[cfg(target_os = "linux")]
+mod titlebar;
+#[cfg(target_os = "linux")]
 mod toplevel;
 #[cfg(target_os = "linux")]
 mod unsupported;
@@ -73,6 +77,8 @@ pub use scale::Scaling;
 pub use text_input::{
     CursorRect, Preedit, Surrounding, TextInput, TextInputBatch, TextInputEvent, TextInputState,
 };
+#[cfg(target_os = "linux")]
+pub use title::{TitleMask, TitleRaster};
 #[cfg(target_os = "linux")]
 pub use unsupported::Unsupported;
 #[cfg(target_os = "linux")]

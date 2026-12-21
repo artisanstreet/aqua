@@ -14,7 +14,7 @@ use super::gpu;
 use super::inspector::HostInspector;
 use super::looping::Host;
 use super::platform::shell::{prefs, Window};
-use super::window_wayland::{AtspiSink, Badge, WaylandWindow};
+use super::window_wayland::{AtspiSink, Badge, TitleText, WaylandWindow};
 use crate::inbox::AquaUserEvent;
 use crate::native_window::NativeWindow;
 use crate::runtime::Application;
@@ -88,6 +88,7 @@ impl<A: Application + 'static> Host<A> {
             Ok(ime) => self.aqua.attach_ime(id, Box::new(ime)),
             Err(error) => eprintln!("aqua: text input unavailable: {error}"),
         }
+        window.set_title_raster(TitleText::new(self.aqua.fonts().clone()));
         super::startup_mark("window_shown");
         if let Err(error) = window.show() {
             eprintln!("aqua: window {} did not map: {error}", id.raw());

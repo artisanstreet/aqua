@@ -24,6 +24,8 @@ pub(crate) struct Spec {
     pub resizable: bool,
     pub minimizable: bool,
     pub maximizable: bool,
+    pub closable: bool,
+    pub dark: bool,
     pub alpha_surface: bool,
     pub owner: Option<WindowId>,
 }
@@ -48,6 +50,7 @@ pub(crate) struct WindowState {
     pub probe: crate::occlusion::Probe,
     pub announced: Option<Announced>,
     pub file_drop: bool,
+    pub title_raster: Option<std::rc::Rc<dyn crate::TitleRaster>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

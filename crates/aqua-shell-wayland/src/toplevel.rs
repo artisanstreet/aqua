@@ -1,7 +1,7 @@
 use crate::decoration::{self, Negotiation};
 use crate::lease::SurfaceGeometry;
 use crate::looping::emit;
-use crate::state::{Announced, Shell};
+use crate::state::{Announced, Shell, WindowState};
 use aqua_protocol::WindowId;
 use aqua_shell::{ShellEvent, WindowKind};
 use wayland_client::protocol::wl_surface::{self, WlSurface};
@@ -130,6 +130,7 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
         return;
     };
     let decoration_manager = shell.globals.decoration.clone();
+    let subsurfaces = shell.globals.subcompositor.is_some();
     let owner = shell
         .windows
         .get(&id)
@@ -143,21 +144,13 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
     if matches!(window.role, Role::Mapped(_)) {
         return;
     }
-    let surface = &window.core.surface;
+    let surface = window.core.surface.clone();
     surface.attach(None, 0, 0);
     surface.commit();
-    let xdg_surface = wm_base.get_xdg_surface(surface, &qh, id);
+    let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, id);
     let toplevel = xdg_surface.get_toplevel(&qh, id);
     toplevel.set_title(window.spec.title.clone());
     toplevel.set_app_id(window.spec.app_id.clone());
-    match (window.spec.resizable, window.spec.min_logical) {
-        (false, _) => {
-            toplevel.set_min_size(window.logical.0, window.logical.1);
-            toplevel.set_max_size(window.logical.0, window.logical.1);
-        }
-        (true, Some((width, height))) => toplevel.set_min_size(width, height),
-        (true, None) => {}
-    }
     if window.spec.kind == WindowKind::Panel
         && let Some(owner) = &owner
     {
@@ -168,10 +161,10 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
         decoration.set_mode(decoration::requested(&window.spec));
         decoration
     });
-    if decoration.is_none() {
-        window.frame = decoration::negotiated(&window.spec, Negotiation::Unavailable);
-    }
-    surface.commit();
+    let negotiation = match decoration {
+        Some(_) => Negotiation::Pending,
+        None => Negotiation::Unavailable,
+    };
     window.role = Role::Mapped(Box::new(Toplevel {
         xdg_surface,
         toplevel,
@@ -180,6 +173,33 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
         capabilities: None,
         pending: PendingConfigure::default(),
     }));
+    let style = decoration::style(&window.spec, negotiation, subsurfaces);
+    crate::titlebar::adopt(shell, id, style);
+    let Some(window) = shell.windows.get_mut(&id) else {
+        return;
+    };
+    apply_limits(window);
+    crate::titlebar::geometry(window);
+    window.core.surface.commit();
+}
+
+pub(crate) fn apply_limits(window: &WindowState) {
+    let Some(toplevel) = window.role.toplevel() else {
+        return;
+    };
+    let extra = crate::titlebar::extra_height(window);
+    match (window.spec.resizable, window.spec.min_logical) {
+        (false, _) => {
+            toplevel
+                .toplevel
+                .set_min_size(window.logical.0, window.logical.1 + extra);
+            toplevel
+                .toplevel
+                .set_max_size(window.logical.0, window.logical.1 + extra);
+        }
+        (true, Some((width, height))) => toplevel.toplevel.set_min_size(width, height + extra),
+        (true, None) => toplevel.toplevel.set_min_size(0, extra),
+    }
 }
 
 pub(crate) fn unmap(shell: &mut Shell, id: WindowId) {
@@ -230,6 +250,7 @@ pub(crate) fn announce(shell: &mut Shell, id: WindowId) {
             },
         );
     }
+    crate::titlebar::geometry(window);
     window.core.set_geometry(SurfaceGeometry {
         logical: (
             window.logical.0.max(1) as u32,
@@ -241,6 +262,7 @@ pub(crate) fn announce(shell: &mut Shell, id: WindowId) {
         refresh,
     });
     window.redraw_pending = true;
+    crate::titlebar::refresh(shell, id);
 }
 
 fn update_scale(shell: &mut Shell, id: WindowId) {
@@ -277,6 +299,7 @@ pub(crate) fn outputs_changed(shell: &mut Shell, id: WindowId) {
 }
 
 fn configured(shell: &mut Shell, id: WindowId, serial: u32) {
+    let subsurfaces = shell.globals.subcompositor.is_some();
     let Some(window) = shell.windows.get_mut(&id) else {
         return;
     };
@@ -287,18 +310,26 @@ fn configured(shell: &mut Shell, id: WindowId, serial: u32) {
     toplevel.handshake = Handshake::Configured;
     let pending = std::mem::take(&mut toplevel.pending);
     if let Some(mode) = pending.decoration {
-        window.frame = decoration::negotiated(&window.spec, Negotiation::Granted(mode));
+        let style = decoration::style(&window.spec, Negotiation::Granted(mode), subsurfaces);
+        crate::titlebar::adopt(shell, id, style);
     }
+    let Some(window) = shell.windows.get_mut(&id) else {
+        return;
+    };
     let before = std::mem::replace(&mut window.states, pending.states);
     let after = window.states;
     let minimum = window.spec.min_logical.unwrap_or((1, 1));
+    let extra = crate::titlebar::extra_height(window);
     window.logical = match pending.size {
-        Some((width, height)) => (width.max(minimum.0), height.max(minimum.1)),
+        Some((width, height)) => (width.max(minimum.0), (height - extra).max(minimum.1)),
         None if before.constrained() && !after.constrained() => window.restore,
         None => window.logical,
     };
     if !after.constrained() {
         window.restore = window.logical;
+    }
+    if before.fullscreen != after.fullscreen {
+        apply_limits(window);
     }
     if before.activated != after.activated {
         emit(id, ShellEvent::Focused(after.activated));

@@ -4,15 +4,12 @@ mod support;
 
 use aqua_core::InputEvent;
 use aqua_protocol::{CaptionControl, CaptionRegion, DragRegions};
-use aqua_shell_wayland::testing::{Compositor, Options, Rect, VirtualPointer};
+use aqua_shell_wayland::testing::{Compositor, VirtualPointer};
 use aqua_shell_wayland::{Chrome, ShellEvent, Window};
-use std::rc::Rc;
-use std::time::Duration;
-use support::{drive, events, floating, inputs, options, ready, Entry, Flow};
+use support::{events, floating, forwarded_presses, gesture, options, Act};
 
 const WIDTH: f64 = 400.0;
 const HEIGHT: f64 = 300.0;
-const STEP: Duration = Duration::from_millis(60);
 
 fn custom(compositor: &Compositor, app_id: &str) -> Window {
     floating(compositor, app_id);
@@ -36,80 +33,6 @@ fn custom(compositor: &Compositor, app_id: &str) -> Window {
         ],
     });
     window
-}
-
-enum Act {
-    Move(i32, i32),
-    Press,
-    Release,
-}
-
-fn gesture(
-    compositor: Rc<Compositor>,
-    pointer: VirtualPointer,
-    window: Window,
-    app_id: &'static str,
-    acts: Vec<Act>,
-    settled: impl Fn(&Compositor, Rect, &support::Context<'_>) -> bool + 'static,
-) -> (Vec<Entry>, Rect) {
-    let mut origin: Option<Rect> = None;
-    let mut next = 0usize;
-    let mut entered_once = false;
-    let mut last: Option<aqua_protocol::Instant> = None;
-    let start = Rc::new(std::cell::Cell::new(None));
-    let started = start.clone();
-    let log = drive(&[window], Duration::from_secs(10), move |context| {
-        let entered = context.saw(|event| *event == ShellEvent::PointerEntered);
-        let Some(rect) = origin.or_else(|| ready(&compositor, app_id)) else {
-            return Flow::Wait(Duration::from_millis(20));
-        };
-        origin = Some(rect);
-        started.set(Some(rect));
-        if !entered_once {
-            if !entered {
-                if let Some(Act::Move(x, y)) = acts.first() {
-                    pointer
-                        .move_to((rect.x + x) as u32, (rect.y + y) as u32)
-                        .unwrap();
-                }
-                return Flow::Wait(Duration::from_millis(30));
-            }
-            entered_once = true;
-            next = 1;
-        }
-        if last.is_some_and(|last| context.now.saturating_duration_since(last) < STEP) {
-            return Flow::Wait(STEP);
-        }
-        last = Some(context.now);
-        match acts.get(next) {
-            Some(Act::Move(x, y)) => pointer
-                .move_to((rect.x + x) as u32, (rect.y + y) as u32)
-                .unwrap(),
-            Some(Act::Press) => pointer.press(VirtualPointer::LEFT).unwrap(),
-            Some(Act::Release) => pointer.release(VirtualPointer::LEFT).unwrap(),
-            None => {
-                return match settled(&compositor, rect, context) {
-                    true => Flow::Done,
-                    false => Flow::Wait(Duration::from_millis(20)),
-                };
-            }
-        }
-        next += 1;
-        Flow::Wait(STEP)
-    });
-    (log, start.get().expect("the window mapped"))
-}
-
-fn forwarded_presses(log: &[Entry]) -> usize {
-    inputs(log)
-        .iter()
-        .filter(|input| {
-            matches!(
-                input,
-                InputEvent::PointerDown(..) | InputEvent::PointerUp(..)
-            )
-        })
-        .count()
 }
 
 #[test]
@@ -271,53 +194,6 @@ fn hovering_a_caption_control_emits_caption_hover() {
             ShellEvent::CaptionHover(Some(CaptionControl::Close)),
             ShellEvent::CaptionHover(None),
         ]
-    );
-}
-
-#[test]
-fn native_titlebar_without_server_decorations_falls_back_to_a_drag_band() {
-    let Some(compositor) = support::compositor_with(Options {
-        hidden_globals: vec!["zxdg_decoration_manager_v1".into()],
-        ..Options::default()
-    }) else {
-        return;
-    };
-    let app = "com.aqua.test.native";
-    floating(&compositor, app);
-    let pointer = VirtualPointer::new(&compositor).unwrap();
-    let window = Window::create(&options(app, (WIDTH, HEIGHT))).unwrap();
-    assert!(!window.has_server_decorations());
-    let (log, before) = gesture(
-        compositor.clone(),
-        pointer,
-        window,
-        app,
-        vec![
-            Act::Move(100, 20),
-            Act::Press,
-            Act::Move(140, 50),
-            Act::Move(180, 80),
-            Act::Release,
-            Act::Move(100, 200),
-            Act::Press,
-            Act::Release,
-        ],
-        |_, _, context| {
-            context.saw(|event| matches!(event, ShellEvent::Input(InputEvent::PointerUp(..))))
-        },
-    );
-    let after = compositor.view_rect(app).unwrap();
-    assert_eq!((after.x - before.x, after.y - before.y), (80, 60));
-    assert_eq!(
-        forwarded_presses(&log),
-        2,
-        "below the band the app gets the click"
-    );
-    assert!(
-        !events(&log)
-            .iter()
-            .any(|event| matches!(event, ShellEvent::CaptionHover(Some(_)))),
-        "the fallback draws no caption buttons"
     );
 }
 

@@ -2,6 +2,7 @@ use crate::decoration::Frame;
 use crate::globals::Globals;
 use crate::input::Seat;
 use crate::lease::SurfaceCore;
+use crate::minimize::Minimize;
 use crate::output::Output;
 use crate::scale::Scale;
 use crate::toplevel::{Role, States};
@@ -21,6 +22,7 @@ pub(crate) struct Spec {
     pub chrome: Chrome,
     pub kind: WindowKind,
     pub min_logical: Option<(i32, i32)>,
+    pub max_logical: Option<(i32, i32)>,
     pub resizable: bool,
     pub minimizable: bool,
     pub maximizable: bool,
@@ -46,6 +48,7 @@ pub(crate) struct WindowState {
     pub cursor: CursorIcon,
     pub redraw_pending: bool,
     pub covered: bool,
+    pub minimize: Minimize,
     pub starved: bool,
     pub probe: crate::occlusion::Probe,
     pub announced: Option<Announced>,

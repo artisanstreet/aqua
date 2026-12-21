@@ -1,10 +1,11 @@
 use crate::decoration::{self, Frame, Negotiation, Style};
 use crate::lease::{SurfaceCore, SurfaceGeometry, SurfaceLease};
 use crate::looping::{emit, Waker};
+use crate::minimize::Minimize;
 use crate::output::Monitor;
 use crate::scale::{Scale, Scaling};
 use crate::state::{self, Shell, Spec, WindowState};
-use crate::toplevel::{self, Role, States};
+use crate::toplevel::{self, Capabilities, Role, States};
 use crate::unsupported::Unsupported;
 use aqua_core::{ClickSettings, CursorIcon, Point};
 use aqua_protocol::chrome::DragRects;
@@ -96,6 +97,7 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
         chrome: options.chrome,
         kind: options.kind,
         min_logical: options.min_logical_size.map(rounded),
+        max_logical: options.max_logical_size.map(rounded),
         resizable: options.resizable && options.kind == WindowKind::Normal,
         minimizable: options.minimizable,
         maximizable: options.maximizable,
@@ -131,6 +133,7 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
             cursor: CursorIcon::Default,
             redraw_pending: true,
             covered: false,
+            minimize: Minimize::default(),
             starved: false,
             probe: crate::occlusion::Probe::Idle,
             announced: None,
@@ -141,6 +144,14 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
     crate::titlebar::adopt(shell, id, style);
     toplevel::rescale(shell, id);
     id
+}
+
+fn offers(window: &WindowState, wanted: impl Fn(Capabilities) -> bool) -> bool {
+    window
+        .role
+        .toplevel()
+        .and_then(|toplevel| toplevel.capabilities)
+        .is_none_or(wanted)
 }
 
 pub(crate) fn toggle_maximize_of(shell: &mut Shell, id: WindowId) {
@@ -155,20 +166,19 @@ pub(crate) fn toggle_maximize_of(shell: &mut Shell, id: WindowId) {
 }
 
 pub(crate) fn minimize_of(shell: &mut Shell, id: WindowId) -> Result<(), Unsupported> {
-    let Some(toplevel) = shell
-        .windows
-        .get(&id)
-        .and_then(|window| window.role.toplevel())
-    else {
+    let Some(window) = shell.windows.get_mut(&id) else {
         return Ok(());
     };
-    match toplevel.capabilities {
-        Some(capabilities) if !capabilities.minimize => Err(Unsupported::Minimize),
-        _ => {
-            toplevel.toplevel.set_minimized();
-            Ok(())
+    if !offers(window, |offered| offered.minimize) {
+        return Err(Unsupported::Minimize);
+    }
+    if let Some(toplevel) = window.role.toplevel() {
+        toplevel.toplevel.set_minimized();
+        if window.minimize == Minimize::Shown {
+            window.minimize = Minimize::Asked;
         }
     }
+    Ok(())
 }
 
 impl Window {
@@ -324,6 +334,25 @@ impl Window {
         });
     }
 
+    pub fn set_max_logical_size(self, size: Option<(f64, f64)>) {
+        state::window(self.id, |window| {
+            window.spec.max_logical = size.map(rounded);
+            toplevel::apply_limits(window);
+        });
+    }
+
+    pub fn set_closable(self, closable: bool) -> Result<(), Unsupported> {
+        let style = state::window(self.id, |window| {
+            window.spec.closable = closable;
+            window.frame.style()
+        });
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
+        match (style, closable) {
+            (Some(Style::Server), false) => Err(Unsupported::CloseButton),
+            _ => Ok(()),
+        }
+    }
+
     pub fn set_logical_size(self, width: f64, height: f64) -> Result<(), Unsupported> {
         let constrained = state::window(self.id, |window| window.states.constrained());
         match constrained {
@@ -350,22 +379,48 @@ impl Window {
     }
 
     pub fn restore_minimized(self) -> Result<(), Unsupported> {
-        Err(Unsupported::Unminimize)
+        match state::window(self.id, |window| window.minimize) {
+            None | Some(Minimize::Shown) => Ok(()),
+            Some(Minimize::Asked | Minimize::Minimized) => {
+                self.activate().map_err(|_| Unsupported::Unminimize)
+            }
+        }
     }
 
     pub fn toggle_maximize(self) {
         state::try_with(|shell| toggle_maximize_of(shell, self.id));
     }
 
-    pub fn set_fullscreen(self, fullscreen: bool) {
+    pub fn set_fullscreen(self, fullscreen: bool) -> Result<(), Unsupported> {
         state::window(self.id, |window| {
+            if fullscreen && !offers(window, |offered| offered.fullscreen) {
+                return Err(Unsupported::Fullscreen);
+            }
             if let Some(toplevel) = window.role.toplevel() {
                 match fullscreen {
                     true => toplevel.toplevel.set_fullscreen(None),
                     false => toplevel.toplevel.unset_fullscreen(),
                 }
             }
-        });
+            Ok(())
+        })
+        .unwrap_or(Ok(()))
+    }
+
+    pub fn can_minimize(self) -> bool {
+        state::window(self.id, |window| offers(window, |offered| offered.minimize)).unwrap_or(false)
+    }
+
+    pub fn can_maximize(self) -> bool {
+        state::window(self.id, |window| offers(window, |offered| offered.maximize)).unwrap_or(false)
+    }
+
+    pub fn can_activate(self) -> bool {
+        state::try_with(|shell| shell.globals.activation.is_some()).unwrap_or(false)
+    }
+
+    pub fn is_minimized(self) -> bool {
+        state::window(self.id, |window| window.minimize == Minimize::Minimized).unwrap_or(false)
     }
 
     pub fn is_maximized(self) -> bool {

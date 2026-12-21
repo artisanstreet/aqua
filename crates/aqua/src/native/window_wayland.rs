@@ -6,6 +6,7 @@ use aqua_core::{ClickSettings, CursorIcon, Rect};
 use aqua_portal::taskbar::Launcher;
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
+use aqua_protocol::window::WindowError;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowRequest};
 use aqua_shell::AppId;
 use aqua_shell_wayland::{TitleMask, TitleRaster, Unsupported, Window};
@@ -128,6 +129,10 @@ fn rect_of((left, top, right, bottom): (i32, i32, i32, i32)) -> Rect {
     }
 }
 
+fn unsupported(reason: Unsupported) -> WindowError {
+    WindowError::Unsupported(reason.reason())
+}
+
 fn report(operation: &str, result: Result<(), Unsupported>) {
     if let Err(error) = result {
         eprintln!("aqua: {operation}: {error}");
@@ -164,6 +169,27 @@ impl NativeWindow for WaylandWindow {
     fn set_min_logical_size(&self, size: Option<aqua_protocol::LogicalSize>) {
         self.window
             .set_min_logical_size(size.map(|size| (size.width, size.height)));
+    }
+
+    fn set_max_logical_size(
+        &self,
+        size: Option<aqua_protocol::LogicalSize>,
+    ) -> Result<(), WindowError> {
+        self.window
+            .set_max_logical_size(size.map(|size| (size.width, size.height)));
+        Ok(())
+    }
+
+    fn set_closable(&self, closable: bool) -> Result<(), WindowError> {
+        self.window.set_closable(closable).map_err(unsupported)
+    }
+
+    fn set_fullscreen(&self, fullscreen: bool) -> Result<(), WindowError> {
+        self.window.set_fullscreen(fullscreen).map_err(unsupported)
+    }
+
+    fn set_always_on_top(&self, on_top: bool) -> Result<(), WindowError> {
+        self.window.set_topmost(on_top).map_err(unsupported)
     }
 
     fn set_visible(&self, visible: bool) {
@@ -242,7 +268,18 @@ impl NativeWindow for WaylandWindow {
             WindowRequest::SetOuterPosition(..) | WindowRequest::Center(_) => {
                 Some(Unsupported::Position.reason())
             }
-            WindowRequest::SetMinimized(_, false) => Some(Unsupported::Unminimize.reason()),
+            WindowRequest::SetMinimized(_, true) if !self.window.can_minimize() => {
+                Some(Unsupported::Minimize.reason())
+            }
+            WindowRequest::SetMinimized(_, false) if !self.window.can_activate() => {
+                Some(Unsupported::Unminimize.reason())
+            }
+            WindowRequest::SetMaximized(_, true) if !self.window.can_maximize() => {
+                Some(Unsupported::Maximize.reason())
+            }
+            WindowRequest::Activate(_) if !self.window.can_activate() => {
+                Some(Unsupported::Activation.reason())
+            }
             WindowRequest::SetInnerSize(..) if constrained() => {
                 Some(Unsupported::ConstrainedSize.reason())
             }

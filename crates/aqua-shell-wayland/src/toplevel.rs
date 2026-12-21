@@ -1,6 +1,7 @@
 use crate::decoration::{self, Negotiation};
 use crate::lease::SurfaceGeometry;
 use crate::looping::emit;
+use crate::minimize::{Configured, Minimize};
 use crate::state::{Announced, Shell, WindowState};
 use aqua_protocol::WindowId;
 use aqua_shell::{ShellEvent, WindowKind};
@@ -202,8 +203,15 @@ pub(crate) fn apply_limits(window: &WindowState) {
                 .toplevel
                 .set_max_size(window.logical.0, window.logical.1 + extra);
         }
-        (true, Some((width, height))) => toplevel.toplevel.set_min_size(width, height + extra),
-        (true, None) => toplevel.toplevel.set_min_size(0, extra),
+        (true, minimum) => {
+            let (width, height) = minimum.unwrap_or((0, 0));
+            toplevel.toplevel.set_min_size(width, height + extra);
+            let (width, height) = match (window.states.fullscreen, window.spec.max_logical) {
+                (false, Some((width, height))) => (width, height + extra),
+                (true, _) | (_, None) => (0, 0),
+            };
+            toplevel.toplevel.set_max_size(width, height);
+        }
     }
 }
 
@@ -218,6 +226,9 @@ pub(crate) fn unmap(shell: &mut Shell, id: WindowId) {
         window.outputs.clear();
         window.probe = crate::occlusion::Probe::Idle;
         window.starved = false;
+        if std::mem::take(&mut window.minimize) == Minimize::Minimized {
+            emit(id, ShellEvent::Minimized(false));
+        }
         if was_active {
             emit(id, ShellEvent::Focused(false));
         }
@@ -342,6 +353,19 @@ fn configured(shell: &mut Shell, id: WindowId, serial: u32) {
     if before.maximized != after.maximized {
         emit(id, ShellEvent::Maximized(after.maximized));
     }
+    if before.fullscreen != after.fullscreen {
+        emit(id, ShellEvent::Fullscreen(after.fullscreen));
+    }
+    let minimize = window.minimize.configured(Configured {
+        was_activated: before.activated,
+        activated: after.activated,
+        suspended: after.suspended,
+    });
+    let minimized = |state: Minimize| state == Minimize::Minimized;
+    if minimized(window.minimize) != minimized(minimize) {
+        emit(id, ShellEvent::Minimized(minimized(minimize)));
+    }
+    window.minimize = minimize;
     crate::occlusion::settle(window);
     update_scale(shell, id);
     announce(shell, id);

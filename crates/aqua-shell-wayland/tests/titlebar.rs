@@ -191,12 +191,12 @@ fn fullscreen_hides_the_drawn_title_bar_and_gives_its_room_to_the_content() {
     let window = native(&compositor, app);
     let checker = compositor.clone();
     let mut asked = false;
-    drive(&[window], Duration::from_secs(10), move |context| {
+    let log = drive(&[window], Duration::from_secs(10), move |context| {
         if !context.focused() || ready(&checker, app).is_none() {
             return Flow::Wait(Duration::from_millis(20));
         }
         if !asked {
-            window.set_fullscreen(true);
+            window.set_fullscreen(true).unwrap();
             asked = true;
         }
         match window.is_fullscreen() && pixel(&checker, 300, 10) == CONTENT {
@@ -205,4 +205,5 @@ fn fullscreen_hides_the_drawn_title_bar_and_gives_its_room_to_the_content() {
         }
     });
     assert_eq!(window.inner_size(), (1280, 800));
+    assert!(events(&log).contains(&ShellEvent::Fullscreen(true)));
 }

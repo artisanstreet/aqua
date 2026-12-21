@@ -41,6 +41,8 @@ mod lease;
 #[cfg(target_os = "linux")]
 mod looping;
 #[cfg(target_os = "linux")]
+mod minimize;
+#[cfg(target_os = "linux")]
 mod occlusion;
 #[cfg(target_os = "linux")]
 mod output;

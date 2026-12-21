@@ -394,6 +394,29 @@ fn a_password_field_disables_keyboard_text_services_and_declares_its_scope() {
 }
 
 #[test]
+fn making_the_focused_field_private_terminates_the_service_before_changing_its_scope() {
+    let mut rig = Rig::new("ab", (2, 2));
+    rig.begin();
+    rig.set_text("kan", Some(3));
+    rig.events();
+    rig.ime
+        .command(ImeCommand::Update(document(
+            "••",
+            (2, 2),
+            ImeTraits {
+                purpose: aqua_core::TextPurpose::Password,
+                multiline: false,
+            },
+        )))
+        .unwrap();
+    assert_eq!(rig.service.terminated.get(), 1);
+    assert_eq!(rig.keyboard_disabled(), 1);
+    assert_eq!(rig.input_scopes(), vec![IS_PASSWORD]);
+    rig.ime.command(ImeCommand::CommitComposition).unwrap();
+    assert!(rig.events().is_empty());
+}
+
+#[test]
 fn moving_to_another_field_mid_composition_ends_the_service_composition_silently() {
     let mut rig = Rig::new("ab", (2, 2));
     rig.begin();

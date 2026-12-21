@@ -5,9 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use windows::core::{implement, Error, Interface, Ref, Result, BOOL, GUID, HRESULT, PWSTR};
-use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, HWND, POINT, RECT, S_OK,
-};
+use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, HWND, POINT, RECT, S_OK};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{IDataObject, FORMATETC};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -86,6 +84,12 @@ impl Shared {
         deferred.traits |= notify.traits;
     }
 
+    fn report(&self, operation: &'static str, result: Result<()>) {
+        if let Err(error) = result {
+            eprintln!("aqua: TSF {operation} for {:?}: {error}", self.hwnd);
+        }
+    }
+
     fn deliver(&self, notify: Notify) {
         let Some(sink) = self.sink.borrow().clone() else {
             return;
@@ -93,21 +97,29 @@ impl Shared {
         let mask = self.mask.get();
         if let (Some(change), true) = (notify.text, mask & TS_AS_TEXT_CHANGE != 0) {
             let change = ts_change(change);
-            let _ = unsafe { sink.OnTextChange(TEXT_STORE_TEXT_CHANGE_FLAGS(0), &change) };
+            self.report("OnTextChange", unsafe {
+                sink.OnTextChange(TEXT_STORE_TEXT_CHANGE_FLAGS(0), &change)
+            });
         }
         if notify.selection && mask & TS_AS_SEL_CHANGE != 0 {
-            let _ = unsafe { sink.OnSelectionChange() };
+            self.report("OnSelectionChange", unsafe { sink.OnSelectionChange() });
         }
         if notify.layout && mask & TS_AS_LAYOUT_CHANGE != 0 {
-            let _ = unsafe { sink.OnLayoutChange(TS_LC_CHANGE, 0) };
+            self.report("OnLayoutChange", unsafe {
+                sink.OnLayoutChange(TS_LC_CHANGE, 0)
+            });
         }
         if notify.traits && mask & TS_AS_ATTR_CHANGE != 0 {
             let end = self.model.borrow().total_len() as i32;
-            let _ = unsafe { sink.OnAttrsChange(0, end, &[GUID_PROP_INPUTSCOPE]) };
+            self.report("OnAttrsChange", unsafe {
+                sink.OnAttrsChange(0, end, &[GUID_PROP_INPUTSCOPE])
+            });
         }
         if notify.traits && mask & TS_AS_STATUS_CHANGE != 0 {
             let status = crate::scope::status(self.model.borrow().traits());
-            let _ = unsafe { sink.OnStatusChange(status.dwDynamicFlags) };
+            self.report("OnStatusChange", unsafe {
+                sink.OnStatusChange(status.dwDynamicFlags)
+            });
         }
     }
 
@@ -155,9 +167,7 @@ impl Shared {
     fn client_frame(&self) -> Result<(POINT, f32)> {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0;
         let mut origin = POINT { x: 0, y: 0 };
-        unsafe { ClientToScreen(self.hwnd, &mut origin) }
-            .ok()
-            .map_err(|_| Error::from_hresult(E_FAIL))?;
+        unsafe { ClientToScreen(self.hwnd, &mut origin) }.ok()?;
         Ok((origin, dpi))
     }
 
@@ -624,9 +634,8 @@ impl ITextStoreACP_Impl for Store_Impl {
     fn GetScreenExt(&self, _view: u32) -> Result<RECT> {
         let hwnd = self.shared.hwnd;
         let mut client = RECT::default();
-        unsafe { GetClientRect(hwnd, &mut client) }.map_err(|_| Error::from_hresult(E_FAIL))?;
-        let mut origin = POINT { x: 0, y: 0 };
-        let _ = unsafe { ClientToScreen(hwnd, &mut origin) };
+        unsafe { GetClientRect(hwnd, &mut client) }?;
+        let (origin, _) = self.shared.client_frame()?;
         Ok(RECT {
             left: origin.x,
             top: origin.y,

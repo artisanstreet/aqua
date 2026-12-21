@@ -1,10 +1,9 @@
-use std::collections::VecDeque;
+use std::num::NonZeroU32;
 
 use aqua_core::geometry::Rect;
 use aqua_graph::Extent;
 
 const MAX_RECTS: usize = 16;
-const HISTORY: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PixelRect {
@@ -182,69 +181,53 @@ impl Damage {
 }
 
 #[derive(Clone, Debug)]
+struct Presented {
+    age: NonZeroU32,
+    pending: Damage,
+}
+
+#[derive(Clone, Debug)]
 pub struct DamageTracker {
-    last_presented: Vec<Option<u64>>,
-    history: VecDeque<(u64, Damage)>,
-    frame: u64,
+    images: Vec<Option<Presented>>,
 }
 
 impl DamageTracker {
     pub fn new(buffers: usize) -> Self {
         Self {
-            last_presented: vec![None; buffers],
-            history: VecDeque::with_capacity(HISTORY + 1),
-            frame: 0,
+            images: vec![None; buffers],
         }
     }
 
     pub fn reset(&mut self) {
-        self.last_presented.iter_mut().for_each(|slot| *slot = None);
-        self.history.clear();
+        self.images.fill(None);
     }
 
     pub fn has_presented(&self) -> bool {
-        self.last_presented.iter().any(Option::is_some)
+        self.images.iter().any(Option::is_some)
     }
 
     pub fn age(&self, buffer: usize) -> u32 {
-        match self.last_presented.get(buffer).copied().flatten() {
-            Some(frame) => (self.frame - frame + 1) as u32,
-            None => 0,
-        }
+        self.images[buffer]
+            .as_ref()
+            .map_or(0, |image| image.age.get())
     }
 
     pub fn repaint(&self, buffer: usize, current: &Damage) -> Damage {
-        match self.last_presented.get(buffer).copied().flatten() {
+        match &self.images[buffer] {
             None => Damage::Full,
-            Some(last) => {
-                let first_needed = last + 1;
-                let covered = self
-                    .history
-                    .front()
-                    .map(|(frame, _)| *frame <= first_needed)
-                    .unwrap_or(first_needed > self.frame);
-                match covered {
-                    false => Damage::Full,
-                    true => self
-                        .history
-                        .iter()
-                        .filter(|(frame, _)| *frame > last)
-                        .fold(*current, |accumulated, (_, damage)| {
-                            accumulated.merge(damage)
-                        }),
-                }
-            }
+            Some(image) => current.merge(&image.pending),
         }
     }
 
     pub fn commit(&mut self, buffer: usize, damage: Damage) {
-        self.frame += 1;
-        self.history.push_back((self.frame, damage));
-        while self.history.len() > HISTORY {
-            self.history.pop_front();
+        self.images[buffer] = None;
+        for image in self.images.iter_mut().flatten() {
+            image.age = image.age.saturating_add(1);
+            image.pending = image.pending.merge(&damage);
         }
-        if let Some(slot) = self.last_presented.get_mut(buffer) {
-            *slot = Some(self.frame);
-        }
+        self.images[buffer] = Some(Presented {
+            age: NonZeroU32::MIN,
+            pending: Damage::none(),
+        });
     }
 }

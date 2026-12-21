@@ -4,7 +4,7 @@ use objc2::runtime::{AnyClass, AnyObject, ProtocolObject};
 use objc2::{AnyThread, ClassType};
 use objc2_app_kit::{
     NSBitmapFormat, NSBitmapImageFileType, NSBitmapImageRep, NSCalibratedRGBColorSpace,
-    NSGraphicsContext, NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString,
+    NSColorSpace, NSGraphicsContext, NSPasteboard, NSPasteboardTypePNG, NSPasteboardTypeString,
     NSPasteboardTypeTIFF, NSPasteboardURLReadingFileURLsOnlyKey, NSPasteboardWriting,
 };
 use objc2_foundation::{
@@ -176,12 +176,10 @@ fn decode_bitmap(data: &NSData) -> Result<ClipboardImage, ClipboardError> {
     let rep = NSBitmapImageRep::imageRepWithData(data)
         .ok_or_else(|| ClipboardError::Os("the pasteboard image does not decode".into()))?;
     let layout = checked_bitmap_layout(rep.pixelsWide(), rep.pixelsHigh(), rep.bitsPerPixel())?;
-    let mut out = vec![0u8; layout.total_bytes];
-    let mut plane = out.as_mut_ptr();
     let target = unsafe {
         NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
             NSBitmapImageRep::alloc(),
-            &mut plane,
+            std::ptr::null_mut(),
             layout.width_isize,
             layout.height_isize,
             8,
@@ -195,6 +193,14 @@ fn decode_bitmap(data: &NSData) -> Result<ClipboardImage, ClipboardError> {
         )
     }
     .ok_or_else(|| ClipboardError::Os("failed to allocate target bitmap rep".into()))?;
+    let target = target
+        .bitmapImageRepByRetaggingWithColorSpace(&NSColorSpace::sRGBColorSpace())
+        .ok_or_else(|| ClipboardError::Os("failed to set the pasteboard bitmap to sRGB".into()))?;
+    let plane = target.bitmapData();
+    if plane.is_null() || target.bytesPerRow() != layout.bytes_per_row {
+        return Err(ClipboardError::InvalidImage);
+    }
+    unsafe { plane.write_bytes(0, layout.total_bytes) };
     let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&target)
         .ok_or_else(|| ClipboardError::Os("failed to create graphics context".into()))?;
     NSGraphicsContext::saveGraphicsState_class();
@@ -209,6 +215,8 @@ fn decode_bitmap(data: &NSData) -> Result<ClipboardImage, ClipboardError> {
             "failed to draw the pasteboard bitmap".into(),
         ));
     }
+    drop(context);
+    let mut out = unsafe { std::slice::from_raw_parts(plane, layout.total_bytes) }.to_vec();
     for pixel in out.chunks_exact_mut(4) {
         let alpha = u32::from(pixel[3]);
         if alpha != 0 && alpha != 255 {

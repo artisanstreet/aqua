@@ -1,3 +1,4 @@
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -6,14 +7,17 @@ use aqua_core::Oklch;
 use aqua_graph::Extent;
 use aqua_ime_tsf::TsfIme;
 use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions};
+use aqua_shell::ShellError;
 
 use super::gpu;
 use super::hook::UiaHook;
 use super::inspector::HostInspector;
 use super::looping::Host;
 use super::platform::shell::{self, Window};
-use super::window::UiaSink;
+use super::window::{UiaSink, Win32Window};
 use crate::inbox::AquaUserEvent;
+use crate::native_window::NativeWindow;
+use crate::render::link::InitFactory;
 use crate::runtime::Application;
 
 fn physical(window: Window) -> Extent {
@@ -24,7 +28,33 @@ fn physical(window: Window) -> Extent {
     }
 }
 
+fn refresh_interval(window: Window) -> Duration {
+    gpu::refresh_of(window.raw_hwnd())
+        .map(Duration::from_nanos)
+        .unwrap_or(Duration::ZERO)
+}
+
 impl<A: Application + 'static> Host<A> {
+    pub(super) fn native_window(&self, window: Window) -> Rc<dyn NativeWindow> {
+        Rc::new(Win32Window { window })
+    }
+
+    pub(super) fn popup_render(
+        &self,
+        popup: Window,
+    ) -> Result<(InitFactory, Duration), ShellError> {
+        popup.show();
+        let factory = gpu::factory(
+            popup.id(),
+            popup.raw_hwnd(),
+            physical(popup),
+            self.aqua.fonts().clone(),
+            self.aqua.runs().clone(),
+            Oklch::TRANSPARENT,
+        );
+        Ok((factory, refresh_interval(popup)))
+    }
+
     pub(super) fn attach(
         &mut self,
         id: AquaWindowId,
@@ -76,9 +106,7 @@ impl<A: Application + 'static> Host<A> {
             clear,
         );
         super::startup_mark("factory_built");
-        let interval = gpu::refresh_of(id.raw() as isize)
-            .map(Duration::from_nanos)
-            .unwrap_or(Duration::ZERO);
+        let interval = refresh_interval(window);
         self.aqua.attach_render(id, factory, interval);
         super::startup_mark("render_attached");
     }

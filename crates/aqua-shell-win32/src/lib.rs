@@ -48,6 +48,8 @@ mod null_trace;
 #[cfg(windows)]
 pub mod pointer_source;
 #[cfg(windows)]
+mod popup;
+#[cfg(windows)]
 pub mod prefs;
 #[cfg(windows)]
 mod state;

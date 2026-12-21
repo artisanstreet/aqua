@@ -156,3 +156,7 @@ harness = false
 [[test]]
 name = "host_swapchain"
 harness = false
+
+[[test]]
+name = "host_popups"
+harness = false

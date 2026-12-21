@@ -12,6 +12,8 @@ pub mod timing;
 
 mod app_id;
 mod event;
+mod popup;
 
 pub use app_id::{AppId, AppIdError};
 pub use event::{Chrome, FileDrag, Handler, ShellError, ShellEvent, WindowKind, WindowOptions};
+pub use popup::PopupPlacement;

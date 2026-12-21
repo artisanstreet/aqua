@@ -2,12 +2,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::render::link::InitFactory;
 use aqua_a11y_ax::{AxAdapter, WakeFn};
 use aqua_core::Oklch;
 use aqua_graph::Extent;
 use aqua_ime_appkit::AppKitIme;
 use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions};
-use aqua_shell::AppId;
+use aqua_shell::{AppId, ShellError};
 
 use super::gpu;
 use super::inspector::HostInspector;
@@ -41,6 +42,28 @@ fn physical(window: Window) -> Extent {
 impl<A: Application + 'static> Host<A> {
     pub(super) fn native_window(&self, window: Window) -> Rc<dyn NativeWindow> {
         Rc::new(AppKitWindow { window })
+    }
+
+    pub(super) fn popup_render(
+        &self,
+        popup: Window,
+    ) -> Result<(InitFactory, Duration), ShellError> {
+        popup.show()?;
+        let lease = popup.layer_lease().ok_or_else(|| {
+            ShellError::AppKit(
+                "layer_lease",
+                format!("popup {} was destroyed", popup.id().raw()),
+            )
+        })?;
+        let factory = gpu::factory(
+            popup.id(),
+            lease,
+            physical(popup),
+            self.aqua.fonts().clone(),
+            self.aqua.runs().clone(),
+            Oklch::TRANSPARENT,
+        );
+        Ok((factory, popup.refresh_interval().unwrap_or(Duration::ZERO)))
     }
 
     pub(super) fn attach(

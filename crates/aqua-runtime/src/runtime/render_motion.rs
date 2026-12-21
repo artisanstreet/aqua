@@ -301,7 +301,7 @@ impl Runtime {
         out
     }
 
-    fn portal_root(&self, node: NodeId) -> Option<NodeId> {
+    pub(super) fn portal_root(&self, node: NodeId) -> Option<NodeId> {
         let mut current = Some(node);
         while let Some(id) = current {
             if self.tree.is_portal(id) {

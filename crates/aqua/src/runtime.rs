@@ -20,7 +20,7 @@ use aqua_protocol::{
     WindowRequest,
 };
 use aqua_reactive::{FlushReport, Runtime as ReactiveRuntime};
-use aqua_runtime::Scheduler;
+use aqua_runtime::{emit_scene_diff, Scheduler};
 use aqua_scene::Scene;
 use aqua_shell::services::{Clipboard, ClipboardBackend};
 
@@ -154,6 +154,7 @@ pub(crate) struct WindowRecord {
     pub(crate) zoom: Zoom,
     pub(crate) chrome: Option<NativeChrome>,
     pub(crate) touch: crate::touch::TouchGestures,
+    pub(crate) popups: crate::popup::Popups,
 }
 
 impl WindowRecord {
@@ -176,6 +177,7 @@ impl WindowRecord {
             zoom: Zoom::ACTUAL,
             chrome: None,
             touch: crate::touch::TouchGestures::default(),
+            popups: crate::popup::Popups::default(),
         }
     }
 }
@@ -474,6 +476,27 @@ pub trait Application {
     }
     fn externals(&mut self, _frame: &mut ExternalFrame<'_>) {}
     fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant>;
+    fn set_popup_surface(
+        &mut self,
+        _id: AquaWindowId,
+        _surface: aqua_ui::overlay::PopupSurface,
+    ) -> bool {
+        false
+    }
+    fn detached_popups(&self, _id: AquaWindowId) -> Vec<aqua_runtime::DetachedPopup> {
+        Vec::new()
+    }
+    fn dismiss_detached_popups(&mut self, _id: AquaWindowId) -> bool {
+        false
+    }
+    fn scene_item(
+        &self,
+        _id: AquaWindowId,
+        _node: aqua_core::NodeId,
+    ) -> Option<aqua_core::DisplayItem> {
+        None
+    }
+    fn reload_images(&mut self, _id: AquaWindowId, _layers: &[u64]) {}
     fn scene_mut(&mut self, _id: AquaWindowId) -> Option<&mut Scene> {
         None
     }
@@ -894,8 +917,11 @@ impl Aqua {
                     self.inbox.post(AquaUserEvent::WindowRequests);
                 }
                 ShellCommand::SetCursor { icon, .. } => {
-                    if let Some(native) = self.windows.get(&id).and_then(|r| r.native.as_ref()) {
-                        native.set_cursor(icon);
+                    if let Some(record) = self.windows.get(&id) {
+                        if let Some(native) = record.native.as_ref() {
+                            native.set_cursor(icon);
+                        }
+                        record.popups.set_cursor(icon);
                     }
                 }
                 ShellCommand::SetDragRegions { regions, .. } => {
@@ -954,23 +980,11 @@ impl Aqua {
             if let (Some(sink), Some(update)) = (record.access.as_mut(), output.access.as_ref()) {
                 sink.apply(update);
             }
-            if let Some(link) = record.link.as_mut() {
-                if output
-                    .render
-                    .iter()
-                    .any(|command| matches!(command, RenderCommand::Scene(_)))
-                {
-                    #[cfg(feature = "tracy")]
-                    crate::profile::framed();
-                    self.scheduler.await_present(id);
-                }
-                link.push_commands(output.render);
-            }
         }
+        self.submit(app, id, output.render);
         if let Some(at) = output.wake_at {
             self.scheduler.request_animation_deadline(id, at);
         }
-        let _ = app;
         feedback
     }
 
@@ -978,6 +992,8 @@ impl Aqua {
         zone!("aqua.dispatch_start");
         if self.windows.contains_key(&id) {
             self.with_ctx(|ctx| app.on_start(ctx, id));
+            #[cfg(any(target_arch = "wasm32", target_os = "ios"))]
+            self.set_popup_surface(app, id, aqua_ui::overlay::PopupSurface::Clamped);
             self.bind_app_reactive(&*app, id);
             self.flush_output(app, id);
         }
@@ -1308,6 +1324,28 @@ impl Aqua {
         factory: InitFactory,
         interval: Duration,
     ) -> bool {
+        if !self.windows.contains_key(&id) {
+            return false;
+        }
+        let Some(link) = self.spawn_link(id, factory, interval) else {
+            return false;
+        };
+        match self.windows.get_mut(&id) {
+            Some(record) => {
+                link.set_immediate(!record.vsync);
+                record.link = Some(link);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(crate) fn spawn_link(
+        &mut self,
+        id: AquaWindowId,
+        factory: InitFactory,
+        interval: Duration,
+    ) -> Option<RenderLink> {
         let inbox = self.inbox.clone();
         let clock = self.shared_clock();
         let wake: aqua_transport::Notify = {
@@ -1324,32 +1362,21 @@ impl Aqua {
                 .push((id, content));
             inbox.post(AquaUserEvent::RenderEvents(id));
         });
-        let immediate = self.windows.get(&id).is_some_and(|record| !record.vsync);
-        if !self.windows.contains_key(&id) {
-            return false;
-        }
         let service = match self.render_service.as_ref() {
             Some(service) => service,
             None => match RenderService::new() {
                 Ok(service) => self.render_service.insert(service),
                 Err(error) => {
                     eprintln!("aqua: render thread failed to start: {error}");
-                    return false;
+                    return None;
                 }
             },
         };
         let link = RenderLink::spawn(service, factory, composition, clock, interval, wake);
-        link.set_immediate(immediate);
         link.external(ExternalUpdate::ReducedMotion(self.motion_reduced()));
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         link.external(ExternalUpdate::DesktopText(self.desktop_text));
-        match self.windows.get_mut(&id) {
-            Some(record) => {
-                record.link = Some(link);
-                true
-            }
-            None => false,
-        }
+        Some(link)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1755,6 +1782,7 @@ impl Aqua {
             .get_mut(&id)
             .expect("invariant: a zoom request resolves its window before it is applied");
         let previous = record.zoom;
+        let surface = record.popups.surface;
         if previous == zoom {
             return;
         }
@@ -1777,6 +1805,7 @@ impl Aqua {
         {
             app.on_window_request_error(&WindowRequest::SetZoom(id, zoom.factor()), &error);
         }
+        self.set_popup_surface(app, id, surface);
         self.dispatch_window_event(app, id, &WindowEvent::Resized(id, native_size));
         self.dispatch_window_event(app, id, &WindowEvent::ScaleChanged(id, native_scale));
     }
@@ -1938,7 +1967,7 @@ impl Aqua {
             *pending = rest;
             mine.into_iter().map(|(_, content)| content).collect()
         };
-        let native = self.windows.get(&id).and_then(|r| r.native.clone());
+        let native = self.native_of(id);
         if let (Some(native), Some(latest)) = (native, ready.last()) {
             match native.attach_composition(latest.as_ref()) {
                 true => {
@@ -1977,6 +2006,10 @@ impl Aqua {
         zone!("aqua.drain_render_events");
         let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Input);
         self.attach_compositions(id);
+        if let Some(owner) = self.popup_owner(id) {
+            self.drain_popup(app, owner, id);
+            return;
+        }
         let events = self
             .windows
             .get_mut(&id)
@@ -2134,8 +2167,13 @@ impl Aqua {
             return;
         };
         let updates = run_headless_externals(app, &observed, now);
-        if let Some(link) = self.windows.get(&id).and_then(|r| r.link.as_ref()) {
-            updates.into_iter().for_each(|update| link.external(update));
+        if let Some(record) = self.windows.get_mut(&id) {
+            for update in updates {
+                record.popups.external(&update);
+                if let Some(link) = record.link.as_ref() {
+                    link.external(update);
+                }
+            }
         }
         aqua_core::checkpoint::reach();
         self.sync_access_client(app, id);
@@ -2168,25 +2206,30 @@ impl Aqua {
         };
         if let (Some(native), Some(cursor)) = (record.native.as_ref(), cursor) {
             native.set_cursor(cursor);
+            record.popups.set_cursor(cursor);
         }
         let Some(link) = record.link.as_mut() else {
             return;
         };
         let submit_span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Submit);
         link.set_viewport(observed.inner_size.as_core_size(), scale);
-        if !motion.is_empty() {
-            link.push_commands(motion.into_iter().map(RenderCommand::Motion));
-        }
+        let mut commands: Vec<RenderCommand> =
+            motion.into_iter().map(RenderCommand::Motion).collect();
         aqua_core::checkpoint::reach();
-        if let Some(scene) = app.scene_mut(id)
-            && link.push_scene(scene)
-        {
-            #[cfg(feature = "tracy")]
-            crate::profile::framed();
-            self.scheduler.await_present(id);
+        if let Some(scene) = app.scene_mut(id) {
+            let diff = emit_scene_diff(scene);
+            if !diff.is_empty() {
+                commands.push(RenderCommand::Scene(diff));
+            }
         }
+        self.submit(app, id, commands);
         aqua_core::checkpoint::reach();
-        if let Some(probe) = self.input_latency.as_mut() {
+        if let (Some(probe), Some(link)) = (
+            self.input_latency.as_mut(),
+            self.windows
+                .get(&id)
+                .and_then(|record| record.link.as_ref()),
+        ) {
             probe.scene_pushed(link.scenes_queued());
         }
         let submit_time = submit_started.elapsed();

@@ -603,6 +603,35 @@ impl Application for UiApp {
         wake
     }
 
+    fn set_popup_surface(
+        &mut self,
+        id: AquaWindowId,
+        surface: aqua_ui::overlay::PopupSurface,
+    ) -> bool {
+        self.claim(id)
+            .is_some_and(|slot| slot.runtime.set_popup_surface(surface))
+    }
+
+    fn detached_popups(&self, id: AquaWindowId) -> Vec<aqua_runtime::DetachedPopup> {
+        self.slot(id)
+            .map_or_else(Vec::new, |slot| slot.runtime.detached_popups())
+    }
+
+    fn dismiss_detached_popups(&mut self, id: AquaWindowId) -> bool {
+        self.slot_mut(id)
+            .is_some_and(|slot| slot.runtime.dismiss_detached_popups())
+    }
+
+    fn scene_item(
+        &self,
+        id: AquaWindowId,
+        node: aqua_core::NodeId,
+    ) -> Option<aqua_core::DisplayItem> {
+        self.slot(id)
+            .and_then(|slot| slot.runtime.scene().get(node))
+            .cloned()
+    }
+
     fn step_input(&mut self, id: AquaWindowId, input: RuntimeInput) {
         self.drive_window(id, input);
     }

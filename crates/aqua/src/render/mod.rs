@@ -3,6 +3,7 @@ mod blur_zones;
 pub mod color;
 pub mod cull;
 pub mod damage;
+pub mod detach;
 pub mod host;
 mod lift;
 pub mod link;

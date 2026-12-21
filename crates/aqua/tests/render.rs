@@ -4,6 +4,8 @@ mod animation;
 mod color;
 #[path = "render/cull.rs"]
 mod cull;
+#[path = "render/detach.rs"]
+mod detach;
 #[path = "render/host.rs"]
 mod host;
 #[path = "render/lift.rs"]

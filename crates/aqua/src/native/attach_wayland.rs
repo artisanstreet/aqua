@@ -2,6 +2,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::render::link::InitFactory;
 use aqua_a11y_atspi::{AtspiAdapter, WakeFn};
 use aqua_core::{ClickSettings, Oklch};
 use aqua_graph::Extent;
@@ -9,7 +10,7 @@ use aqua_ime_wayland::WaylandIme;
 use aqua_protocol::prefs::{DesktopText, SystemPrefs};
 use aqua_protocol::window::WindowError;
 use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions, WindowRequest};
-use aqua_shell::AppId;
+use aqua_shell::{AppId, ShellError};
 
 use super::gpu;
 use super::inspector::HostInspector;
@@ -72,6 +73,28 @@ impl<A: Application + 'static> Host<A> {
                 ),
             }
         }
+    }
+
+    pub(super) fn popup_render(
+        &self,
+        popup: Window,
+    ) -> Result<(InitFactory, Duration), ShellError> {
+        popup.show()?;
+        let lease = popup.surface_lease().ok_or_else(|| {
+            ShellError::Wayland(
+                "surface_lease",
+                format!("popup {} was destroyed", popup.id().raw()),
+            )
+        })?;
+        let factory = gpu::factory(
+            popup.id(),
+            lease,
+            physical(popup),
+            self.aqua.fonts().clone(),
+            self.aqua.runs().clone(),
+            Oklch::TRANSPARENT,
+        );
+        Ok((factory, popup.refresh_interval().unwrap_or(Duration::ZERO)))
     }
 
     pub(super) fn attach(

@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-#[cfg(windows)]
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,9 +26,9 @@ use super::gpu;
 use super::hook::TsfHook;
 use super::inspector::HostInspector;
 use super::platform::shell::{self, dialogs::DialogJob, Window};
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+use super::popups::NativePopups;
 use super::wakes::{self, WakeLedger};
-#[cfg(windows)]
-use super::window::Win32Window;
 use crate::coalesce::{merge, Coalescible, Held, Merge};
 use crate::runtime::{Application, Aqua, ExternalFileDrag};
 use crate::zoom::NativeChrome;
@@ -40,7 +38,7 @@ const FILE_DROP_IDLE: Duration = Duration::from_millis(30);
 pub(super) struct Host<A: Application> {
     pub(super) aqua: Aqua,
     pub(super) app: A,
-    shell: HashMap<AquaWindowId, Window>,
+    pub(super) shell: HashMap<AquaWindowId, Window>,
     dialogs: Vec<(AquaWindowId, RequestId, DialogJob)>,
     pub(super) inspector: Option<HostInspector>,
     pending: Option<Held>,
@@ -49,6 +47,8 @@ pub(super) struct Host<A: Application> {
     displays: HashMap<AquaWindowId, aqua_protocol::monitor::DisplayInfo>,
     wakes: Option<WakeLedger>,
     file_drop_pending: Vec<AquaWindowId>,
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    pub(super) popups: NativePopups,
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pub(super) desktop: Desktop,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -174,9 +174,6 @@ impl<A: Application + 'static> Host<A> {
             maximized: window.is_maximized(),
             fullscreen: false,
         };
-        #[cfg(windows)]
-        let native: Rc<dyn crate::native_window::NativeWindow> = Rc::new(Win32Window { window });
-        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let native = self.native_window(window);
         self.aqua.add_native_window(
             observed.clone(),
@@ -197,6 +194,8 @@ impl<A: Application + 'static> Host<A> {
         self.attach(id, window, &observed, &options);
         self.aqua.apply_backdrop(&mut self.app, id);
         self.aqua.dispatch_start(&mut self.app, id);
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.offer_popup_surface(id);
         self.observe_display(id);
         super::startup_mark("app_started");
         self.aqua.scheduler.request_frame(id, FrameReason::EXPOSE);
@@ -320,6 +319,8 @@ impl<A: Application + 'static> Host<A> {
             .collect();
         for id in gone {
             if let Some(window) = self.shell.remove(&id) {
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                self.sync_popups();
                 window.destroy();
             }
         }
@@ -415,6 +416,8 @@ impl<A: Application + 'static> Host<A> {
             let scale = self.shell.get(&id).map_or(1.0, |window| window.scale());
             let size = LogicalSize::new(f64::from(width) / scale, f64::from(height) / scale);
             self.window_event(id, WindowEvent::Resized(id, size));
+            #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+            self.offer_popup_surface(id);
         }
     }
 
@@ -516,6 +519,10 @@ impl<A: Application + 'static> Handler for Host<A> {
         if self.route_debug_panel(id, &event) {
             return;
         }
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        if self.popup_event(id, &event) {
+            return;
+        }
         if !self.aqua.windows.contains_key(&id) {
             return;
         }
@@ -555,6 +562,8 @@ impl<A: Application + 'static> Handler for Host<A> {
             ShellEvent::ScaleChanged { scale } => {
                 self.window_event(id, WindowEvent::ScaleChanged(id, scale));
                 self.observe_display(id);
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                self.offer_popup_surface(id);
             }
             ShellEvent::InsetsChanged(insets) => {
                 self.window_event(id, WindowEvent::InsetsChanged(id, insets))
@@ -567,7 +576,14 @@ impl<A: Application + 'static> Handler for Host<A> {
                 self.aqua
                     .dispatch_text_exit(&mut self.app, id, aqua_core::TextExit::Dismissed);
             }
-            ShellEvent::Moved { .. } | ShellEvent::DisplayChanged => self.observe_display(id),
+            ShellEvent::Moved { .. } | ShellEvent::DisplayChanged => {
+                self.observe_display(id);
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                {
+                    self.offer_popup_surface(id);
+                    self.follow_owner(id);
+                }
+            }
             ShellEvent::CloseRequested => self.window_event(id, WindowEvent::CloseRequested(id)),
             ShellEvent::Destroyed => {
                 self.occlusion.remove(&id);
@@ -576,9 +592,17 @@ impl<A: Application + 'static> Handler for Host<A> {
                 self.window_event(id, WindowEvent::Destroyed(id))
             }
             ShellEvent::Focused(focused) => {
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                if !focused {
+                    self.dismiss_popups(id);
+                }
                 self.window_event(id, WindowEvent::Focused(id, focused))
             }
             ShellEvent::Minimized(minimized) => {
+                #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+                if minimized {
+                    self.dismiss_popups(id);
+                }
                 self.occlude(id, |state| state.minimized = minimized)
             }
             ShellEvent::Covered(covered) => self.occlude(id, |state| {
@@ -650,6 +674,8 @@ impl<A: Application + 'static> Handler for Host<A> {
         self.poll_dialogs();
         aqua_core::checkpoint::reach();
         self.aqua.draw_ready(&mut self.app, now);
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        self.sync_popups();
         aqua_core::checkpoint::reach();
         self.aqua.report_host_stats();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -717,6 +743,8 @@ fn start<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<Host<A>, St
         displays: HashMap::new(),
         wakes: wakes::enabled().then(|| WakeLedger::new(inbox)),
         file_drop_pending: Vec::new(),
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+        popups: NativePopups::default(),
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         desktop: Desktop::new(app_id),
         #[cfg(any(target_os = "linux", target_os = "macos"))]

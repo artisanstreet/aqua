@@ -63,9 +63,9 @@ fn rounded(logical: (f64, f64)) -> (i32, i32) {
 }
 
 fn popup_at(options: &WindowOptions) -> Option<(i32, i32)> {
-    options
-        .position
-        .filter(|_| options.kind == WindowKind::Panel && options.owner.is_some())
+    options.position.filter(|_| {
+        matches!(options.kind, WindowKind::Panel | WindowKind::Popup) && options.owner.is_some()
+    })
 }
 
 fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {

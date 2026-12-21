@@ -15,17 +15,19 @@ mod debug_panel;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 pub(crate) mod gpu;
 #[cfg(windows)]
-mod overlay;
-#[cfg(windows)]
 mod hook;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 mod inspector;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 mod looping;
+#[cfg(windows)]
+mod overlay;
 #[cfg(target_os = "linux")]
 mod pacer;
 #[cfg(target_vendor = "apple")]
 mod pacer_apple;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod popups;
 #[cfg(windows)]
 mod priority;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]

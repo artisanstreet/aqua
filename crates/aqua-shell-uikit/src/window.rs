@@ -298,7 +298,11 @@ impl Window {
         }
     }
 
-    pub fn enable_file_drop(self) {}
+    pub fn enable_file_drop(self) {
+        if let Some(view) = state::window(self.id, |window| window.view.clone()) {
+            view.enable_file_drop();
+        }
+    }
 
     pub fn layer_lease(self) -> Option<LayerLease> {
         state::window(self.id, |window| {

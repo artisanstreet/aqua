@@ -10,6 +10,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSArray, NSObjectProtocol, NSSet};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
+    UIDropInteraction, UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
     UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionDelegate, UIEvent,
     UIGestureRecognizer, UIGestureRecognizerDelegate, UIHoverGestureRecognizer, UIInteraction,
     UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPointerInteraction,
@@ -18,7 +19,7 @@ use objc2_ui_kit::{
     UITouch, UITraitCollection, UIView,
 };
 
-use crate::input::{cursor, keyboard, pointer, touch};
+use crate::input::{cursor, drop, keyboard, pointer, touch};
 use crate::model::cursor::PointerShape;
 use crate::state::SharedAccess;
 
@@ -33,6 +34,7 @@ pub(crate) struct Ivars {
     coasting: RefCell<Option<pointer::Coasting>>,
     pointer_shape: Cell<PointerShape>,
     pointer_interaction: OnceCell<Retained<UIPointerInteraction>>,
+    drop_interaction: OnceCell<Retained<UIDropInteraction>>,
 }
 
 define_class!(
@@ -247,6 +249,61 @@ define_class!(
         }
     }
 
+    unsafe impl UIDropInteractionDelegate for AquaView {
+        #[unsafe(method(dropInteraction:canHandleSession:))]
+        fn accepts_drop(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) -> bool {
+            drop::accepts(session)
+        }
+
+        #[unsafe(method(dropInteraction:sessionDidEnter:))]
+        fn drop_entered(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) {
+            drop::entered(self, session);
+            callback_done();
+        }
+
+        #[unsafe(method_id(dropInteraction:sessionDidUpdate:))]
+        fn drop_moved(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) -> Retained<UIDropProposal> {
+            drop::moved(self, session);
+            callback_done();
+            UIDropProposal::initWithDropOperation(
+                UIDropProposal::alloc(MainThreadMarker::from(self)),
+                UIDropOperation::Copy,
+            )
+        }
+
+        #[unsafe(method(dropInteraction:sessionDidExit:))]
+        fn drop_left(
+            &self,
+            _interaction: &UIDropInteraction,
+            _session: &ProtocolObject<dyn UIDropSession>,
+        ) {
+            drop::left(self);
+            callback_done();
+        }
+
+        #[unsafe(method(dropInteraction:performDrop:))]
+        fn drop_performed(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) {
+            drop::dropped(self, session);
+            callback_done();
+        }
+    }
+
     unsafe impl UIPointerInteractionDelegate for AquaView {
         #[unsafe(method_id(pointerInteraction:styleForRegion:))]
         fn pointer_style(
@@ -304,6 +361,7 @@ impl AquaView {
             coasting: RefCell::new(None),
             pointer_shape: Cell::new(PointerShape::System),
             pointer_interaction: OnceCell::new(),
+            drop_interaction: OnceCell::new(),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -354,6 +412,19 @@ impl AquaView {
 
     fn access(&self) -> Option<SharedAccess> {
         crate::state::window(self.id(), |window| window.access.clone()).flatten()
+    }
+
+    pub(crate) fn enable_file_drop(&self) {
+        self.ivars().drop_interaction.get_or_init(|| {
+            let interaction = UIDropInteraction::initWithDelegate(
+                UIDropInteraction::alloc(MainThreadMarker::from(self)),
+                ProtocolObject::from_ref(self),
+            );
+            let attached: &ProtocolObject<dyn UIInteraction> =
+                ProtocolObject::from_ref(&*interaction);
+            self.addInteraction(attached);
+            interaction
+        });
     }
 
     pub(crate) fn set_pointer_shape(&self, shape: PointerShape) {

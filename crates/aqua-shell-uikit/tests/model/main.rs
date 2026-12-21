@@ -3,6 +3,7 @@ mod cursor;
 mod display;
 mod drag_out;
 mod drop;
+mod edit;
 mod held;
 mod pen;
 mod repeat;

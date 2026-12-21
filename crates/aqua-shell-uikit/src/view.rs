@@ -12,24 +12,39 @@ use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
     UIDragInteraction, UIDragInteractionDelegate, UIDragItem, UIDragSession, UIDropInteraction,
     UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
-    UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionDelegate, UIEvent,
-    UIGestureRecognizer, UIGestureRecognizerDelegate, UIHoverGestureRecognizer, UIInteraction,
-    UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPointerInteraction,
-    UIPointerInteractionDelegate, UIPointerRegion, UIPointerStyle, UIPress, UIPressesEvent,
-    UIResponder, UIResponderStandardEditActions, UIRotationGestureRecognizer, UIScrollTypeMask,
-    UITargetedDragPreview, UITouch, UITraitCollection, UIView,
+    UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionAnimating,
+    UIEditMenuInteractionDelegate, UIEvent, UIGestureRecognizer, UIGestureRecognizerDelegate,
+    UIHoverGestureRecognizer, UIInteraction, UIKeyCommand, UIPanGestureRecognizer,
+    UIPinchGestureRecognizer, UIPointerInteraction, UIPointerInteractionDelegate, UIPointerRegion,
+    UIPointerStyle, UIPress, UIPressesEvent, UIResponder, UIResponderStandardEditActions,
+    UIRotationGestureRecognizer, UIScrollTypeMask, UITargetedDragPreview, UITouch,
+    UITraitCollection, UIView,
 };
 
-use crate::input::{cursor, drop, keyboard, pointer, touch};
+use crate::input::{cursor, drop, edit, keyboard, pointer, touch};
 use crate::model::cursor::PointerShape;
+use crate::model::edit::{Action, Target};
 use crate::state::SharedAccess;
 
 const MENU_CLEARANCE: f64 = 22.0;
 
+struct ActiveEditMenu {
+    configuration: Retained<UIEditMenuConfiguration>,
+    menu: EditMenu,
+}
+
+impl ActiveEditMenu {
+    fn matches(&self, configuration: &UIEditMenuConfiguration) -> bool {
+        let shown = self.configuration.identifier();
+        let dismissed = configuration.identifier();
+        unsafe { msg_send![&*shown, isEqual: &*dismissed] }
+    }
+}
+
 pub(crate) struct Ivars {
     window: WindowId,
     contacts: RefCell<Vec<u64>>,
-    edit_menu: Cell<Option<(Point, EditMenu)>>,
+    edit_menu: RefCell<Option<ActiveEditMenu>>,
     menu_interaction: OnceCell<Retained<UIEditMenuInteraction>>,
     pressed_button: Cell<PointerButton>,
     coasting: RefCell<Option<pointer::Coasting>>,
@@ -207,35 +222,48 @@ define_class!(
             dismissible
         }
 
+        #[unsafe(method_id(keyCommands))]
+        fn key_commands(&self) -> Option<Retained<NSArray<UIKeyCommand>>> {
+            Some(edit::commands(MainThreadMarker::from(self)))
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            self.shortcut(Action::Undo);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            self.shortcut(Action::Redo);
+        }
+
         #[unsafe(method(canPerformAction:withSender:))]
-        fn can_perform(&self, action: Sel, _sender: Option<&AnyObject>) -> bool {
-            self.ivars()
-                .edit_menu
-                .get()
-                .is_some_and(|(_, menu)| offers(menu, action))
+        fn can_perform(&self, selector: Sel, sender: Option<&AnyObject>) -> bool {
+            self.command_enabled(selector, sender)
         }
     }
 
     unsafe impl UIResponderStandardEditActions for AquaView {
         #[unsafe(method(copy:))]
         fn copy_selection(&self, _sender: Option<&AnyObject>) {
-            self.shortcut('c');
+            self.shortcut(Action::Copy);
         }
 
         #[unsafe(method(cut:))]
         fn cut_selection(&self, _sender: Option<&AnyObject>) {
-            self.shortcut('x');
+            self.shortcut(Action::Cut);
         }
 
         #[unsafe(method(paste:))]
         fn paste_clipboard(&self, _sender: Option<&AnyObject>) {
-            self.shortcut('v');
+            self.shortcut(Action::Paste);
         }
 
         #[unsafe(method(selectAll:))]
         fn select_all(&self, _sender: Option<&AnyObject>) {
-            let Some((at, EditMenu::Field { filled, secret, .. })) = self.ivars().edit_menu.get()
+            let Some((at, EditMenu::Field { filled, secret, .. })) = self.shown_menu()
             else {
+                self.shortcut(Action::SelectAll);
                 return;
             };
             crate::window::select_text(self.id());
@@ -371,6 +399,16 @@ define_class!(
     }
 
     unsafe impl UIEditMenuInteractionDelegate for AquaView {
+        #[unsafe(method(editMenuInteraction:willDismissMenuForConfiguration:animator:))]
+        fn dismiss_menu(
+            &self,
+            _interaction: &UIEditMenuInteraction,
+            configuration: &UIEditMenuConfiguration,
+            _animator: &ProtocolObject<dyn UIEditMenuInteractionAnimating>,
+        ) {
+            self.dismiss(configuration);
+        }
+
         #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
         fn menu_target(
             &self,
@@ -386,28 +424,12 @@ define_class!(
     }
 );
 
-fn offers(menu: EditMenu, action: Sel) -> bool {
-    match menu {
-        EditMenu::Reading => action == sel!(copy:),
-        EditMenu::Field {
-            selected,
-            filled,
-            secret,
-        } => {
-            let taking = action == sel!(copy:) || action == sel!(cut:);
-            (taking && selected && !secret)
-                || (action == sel!(paste:) && crate::clipboard::can_paste())
-                || (action == sel!(selectAll:) && filled && !selected)
-        }
-    }
-}
-
 impl AquaView {
     pub(crate) fn new(mtm: MainThreadMarker, id: WindowId, frame: CGRect) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             window: id,
             contacts: RefCell::default(),
-            edit_menu: Cell::new(None),
+            edit_menu: RefCell::new(None),
             menu_interaction: OnceCell::new(),
             pressed_button: Cell::new(PointerButton::Primary),
             coasting: RefCell::new(None),
@@ -439,13 +461,47 @@ impl AquaView {
         &self.ivars().coasting
     }
 
-    fn shortcut(&self, letter: char) {
-        keyboard::shortcut(self.id(), letter);
+    fn shown_menu(&self) -> Option<(Point, EditMenu)> {
+        self.ivars().edit_menu.borrow().as_ref().map(|shown| {
+            let at = shown.configuration.sourcePoint();
+            (Point::new(at.x as f32, at.y as f32), shown.menu)
+        })
+    }
+
+    fn dismiss(&self, configuration: &UIEditMenuConfiguration) {
+        let mut menu = self.ivars().edit_menu.borrow_mut();
+        if menu
+            .as_ref()
+            .is_some_and(|shown| shown.matches(configuration))
+        {
+            *menu = None;
+        }
+    }
+
+    fn command_enabled(&self, selector: Sel, sender: Option<&AnyObject>) -> bool {
+        let Some(action) = edit::action(selector) else {
+            return false;
+        };
+        let target = match self.shown_menu() {
+            Some((_, menu)) => Target::Menu(menu),
+            None if sender.is_some_and(|item| item.downcast_ref::<UIKeyCommand>().is_some()) => {
+                match self.isFirstResponder() {
+                    true => Target::Application,
+                    false => Target::TextResponder,
+                }
+            }
+            None => return false,
+        };
+        action.enabled(target, crate::clipboard::can_paste)
+    }
+
+    fn shortcut(&self, action: Action) {
+        let (letter, modifiers) = action.chord();
+        keyboard::chord(self.id(), letter, modifiers);
         callback_done();
     }
 
     pub(crate) fn show_edit_menu(&self, at: Point, menu: EditMenu) {
-        self.ivars().edit_menu.set(Some((at, menu)));
         let interaction = self.ivars().menu_interaction.get_or_init(|| {
             let mtm = MainThreadMarker::from(self);
             let interaction = UIEditMenuInteraction::initWithDelegate(
@@ -464,6 +520,10 @@ impl AquaView {
                 MainThreadMarker::from(self),
             )
         };
+        *self.ivars().edit_menu.borrow_mut() = Some(ActiveEditMenu {
+            configuration: configuration.clone(),
+            menu,
+        });
         interaction.presentEditMenuWithConfiguration(&configuration);
     }
 

@@ -40,3 +40,7 @@ path = "tests/raster/color_layers.rs"
 [[test]]
 name = "svg_glyphs"
 path = "tests/raster/svg.rs"
+
+[[test]]
+name = "geometry"
+path = "tests/layout/geometry.rs"

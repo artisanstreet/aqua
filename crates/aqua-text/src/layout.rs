@@ -1,3 +1,7 @@
+mod geometry;
+
+pub use geometry::TextGeometry;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -1654,48 +1658,13 @@ impl TextLayout {
         let mut out = Vec::new();
         for line in &laid.lines {
             let mut spans: Vec<(f32, f32)> = Vec::new();
-            for glyph in &line.glyphs {
-                let from = start.max(glyph.display_byte_start);
-                let to = end.min(glyph.display_byte_end);
-                if from >= to {
-                    continue;
-                }
-                let Some(cluster) = self
-                    .display_text
-                    .get(glyph.display_byte_start..glyph.display_byte_end)
-                else {
-                    continue;
-                };
-                let count = cluster.graphemes(true).count().max(1) as f32;
-                let start_count = cluster[..from - glyph.display_byte_start]
-                    .graphemes(true)
-                    .count() as f32;
-                let end_count = cluster[..to - glyph.display_byte_start]
-                    .graphemes(true)
-                    .count() as f32;
-                let (leading, trailing) = if glyph.bidi_level % 2 == 1 {
-                    (glyph.x + glyph.w, glyph.x)
-                } else {
-                    (glyph.x, glyph.x + glyph.w)
-                };
-                let left = leading + (trailing - leading) * start_count / count;
-                let right = leading + (trailing - leading) * end_count / count;
-                spans.push((left.min(right), left.max(right)));
-            }
+            spans.extend(
+                line.glyphs
+                    .iter()
+                    .filter_map(|glyph| selection_span(&self.display_text, glyph, start, end)),
+            );
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut merged: Vec<(f32, f32)> = Vec::new();
-            for (left, right) in spans {
-                match merged.last_mut() {
-                    Some(last) if left <= last.1 + 0.1 => last.1 = last.1.max(right),
-                    _ => merged.push((left, right)),
-                }
-            }
-            out.extend(merged.into_iter().map(|(left, right)| Rect {
-                x: left,
-                y: line.y_top,
-                w: right - left,
-                h: line.height,
-            }));
+            append_rects(&mut out, line, spans);
         }
         out
     }
@@ -2096,6 +2065,58 @@ fn line_end_x(line: &LaidLine) -> f32 {
         .iter()
         .map(|g| g.x + g.w)
         .fold(f32::NEG_INFINITY, f32::max)
+}
+
+fn selection_span(text: &str, glyph: &LaidGlyph, start: usize, end: usize) -> Option<(f32, f32)> {
+    let from = start.max(glyph.display_byte_start);
+    let to = end.min(glyph.display_byte_end);
+    if from >= to {
+        return None;
+    }
+    let cluster = text.get(glyph.display_byte_start..glyph.display_byte_end)?;
+    if from == glyph.display_byte_start && to == glyph.display_byte_end {
+        let opposite = glyph.x + glyph.w;
+        return Some((glyph.x.min(opposite), glyph.x.max(opposite)));
+    }
+    let count = cluster.graphemes(true).count().max(1) as f32;
+    let start_count = cluster[..from - glyph.display_byte_start]
+        .graphemes(true)
+        .count() as f32;
+    let end_count = cluster[..to - glyph.display_byte_start]
+        .graphemes(true)
+        .count() as f32;
+    let (leading, trailing) = if glyph.bidi_level % 2 == 1 {
+        (glyph.x + glyph.w, glyph.x)
+    } else {
+        (glyph.x, glyph.x + glyph.w)
+    };
+    let left = leading + (trailing - leading) * start_count / count;
+    let right = leading + (trailing - leading) * end_count / count;
+    Some((left.min(right), left.max(right)))
+}
+
+fn append_rects(out: &mut Vec<Rect>, line: &LaidLine, spans: impl IntoIterator<Item = (f32, f32)>) {
+    let mut spans = spans.into_iter();
+    if let Some((mut left, mut right)) = spans.next() {
+        let mut emit = |left: f32, right: f32| {
+            out.push(Rect {
+                x: left,
+                y: line.y_top,
+                w: right - left,
+                h: line.height,
+            });
+        };
+        for (start, end) in spans {
+            if start <= right + 0.1 {
+                right = right.max(end);
+            } else {
+                emit(left, right);
+                left = start;
+                right = end;
+            }
+        }
+        emit(left, right);
+    }
 }
 
 fn empty_line_x(line: &LaidLine, constrained_width: Option<f32>) -> f32 {

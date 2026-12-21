@@ -883,6 +883,61 @@ mod links {
     }
 
     #[test]
+    fn moving_a_paragraph_translates_runs_and_links_while_focus_changes() {
+        let mut runtime = page(Rc::new(RefCell::new(Vec::new())));
+        let before = labelled(&runtime, "Before");
+        let node = super::field(&runtime);
+        let paragraph = |runtime: &Runtime| {
+            runtime
+                .a11y_nodes()
+                .unwrap()
+                .2
+                .into_iter()
+                .find(|item| item.semantic.node == node)
+                .unwrap()
+                .text
+                .unwrap()
+        };
+        assert!(runtime.tree_mut().set_focused(Some(before)));
+        tab(&mut runtime, false);
+        let original = paragraph(&runtime);
+        assert!(original.links[0].focused);
+        tab(&mut runtime, false);
+        let mut paint = runtime.tree().paint(node).unwrap();
+        paint.transform = Some(aqua_core::Transform2D::translate(32.5, -12.25));
+        runtime.tree_mut().set_paint(node, paint);
+        runtime.build_frame().unwrap();
+        let shifted = paragraph(&runtime);
+        assert!(!shifted.links[0].focused);
+        assert!(shifted.links[1].focused);
+        assert_eq!(original.links.len(), shifted.links.len());
+        for (start, end) in original.links.iter().zip(&shifted.links) {
+            assert_eq!(start.label, end.label);
+            assert_eq!(start.bounds.translate(32.5, -12.25), end.bounds);
+        }
+        assert_eq!(original.runs.len(), shifted.runs.len());
+        for (start, end) in original.runs.iter().zip(&shifted.runs) {
+            assert_eq!(start.bounds.translate(32.5, -12.25), end.bounds);
+            assert_eq!(start.character_positions, end.character_positions);
+            assert_eq!(start.character_widths, end.character_widths);
+        }
+        let mut paint = runtime.tree().paint(node).unwrap();
+        paint.transform = None;
+        runtime.tree_mut().set_paint(node, paint);
+        runtime.build_frame().unwrap();
+        assert_eq!(original.runs, paragraph(&runtime).runs);
+        let aqua_ui::tree::NodeKind::Text(text) =
+            &mut runtime.tree_mut().get_mut(node).unwrap().kind
+        else {
+            panic!("expected a text paragraph")
+        };
+        text.interaction_ranges[1].range = 27..32;
+        let changed = paragraph(&runtime);
+        assert_eq!(changed.links[1].label, "today");
+        assert!(changed.links[1].bounds.x > original.links[1].bounds.x);
+    }
+
+    #[test]
     fn tab_walks_the_links_inside_a_paragraph_and_enter_opens_one() {
         let activated = Rc::new(RefCell::new(Vec::new()));
         let mut runtime = page(Rc::clone(&activated));

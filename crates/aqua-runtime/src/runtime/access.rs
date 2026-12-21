@@ -2,18 +2,50 @@ use super::*;
 use aqua_protocol::{A11yLink, A11yText, A11yTextRun};
 use unicode_segmentation::UnicodeSegmentation;
 
-#[derive(PartialEq)]
-pub(super) struct AccessRunKey {
-    revision: u64,
-    source: String,
-    origin: Point,
-    transform: aqua_core::Transform2D,
-    scale: f32,
+struct AccessLink {
+    index: usize,
+    label: String,
+    bounds: Rect,
 }
 
 pub(super) struct AccessRuns {
-    key: AccessRunKey,
+    revision: u64,
+    source: String,
+    transform: aqua_core::Transform2D,
+    scale: f32,
+    ranges: Vec<aqua_text::TextInteractionRange>,
     runs: Vec<A11yTextRun>,
+    links: Vec<AccessLink>,
+}
+
+impl AccessRuns {
+    fn at(
+        &self,
+        origin: Point,
+        selection: Option<(usize, usize)>,
+        selection_enabled: bool,
+        focused_link: Option<usize>,
+    ) -> A11yText {
+        let mut runs = self.runs.clone();
+        for run in &mut runs {
+            run.bounds = run.bounds.translate(origin.x, origin.y);
+        }
+        let links = self
+            .links
+            .iter()
+            .map(|link| A11yLink {
+                label: link.label.clone(),
+                bounds: link.bounds.translate(origin.x, origin.y),
+                focused: focused_link == Some(link.index),
+            })
+            .collect();
+        A11yText {
+            runs,
+            selection,
+            selection_enabled,
+            links,
+        }
+    }
 }
 
 impl Runtime {
@@ -45,68 +77,55 @@ impl Runtime {
                 .map(|selection| (selection.anchor, selection.caret)),
             _ => None,
         };
-        let key = AccessRunKey {
-            revision: handle.revision,
-            source: source.clone(),
-            origin,
-            transform,
-            scale: self.scale,
+        let position = transform.apply(origin);
+        let position = Point::new(position.x * self.scale, position.y * self.scale);
+        let linear = aqua_core::Transform2D {
+            tx: 0.0,
+            ty: 0.0,
+            ..transform
         };
-        let world_rect = |left: f32, top: f32, right: f32, bottom: f32| {
-            let start = transform.apply(Point::new(
-                origin.x + left / self.scale,
-                origin.y + top / self.scale,
-            ));
-            let end = transform.apply(Point::new(
-                origin.x + right / self.scale,
-                origin.y + bottom / self.scale,
-            ));
-            Rect::from_edges(
-                start.x * self.scale,
-                start.y * self.scale,
-                end.x * self.scale,
-                end.y * self.scale,
-            )
+        let local_rect = |left: f32, top: f32, right: f32, bottom: f32| {
+            let start = linear.apply(Point::new(left, top));
+            let end = linear.apply(Point::new(right, bottom));
+            Rect::from_edges(start.x, start.y, end.x, end.y)
         };
         let focused_link = self
             .tree
             .link_focus()
             .filter(|(owner, _)| *owner == node)
             .map(|(_, index)| index);
-        let links = match text.is_editable() {
-            true => Vec::new(),
-            false => text
-                .interaction_ranges
-                .iter()
-                .enumerate()
-                .filter_map(|(index, range)| {
-                    let label = source.get(range.range.clone())?.trim().to_owned();
-                    let bounds = layout
-                        .selection_rects(range.range.clone())
-                        .into_iter()
-                        .map(|rect| world_rect(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h))
-                        .reduce(Rect::union)?;
-                    Some(A11yLink {
-                        label,
-                        bounds,
-                        focused: focused_link == Some(index),
-                    })
-                })
-                .collect(),
+        let selection_enabled = text.is_editable() || text.selectable;
+        let ranges = match text.is_editable() {
+            true => &[][..],
+            false => text.interaction_ranges.as_slice(),
         };
-        if let Some(cached) = entry
-            .access_runs
-            .borrow()
-            .as_ref()
-            .filter(|cached| cached.key == key)
-        {
-            return Some(A11yText {
-                runs: cached.runs.clone(),
-                selection,
-                selection_enabled: text.is_editable() || text.selectable,
-                links,
-            });
+        if let Some(cached) = entry.access_runs.borrow().as_ref().filter(|cached| {
+            cached.revision == handle.revision
+                && cached.transform == linear
+                && cached.scale == self.scale
+                && cached.source == source
+                && cached.ranges == ranges
+        }) {
+            return Some(cached.at(position, selection, selection_enabled, focused_link));
         }
+        let geometry = layout.indexed_geometry()?;
+        let links = ranges
+            .iter()
+            .enumerate()
+            .filter_map(|(index, range)| {
+                let label = source.get(range.range.clone())?.trim().to_owned();
+                let bounds = geometry
+                    .selection_rects(range.range.clone())
+                    .into_iter()
+                    .map(|rect| local_rect(rect.x, rect.y, rect.x + rect.w, rect.y + rect.h))
+                    .reduce(Rect::union)?;
+                Some(AccessLink {
+                    index,
+                    label,
+                    bounds,
+                })
+            })
+            .collect();
         let mut units = Vec::new();
         for (offset, grapheme) in source.grapheme_indices(true) {
             match u8::try_from(grapheme.len()) {
@@ -131,17 +150,14 @@ impl Runtime {
             word = next;
         }
         let mut runs = Vec::<A11yTextRun>::new();
+        let mut caret = geometry.caret(0)?;
         for (offset, unit) in units {
-            let caret = layout.caret(offset)?;
-            let next = layout.caret(offset + unit.len()).unwrap_or(caret);
+            let next = geometry.caret(offset + unit.len())?;
             let rtl = !unit.ends_with('\n') && next.y_top == caret.y_top && next.x < caret.x;
-            let rect = layout
-                .selection_rects(offset..offset + unit.len())
-                .first()
-                .copied();
+            let rect = geometry.first_rect(offset..offset + unit.len());
             let left = rect.map_or(caret.x, |rect| rect.x);
             let right = rect.map_or(caret.x, |rect| rect.x + rect.w);
-            let bounds = world_rect(left, caret.y_top, right, caret.y_top + caret.height);
+            let bounds = local_rect(left, caret.y_top, right, caret.y_top + caret.height);
             let top = bounds.y;
             let new_run = runs.last().is_none_or(|run| {
                 run.character_lengths.len() >= 255
@@ -170,13 +186,13 @@ impl Runtime {
             run.bounds = run.bounds.union(bounds);
             run.character_positions.push(bounds.x);
             run.character_widths.push(bounds.w);
+            caret = next;
         }
         if runs.is_empty() {
-            let caret = layout.caret(0)?;
             runs.push(A11yTextRun {
                 text: String::new(),
                 byte_start: 0,
-                bounds: world_rect(caret.x, caret.y_top, caret.x, caret.y_top + caret.height),
+                bounds: local_rect(caret.x, caret.y_top, caret.x, caret.y_top + caret.height),
                 word_starts: Vec::new(),
                 character_lengths: Vec::new(),
                 character_positions: Vec::new(),
@@ -196,16 +212,18 @@ impl Runtime {
                 };
             }
         }
-        *entry.access_runs.borrow_mut() = Some(AccessRuns {
-            key,
-            runs: runs.clone(),
-        });
-        Some(A11yText {
+        let cached = AccessRuns {
+            revision: handle.revision,
+            source,
+            transform: linear,
+            scale: self.scale,
+            ranges: ranges.to_vec(),
             runs,
-            selection,
-            selection_enabled: text.is_editable() || text.selectable,
             links,
-        })
+        };
+        let text = cached.at(position, selection, selection_enabled, focused_link);
+        *entry.access_runs.borrow_mut() = Some(cached);
+        Some(text)
     }
 
     pub(super) fn apply_access_byte_selection(

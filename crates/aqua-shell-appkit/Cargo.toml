@@ -150,6 +150,10 @@ name = "keyboard"
 harness = false
 
 [[test]]
+name = "menu"
+harness = false
+
+[[test]]
 name = "input"
 harness = false
 

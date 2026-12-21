@@ -1,4 +1,5 @@
 use crate::input::{keyboard, pointer, scroll, text};
+use crate::menu::Standard;
 use crate::model::keys::Interpretation;
 use aqua_protocol::WindowId;
 use objc2::rc::Retained;
@@ -85,6 +86,36 @@ define_class!(
             let handled = keyboard::key_equivalent(self, event);
             crate::looping::callback_done();
             handled
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Undo);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Redo);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Cut);
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy_selection(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Copy);
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Paste);
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::SelectAll);
         }
 
         #[unsafe(method(mouseDown:))]

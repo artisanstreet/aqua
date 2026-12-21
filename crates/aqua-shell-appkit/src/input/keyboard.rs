@@ -55,6 +55,9 @@ pub(crate) fn key_equivalent(view: &AquaView, event: &NSEvent) -> bool {
         return false;
     }
     let key = key_event(event, event.isARepeat());
+    if crate::menu::claims(key) {
+        return false;
+    }
     match equivalent(key.key, key.modifiers) {
         Some(Equivalent::App) => {
             press(view, key);

@@ -16,6 +16,8 @@ pub mod dock;
 #[cfg(target_os = "macos")]
 pub mod icon;
 #[cfg(target_os = "macos")]
+pub mod menu;
+#[cfg(target_os = "macos")]
 pub mod open;
 #[cfg(target_os = "macos")]
 pub mod prefs;

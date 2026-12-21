@@ -7,8 +7,9 @@ use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2::Message;
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSModalResponseOK,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSMenu, NSModalResponseOK,
     NSRunningApplication, NSWindow, NSWindowWillBeginSheetNotification, NSWorkspace,
 };
 use objc2_foundation::{
@@ -151,4 +152,31 @@ pub fn ballast_above(floor: u64) -> Vec<u8> {
     ballast.iter_mut().step_by(page).for_each(|byte| *byte = 1);
     std::hint::black_box(&ballast);
     ballast
+}
+
+fn find(menu: &NSMenu, title: &str) -> Option<(Retained<NSMenu>, isize)> {
+    menu.itemArray()
+        .iter()
+        .enumerate()
+        .find_map(|(index, item)| match item.submenu() {
+            Some(submenu) => find(&submenu, title),
+            None => (item.title().to_string() == title).then(|| (menu.retain(), index as isize)),
+        })
+}
+
+pub fn choose_menu_item(title: &str) -> bool {
+    let bar = crate::app::shared(main_thread())
+        .mainMenu()
+        .expect("the app installs its menu bar at launch");
+    let (menu, index) =
+        find(&bar, title).unwrap_or_else(|| panic!("the menu bar has no item named {title:?}"));
+    menu.update();
+    let enabled = menu
+        .itemAtIndex(index)
+        .expect("the item was just found")
+        .isEnabled();
+    if enabled {
+        menu.performActionForItemAtIndex(index);
+    }
+    enabled
 }

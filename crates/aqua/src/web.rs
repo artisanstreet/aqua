@@ -38,7 +38,9 @@ use access::{DomMirror, MirrorHandle};
 use canvas_box::{CanvasBox, Placement, PlacementWatch};
 use ime::{keyboard_hints, EditSession, FieldState, Refused};
 use insets::{css_pixels, view_insets, Edges, Page, Typing};
-use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
+use keys::{
+    BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform, TextDelivery,
+};
 use pointer::{
     click_settings, pointer_button, pointer_detail, pointer_kind, wheel_delta, BrowserPointer,
     WheelAction, WheelGestures, WheelUnit,
@@ -492,7 +494,13 @@ impl<A: Application> State<A> {
         }
     }
 
-    fn key_down(&mut self, event: &KeyboardEvent, key: KeyEvent, text: Option<String>) {
+    fn key_down(
+        &mut self,
+        event: &KeyboardEvent,
+        key: KeyEvent,
+        text: Option<String>,
+        held: HeldModifiers,
+    ) {
         let tab = matches!(key.key, Key::Named(NamedKey::Tab))
             && !key.modifiers.contains(Modifiers::CONTROL)
             && !key.modifiers.contains(Modifiers::ALT)
@@ -505,10 +513,11 @@ impl<A: Application> State<A> {
             return;
         }
         let handled = self.input(InputEvent::KeyDown(key));
-        if text.is_some() && self.edits_natively(event) {
-            return;
-        }
-        let entered = text.is_some_and(|text| self.input(InputEvent::TextInput { text }));
+        let entered = match held.text_delivery(text, self.edits_natively(event)) {
+            TextDelivery::KeyOnly => false,
+            TextDelivery::NativeField => return,
+            TextDelivery::Insert(text) => self.input(InputEvent::TextInput { text }),
+        };
         if handled || entered {
             event.prevent_default();
             self.show_editor();
@@ -940,7 +949,9 @@ fn input_listeners<A: Application + 'static>(
                 state.sync_modifiers(held.modifiers());
                 let platform = state.platform;
                 match state.keyboard.deliver(direction, &browser, platform) {
-                    KeyDelivery::Down { event: key, text } => state.key_down(&event, key, text),
+                    KeyDelivery::Down { event: key, text } => {
+                        state.key_down(&event, key, text, held)
+                    }
                     KeyDelivery::Up(key) => {
                         if state.input(InputEvent::KeyUp(key)) {
                             event.prevent_default();

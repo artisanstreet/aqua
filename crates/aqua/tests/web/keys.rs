@@ -4,7 +4,9 @@ use aqua_core::{Key, KeyEvent, Modifiers, NamedKey};
 #[allow(dead_code)]
 mod keys;
 
-use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
+use keys::{
+    BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform, TextDelivery,
+};
 
 fn key<'a>(key: &'a str, code: &'a str, held: HeldModifiers) -> BrowserKey<'a> {
     BrowserKey {
@@ -281,5 +283,49 @@ fn explicit_shortcuts_still_reach_the_app_while_the_ime_owns_text_input() {
     assert_eq!(
         down(&mut keyboard, &save, KeyboardPlatform::Other),
         KeyDelivery::Composing
+    );
+}
+
+#[test]
+fn native_fields_deliver_altgr_even_when_control_blocks_the_browser_text_event() {
+    let mut keyboard = Keyboard::default();
+    let mut routed = |browser: BrowserKey<'_>, native| {
+        let KeyDelivery::Down { text, .. } = down(&mut keyboard, &browser, KeyboardPlatform::Other)
+        else {
+            panic!("the key should reach the application");
+        };
+        browser.held.text_delivery(text, native)
+    };
+    let altgr = HeldModifiers {
+        control: true,
+        alt: true,
+        alt_graph: true,
+        ..HeldModifiers::default()
+    };
+    assert_eq!(
+        routed(key("@", "KeyQ", altgr), true),
+        TextDelivery::Insert("@".to_owned())
+    );
+    assert_eq!(
+        routed(key("q", "KeyQ", HeldModifiers::default()), true),
+        TextDelivery::NativeField
+    );
+    assert_eq!(
+        routed(key("q", "KeyQ", HeldModifiers::default()), false),
+        TextDelivery::Insert("q".to_owned())
+    );
+    assert_eq!(
+        routed(
+            key(
+                "q",
+                "KeyQ",
+                HeldModifiers {
+                    alt_graph: false,
+                    ..altgr
+                }
+            ),
+            true
+        ),
+        TextDelivery::KeyOnly
     );
 }

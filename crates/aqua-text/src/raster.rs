@@ -6,7 +6,10 @@ use skrifa::raw::types::BoundingBox;
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Command, Mask, Origin, Point, Stroke, Transform, Vector};
 
+mod svg;
+
 pub use aqua_fonts_system::raster::{Ink, TextBlend};
+pub use svg::SvgGlyphError;
 
 use aqua_core::Srgba8;
 use aqua_protocol::prefs::{DesktopText, FontHinting, FontSmoothing, SubpixelOrder};
@@ -56,8 +59,12 @@ pub(crate) enum ForegroundUse {
 
 impl ForegroundUse {
     pub(crate) fn of(font: &skrifa::FontRef<'_>, entry: &FontEntry, glyph_id: u16) -> Self {
-        let Some(glyph) = font.color_glyphs().get(GlyphId::new(u32::from(glyph_id))) else {
-            return Self::Ignored;
+        let id = GlyphId::new(u32::from(glyph_id));
+        let Some(glyph) = font.color_glyphs().get(id) else {
+            return match svg::document(font, id) {
+                Ok(Some(_)) => Self::Painted,
+                Ok(None) | Err(_) => Self::Ignored,
+            };
         };
         let mut survey = ColorSurvey::default();
         if glyph
@@ -128,6 +135,14 @@ fn palette_for(font: &skrifa::FontRef<'_>, background: Background) -> u16 {
 }
 
 impl RasterKey {
+    fn palette_index(&self, font: &skrifa::FontRef<'_>) -> u16 {
+        match self.palette {
+            Palette::Automatic => palette_for(font, Background::behind(self.foreground)),
+            Palette::Index(index) if index < font.color_palettes().len() => index,
+            Palette::Index(_) => 0,
+        }
+    }
+
     pub fn size_px(&self) -> f32 {
         f32::from_bits(self.size_bits)
     }
@@ -363,6 +378,7 @@ pub enum RasterBackend {
 
 pub struct Rasterizer {
     backend: RasterBackend,
+    svg_error: Option<SvgGlyphError>,
     native: Option<aqua_fonts_system::raster::NativeRasterizer>,
 }
 
@@ -381,6 +397,7 @@ impl Rasterizer {
     }
     pub fn new() -> Self {
         Self {
+            svg_error: None,
             backend: RasterBackend::Zeno,
             native: None,
         }
@@ -388,6 +405,7 @@ impl Rasterizer {
 
     pub fn native() -> Self {
         Self {
+            svg_error: None,
             backend: RasterBackend::Native,
             native: Some(aqua_fonts_system::raster::NativeRasterizer::new()),
         }
@@ -409,6 +427,10 @@ impl Rasterizer {
         self.native
             .as_mut()
             .is_some_and(|native| native.follow_desktop(native_desktop(desktop)))
+    }
+
+    pub fn take_svg_error(&mut self) -> Option<SvgGlyphError> {
+        self.svg_error.take()
     }
 
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {
@@ -461,6 +483,11 @@ impl Rasterizer {
             if entry.has_color() {
                 if let Some(color) = rasterize_color(font, &entry, glyph, key) {
                     return Some(GlyphImage::Color(color));
+                }
+                match svg::rasterize(font, &entry, glyph, key) {
+                    Ok(Some(bitmap)) => return Some(GlyphImage::Color(bitmap)),
+                    Ok(None) => {}
+                    Err(error) => self.svg_error = Some(error),
                 }
                 if let Some(image) = rasterize_strike(
                     font,
@@ -1086,14 +1113,9 @@ fn rasterize_color(
     key: &RasterKey,
 ) -> Option<Bitmap> {
     let color_glyph = font.color_glyphs().get(glyph)?;
-    let palettes = font.color_palettes();
-    let selected = match key.palette {
-        Palette::Automatic => palette_for(font, Background::behind(key.foreground)),
-        Palette::Index(index) if index < palettes.len() => index,
-        Palette::Index(_) => 0,
-    };
-    let palette: Vec<[f32; 4]> = palettes
-        .get(selected)?
+    let palette: Vec<[f32; 4]> = font
+        .color_palettes()
+        .get(key.palette_index(font))?
         .colors()
         .iter()
         .map(|color| {

@@ -16,6 +16,9 @@ aqua-graph = { path = "../aqua-graph" }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-core = { path = "../aqua-core" }
 roxmltree = "0.21"
+flate2 = "1"
+resvg = { version = "0.48.1", default-features = false }
+thiserror = "2"
 unicode-bidi = "0.3"
 unicode-script = "0.5"
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
@@ -32,3 +35,7 @@ harness = false
 [[test]]
 name = "color_layers"
 path = "tests/raster/color_layers.rs"
+
+[[test]]
+name = "svg_glyphs"
+path = "tests/raster/svg.rs"

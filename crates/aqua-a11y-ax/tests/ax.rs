@@ -47,7 +47,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 11] = [
+    const ALL: [Case; 12] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -89,6 +89,10 @@ mod macos {
             "voiceover_gets_layout_and_table_size_notifications",
             changing_layout,
         ),
+        case(
+            "only_adjustable_dividers_offer_voiceover_increment",
+            adjusting_dividers,
+        ),
     ];
 
     fn report(line: &str) {
@@ -128,13 +132,20 @@ mod macos {
     }
 
     #[derive(Clone, PartialEq)]
+    enum Content {
+        Form,
+        Table(usize),
+        Dividers(f64),
+    }
+
+    #[derive(Clone, PartialEq)]
     struct Model {
         status: String,
         text: String,
         caret: usize,
         focus: u32,
         expanded: bool,
-        table_rows: Option<usize>,
+        content: Content,
     }
 
     impl Model {
@@ -145,7 +156,7 @@ mod macos {
                 caret: 5,
                 focus: ROOT,
                 expanded: false,
-                table_rows: None,
+                content: Content::Form,
             }
         }
 
@@ -208,7 +219,29 @@ mod macos {
                     heading,
                 ],
             };
-            if let Some(rows) = self.table_rows {
+            if let Content::Dividers(value) = self.content {
+                for (index, label, range) in [
+                    (6, "Rule", None),
+                    (
+                        7,
+                        "Pane size",
+                        Some(aqua_core::NumericRangeSemantics {
+                            min: 0.0,
+                            max: 100.0,
+                            value,
+                            step: 5.0,
+                        }),
+                    ),
+                ] {
+                    update.nodes[0].children.push(id(index));
+                    update.nodes[0].semantic.children.push(id(index));
+                    let frame = physical(scale, (index as f64 * 44.0, 20.0, 5.0, 100.0));
+                    let mut divider = node(index, Role::Separator, label, frame, vec![]);
+                    divider.semantic.numeric_range = range;
+                    update.nodes.push(divider);
+                }
+            }
+            if let Content::Table(rows) = self.content {
                 let frame = physical(scale, (232.0, 154.0, 100.0, 66.0));
                 update.nodes[0].children.push(id(6));
                 update.nodes[0].semantic.children.push(id(6));
@@ -236,6 +269,12 @@ mod macos {
         fn act(&mut self, request: &A11yActionRequest) {
             match (&request.action, &request.data) {
                 (A11yAction::Press, _) if request.node == id(SAVE) => self.status = "Saved".into(),
+                (A11yAction::Increment, _) if request.node == id(7) => {
+                    let Content::Dividers(value) = &mut self.content else {
+                        panic!("an increment must target a divider");
+                    };
+                    *value += 5.0;
+                }
                 (A11yAction::ShowContextMenu, _) if request.node == id(SAVE) => {
                     self.status = "Menu".into()
                 }
@@ -278,8 +317,10 @@ mod macos {
                     self.model.expanded = expanded.parse().expect("expand takes a flag");
                 }
                 ["table", count] => {
-                    self.model.table_rows = Some(count.parse().expect("table takes a row count"));
+                    self.model.content =
+                        Content::Table(count.parse().expect("table takes a row count"));
                 }
+                ["dividers"] => self.model.content = Content::Dividers(40.0),
                 ["probe"] => report(&format!(
                     "probe epoch={} wakes={}",
                     self.adapter.epoch(),
@@ -811,6 +852,28 @@ mod macos {
             Some(table.clone())
         );
         assert_eq!(table.number("AXRowCount"), Some(45.0));
+    }
+
+    fn adjusting_dividers() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        session.send("dividers");
+        session.expect("applied");
+        let rule = child(&root, "AXSplitter", "Rule");
+        let size = child(&root, "AXSplitter", "Pane size");
+        for action in ["AXIncrement", "AXDecrement"] {
+            assert!(!rule.actions().iter().any(|name| name == action));
+            assert!(size.actions().iter().any(|name| name == action));
+        }
+        assert_eq!(rule.number("AXValue"), None);
+        assert_eq!(size.number("AXValue"), Some(40.0));
+        size.perform("AXIncrement")
+            .expect("the splitter can be adjusted");
+        session.expect("action Increment node=7");
+        session.expect("applied");
+        assert_eq!(size.number("AXValue"), Some(45.0));
     }
 
     fn heading_levels() {

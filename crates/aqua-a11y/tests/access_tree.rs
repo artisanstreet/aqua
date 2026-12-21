@@ -385,6 +385,36 @@ fn plain(index: u32, role: Role) -> A11yNode {
 }
 
 #[test]
+fn only_dividers_with_a_valid_range_offer_adjustment_actions() {
+    let mut divider = plain(1, Role::Separator);
+    let range = aqua_core::NumericRangeSemantics {
+        min: 0.0,
+        max: 100.0,
+        value: 60.0,
+        step: 2.0,
+    };
+    let mut tree = A11yTree::default();
+    let invalid = aqua_core::NumericRangeSemantics {
+        step: f64::NAN,
+        ..range
+    };
+    let id = divider.semantic.node;
+    for (numeric, value) in [
+        (None, None),
+        (Some(invalid), None),
+        (Some(range), Some(60.0)),
+    ] {
+        divider.semantic.numeric_range = numeric;
+        let update = tree.build(id, id, std::slice::from_ref(&divider));
+        let node = &update.nodes[0].1;
+        assert_eq!(node.numeric_value(), value);
+        for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+            assert_eq!(node.supports_action(action), value.is_some());
+        }
+    }
+}
+
+#[test]
 fn reply_regions_ranges_scrolling_and_active_options_reach_uia() {
     use accesskit::{Live, Role as AkRole};
     use aqua_core::{LiveRegion, NumericRangeSemantics, ScrollSemantics};

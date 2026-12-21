@@ -90,6 +90,14 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
     if item.semantic.role == CoreRole::ScrollRegion {
         node.set_clips_children();
     }
+    let range = item.semantic.numeric_range.filter(|range| {
+        range.min.is_finite()
+            && range.max.is_finite()
+            && range.min <= range.max
+            && range.value.is_finite()
+            && range.step.is_finite()
+            && range.step > 0.0
+    });
     if !item.semantic.disabled {
         match item.semantic.role {
             CoreRole::Button
@@ -110,7 +118,7 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
                 node.add_action(Action::Expand);
                 node.add_action(Action::Collapse);
             }
-            CoreRole::Slider | CoreRole::Separator if item.semantic.numeric_range.is_some() => {
+            CoreRole::Slider | CoreRole::Separator if range.is_some() => {
                 node.add_action(Action::Focus);
                 node.add_action(Action::SetValue);
                 node.add_action(Action::Increment);
@@ -203,14 +211,7 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
     if let Some(expanded) = item.semantic.expanded {
         node.set_expanded(expanded);
     }
-    if let Some(range) = item.semantic.numeric_range.filter(|range| {
-        range.min.is_finite()
-            && range.max.is_finite()
-            && range.min <= range.max
-            && range.value.is_finite()
-            && range.step.is_finite()
-            && range.step > 0.0
-    }) {
+    if let Some(range) = range {
         node.set_min_numeric_value(range.min);
         node.set_max_numeric_value(range.max);
         node.set_numeric_value(range.value.clamp(range.min, range.max));

@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_core::{ClickSettings, Point, Reading, Srgba8};
-use aqua_protocol::prefs::{ForcedColors, PrefState, PreferenceSource, SystemPrefs, TextScale};
+use aqua_protocol::prefs::{
+    DesktopText, FontHinting, FontSmoothing, ForcedColors, PrefState, PreferenceSource,
+    SystemPrefs, TextScale,
+};
 use aqua_protocol::shell::ColorScheme;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -17,7 +20,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     ns_string, MainThreadMarker, NSArray, NSDictionary, NSKeyValueObservingOptions, NSNotification,
-    NSNotificationCenter, NSObject, NSObjectNSKeyValueObserverRegistration, NSString,
+    NSNotificationCenter, NSNumber, NSObject, NSObjectNSKeyValueObserverRegistration, NSString,
     NSUserDefaults,
 };
 
@@ -99,6 +102,24 @@ pub fn system(mtm: Option<MainThreadMarker>) -> SystemPrefs {
 
 pub fn query() -> SystemPrefs {
     system(MainThreadMarker::new()).with_overrides(|name| std::env::var(name).ok())
+}
+
+fn smoothing(setting: Option<i64>) -> FontSmoothing {
+    match setting {
+        Some(0) => FontSmoothing::Grayscale,
+        Some(_) | None => FontSmoothing::Unknown,
+    }
+}
+
+pub fn text() -> DesktopText {
+    let setting = NSUserDefaults::standardUserDefaults()
+        .objectForKey(ns_string!("AppleFontSmoothing"))
+        .and_then(|value| value.downcast::<NSNumber>().ok())
+        .map(|number| number.as_i64());
+    DesktopText {
+        smoothing: smoothing(setting),
+        hinting: FontHinting::Unknown,
+    }
 }
 
 thread_local! {

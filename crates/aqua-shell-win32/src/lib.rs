@@ -1,5 +1,6 @@
 pub mod capability;
 pub mod dialog_protocol;
+pub mod drag_out;
 pub mod hooks;
 pub mod icon;
 pub mod input;

@@ -50,6 +50,7 @@ pub(crate) struct Shell {
     pub wake_at: Option<Instant>,
     pub waitables: Vec<isize>,
     pub in_modal: bool,
+    pub drags: VecDeque<crate::drag_out::Pending>,
 }
 
 pub(crate) static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

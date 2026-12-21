@@ -628,6 +628,7 @@ dependencies = [
  "aqua-shell",
  "arboard",
  "getrandom",
+ "image",
  "raw-window-handle",
  "rfd",
  "thiserror 2.0.21",

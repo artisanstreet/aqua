@@ -302,6 +302,7 @@ pub fn run<H: Handler>(handler: H) -> Result<(), ShellError> {
         }
         crate::touchpad::pump(now());
         turn();
+        crate::drag_out::run_pending();
         wake_trace::flush_if_due();
         crate::null_trace::flush_if_due();
         let current = now();

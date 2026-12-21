@@ -40,7 +40,7 @@ pub(crate) static CLASS_NAME: [u16; 12] = {
 };
 
 pub(crate) const WM_WAKE: u32 = WM_APP + 1;
-const MODAL_TIMER: usize = 1;
+pub(crate) const MODAL_TIMER: usize = 1;
 const MA_NOACTIVATE_RESULT: isize = 3;
 
 pub(crate) fn hwnd_from(raw: isize) -> HWND {

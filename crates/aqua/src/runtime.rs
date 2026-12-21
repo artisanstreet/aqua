@@ -507,7 +507,8 @@ pub fn frame_reason(event: &WindowEvent) -> Option<FrameReason> {
         WindowEvent::Resized(..)
         | WindowEvent::ScaleChanged(..)
         | WindowEvent::InsetsChanged(..)
-        | WindowEvent::PostureChanged(..) => Some(FrameReason::RESIZE),
+        | WindowEvent::PostureChanged(..)
+        | WindowEvent::Fullscreen(..) => Some(FrameReason::RESIZE),
         WindowEvent::Focused(..) => Some(FrameReason::INPUT),
         WindowEvent::ThemeChanged(..) | WindowEvent::PreferencesChanged(..) => {
             Some(FrameReason::MATERIAL)
@@ -1020,6 +1021,7 @@ impl Aqua {
                     visible: false,
                     occluded: false,
                     maximized: false,
+                    fullscreen: false,
                 });
                 self.dispatch_start(app, id);
                 continue;
@@ -1047,6 +1049,8 @@ impl Aqua {
             | WindowRequest::RequestRedraw(id)
             | WindowRequest::SetMinimized(id, _)
             | WindowRequest::SetMaximized(id, _)
+            | WindowRequest::SetFullscreen(id, _)
+            | WindowRequest::SetAlwaysOnTop(id, _)
             | WindowRequest::Close(id)
             | WindowRequest::Activate(id)
             | WindowRequest::SetBadge(id, _)
@@ -1180,6 +1184,16 @@ impl Aqua {
                 if let Some(native) = native {
                     native.set_maximized(*maximized);
                 }
+            }
+            WindowRequest::SetFullscreen(_, fullscreen) => {
+                native
+                    .ok_or(WindowError::Unsupported("window has no native handle"))?
+                    .set_fullscreen(*fullscreen)?;
+            }
+            WindowRequest::SetAlwaysOnTop(_, on_top) => {
+                native
+                    .ok_or(WindowError::Unsupported("window has no native handle"))?
+                    .set_always_on_top(*on_top)?;
             }
             WindowRequest::Activate(_) => {
                 if let Some(native) = native {
@@ -1673,6 +1687,11 @@ impl Aqua {
                     }
                 }
             }
+            WindowEvent::Fullscreen(_, fullscreen) => {
+                if let Some(rec) = self.windows.get_mut(&id) {
+                    rec.observed.fullscreen = *fullscreen;
+                }
+            }
             WindowEvent::Occluded(_, o) => {
                 if let Some(rec) = self.windows.get_mut(&id) {
                     rec.observed.occluded = *o;
@@ -1726,9 +1745,18 @@ impl Aqua {
         record.observed.inner_size = zoom.inward_size(native_size);
         record.observed.scale_factor = native_scale * zoom.factor();
         record.observed.zoom = zoom.factor();
-        if let (Some(native), Some(chrome)) = (record.native.as_ref(), record.chrome) {
-            let zoomed = zoom.chrome(chrome);
-            native.set_min_logical_size(zoomed.min_size);
+        let max_size = match (record.native.as_ref(), record.chrome) {
+            (Some(native), Some(chrome)) => {
+                let zoomed = zoom.chrome(chrome);
+                native.set_min_logical_size(zoomed.min_size);
+                zoomed.max_size.map(|size| (native.clone(), size))
+            }
+            _ => None,
+        };
+        if let Some((native, size)) = max_size
+            && let Err(error) = native.set_max_logical_size(Some(size))
+        {
+            app.on_window_request_error(&WindowRequest::SetZoom(id, zoom.factor()), &error);
         }
         self.dispatch_window_event(app, id, &WindowEvent::Resized(id, native_size));
         self.dispatch_window_event(app, id, &WindowEvent::ScaleChanged(id, native_scale));
@@ -1800,7 +1828,11 @@ impl Aqua {
             .values()
             .filter_map(|record| record.touch.deadline())
             .min();
-        self.scheduler.next_wakeup(now).into_iter().chain(touch).min()
+        self.scheduler
+            .next_wakeup(now)
+            .into_iter()
+            .chain(touch)
+            .min()
     }
 
     pub fn pump_inbox(&mut self, app: &mut impl Application) {
@@ -2426,6 +2458,7 @@ mod tests {
             visible: true,
             occluded: false,
             maximized: false,
+            fullscreen: false,
         });
         (aqua, Probe::new(), id)
     }
@@ -2463,6 +2496,7 @@ mod tests {
                     kind: PointerKind::Mouse,
                     position: aqua_core::Point::new(10.0, 20.0),
                     buttons: 1,
+                    detail: aqua_core::PointerDetail::NOT_REPORTED,
                 },
                 CoreButton::Primary,
             ),
@@ -2753,12 +2787,14 @@ mod tests {
             kind: PointerKind::Mouse,
             position: at,
             buttons: 1,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         };
         let up = CorePointer {
             contact: 0,
             kind: PointerKind::Mouse,
             position: at,
             buttons: 0,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         };
         for event in [
             CoreInputEvent::PointerMove(CorePointer {
@@ -2766,6 +2802,7 @@ mod tests {
                 kind: PointerKind::Mouse,
                 position: at,
                 buttons: 0,
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
             }),
             CoreInputEvent::PointerDown(down, CoreButton::Primary),
             CoreInputEvent::PointerUp(up, CoreButton::Primary),
@@ -3057,9 +3094,13 @@ mod tests {
                 visible: true,
                 occluded: false,
                 maximized: false,
+                fullscreen: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::Free)),
-            NativeChrome { min_size: None },
+            NativeChrome {
+                min_size: None,
+                max_size: None,
+            },
         );
         let window = aqua_protocol::WindowId::new(id.raw()).unwrap();
         let mut app = Scripted {
@@ -3122,10 +3163,12 @@ mod tests {
                 visible: true,
                 occluded: false,
                 maximized: false,
+                fullscreen: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::Free)),
             NativeChrome {
                 min_size: Some(LogicalSize::new(720.0, 480.0)),
+                max_size: None,
             },
         );
         let mut app = Scripted {
@@ -3170,9 +3213,13 @@ mod tests {
                 visible: true,
                 occluded: false,
                 maximized: false,
+                fullscreen: false,
             },
             Rc::new(FakeWindow(calls.clone(), Placement::ByCompositor)),
-            NativeChrome { min_size: None },
+            NativeChrome {
+                min_size: None,
+                max_size: None,
+            },
         );
         let mut app = Scripted {
             outputs: VecDeque::new(),
@@ -3195,5 +3242,82 @@ mod tests {
             ]
         );
         assert_eq!(calls.0.borrow().as_slice(), ["title:still titled"]);
+    }
+
+    fn placed(aqua: &mut Aqua, calls: &Rc<Calls>, max_size: Option<LogicalSize>) -> AquaWindowId {
+        let id = aqua.alloc_id();
+        aqua.add_native_window(
+            ObservedWindowState::new(id, "placed".into(), LogicalSize::new(800.0, 600.0)),
+            Rc::new(FakeWindow(calls.clone(), Placement::Free)),
+            NativeChrome {
+                min_size: None,
+                max_size,
+            },
+        );
+        id
+    }
+
+    fn scripted() -> Scripted {
+        Scripted {
+            outputs: VecDeque::new(),
+            fed: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fullscreen_and_always_on_top_on_a_backend_without_them_report_unsupported_to_the_app() {
+        let mut aqua = Aqua::new(AquaConfig {
+            headless: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let calls = Rc::new(Calls::default());
+        let id = placed(&mut aqua, &calls, None);
+        let headless = aqua.alloc_id();
+        aqua.add_headless_window(ObservedWindowState::new(
+            headless,
+            "headless".into(),
+            LogicalSize::new(800.0, 600.0),
+        ));
+        let mut app = scripted();
+        for request in [
+            WindowRequest::SetFullscreen(id, true),
+            WindowRequest::SetAlwaysOnTop(id, true),
+            WindowRequest::SetFullscreen(headless, true),
+            WindowRequest::SetTitle(id, "still titled".into()),
+        ] {
+            aqua.window_requests.push_back(request);
+        }
+        aqua.dispatch_window_requests(&mut app);
+        assert_eq!(
+            app.errors,
+            [
+                WindowError::Unsupported("fullscreen"),
+                WindowError::Unsupported("always on top"),
+                WindowError::Unsupported("window has no native handle"),
+            ]
+        );
+        assert_eq!(calls.0.borrow().as_slice(), ["title:still titled"]);
+    }
+
+    #[test]
+    fn zooming_a_window_whose_backend_cannot_hold_its_maximum_size_reports_unsupported() {
+        let mut aqua = Aqua::new(AquaConfig {
+            headless: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let calls = Rc::new(Calls::default());
+        let bounded = placed(&mut aqua, &calls, Some(LogicalSize::new(1200.0, 900.0)));
+        let unbounded = placed(&mut aqua, &calls, None);
+        let mut app = scripted();
+        aqua.set_zoom(&mut app, unbounded, Zoom::new(1.25).unwrap());
+        assert_eq!(app.errors, []);
+        aqua.set_zoom(&mut app, bounded, Zoom::new(1.25).unwrap());
+        assert_eq!(
+            app.errors,
+            [WindowError::Unsupported("maximum window size")]
+        );
     }
 }

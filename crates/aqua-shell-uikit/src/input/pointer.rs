@@ -1,4 +1,6 @@
-use aqua_core::{InputEvent, Point, PointerEvent, PointerKind, ScrollDelta};
+use aqua_core::{
+    InputEvent, Point, PointerDetail, PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
+};
 use aqua_shell::ShellEvent;
 use aqua_shell_apple::looping::emit;
 use objc2_core_foundation::CGPoint;
@@ -18,6 +20,7 @@ pub(crate) fn hovered(view: &AquaView, recognizer: &UIHoverGestureRecognizer) {
                 kind: PointerKind::Mouse,
                 position: point(recognizer.locationInView(Some(view))),
                 buttons: 0,
+                detail: PointerDetail::NOT_REPORTED,
             }))
         }
         _ => ShellEvent::PointerLeft,
@@ -35,10 +38,11 @@ pub(crate) fn scrolled(view: &AquaView, recognizer: &UIPanGestureRecognizer) {
         view.id(),
         ShellEvent::Input(InputEvent::Scroll {
             at: point(recognizer.locationInView(Some(view))),
-            delta: ScrollDelta {
+            delta: ScrollDelta::Pixels {
                 x: -moved.x as f32,
                 y: -moved.y as f32,
             },
+            phase: ScrollPhase::NotReported,
         }),
     );
 }

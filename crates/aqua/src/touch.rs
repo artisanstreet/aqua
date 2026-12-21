@@ -1,7 +1,10 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, ScrollDelta, TextExit, TouchTarget};
+use aqua_core::{
+    InputEvent, Point, PointerButton, PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
+    TextExit, TouchTarget,
+};
 use aqua_protocol::Instant;
 
 const SLOP: f32 = 8.0;
@@ -14,7 +17,6 @@ const FLING_START: f32 = 50.0;
 const FLING_END: f32 = 12.0;
 const MAX_VELOCITY: f32 = 8000.0;
 const DECAY_PER_MILLI: f32 = 0.998;
-const WHEEL_LINE: f32 = 16.0;
 const SELECTING_CONTACT: u64 = 0;
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
 const DOUBLE_TAP_REACH: f32 = 16.0;
@@ -41,28 +43,20 @@ impl Axis {
     }
 
     fn scroll(self, at: Point, distance: f32) -> InputEvent {
-        let distance = off_the_wheel_grid(distance);
         InputEvent::Scroll {
             at,
             delta: match self {
-                Axis::Horizontal => ScrollDelta {
+                Axis::Horizontal => ScrollDelta::Pixels {
                     x: distance,
                     y: 0.0,
                 },
-                Axis::Vertical => ScrollDelta {
+                Axis::Vertical => ScrollDelta::Pixels {
                     x: 0.0,
                     y: distance,
                 },
             },
+            phase: ScrollPhase::NotReported,
         }
-    }
-}
-
-fn off_the_wheel_grid(distance: f32) -> f32 {
-    let lines = distance / WHEEL_LINE;
-    match lines.abs() >= 1.0 && lines.fract() == 0.0 {
-        true => distance + distance.signum() / 64.0,
-        false => distance,
     }
 }
 

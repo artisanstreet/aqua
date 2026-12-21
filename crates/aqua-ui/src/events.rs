@@ -130,6 +130,7 @@ pub fn focus_prev(tree: &mut UiTree) -> Option<NodeId> {
 
 #[must_use]
 pub fn scroll_target(tree: &UiTree, at: Point, delta: ScrollDelta) -> Option<NodeId> {
+    let delta = delta.logical();
     let mut target = hit_test(tree, at);
     while let Some(id) = target {
         if let Some(offset) = tree.scroll_offset(id) {
@@ -150,6 +151,7 @@ pub fn scroll_target(tree: &UiTree, at: Point, delta: ScrollDelta) -> Option<Nod
 }
 
 pub fn dispatch_scroll(tree: &mut UiTree, at: Point, delta: ScrollDelta) -> bool {
+    let delta = delta.logical();
     let mut target = hit_test(tree, at);
     while let Some(id) = target {
         let is_scroll = matches!(tree.get(id).map(|r| &r.kind), Some(NodeKind::Scroll(_)));
@@ -726,7 +728,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             tree.clear_presses();
             false
         }
-        InputEvent::Scroll { at, delta } => dispatch_scroll(tree, *at, *delta),
+        InputEvent::Scroll { at, delta, .. } => dispatch_scroll(tree, *at, *delta),
         InputEvent::KeyDown(k) => dispatch_key(tree, k),
         InputEvent::KeyUp(key) => {
             let pending = tree.pending_keyboard_activation.take();
@@ -800,6 +802,7 @@ mod tests {
             kind: aqua_core::PointerKind::Mouse,
             position: Point::new(x, y),
             buttons: 1,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         }
     }
 
@@ -1135,7 +1138,7 @@ mod tests {
         assert!(dispatch_scroll(
             &mut tree,
             Point::new(10.0, 10.0),
-            ScrollDelta { x: 0.0, y: 50.0 }
+            ScrollDelta::Pixels { x: 0.0, y: 50.0 }
         ));
         let off = match tree.get(scroller).unwrap().kind {
             NodeKind::Scroll(s) => s.offset,

@@ -3,8 +3,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
-    PointerKind, ScrollDelta,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
 };
 use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
@@ -144,7 +144,10 @@ impl<A: Application + 'static> BrowserApp<A> {
                 canvas.clone(),
                 title,
             )),
-            NativeChrome { min_size: None },
+            NativeChrome {
+                min_size: None,
+                max_size: None,
+            },
         );
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
@@ -243,7 +246,10 @@ impl PreparedCanvas {
                 canvas.clone(),
                 title,
             )),
-            NativeChrome { min_size: None },
+            NativeChrome {
+                min_size: None,
+                max_size: None,
+            },
         );
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
@@ -408,20 +414,38 @@ fn input_listeners<A: Application + 'static>(
     }
     listeners.push(Listener::install(
         &target,
+        "pointerleave",
+        state,
+        |state, _: web_sys::PointerEvent| {
+            state.input(InputEvent::PointerLeft);
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
         "wheel",
         state,
         |state, event: WheelEvent| {
-            let scale = match event.delta_mode() {
-                WheelEvent::DOM_DELTA_LINE => 16.0,
-                WheelEvent::DOM_DELTA_PAGE => state.viewport.logical.height,
-                _ => 1.0,
-            };
             let at = point(&state.canvas, event.client_x(), event.client_y());
-            let delta = ScrollDelta {
-                x: (event.delta_x() * scale) as f32,
-                y: (event.delta_y() * scale) as f32,
+            let (x, y) = (event.delta_x(), event.delta_y());
+            let delta = match event.delta_mode() {
+                WheelEvent::DOM_DELTA_LINE => ScrollDelta::Lines {
+                    x: x as f32,
+                    y: y as f32,
+                },
+                WheelEvent::DOM_DELTA_PAGE => ScrollDelta::Pixels {
+                    x: (x * state.viewport.logical.height) as f32,
+                    y: (y * state.viewport.logical.height) as f32,
+                },
+                _ => ScrollDelta::Pixels {
+                    x: x as f32,
+                    y: y as f32,
+                },
             };
-            if state.input(InputEvent::Scroll { at, delta }) {
+            if state.input(InputEvent::Scroll {
+                at,
+                delta,
+                phase: ScrollPhase::NotReported,
+            }) {
                 event.prevent_default();
             }
         },
@@ -538,6 +562,7 @@ fn pointer(
         kind,
         position: point(canvas, event.client_x(), event.client_y()),
         buttons: event.buttons() as u8,
+        detail: PointerDetail::NOT_REPORTED,
     };
     let button = match event.button() {
         0 => PointerButton::Primary,

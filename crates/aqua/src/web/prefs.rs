@@ -85,7 +85,11 @@ pub(super) fn query(browser: &Window) -> SystemPrefs {
         reduce_motion: match_pref(browser, REDUCED_MOTION_QUERY),
         reduce_transparency: match_pref(browser, REDUCED_TRANSPARENCY_QUERY),
         high_contrast: match_pref(browser, HIGH_CONTRAST_QUERY),
-        forced_colors: match_pref(browser, FORCED_COLORS_QUERY),
+        forced_colors: aqua_protocol::prefs::ForcedColors::from_state(match_pref(
+            browser,
+            FORCED_COLORS_QUERY,
+        )),
+        accent: aqua_core::Reading::NotReported,
         text_scale: query_text_scale(browser),
         theme: match_color_scheme(browser),
         source: PreferenceSource::Browser,

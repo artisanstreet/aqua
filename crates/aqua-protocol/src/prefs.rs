@@ -1,3 +1,5 @@
+use aqua_core::{Reading, Srgba8};
+
 use crate::shell::ColorScheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,12 +68,62 @@ pub enum PreferenceSource {
     Fallback,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemColors {
+    pub canvas: Srgba8,
+    pub canvas_text: Srgba8,
+    pub link_text: Srgba8,
+    pub gray_text: Srgba8,
+    pub highlight: Srgba8,
+    pub highlight_text: Srgba8,
+    pub button_face: Srgba8,
+    pub button_text: Srgba8,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ForcedColors {
+    #[default]
+    Unknown,
+    Off,
+    On {
+        theme: Reading<String>,
+        palette: Reading<SystemColors>,
+    },
+}
+
+impl ForcedColors {
+    pub const ON_WITHOUT_DETAIL: Self = Self::On {
+        theme: Reading::NotReported,
+        palette: Reading::NotReported,
+    };
+
+    pub fn is_on(&self) -> bool {
+        matches!(self, Self::On { .. })
+    }
+
+    pub fn from_state(state: PrefState) -> Self {
+        match state {
+            PrefState::On => Self::ON_WITHOUT_DETAIL,
+            PrefState::Off => Self::Off,
+            PrefState::Unknown => Self::Unknown,
+        }
+    }
+
+    pub fn palette(&self) -> Option<SystemColors> {
+        match self {
+            Self::On { palette, .. } => palette.reported(),
+            Self::Off | Self::Unknown => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemPrefs {
     pub reduce_motion: PrefState,
     pub reduce_transparency: PrefState,
     pub high_contrast: PrefState,
-    pub forced_colors: PrefState,
+    pub forced_colors: ForcedColors,
+    pub accent: Reading<Srgba8>,
     pub text_scale: TextScale,
     pub theme: ColorScheme,
     pub source: PreferenceSource,
@@ -108,7 +160,8 @@ impl SystemPrefs {
             reduce_motion: PrefState::Unknown,
             reduce_transparency: PrefState::Unknown,
             high_contrast: PrefState::Unknown,
-            forced_colors: PrefState::Unknown,
+            forced_colors: ForcedColors::Unknown,
+            accent: Reading::NotReported,
             text_scale: TextScale::NORMAL,
             theme: ColorScheme::Unknown,
             source: PreferenceSource::Fallback,
@@ -124,12 +177,17 @@ impl SystemPrefs {
                 "AQUA_PREF_REDUCED_TRANSPARENCY",
             ),
             (&mut self.high_contrast, "AQUA_PREF_HIGH_CONTRAST"),
-            (&mut self.forced_colors, "AQUA_PREF_FORCED_COLORS"),
         ] {
             if let Some(state) = lookup(name).and_then(|v| PrefState::parse_override(&v)) {
                 *slot = state;
                 overridden = true;
             }
+        }
+        if let Some(state) =
+            lookup("AQUA_PREF_FORCED_COLORS").and_then(|v| PrefState::parse_override(&v))
+        {
+            self.forced_colors = ForcedColors::from_state(state);
+            overridden = true;
         }
         if let Some(scale) = lookup("AQUA_PREF_TEXT_SCALE").and_then(|v| v.trim().parse().ok()) {
             self.text_scale = TextScale::from_percent(scale);

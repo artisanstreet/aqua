@@ -153,6 +153,7 @@ fn pointer(at: Point) -> InputEvent {
             kind: aqua_core::PointerKind::Mouse,
             position: at,
             buttons: 1,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         },
         PointerButton::Primary,
     )

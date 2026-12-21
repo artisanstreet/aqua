@@ -1,12 +1,12 @@
-use aqua_core::{Key, Modifiers, NamedKey, PointerButton};
+use aqua_core::{Key, Modifiers, NamedKey, PointerButton, ScrollDelta};
 use aqua_shell_win32::input::*;
 
 #[test]
-fn wheel_notches_become_signed_logical_units() {
-    assert_eq!(scroll(true, 120).y, -16.0);
-    assert_eq!(scroll(true, -240).y, 32.0);
-    assert_eq!(scroll(false, 120).x, 16.0);
-    assert_eq!(scroll(true, 60).y, -8.0);
+fn wheel_notches_become_signed_lines() {
+    assert_eq!(scroll(true, 120), ScrollDelta::Lines { x: 0.0, y: -1.0 });
+    assert_eq!(scroll(true, -240), ScrollDelta::Lines { x: 0.0, y: 2.0 });
+    assert_eq!(scroll(false, 120), ScrollDelta::Lines { x: 1.0, y: 0.0 });
+    assert_eq!(scroll(true, 60).logical().y, -8.0);
     assert_eq!(wheel_delta((0xFF88usize) << 16), -120);
 }
 

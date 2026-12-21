@@ -1,6 +1,7 @@
 use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
+use aqua_protocol::window::WindowError;
 use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge, WindowRequest};
 
 pub trait NativeWindow {
@@ -13,6 +14,18 @@ pub trait NativeWindow {
     fn set_title(&self, title: &str);
     fn set_logical_size(&self, width: f64, height: f64);
     fn set_min_logical_size(&self, size: Option<LogicalSize>);
+    fn set_max_logical_size(&self, _size: Option<LogicalSize>) -> Result<(), WindowError> {
+        Err(WindowError::Unsupported("maximum window size"))
+    }
+    fn set_closable(&self, _closable: bool) -> Result<(), WindowError> {
+        Err(WindowError::Unsupported("disabling the close button"))
+    }
+    fn set_fullscreen(&self, _fullscreen: bool) -> Result<(), WindowError> {
+        Err(WindowError::Unsupported("fullscreen"))
+    }
+    fn set_always_on_top(&self, _on_top: bool) -> Result<(), WindowError> {
+        Err(WindowError::Unsupported("always on top"))
+    }
     fn set_visible(&self, visible: bool);
     fn set_minimized(&self, minimized: bool);
     fn set_maximized(&self, maximized: bool);

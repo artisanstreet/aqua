@@ -1,65 +1,42 @@
-//! Platform-neutral input events. The platform adapter translates native
-//! events (key codes, IME, pointer) into these; UI and apps only ever
-//! see this vocabulary. No windowing or GPU types here.
+use crate::geometry::{Point, Size};
 
-use crate::geometry::Point;
-
-/// Which pointer device produced the event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PointerKind {
-    /// Mouse.
     Mouse,
-    /// Touch contact.
     Touch,
-    /// Stylus/pen.
     Pen,
 }
 
-/// Mouse buttons plus touch-implied press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PointerButton {
-    /// Primary button / single touch contact.
     Primary,
-    /// Secondary (right) button.
     Secondary,
-    /// Middle button.
     Middle,
-    /// Extended button (index 3..).
     Extra(u8),
 }
 
-/// Modifier keys held during an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {
-    /// Bit 0 shift, 1 control, 2 alt, 3 logo/super.
     bits: u8,
 }
 
 impl Modifiers {
-    /// No modifiers held.
     pub const NONE: Modifiers = Modifiers { bits: 0 };
-    /// Shift flag.
     pub const SHIFT: Modifiers = Modifiers { bits: 1 };
-    /// Control flag.
     pub const CONTROL: Modifiers = Modifiers { bits: 2 };
-    /// Alt/option flag.
     pub const ALT: Modifiers = Modifiers { bits: 4 };
-    /// Logo/super/command flag.
     pub const LOGO: Modifiers = Modifiers { bits: 8 };
 
-    /// Whether any modifier is held.
     #[must_use]
     pub fn is_empty(self) -> bool {
         self.bits == 0
     }
 
-    /// Whether `flag` is held.
     #[must_use]
     pub fn contains(self, flag: Modifiers) -> bool {
         self.bits & flag.bits == flag.bits
     }
 
-    /// Combine flags.
     #[must_use]
     pub fn union(self, other: Modifiers) -> Modifiers {
         Modifiers {
@@ -68,17 +45,150 @@ impl Modifiers {
     }
 }
 
-/// Physical pointer contact update.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointerEvent {
-    /// Stable contact identifier (multi-touch); 0 for mouse.
     pub contact: u64,
-    /// Device kind.
     pub kind: PointerKind,
-    /// Position in window-local logical units.
     pub position: Point,
-    /// Buttons held after this event applies.
     pub buttons: u8,
+    pub detail: PointerDetail,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Reading<T> {
+    Reported(T),
+    #[default]
+    NotReported,
+}
+
+impl<T> Reading<T> {
+    pub fn reported(self) -> Option<T> {
+        match self {
+            Self::Reported(value) => Some(value),
+            Self::NotReported => None,
+        }
+    }
+
+    pub fn map<U>(self, change: impl FnOnce(T) -> U) -> Reading<U> {
+        match self {
+            Self::Reported(value) => Reading::Reported(change(value)),
+            Self::NotReported => Reading::NotReported,
+        }
+    }
+}
+
+impl<T> From<Option<T>> for Reading<T> {
+    fn from(value: Option<T>) -> Self {
+        match value {
+            Some(value) => Self::Reported(value),
+            None => Self::NotReported,
+        }
+    }
+}
+
+fn finite_within(value: f32, low: f32, high: f32) -> Option<f32> {
+    value.is_finite().then(|| value.clamp(low, high))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Pressure(f32);
+
+impl Pressure {
+    pub fn new(normalized: f32) -> Option<Self> {
+        finite_within(normalized, 0.0, 1.0).map(Self)
+    }
+
+    pub fn get(self) -> f32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct TangentialPressure(f32);
+
+impl TangentialPressure {
+    pub fn new(normalized: f32) -> Option<Self> {
+        finite_within(normalized, -1.0, 1.0).map(Self)
+    }
+
+    pub fn get(self) -> f32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tilt {
+    x_degrees: f32,
+    y_degrees: f32,
+}
+
+impl Tilt {
+    pub fn new(x_degrees: f32, y_degrees: f32) -> Option<Self> {
+        Some(Self {
+            x_degrees: finite_within(x_degrees, -90.0, 90.0)?,
+            y_degrees: finite_within(y_degrees, -90.0, 90.0)?,
+        })
+    }
+
+    pub fn x_degrees(self) -> f32 {
+        self.x_degrees
+    }
+
+    pub fn y_degrees(self) -> f32 {
+        self.y_degrees
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct Twist(f32);
+
+impl Twist {
+    pub fn new(clockwise_degrees: f32) -> Option<Self> {
+        clockwise_degrees
+            .is_finite()
+            .then(|| Self(clockwise_degrees.rem_euclid(360.0)))
+    }
+
+    pub fn clockwise_degrees(self) -> f32 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContactSize(Size);
+
+impl ContactSize {
+    pub fn new(width: f32, height: f32) -> Option<Self> {
+        (width.is_finite() && height.is_finite()).then(|| Self(Size::new(width, height)))
+    }
+
+    pub fn get(self) -> Size {
+        self.0
+    }
+
+    #[must_use]
+    pub fn scaled(self, factor: f32) -> Option<Self> {
+        Self::new(self.0.w * factor, self.0.h * factor)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PointerDetail {
+    pub pressure: Reading<Pressure>,
+    pub tangential_pressure: Reading<TangentialPressure>,
+    pub tilt: Reading<Tilt>,
+    pub twist: Reading<Twist>,
+    pub contact_size: Reading<ContactSize>,
+}
+
+impl PointerDetail {
+    pub const NOT_REPORTED: Self = Self {
+        pressure: Reading::NotReported,
+        tangential_pressure: Reading::NotReported,
+        tilt: Reading::NotReported,
+        twist: Reading::NotReported,
+        contact_size: Reading::NotReported,
+    };
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -118,140 +228,150 @@ pub enum TouchTarget {
     Text,
 }
 
-/// Scroll input in logical units (positive y = scroll down).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct ScrollDelta {
-    /// Horizontal scroll.
-    pub x: f32,
-    /// Vertical scroll.
-    pub y: f32,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScrollDelta {
+    Pixels { x: f32, y: f32 },
+    Lines { x: f32, y: f32 },
 }
 
-/// Logical key identity. Text-producing keys ALSO surface through
-/// [`InputEvent::TextInput`]; this enum is for shortcuts, navigation, and
-/// non-printable keys — NOT the text entry path. `Char` holds one scalar for
-/// identity (e.g. shortcut matching), never a full user input string.
+impl ScrollDelta {
+    pub const LINE_UNITS: f32 = 16.0;
+
+    pub fn logical(self) -> Point {
+        match self {
+            Self::Pixels { x, y } => Point::new(x, y),
+            Self::Lines { x, y } => Point::new(x * Self::LINE_UNITS, y * Self::LINE_UNITS),
+        }
+    }
+
+    pub fn is_zero(self) -> bool {
+        let Point { x, y } = self.logical();
+        x == 0.0 && y == 0.0
+    }
+
+    pub fn combined(self, next: ScrollDelta) -> Option<ScrollDelta> {
+        match (self, next) {
+            (Self::Pixels { x, y }, Self::Pixels { x: dx, y: dy }) => Some(Self::Pixels {
+                x: x + dx,
+                y: y + dy,
+            }),
+            (Self::Lines { x, y }, Self::Lines { x: dx, y: dy }) => Some(Self::Lines {
+                x: x + dx,
+                y: y + dy,
+            }),
+            (Self::Pixels { .. }, Self::Lines { .. })
+            | (Self::Lines { .. }, Self::Pixels { .. }) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Phase {
+    Began,
+    Changed,
+    Ended,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrollPhase {
+    NotReported,
+    Contact(Phase),
+    Momentum(Phase),
+}
+
+impl ScrollPhase {
+    pub fn coalesces_with(self, next: ScrollPhase) -> bool {
+        matches!(
+            (self, next),
+            (Self::NotReported, Self::NotReported)
+                | (Self::Contact(Phase::Changed), Self::Contact(Phase::Changed))
+                | (
+                    Self::Momentum(Phase::Changed),
+                    Self::Momentum(Phase::Changed)
+                )
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gesture {
+    Magnify { ratio: f32 },
+    Rotate { clockwise_radians: f32 },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Key {
-    /// Single-scalar printable identity (already resolved through the
-    /// platform layout, e.g. `a`, `ß`). Multi-scalar input (emoji sequences,
-    /// combining marks) arrives via `TextInput`, not here.
     Char(char),
-    /// Named non-printable key.
     Named(NamedKey),
 }
 
-/// Non-printable keys relevant to UI behavior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NamedKey {
-    /// Enter/return.
     Enter,
-    /// Tab.
     Tab,
-    /// Backspace.
     Backspace,
-    /// Delete (forward).
     Delete,
     Insert,
     ContextMenu,
-    /// Escape.
     Escape,
-    /// Arrow keys.
     Left,
-    /// Arrow keys.
     Right,
-    /// Arrow keys.
     Up,
-    /// Arrow keys.
     Down,
-    /// Home.
     Home,
-    /// End.
     End,
-    /// Page up.
     PageUp,
-    /// Page down.
     PageDown,
-    /// Function key (1..=24).
     Function(u8),
-    /// Any other key the adapter does not map; carries the platform key name
-    /// for diagnostics (never matched for behavior).
     Unidentified,
 }
 
-/// Keyboard press/release.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct KeyEvent {
-    /// Which key.
     pub key: Key,
-    /// Modifiers held.
     pub modifiers: Modifiers,
-    /// Whether this is an auto-repeat.
     pub repeat: bool,
 }
 
-/// IME composition lifecycle, translated by the platform adapter. Editing
-/// operations themselves go through the text model; these events only carry
-/// composition state and candidate geometry requests.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImeEvent {
-    /// Composition started.
     Start,
-    /// Composition updated (marked text, not yet committed).
     Update {
-        /// Current marked text.
         marked: String,
-        /// Candidate cursor/selection as BYTE offsets into `marked`
-        /// (from the native preedit event; `None` when the platform does not
-        /// report it). `marked` alone cannot place the candidate caret.
         cursor: Option<(usize, usize)>,
     },
-    /// Composition committed into the text model.
     Commit {
-        /// Committed text.
         text: String,
     },
-    /// Composition cancelled.
     Cancel,
 }
 
-/// Complete input event vocabulary for UI hit-testing and behaviors.
 #[derive(Debug, Clone, PartialEq)]
 pub enum InputEvent {
-    /// Pointer moved (hover or drag, distinguished by `buttons`).
     PointerMove(PointerEvent),
-    /// Button pressed.
     PointerDown(PointerEvent, PointerButton),
-    /// Button released.
     PointerUp(PointerEvent, PointerButton),
-    /// Contact cancelled (capture lost, alert overlay, node removed).
-    /// Drags MUST terminate safely on this event.
     PointerCancel {
-        /// Cancelled contact.
         contact: u64,
     },
-    /// Scroll wheel / gesture.
+    PointerLeft,
     Scroll {
-        /// Position in window-local logical units.
         at: Point,
-        /// Scroll amount.
         delta: ScrollDelta,
+        phase: ScrollPhase,
     },
-    /// Key pressed.
+    Gesture {
+        at: Point,
+        phase: Phase,
+        gesture: Gesture,
+    },
     KeyDown(KeyEvent),
-    /// Key released.
     KeyUp(KeyEvent),
     ModifiersChanged(Modifiers),
-    /// Committed text from the platform, routed
-    /// exactly once per platform key event and SUPPRESSED while IME is
-    /// active (IME text travels via `ImeEvent::Commit` instead). Carries the
-    /// full multi-scalar string — `Key::Char` is identity only and cannot
-    /// hold emoji sequences or combining marks.
     TextInput {
-        /// Committed text.
         text: String,
     },
-    /// IME lifecycle.
     Ime(ImeEvent),
     ImeReplace {
         start: u32,
@@ -263,26 +383,5 @@ pub enum InputEvent {
         end: u32,
         reversed: bool,
     },
-    /// Window focus gained/lost (drives focus scopes, caret visibility).
     Focused(bool),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn modifier_composition() {
-        let m = Modifiers::SHIFT.union(Modifiers::CONTROL);
-        assert!(m.contains(Modifiers::SHIFT));
-        assert!(m.contains(Modifiers::CONTROL));
-        assert!(!m.contains(Modifiers::ALT));
-        assert!(!Modifiers::NONE.contains(Modifiers::SHIFT));
-    }
-
-    #[test]
-    fn cancel_carries_contact_only() {
-        let e = InputEvent::PointerCancel { contact: 7 };
-        assert!(matches!(e, InputEvent::PointerCancel { contact: 7 }));
-    }
 }

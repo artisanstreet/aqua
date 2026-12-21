@@ -46,10 +46,8 @@ impl Rig {
     fn wheel(&mut self, secs: f64, lines: f32) -> RuntimeOutput {
         let out = self.runtime.step(support_input(InputEvent::Scroll {
             at: Point::new(20.0, 20.0),
-            delta: ScrollDelta {
-                x: 0.0,
-                y: 16.0 * lines,
-            },
+            delta: ScrollDelta::Lines { x: 0.0, y: lines },
+            phase: aqua_core::ScrollPhase::NotReported,
         }));
         self.app_frame(secs);
         out

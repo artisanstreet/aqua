@@ -134,10 +134,8 @@ fn notch(lines: f32) -> RuntimeInput {
         window: window(),
         event: InputEvent::Scroll {
             at: Point::new(20.0, 20.0),
-            delta: ScrollDelta {
-                x: 0.0,
-                y: 16.0 * lines,
-            },
+            delta: ScrollDelta::Lines { x: 0.0, y: lines },
+            phase: aqua_core::ScrollPhase::NotReported,
         },
     })
 }

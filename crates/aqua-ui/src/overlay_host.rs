@@ -677,7 +677,7 @@ impl OverlayHost {
         match event {
             InputEvent::PointerDown(..) => events::dispatch_default(tree, event),
             InputEvent::KeyDown(key) => self.route_key(tree, key).1,
-            InputEvent::Scroll { at, delta } => self.handle_scroll(tree, *at, *delta),
+            InputEvent::Scroll { at, delta, .. } => self.handle_scroll(tree, *at, *delta),
             InputEvent::TextInput { .. }
             | InputEvent::Ime(_)
             | InputEvent::ImeReplace { .. }
@@ -1050,6 +1050,7 @@ fn press_at(tree: &mut UiTree, at: Point) {
                 kind: aqua_core::PointerKind::Mouse,
                 position: at,
                 buttons: 1,
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
             },
             aqua_core::PointerButton::Primary,
         ),
@@ -1230,7 +1231,7 @@ mod tests {
         assert!(host.handle_scroll(
             &mut tree,
             Point::new(10.0, 280.0),
-            ScrollDelta { x: 0.0, y: 50.0 }
+            ScrollDelta::Pixels { x: 0.0, y: 50.0 }
         ));
     }
 
@@ -1501,7 +1502,7 @@ mod tests {
         assert!(host.handle_scroll(
             &mut tree,
             Point::new(10.0, 10.0),
-            ScrollDelta { x: 0.0, y: 20.0 }
+            ScrollDelta::Pixels { x: 0.0, y: 20.0 }
         ));
         let after = match tree.get(scroller).unwrap().kind {
             NodeKind::Scroll(ref s) => s.offset,

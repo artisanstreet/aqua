@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
 use aqua_ime_tsf::TsfIme;
 use aqua_protocol::{
     ImeBackend, ImeCommand, ImeEvent, Instant, Machine, PixelSize, RuntimeInput, RuntimeOutput,
@@ -125,6 +125,7 @@ impl Rig {
                     kind: PointerKind::Mouse,
                     position: Point::new(4.0, 10.0),
                     buttons: 1,
+                    detail: PointerDetail::NOT_REPORTED,
                 },
                 PointerButton::Primary,
             ),

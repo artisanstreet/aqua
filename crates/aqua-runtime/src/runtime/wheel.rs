@@ -6,7 +6,7 @@ use crate::glide;
 
 impl Runtime {
     pub(super) fn begin_wheel(&mut self, event: &InputEvent) -> bool {
-        let InputEvent::Scroll { at, delta } = event else {
+        let InputEvent::Scroll { at, delta, .. } = event else {
             return false;
         };
         let Some(pixels) = glide::notch_pixels(*delta) else {
@@ -15,7 +15,7 @@ impl Runtime {
         if self.host.service().modal_blocker().is_some() {
             return false;
         }
-        let vertical = aqua_core::ScrollDelta { x: 0.0, y: pixels };
+        let vertical = aqua_core::ScrollDelta::Pixels { x: 0.0, y: pixels };
         let Some(node) = events::scroll_target(&self.tree, *at, vertical) else {
             return false;
         };

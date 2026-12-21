@@ -64,6 +64,7 @@ fn unchanged_scenes_do_not_stop_application_animation() {
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     });
     let mut scene = Scene::new();
     scene.insert(DisplayItem::Rect {

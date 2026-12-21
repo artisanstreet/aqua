@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, Size};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind, Size};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
 use aqua_ui::element::{Container, Element};
@@ -17,6 +17,7 @@ fn pointer(x: f32, y: f32, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: Point::new(x, y),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 

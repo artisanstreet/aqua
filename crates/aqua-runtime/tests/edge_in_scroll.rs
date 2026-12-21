@@ -106,7 +106,8 @@ impl Rig {
                 window: support::window(),
                 event: InputEvent::Scroll {
                     at: Point::new(20.0, 20.0),
-                    delta: ScrollDelta { x: 0.0, y: 16.0 },
+                    delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
+                    phase: aqua_core::ScrollPhase::NotReported,
                 },
             }));
         self.app_frame(secs);

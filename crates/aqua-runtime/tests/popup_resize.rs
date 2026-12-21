@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
 use aqua_runtime::{PopupOptions, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::ui::{Button, Container};
@@ -55,6 +55,7 @@ fn a_resized_modal_takes_presses_across_its_new_size() {
             kind: PointerKind::Mouse,
             position: at,
             buttons: 1,
+            detail: PointerDetail::NOT_REPORTED,
         };
         app.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
         app.handle_input(&InputEvent::PointerUp(pointer, PointerButton::Primary));

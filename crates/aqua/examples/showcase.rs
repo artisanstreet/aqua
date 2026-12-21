@@ -619,8 +619,10 @@ impl Application for Showcase {
                     }
                 }
             }
-            InputEvent::PointerUp(_, _) | InputEvent::PointerCancel { .. } => {}
-            InputEvent::Scroll { .. } => {}
+            InputEvent::PointerUp(_, _)
+            | InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft => {}
+            InputEvent::Scroll { .. } | InputEvent::Gesture { .. } => {}
             InputEvent::KeyDown(k) => {
                 if k.key == Key::Named(NamedKey::Escape) {
                     self.editor.set_text("");

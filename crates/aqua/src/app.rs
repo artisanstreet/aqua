@@ -657,6 +657,7 @@ mod tests {
                 .preferences();
             assert!(!prefs.high_contrast().get());
             assert!(!prefs.forced_colors().get());
+            assert_eq!(prefs.accent().get(), aqua_core::Reading::NotReported);
             assert!(!prefs.reduce_motion().get());
             assert_eq!(prefs.text_scale().get(), TextScale::NORMAL);
             hello_box("prefs-live")
@@ -677,11 +678,28 @@ mod tests {
         ));
         let mut managed = crate::images::ManagedUiApp::new(prepared.ui, prepared.images);
 
+        let accent = aqua_core::Srgba8::new(0, 120, 212, 255);
+        let black = aqua_core::Srgba8::new(0, 0, 0, 255);
+        let white = aqua_core::Srgba8::new(255, 255, 255, 255);
+        let palette = aqua_protocol::prefs::SystemColors {
+            canvas: black,
+            canvas_text: white,
+            link_text: aqua_core::Srgba8::new(255, 255, 0, 255),
+            gray_text: aqua_core::Srgba8::new(63, 242, 63, 255),
+            highlight: aqua_core::Srgba8::new(26, 235, 255, 255),
+            highlight_text: black,
+            button_face: black,
+            button_text: white,
+        };
         let updated = OsPreferences {
             reduce_motion: PrefState::On,
             reduce_transparency: PrefState::Off,
             high_contrast: PrefState::On,
-            forced_colors: PrefState::On,
+            forced_colors: aqua_protocol::prefs::ForcedColors::On {
+                theme: aqua_core::Reading::Reported("High Contrast Black".into()),
+                palette: aqua_core::Reading::Reported(palette),
+            },
+            accent: aqua_core::Reading::Reported(accent),
             text_scale: TextScale::from_percent(200),
             theme: ColorScheme::Dark,
             source: PreferenceSource::Browser,
@@ -696,6 +714,11 @@ mod tests {
         assert!(prepared.aqua.motion_reduced());
         assert!(prefs_handle.high_contrast().get());
         assert!(prefs_handle.forced_colors().get());
+        assert_eq!(
+            prefs_handle.forced_palette().get(),
+            aqua_core::Reading::Reported(palette)
+        );
+        assert_eq!(prefs_handle.accent().get(), aqua_core::Reading::Reported(accent));
         assert!(prefs_handle.reduce_motion().get());
         assert_eq!(prefs_handle.text_scale().get().percent(), 200);
         assert_eq!(prefs_handle.appearance().get(), crate::Appearance::Dark);

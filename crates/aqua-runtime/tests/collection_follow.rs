@@ -71,7 +71,8 @@ fn keyed_runtime_access_reports_real_follow_state() {
     assert!(app.tree().scroll_offset(root).unwrap().y > 0.0);
     app.handle_input(&InputEvent::Scroll {
         at: Point::new(10.0, 10.0),
-        delta: ScrollDelta { x: 0.0, y: -40.0 },
+        delta: ScrollDelta::Pixels { x: 0.0, y: -40.0 },
+        phase: aqua_core::ScrollPhase::NotReported,
     });
     assert_eq!(
         app.collection_follow_state("list"),

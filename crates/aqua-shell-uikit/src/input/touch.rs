@@ -1,4 +1,4 @@
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
 use aqua_shell::ShellEvent;
 use aqua_shell_apple::looping::emit;
 use objc2_foundation::NSSet;
@@ -25,6 +25,7 @@ fn pointer(view: &AquaView, touch: &UITouch, buttons: u8) -> PointerEvent {
         kind,
         position: Point::new(at.x as f32, at.y as f32),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 

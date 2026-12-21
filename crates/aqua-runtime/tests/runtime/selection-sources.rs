@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, Point, PointerButton, PointerEvent, PointerKind,
+    InputEvent, Key, KeyEvent, Modifiers, Point, PointerButton, PointerDetail, PointerEvent,
+    PointerKind,
 };
 use aqua_runtime::{Runtime, RuntimeError};
 use aqua_text::{
@@ -54,6 +55,7 @@ fn declared_source_substitutions_copy_inline_slot_literals() {
             kind: PointerKind::Mouse,
             position: Point::new(4.0, 8.0),
             buttons: 1,
+            detail: PointerDetail::NOT_REPORTED,
         },
         PointerButton::Primary,
     ));

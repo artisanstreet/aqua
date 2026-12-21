@@ -1,6 +1,6 @@
 use crate::looping::emit;
 use crate::view::AquaView;
-use aqua_core::{InputEvent, Point, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerDetail, PointerEvent, PointerKind};
 use aqua_shell::input::{button, PointerButtonSource};
 use aqua_shell::ShellEvent;
 use objc2_app_kit::{NSEvent, NSEventType};
@@ -38,6 +38,7 @@ fn pointer(view: &AquaView, event: &NSEvent, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: location(view, event),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 

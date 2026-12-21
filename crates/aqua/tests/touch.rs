@@ -2,7 +2,8 @@ use std::time::Duration;
 
 use aqua::touch::TouchGestures;
 use aqua_core::{
-    InputEvent, Point, PointerButton, PointerEvent, PointerKind, TextExit, TouchTarget,
+    InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind, TextExit,
+    TouchTarget,
 };
 use aqua_protocol::Instant;
 
@@ -12,6 +13,7 @@ fn finger(y: f32, buttons: u8) -> PointerEvent {
         kind: PointerKind::Touch,
         position: Point::new(40.0, y),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -71,7 +73,7 @@ fn scrolled(events: &[InputEvent]) -> f32 {
     events
         .iter()
         .map(|event| match event {
-            InputEvent::Scroll { delta, .. } => delta.y,
+            InputEvent::Scroll { delta, .. } => delta.logical().y,
             other => panic!("a pan only scrolls, got {other:?}"),
         })
         .sum()

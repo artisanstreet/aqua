@@ -33,8 +33,9 @@ pub use editing::{
     ClipboardCommand, DeletionUnit, Direction, EditCommand, EditingConventions, Motion,
 };
 pub use event::{
-    EditMenu, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton,
-    PointerEvent, PointerKind, ScrollDelta, TextExit, TextPurpose, TouchTarget,
+    ContactSize, EditMenu, Gesture, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
+    Phase, PointerButton, PointerDetail, PointerEvent, PointerKind, Pressure, Reading, ScrollDelta,
+    ScrollPhase, TangentialPressure, TextExit, TextPurpose, Tilt, TouchTarget, Twist,
 };
 pub use geometry::{CornerRadii, Insets, Point, Rect, Size, Transform2D};
 pub use id::{ImageId, NodeId, RawId, ViewportId};

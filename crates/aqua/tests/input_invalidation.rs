@@ -61,6 +61,7 @@ fn input_reports_new_invalidations_even_when_tree_is_already_dirty() {
             visible: true,
             occluded: false,
             maximized: false,
+            fullscreen: false,
         });
     }
     let mut tree = UiTree::new();

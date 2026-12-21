@@ -2,8 +2,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use aqua_core::{
-    CursorIcon, InputEvent, Key, KeyEvent, Modifiers, NodeId, Point, PointerButton, PointerEvent,
-    PointerKind, Size,
+    CursorIcon, Gesture, InputEvent, Key, KeyEvent, Modifiers, NodeId, Phase, Point, PointerButton,
+    PointerDetail, PointerEvent, PointerKind, Size,
 };
 use aqua_ui::events::dispatch_input;
 use aqua_ui::input::{EventPhase, FocusRequest, InputKind, InputResponse, Shortcut};
@@ -43,6 +43,7 @@ fn pointer(x: f32, y: f32, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: Point::new(x, y),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -240,6 +241,87 @@ fn hover_is_once_per_node_and_cursor_inherits_from_hovered_path() {
     dispatch_input(&mut tree, &InputEvent::Focused(false));
     assert_eq!(*leaves.borrow(), vec![child, root]);
     assert_eq!(tree.cursor(), CursorIcon::Default);
+}
+
+#[test]
+fn leaving_the_window_ends_hover_on_the_whole_path_and_resets_the_cursor() {
+    let (mut tree, root, child) = fixture();
+    let leaves = Rc::new(RefCell::new(Vec::new()));
+    for node in [root, child] {
+        let output = leaves.clone();
+        tree.listen_input(
+            node,
+            InputKind::PointerLeave,
+            EventPhase::Bubble,
+            Rc::new(move |event| {
+                output.borrow_mut().push(event.current_target);
+                InputResponse::default()
+            }),
+        );
+    }
+    tree.set_cursor(child, CursorIcon::Grab);
+    dispatch_input(&mut tree, &InputEvent::PointerMove(pointer(20.0, 20.0, 0)));
+    assert_eq!(tree.cursor(), CursorIcon::Grab);
+    dispatch_input(&mut tree, &InputEvent::PointerLeft);
+    assert_eq!(*leaves.borrow(), vec![child, root]);
+    assert_eq!(tree.cursor(), CursorIcon::Default);
+    dispatch_input(&mut tree, &InputEvent::PointerLeft);
+    assert_eq!(leaves.borrow().len(), 2);
+}
+
+#[test]
+fn gestures_reach_the_node_under_them_with_their_phase() {
+    let (mut tree, root, child) = fixture();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    for node in [root, child] {
+        let output = seen.clone();
+        tree.listen_input(
+            node,
+            InputKind::Gesture,
+            EventPhase::Bubble,
+            Rc::new(move |event| {
+                if let aqua_ui::input::RoutedInput::Native(InputEvent::Gesture {
+                    phase,
+                    gesture,
+                    ..
+                }) = &event.input
+                {
+                    output
+                        .borrow_mut()
+                        .push((event.current_target, *phase, *gesture));
+                }
+                InputResponse::default()
+            }),
+        );
+    }
+    let pinch = Gesture::Magnify { ratio: 1.1 };
+    dispatch_input(
+        &mut tree,
+        &InputEvent::Gesture {
+            at: Point::new(20.0, 20.0),
+            phase: Phase::Began,
+            gesture: pinch,
+        },
+    );
+    let turn = Gesture::Rotate {
+        clockwise_radians: 0.2,
+    };
+    dispatch_input(
+        &mut tree,
+        &InputEvent::Gesture {
+            at: Point::new(200.0, 200.0),
+            phase: Phase::Changed,
+            gesture: turn,
+        },
+    );
+    assert_eq!(
+        *seen.borrow(),
+        vec![
+            (child, Phase::Began, pinch),
+            (root, Phase::Began, pinch),
+            (root, Phase::Changed, turn),
+        ]
+    );
 }
 
 #[test]
@@ -679,7 +761,7 @@ fn nested_scroll_chains_at_edges_and_portals_keep_wheel_inside_their_scope() {
     let inner = tree.get(root).unwrap().children[0];
     tree.compute_layout(Size::new(100.0, 100.0), &NaiveMeasurer)
         .unwrap();
-    let wheel = ScrollDelta { x: 0.0, y: 200.0 };
+    let wheel = ScrollDelta::Pixels { x: 0.0, y: 200.0 };
     let at = Point::new(10.0, 10.0);
     assert!(dispatch_scroll(&mut tree, at, wheel));
     assert_eq!(tree.scroll_offset(inner).unwrap().y, 100.0);
@@ -687,7 +769,7 @@ fn nested_scroll_chains_at_edges_and_portals_keep_wheel_inside_their_scope() {
     assert!(dispatch_scroll(
         &mut tree,
         at,
-        ScrollDelta { x: 0.0, y: 20.0 }
+        ScrollDelta::Pixels { x: 0.0, y: 20.0 }
     ));
     assert_eq!(tree.scroll_offset(root).unwrap().y, 20.0);
     tree.scroll_to(root, Point::ZERO);

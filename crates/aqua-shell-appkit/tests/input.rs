@@ -49,7 +49,7 @@ mod cases {
         inputs(log)
             .into_iter()
             .filter_map(|input| match input {
-                InputEvent::Scroll { at, delta } => Some((at.x, at.y, delta)),
+                InputEvent::Scroll { at, delta, .. } => Some((at.x, at.y, delta)),
                 _ => None,
             })
             .collect()
@@ -87,8 +87,8 @@ mod cases {
         assert_eq!(
             deltas,
             vec![
-                ScrollDelta { x: 0.0, y: -16.0 },
-                ScrollDelta { x: 0.0, y: 32.0 }
+                ScrollDelta::Lines { x: 0.0, y: -1.0 },
+                ScrollDelta::Lines { x: 0.0, y: 2.0 }
             ],
             "one notch up scrolls 16 units up, two down scroll 32 down"
         );
@@ -154,7 +154,7 @@ mod cases {
         );
         let deltas: Vec<(f32, f32)> = scrolls(&log)
             .into_iter()
-            .map(|(_, _, delta)| (delta.x, delta.y))
+            .map(|(_, _, delta)| (delta.logical().x, delta.logical().y))
             .collect();
         let expected = [(0.0, 30.0), (-5.0, 12.0), (0.0, 32.0), (0.0, 7.0)];
         assert_eq!(deltas.len(), expected.len(), "{deltas:?}");
@@ -166,7 +166,7 @@ mod cases {
         }
         let momentum_on_grid = deltas[2];
         assert!(
-            aqua_runtime::glide::notch_pixels(ScrollDelta {
+            aqua_runtime::glide::notch_pixels(ScrollDelta::Pixels {
                 x: momentum_on_grid.0,
                 y: momentum_on_grid.1
             })

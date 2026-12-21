@@ -130,12 +130,14 @@ fn empty_upload_is_accepted<B: GpuBackend + GpuReadback>(backend: &mut B) -> Res
     backend.upload(UploadBatch::default()).map_err(describe)
 }
 
-fn rendering_is_deterministic<B: GpuBackend + GpuReadback>(backend: &mut B) -> Result<(), String> {
+fn rendering_is_deterministic<B: GpuBackend + GpuReadback>(
+    backend: &mut B,
+    all: &[Case],
+) -> Result<(), String> {
     let mut session = Session::new(backend);
-    let features = session.backend().capabilities().features;
-    for case in standard_cases(&features) {
-        let first = session.render_case(&case).map_err(describe)?;
-        let second = session.render_case(&case).map_err(describe)?;
+    for case in all {
+        let first = session.render_case(case).map_err(describe)?;
+        let second = session.render_case(case).map_err(describe)?;
         expect(first == second, || {
             format!("{} differs between two executions", case.name)
         })?;
@@ -145,8 +147,8 @@ fn rendering_is_deterministic<B: GpuBackend + GpuReadback>(backend: &mut B) -> R
 
 fn surface_reuse_leaves_no_residue<B: GpuBackend + GpuReadback>(
     backend: &mut B,
+    all: &[Case],
 ) -> Result<(), String> {
-    let all = standard_cases(&backend.capabilities().features);
     let mut session = Session::new(backend);
     let baseline: Vec<_> = all
         .iter()
@@ -164,8 +166,10 @@ fn surface_reuse_leaves_no_residue<B: GpuBackend + GpuReadback>(
     Ok(())
 }
 
-fn recovery_preserves_output<B: GpuBackend + GpuReadback>(backend: &mut B) -> Result<(), String> {
-    let all = standard_cases(&backend.capabilities().features);
+fn recovery_preserves_output<B: GpuBackend + GpuReadback>(
+    backend: &mut B,
+    all: &[Case],
+) -> Result<(), String> {
     let before = {
         let mut session = Session::new(backend);
         all.iter()
@@ -238,6 +242,15 @@ fn drop_shadows_stay_outside_glass<B: GpuBackend + GpuReadback>(
 }
 
 pub fn run_contract<B: GpuBackend + GpuReadback>(backend: &mut B) -> Vec<ContractReport> {
+    run_contract_except(backend, &[])
+}
+
+pub(super) fn run_contract_except<B: GpuBackend + GpuReadback>(
+    backend: &mut B,
+    unsupported: &[String],
+) -> Vec<ContractReport> {
+    let mut all = standard_cases(&backend.capabilities().features);
+    all.retain(|case| !unsupported.contains(&case.name));
     vec![
         check(
             "retained_srgba_updates_colors_and_geometry",
@@ -265,15 +278,15 @@ pub fn run_contract<B: GpuBackend + GpuReadback>(backend: &mut B) -> Vec<Contrac
         ),
         check(
             "rendering_is_deterministic",
-            rendering_is_deterministic(backend),
+            rendering_is_deterministic(backend, &all),
         ),
         check(
             "surface_reuse_leaves_no_residue",
-            surface_reuse_leaves_no_residue(backend),
+            surface_reuse_leaves_no_residue(backend, &all),
         ),
         check(
             "recovery_preserves_output",
-            recovery_preserves_output(backend),
+            recovery_preserves_output(backend, &all),
         ),
         check(
             "translucent_white_matches_encoded",

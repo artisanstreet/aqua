@@ -6,9 +6,7 @@ use aqua_gpu_metal::scene::{
     LoadError, OffscreenBackend, OffscreenOptions, ShaderCompiler, SurfaceFormat,
 };
 use aqua_gpu_ref::conformance::suite::UNSUPPORTED_MARKER;
-use aqua_gpu_ref::conformance::{
-    all_cases, requirements, run_suite, Outcome, Requirement, SuiteConfig, Tolerance,
-};
+use aqua_gpu_ref::conformance::{all_cases, run_suite, Outcome, SuiteConfig, Tolerance};
 use aqua_gpu_ref::RefBackend;
 
 const EIGHT_BIT: Tolerance = Tolerance {
@@ -97,10 +95,15 @@ fn run_shipped(mut backend: OffscreenBackend, tolerance: Tolerance) {
         tolerate_unsupported: true,
         ..SuiteConfig::default()
     };
-    let runtime_custom: Vec<String> = all_cases(&config)
+    let runtime_custom: Vec<_> = all_cases(&config)
         .into_iter()
-        .filter(|case| requirements(&case.plan).contains(&Requirement::CustomPasses))
-        .map(|case| case.name)
+        .filter(|case| case.needs_runtime_shader())
+        .map(|case| {
+            (
+                case.name,
+                format!("backend: {UNSUPPORTED_MARKER}: custom passes"),
+            )
+        })
         .collect();
     let report = run_suite(&mut reference, &mut backend, &config);
     eprintln!("{report}");
@@ -113,34 +116,10 @@ fn run_shipped(mut backend: OffscreenBackend, tolerance: Tolerance) {
         })
         .collect();
     assert_eq!(
-        unsupported
-            .iter()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>(),
-        runtime_custom,
+        unsupported, runtime_custom,
         "without the runtime compiler exactly the runtime HLSL custom passes are unsupported"
     );
-    for (name, reason) in &unsupported {
-        assert!(
-            reason.contains(UNSUPPORTED_MARKER) && reason.contains("custom passes"),
-            "{name} names the missing custom pass support: {reason}"
-        );
-    }
-    assert!(
-        report.cases.iter().all(|case| case.passed()),
-        "{}",
-        report.failures().join("\n")
-    );
-    let blocked: Vec<&str> = report
-        .contract
-        .iter()
-        .filter_map(|check| match &check.failure {
-            None => None,
-            Some(failure) if failure.contains(UNSUPPORTED_MARKER) => Some(check.name),
-            Some(failure) => panic!("contract {} failed: {failure}", check.name),
-        })
-        .collect();
-    eprintln!("contract checks that stop at a runtime HLSL custom pass: {blocked:?}");
+    assert!(report.passed(), "{}", report.failures().join("\n"));
     support::assert_clean(&backend);
 }
 

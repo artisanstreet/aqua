@@ -2,7 +2,7 @@ use aqua_protocol::{FeatureTier, GpuBackend, GpuReadback};
 
 use super::cases::{cases, Case};
 use super::compare::{compare, Comparison, Tolerance};
-use super::contract::{run_contract, ContractReport};
+use super::contract::{run_contract_except, ContractReport};
 use super::effects::requirements;
 use super::fuzz::fuzz_cases;
 use super::session::Session;
@@ -215,6 +215,7 @@ where
     let mut reference_session = Session::new(reference);
     let mut backend_session = Session::new(backend);
     let offered = backend_session.backend().capabilities().features;
+    let mut unavailable_shaders = Vec::new();
     let reports = all_cases(config)
         .into_iter()
         .map(|case| {
@@ -248,6 +249,9 @@ where
                     },
                     Outcome::Compared,
                 );
+            if matches!(outcome, Outcome::Unsupported(_)) && case.needs_runtime_shader() {
+                unavailable_shaders.push(case.name.clone());
+            }
             CaseReport {
                 name: case.name,
                 outcome,
@@ -255,7 +259,7 @@ where
         })
         .collect();
     let capabilities = backend_session.backend().capabilities().clone();
-    let contract = run_contract(backend);
+    let contract = run_contract_except(backend, &unavailable_shaders);
     SuiteReport {
         backend: capabilities.backend,
         adapter: capabilities.adapter,

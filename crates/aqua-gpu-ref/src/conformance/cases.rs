@@ -1,7 +1,7 @@
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::{
     plan_paint, BackdropBlur, Extent, FramePlan, Glyph, GlyphRun, Gradient, GradientQuad,
-    GradientStop, Image, PaintCommand, Quad, Shadow, ShadowCast,
+    GradientStop, Image, PaintCommand, PassKind, Quad, Shadow, ShadowCast,
 };
 use aqua_protocol::UploadBatch;
 
@@ -12,6 +12,15 @@ pub struct Case {
     pub name: String,
     pub plan: FramePlan,
     pub uploads: UploadBatch,
+}
+
+impl Case {
+    pub fn needs_runtime_shader(&self) -> bool {
+        self.plan
+            .passes
+            .iter()
+            .any(|pass| matches!(&pass.kind, PassKind::Custom(spec) if spec.compiled.is_none()))
+    }
 }
 
 pub fn hex(value: &str, alpha: f32) -> Oklch {

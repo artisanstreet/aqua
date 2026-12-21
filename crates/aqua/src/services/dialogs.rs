@@ -227,19 +227,16 @@ mod system {
         let multiple = spec.kind == DialogKind::OpenFile { multiple: true };
         let choosing = page::choose(&spec.filters, page::Choice::Files { multiple });
         spawn_local(async move {
-            let result = choosing
-                .await
-                .map(|files| {
-                    files
-                        .into_iter()
-                        .map(|file| PickedFile {
-                            name: file.name(),
-                            handle: Handle(file),
-                            settle: settle.clone(),
-                        })
-                        .collect()
-                })
-                .map_err(|error| FileDialogError::Native(describe(&error)));
+            let result = choosing.await.map(|files| {
+                files
+                    .into_iter()
+                    .map(|file| PickedFile {
+                        name: file.name(),
+                        handle: Handle(file),
+                        settle: settle.clone(),
+                    })
+                    .collect()
+            });
             settle.settle(move || callback(result));
         });
     }
@@ -266,25 +263,35 @@ mod system {
         let settle = service.settle();
         let choosing = page::choose(&spec.filters, page::Choice::Folder);
         spawn_local(async move {
-            let result = choosing
-                .await
-                .map(|files| {
-                    let name = files
-                        .first()
-                        .map(|file| page::split_root(&file.relative_path()).0.to_owned())?;
-                    Some(PickedFolder::Listing {
-                        name,
-                        files: files
-                            .into_iter()
-                            .map(|file| PickedFile {
-                                name: page::split_root(&file.relative_path()).1.to_owned(),
-                                handle: Handle(file),
-                                settle: settle.clone(),
-                            })
-                            .collect(),
+            let result = choosing.await.and_then(|files| {
+                let Some(first) = files.first() else {
+                    return Ok(None);
+                };
+                let no_paths = FileDialogError::Unsupported(
+                    "this browser cannot report relative paths inside the selected folder",
+                );
+                let name = page::split_root(&first.relative_path())
+                    .ok_or(no_paths)?
+                    .0
+                    .to_owned();
+                let files = files
+                    .into_iter()
+                    .map(|file| {
+                        let relative = file.relative_path();
+                        let (_, path) = page::split_root(&relative)
+                            .filter(|(root, _)| *root == name)
+                            .ok_or(FileDialogError::Unsupported(
+                                "this browser did not return files relative to one folder",
+                            ))?;
+                        Ok(PickedFile {
+                            name: path.to_owned(),
+                            handle: Handle(file),
+                            settle: settle.clone(),
+                        })
                     })
-                })
-                .map_err(|error| FileDialogError::Native(describe(&error)));
+                    .collect::<Result<_, FileDialogError>>()?;
+                Ok(Some(PickedFolder::Listing { name, files }))
+            });
             settle.settle(move || callback(result));
         });
     }

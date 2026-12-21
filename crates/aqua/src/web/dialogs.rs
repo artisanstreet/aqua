@@ -9,9 +9,9 @@ use web_sys::{Event, HtmlElement, Window};
 
 use super::picker::accepted;
 pub(crate) use super::picker::split_root;
-use super::transfer::{BrowserFile, Bytes, FileList};
+use super::transfer::{describe, BrowserFile, Bytes, FileList};
 use super::State;
-use crate::services::SaveOutcome;
+use crate::services::{FileDialogError, SaveOutcome};
 use crate::Application;
 
 pub(crate) const NO_PATHS: &str =
@@ -71,47 +71,98 @@ fn extensions(filters: &[DialogFilter]) -> Vec<String> {
     )
 }
 
-fn start_choice(filters: &[DialogFilter], choice: Choice) -> Result<(FileInput, Promise), JsValue> {
-    let document = browser()?
-        .document()
-        .ok_or_else(|| JsValue::from_str("the browser window has no document"))?;
-    let input: FileInput = document.create_element("input")?.unchecked_into();
-    input.set_attribute("type", "file")?;
+fn failure(error: JsValue) -> FileDialogError {
+    FileDialogError::Native(describe(&error))
+}
+
+fn start_choice(
+    filters: &[DialogFilter],
+    choice: Choice,
+) -> Result<(FileInput, Promise), FileDialogError> {
+    let browser = browser().map_err(failure)?;
+    let document = browser.document().ok_or(FileDialogError::Unsupported(
+        "the browser window has no document",
+    ))?;
+    let input: FileInput = document
+        .create_element("input")
+        .map_err(failure)?
+        .unchecked_into();
+    input.set_attribute("type", "file").map_err(failure)?;
+    let supports = |name: &str| Reflect::has(&input, &name.into()).map_err(failure);
+    if !supports("oncancel")? {
+        return Err(FileDialogError::Unsupported(
+            "this browser cannot report file dialog cancellation",
+        ));
+    }
     match choice {
         Choice::Files { multiple } => {
-            input.set_attribute("accept", &extensions(filters).join(","))?;
+            input
+                .set_attribute("accept", &extensions(filters).join(","))
+                .map_err(failure)?;
             if multiple {
-                input.set_attribute("multiple", "")?;
+                input.set_attribute("multiple", "").map_err(failure)?;
             }
         }
-        Choice::Folder => input.set_attribute("webkitdirectory", "")?,
-    }
-    let answered = Promise::new(&mut |resolve: Function, _| {
-        for event in ["change", "cancel"] {
-            let resolve = resolve.clone();
-            let answer = Closure::once_into_js(move |_: Event| {
-                resolve
-                    .call0(&JsValue::UNDEFINED)
-                    .expect("invariant: a promise resolver does not throw");
-            });
+        Choice::Folder => {
+            if !supports("webkitdirectory")? {
+                return Err(FileDialogError::Unsupported(
+                    "this browser cannot pick a folder",
+                ));
+            }
             input
-                .add_event_listener_with_callback(event, answer.unchecked_ref())
-                .expect("invariant: a fresh input accepts listeners");
+                .set_attribute("webkitdirectory", "")
+                .map_err(failure)?;
+        }
+    }
+    let answered = Promise::new(&mut |resolve: Function, reject| {
+        for event in ["change", "cancel"] {
+            if let Err(error) = input.add_event_listener_with_callback(event, &resolve) {
+                reject
+                    .call1(&JsValue::UNDEFINED, &error)
+                    .expect("invariant: a promise reject function does not throw");
+                break;
+            }
         }
     });
-    input.unchecked_ref::<HtmlElement>().click();
+    if supports("showPicker")? {
+        input.show_picker().map_err(failure)?;
+    } else {
+        let activation =
+            Reflect::get(&browser.navigator(), &"userActivation".into()).map_err(failure)?;
+        if !activation.is_undefined()
+            && Reflect::get(&activation, &"isActive".into())
+                .map_err(failure)?
+                .is_falsy()
+        {
+            return Err(FileDialogError::Unsupported(
+                "this browser requires a user gesture to pick files",
+            ));
+        }
+        input.unchecked_ref::<HtmlElement>().click();
+    }
     Ok((input, answered))
 }
 
 pub(crate) fn choose(
     filters: &[DialogFilter],
     choice: Choice,
-) -> impl Future<Output = Result<Vec<BrowserFile>, JsValue>> + use<> {
+) -> impl Future<Output = Result<Vec<BrowserFile>, FileDialogError>> + use<> {
     let started = start_choice(filters, choice);
     async move {
         let (input, answered) = started?;
-        JsFuture::from(answered).await?;
-        Ok(input.files().map(|files| files.all()).unwrap_or_default())
+        let event: Event = JsFuture::from(answered)
+            .await
+            .map_err(failure)?
+            .unchecked_into();
+        if event.type_() == "cancel" {
+            return Ok(Vec::new());
+        }
+        input
+            .files()
+            .map(|files| files.all())
+            .ok_or(FileDialogError::Unsupported(
+                "this browser cannot read selected files",
+            ))
     }
 }
 

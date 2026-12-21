@@ -1266,6 +1266,59 @@ fn custom(options: WindowOptions) -> Window {
 }
 
 #[test]
+fn the_custom_title_bar_and_client_share_a_single_pointer_visit() {
+    use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, WM_MOUSEMOVE, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    };
+    let log: Log = Default::default();
+    let window = custom(hidden());
+    drive(
+        log.clone(),
+        vec![
+            once(move || {
+                for message in [
+                    WM_NCMOUSEMOVE,
+                    WM_NCMOUSELEAVE,
+                    WM_MOUSEMOVE,
+                    WM_NCMOUSEMOVE,
+                    WM_MOUSELEAVE,
+                    WM_NCMOUSEMOVE,
+                    WM_MOUSEMOVE,
+                    WM_NCMOUSELEAVE,
+                    WM_MOUSEMOVE,
+                    WM_MOUSELEAVE,
+                ] {
+                    let hit = (message == WM_NCMOUSEMOVE).then_some(WPARAM(HTCAPTION as usize));
+                    unsafe { SendMessageW(hwnd(window), message, hit, None) };
+                }
+            }),
+            Box::new(|log| {
+                events_of(log)
+                    .iter()
+                    .filter(|e| matches!(e, ShellEvent::Input(InputEvent::PointerMove(_))))
+                    .count()
+                    >= 6
+            }),
+        ],
+    );
+    let edges: Vec<_> = events_of(&log)
+        .into_iter()
+        .filter_map(|event| match event {
+            ShellEvent::PointerEntered => Some("enter"),
+            ShellEvent::PointerLeft => Some("leave"),
+            ShellEvent::Input(InputEvent::PointerMove(_)) => Some("move"),
+            _ => None,
+        })
+        .collect();
+    window.destroy();
+    assert_eq!(
+        edges,
+        ["enter", "move", "leave", "enter", "move", "move", "move", "move", "move", "leave"]
+    );
+}
+
+#[test]
 fn an_overlay_title_bar_drags_by_its_height_until_the_app_declares_its_own_regions() {
     use aqua_protocol::DragRegions;
     use aqua_shell_win32::regions::ht;

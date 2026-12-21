@@ -5,7 +5,7 @@ use crate::looping::turn;
 use crate::pointer::{self, Device};
 use crate::pointer_source;
 use crate::regions::{self, ht, Geometry};
-use crate::state::{self, Queued, WindowState};
+use crate::state::{self, PointerArea, Queued, WindowState};
 use aqua_core::{
     CursorIcon, InputEvent, KeyEvent, Modifiers, Point, PointerDetail, PointerEvent, PointerKind,
 };
@@ -92,28 +92,38 @@ fn pointer(raw: isize, point: (i32, i32)) -> PointerEvent {
     }
 }
 
-fn track(hwnd: HWND, raw: isize, non_client: bool) {
-    let needs = state::window(raw, |w| {
-        let flag = if non_client {
-            &mut w.tracking_nc
-        } else {
-            &mut w.tracking_client
-        };
-        !std::mem::replace(flag, true)
-    })
-    .unwrap_or(false);
-    if needs {
-        let mut request = TRACKMOUSEEVENT {
-            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-            dwFlags: if non_client {
-                TME_LEAVE | TME_NONCLIENT
-            } else {
-                TME_LEAVE
-            },
-            hwndTrack: hwnd,
-            dwHoverTime: 0,
-        };
-        let _ = unsafe { TrackMouseEvent(&mut request) };
+fn track(hwnd: HWND, raw: isize, area: PointerArea) {
+    let Some(previous) = state::window(raw, |w| w.tracking.replace(area)) else {
+        return;
+    };
+    if previous == Some(area) {
+        return;
+    }
+    let mut request = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: match area {
+            PointerArea::Frame => TME_LEAVE | TME_NONCLIENT,
+            PointerArea::Client => TME_LEAVE,
+        },
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    if let Err(error) = unsafe { TrackMouseEvent(&mut request) } {
+        eprintln!("aqua: window {raw:#x} could not track the pointer leaving: {error}");
+    }
+    if area == PointerArea::Client {
+        crate::touchpad::prepare(hwnd);
+    }
+    if previous.is_none() {
+        state::emit(raw, ShellEvent::PointerEntered);
+    }
+}
+
+fn leave(raw: isize, area: PointerArea) {
+    let left = state::window(raw, |w| w.tracking.take_if(|current| *current == area));
+    if left.flatten().is_some() {
+        set_hover(raw, None);
+        state::emit(raw, ShellEvent::PointerLeft);
     }
 }
 
@@ -630,7 +640,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_NCMOUSEMOVE => {
             let custom = state::window(raw, |w| w.chrome == Chrome::Custom).unwrap_or(false);
             if custom {
-                track(hwnd, raw, true);
+                track(hwnd, raw, PointerArea::Frame);
                 set_hover(raw, caption_for(wparam.0 as i32));
                 let point = client_point(hwnd, lparam);
                 emit_input(raw, InputEvent::PointerMove(pointer(raw, point)));
@@ -638,8 +648,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             None
         }
         WM_NCMOUSELEAVE => {
-            state::window(raw, |w| w.tracking_nc = false);
-            set_hover(raw, None);
+            leave(raw, PointerArea::Frame);
             None
         }
         WM_NCLBUTTONDOWN if caption_for(wparam.0 as i32).is_some() => Some(LRESULT(0)),
@@ -806,21 +815,15 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             Some(LRESULT(0))
         }
         WM_MOUSEMOVE => {
-            let entered = state::window(raw, |w| !w.tracking_client).unwrap_or(false);
-            track(hwnd, raw, false);
+            track(hwnd, raw, PointerArea::Client);
             set_hover(raw, None);
-            if entered {
-                crate::touchpad::prepare(hwnd);
-                state::emit(raw, ShellEvent::PointerEntered);
-            }
             sync_modifiers(raw);
             let event = pointer(raw, input::point_from_lparam(lparam.0));
             emit_input(raw, InputEvent::PointerMove(event));
             Some(LRESULT(0))
         }
         WM_MOUSELEAVE => {
-            state::window(raw, |w| w.tracking_client = false);
-            state::emit(raw, ShellEvent::PointerLeft);
+            leave(raw, PointerArea::Client);
             Some(LRESULT(0))
         }
         WM_LBUTTONDOWN | WM_LBUTTONUP => {

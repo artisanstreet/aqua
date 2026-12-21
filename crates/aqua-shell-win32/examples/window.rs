@@ -77,7 +77,7 @@ mod demo {
         width: u32,
         height: u32,
         scale: f64,
-        mouse: (f64, f64),
+        mouse: Option<(f64, f64)>,
         hover: Option<CaptionControl>,
         pulse: f32,
         scroll: f32,
@@ -155,18 +155,15 @@ mod demo {
                         pack_color([0.9, 0.9, 0.95]),
                     );
                 }
-                fill(
-                    &mut buffer,
-                    width,
-                    height,
-                    (
-                        px(mouse.0 - 8.0),
-                        px(mouse.1 - 8.0),
-                        px(mouse.0 + 8.0),
-                        px(mouse.1 + 8.0),
-                    ),
-                    pack_color([1.0, 0.85, 0.2]),
-                );
+                if let Some((x, y)) = mouse {
+                    fill(
+                        &mut buffer,
+                        width,
+                        height,
+                        (px(x - 8.0), px(y - 8.0), px(x + 8.0), px(y + 8.0)),
+                        pack_color([1.0, 0.85, 0.2]),
+                    );
+                }
             }
         }
         buffer.into_iter().flat_map(u32::to_le_bytes).collect()
@@ -274,7 +271,7 @@ mod demo {
     struct Probe {
         window: Window,
         size: (u32, u32),
-        mouse: (f64, f64),
+        mouse: Option<(f64, f64)>,
         hover: Option<CaptionControl>,
         scroll: f32,
         typed: usize,
@@ -392,6 +389,10 @@ mod demo {
                     self.main.line(format!("caption-hover {hover:?}"));
                     self.main.window.request_redraw();
                 }
+                ShellEvent::PointerLeft if is_main => {
+                    self.main.mouse = None;
+                    self.main.window.request_redraw();
+                }
                 ShellEvent::Redraw if is_main => self.main.draw(now(), false),
                 ShellEvent::Redraw if is_panel => {
                     if let Some((panel, _)) = self.panel {
@@ -448,7 +449,7 @@ mod demo {
             Probe {
                 window: self.main.window,
                 size: (0, 0),
-                mouse: (-100.0, -100.0),
+                mouse: None,
                 hover: None,
                 scroll: 0.0,
                 typed: 0,
@@ -468,7 +469,7 @@ mod demo {
         fn input(&mut self, input: InputEvent) {
             match input {
                 InputEvent::PointerMove(p) => {
-                    self.main.mouse = (f64::from(p.position.x), f64::from(p.position.y));
+                    self.main.mouse = Some((f64::from(p.position.x), f64::from(p.position.y)));
                     self.main.window.request_redraw();
                 }
                 InputEvent::PointerDown(p, button) => {
@@ -850,7 +851,7 @@ mod demo {
         let main = Probe {
             window,
             size: (0, 0),
-            mouse: (-100.0, -100.0),
+            mouse: None,
             hover: None,
             scroll: 0.0,
             typed: 0,

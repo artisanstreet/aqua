@@ -30,6 +30,7 @@ pub(crate) struct Spec {
     pub dark: bool,
     pub alpha_surface: bool,
     pub owner: Option<WindowId>,
+    pub popup_at: Option<(i32, i32)>,
 }
 
 pub(crate) struct WindowState {

@@ -48,6 +48,12 @@ fn rounded(logical: (f64, f64)) -> (i32, i32) {
     )
 }
 
+fn popup_at(options: &WindowOptions) -> Option<(i32, i32)> {
+    options
+        .position
+        .filter(|_| options.kind == WindowKind::Panel && options.owner.is_some())
+}
+
 fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
     let id = WindowId::new(shell.next_window).expect("window ids start at one and only grow");
     shell.next_window += 1;
@@ -105,6 +111,7 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
         dark: options.dark,
         alpha_surface: options.alpha_surface,
         owner: options.owner,
+        popup_at: popup_at(options),
     };
     let negotiation = match shell.globals.decoration.is_some() {
         true => Negotiation::Pending,
@@ -184,12 +191,12 @@ pub(crate) fn minimize_of(shell: &mut Shell, id: WindowId) -> Result<(), Unsuppo
 impl Window {
     pub fn create(options: &WindowOptions) -> Result<Window, ShellError> {
         state::ensure()?;
-        if options.topmost {
+        if options.topmost && popup_at(options).is_none() {
             TOPMOST_LOGGED.call_once(|| {
                 eprintln!("aqua: {}", Unsupported::Topmost);
             });
         }
-        if options.position.is_some() {
+        if options.position.is_some() && popup_at(options).is_none() {
             POSITION_LOGGED.call_once(|| {
                 eprintln!("aqua: {}", Unsupported::Position);
             });
@@ -312,8 +319,18 @@ impl Window {
         }
     }
 
-    pub fn set_position(self, _x: i32, _y: i32) -> Result<(), Unsupported> {
-        Err(Unsupported::Position)
+    pub fn set_position(self, x: i32, y: i32) -> Result<(), Unsupported> {
+        state::try_with(|shell| {
+            if let Some(at) = shell
+                .windows
+                .get_mut(&self.id)
+                .and_then(|window| window.spec.popup_at.as_mut())
+            {
+                *at = (x, y);
+            }
+            crate::popup::reposition(shell, self.id)
+        })
+        .unwrap_or(Ok(()))
     }
 
     pub fn send_to_back(self) -> Result<(), Unsupported> {
@@ -358,19 +375,20 @@ impl Window {
         match constrained {
             Some(true) => Err(Unsupported::ConstrainedSize),
             None => Ok(()),
-            Some(false) => {
-                state::with(|shell| {
-                    if let Some(window) = shell.windows.get_mut(&self.id) {
-                        window.logical = rounded((width, height));
-                        window.restore = window.logical;
-                        if !window.spec.resizable {
-                            toplevel::apply_limits(window);
-                        }
+            Some(false) => state::with(|shell| {
+                if let Some(window) = shell.windows.get_mut(&self.id) {
+                    window.logical = rounded((width, height));
+                    window.restore = window.logical;
+                    if !window.spec.resizable {
+                        toplevel::apply_limits(window);
                     }
-                    toplevel::announce(shell, self.id);
-                });
-                Ok(())
-            }
+                }
+                toplevel::announce(shell, self.id);
+                match shell.windows.get(&self.id).map(|window| &window.role) {
+                    Some(Role::Popup(_)) => crate::popup::reposition(shell, self.id),
+                    _ => Ok(()),
+                }
+            }),
         }
     }
 
@@ -436,7 +454,7 @@ impl Window {
     }
 
     pub fn is_visible(self) -> bool {
-        state::window(self.id, |window| matches!(window.role, Role::Mapped(_))).unwrap_or(false)
+        state::window(self.id, |window| !matches!(window.role, Role::Unmapped)).unwrap_or(false)
     }
 
     pub fn has_keyboard_focus(self) -> bool {
@@ -502,6 +520,7 @@ impl Window {
             shell.seat.forget(self.id);
             shell.text_input.forget(self.id);
             shell.external.forget(self.id);
+            crate::popup::dismiss_owned(shell, self.id);
             shell.windows.remove(&self.id).map(|_| shell.windows.len())
         })
         .flatten();

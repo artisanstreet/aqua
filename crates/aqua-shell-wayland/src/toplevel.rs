@@ -2,6 +2,7 @@ use crate::decoration::{self, Negotiation};
 use crate::lease::SurfaceGeometry;
 use crate::looping::emit;
 use crate::minimize::{Configured, Minimize};
+use crate::popup::Popup;
 use crate::state::{Announced, Shell, WindowState};
 use aqua_protocol::WindowId;
 use aqua_shell::{ShellEvent, WindowKind};
@@ -111,19 +112,31 @@ impl Drop for Toplevel {
 pub(crate) enum Role {
     Unmapped,
     Mapped(Box<Toplevel>),
+    Popup(Box<Popup>),
 }
 
 impl Role {
     pub(crate) fn toplevel(&self) -> Option<&Toplevel> {
         match self {
             Role::Mapped(toplevel) => Some(toplevel),
+            Role::Unmapped | Role::Popup(_) => None,
+        }
+    }
+
+    pub(crate) fn xdg_surface(&self) -> Option<&XdgSurface> {
+        match self {
+            Role::Mapped(toplevel) => Some(&toplevel.xdg_surface),
+            Role::Popup(popup) => Some(&popup.xdg_surface),
             Role::Unmapped => None,
         }
     }
 
     pub(crate) fn configured(&self) -> bool {
-        self.toplevel()
-            .is_some_and(|toplevel| toplevel.handshake == Handshake::Configured)
+        match self {
+            Role::Mapped(toplevel) => toplevel.handshake == Handshake::Configured,
+            Role::Popup(popup) => popup.handshake == Handshake::Configured,
+            Role::Unmapped => false,
+        }
     }
 }
 
@@ -145,12 +158,22 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
     let Some(window) = shell.windows.get_mut(&id) else {
         return;
     };
-    if matches!(window.role, Role::Mapped(_)) {
+    if !matches!(window.role, Role::Unmapped) {
         return;
     }
     let surface = window.core.surface.clone();
     surface.attach(None, 0, 0);
     surface.commit();
+    if let Some(popup) = crate::popup::open(shell, &wm_base, id) {
+        if let Some(window) = shell.windows.get_mut(&id) {
+            window.role = Role::Popup(popup);
+        }
+        surface.commit();
+        return;
+    }
+    let Some(window) = shell.windows.get_mut(&id) else {
+        return;
+    };
     let xdg_surface = wm_base.get_xdg_surface(&surface, &qh, id);
     let toplevel = xdg_surface.get_toplevel(&qh, id);
     toplevel.set_title(window.spec.title.clone());
@@ -216,10 +239,14 @@ pub(crate) fn apply_limits(window: &WindowState) {
 }
 
 pub(crate) fn unmap(shell: &mut Shell, id: WindowId) {
+    crate::popup::dismiss_owned(shell, id);
     let Some(window) = shell.windows.get_mut(&id) else {
         return;
     };
-    if let Role::Mapped(_) = std::mem::replace(&mut window.role, Role::Unmapped) {
+    if !matches!(
+        std::mem::replace(&mut window.role, Role::Unmapped),
+        Role::Unmapped
+    ) {
         window.core.surface.attach(None, 0, 0);
         window.core.surface.commit();
         let was_active = std::mem::take(&mut window.states).activated;
@@ -319,8 +346,15 @@ fn configured(shell: &mut Shell, id: WindowId, serial: u32) {
     let Some(window) = shell.windows.get_mut(&id) else {
         return;
     };
-    let Role::Mapped(toplevel) = &mut window.role else {
-        return;
+    let toplevel = match &mut window.role {
+        Role::Mapped(toplevel) => toplevel,
+        Role::Popup(_) => {
+            crate::popup::configured(window, serial);
+            update_scale(shell, id);
+            announce(shell, id);
+            return;
+        }
+        Role::Unmapped => return,
     };
     toplevel.xdg_surface.ack_configure(serial);
     toplevel.handshake = Handshake::Configured;

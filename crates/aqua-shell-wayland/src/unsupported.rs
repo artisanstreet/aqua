@@ -1,6 +1,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
     Position,
+    Reposition,
     Unminimize,
     Minimize,
     ConstrainedSize,
@@ -18,6 +19,7 @@ impl Unsupported {
     pub fn reason(self) -> &'static str {
         match self {
             Unsupported::Position => "global window position on Wayland",
+            Unsupported::Reposition => "moving an open popup on this compositor",
             Unsupported::Unminimize => {
                 "restoring a minimized window on a compositor without xdg-activation"
             }

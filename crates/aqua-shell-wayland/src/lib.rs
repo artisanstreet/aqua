@@ -49,6 +49,8 @@ mod output;
 #[cfg(target_os = "linux")]
 mod palette;
 #[cfg(target_os = "linux")]
+mod popup;
+#[cfg(target_os = "linux")]
 mod scale;
 #[cfg(target_os = "linux")]
 mod shm;

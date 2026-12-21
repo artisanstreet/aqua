@@ -1,9 +1,12 @@
+mod caption;
 mod gesture;
 mod keyboard;
 mod keys;
+mod pen;
 mod pointer;
 mod repeat;
 mod scroll;
+mod tablet;
 mod touch;
 
 use crate::state::Shell;
@@ -18,6 +21,7 @@ pub(crate) struct Seat {
     pub pointer: Option<pointer::Pointer>,
     pub keyboard: Option<keyboard::Keyboard>,
     pub touch: Option<touch::Touch>,
+    pub tablet: Option<tablet::Tablet>,
     pub serial: Option<u32>,
     pub interacted: Option<WindowId>,
 }
@@ -27,6 +31,7 @@ impl Seat {
         self.pointer = None;
         self.keyboard = None;
         self.touch = None;
+        self.tablet = None;
     }
 
     pub(crate) fn keyboard_focus(&self) -> Option<WindowId> {
@@ -50,11 +55,18 @@ impl Seat {
         if let Some(touch) = self.touch.as_mut() {
             touch.forget(window);
         }
+        if let Some(tablet) = self.tablet.as_mut() {
+            tablet.forget(window);
+        }
     }
 }
 
 pub(crate) fn attach_gestures(shell: &mut Shell, qh: &QueueHandle<Shell>) {
     gesture::attach(shell, qh);
+}
+
+pub(crate) fn attach_tablets(shell: &mut Shell, qh: &QueueHandle<Shell>) {
+    tablet::attach(shell, qh);
 }
 
 pub(crate) fn fire_repeats(shell: &mut Shell, now: Instant) {

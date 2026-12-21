@@ -1,4 +1,5 @@
-use crate::chrome::Hit;
+use super::caption;
+use super::pointer::Part;
 use crate::looping::emit;
 use crate::state::Shell;
 use crate::titlebar::Decoration;
@@ -113,41 +114,21 @@ impl Drop for Touch {
 }
 
 fn titlebar_down(shell: &mut Shell, window: WindowId, contact: i32, serial: u32, at: (f64, f64)) {
-    let seat = shell.globals.seat.as_ref().map(|(_, seat)| seat.clone());
-    let Some(state) = shell.windows.get(&window) else {
-        return;
-    };
-    let hit = crate::titlebar::hit(state, at);
-    let toplevel = state
-        .role
-        .toplevel()
-        .map(|toplevel| toplevel.toplevel.clone());
-    match (hit, seat, toplevel) {
-        (Hit::Control(control), ..) => {
-            if let Some(touch) = shell.seat.touch.as_mut() {
-                touch.armed = Some(Armed {
-                    contact,
-                    window,
-                    control,
-                    at,
-                });
-            }
-            crate::titlebar::set_pressed(shell, window, Some(control));
-        }
-        (Hit::Edge(edge), Some(seat), Some(toplevel)) => toplevel.resize(&seat, serial, edge),
-        (Hit::Caption, Some(seat), Some(toplevel)) => toplevel._move(&seat, serial),
-        (Hit::Edge(_) | Hit::Caption | Hit::Client, ..) => {}
+    let hit = caption::hit(shell, window, Part::Titlebar, at);
+    let control = caption::press(shell, window, hit, serial);
+    if let (Some(control), Some(touch)) = (control, shell.seat.touch.as_mut()) {
+        touch.armed = Some(Armed {
+            contact,
+            window,
+            control,
+            at,
+        });
     }
 }
 
 fn titlebar_up(shell: &mut Shell, armed: Armed) {
-    crate::titlebar::set_pressed(shell, armed.window, None);
-    let still_over = shell.windows.get(&armed.window).is_some_and(|window| {
-        crate::titlebar::hit(window, armed.at) == Hit::Control(armed.control)
-    });
-    if still_over {
-        super::pointer::activate_control(shell, armed.window, armed.control);
-    }
+    let over = caption::hit(shell, armed.window, Part::Titlebar, armed.at);
+    caption::release(shell, armed.window, armed.control, over);
 }
 
 impl Dispatch<WlTouch, ()> for Shell {

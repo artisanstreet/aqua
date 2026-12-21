@@ -1,5 +1,5 @@
 use super::scroll::{Axes, Contact};
-use crate::chrome::{self, Hit};
+use crate::chrome::Hit;
 use crate::looping::emit;
 use crate::state::Shell;
 use aqua_core::{
@@ -139,13 +139,7 @@ fn source(code: u32) -> PointerButtonSource {
 }
 
 fn hit_at(shell: &Shell, focus: Focus) -> Hit {
-    shell
-        .windows
-        .get(&focus.window)
-        .map_or(Hit::Client, |window| match focus.part {
-            Part::Content => chrome::hit(window, focus.at),
-            Part::Titlebar => crate::titlebar::hit(window, focus.at),
-        })
+    super::caption::hit(shell, focus.window, focus.part, focus.at)
 }
 
 fn refresh_hover(shell: &mut Shell) {

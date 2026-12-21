@@ -943,7 +943,13 @@ mod macos {
             .expect("the field keeps its text")
             .to_owned();
         println!("kotoeri composed {composed:?}");
-        post::type_text("z");
+        within("the US layout after the commit", || {
+            input_source::current().filter(|id| id == US)
+        });
+        assert_eq!(inspector.value().as_deref(), Some(value.as_str()));
+        let code = post::letter_code('z').expect("invariant: z is on the US layout");
+        post::key_to(app.pid(), code, true, Modifiers::NONE);
+        post::key_to(app.pid(), code, false, Modifiers::NONE);
         inspector.await_value(
             "a Latin key typed after the commit, with nothing repeated before it",
             &format!("draft{composed}z"),

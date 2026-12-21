@@ -28,7 +28,11 @@ pub fn key(code: u16, down: bool, modifiers: Modifiers) {
 }
 
 pub fn key_to_self(code: u16, down: bool, modifiers: Modifiers) {
-    let pid = i32::try_from(std::process::id()).expect("invariant: macOS process IDs fit pid_t");
+    key_to(std::process::id(), code, down, modifiers);
+}
+
+pub fn key_to(pid: u32, code: u16, down: bool, modifiers: Modifiers) {
+    let pid = i32::try_from(pid).expect("invariant: macOS process IDs fit pid_t");
     CGEvent::post_to_pid(pid, Some(&key_event(code, down, modifiers)));
 }
 

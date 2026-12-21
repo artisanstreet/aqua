@@ -205,7 +205,8 @@ thread_local! {
 }
 
 #[derive(Clone, Copy)]
-pub struct BrowserFont {
+pub struct BrowserFont<'a> {
+    pub families: &'a canvas::BrowserFamilies,
     pub family: Generic,
     pub size_px: f32,
     pub weight: u16,
@@ -220,16 +221,9 @@ pub struct BrowserMetrics {
     pub descent: f32,
 }
 
-impl BrowserFont {
+impl BrowserFont<'_> {
     fn css(self) -> String {
-        let family = match self.family {
-            Generic::SansSerif => "sans-serif",
-            Generic::Serif => "serif",
-            Generic::Monospace => "monospace",
-            Generic::Cursive => "cursive",
-            Generic::Fantasy => "fantasy",
-            Generic::Emoji => "emoji, sans-serif",
-        };
+        let family = self.families.css(self.family);
         let slant = if self.italic { "italic " } else { "" };
         let stretch = if self.stretch == Stretch::CONDENSED {
             "condensed "

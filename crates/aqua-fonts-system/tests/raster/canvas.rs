@@ -3,6 +3,7 @@ use aqua_fonts_system::raster::canvas::{
     BrowserGlyph, CanvasFrame, CanvasTexts, Graphemes,
 };
 use aqua_fonts_system::raster::{Ink, NativeBitmap, NativeGlyph};
+use aqua_fonts_system::{raster::canvas::BrowserFamilies, Generic};
 use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider};
 
@@ -220,4 +221,28 @@ fn fallback_preserves_color_emoji_and_tints_plain_text() {
         panic!("a color glyph must keep its own colors");
     };
     assert_eq!(color.data, [128, 64, 2, 128, 50, 80, 90, 255]);
+}
+
+#[test]
+fn browser_font_access_keeps_applicable_families_in_order_and_always_ends_with_a_generic() {
+    let fonts = BrowserFamilies::available(&[
+        "WenQuanYiZenHei".into(),
+        "DejaVuSans".into(),
+        "NotoColorEmoji".into(),
+        "Injected\", serif".into(),
+        "DejaVuSans".into(),
+    ]);
+    assert_eq!(
+        fonts.css(Generic::SansSerif),
+        "\"DejaVu Sans\", \"WenQuanYi Zen Hei\", sans-serif"
+    );
+    assert_eq!(
+        fonts.css(Generic::Emoji),
+        "\"Noto Color Emoji\", emoji, sans-serif"
+    );
+    assert_eq!(fonts.css(Generic::Monospace), "monospace");
+    assert_eq!(
+        BrowserFamilies::available(&[]).css(Generic::SansSerif),
+        "sans-serif"
+    );
 }

@@ -561,6 +561,8 @@ enum SystemFonts {
 pub struct FontManager {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub(crate) browser: crate::shape::browser::Fallback,
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    browser_wake: Option<Box<dyn Fn() + Send + Sync>>,
     database: FontDatabase,
     system_fonts: SystemFonts,
     revision: u64,
@@ -595,6 +597,8 @@ impl FontManager {
         Self {
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             browser: crate::shape::browser::Fallback::new(),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            browser_wake: None,
             database,
             system_fonts,
             revision: 0,
@@ -637,6 +641,10 @@ impl FontManager {
         self.sized_faces.clear();
         self.candidate_cache.clear();
         self.ranked_faces.clear();
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if let Some(wake) = &self.browser_wake {
+            wake();
+        }
     }
 
     pub fn trim_caches(&mut self) {
@@ -665,6 +673,21 @@ impl FontManager {
 
     pub fn font_revision(&self) -> u64 {
         self.revision
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn on_browser_font_change(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.browser_wake = Some(Box::new(wake));
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn set_browser_families(
+        &mut self,
+        families: aqua_fonts_system::raster::canvas::BrowserFamilies,
+    ) {
+        if self.browser.set_families(families) {
+            self.invalidate();
+        }
     }
 
     pub fn load_font_bytes(&mut self, data: Vec<u8>) {

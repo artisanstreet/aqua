@@ -12,6 +12,7 @@ use skrifa::raw::{FileRef, ReadError, TableProvider};
 use skrifa::{FontRef, MetadataProvider, Tag};
 
 use super::{Ink, NativeBitmap, NativeGlyph};
+use crate::Generic;
 
 const LUMINANCE_BANDS: u8 = 8;
 
@@ -394,4 +395,86 @@ pub fn transparent(mut rgba: Vec<u8>, frame: CanvasFrame) -> BrowserGlyph {
         }
     }
     BrowserGlyph::Color(bitmap(rgba))
+}
+
+const FAMILIES: &[(Generic, &str, &str)] = &[
+    (Generic::SansSerif, "SegoeUI", "Segoe UI"),
+    (Generic::SansSerif, "HelveticaNeue", "Helvetica Neue"),
+    (Generic::SansSerif, "NotoSans-Regular", "Noto Sans"),
+    (Generic::SansSerif, "DejaVuSans", "DejaVu Sans"),
+    (Generic::SansSerif, "LiberationSans", "Liberation Sans"),
+    (Generic::SansSerif, "ArialMT", "Arial"),
+    (Generic::SansSerif, "PingFangSC-Regular", "PingFang SC"),
+    (Generic::SansSerif, "MicrosoftYaHei", "Microsoft YaHei"),
+    (Generic::SansSerif, "YuGothic-Regular", "Yu Gothic"),
+    (Generic::SansSerif, "MalgunGothic", "Malgun Gothic"),
+    (
+        Generic::SansSerif,
+        "NotoSansCJKsc-Regular",
+        "Noto Sans CJK SC",
+    ),
+    (
+        Generic::SansSerif,
+        "NotoSansCJKjp-Regular",
+        "Noto Sans CJK JP",
+    ),
+    (
+        Generic::SansSerif,
+        "NotoSansCJKkr-Regular",
+        "Noto Sans CJK KR",
+    ),
+    (Generic::SansSerif, "WenQuanYiZenHei", "WenQuanYi Zen Hei"),
+    (Generic::Serif, "TimesNewRomanPSMT", "Times New Roman"),
+    (Generic::Serif, "NotoSerif-Regular", "Noto Serif"),
+    (Generic::Serif, "DejaVuSerif", "DejaVu Serif"),
+    (Generic::Serif, "LiberationSerif", "Liberation Serif"),
+    (Generic::Monospace, "CascadiaMono", "Cascadia Mono"),
+    (Generic::Monospace, "Menlo-Regular", "Menlo"),
+    (Generic::Monospace, "DejaVuSansMono", "DejaVu Sans Mono"),
+    (Generic::Monospace, "LiberationMono", "Liberation Mono"),
+    (Generic::Emoji, "AppleColorEmoji", "Apple Color Emoji"),
+    (Generic::Emoji, "SegoeUIEmoji", "Segoe UI Emoji"),
+    (Generic::Emoji, "NotoColorEmoji", "Noto Color Emoji"),
+];
+
+fn generic_name(family: Generic) -> &'static str {
+    match family {
+        Generic::SansSerif => "sans-serif",
+        Generic::Serif => "serif",
+        Generic::Monospace => "monospace",
+        Generic::Cursive => "cursive",
+        Generic::Fantasy => "fantasy",
+        Generic::Emoji => "emoji, sans-serif",
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub struct BrowserFamilies(HashMap<Generic, String>);
+
+impl BrowserFamilies {
+    pub fn postscript_names() -> impl Iterator<Item = &'static str> {
+        FAMILIES.iter().map(|(_, name, _)| *name)
+    }
+
+    pub fn available(names: &[String]) -> Self {
+        let mut preferred = HashMap::<Generic, String>::new();
+        for &(generic, name, family) in FAMILIES {
+            if names.iter().any(|local| local == name) {
+                let list = preferred.entry(generic).or_default();
+                list.push('"');
+                list.push_str(family);
+                list.push_str("\", ");
+            }
+        }
+        for (generic, list) in &mut preferred {
+            list.push_str(generic_name(*generic));
+        }
+        Self(preferred)
+    }
+
+    pub fn css(&self, generic: Generic) -> &str {
+        self.0
+            .get(&generic)
+            .map_or(generic_name(generic), String::as_str)
+    }
 }

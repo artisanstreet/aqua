@@ -4,6 +4,19 @@ const QUAD: &[u8] = include_bytes!("fixtures/quad.avif");
 const QUAD_ALPHA: &[u8] = include_bytes!("fixtures/quad-alpha.avif");
 const QUAD_DEEP: &[u8] = include_bytes!("fixtures/quad-444.avif");
 
+#[test]
+fn animated_avif_reports_dimensions_before_the_browser_allocates_a_frame() {
+    for bytes in [
+        include_bytes!("fixtures/loop-twice.avif").as_slice(),
+        include_bytes!("fixtures/motion-alpha.avif"),
+    ] {
+        let size = dimensions(bytes).unwrap();
+        let (_, mut frames) = aqua_avif::sequence(bytes, 1024, 10).unwrap();
+        let (first, _) = frames.next().unwrap().unwrap();
+        assert_eq!(size, (first.width, first.height));
+    }
+}
+
 fn pixel(image: &Rgba, x: u32, y: u32) -> [u8; 4] {
     let at = ((y * image.width + x) * 4) as usize;
     match &image.samples {

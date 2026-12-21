@@ -1,11 +1,13 @@
 use super::{DecodedImage, ImageAssetError, MediaError};
-use aqua_media::decode::animation::{stream::Stream, AnimationFrame};
+use aqua_media::decode::animation::AnimationFrame;
 use aqua_protocol::Instant;
 use std::sync::Arc;
 use std::time::Duration;
 
 type Frame = Result<AnimationFrame, MediaError>;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) use aqua_media::decode::animation::stream::Stream;
 #[cfg(not(target_arch = "wasm32"))]
 mod workers;
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,9 +17,15 @@ use workers::Source;
 #[cfg(target_arch = "wasm32")]
 mod ahead;
 #[cfg(target_arch = "wasm32")]
-pub(super) use ahead::Pool;
-#[cfg(target_arch = "wasm32")]
 use ahead::Source;
+#[cfg(target_arch = "wasm32")]
+pub(super) use ahead::{Pool, Stream};
+
+pub(super) fn stream(stream: aqua_media::decode::animation::stream::Stream) -> Arc<Stream> {
+    #[cfg(target_arch = "wasm32")]
+    let stream = Stream::Rust(stream);
+    Arc::new(stream)
+}
 
 pub(super) enum Taken {
     Pending,

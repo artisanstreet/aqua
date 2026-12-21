@@ -1,25 +1,75 @@
-use super::{Frame, ImageAssetError, Stream, Taken};
+use super::{DecodedImage, Frame, ImageAssetError, MediaError, Taken};
 use crate::mailbox::Wake;
+use aqua_media::decode::{animation, browser};
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use std::time::Duration;
+
+pub(in crate::images) enum Stream {
+    Rust(animation::stream::Stream),
+    Browser(browser::Stream),
+}
+
+impl Stream {
+    pub(in crate::images) fn bytes(&self) -> u64 {
+        match self {
+            Self::Rust(stream) => stream.bytes(),
+            Self::Browser(stream) => stream.bytes(),
+        }
+    }
+
+    pub(in crate::images) fn poster(&self) -> &Arc<DecodedImage> {
+        match self {
+            Self::Rust(stream) => stream.poster(),
+            Self::Browser(stream) => stream.poster(),
+        }
+    }
+
+    pub(super) fn delay(&self) -> Duration {
+        match self {
+            Self::Rust(stream) => stream.delay(),
+            Self::Browser(stream) => stream.delay(),
+        }
+    }
+}
+
+enum Frames {
+    Opening(Arc<Stream>),
+    Rust(Box<dyn Iterator<Item = Frame>>),
+    Browser(browser::Player),
+}
+
+impl Frames {
+    async fn next(&mut self) -> Result<Option<animation::AnimationFrame>, MediaError> {
+        if let Self::Opening(stream) = self {
+            *self = match stream.as_ref() {
+                Stream::Rust(stream) => Self::Rust(Box::new(stream.playback())),
+                Stream::Browser(stream) => Self::Browser(stream.playback().await?),
+            };
+        }
+        match self {
+            Self::Rust(frames) => frames.next().transpose(),
+            Self::Browser(player) => player.next_frame().await.transpose(),
+            Self::Opening(_) => {
+                unreachable!("invariant: playback was opened before requesting a frame")
+            }
+        }
+    }
+}
 
 enum Next {
     Decoding,
-    Ready(Frame),
+    Ready(animation::AnimationFrame, Frames),
+    Failed(MediaError),
     Finished,
-}
-
-struct Ahead {
-    frames: Box<dyn Iterator<Item = Frame>>,
-    next: Next,
 }
 
 #[derive(Default)]
 pub(in crate::images) struct Pool;
 
 pub(super) struct Source {
-    ahead: Rc<RefCell<Ahead>>,
+    next: Rc<RefCell<Next>>,
     wake: Wake,
 }
 
@@ -35,55 +85,55 @@ impl Pool {
             .clone()
             .expect("invariant: image assets have a wake callback");
         let source = Source {
-            ahead: Rc::new(RefCell::new(Ahead {
-                frames: Box::new(stream.playback()),
-                next: Next::Decoding,
-            })),
+            next: Rc::new(RefCell::new(Next::Decoding)),
             wake,
         };
-        source.advance();
+        source.advance(Frames::Opening(Arc::clone(stream)));
         Ok(source)
     }
 }
 
-async fn decode_next(ahead: Weak<RefCell<Ahead>>, wake: Wake) {
-    let yielded = aqua_media::decode::browser::yield_now().await;
-    let Some(ahead) = ahead.upgrade() else {
-        return;
+async fn decode_next(next: Weak<RefCell<Next>>, wake: Wake, mut frames: Frames) {
+    let result = match browser::yield_now().await {
+        Ok(()) if next.strong_count() == 0 => return,
+        Ok(()) => frames.next().await,
+        Err(error) => Err(error),
     };
-    {
-        let mut ahead = ahead.borrow_mut();
-        ahead.next = match yielded {
-            Ok(()) => ahead.frames.next().map_or(Next::Finished, Next::Ready),
-            Err(error) => Next::Ready(Err(error)),
+    if let Some(next) = next.upgrade() {
+        *next.borrow_mut() = match result {
+            Ok(Some(frame)) => Next::Ready(frame, frames),
+            Ok(None) => Next::Finished,
+            Err(error) => Next::Failed(error),
         };
+        wake();
     }
-    wake();
 }
 
 impl Source {
-    fn advance(&self) {
+    fn advance(&self, frames: Frames) {
         wasm_bindgen_futures::spawn_local(decode_next(
-            Rc::downgrade(&self.ahead),
+            Rc::downgrade(&self.next),
             Arc::clone(&self.wake),
+            frames,
         ));
     }
 
     pub(super) fn take(&self) -> Result<Taken, ImageAssetError> {
-        let taken = {
-            let mut ahead = self.ahead.borrow_mut();
-            match std::mem::replace(&mut ahead.next, Next::Decoding) {
-                Next::Ready(frame) => Taken::Frame(frame),
-                Next::Finished => {
-                    ahead.next = Next::Finished;
-                    Taken::Finished
-                }
-                Next::Decoding => Taken::Pending,
+        let next = self.next.replace(Next::Decoding);
+        Ok(match next {
+            Next::Ready(frame, frames) => {
+                self.advance(frames);
+                Taken::Frame(Ok(frame))
             }
-        };
-        if let Taken::Frame(Ok(_)) = taken {
-            self.advance();
-        }
-        Ok(taken)
+            Next::Failed(error) => {
+                self.next.replace(Next::Finished);
+                Taken::Frame(Err(error))
+            }
+            Next::Finished => {
+                self.next.replace(Next::Finished);
+                Taken::Finished
+            }
+            Next::Decoding => Taken::Pending,
+        })
     }
 }

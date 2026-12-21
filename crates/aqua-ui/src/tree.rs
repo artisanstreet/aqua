@@ -1017,51 +1017,64 @@ pub enum UiCommand {
     },
 }
 
-/// Cloneable command queue shared with reactive effects and the host.
-/// Effects capture a [`CommandSink`] (cheap clone) and push [`UiCommand`]s
-/// from subscription callbacks; the tree drains them at the next layout
-/// boundary. The `RefCell` guards only the queue, never the tree: `take()`
-/// moves commands out under a brief borrow and runs no user code, so a
-/// callback pushing during a drain lands in the fresh queue instead of
-/// reentering anything.
+#[derive(Debug)]
+enum QueuedCommand {
+    Interaction(Box<interaction::InteractionCommand>),
+    Property(crate::program::PropertyUpdate),
+    Other(Box<UiCommand>),
+}
+
+impl QueuedCommand {
+    fn into_command(self) -> UiCommand {
+        match self {
+            Self::Interaction(command) => UiCommand::Interaction(command),
+            Self::Property(update) => UiCommand::Property(update),
+            Self::Other(command) => *command,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct CommandSink {
-    queue: Rc<RefCell<Vec<UiCommand>>>,
+    queue: Rc<RefCell<Vec<QueuedCommand>>>,
     invalidation_counter: Rc<std::cell::Cell<u64>>,
 }
 
 impl CommandSink {
-    /// Create an empty sink.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            queue: Rc::new(RefCell::new(Vec::new())),
-            invalidation_counter: Rc::new(std::cell::Cell::new(0)),
-        }
+        Self::default()
     }
 
     pub fn invalidation_counter(&self) -> Rc<std::cell::Cell<u64>> {
         self.invalidation_counter.clone()
     }
 
-    /// Enqueue a command. Never blocks, never reenters.
     pub fn push(&self, cmd: UiCommand) {
-        self.queue.borrow_mut().push(cmd);
+        self.queue.borrow_mut().push(match cmd {
+            UiCommand::Interaction(command) => QueuedCommand::Interaction(command),
+            UiCommand::Property(update) => QueuedCommand::Property(update),
+            other => QueuedCommand::Other(Box::new(other)),
+        });
     }
 
-    /// Move all queued commands out, preserving order.
-    #[must_use]
-    pub fn take(&self) -> Vec<UiCommand> {
+    fn take_batch(&self) -> Vec<QueuedCommand> {
         std::mem::take(&mut *self.queue.borrow_mut())
     }
 
-    /// Pending command count (frame-budget diagnostics).
+    #[must_use]
+    pub fn take(&self) -> Vec<UiCommand> {
+        self.take_batch()
+            .into_iter()
+            .map(QueuedCommand::into_command)
+            .collect()
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.queue.borrow().len()
     }
 
-    /// Whether no commands are pending.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.queue.borrow().is_empty()
@@ -2840,17 +2853,13 @@ impl UiTree {
         self.sink.len()
     }
 
-    /// Apply every queued command in order, returning the count applied.
-    /// Commands naming removed nodes are dropped. Runs automatically at the
-    /// start of `compute_layout`; call directly in tests to observe effects
-    /// without laying out.
     pub fn drain_commands(&mut self) -> usize {
-        let mut queue = self.sink.take();
+        let mut queue = self.sink.take_batch();
         let mut count = 0;
         while !queue.is_empty() {
             count += queue.len();
             for cmd in queue {
-                match cmd {
+                match cmd.into_command() {
                     UiCommand::RefreshRegion { node, cause } => {
                         let _cause = self.update_log.enter(cause);
                         if let Some(mut region) = self.regions.remove(&node) {
@@ -2981,7 +2990,7 @@ impl UiTree {
                     }
                 }
             }
-            queue = self.sink.take();
+            queue = self.sink.take_batch();
         }
         count
     }

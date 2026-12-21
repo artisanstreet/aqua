@@ -520,27 +520,12 @@ impl Adapter {
         }
     }
 
-    /// Handle the `WM_GETOBJECT` window message. The accessibility tree
-    /// is lazily initialized if necessary using the provided
-    /// [`ActivationHandler`] implementation.
-    ///
-    /// This returns an `Option` so the caller can pass the message
-    /// to `DefWindowProc` if AccessKit decides not to handle it.
-    /// The optional value is an `Into<LRESULT>` rather than simply an `LRESULT`
-    /// so the necessary call to UIA, which may lead to a nested `WM_GETOBJECT`
-    /// message, can be done outside of any lock that the caller might hold
-    /// on the `Adapter` or window state, while still abstracting away
-    /// the details of that call to UIA.
     pub fn handle_wm_getobject<H: ActivationHandler + ?Sized>(
         &mut self,
         wparam: WPARAM,
         lparam: LPARAM,
         activation_handler: &mut H,
-    ) -> Option<impl Into<LRESULT> + use<H>> {
-        // Don't bother with MSAA object IDs that are asking for something other
-        // than the client area of the window. DefWindowProc can handle those.
-        // First, cast the lparam to i32, to handle inconsistent conversion
-        // behavior in senders.
+    ) -> Option<impl Into<LRESULT> + AsRef<IRawElementProviderSimple> + use<H>> {
         let objid = normalize_objid(lparam);
         if objid < 0 && objid != UiaRootObjectId && objid != OBJID_CLIENT.0 {
             return None;
@@ -617,6 +602,12 @@ struct WmGetObjectResult {
     wparam: WPARAM,
     lparam: LPARAM,
     el: IRawElementProviderSimple,
+}
+
+impl AsRef<IRawElementProviderSimple> for WmGetObjectResult {
+    fn as_ref(&self) -> &IRawElementProviderSimple {
+        &self.el
+    }
 }
 
 impl From<WmGetObjectResult> for LRESULT {

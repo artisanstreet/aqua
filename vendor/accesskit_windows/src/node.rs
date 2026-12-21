@@ -35,6 +35,8 @@ use crate::{
     util::*,
 };
 
+mod table;
+
 const RUNTIME_ID_SIZE: usize = 5;
 
 fn runtime_id_from_node_id(id: FullNodeId) -> [i32; RUNTIME_ID_SIZE] {
@@ -795,6 +797,10 @@ fn enqueue_property_change(
     IInvokeProvider,
     IValueProvider,
     IRangeValueProvider,
+    IGridProvider,
+    IGridItemProvider,
+    ITableProvider,
+    ITableItemProvider,
     IScrollItemProvider,
     ISelectionItemProvider,
     ISelectionProvider,
@@ -1365,6 +1371,43 @@ patterns! {
             self.do_action(|| {
                 (Action::SetValue, Some(ActionData::NumericValue(value)))
             })
+        }
+    )),
+    (UIA_GridPatternId, IGridProvider, IGridProvider_Impl, is_grid, (
+        (UIA_GridRowCountPropertyId, RowCount, row_count, i32),
+        (UIA_GridColumnCountPropertyId, ColumnCount, column_count, i32)
+    ), (
+        fn GetItem(&self, row: i32, column: i32) -> Result<IRawElementProviderSimple> {
+            self.grid_item(row, column)
+        }
+    )),
+    (UIA_GridItemPatternId, IGridItemProvider, IGridItemProvider_Impl, is_grid_item, (
+        (UIA_GridItemRowPropertyId, Row, row_index, i32),
+        (UIA_GridItemColumnPropertyId, Column, column_index, i32),
+        (UIA_GridItemRowSpanPropertyId, RowSpan, row_span, i32),
+        (UIA_GridItemColumnSpanPropertyId, ColumnSpan, column_span, i32)
+    ), (
+        fn ContainingGrid(&self) -> Result<IRawElementProviderSimple> {
+            self.containing_grid()
+        }
+    )),
+    (UIA_TablePatternId, ITableProvider, ITableProvider_Impl, is_grid, (), (
+        fn GetRowHeaders(&self) -> Result<*mut SAFEARRAY> {
+            self.table_headers(table::Axis::Row)
+        },
+        fn GetColumnHeaders(&self) -> Result<*mut SAFEARRAY> {
+            self.table_headers(table::Axis::Column)
+        },
+        fn RowOrColumnMajor(&self) -> Result<RowOrColumnMajor> {
+            Ok(RowOrColumnMajor_RowMajor)
+        }
+    )),
+    (UIA_TableItemPatternId, ITableItemProvider, ITableItemProvider_Impl, is_grid_item, (), (
+        fn GetRowHeaderItems(&self) -> Result<*mut SAFEARRAY> {
+            self.table_headers(table::Axis::Row)
+        },
+        fn GetColumnHeaderItems(&self) -> Result<*mut SAFEARRAY> {
+            self.table_headers(table::Axis::Column)
         }
     )),
     (UIA_ScrollItemPatternId, IScrollItemProvider, IScrollItemProvider_Impl, is_scroll_item_pattern_supported, (), (

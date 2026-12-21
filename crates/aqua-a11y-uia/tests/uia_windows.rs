@@ -7,26 +7,29 @@ use std::time::{Duration, Instant};
 
 use std::cell::{Cell, RefCell};
 
-use aqua_a11y_uia::{Connection, UiaAdapter, UiaRouter};
+use aqua_a11y_uia::{
+    A11yBridge, BridgeActionHandler, BridgeActivationHandler, Connection, UiaAdapter, UiaRouter,
+};
 use aqua_core::NumericRangeSemantics;
 use aqua_core::{NodeId, RawId, Rect, Role, SemanticNode};
 use aqua_protocol::{
     A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yText, A11yTextRun,
     AccessTreeUpdate,
 };
-use windows::core::w;
+use windows::core::{w, Interface, BSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationRangeValuePattern, IUIAutomationTextPattern, IUIAutomationTextRange,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, ToggleState_Off, ToggleState_On,
-    TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
-    UIA_LevelPropertyId, UIA_RangeValuePatternId, UIA_TextControlTypeId, UIA_TextPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId, UiaRootObjectId,
+    CUIAutomation8, IRawElementProviderSimple, IUIAutomation, IUIAutomationElement,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationTextPattern,
+    IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    ToggleState_Off, ToggleState_On, TreeScope_Descendants, UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_InvokePatternId, UIA_LevelPropertyId, UIA_RangeValuePatternId,
+    UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
@@ -144,6 +147,112 @@ fn tree(version: usize) -> AccessTreeUpdate {
             locked,
             heading,
         ],
+    }
+}
+
+fn provider(
+    nodes: Vec<A11yNode>,
+) -> (
+    accesskit_windows::Adapter,
+    Arc<A11yBridge>,
+    IRawElementProviderSimple,
+) {
+    let bridge = A11yBridge::new(Arc::new(|| {}));
+    let root = nodes[0].semantic.node;
+    let initial = AccessTreeUpdate {
+        root,
+        focus: root,
+        nodes,
+    };
+    assert!(bridge.snapshot(&initial).is_none());
+    let mut adapter = accesskit_windows::Adapter::new(
+        HWND::default(),
+        true,
+        BridgeActionHandler::new(bridge.clone()),
+    );
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    let result = adapter
+        .handle_wm_getobject(WPARAM(0), LPARAM(UiaRootObjectId as isize), &mut activation)
+        .unwrap();
+    (adapter, bridge, result.as_ref().clone())
+}
+
+fn header_name(array: *mut windows::Win32::System::Com::SAFEARRAY) -> String {
+    use windows::core::IUnknown;
+    use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound};
+    use windows::Win32::UI::Accessibility::UIA_NamePropertyId;
+    unsafe {
+        assert_eq!(SafeArrayGetUBound(array, 1).unwrap(), 0);
+        let mut header: Option<IUnknown> = None;
+        SafeArrayGetElement(array, &0, std::ptr::from_mut(&mut header).cast()).unwrap();
+        SafeArrayDestroy(array).unwrap();
+        let header: IRawElementProviderSimple = header.unwrap().cast().unwrap();
+        let name = header.GetPropertyValue(UIA_NamePropertyId).unwrap();
+        BSTR::try_from(&name).unwrap().to_string()
+    }
+}
+
+#[test]
+fn uia_provider_navigates_a_virtual_table_by_logical_coordinates_and_headers() {
+    use windows::Win32::UI::Accessibility::{
+        IGridItemProvider, IGridProvider, ITableItemProvider, ITableProvider,
+        UIA_GridItemPatternId, UIA_GridPatternId, UIA_TableItemPatternId, UIA_TablePatternId,
+    };
+    let rows = [
+        (0, Role::Table, "People", vec![id(1), id(2)], None, None),
+        (1, Role::ColumnHeader, "Name", vec![], None, Some(1)),
+        (2, Role::Row, "Person", vec![id(3)], Some(7), None),
+        (3, Role::Cell, "Ada", vec![], Some(7), Some(1)),
+    ];
+    let nodes = rows
+        .into_iter()
+        .map(|(index, role, name, children, row_index, column_index)| {
+            let mut node = item(index, role, name, children);
+            node.semantic.collection = Some(aqua_core::CollectionSemantics {
+                row_count: Some(42),
+                column_count: Some(2),
+                row_index,
+                column_index,
+                ..Default::default()
+            });
+            node
+        })
+        .collect();
+    let (_adapter, _bridge, root) = provider(nodes);
+    unsafe {
+        let grid: IGridProvider = root
+            .GetPatternProvider(UIA_GridPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(grid.RowCount().unwrap(), 42);
+        assert_eq!(grid.ColumnCount().unwrap(), 2);
+        assert!(grid.GetItem(-1, 1).is_err());
+        assert!(grid.GetItem(42, 1).is_err());
+        assert!(grid.GetItem(0, 1).is_err());
+        let cell = grid.GetItem(7, 1).unwrap();
+        let position: IGridItemProvider = cell
+            .GetPatternProvider(UIA_GridItemPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(position.ContainingGrid().unwrap(), root);
+        assert_eq!(position.Row().unwrap(), 7);
+        assert_eq!(position.Column().unwrap(), 1);
+        assert_eq!(position.RowSpan().unwrap(), 1);
+        assert_eq!(position.ColumnSpan().unwrap(), 1);
+        let table: ITableProvider = root
+            .GetPatternProvider(UIA_TablePatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        let entry: ITableItemProvider = cell
+            .GetPatternProvider(UIA_TableItemPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(header_name(table.GetColumnHeaders().unwrap()), "Name");
+        assert_eq!(header_name(entry.GetColumnHeaderItems().unwrap()), "Name");
     }
 }
 

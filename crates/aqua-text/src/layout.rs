@@ -287,7 +287,7 @@ fn finish_paragraph_into(
             let run = &paragraph.runs[cluster.run()];
             let Some(entry) = &run.entry else { continue };
             let glyph = &run.glyphs[placed_glyph.glyph];
-            if glyph.glyph_id == 3 && entry.is_emoji() {
+            if glyph.glyph_id == 3 && entry.is_emoji {
                 continue;
             }
             let (src_start, src_end) =
@@ -298,11 +298,11 @@ fn finish_paragraph_into(
                 display_byte_end: cluster.end(),
                 src_byte_start: src_start,
                 src_byte_end: src_end,
-                font_id: entry.id(),
-                font_weight: entry.weight(),
-                font_stretch: entry.stretch(),
-                synthetic_italic: entry.fake_italic(),
-                font_optical_size: entry.optical_size(),
+                font_id: entry.id,
+                font_weight: entry.weight,
+                font_stretch: entry.stretch,
+                synthetic_italic: entry.fake_italic,
+                font_optical_size: entry.optical_size,
                 glyph_id: glyph.glyph_id,
                 font_size_px: run.size_px,
                 x: offset + placed_glyph.x,
@@ -315,7 +315,7 @@ fn finish_paragraph_into(
                 color_hsla,
                 source_color_hsla,
                 font_max_width: needs_background_metrics
-                    .then(|| entry.max_width_em() * run.size_px)
+                    .then_some(entry.max_width_em * run.size_px)
                     .filter(|width| *width > 0.0),
             });
         }
@@ -438,8 +438,8 @@ fn line_metrics(paragraph: &ShapedParagraph, range: &std::ops::Range<usize>) -> 
         let run = &paragraph.runs[cluster.run()];
         height = height.max(run.line_height);
         if let Some(entry) = &run.entry {
-            ascent = ascent.max(entry.ascent_em() * run.size_px);
-            descent = descent.max(entry.descent_em() * run.size_px);
+            ascent = ascent.max(entry.ascent_em * run.size_px);
+            descent = descent.max(entry.descent_em * run.size_px);
         }
     }
     (height, ascent, descent)

@@ -20,6 +20,7 @@ use aqua_portal::notifications::NotificationCenter;
 #[cfg(windows)]
 use aqua_shell_win32::notifications::NotificationCenter;
 
+use crate::desktop::DesktopFailure;
 use crate::native::platform::shell;
 use crate::{Appearance, ResolvedConfig};
 
@@ -216,6 +217,8 @@ pub struct Platform {
     #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     notifications: Stored<Notifications>,
     dialogs: Stored<Rc<RefCell<Dialogs>>>,
+    failure: ReadSignal<Option<DesktopFailure>>,
+    set_failure: WriteSignal<Option<DesktopFailure>>,
 }
 
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
@@ -361,6 +364,12 @@ impl Platform {
     ) -> Result<(), shell::open::OpenError> {
         target?.execute()
     }
+    pub fn failure(self) -> ReadSignal<Option<DesktopFailure>> {
+        self.failure
+    }
+    pub(crate) fn failed(self, failure: DesktopFailure) {
+        self.set_failure.set(Some(failure));
+    }
     pub(crate) fn bind(self, sender: crate::mailbox::Sender<()>) {
         self.dialogs.get().borrow_mut().wake = Some(sender);
     }
@@ -432,6 +441,7 @@ pub(crate) fn install(
         .as_ref()
         .ok_or(NotificationError::InvalidIdentity)
         .and_then(|id| AppIdentity::new(id.as_str(), &config.runtime.window.title));
+    let (failure, set_failure) = scope.signal(None);
     let platform = Platform {
         preferences: Preferences {
             appearance,
@@ -457,6 +467,8 @@ pub(crate) fn install(
             center: None,
         }),
         dialogs: scope.stored(Rc::new(RefCell::new(Dialogs::default()))),
+        failure,
+        set_failure,
     };
     let backdrop = match config.material.resolved() {
         WindowMaterial::Solid => ResolvedBackdrop::Solid(

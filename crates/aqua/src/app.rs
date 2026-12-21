@@ -643,6 +643,54 @@ mod tests {
     }
 
     #[test]
+    fn desktop_failures_reach_the_platform_signal_even_when_they_repeat() {
+        use crate::desktop::{DesktopFailure, DesktopRequest};
+        use crate::runtime::Application;
+        use aqua_protocol::window::{WindowError, WindowRequest};
+
+        let mut prepared = App::prepare(
+            Config::default().window(test_window()),
+            &OsPreferences::fallback(),
+            |_| hello_box("failures"),
+        )
+        .expect("prepare succeeds");
+        let failure = prepared
+            .ui
+            .scope()
+            .context::<crate::services::Platform>()
+            .expect("platform service installed")
+            .failure();
+        let id = prepared.aqua.alloc_id();
+        let mut managed = crate::images::ManagedUiApp::new(prepared.ui, prepared.images);
+        assert_eq!(failure.get(), None);
+
+        let request = DesktopRequest::Open {
+            target: "https://example.com".into(),
+        };
+        managed.on_desktop_failure(&DesktopFailure::new(request.clone(), "no browser"));
+        let first = failure.get().expect("the failure is published");
+        assert_eq!(
+            (&first.request, first.reason.as_str()),
+            (&request, "no browser")
+        );
+        managed.on_desktop_failure(&DesktopFailure::new(request, "no browser"));
+        assert_ne!(
+            failure.get(),
+            Some(first),
+            "the same failure twice is two failures"
+        );
+
+        managed.on_window_request_error(
+            &WindowRequest::SetBadge(id, None),
+            &WindowError::Native("no session bus".into()),
+        );
+        assert_eq!(
+            failure.get().map(|failure| failure.request),
+            Some(DesktopRequest::Badge)
+        );
+    }
+
+    #[test]
     fn preferences_changed_updates_signals_text_scale_and_motion_policy() {
         use aqua_protocol::prefs::{PreferenceSource, TextScale};
         use aqua_protocol::{ColorScheme, LogicalSize, ObservedWindowState, WindowEvent};
@@ -718,7 +766,10 @@ mod tests {
             prefs_handle.forced_palette().get(),
             aqua_core::Reading::Reported(palette)
         );
-        assert_eq!(prefs_handle.accent().get(), aqua_core::Reading::Reported(accent));
+        assert_eq!(
+            prefs_handle.accent().get(),
+            aqua_core::Reading::Reported(accent)
+        );
         assert!(prefs_handle.reduce_motion().get());
         assert_eq!(prefs_handle.text_scale().get().percent(), 200);
         assert_eq!(prefs_handle.appearance().get(), crate::Appearance::Dark);

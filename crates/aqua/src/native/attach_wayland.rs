@@ -7,12 +7,14 @@ use aqua_core::{ClickSettings, Oklch};
 use aqua_graph::Extent;
 use aqua_ime_wayland::WaylandIme;
 use aqua_protocol::prefs::{DesktopText, SystemPrefs};
-use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions};
+use aqua_protocol::window::WindowError;
+use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions, WindowRequest};
 use aqua_shell::AppId;
 
 use super::gpu;
 use super::inspector::HostInspector;
 use super::looping::Host;
+use super::platform::shell::failures::{self, Failure};
 use super::platform::shell::{prefs, Window};
 use super::window_wayland::{AtspiSink, Badge, TitleText, WaylandWindow};
 use crate::inbox::AquaUserEvent;
@@ -54,6 +56,22 @@ impl<A: Application + 'static> Host<A> {
             window,
             badge: self.desktop.badge.clone(),
         })
+    }
+
+    pub(super) fn report_failures(&mut self) {
+        for failure in failures::take() {
+            match failure {
+                Failure::Desktop(failure) => self.app.on_desktop_failure(&failure),
+                Failure::Badge {
+                    window,
+                    badge,
+                    error,
+                } => self.app.on_window_request_error(
+                    &WindowRequest::SetBadge(window, badge),
+                    &WindowError::Native(error.to_string()),
+                ),
+            }
+        }
     }
 
     pub(super) fn attach(

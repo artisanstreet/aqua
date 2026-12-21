@@ -1,5 +1,6 @@
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aqua_a11y_atspi::{AtspiAdapter, Connection};
 use aqua_core::{ClickSettings, CursorIcon, Rect};
@@ -7,20 +8,26 @@ use aqua_portal::taskbar::Launcher;
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
 use aqua_protocol::window::WindowError;
-use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowRequest};
+use aqua_protocol::{
+    A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowId, WindowRequest,
+};
 use aqua_shell::AppId;
 use aqua_shell_wayland::{TitleMask, TitleRaster, Unsupported, Window};
 use aqua_text::raster::{place_glyph, GlyphImage, Rasterizer};
 use aqua_text::{FontFamily, FontWeight, SharedFonts, TextLayout, TextStyle, WrapMode};
 use aqua_transport::Inspector;
 
+use super::platform::shell::failures::{self, Failure};
 use super::platform::shell::prefs;
 use crate::native_window::NativeWindow;
 use crate::runtime::AccessSink;
 
+type AskedBadge = (WindowId, Option<TaskbarBadge>);
+
 pub struct Badge {
     app_id: Option<AppId>,
     launcher: OnceCell<Result<Launcher, BadgeError>>,
+    latest: Arc<Mutex<Option<AskedBadge>>>,
 }
 
 impl Badge {
@@ -28,17 +35,30 @@ impl Badge {
         Rc::new(Badge {
             app_id,
             launcher: OnceCell::new(),
+            latest: Arc::default(),
         })
     }
 
-    fn set(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {
+    fn set(&self, window: WindowId, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {
         if self.app_id.is_none() {
             return Err(BadgeError::Unsupported);
         }
-        match self
-            .launcher
-            .get_or_init(|| Launcher::new(self.app_id.clone()))
-        {
+        *self.latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((window, badge));
+        let latest = self.latest.clone();
+        match self.launcher.get_or_init(|| {
+            Launcher::new(self.app_id.clone()).map(|launcher| {
+                launcher.on_failure(move |error| {
+                    let asked = *latest.lock().unwrap_or_else(PoisonError::into_inner);
+                    if let Some((window, badge)) = asked {
+                        failures::report(Failure::Badge {
+                            window,
+                            badge,
+                            error,
+                        });
+                    }
+                })
+            })
+        }) {
             Ok(launcher) => launcher.set_badge(badge),
             Err(error) => Err(error.clone()),
         }
@@ -255,7 +275,7 @@ impl NativeWindow for WaylandWindow {
     }
 
     fn set_badge(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {
-        self.badge.set(badge)
+        self.badge.set(self.window.id(), badge)
     }
 
     fn destroy(&self) {

@@ -161,3 +161,16 @@ fn badge_update_on_unreachable_bus_does_not_block_the_caller_thread() {
         "set_badge blocked on an unreachable bus for {elapsed:?}"
     );
 }
+
+#[test]
+fn a_badge_the_bus_never_carries_reports_its_failure() {
+    let bus = aqua_portal::Bus::connect("unix:path=/nonexistent/aqua-bus").unwrap();
+    let (failed, failure) = std::sync::mpsc::channel();
+    let launcher = Launcher::on(bus, Some(AppId::new("com.artisanstreet.Editor").unwrap()))
+        .on_failure(move |error| failed.send(error).unwrap());
+    launcher.set_badge(Some(badge(3))).unwrap();
+    assert!(matches!(
+        failure.recv_timeout(support::WAIT),
+        Ok(BadgeError::Native(_))
+    ));
+}

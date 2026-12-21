@@ -4,6 +4,8 @@ pub use aqua_shell::fallback::icon;
 
 #[path = "wayland/dialogs.rs"]
 pub mod dialogs;
+#[path = "wayland/failures.rs"]
+pub mod failures;
 #[path = "wayland/open.rs"]
 pub mod open;
 #[path = "wayland/prefs.rs"]

@@ -56,6 +56,10 @@ impl Waker {
         Self { _private: () }
     }
 
+    pub fn current() -> Self {
+        Self::new()
+    }
+
     pub fn wake(&self) {
         if WAKE_PENDING.swap(true, Ordering::AcqRel) {
             return;

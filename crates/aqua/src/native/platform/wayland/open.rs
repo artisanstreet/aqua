@@ -3,6 +3,9 @@ use std::path::Path;
 pub use aqua_portal::open::{OpenError, Origin};
 use aqua_shell_wayland::Window;
 
+use super::failures::{report, Failure};
+use crate::desktop::{DesktopFailure, DesktopRequest};
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenTarget(aqua_portal::open::OpenTarget);
 
@@ -22,9 +25,15 @@ impl OpenTarget {
     pub fn execute(&self) -> Result<(), OpenError> {
         let bus =
             aqua_portal::Bus::session().map_err(|error| OpenError::Desktop(error.to_string()))?;
+        let request = DesktopRequest::Open {
+            target: self.0.describe(),
+        };
         self.0.dispatch(&bus, &origin(), |result| {
             if let Err(error) = result {
-                eprintln!("aqua: open target failed: {error}");
+                report(Failure::Desktop(DesktopFailure::new(
+                    request,
+                    error.to_string(),
+                )));
             }
         })
     }

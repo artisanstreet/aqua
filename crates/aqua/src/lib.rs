@@ -45,6 +45,7 @@ host_module!(profile);
 host_module!(render);
 host_module!(runtime);
 host_module!(zoom);
+pub(crate) mod desktop;
 mod services;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -180,6 +181,7 @@ pub mod input {
 }
 
 pub mod platform {
+    pub use crate::desktop::{DesktopFailure, DesktopRequest};
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     #[cfg(target_os = "ios")]
     pub use crate::native::platform::shell::{device, passkeys, web_sign_in};

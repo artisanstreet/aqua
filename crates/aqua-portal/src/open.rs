@@ -4,14 +4,20 @@ use std::path::Path;
 use std::time::Duration;
 
 use aqua_shell::open::{Destination, ExternalTarget};
-use zbus::zvariant::{Fd, OwnedObjectPath, Value};
+use futures_lite::{future, StreamExt};
+use zbus::message::Type as MessageType;
+use zbus::zvariant::{Fd, OwnedObjectPath, OwnedValue, Value};
+use zbus::{MatchRule, MessageStream};
 
-use crate::bus::spawn;
+use crate::bus::{spawn, SignalStream};
 use crate::{Bus, Method, PortalError};
 
 pub use aqua_shell::open::OpenError;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+const ANSWER_LIMIT: Duration = Duration::from_secs(300);
+const REQUEST: &str = "org.freedesktop.portal.Request";
+const RESPONSE: &str = "Response";
 
 const fn open_uri(member: &'static str) -> Method {
     Method {
@@ -123,10 +129,16 @@ impl OpenTarget {
         origin: &Origin,
         timeout: Duration,
     ) -> Result<(), OpenError> {
+        let prepared = self.prepare()?;
         let (sender, receiver) = std::sync::mpsc::channel();
-        self.dispatch(bus, origin, move |result| {
-            let _ = sender.send(result);
-        })?;
+        let bus = bus.clone();
+        let origin = origin.clone();
+        spawn(async move {
+            let accepted = execute_async(&bus, prepared, &origin).await;
+            if sender.send(accepted.map(|_| ())).is_err() {
+                eprintln!("aqua: an open request was answered after its caller stopped waiting");
+            }
+        });
         receiver
             .recv_timeout(timeout)
             .map_err(|error| OpenError::Desktop(error.to_string()))?
@@ -143,6 +155,13 @@ impl OpenTarget {
                     .into();
                 Ok(Prepared::Reveal { file, uri })
             }
+        }
+    }
+
+    pub fn describe(&self) -> String {
+        match self.0.destination() {
+            Destination::Url(url) => url.as_str().to_owned(),
+            Destination::Path(path) | Destination::Reveal(path) => path.display().to_string(),
         }
     }
 
@@ -164,15 +183,85 @@ impl OpenTarget {
         let bus = bus.clone();
         let origin = origin.clone();
         spawn(async move {
+            let answers = answers(&bus).await;
             let result = execute_async(&bus, prepared, &origin).await;
             PENDING.fetch_sub(1, Ordering::Relaxed);
-            completion(result);
+            completion(match (result, answers) {
+                (Ok(Accepted::Asked(request)), Ok(answers)) => answer(answers, &request).await,
+                (Ok(Accepted::Asked(_)), Err(error)) => {
+                    eprintln!("aqua: cannot hear whether the desktop opened the target: {error}");
+                    Ok(())
+                }
+                (Ok(Accepted::Shown), _) => Ok(()),
+                (Err(error), _) => Err(error),
+            });
         });
         Ok(())
     }
 }
 
-async fn execute_async(bus: &Bus, prepared: Prepared, origin: &Origin) -> Result<(), OpenError> {
+enum Accepted {
+    Asked(OwnedObjectPath),
+    Shown,
+}
+
+async fn answers(bus: &Bus) -> Result<SignalStream, PortalError> {
+    let connection = bus.connection().await?;
+    let subscribe = |error: zbus::Error| PortalError::Subscribe {
+        interface: REQUEST,
+        member: RESPONSE,
+        reason: error.to_string(),
+    };
+    let rule = MatchRule::builder()
+        .msg_type(MessageType::Signal)
+        .interface(REQUEST)
+        .and_then(|rule| rule.member(RESPONSE))
+        .map_err(subscribe)?
+        .build();
+    let stream = MessageStream::for_match_rule(rule, &connection, None)
+        .await
+        .map_err(subscribe)?;
+    Ok(Box::pin(stream))
+}
+
+async fn answer(mut answers: SignalStream, request: &OwnedObjectPath) -> Result<(), OpenError> {
+    let response = async {
+        while let Some(message) = answers.next().await {
+            let Ok(message) = message else {
+                continue;
+            };
+            let ours = message
+                .header()
+                .path()
+                .is_some_and(|path| path.as_str() == request.as_str());
+            if !ours {
+                continue;
+            }
+            let body = message.body();
+            let (code, _) = body
+                .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                .map_err(|error| OpenError::Desktop(error.to_string()))?;
+            return match code {
+                0 | 1 => Ok(()),
+                _ => Err(OpenError::Desktop(
+                    "the desktop accepted the request but could not open the target".into(),
+                )),
+            };
+        }
+        Ok(())
+    };
+    future::or(response, async {
+        async_io::Timer::after(ANSWER_LIMIT).await;
+        Ok(())
+    })
+    .await
+}
+
+async fn execute_async(
+    bus: &Bus,
+    prepared: Prepared,
+    origin: &Origin,
+) -> Result<Accepted, OpenError> {
     let options = origin.options();
     let parent = origin.parent.as_str();
     let opened = match prepared {
@@ -201,14 +290,16 @@ async fn execute_async(bus: &Bus, prepared: Prepared, origin: &Origin) -> Result
                 )
                 .await
             {
-                Ok(_) => Ok(()),
-                Err(PortalError::Missing { .. }) => show_items(bus, &uri, origin).await,
+                Ok(request) => Ok(Accepted::Asked(request)),
+                Err(PortalError::Missing { .. }) => show_items(bus, &uri, origin)
+                    .await
+                    .map(|()| Accepted::Shown),
                 Err(error) => Err(desktop_error(error)),
             };
         }
     };
     match opened {
-        Ok(_) => Ok(()),
+        Ok(request) => Ok(Accepted::Asked(request)),
         Err(PortalError::Missing { .. }) => Err(OpenError::Unsupported(
             "the session bus has no org.freedesktop.portal.OpenURI",
         )),

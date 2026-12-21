@@ -8,6 +8,7 @@ use aqua_protocol::{A11yActionRequest, AquaWindowId, ObservedWindowState, Window
 use aqua_protocol::{FrameReason, Instant};
 use aqua_runtime::Runtime;
 
+use crate::desktop::{DesktopFailure, DesktopRequest};
 use crate::{
     mailbox::Mailbox,
     runtime::{AppCtx, Application, ExternalFrame},
@@ -826,6 +827,26 @@ impl Application for ManagedUiApp {
             return;
         }
         self.ui.on_dialog(ctx, id, request, outcome);
+    }
+    fn on_desktop_failure(&mut self, failure: &DesktopFailure) {
+        if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+            platform.failed(failure.clone());
+        }
+    }
+    fn on_window_request_error(
+        &mut self,
+        request: &aqua_protocol::WindowRequest,
+        error: &aqua_protocol::window::WindowError,
+    ) {
+        match request {
+            aqua_protocol::WindowRequest::SetBadge(..) => {
+                self.on_desktop_failure(&DesktopFailure::new(
+                    DesktopRequest::Badge,
+                    error.to_string(),
+                ));
+            }
+            _ => self.ui.on_window_request_error(request, error),
+        }
     }
     fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent) {
         let key = self.key_of(id);

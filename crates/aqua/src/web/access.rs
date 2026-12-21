@@ -157,6 +157,7 @@ struct Mirror {
     document: Document,
     host: HtmlElement,
     canvas: HtmlCanvasElement,
+    frame: HtmlElement,
     layer: HtmlElement,
     polite_announcer: AnnouncerChannel,
     assertive_announcer: AnnouncerChannel,
@@ -199,18 +200,24 @@ impl DomMirror {
         parent.insert_before(&host, Some(canvas.as_ref()))?;
         host.append_child(canvas.as_ref())?;
 
+        let frame: HtmlElement = document.create_element("div")?.unchecked_into();
+        frame.set_attribute(
+            "style",
+            "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:1",
+        )?;
         let layer: HtmlElement = document.create_element("div")?.unchecked_into();
         layer.set_attribute("data-aqua-mirror", "")?;
         layer.set_attribute(
             "style",
-            "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;color:transparent;-webkit-text-fill-color:transparent;contain:strict;z-index:1",
+            "position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;color:transparent;-webkit-text-fill-color:transparent;contain:strict",
         )?;
 
         let polite_announcer = AnnouncerChannel::new(&document, "polite", "status", "polite")?;
         let assertive_announcer =
             AnnouncerChannel::new(&document, "assertive", "alert", "assertive")?;
 
-        host.append_child(&layer)?;
+        frame.append_child(&layer)?;
+        host.append_child(&frame)?;
         host.append_child(&polite_announcer.container)?;
         host.append_child(&assertive_announcer.container)?;
 
@@ -436,6 +443,7 @@ impl DomMirror {
             document,
             host,
             canvas: canvas.clone(),
+            frame,
             layer,
             polite_announcer,
             assertive_announcer,
@@ -621,7 +629,7 @@ impl Drop for Mirror {
         if let Some(parent) = self.host.parent_node() {
             let _ = parent.insert_before(self.canvas.as_ref(), Some(self.host.as_ref()));
         }
-        self.layer.remove();
+        self.frame.remove();
         self.polite_announcer.remove();
         self.assertive_announcer.remove();
         self.host.remove();
@@ -662,9 +670,17 @@ impl Mirror {
         }
         let LayerPlacement { canvas, pixels } = placement;
         let (x, y) = client_scale(LogicalSize::new(canvas.width, canvas.height), pixels);
+        let frame = self.frame.get_bounding_client_rect();
+        if frame.width() <= 0.0 || frame.height() <= 0.0 {
+            self.placed = None;
+            return Ok(placement);
+        }
+        let left = (canvas.left - frame.left()) / frame.width();
+        let top = (canvas.top - frame.top()) / frame.height();
+        let (x, y) = (x / frame.width(), y / frame.height());
         let style = self.layer.style();
-        style.set_property("left", &px(canvas.left))?;
-        style.set_property("top", &px(canvas.top))?;
+        style.set_property("left", &px(left))?;
+        style.set_property("top", &px(top))?;
         style.set_property("width", &px(f64::from(pixels.width)))?;
         style.set_property("height", &px(f64::from(pixels.height)))?;
         style.set_property("transform-origin", "0 0")?;

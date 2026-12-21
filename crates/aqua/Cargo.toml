@@ -160,3 +160,8 @@ harness = false
 [[test]]
 name = "host_popups"
 harness = false
+
+[[test]]
+name = "web-fields"
+path = "tests/web/fields.rs"
+required-features = ["testing"]

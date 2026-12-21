@@ -330,6 +330,7 @@ fn resolved_layout_style(layout: &LayoutStyle) -> Style {
         .justify(layout.justify)
         .align_content(layout.align_content)
         .flex_basis(layout.flex_basis)
+        .order(layout.order)
         .gap(layout.gap)
         .padding_insets(layout.padding)
         .margin_insets(layout.margin);

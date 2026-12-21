@@ -97,6 +97,7 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
             height: auto_length(s.max_height),
         },
         aspect_ratio: s.aspect_ratio,
+        order: s.order,
         flex_basis: dimension(s.flex_basis),
         flex_grow: s.flex_grow,
         flex_shrink: s.flex_shrink,

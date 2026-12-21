@@ -18,6 +18,7 @@ pub(crate) const NAMESPACES: &[&str] = &[
 
 const DEFAULT_DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+const KDE_DEFAULT_FONT_POINTS: f64 = 10.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Key {
@@ -35,6 +36,7 @@ pub(crate) enum Key {
     KdeAntialias,
     KdeHintStyle,
     KdeSubPixel,
+    KdeFont,
     Accent,
     KdeAccent,
 }
@@ -56,6 +58,7 @@ impl Key {
             ("org.kde.kdeglobals.General", "XftAntialias") => Some(Key::KdeAntialias),
             ("org.kde.kdeglobals.General", "XftHintStyle") => Some(Key::KdeHintStyle),
             ("org.kde.kdeglobals.General", "XftSubPixel") => Some(Key::KdeSubPixel),
+            ("org.kde.kdeglobals.General", "font") => Some(Key::KdeFont),
             ("org.kde.kdeglobals.General", "AccentColor") => Some(Key::KdeAccent),
             ("org.freedesktop.appearance", "accent-color") => Some(Key::Accent),
             _ => None,
@@ -152,6 +155,7 @@ pub(crate) struct Desktop {
     kde_antialias: Option<bool>,
     kde_subpixel: Option<KdeSubpixel>,
     hinting: Option<FontHinting>,
+    kde_text_scale: Option<TextScale>,
     accent: Option<Accent>,
     kde_accent: Option<Srgba8>,
 }
@@ -188,6 +192,12 @@ fn kde_accent(text: &str) -> Option<Srgba8> {
         }
         _ => None,
     }
+}
+
+fn kde_font_scale(description: &str) -> Option<TextScale> {
+    let points: f64 = description.split(',').nth(1)?.trim().parse().ok()?;
+    (points.is_finite() && points > 0.0)
+        .then(|| TextScale::from_percent((points / KDE_DEFAULT_FONT_POINTS * 100.0).round() as u32))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,6 +305,12 @@ impl Desktop {
                     None => self.kde_subpixel,
                 }
             }
+            Key::KdeFont => {
+                self.kde_text_scale = reading
+                    .word()
+                    .and_then(kde_font_scale)
+                    .or(self.kde_text_scale)
+            }
             Key::Accent => self.accent = reading.triple().map(portal_accent).or(self.accent),
             Key::KdeAccent => {
                 self.kde_accent = reading.word().and_then(kde_accent).or(self.kde_accent)
@@ -319,7 +335,10 @@ impl Desktop {
             high_contrast: either(self.contrast, self.high_contrast),
             forced_colors: ForcedColors::Unknown,
             accent: self.accent(),
-            text_scale: self.text_scale.unwrap_or(TextScale::NORMAL),
+            text_scale: self
+                .text_scale
+                .or(self.kde_text_scale)
+                .unwrap_or(TextScale::NORMAL),
             theme: self.scheme.unwrap_or(ColorScheme::Unknown),
             source: PreferenceSource::Portal,
         }

@@ -77,3 +77,24 @@ fn ctrl_word_deletion_and_undo_redo_route_to_editor() {
     assert!(press(&mut tree, Key::Char('y'), Modifiers::CONTROL));
     assert_eq!(editor(&tree, id).text(), "hello ");
 }
+
+#[test]
+fn replacing_editable_text_from_the_app_is_undone_with_the_keyboard() {
+    let mut tree = UiTree::new();
+    let id = tree.mount_spec(NodeSpec::new(
+        NodeKind::text(TextContent::editable("draft", false)),
+        LayoutStyle::default(),
+    ));
+    assert!(tree.set_focused(Some(id)));
+    tree.edit_text(id, |content| {
+        let TextBacking::Editable(editor) = &mut content.backing else {
+            panic!()
+        };
+        editor.set_caret(5);
+    });
+    assert!(tree.set_text(id, "final draft"));
+    assert_eq!(editor(&tree, id).selection(), Selection::caret_at(11));
+    assert!(press(&mut tree, Key::Char('z'), Modifiers::CONTROL));
+    assert_eq!(editor(&tree, id).text(), "draft");
+    assert_eq!(editor(&tree, id).selection(), Selection::caret_at(5));
+}

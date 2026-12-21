@@ -1387,7 +1387,11 @@ impl Runtime {
         };
         let editable = text.is_editable();
         let external_text_input = text.external_text_input;
-        let initial = unit.range_at(text.text(), byte);
+        let initial = unit.range_at(
+            text.text(),
+            byte,
+            aqua_text::navigation::WordBehavior::for_conventions(self.tree.editing_conventions()),
+        );
         let shift = self.interaction.modifiers.contains(Modifiers::SHIFT);
         let anchor_byte = match &text.backing {
             TextBacking::Editable(editor) if shift => editor.selection().anchor,
@@ -1830,7 +1834,11 @@ impl Runtime {
         let Some(NodeKind::Text(text)) = self.tree.get(node).map(|record| &record.kind) else {
             return;
         };
-        let range = gesture.unit.drag_range_at(text.text(), byte);
+        let range = gesture.unit.drag_range_at(
+            text.text(),
+            byte,
+            aqua_text::navigation::WordBehavior::for_conventions(self.tree.editing_conventions()),
+        );
         let source_focus = self.source_position(TextPosition { node, byte });
         let ordering = if let (Some(focus), Some(anchor)) = (source_focus, gesture.source_anchor) {
             self.interaction
@@ -2177,7 +2185,7 @@ impl VisualMotion {
             Motion::Paragraph => Some(Self::Paragraph),
             Motion::LineBoundary => Some(Self::LineBoundary),
             Motion::Page => Some(Self::Page),
-            Motion::Word | Motion::Document => None,
+            Motion::Word | Motion::ParagraphBoundary | Motion::Document => None,
         }
     }
 }

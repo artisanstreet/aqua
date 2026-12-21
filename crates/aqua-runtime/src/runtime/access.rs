@@ -123,11 +123,7 @@ impl Runtime {
         let mut word_starts = HashSet::from([0]);
         let mut word = 0;
         while word < source.len() {
-            let next = boundaries.next(
-                &source,
-                word,
-                aqua_text::navigation::WordBehavior::platform(),
-            );
+            let next = boundaries.next_start(&source, word);
             if next <= word {
                 break;
             }

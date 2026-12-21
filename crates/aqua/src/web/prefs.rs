@@ -10,7 +10,7 @@ use aqua_protocol::prefs::{
 use aqua_protocol::{ColorScheme, WindowEvent};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
-use web_sys::{Element, HtmlElement, EventTarget, MediaQueryListEvent, Window};
+use web_sys::{Element, EventTarget, HtmlElement, MediaQueryListEvent, Window};
 
 use super::{text_scale, Listener, State};
 use crate::Application;
@@ -237,7 +237,9 @@ pub(super) fn watch_root_font<A: Application + 'static>(
     let weak = Rc::downgrade(state);
     let resized: Closure<dyn FnMut()> = Closure::new(move || {
         if let Some(state) = weak.upgrade() {
-            sync_preferences(&mut state.borrow_mut());
+            let mut state = state.borrow_mut();
+            sync_preferences(&mut state);
+            state.reschedule();
         }
     });
     let observer = ResizeObserver::new(&resized)?;

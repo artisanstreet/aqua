@@ -19,6 +19,36 @@ pub struct Transients {
 }
 
 impl Transients {
+    pub fn release(&mut self) {
+        self.free.clear();
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.free
+            .iter()
+            .map(|((extent, format), images)| {
+                let bytes = format
+                    .block_copy_size(None)
+                    .expect("invariant: transient textures have one copyable color plane");
+                u64::from(extent.width)
+                    * u64::from(extent.height)
+                    * u64::from(bytes)
+                    * images.len() as u64
+            })
+            .sum()
+    }
+
+    pub fn remove_idle(&mut self) -> bool {
+        let mut evicted = false;
+        self.free.retain(|_, list| {
+            let count = list.len();
+            list.retain(|pooled| pooled.idle == 0);
+            evicted |= count != list.len();
+            !list.is_empty()
+        });
+        evicted
+    }
+
     pub fn lease(
         &mut self,
         device: &wgpu::Device,

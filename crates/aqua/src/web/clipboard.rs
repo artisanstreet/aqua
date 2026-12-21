@@ -394,6 +394,7 @@ impl Pasted {
 fn deliver<A: Application>(state: &mut State<A>, contents: ClipboardContents, origin: Origin) {
     let previous = with_board(|board| std::mem::replace(&mut board.known, contents));
     press(state, 'v');
+    state.reschedule();
     match origin {
         Origin::Clipboard => {}
         Origin::Drop => with_board(|board| board.known = previous),

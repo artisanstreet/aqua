@@ -79,6 +79,7 @@ async fn a_lost_device_is_replaced_and_every_surface_renders_again() {
         .expect("create an offscreen surface");
     assert_renders(&mut gpu, offscreen, &case).await;
 
+    let submissions = gpu.submissions();
     gpu.inject_device_loss();
     assert_eq!(gpu.device_event().await, DeviceEvent::Lost);
     assert!(matches!(
@@ -86,9 +87,11 @@ async fn a_lost_device_is_replaced_and_every_surface_renders_again() {
         Err(GpuError::DeviceFailure(_))
     ));
     assert_eq!(gpu.device_event().await, DeviceEvent::Replaced);
+    assert!(submissions.needs_repaint());
 
     let report = gpu.recover().expect("recover onto the replacement device");
     assert_eq!(report.rebuilt_surfaces, 2);
+    assert!(!submissions.needs_repaint());
     assert_renders(&mut gpu, shown, &case).await;
     gpu.present(shown, PresentHint::Vsync)
         .expect("present the canvas on the replacement device");

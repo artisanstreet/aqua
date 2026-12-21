@@ -254,6 +254,11 @@ where
         self.last_error.as_deref()
     }
 
+    #[must_use]
+    pub fn needs_recovery(&self) -> bool {
+        self.lost
+    }
+
     pub fn set_present(&mut self, hint: PresentHint) {
         self.config.present = hint;
     }

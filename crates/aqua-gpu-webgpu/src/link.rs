@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use aqua_protocol::{GpuError, SurfaceId};
 
-use crate::Blending;
+use crate::{Blending, Submissions};
 
 pub struct Acquired {
     pub adapter: wgpu::Adapter,
@@ -148,6 +148,7 @@ struct State {
 pub struct Shared {
     state: Arc<Mutex<State>>,
     events: async_channel::Sender<DeviceEvent>,
+    pub submissions: Arc<Submissions>,
     instance: wgpu::Instance,
     blending: Blending,
 }
@@ -164,6 +165,7 @@ impl Shared {
                 link: Link::Healthy,
             })),
             events,
+            submissions: Arc::default(),
             instance,
             blending,
         };
@@ -220,6 +222,7 @@ impl Shared {
     }
 
     pub fn reacquire(&self) {
+        self.submissions.lost();
         let generation = self.lock().generation;
         let shared = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -313,6 +316,12 @@ impl Shared {
     }
 
     fn announce(&self, event: DeviceEvent) {
+        match event {
+            DeviceEvent::Lost => {}
+            DeviceEvent::Replaced | DeviceEvent::ReplacementFailed | DeviceEvent::Faulted => {
+                self.submissions.repaint()
+            }
+        }
         match self.events.try_send(event) {
             Ok(()) | Err(async_channel::TrySendError::Closed(_)) => {}
             Err(async_channel::TrySendError::Full(_)) => {

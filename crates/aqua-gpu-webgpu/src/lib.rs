@@ -9,9 +9,11 @@ mod pipelines;
 mod pool;
 mod readback;
 mod stream;
+mod submissions;
 mod surface;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use aqua_core::Rect;
 
@@ -30,6 +32,7 @@ use crate::link::{Acquired, Events, Link, Operation, Replacement, Shared};
 use crate::surface::{Paint, Repaint, Retained, Surface, Unpresented};
 
 pub use crate::link::DeviceEvent;
+pub use crate::submissions::{SubmissionWaker, Submissions};
 
 fn format(format: TextureFormat) -> wgpu::TextureFormat {
     match format {
@@ -158,6 +161,26 @@ impl WebGpu {
         self.run(plan, inputs, Paint::Damaged(damage))
     }
 
+    pub fn release_idle(&mut self) {
+        self.encoder.release_idle(&self.device);
+    }
+
+    pub fn maintain(&mut self) {
+        self.encoder.maintain();
+    }
+
+    pub fn service_budget(&mut self) -> bool {
+        let pressure = self.encoder.pooled_bytes() > self.device.limits().max_buffer_size;
+        if pressure {
+            self.release_idle();
+        }
+        pressure
+    }
+
+    pub fn submissions(&self) -> Arc<Submissions> {
+        Arc::clone(&self.shared.submissions)
+    }
+
     pub async fn device_event(&self) -> DeviceEvent {
         self.events
             .recv()
@@ -212,6 +235,7 @@ impl WebGpu {
 
     fn rebuild(&mut self) -> Result<RecoveryReport, GpuError> {
         self.shared.renew();
+        self.shared.submissions.abandon();
         self.scoped(Operation::Recover, |gpu| {
             gpu.encoder = Encoder::new(&gpu.device);
             gpu.textures.clear();
@@ -467,19 +491,19 @@ impl WebGpu {
         let image = entry.image.clone();
         let started = Instant::now();
         let repaint = Repaint::plan(paint, retained, plan);
-        let direct = self.canvas_id == Some(id) && matches!(paint, Paint::Everything);
-        let (target, unpresented) = match direct {
-            true => {
-                self.unpresented = Unpresented::Nothing;
-                let texture = self.acquire(id)?;
-                (
-                    Image::wrap(texture.texture.clone(), extent),
-                    Unpresented::InCanvas(texture),
-                )
-            }
-            false => (image, Unpresented::InSurface),
-        };
+        let canvas = self.canvas_id == Some(id);
+        if canvas {
+            self.unpresented = Unpresented::Nothing;
+        }
         if repaint != Repaint::Nothing {
+            let output = canvas.then(|| self.acquire(id)).transpose()?;
+            let (target, retained) = match (&output, paint) {
+                (Some(texture), Paint::Everything) => (
+                    Image::wrap(texture.texture.clone(), extent),
+                    Retained::Stale,
+                ),
+                _ => (image, Retained::Current),
+            };
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.encoder.encode(
                 Gpu {
@@ -492,20 +516,34 @@ impl WebGpu {
                 plan,
                 repaint.scissor(),
             )?;
+            if let Some(texture) = output {
+                if retained == Retained::Current {
+                    encoder.copy_texture_to_texture(
+                        copy(&target.texture, [0, 0]),
+                        copy(&texture.texture, [0, 0]),
+                        size(extent),
+                    );
+                }
+                self.unpresented = Unpresented::InCanvas(texture);
+            }
             self.queue.submit([encoder.finish()]);
+            self.surfaces
+                .get_mut(&id)
+                .expect("invariant: the surface being encoded stays registered")
+                .retained = retained;
         }
-        let entry = self
-            .surfaces
-            .get_mut(&id)
-            .expect("invariant: the surface being encoded stays registered");
-        entry.retained = match direct {
-            true => Retained::Stale,
-            false => Retained::Current,
-        };
-        if self.canvas_id == Some(id) {
-            self.unpresented = unpresented;
-        }
-        Ok(FrameReport::from_plan(plan, started.elapsed()))
+        Ok(FrameReport {
+            gpu_time: self.shared.submissions.latency(),
+            ..FrameReport::from_plan(plan, started.elapsed())
+        })
+    }
+
+    fn track_submission(&self) {
+        let ticket = self.shared.submissions.begin();
+        let submissions = Arc::clone(&self.shared.submissions);
+        let submitted = Instant::now();
+        self.queue
+            .on_submitted_work_done(move || submissions.finish(ticket, submitted.elapsed()));
     }
 
     fn acquire(&self, id: SurfaceId) -> Result<wgpu::SurfaceTexture, GpuError> {
@@ -520,25 +558,15 @@ impl WebGpu {
     }
 
     fn show(&mut self, id: SurfaceId) -> Result<PresentTimes, GpuError> {
-        let entry = self.surfaces.get(&id).ok_or(GpuError::UnknownSurface(id))?;
+        self.surfaces.get(&id).ok_or(GpuError::UnknownSurface(id))?;
         if self.canvas_id != Some(id) {
             return Ok(PresentTimes::default());
         }
         match std::mem::replace(&mut self.unpresented, Unpresented::Nothing) {
             Unpresented::Nothing => {}
-            Unpresented::InCanvas(texture) => texture.present(),
-            Unpresented::InSurface => {
-                let source = entry.image.texture.clone();
-                let extent = entry.image.extent;
-                let texture = self.acquire(id)?;
-                let mut encoder = self.device.create_command_encoder(&Default::default());
-                encoder.copy_texture_to_texture(
-                    copy(&source, [0, 0]),
-                    copy(&texture.texture, [0, 0]),
-                    size(extent),
-                );
-                self.queue.submit([encoder.finish()]);
+            Unpresented::InCanvas(texture) => {
                 texture.present();
+                self.track_submission();
             }
         }
         Ok(PresentTimes::default())

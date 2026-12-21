@@ -1,21 +1,24 @@
 #[path = "web/prefs.rs"]
 mod prefs;
 
-#[path = "../src/web/text_scale.rs"]
-mod text_scale;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[path = "web/pacing.rs"]
+mod pacing;
+#[path = "../src/web/picker.rs"]
+mod picker;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 #[path = "web/pressure.rs"]
 mod pressure;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 #[path = "web/switches.rs"]
 mod switches;
+#[path = "../src/web/text_scale.rs"]
+mod text_scale;
+#[path = "../src/web/uri_list.rs"]
+mod uri_list;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[path = "web/viewport.rs"]
 mod viewport;
-#[path = "../src/web/picker.rs"]
-mod picker;
-#[path = "../src/web/uri_list.rs"]
-mod uri_list;
 #[test]
 fn file_filters_become_the_extensions_the_browser_offers() {
     assert_eq!(

@@ -178,6 +178,12 @@ type Visibility<B> = Box<dyn FnMut(&mut B, bool) -> bool>;
 type MemoryPlot<B> = Box<dyn FnMut(&B)>;
 type Layers<B> = Box<dyn FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Presentation {
+    Window,
+    Page,
+}
+
 struct DamageStage<B> {
     enabled: fn(&B) -> bool,
     planner: DamagePlanner,
@@ -202,6 +208,7 @@ pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static, C: HostClock = M
     damage: Option<DamageStage<B>>,
     repaint_ratio: f32,
     compositor: Compositor<B>,
+    presentation: Presentation,
 }
 
 enum Compositor<B> {
@@ -265,6 +272,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
             damage: None,
             repaint_ratio: 1.0,
             compositor: Compositor::InFrame,
+            presentation: Presentation::Window,
         }
     }
 
@@ -319,6 +327,11 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
             slot,
             runs,
         });
+        self
+    }
+
+    pub fn on_page(mut self) -> Self {
+        self.presentation = Presentation::Page;
         self
     }
 
@@ -579,7 +592,10 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> Drop for GpuFrames
 
 impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for GpuFrames<B, C> {
     fn paced(&self) -> bool {
-        !self.host.backend().capabilities().features.window_surfaces
+        match self.presentation {
+            Presentation::Page => false,
+            Presentation::Window => !self.host.backend().capabilities().features.window_surfaces,
+        }
     }
 
     fn animation_interval(&self, fallback: Duration) -> Duration {
@@ -587,6 +603,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
             self.present_hint(),
             self.host.backend().capabilities().features.window_surfaces,
         ) {
+            _ if self.presentation == Presentation::Page => Duration::ZERO,
             (PresentHint::Vsync, true) => Duration::ZERO,
             _ => fallback.max(Duration::from_nanos(4_166_667)),
         }
@@ -658,6 +675,9 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
     }
 
     fn repaint(&self) -> Repaint {
+        if self.presentation == Presentation::Page && self.host.needs_recovery() {
+            return Repaint::Poll(PENDING_POLL);
+        }
         if matches!(self.compositor, Compositor::Fallen { shown: false, .. })
             || self.host.lowering().refreshes_images()
         {
@@ -675,7 +695,11 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
                 transition
             )
         });
-        Repaint::from_report(report, transition, self.repaint_ratio)
+        let composited = match self.presentation {
+            Presentation::Window => self.repaint_ratio,
+            Presentation::Page => 1.0,
+        };
+        Repaint::from_report(report, transition, composited)
     }
 }
 

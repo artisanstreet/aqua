@@ -26,7 +26,6 @@ impl Surface {
 pub enum Unpresented {
     Nothing,
     InCanvas(wgpu::SurfaceTexture),
-    InSurface,
 }
 
 #[derive(Clone, Copy, Debug)]

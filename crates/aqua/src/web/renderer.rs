@@ -1,13 +1,20 @@
-use aqua_gpu_ref::{raster::to_straight_rgba8, RefBackend};
-use aqua_gpu_webgpu::WebGpu;
-use aqua_graph::Extent;
-use aqua_protocol::{GpuError, SurfaceId};
-use wasm_bindgen::{Clamped, JsCast, JsValue};
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData, Window};
+use std::sync::Arc;
 
-use super::{js_error, Density, Viewport};
+use aqua_core::{Oklch, Rect};
+use aqua_gpu_ref::{raster::to_straight_rgba8, RefBackend};
+use aqua_gpu_webgpu::{Submissions, WebGpu};
+use aqua_graph::{Extent, FramePlan};
+use aqua_protocol::{
+    FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError, PresentHint, PresentTimes,
+    RecoveryReport, SurfaceId, SurfaceTarget, UploadBatch,
+};
+use aqua_text::{SharedFonts, SharedRuns};
+use wasm_bindgen::{Clamped, JsCast, JsValue};
+use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
+
+use super::{js_error, Viewport};
 use crate::render::{
-    host::{FrameTarget, GpuFrames},
+    host::{DamageSlot, FrameTarget, GpuFrames},
     link::RenderContext,
     lower::Lowering,
 };
@@ -17,37 +24,76 @@ pub(super) enum Renderer {
     Software(Box<RefBackend>, SurfaceId),
 }
 
+#[derive(Clone)]
+pub(super) enum Completion {
+    Immediate,
+    Tracked(Arc<Submissions>),
+}
+
+impl Completion {
+    pub(super) fn pending(&self) -> bool {
+        match self {
+            Self::Immediate => false,
+            Self::Tracked(submissions) => submissions.pending(),
+        }
+    }
+
+    pub(super) fn needs_repaint(&self) -> bool {
+        match self {
+            Self::Immediate => false,
+            Self::Tracked(submissions) => submissions.needs_repaint(),
+        }
+    }
+
+    pub(super) fn wake_with(&self, waker: aqua_gpu_webgpu::SubmissionWaker) {
+        match self {
+            Self::Immediate => {}
+            Self::Tracked(submissions) => submissions.set_waker(waker),
+        }
+    }
+}
+
+pub(super) struct Wiring {
+    pub(super) fonts: SharedFonts,
+    pub(super) runs: SharedRuns,
+    pub(super) clear: Oklch,
+    pub(super) reduced_motion: bool,
+}
+
 impl Renderer {
     pub(super) async fn prepare(
-        browser: &Window,
         canvas: &HtmlCanvasElement,
-    ) -> Result<(Viewport, Self), JsValue> {
+        viewport: Viewport,
+    ) -> Result<Self, JsValue> {
         match WebGpu::new(canvas.clone()).await {
             Ok(mut gpu) => {
-                let viewport = Viewport::measure(browser, canvas, Density::Device);
-                viewport.apply(canvas);
                 let surface = gpu.attach_canvas(viewport.physical).map_err(js_error)?;
-                Ok((viewport, Self::WebGpu(Box::new(gpu), surface)))
+                Ok(Self::WebGpu(Box::new(gpu), surface))
             }
             Err(error) => {
                 web_sys::console::warn_2(
                     &JsValue::from_str("Aqua is using software rendering"),
                     &js_error(error),
                 );
-                let viewport = Viewport::measure(browser, canvas, Density::Logical);
-                viewport.apply(canvas);
                 let context = canvas
                     .get_context("2d")?
                     .ok_or_else(|| JsValue::from_str("Aqua requires a WebGPU or 2D canvas"))?
                     .dyn_into::<CanvasRenderingContext2d>()?;
+                let target = canvas.clone();
                 let mut gpu = RefBackend::new();
                 let surface = gpu
                     .create_presented_surface(viewport.physical, move |layer| {
+                        let width = layer.width as u32;
+                        let height = layer.height as u32;
+                        if target.width() != width || target.height() != height {
+                            target.set_width(width);
+                            target.set_height(height);
+                        }
                         let rgba = to_straight_rgba8(layer);
                         let image = ImageData::new_with_u8_clamped_array_and_sh(
                             Clamped(&rgba),
-                            layer.width as u32,
-                            layer.height as u32,
+                            width,
+                            height,
                         )
                         .map_err(canvas_error)?;
                         context
@@ -55,28 +101,119 @@ impl Renderer {
                             .map_err(canvas_error)
                     })
                     .map_err(js_error)?;
-                Ok((viewport, Self::Software(Box::new(gpu), surface)))
+                Ok(Self::Software(Box::new(gpu), surface))
             }
+        }
+    }
+
+    pub(super) fn max_extent(&self) -> u32 {
+        match self {
+            Self::WebGpu(gpu, _) => gpu.capabilities().max_texture_extent,
+            Self::Software(gpu, _) => gpu.capabilities().max_texture_extent,
+        }
+    }
+
+    pub(super) fn completion(&self) -> Completion {
+        match self {
+            Self::WebGpu(gpu, _) => Completion::Tracked(gpu.submissions()),
+            Self::Software(..) => Completion::Immediate,
         }
     }
 
     pub(super) fn frames(
         self,
         extent: Extent,
-        lowering: Lowering,
+        wiring: Wiring,
         context: RenderContext,
     ) -> Box<dyn FrameTarget> {
         let RenderContext {
             externals, stats, ..
         } = context;
+        let Wiring {
+            fonts,
+            runs,
+            clear,
+            reduced_motion,
+        } = wiring;
+        let lowering = Lowering::new(fonts, runs.clone())
+            .with_clear(clear)
+            .with_reduced_motion(reduced_motion);
         match self {
-            Self::WebGpu(gpu, surface) => Box::new(GpuFrames::new(
-                *gpu, surface, extent, lowering, externals, stats,
-            )),
-            Self::Software(gpu, surface) => Box::new(GpuFrames::new(
-                *gpu, surface, extent, lowering, externals, stats,
-            )),
+            Self::WebGpu(gpu, surface) => {
+                let damage = DamageSlot::default();
+                let device = DamagedCanvas {
+                    gpu: *gpu,
+                    damage: damage.clone(),
+                };
+                Box::new(
+                    GpuFrames::new(device, surface, extent, lowering, externals, stats)
+                        .on_page()
+                        .with_damage(damage, runs)
+                        .with_repaint_probe(|device, surface, damage| {
+                            device.gpu.repaint_bounds(surface, damage)
+                        })
+                        .with_idle_release(|device| device.gpu.release_idle())
+                        .with_maintenance(|device| device.gpu.maintain())
+                        .with_pressure(|device| device.gpu.service_budget())
+                        .with_visibility(|device, hidden| {
+                            if hidden {
+                                device.gpu.release_idle();
+                            }
+                            hidden
+                        }),
+                )
+            }
+            Self::Software(gpu, surface) => Box::new(
+                GpuFrames::new(*gpu, surface, extent, lowering, externals, stats)
+                    .on_page()
+                    .with_visibility(|_, hidden| hidden),
+            ),
         }
+    }
+}
+
+struct DamagedCanvas {
+    gpu: WebGpu,
+    damage: DamageSlot,
+}
+
+impl GpuBackend for DamagedCanvas {
+    type Error = GpuError;
+
+    fn capabilities(&self) -> &GpuCapabilities {
+        self.gpu.capabilities()
+    }
+
+    fn create_surface(&mut self, target: SurfaceTarget) -> Result<SurfaceId, GpuError> {
+        self.gpu.create_surface(target)
+    }
+
+    fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
+        self.gpu.upload(batch)
+    }
+
+    fn execute(&mut self, plan: &FramePlan, inputs: &FrameInputs) -> Result<FrameReport, GpuError> {
+        let damage: Option<Vec<Rect>> = self.damage.borrow_mut().take();
+        match damage {
+            Some(rects) => self.gpu.execute_damaged(plan, inputs, &rects),
+            None => self.gpu.execute(plan, inputs),
+        }
+    }
+
+    fn present(&mut self, surface: SurfaceId, hint: PresentHint) -> Result<PresentTimes, GpuError> {
+        self.gpu.present(surface, hint)
+    }
+
+    fn recover(&mut self) -> Result<RecoveryReport, GpuError> {
+        self.gpu.recover()
+    }
+
+    fn resize_surface(&mut self, surface: SurfaceId, extent: Extent) -> Result<(), GpuError> {
+        self.gpu.resize_surface(surface, extent)
+    }
+
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
+        self.gpu.destroy_surface(surface)
     }
 }
 

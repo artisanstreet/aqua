@@ -1,5 +1,8 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 
+use aqua_core::Rect;
 use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
@@ -7,12 +10,28 @@ use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge};
 use wasm_bindgen::JsCast;
 use web_sys::{HtmlCanvasElement, HtmlElement, Window};
 
+use super::Viewport;
 use crate::native_window::NativeWindow;
+
+pub(super) struct Surface {
+    pub(super) viewport: Cell<Viewport>,
+    pub(super) refresh: Cell<Option<Duration>>,
+}
+
+impl Surface {
+    pub(super) fn new(viewport: Viewport, refresh: Option<Duration>) -> Self {
+        Self {
+            viewport: Cell::new(viewport),
+            refresh: Cell::new(refresh),
+        }
+    }
+}
 
 pub(super) struct BrowserWindow {
     browser: Window,
     canvas: HtmlCanvasElement,
     tab: RefCell<TabTitle>,
+    surface: Rc<Surface>,
 }
 
 #[derive(Default)]
@@ -31,14 +50,43 @@ impl TabTitle {
 }
 
 impl BrowserWindow {
-    pub(super) fn new(browser: Window, canvas: HtmlCanvasElement, title: String) -> Self {
+    pub(super) fn new(
+        browser: Window,
+        canvas: HtmlCanvasElement,
+        title: String,
+        surface: Rc<Surface>,
+    ) -> Self {
         let window = Self {
             browser,
             canvas,
             tab: RefCell::new(TabTitle { title, unread: 0 }),
+            surface,
         };
         window.publish_title();
         window
+    }
+
+    fn describe_display(&self) -> Result<DisplayInfo, wasm_bindgen::JsValue> {
+        let screen = self.browser.screen()?;
+        let ratio = self.browser.device_pixel_ratio();
+        let physical = |x: i32, y: i32, width: i32, height: i32| Rect {
+            x: (f64::from(x) * ratio) as f32,
+            y: (f64::from(y) * ratio) as f32,
+            w: (f64::from(width) * ratio) as f32,
+            h: (f64::from(height) * ratio) as f32,
+        };
+        Ok(DisplayInfo {
+            name: None,
+            physical_bounds: physical(0, 0, screen.width()?, screen.height()?),
+            physical_work_area: physical(
+                screen.avail_left()?,
+                screen.avail_top()?,
+                screen.avail_width()?,
+                screen.avail_height()?,
+            ),
+            scale_factor: ratio,
+            refresh: self.surface.refresh.get(),
+        })
     }
 
     fn publish_title(&self) {
@@ -73,11 +121,12 @@ pub(super) const fn css_cursor(cursor: CursorIcon) -> &'static str {
 
 impl NativeWindow for BrowserWindow {
     fn scale(&self) -> f64 {
-        self.browser.device_pixel_ratio().max(1.0)
+        self.surface.viewport.get().scale
     }
 
     fn inner_size(&self) -> (u32, u32) {
-        (self.canvas.width(), self.canvas.height())
+        let physical = self.surface.viewport.get().physical;
+        (physical.width, physical.height)
     }
 
     fn set_title(&self, title: &str) {
@@ -131,7 +180,13 @@ impl NativeWindow for BrowserWindow {
     }
 
     fn display(&self) -> Option<DisplayInfo> {
-        None
+        match self.describe_display() {
+            Ok(display) => Some(display),
+            Err(error) => {
+                web_sys::console::warn_1(&error);
+                None
+            }
+        }
     }
 
     fn set_badge(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {

@@ -42,6 +42,23 @@ impl Encoder {
         }
     }
 
+    pub fn release_idle(&mut self, device: &wgpu::Device) {
+        self.groups.invalidate();
+        self.transients.release();
+        self.staging = Staging::new(device.limits().min_uniform_buffer_offset_alignment);
+        self.rings = Rings::new();
+    }
+
+    pub fn maintain(&mut self) {
+        if self.transients.remove_idle() {
+            self.groups.invalidate();
+        }
+    }
+
+    pub fn pooled_bytes(&self) -> u64 {
+        self.transients.bytes()
+    }
+
     pub fn encode(
         &mut self,
         Gpu { device, queue }: Gpu<'_>,

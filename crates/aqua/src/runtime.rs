@@ -1568,6 +1568,7 @@ impl Aqua {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn dispatch_open_url(
         &mut self,
         app: &mut impl Application,
@@ -1826,11 +1827,6 @@ impl Aqua {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn request_window_frame(&mut self, id: AquaWindowId, reason: FrameReason) {
-        self.scheduler.request_frame(id, reason);
-    }
-
-    #[cfg(target_arch = "wasm32")]
     pub(crate) fn replace_clipboard(&mut self, clipboard: Box<dyn Clipboard>) {
         self.clipboard = clipboard;
         self.clipboard_backend = ClipboardBackend::System;
@@ -2038,10 +2034,10 @@ impl Aqua {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) fn render_browser_frame(&self) {
-        if let Some(service) = &self.render_service {
-            service.frame();
-        }
+    pub(crate) fn render_browser_frame(&self, interval: Option<Duration>) -> Option<WallInstant> {
+        self.render_service
+            .as_ref()
+            .and_then(|service| service.frame(interval))
     }
 
     pub fn draw_ready(&mut self, app: &mut impl Application, now: Instant) {

@@ -75,6 +75,7 @@ impl PlacementWatch {
         browser: &Window,
         canvas: &HtmlCanvasElement,
         canvas_box: &Rc<CanvasBox>,
+        waker: crate::inbox::Waker,
     ) -> Result<Self, JsValue> {
         let window: EventTarget = browser.clone().unchecked_into();
         let mut targets = vec![(window.clone(), "resize"), (window, "scroll")];
@@ -90,6 +91,7 @@ impl PlacementWatch {
             .into_iter()
             .map(|(target, event)| {
                 let watched = Rc::clone(canvas_box);
+                let wake = waker.clone();
                 let handler: Closure<dyn FnMut(Event)> = Closure::new(move |event: Event| {
                     let elsewhere = event
                         .target()
@@ -97,6 +99,7 @@ impl PlacementWatch {
                         .is_some_and(|scrolled| !scrolled.contains(Some(watched.canvas.as_ref())));
                     if !elsewhere {
                         watched.invalidate();
+                        wake();
                     }
                 });
                 target
@@ -113,8 +116,10 @@ impl PlacementWatch {
             })
             .collect::<Result<Vec<_>, JsValue>>()?;
         let watched = Rc::clone(canvas_box);
-        let resized: Closure<dyn FnMut(JsValue)> =
-            Closure::new(move |_: JsValue| watched.invalidate());
+        let resized: Closure<dyn FnMut(JsValue)> = Closure::new(move |_: JsValue| {
+            watched.invalidate();
+            waker();
+        });
         let observer = ResizeObserver::new(resized.as_ref().unchecked_ref())?;
         observer.observe(canvas);
         Ok(Self {

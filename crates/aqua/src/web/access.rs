@@ -9,7 +9,8 @@ use aqua_a11y::{
 use aqua_core::{Key, Modifiers, NodeId, NumericRangeSemantics};
 use aqua_graph::Extent;
 use aqua_protocol::{
-    A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate, LogicalSize,
+    A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate, AquaWindowId,
+    LogicalSize,
 };
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
@@ -21,6 +22,7 @@ use super::canvas_box::{CanvasBox, Placement};
 use super::ime::FieldState;
 use super::text_control::TextControl;
 use super::viewport::client_scale;
+use crate::inbox::{AquaUserEvent, Inbox};
 use crate::runtime::AccessSink;
 use crate::web_access_model::{
     child_origin, classify_click_action, classify_numeric_action, classify_scroll_key,
@@ -31,6 +33,19 @@ use crate::web_access_model::{
 const SCROLL_ATTRIBUTE: &str = "data-aqua-scroll";
 const SPACER_ATTRIBUTE: &str = "data-aqua-spacer";
 const TABBABLE: &str = "[tabindex=\"0\"]";
+
+struct Actions {
+    entries: RefCell<Vec<A11yActionRequest>>,
+    inbox: Inbox,
+    window: AquaWindowId,
+}
+
+impl Actions {
+    fn push(&self, request: A11yActionRequest) {
+        self.entries.borrow_mut().push(request);
+        self.inbox.post(AquaUserEvent::A11yActions(self.window));
+    }
+}
 
 pub(super) struct DomMirror {
     shared: Rc<RefCell<Mirror>>,
@@ -157,7 +172,7 @@ struct Mirror {
     cached_text: Rc<RefCell<HashMap<NodeId, String>>>,
     cached_scroll: Rc<RefCell<HashMap<NodeId, (f64, f64)>>>,
     live_announcer: LiveAnnouncementTracker,
-    actions: Rc<RefCell<Vec<A11yActionRequest>>>,
+    actions: Rc<Actions>,
     syncing_scroll: Rc<Cell<bool>>,
     focus: Option<NodeId>,
     has_modal: bool,
@@ -168,6 +183,8 @@ impl DomMirror {
     pub(super) fn install(
         canvas: &HtmlCanvasElement,
         canvas_box: Rc<CanvasBox>,
+        inbox: Inbox,
+        window: AquaWindowId,
     ) -> Result<(Self, MirrorHandle), JsValue> {
         let document = canvas
             .owner_document()
@@ -204,7 +221,11 @@ impl DomMirror {
             .ok_or_else(|| JsValue::from_str("no 2d context to measure mirrored text"))?
             .unchecked_into();
 
-        let actions = Rc::new(RefCell::new(Vec::new()));
+        let actions = Rc::new(Actions {
+            entries: RefCell::new(Vec::new()),
+            inbox,
+            window,
+        });
         let cached_numeric: Rc<RefCell<HashMap<NodeId, NumericRangeSemantics>>> =
             Rc::new(RefCell::new(HashMap::new()));
         let cached_text: Rc<RefCell<HashMap<NodeId, String>>> =
@@ -229,8 +250,7 @@ impl DomMirror {
                 let Some((element, node)) = resolve_node(&event) else {
                     return;
                 };
-                let mut queue = actions.borrow_mut();
-                queue.push(A11yActionRequest {
+                actions.push(A11yActionRequest {
                     node,
                     action: A11yAction::Focus,
                     data: A11yActionData::None,
@@ -245,7 +265,7 @@ impl DomMirror {
                     })
                     .is_some();
                 if in_scroll_region {
-                    queue.push(A11yActionRequest {
+                    actions.push(A11yActionRequest {
                         node,
                         action: A11yAction::ScrollIntoView,
                         data: A11yActionData::None,
@@ -275,13 +295,13 @@ impl DomMirror {
                     .and_then(|element| element.get_attribute(DOM_LINK_ATTRIBUTE))
                 {
                     if let Some(request) = dom_action_for_click(&dom_node_key(node), Some(&index)) {
-                        actions.borrow_mut().push(request);
+                        actions.push(request);
                     }
                     return;
                 }
                 let expanded = element.get_attribute("aria-expanded");
                 let action = classify_click_action(expanded.as_deref());
-                actions.borrow_mut().push(A11yActionRequest {
+                actions.push(A11yActionRequest {
                     node,
                     action,
                     data: A11yActionData::None,
@@ -309,7 +329,7 @@ impl DomMirror {
                     let value = control.value();
                     let known = cached_text.borrow_mut().insert(node, value.clone());
                     if known.as_ref() != Some(&value) {
-                        actions.borrow_mut().push(A11yActionRequest {
+                        actions.push(A11yActionRequest {
                             node,
                             action: A11yAction::SetValue,
                             data: A11yActionData::Value(value),
@@ -328,9 +348,7 @@ impl DomMirror {
                     if let Some(entry) = cached_numeric.borrow_mut().get_mut(&node) {
                         entry.value = next;
                     }
-                    actions
-                        .borrow_mut()
-                        .push(A11yActionRequest { node, action, data });
+                    actions.push(A11yActionRequest { node, action, data });
                 }
             });
             layer
@@ -350,7 +368,7 @@ impl DomMirror {
                 if !shift {
                     event.prevent_default();
                 }
-                actions.borrow_mut().push(A11yActionRequest {
+                actions.push(A11yActionRequest {
                     node,
                     action: A11yAction::ShowContextMenu,
                     data: A11yActionData::None,
@@ -398,7 +416,7 @@ impl DomMirror {
                 }
                 cached_scroll.borrow_mut().insert(node, (x, y));
                 touched.borrow_mut().insert(node);
-                actions.borrow_mut().push(A11yActionRequest {
+                actions.push(A11yActionRequest {
                     node,
                     action: A11yAction::SetScrollOffset,
                     data: A11yActionData::ScrollOffset { x, y },
@@ -574,7 +592,7 @@ impl MirrorHandle {
         else {
             return false;
         };
-        mirror.actions.borrow_mut().push(A11yActionRequest {
+        mirror.actions.push(A11yActionRequest {
             node,
             action: A11yAction::Scroll(direction),
             data: A11yActionData::None,
@@ -614,7 +632,7 @@ impl AccessSink for DomMirror {
     }
 
     fn drain_actions(&mut self) -> Vec<A11yActionRequest> {
-        self.shared.borrow().actions.take()
+        self.shared.borrow().actions.entries.take()
     }
 }
 

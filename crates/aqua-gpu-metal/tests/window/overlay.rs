@@ -140,7 +140,9 @@ pub fn lifted_layers_follow_the_scene() {
             renders: Vec::new(),
             destroyed: Vec::new(),
         };
-        let mut overlay = Overlay::new(lease.layer(), 0);
+        let mut overlay = Overlay::new(lease.layer(), 0, |surface| {
+            panic!("the empty scene did not release surface {}", surface.0)
+        });
         let red = srgb(225, 29, 72);
         overlay
             .compose(&mut host, vec![pulse([20, 20], red), spinner()], scale)

@@ -46,7 +46,7 @@ fn the_root_font_size_sets_the_text_scale_in_both_directions() {
         ("24px", 150),
         (" 14.4px ", 90),
         ("2px", 50),
-        ("96px", 225),
+        ("96px", 400),
         ("medium", 100),
         ("-3px", 100),
     ] {

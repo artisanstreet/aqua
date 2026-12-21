@@ -82,7 +82,7 @@ fn overrides_beat_system_readings_and_unknown_is_never_on() {
 }
 
 #[test]
-fn text_size_overrides_stay_between_half_and_two_and_a_quarter() {
+fn text_sizes_cover_the_smallest_and_largest_system_text_sizes() {
     let scaled = |value: &str| {
         let value = value.to_owned();
         SystemPrefs::fallback()
@@ -90,9 +90,10 @@ fn text_size_overrides_stay_between_half_and_two_and_a_quarter() {
             .text_scale
     };
     assert_eq!(scaled("150").factor(), 1.5);
-    assert_eq!(scaled("80").percent(), 80);
+    assert_eq!(scaled("82").percent(), 82);
+    assert_eq!(scaled("312").percent(), 312);
     assert_eq!(scaled("10").percent(), 50);
-    assert_eq!(scaled("400").percent(), 225);
+    assert_eq!(scaled("1000").percent(), 400);
     assert_eq!(scaled("big").percent(), 100);
 }
 

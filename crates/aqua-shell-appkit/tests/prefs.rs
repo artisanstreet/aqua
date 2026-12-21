@@ -20,7 +20,7 @@ mod cases {
     use std::sync::Arc;
     use std::time::Duration;
 
-    pub const ALL: [Case; 3] = [
+    pub const ALL: [Case; 4] = [
         case(
             "the_dark_appearance_is_reported_as_dark_and_each_change_wakes_once",
             app_appearance,
@@ -28,6 +28,10 @@ mod cases {
         case(
             "a_system_appearance_change_reaches_the_app_through_the_notification",
             system_appearance,
+        ),
+        case(
+            "the_accent_colour_chosen_in_system_settings_is_reported",
+            accent,
         ),
         case(
             "reduce_motion_follows_the_accessibility_display_option",
@@ -53,6 +57,15 @@ mod cases {
             .args(args)
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    fn accent() {
+        if !support::appkit() {
+            return;
+        }
+        let accent = prefs::query().accent.reported();
+        let opaque = accent.is_some_and(|color| color.0[3] == 255);
+        assert!(opaque, "{accent:?}");
     }
 
     fn app_appearance() {

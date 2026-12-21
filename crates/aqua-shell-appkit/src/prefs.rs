@@ -4,19 +4,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aqua_core::{ClickSettings, Point};
-use aqua_protocol::prefs::{PrefState, PreferenceSource, SystemPrefs, TextScale};
+use aqua_core::{ClickSettings, Point, Reading, Srgba8};
+use aqua_protocol::prefs::{
+    DesktopText, FontHinting, FontSmoothing, ForcedColors, PrefState, PreferenceSource,
+    SystemPrefs, TextScale,
+};
 use aqua_protocol::shell::ColorScheme;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, MainThreadOnly};
 use objc2_app_kit::{
-    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSEvent, NSWorkspace,
+    NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSColor, NSColorSpace, NSEvent, NSFont,
+    NSFontTextStyleBody, NSSystemColorsDidChangeNotification, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
 };
 use objc2_foundation::{
-    ns_string, MainThreadMarker, NSArray, NSKeyValueObservingOptions, NSNotification, NSObject,
-    NSObjectNSKeyValueObserverRegistration, NSString, NSUserDefaults,
+    ns_string, MainThreadMarker, NSArray, NSDictionary, NSKeyValueObservingOptions, NSNotification,
+    NSNotificationCenter, NSNumber, NSObject, NSObjectNSKeyValueObserverRegistration, NSString,
+    NSUserDefaults,
 };
 
 pub use aqua_protocol::prefs::{prefers_opaque_frame, should_reduce_motion};
@@ -24,6 +29,7 @@ pub use aqua_protocol::prefs::{prefers_opaque_frame, should_reduce_motion};
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
 const DOUBLE_CLICK_DISTANCE: f32 = 5.0;
+const BODY_POINTS: f64 = 13.0;
 
 fn state(on: bool) -> PrefState {
     match on {
@@ -54,15 +60,41 @@ fn defaults_theme() -> ColorScheme {
     }
 }
 
+fn text_scale() -> TextScale {
+    let body = unsafe {
+        NSFont::preferredFontForTextStyle_options(NSFontTextStyleBody, &NSDictionary::new())
+    }
+    .pointSize();
+    TextScale::from_percent((body / BODY_POINTS * 100.0).round() as u32)
+}
+
+fn channel(component: f64) -> u8 {
+    (component.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn accent() -> Reading<Srgba8> {
+    NSColor::controlAccentColor()
+        .colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .map(|color| {
+            Srgba8::new(
+                channel(color.redComponent()),
+                channel(color.greenComponent()),
+                channel(color.blueComponent()),
+                channel(color.alphaComponent()),
+            )
+        })
+        .into()
+}
+
 pub fn system(mtm: Option<MainThreadMarker>) -> SystemPrefs {
     let workspace = NSWorkspace::sharedWorkspace();
     SystemPrefs {
         reduce_motion: state(workspace.accessibilityDisplayShouldReduceMotion()),
         reduce_transparency: state(workspace.accessibilityDisplayShouldReduceTransparency()),
         high_contrast: state(workspace.accessibilityDisplayShouldIncreaseContrast()),
-        forced_colors: aqua_protocol::prefs::ForcedColors::Unknown,
-        accent: aqua_core::Reading::NotReported,
-        text_scale: TextScale::NORMAL,
+        forced_colors: ForcedColors::Unknown,
+        accent: accent(),
+        text_scale: text_scale(),
         theme: mtm.map_or_else(defaults_theme, appearance_theme),
         source: PreferenceSource::AppKit,
     }
@@ -70,6 +102,24 @@ pub fn system(mtm: Option<MainThreadMarker>) -> SystemPrefs {
 
 pub fn query() -> SystemPrefs {
     system(MainThreadMarker::new()).with_overrides(|name| std::env::var(name).ok())
+}
+
+fn smoothing(setting: Option<i64>) -> FontSmoothing {
+    match setting {
+        Some(0) => FontSmoothing::Grayscale,
+        Some(_) | None => FontSmoothing::Unknown,
+    }
+}
+
+pub fn text() -> DesktopText {
+    let setting = NSUserDefaults::standardUserDefaults()
+        .objectForKey(ns_string!("AppleFontSmoothing"))
+        .and_then(|value| value.downcast::<NSNumber>().ok())
+        .map(|number| number.as_i64());
+    DesktopText {
+        smoothing: smoothing(setting),
+        hinting: FontHinting::Unknown,
+    }
 }
 
 thread_local! {
@@ -165,6 +215,12 @@ fn observe(mtm: MainThreadMarker) {
                 Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
                 None,
             );
+        NSNotificationCenter::defaultCenter().addObserver_selector_name_object(
+            &observer,
+            sel!(displayOptionsChanged:),
+            Some(NSSystemColorsDidChangeNotification),
+            None,
+        );
     }
     let _immortal = Retained::into_raw(observer);
 }

@@ -2,7 +2,9 @@
 
 use std::ptr::{self, NonNull};
 
-use aqua_fonts_system::raster::{NativeGlyph, NativeRasterRequest, NativeRasterizer, TextBlend};
+use aqua_fonts_system::raster::{
+    DesktopText, NativeGlyph, NativeRasterRequest, NativeRasterizer, Smoothing, TextBlend,
+};
 use aqua_fonts_system::{FaceBytes, FontDatabase};
 use objc2_core_foundation::{CFArray, CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -91,6 +93,7 @@ fn drawn_by_core_text(
     width: usize,
     height: usize,
     pair: &Pair,
+    smooth: bool,
 ) -> Vec<f64> {
     let mut pixels = vec![0u8; width * height * 4];
     let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB })).expect("sRGB space");
@@ -112,8 +115,8 @@ fn drawn_by_core_text(
         Some(&context),
         CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
     );
-    CGContext::set_allows_font_smoothing(Some(&context), true);
-    CGContext::set_should_smooth_fonts(Some(&context), true);
+    CGContext::set_allows_font_smoothing(Some(&context), smooth);
+    CGContext::set_should_smooth_fonts(Some(&context), smooth);
     CGContext::set_fill_color_with_color(Some(&context), Some(&gray(pair.text)));
     let bottom = bitmap_top - height as i32;
     let position = CGPoint::new(-f64::from(bitmap_left), -f64::from(bottom));
@@ -135,6 +138,74 @@ fn blended_by_aqua(coverage: &[u8], pair: &Pair) -> Vec<f64> {
             (pair.text * alpha + pair.background * (1.0 - alpha)) * 255.0
         })
         .collect()
+}
+
+fn worst_difference(rasterizer: &mut NativeRasterizer, face: &FaceBytes, smooth: bool) -> f64 {
+    let glyphs = glyph_ids(face);
+    let mut worst = 0.0f64;
+    for size in SIZES {
+        let font = native_font(face, size);
+        for pair in &PAIRS {
+            for &glyph_id in &glyphs {
+                let request = NativeRasterRequest {
+                    face,
+                    glyph_id,
+                    size_px: size,
+                    subpixel_x: 0.0,
+                    prefer_subpixel: true,
+                    variations: &[],
+                    ink: rasterizer.ink(pair.text as f32),
+                };
+                let Some(NativeGlyph::Gray(bitmap)) = rasterizer.rasterize(&request) else {
+                    panic!("Core Text rasterizes glyph {glyph_id} as a coverage mask");
+                };
+                let native = drawn_by_core_text(
+                    &font,
+                    glyph_id,
+                    bitmap.left,
+                    bitmap.top,
+                    bitmap.width as usize,
+                    bitmap.height as usize,
+                    pair,
+                    smooth,
+                );
+                let aqua = blended_by_aqua(&bitmap.data, pair);
+                worst = native
+                    .iter()
+                    .zip(&aqua)
+                    .map(|(a, b)| (a - b).abs())
+                    .fold(worst, f64::max);
+            }
+        }
+    }
+    worst
+}
+
+#[test]
+fn turning_font_smoothing_off_draws_text_like_core_text_without_smoothing() {
+    let face = face();
+    let mut rasterizer = NativeRasterizer::new();
+    let unsmoothed = DesktopText {
+        smoothing: Some(Smoothing::Grayscale),
+        hinting: None,
+    };
+    assert!(rasterizer.follow_desktop(unsmoothed));
+    assert!(!rasterizer.follow_desktop(unsmoothed));
+    let worst = worst_difference(&mut rasterizer, &face, false);
+    assert!(
+        worst <= TOLERANCE,
+        "off by {worst:.0} of 255 without smoothing"
+    );
+    assert!(
+        worst_difference(&mut rasterizer, &face, true) > TOLERANCE,
+        "smoothed and unsmoothed Core Text are indistinguishable for this text"
+    );
+    assert!(rasterizer.follow_desktop(DesktopText::default()));
+    let worst = worst_difference(&mut rasterizer, &face, true);
+    assert!(
+        worst <= TOLERANCE,
+        "off by {worst:.0} of 255 with smoothing"
+    );
 }
 
 #[test]
@@ -172,6 +243,7 @@ fn text_in_any_grey_on_any_background_matches_core_text() {
                         width,
                         height,
                         pair,
+                        true,
                     );
                     let aqua = blended_by_aqua(&bitmap.data, pair);
                     native

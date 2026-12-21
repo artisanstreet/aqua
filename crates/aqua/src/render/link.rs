@@ -36,7 +36,7 @@ pub enum ExternalUpdate {
     ReducedMotion(bool),
     #[cfg(windows)]
     MonitorChanged,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     DesktopText(aqua_protocol::prefs::DesktopText),
 }
 

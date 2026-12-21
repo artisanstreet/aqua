@@ -645,7 +645,7 @@ pub struct Aqua {
     fonts: aqua_text::SharedFonts,
     runs: aqua_text::SharedRuns,
     pub(crate) prefs: OsPreferences,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     desktop_text: aqua_protocol::prefs::DesktopText,
     clipboard: Box<dyn Clipboard>,
     primary: crate::paste::PrimarySelection,
@@ -738,7 +738,7 @@ impl Aqua {
             fonts: aqua_text::SharedFonts::new_lazy(),
             runs: aqua_text::SharedRuns::new(),
             prefs,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             desktop_text: crate::native::platform::shell::prefs::text(),
             clipboard,
             primary,
@@ -1333,7 +1333,7 @@ impl Aqua {
         let link = RenderLink::spawn(service, factory, composition, clock, interval, wake);
         link.set_immediate(immediate);
         link.external(ExternalUpdate::ReducedMotion(self.motion_reduced()));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         link.external(ExternalUpdate::DesktopText(self.desktop_text));
         match self.windows.get_mut(&id) {
             Some(record) => {
@@ -1344,7 +1344,7 @@ impl Aqua {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(crate) fn follow_desktop_text(&mut self, text: aqua_protocol::prefs::DesktopText) {
         if text == self.desktop_text {
             return;

@@ -1,6 +1,13 @@
-use aqua_protocol::prefs::{PrefState, PreferenceSource, SystemPrefs, TextScale};
+use aqua_core::{Reading, Srgba8};
+use aqua_protocol::prefs::{
+    ForcedColors, PrefState, PreferenceSource, SystemColors, SystemPrefs, TextScale,
+};
 use aqua_protocol::ColorScheme;
 use windows::core::{BOOL, PCWSTR};
+use windows::Win32::Graphics::Gdi::{
+    GetSysColor, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT,
+    COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW, COLOR_WINDOWTEXT, SYS_COLOR_INDEX,
+};
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ,
 };
@@ -14,6 +21,7 @@ pub use aqua_protocol::prefs::{prefers_opaque_frame, should_reduce_motion};
 
 const PERSONALIZE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 const ACCESSIBILITY: &str = "Software\\Microsoft\\Accessibility";
+const DWM: &str = "Software\\Microsoft\\Windows\\DWM";
 
 fn system_parameter(
     action: SYSTEM_PARAMETERS_INFO_ACTION,
@@ -31,7 +39,13 @@ fn system_parameter(
     .is_ok()
 }
 
-fn high_contrast() -> PrefState {
+enum Contrast {
+    Unread,
+    Off,
+    On { theme: Reading<String> },
+}
+
+fn contrast() -> Contrast {
     let mut info = HIGHCONTRASTW {
         cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32,
         ..Default::default()
@@ -42,10 +56,64 @@ fn high_contrast() -> PrefState {
         (&mut info as *mut HIGHCONTRASTW).cast(),
     );
     match (read, info.dwFlags.contains(HCF_HIGHCONTRASTON)) {
-        (false, _) => PrefState::Unknown,
-        (true, true) => PrefState::On,
-        (true, false) => PrefState::Off,
+        (false, _) => Contrast::Unread,
+        (true, false) => Contrast::Off,
+        (true, true) => Contrast::On {
+            theme: match info.lpszDefaultScheme.is_null() {
+                true => Reading::NotReported,
+                false => unsafe { info.lpszDefaultScheme.to_string() }
+                    .ok()
+                    .filter(|name| !name.is_empty())
+                    .into(),
+            },
+        },
     }
+}
+
+fn system_color(index: SYS_COLOR_INDEX) -> Srgba8 {
+    let [red, green, blue, _] = unsafe { GetSysColor(index) }.to_le_bytes();
+    Srgba8::new(red, green, blue, 255)
+}
+
+fn system_colors() -> SystemColors {
+    SystemColors {
+        canvas: system_color(COLOR_WINDOW),
+        canvas_text: system_color(COLOR_WINDOWTEXT),
+        link_text: system_color(COLOR_HOTLIGHT),
+        gray_text: system_color(COLOR_GRAYTEXT),
+        highlight: system_color(COLOR_HIGHLIGHT),
+        highlight_text: system_color(COLOR_HIGHLIGHTTEXT),
+        button_face: system_color(COLOR_BTNFACE),
+        button_text: system_color(COLOR_BTNTEXT),
+    }
+}
+
+fn high_contrast(contrast: &Contrast) -> PrefState {
+    match contrast {
+        Contrast::Unread => PrefState::Unknown,
+        Contrast::Off => PrefState::Off,
+        Contrast::On { .. } => PrefState::On,
+    }
+}
+
+fn forced_colors(contrast: Contrast) -> ForcedColors {
+    match contrast {
+        Contrast::Unread => ForcedColors::Unknown,
+        Contrast::Off => ForcedColors::Off,
+        Contrast::On { theme } => ForcedColors::On {
+            theme,
+            palette: Reading::Reported(system_colors()),
+        },
+    }
+}
+
+fn accent() -> Reading<Srgba8> {
+    dword(HKEY_CURRENT_USER, DWM, "AccentColor")
+        .map(|abgr| {
+            let [red, green, blue, _] = abgr.to_le_bytes();
+            Srgba8::new(red, green, blue, 255)
+        })
+        .into()
 }
 
 fn reduce_motion() -> PrefState {
@@ -78,25 +146,27 @@ fn scheme() -> ColorScheme {
     }
 }
 
-pub fn query() -> SystemPrefs {
-    let overridden = SystemPrefs::fallback().with_overrides(|name| std::env::var(name).ok());
-    match overridden.source {
-        PreferenceSource::EnvOverride => SystemPrefs {
-            theme: scheme(),
-            ..overridden
-        },
-        _ => SystemPrefs {
-            reduce_motion: reduce_motion(),
-            reduce_transparency: reduce_transparency(),
-            high_contrast: high_contrast(),
-            forced_colors: aqua_protocol::prefs::ForcedColors::Unknown,
-            accent: aqua_core::Reading::NotReported,
-            text_scale: dword(HKEY_CURRENT_USER, ACCESSIBILITY, "TextScaleFactor")
-                .map_or(TextScale::NORMAL, TextScale::from_percent),
-            theme: scheme(),
-            source: PreferenceSource::WindowsSystem,
-        },
+pub fn system() -> SystemPrefs {
+    let contrast = contrast();
+    SystemPrefs {
+        reduce_motion: reduce_motion(),
+        reduce_transparency: reduce_transparency(),
+        high_contrast: high_contrast(&contrast),
+        forced_colors: forced_colors(contrast),
+        accent: accent(),
+        text_scale: dword(HKEY_CURRENT_USER, ACCESSIBILITY, "TextScaleFactor")
+            .map_or(TextScale::NORMAL, TextScale::from_percent),
+        theme: scheme(),
+        source: PreferenceSource::WindowsSystem,
     }
+}
+
+pub fn query_with(lookup: impl Fn(&str) -> Option<String>) -> SystemPrefs {
+    system().with_overrides(lookup)
+}
+
+pub fn query() -> SystemPrefs {
+    query_with(|name| std::env::var(name).ok())
 }
 
 fn wide(text: &str) -> Vec<u16> {

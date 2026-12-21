@@ -7,6 +7,7 @@ use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aqua_core::{Reading, Srgba8};
 use aqua_portal::prefs::{Preferences, STARTUP_TIMEOUT};
 use aqua_protocol::prefs::{
     DesktopText, FontHinting, FontSmoothing, PrefState, PreferenceSource, SubpixelOrder, TextScale,
@@ -16,6 +17,7 @@ use support::{desktop, Desktop, Setting, PORTAL_PATH, WAIT};
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const GNOME: &str = "org.gnome.desktop.interface";
+const KDE: &str = "org.kde.kdeglobals.General";
 
 fn quiet() -> aqua_portal::Wake {
     Arc::new(|| {})
@@ -324,4 +326,87 @@ fn a_desktop_without_text_settings_leaves_them_to_fontconfig() {
         return;
     };
     assert_eq!(text, DesktopText::default());
+}
+
+fn preferences(settings: Vec<(&'static str, &'static str, Setting)>) -> Option<Preferences> {
+    let bus = support::bus()?;
+    let (portal, _) = desktop(
+        &bus,
+        Desktop {
+            settings: Some(settings),
+            ..Desktop::default()
+        },
+    );
+    let preferences = started_and_settled(&bus, quiet());
+    drop(portal);
+    Some(preferences)
+}
+
+#[test]
+fn an_override_changes_only_its_own_preference_and_keeps_the_desktop_values() {
+    let Some(preferences) = preferences(vec![
+        (APPEARANCE, "color-scheme", Setting::Unsigned(1)),
+        (APPEARANCE, "contrast", Setting::Unsigned(1)),
+        (GNOME, "text-scaling-factor", Setting::Float(1.5)),
+    ]) else {
+        return;
+    };
+    let overridden =
+        preferences.query_with(|name| (name == "AQUA_PREF_REDUCED_MOTION").then(|| "1".to_owned()));
+    assert_eq!(overridden.reduce_motion, PrefState::On);
+    assert_eq!(overridden.source, PreferenceSource::EnvOverride);
+    assert_eq!(overridden.theme, ColorScheme::Dark);
+    assert_eq!(overridden.high_contrast, PrefState::On);
+    assert_eq!(overridden.text_scale, TextScale::from_percent(150));
+}
+
+#[test]
+fn a_larger_kde_general_font_scales_text() {
+    let Some(larger) = preferences(vec![(
+        KDE,
+        "font",
+        Setting::Text("Noto Sans,13,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+    )]) else {
+        return;
+    };
+    assert_eq!(larger.system().text_scale, TextScale::from_percent(130));
+    let Some(pixel_sized) = preferences(vec![(
+        KDE,
+        "font",
+        Setting::Text("Noto Sans,-1,16,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+    )]) else {
+        return;
+    };
+    assert_eq!(pixel_sized.system().text_scale, TextScale::NORMAL);
+}
+
+#[test]
+fn the_accent_colour_follows_the_portal_and_falls_back_to_kde() {
+    let blue = Srgba8::new(61, 174, 233, 255);
+    let Some(portal) = preferences(vec![
+        (
+            APPEARANCE,
+            "accent-color",
+            Setting::Triple(61.0 / 255.0, 174.0 / 255.0, 233.0 / 255.0),
+        ),
+        (KDE, "AccentColor", Setting::Text("1,2,3")),
+    ]) else {
+        return;
+    };
+    assert_eq!(portal.system().accent, Reading::Reported(blue));
+    let Some(unset) = preferences(vec![
+        (
+            APPEARANCE,
+            "accent-color",
+            Setting::Triple(-1.0, -1.0, -1.0),
+        ),
+        (KDE, "AccentColor", Setting::Text("61,174,233")),
+    ]) else {
+        return;
+    };
+    assert_eq!(unset.system().accent, Reading::NotReported);
+    let Some(kde) = preferences(vec![(KDE, "AccentColor", Setting::Text("61,174,233"))]) else {
+        return;
+    };
+    assert_eq!(kde.system().accent, Reading::Reported(blue));
 }

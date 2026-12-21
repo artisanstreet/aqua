@@ -1,11 +1,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aqua_protocol::prefs::{PrefState, PreferenceSource, SystemPrefs, TextScale};
+use aqua_core::{Reading, Srgba8};
+use aqua_protocol::prefs::{
+    ForcedColors, PrefState, PreferenceSource, SystemColors, SystemPrefs, TextScale,
+};
 use aqua_protocol::{ColorScheme, WindowEvent};
 use wasm_bindgen::prelude::wasm_bindgen;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
-use web_sys::{Element, EventTarget, MediaQueryListEvent, Window};
+use web_sys::{Element, HtmlElement, EventTarget, MediaQueryListEvent, Window};
 
 use super::{text_scale, Listener, State};
 use crate::Application;
@@ -82,16 +85,134 @@ fn query_text_scale(browser: &Window) -> TextScale {
     text_scale::from_root_font(&value)
 }
 
+fn channel(text: &str) -> Option<u8> {
+    let value = text.trim().parse::<f64>().ok()?;
+    value
+        .is_finite()
+        .then(|| value.round().clamp(0.0, 255.0) as u8)
+}
+
+fn opacity(text: Option<&str>) -> Option<u8> {
+    match text {
+        None => Some(255),
+        Some(text) => {
+            let value = text.trim().parse::<f64>().ok()?;
+            value
+                .is_finite()
+                .then(|| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
+        }
+    }
+}
+
+pub(crate) fn computed_color(css_value: &str) -> Option<Srgba8> {
+    let trimmed = css_value.trim();
+    let inner = trimmed
+        .strip_prefix("rgba(")
+        .or_else(|| trimmed.strip_prefix("rgb("))?
+        .strip_suffix(')')?;
+    let mut parts = inner.split(',');
+    let red = channel(parts.next()?)?;
+    let green = channel(parts.next()?)?;
+    let blue = channel(parts.next()?)?;
+    let alpha = opacity(parts.next())?;
+    parts
+        .next()
+        .is_none()
+        .then_some(Srgba8::new(red, green, blue, alpha))
+}
+
+struct Probe {
+    browser: Window,
+    element: HtmlElement,
+}
+
+impl Probe {
+    fn attach(browser: &Window) -> Option<Self> {
+        let document = browser.document()?;
+        let element: HtmlElement = document.create_element("span").ok()?.dyn_into().ok()?;
+        element.style().set_property("display", "none").ok()?;
+        document.document_element()?.append_child(&element).ok()?;
+        Some(Self {
+            browser: browser.clone(),
+            element,
+        })
+    }
+
+    fn resolve(&self, keyword: &str) -> Reading<Srgba8> {
+        let style = self.element.style();
+        let assigned = style.set_property("color", keyword).is_ok()
+            && style
+                .get_property_value("color")
+                .is_ok_and(|value| !value.is_empty());
+        let computed = assigned
+            .then(|| {
+                self.browser
+                    .get_computed_style(&self.element)
+                    .ok()
+                    .flatten()
+            })
+            .flatten()
+            .and_then(|computed| computed.get_property_value("color").ok());
+        computed.as_deref().and_then(computed_color).into()
+    }
+
+    fn palette(&self) -> Reading<SystemColors> {
+        let colors = [
+            "Canvas",
+            "CanvasText",
+            "LinkText",
+            "GrayText",
+            "Highlight",
+            "HighlightText",
+            "ButtonFace",
+            "ButtonText",
+        ]
+        .map(|keyword| self.resolve(keyword).reported());
+        match colors {
+            [Some(canvas), Some(canvas_text), Some(link_text), Some(gray_text), Some(highlight), Some(highlight_text), Some(button_face), Some(button_text)] => {
+                Reading::Reported(SystemColors {
+                    canvas,
+                    canvas_text,
+                    link_text,
+                    gray_text,
+                    highlight,
+                    highlight_text,
+                    button_face,
+                    button_text,
+                })
+            }
+            _ => Reading::NotReported,
+        }
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        self.element.remove();
+    }
+}
+
+fn forced_colors(browser: &Window, probe: Option<&Probe>) -> ForcedColors {
+    match match_pref(browser, FORCED_COLORS_QUERY) {
+        PrefState::On => ForcedColors::On {
+            theme: Reading::NotReported,
+            palette: probe.map_or(Reading::NotReported, Probe::palette),
+        },
+        PrefState::Off => ForcedColors::Off,
+        PrefState::Unknown => ForcedColors::Unknown,
+    }
+}
+
 pub(super) fn query(browser: &Window) -> SystemPrefs {
+    let probe = Probe::attach(browser);
     SystemPrefs {
         reduce_motion: match_pref(browser, REDUCED_MOTION_QUERY),
         reduce_transparency: match_pref(browser, REDUCED_TRANSPARENCY_QUERY),
         high_contrast: match_pref(browser, HIGH_CONTRAST_QUERY),
-        forced_colors: aqua_protocol::prefs::ForcedColors::from_state(match_pref(
-            browser,
-            FORCED_COLORS_QUERY,
-        )),
-        accent: aqua_core::Reading::NotReported,
+        forced_colors: forced_colors(browser, probe.as_ref()),
+        accent: probe
+            .as_ref()
+            .map_or(Reading::NotReported, |probe| probe.resolve("AccentColor")),
         text_scale: query_text_scale(browser),
         theme: match_color_scheme(browser),
         source: PreferenceSource::Browser,

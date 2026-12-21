@@ -13,6 +13,7 @@ use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
 pub const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub const REQUEST_PATH: &str = "/org/freedesktop/portal/desktop/request/1_1/aqua";
 pub const WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -102,8 +103,7 @@ fn text(options: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
 }
 
 fn request() -> OwnedObjectPath {
-    OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/aqua")
-        .expect("valid request path")
+    OwnedObjectPath::try_from(REQUEST_PATH).expect("valid request path")
 }
 
 pub struct Settings {

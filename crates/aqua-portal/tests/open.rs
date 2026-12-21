@@ -212,3 +212,39 @@ fn missing_file_paths_fail_synchronously_before_dispatch() {
     ));
     assert!(started.elapsed() < Duration::from_millis(10));
 }
+
+#[test]
+fn a_target_the_desktop_accepts_but_cannot_open_is_reported_as_failed() {
+    let Some(bus) = support::bus() else { return };
+    let (portal, events) = desktop(
+        &bus,
+        Desktop {
+            open_uri: Some(true),
+            ..Desktop::default()
+        },
+    );
+    let answer = |code: u32| {
+        portal.emit(
+            support::REQUEST_PATH,
+            "org.freedesktop.portal.Request",
+            "Response",
+            &(
+                code,
+                std::collections::HashMap::<String, zbus::zvariant::OwnedValue>::new(),
+            ),
+        );
+    };
+    for (code, opened) in [(0, true), (1, true), (2, false)] {
+        let (finished, result) = channel();
+        OpenTarget::url("https://example.com/unhandled")
+            .unwrap()
+            .dispatch(&bus.bus(), &Origin::default(), move |outcome| {
+                finished.send(outcome.is_ok()).unwrap();
+            })
+            .unwrap();
+        assert!(matches!(next(&events), Event::OpenUri { .. }));
+        assert!(result.try_recv().is_err(), "the desktop has not answered");
+        answer(code);
+        assert_eq!(result.recv_timeout(WAIT), Ok(opened), "response {code}");
+    }
+}

@@ -1,8 +1,9 @@
 #![allow(dead_code)]
 
+use aqua_core::InputEvent;
 use aqua_protocol::{Instant, WindowId};
 use aqua_shell::AppId;
-use aqua_shell_wayland::testing::{Compositor, Options};
+use aqua_shell_wayland::testing::{Compositor, Options, Rect, VirtualPointer};
 use aqua_shell_wayland::{now, quit, run, Handler, ShellEvent, Window, WindowOptions};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -156,4 +157,80 @@ pub fn ready(compositor: &Compositor, app_id: &str) -> Option<aqua_shell_wayland
         .view(app_id)
         .filter(|view| view["focused"] == serde_json::Value::Bool(true))
         .and_then(|_| mapped(compositor, app_id))
+}
+
+const STEP: Duration = Duration::from_millis(60);
+
+pub enum Act {
+    Move(i32, i32),
+    Press,
+    Release,
+}
+
+pub fn gesture(
+    compositor: Rc<Compositor>,
+    pointer: VirtualPointer,
+    window: Window,
+    app_id: &'static str,
+    acts: Vec<Act>,
+    settled: impl Fn(&Compositor, Rect, &Context<'_>) -> bool + 'static,
+) -> (Vec<Entry>, Rect) {
+    let mut origin: Option<Rect> = None;
+    let mut next = 0usize;
+    let mut entered_once = false;
+    let mut last: Option<aqua_protocol::Instant> = None;
+    let start = Rc::new(std::cell::Cell::new(None));
+    let started = start.clone();
+    let log = drive(&[window], Duration::from_secs(10), move |context| {
+        let entered = context.saw(|event| *event == ShellEvent::PointerEntered);
+        let Some(rect) = origin.or_else(|| ready(&compositor, app_id)) else {
+            return Flow::Wait(Duration::from_millis(20));
+        };
+        origin = Some(rect);
+        started.set(Some(rect));
+        if !entered_once {
+            if !entered {
+                if let Some(Act::Move(x, y)) = acts.first() {
+                    pointer
+                        .move_to((rect.x + x) as u32, (rect.y + y) as u32)
+                        .unwrap();
+                }
+                return Flow::Wait(Duration::from_millis(30));
+            }
+            entered_once = true;
+            next = 1;
+        }
+        if last.is_some_and(|last| context.now.saturating_duration_since(last) < STEP) {
+            return Flow::Wait(STEP);
+        }
+        last = Some(context.now);
+        match acts.get(next) {
+            Some(Act::Move(x, y)) => pointer
+                .move_to((rect.x + x) as u32, (rect.y + y) as u32)
+                .unwrap(),
+            Some(Act::Press) => pointer.press(VirtualPointer::LEFT).unwrap(),
+            Some(Act::Release) => pointer.release(VirtualPointer::LEFT).unwrap(),
+            None => {
+                return match settled(&compositor, rect, context) {
+                    true => Flow::Done,
+                    false => Flow::Wait(Duration::from_millis(20)),
+                };
+            }
+        }
+        next += 1;
+        Flow::Wait(STEP)
+    });
+    (log, start.get().expect("the window mapped"))
+}
+
+pub fn forwarded_presses(log: &[Entry]) -> usize {
+    inputs(log)
+        .iter()
+        .filter(|input| {
+            matches!(
+                input,
+                InputEvent::PointerDown(..) | InputEvent::PointerUp(..)
+            )
+        })
+        .count()
 }

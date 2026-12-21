@@ -1,4 +1,5 @@
-use crate::chrome::{self, Hit};
+use super::scroll::{Axes, Contact};
+use crate::chrome::Hit;
 use crate::looping::emit;
 use crate::state::Shell;
 use aqua_core::{
@@ -6,9 +7,9 @@ use aqua_core::{
     ScrollDelta, ScrollPhase,
 };
 use aqua_protocol::{CaptionControl, WindowId};
-use aqua_shell::input::{button, PointerButtonSource, WHEEL_NOTCH};
+use aqua_shell::input::{button, PointerButtonSource};
 use aqua_shell::ShellEvent;
-use wayland_client::protocol::wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer};
+use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
 
@@ -18,11 +19,27 @@ const BTN_MIDDLE: u32 = 0x112;
 const BTN_SIDE: u32 = 0x113;
 const BTN_EXTRA: u32 = 0x114;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Content,
+    Titlebar,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Focus {
     pub window: WindowId,
+    pub part: Part,
     pub serial: u32,
     pub at: (f64, f64),
+}
+
+impl Focus {
+    fn content_at(self) -> (f64, f64) {
+        match self.part {
+            Part::Content => self.at,
+            Part::Titlebar => (self.at.0, self.at.1 - crate::titlebar::HEIGHT),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,25 +56,19 @@ struct CaptionClick {
     at: (f64, f64),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Axes {
-    source: Option<AxisSource>,
-    value: [f64; 2],
-    value120: [i32; 2],
-    discrete: [i32; 2],
-}
-
 pub(crate) struct Pointer {
     pub proxy: WlPointer,
     pub shape: Option<WpCursorShapeDeviceV1>,
     pub themed: Option<crate::cursor::Themed>,
     pub focus: Option<Focus>,
     pub applied: Option<CursorIcon>,
+    pub gestures: Option<super::gesture::Gestures>,
     buttons: u8,
     press: ChromePress,
     hover: Option<CaptionControl>,
     last_caption: Option<CaptionClick>,
     axes: Axes,
+    scroll: Contact,
 }
 
 impl Pointer {
@@ -68,20 +79,26 @@ impl Pointer {
             themed: None,
             focus: None,
             applied: None,
+            gestures: None,
             buttons: 0,
             press: ChromePress::None,
             hover: None,
             last_caption: None,
             axes: Axes::default(),
+            scroll: Contact::default(),
         }
     }
 
     pub(crate) fn forget(&mut self, window: WindowId) {
+        if let Some(gestures) = self.gestures.as_mut() {
+            gestures.forget(window);
+        }
         if self.focus.is_some_and(|focus| focus.window == window) {
             self.focus = None;
             self.buttons = 0;
             self.press = ChromePress::None;
             self.hover = None;
+            self.scroll = Contact::default();
         }
     }
 
@@ -98,6 +115,7 @@ impl Pointer {
 
 impl Drop for Pointer {
     fn drop(&mut self) {
+        self.gestures = None;
         if let Some(shape) = self.shape.take() {
             shape.destroy();
         }
@@ -121,10 +139,7 @@ fn source(code: u32) -> PointerButtonSource {
 }
 
 fn hit_at(shell: &Shell, focus: Focus) -> Hit {
-    shell
-        .windows
-        .get(&focus.window)
-        .map_or(Hit::Client, |window| chrome::hit(window, focus.at))
+    super::caption::hit(shell, focus.window, focus.part, focus.at)
 }
 
 fn refresh_hover(shell: &mut Shell) {
@@ -146,11 +161,14 @@ fn refresh_hover(shell: &mut Shell) {
         return;
     };
     let hover = hit.hover();
-    if std::mem::replace(&mut pointer.hover, hover) != hover {
-        emit(focus.window, ShellEvent::CaptionHover(hover));
-    }
+    let changed = std::mem::replace(&mut pointer.hover, hover) != hover;
     if pointer.applied != Some(wanted) {
         crate::cursor::apply(shell, wanted);
+    }
+    match (changed, focus.part) {
+        (false, _) => {}
+        (true, Part::Content) => emit(focus.window, ShellEvent::CaptionHover(hover)),
+        (true, Part::Titlebar) => crate::titlebar::set_hover(shell, focus.window, hover),
     }
 }
 
@@ -166,17 +184,27 @@ pub(crate) fn cursor_changed(shell: &mut Shell, window: WindowId) {
     }
 }
 
-fn enter(shell: &mut Shell, window: WindowId, serial: u32, at: (f64, f64)) {
+fn enter(shell: &mut Shell, window: WindowId, part: Part, serial: u32, at: (f64, f64)) {
     let Some(pointer) = shell.seat.pointer.as_mut() else {
         return;
     };
-    let focus = Focus { window, serial, at };
+    let focus = Focus {
+        window,
+        part,
+        serial,
+        at,
+    };
     pointer.focus = Some(focus);
     pointer.applied = None;
     let event = pointer.event(focus);
-    emit(window, ShellEvent::PointerEntered);
-    refresh_hover(shell);
-    emit(window, ShellEvent::Input(InputEvent::PointerMove(event)));
+    match part {
+        Part::Content => {
+            emit(window, ShellEvent::PointerEntered);
+            refresh_hover(shell);
+            emit(window, ShellEvent::Input(InputEvent::PointerMove(event)));
+        }
+        Part::Titlebar => refresh_hover(shell),
+    }
 }
 
 fn leave(shell: &mut Shell) {
@@ -186,6 +214,8 @@ fn leave(shell: &mut Shell) {
     let Some(focus) = pointer.focus.take() else {
         return;
     };
+    pointer.axes = Axes::default();
+    emit_scrolls(focus, pointer.scroll.cancel());
     if std::mem::take(&mut pointer.buttons) != 0 {
         emit(
             focus.window,
@@ -194,10 +224,19 @@ fn leave(shell: &mut Shell) {
     }
     pointer.press = ChromePress::None;
     pointer.applied = None;
-    if pointer.hover.take().is_some() {
-        emit(focus.window, ShellEvent::CaptionHover(None));
+    let hovered = pointer.hover.take().is_some();
+    match focus.part {
+        Part::Content => {
+            if hovered {
+                emit(focus.window, ShellEvent::CaptionHover(None));
+            }
+            emit(focus.window, ShellEvent::PointerLeft);
+        }
+        Part::Titlebar => {
+            crate::titlebar::set_hover(shell, focus.window, None);
+            crate::titlebar::set_pressed(shell, focus.window, None);
+        }
     }
-    emit(focus.window, ShellEvent::PointerLeft);
 }
 
 fn motion(shell: &mut Shell, at: (f64, f64)) {
@@ -211,10 +250,12 @@ fn motion(shell: &mut Shell, at: (f64, f64)) {
     let focus = *focus;
     let event = pointer.event(focus);
     refresh_hover(shell);
-    emit(
-        focus.window,
-        ShellEvent::Input(InputEvent::PointerMove(event)),
-    );
+    if focus.part == Part::Content {
+        emit(
+            focus.window,
+            ShellEvent::Input(InputEvent::PointerMove(event)),
+        );
+    }
 }
 
 fn double_click(
@@ -308,10 +349,14 @@ fn chrome_press(shell: &mut Shell, focus: Focus, hit: Hit, code: u32, serial: u3
         Gesture::Resize(edge) => toplevel.resize(&seat, serial, edge),
         Gesture::Move => toplevel._move(&seat, serial),
         Gesture::WindowMenu => {
-            toplevel.show_window_menu(&seat, serial, focus.at.0 as i32, focus.at.1 as i32)
+            let (x, y) = focus.content_at();
+            toplevel.show_window_menu(&seat, serial, x as i32, y as i32)
         }
         Gesture::ToggleMaximize => crate::window::toggle_maximize_of(shell, focus.window),
-        Gesture::Arm(_) | Gesture::Nothing => {}
+        Gesture::Arm(control) => {
+            crate::titlebar::set_pressed(shell, focus.window, Some(control));
+        }
+        Gesture::Nothing => {}
     }
 }
 
@@ -323,14 +368,21 @@ fn chrome_release(shell: &mut Shell, focus: Focus, code: u32) {
     let ChromePress::Control(control) = pressed else {
         return;
     };
+    crate::titlebar::set_pressed(shell, focus.window, None);
     if code != BTN_LEFT || hit_at(shell, focus) != Hit::Control(control) {
         return;
     }
+    activate_control(shell, focus.window, control);
+}
+
+pub(crate) fn activate_control(shell: &mut Shell, window: WindowId, control: CaptionControl) {
     match control {
-        CaptionControl::Close => emit(focus.window, ShellEvent::CloseRequested),
-        CaptionControl::Maximize => crate::window::toggle_maximize_of(shell, focus.window),
+        CaptionControl::Close => emit(window, ShellEvent::CloseRequested),
+        CaptionControl::Maximize => crate::window::toggle_maximize_of(shell, window),
         CaptionControl::Minimize => {
-            let _ = crate::window::minimize_of(shell, focus.window);
+            if let Err(error) = crate::window::minimize_of(shell, window) {
+                eprintln!("aqua: window {window:?}: minimize button: {error}");
+            }
         }
     }
 }
@@ -385,59 +437,30 @@ fn pressed(shell: &mut Shell, serial: u32, time: u32, code: u32, down: bool) {
     }
 }
 
-fn axis_index(axis: Axis) -> usize {
-    match axis {
-        Axis::HorizontalScroll => 0,
-        _ => 1,
+fn emit_scrolls(focus: Focus, scrolls: impl IntoIterator<Item = (ScrollDelta, ScrollPhase)>) {
+    if focus.part != Part::Content {
+        return;
     }
-}
-
-fn clamp_i16(value: i32) -> i16 {
-    i16::try_from(value.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0)
-}
-
-fn scroll_delta(axes: Axes) -> Option<ScrollDelta> {
-    let notches = |index: usize| match (axes.value120[index], axes.discrete[index]) {
-        (0, 0) => None,
-        (0, discrete) => Some(discrete.saturating_mul(120)),
-        (value120, _) => Some(value120),
-    };
-    let wheel = axes
-        .source
-        .is_none_or(|source| source == AxisSource::Wheel || source == AxisSource::WheelTilt);
-    let lines =
-        |value: Option<i32>| value.map_or(0.0, |value| f32::from(clamp_i16(value)) / WHEEL_NOTCH);
-    let delta = match (wheel, notches(0), notches(1)) {
-        (true, horizontal, vertical) if horizontal.is_some() || vertical.is_some() => {
-            ScrollDelta::Lines {
-                x: lines(horizontal),
-                y: lines(vertical),
-            }
-        }
-        _ => ScrollDelta::Pixels {
-            x: axes.value[0] as f32,
-            y: axes.value[1] as f32,
-        },
-    };
-    (!delta.is_zero()).then_some(delta)
+    for (delta, phase) in scrolls {
+        emit(
+            focus.window,
+            ShellEvent::Input(InputEvent::Scroll {
+                at: Point::new(focus.at.0 as f32, focus.at.1 as f32),
+                delta,
+                phase,
+            }),
+        );
+    }
 }
 
 fn frame(shell: &mut Shell) {
     let Some(pointer) = shell.seat.pointer.as_mut() else {
         return;
     };
-    let axes = std::mem::take(&mut pointer.axes);
-    let (Some(focus), Some(delta)) = (pointer.focus, scroll_delta(axes)) else {
-        return;
-    };
-    emit(
-        focus.window,
-        ShellEvent::Input(InputEvent::Scroll {
-            at: Point::new(focus.at.0 as f32, focus.at.1 as f32),
-            delta,
-            phase: ScrollPhase::NotReported,
-        }),
-    );
+    let scrolls = pointer.scroll.frame(std::mem::take(&mut pointer.axes));
+    if let Some(focus) = pointer.focus {
+        emit_scrolls(focus, scrolls);
+    }
 }
 
 fn axes(shell: &mut Shell) -> Option<&mut Axes> {
@@ -461,8 +484,16 @@ impl Dispatch<WlPointer, ()> for Shell {
                 surface_x,
                 surface_y,
             } => {
-                if let Some(id) = surface.data::<WindowId>().copied() {
-                    enter(state, id, serial, (surface_x, surface_y));
+                let target = surface
+                    .data::<WindowId>()
+                    .map(|id| (*id, Part::Content))
+                    .or_else(|| {
+                        surface
+                            .data::<crate::titlebar::Decoration>()
+                            .map(|decoration| (decoration.0, Part::Titlebar))
+                    });
+                if let Some((id, part)) = target {
+                    enter(state, id, part, serial, (surface_x, surface_y));
                 }
             }
             wl_pointer::Event::Leave { .. } => leave(state),
@@ -489,14 +520,22 @@ impl Dispatch<WlPointer, ()> for Shell {
                 ..
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.value[axis_index(axis)] += value;
+                    axes.moved(axis, value);
                 }
             }
             wl_pointer::Event::AxisSource {
                 axis_source: WEnum::Value(source),
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.source = Some(source);
+                    axes.source(source);
+                }
+            }
+            wl_pointer::Event::AxisStop {
+                axis: WEnum::Value(axis),
+                ..
+            } => {
+                if let Some(axes) = axes(state) {
+                    axes.stopped(axis);
                 }
             }
             wl_pointer::Event::AxisDiscrete {
@@ -504,7 +543,7 @@ impl Dispatch<WlPointer, ()> for Shell {
                 discrete,
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.discrete[axis_index(axis)] += discrete;
+                    axes.discrete(axis, discrete);
                 }
             }
             wl_pointer::Event::AxisValue120 {
@@ -512,7 +551,7 @@ impl Dispatch<WlPointer, ()> for Shell {
                 value120,
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.value120[axis_index(axis)] += value120;
+                    axes.value120(axis, value120);
                 }
             }
             wl_pointer::Event::Frame => frame(state),

@@ -7,14 +7,16 @@ use aqua_core::{ClickSettings, Oklch};
 use aqua_graph::Extent;
 use aqua_ime_wayland::WaylandIme;
 use aqua_protocol::prefs::{DesktopText, SystemPrefs};
-use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions};
+use aqua_protocol::window::WindowError;
+use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions, WindowRequest};
 use aqua_shell::AppId;
 
 use super::gpu;
 use super::inspector::HostInspector;
 use super::looping::Host;
+use super::platform::shell::failures::{self, Failure};
 use super::platform::shell::{prefs, Window};
-use super::window_wayland::{AtspiSink, Badge, WaylandWindow};
+use super::window_wayland::{AtspiSink, Badge, TitleText, WaylandWindow};
 use crate::inbox::AquaUserEvent;
 use crate::native_window::NativeWindow;
 use crate::runtime::Application;
@@ -56,6 +58,22 @@ impl<A: Application + 'static> Host<A> {
         })
     }
 
+    pub(super) fn report_failures(&mut self) {
+        for failure in failures::take() {
+            match failure {
+                Failure::Desktop(failure) => self.app.on_desktop_failure(&failure),
+                Failure::Badge {
+                    window,
+                    badge,
+                    error,
+                } => self.app.on_window_request_error(
+                    &WindowRequest::SetBadge(window, badge),
+                    &WindowError::Native(error.to_string()),
+                ),
+            }
+        }
+    }
+
     pub(super) fn attach(
         &mut self,
         id: AquaWindowId,
@@ -88,6 +106,7 @@ impl<A: Application + 'static> Host<A> {
             Ok(ime) => self.aqua.attach_ime(id, Box::new(ime)),
             Err(error) => eprintln!("aqua: text input unavailable: {error}"),
         }
+        window.set_title_raster(TitleText::new(self.aqua.fonts().clone()));
         super::startup_mark("window_shown");
         if let Err(error) = window.show() {
             eprintln!("aqua: window {} did not map: {error}", id.raw());

@@ -299,6 +299,7 @@ impl ScrollPhase {
 pub enum Gesture {
     Magnify { ratio: f32 },
     Rotate { clockwise_radians: f32 },
+    Swipe { fingers: u32, x: f32, y: f32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

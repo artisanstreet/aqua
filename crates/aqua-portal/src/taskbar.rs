@@ -33,10 +33,12 @@ enum Entry {
     },
 }
 
-#[derive(Debug)]
+type Report = Arc<dyn Fn(BadgeError) + Send + Sync>;
+
 pub struct Launcher {
     bus: Bus,
     entry: Entry,
+    failed: Option<Report>,
 }
 
 impl Launcher {
@@ -61,7 +63,18 @@ impl Launcher {
                 }
             }
         };
-        Launcher { bus, entry }
+        Launcher {
+            bus,
+            entry,
+            failed: None,
+        }
+    }
+
+    pub fn on_failure(self, failed: impl Fn(BadgeError) + Send + Sync + 'static) -> Launcher {
+        Launcher {
+            failed: Some(Arc::new(failed)),
+            ..self
+        }
     }
 
     pub fn set_badge(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {
@@ -88,6 +101,7 @@ impl Launcher {
             }
         };
         if should_spawn {
+            let failed = self.failed.clone();
             let bus = self.bus.clone();
             let uri = uri.clone();
             let path = path.clone();
@@ -115,7 +129,10 @@ impl Launcher {
                         .emit_async(&path, INTERFACE, "Update", &(uri.as_str(), properties))
                         .await
                     {
-                        eprintln!("aqua: launcher badge update failed: {error}");
+                        match &failed {
+                            Some(failed) => failed(BadgeError::Native(error.to_string())),
+                            None => eprintln!("aqua: launcher badge update failed: {error}"),
+                        }
                     }
                 }
             });

@@ -11,7 +11,6 @@ use aqua_reactive::{ReadSignal, Scope as ReactiveScope, Stored, WriteSignal};
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 use aqua_shell::notifications::AppIdentity;
 use aqua_shell::notifications::{Notification, NotificationError};
-use aqua_shell::services::ClipboardError;
 
 #[cfg(target_vendor = "apple")]
 use crate::native::platform::shell::notifications::NotificationCenter;
@@ -22,6 +21,10 @@ use aqua_shell_win32::notifications::NotificationCenter;
 
 use crate::native::platform::shell;
 use crate::{Appearance, ResolvedConfig};
+
+mod clipboard;
+
+pub use clipboard::{ClipboardContents, ClipboardFailure, ClipboardOperation, ClipboardService};
 
 #[derive(Clone)]
 pub struct Scope(pub(crate) ReactiveScope);
@@ -221,7 +224,8 @@ pub struct Platform {
     set_text_scale: WriteSignal<aqua_protocol::prefs::TextScale>,
     #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     notifications: Stored<Notifications>,
-    dialogs: Stored<Rc<RefCell<Dialogs>>>,
+    requests: Stored<Rc<RefCell<Requests>>>,
+    clipboard: ClipboardService,
 }
 
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
@@ -263,25 +267,6 @@ impl NotificationService {
     }
 }
 
-pub struct ClipboardService;
-
-impl ClipboardService {
-    pub fn write_text(&self, text: impl Into<String>) -> Result<(), ClipboardError> {
-        let (mut clipboard, backend) = shell::services::app_clipboard();
-        if backend == aqua_shell::services::ClipboardBackend::MemoryFallback {
-            return Err(ClipboardError::Unavailable("system clipboard"));
-        }
-        clipboard.set_text(text.into())
-    }
-    pub fn read_text(&self) -> Result<Option<String>, ClipboardError> {
-        let (mut clipboard, backend) = shell::services::app_clipboard();
-        if backend == aqua_shell::services::ClipboardBackend::MemoryFallback {
-            return Err(ClipboardError::Unavailable("system clipboard"));
-        }
-        clipboard.get_text()
-    }
-}
-
 pub struct FileDialog(DialogSpec);
 
 impl FileDialog {
@@ -314,14 +299,41 @@ pub enum FileDialogError {
 type Selection = Box<dyn FnOnce(Result<Vec<PathBuf>, FileDialogError>)>;
 
 #[derive(Default)]
-struct Dialogs {
+struct Requests {
     queued: VecDeque<(DialogSpec, Selection)>,
     active: HashMap<RequestId, Selection>,
+    settled: VecDeque<Box<dyn FnOnce()>>,
     wake: Option<crate::mailbox::Sender<()>>,
 }
 
+impl Requests {
+    fn wake(&self) {
+        if let Some(sender) = &self.wake {
+            match sender.send(()) {
+                Ok(()) | Err(crate::mailbox::SendError::Full(())) => {}
+                Err(crate::mailbox::SendError::Closed(())) => {
+                    unreachable!("invariant: a mounted platform service has an open mailbox")
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Settle(std::rc::Weak<RefCell<Requests>>);
+
+impl Settle {
+    pub(crate) fn settle(&self, callback: impl FnOnce() + 'static) {
+        if let Some(requests) = self.0.upgrade() {
+            let mut requests = requests.borrow_mut();
+            requests.settled.push_back(Box::new(callback));
+            requests.wake();
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-pub struct DialogService(Stored<Rc<RefCell<Dialogs>>>);
+pub struct DialogService(Stored<Rc<RefCell<Requests>>>);
 
 impl DialogService {
     pub fn pick_files(
@@ -329,17 +341,10 @@ impl DialogService {
         dialog: FileDialog,
         callback: impl FnOnce(Result<Vec<PathBuf>, FileDialogError>) + 'static,
     ) {
-        let dialogs = self.0.get();
-        let mut state = dialogs.borrow_mut();
+        let requests = self.0.get();
+        let mut state = requests.borrow_mut();
         state.queued.push_back((dialog.0, Box::new(callback)));
-        if let Some(sender) = &state.wake {
-            match sender.send(()) {
-                Ok(()) | Err(crate::mailbox::SendError::Full(())) => {}
-                Err(crate::mailbox::SendError::Closed(())) => {
-                    unreachable!("invariant: a mounted dialog service has an open mailbox")
-                }
-            }
-        }
+        state.wake();
     }
 }
 
@@ -348,7 +353,7 @@ impl Platform {
         self.preferences
     }
     pub fn clipboard(self) -> ClipboardService {
-        ClipboardService
+        self.clipboard
     }
     #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     pub fn notifications(self) -> NotificationService {
@@ -359,7 +364,7 @@ impl Platform {
         NotificationService
     }
     pub fn dialogs(self) -> DialogService {
-        DialogService(self.dialogs)
+        DialogService(self.requests)
     }
     pub fn open(
         self,
@@ -368,17 +373,26 @@ impl Platform {
         target?.execute()
     }
     pub(crate) fn bind(self, sender: crate::mailbox::Sender<()>) {
-        self.dialogs.get().borrow_mut().wake = Some(sender);
+        self.requests.get().borrow_mut().wake = Some(sender);
     }
     pub(crate) fn dispatch(self, ctx: &mut crate::AppCtx, id: aqua_protocol::AquaWindowId) {
-        let dialogs = self.dialogs.get();
-        let mut state = dialogs.borrow_mut();
-        while let Some((spec, callback)) = state.queued.pop_front() {
-            state.active.insert(ctx.dialog(id, spec), callback);
+        let requests = self.requests.get();
+        {
+            let mut state = requests.borrow_mut();
+            while let Some((spec, callback)) = state.queued.pop_front() {
+                state.active.insert(ctx.dialog(id, spec), callback);
+            }
+        }
+        loop {
+            let settled = requests.borrow_mut().settled.pop_front();
+            match settled {
+                Some(callback) => callback(),
+                None => break,
+            }
         }
     }
     pub(crate) fn finish(self, id: RequestId, outcome: &DialogOutcome) -> bool {
-        let callback = self.dialogs.get().borrow_mut().active.remove(&id);
+        let callback = self.requests.get().borrow_mut().active.remove(&id);
         if let Some(callback) = callback {
             callback(match outcome {
                 DialogOutcome::Chosen(paths) => Ok(paths.iter().map(PathBuf::from).collect()),
@@ -431,6 +445,10 @@ pub(crate) fn install(
     let (reduce_transparency, set_reduce_transparency) =
         scope.signal(prefs.reduce_transparency.is_on());
     let (text_scale, set_text_scale) = scope.signal(prefs.text_scale);
+    let (clipboard_failure, set_clipboard_failure) = scope.signal(None);
+    let requests = Rc::new(RefCell::new(Requests::default()));
+    let settle = Settle(Rc::downgrade(&requests));
+    let requests = scope.stored(requests);
     #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     let identity = config
         .runtime
@@ -462,8 +480,13 @@ pub(crate) fn install(
             identity,
             center: None,
         }),
-        dialogs: scope.stored(Rc::new(RefCell::new(Dialogs::default()))),
+        requests,
+        clipboard: ClipboardService {
+            settle: scope.stored(settle.clone()),
+            failure: clipboard_failure,
+        },
     };
+    clipboard::report_failures(settle, set_clipboard_failure);
     let backdrop = match config.material.resolved() {
         WindowMaterial::Solid => ResolvedBackdrop::Solid(
             config

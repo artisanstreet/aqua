@@ -184,8 +184,9 @@ pub mod platform {
     #[cfg(target_os = "ios")]
     pub use crate::native::platform::shell::{device, passkeys, web_sign_in};
     pub use crate::services::{
-        Capability, CapabilityError, ClipboardService, DialogService, FileDialog, FileDialogError,
-        NotificationService, Platform, Preferences,
+        Capability, CapabilityError, ClipboardContents, ClipboardFailure, ClipboardOperation,
+        ClipboardService, DialogService, FileDialog, FileDialogError, NotificationService,
+        Platform, Preferences,
     };
     pub use aqua_protocol::prefs::{
         PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,
@@ -195,7 +196,7 @@ pub mod platform {
         AppIdentity, Notification, NotificationAction, NotificationError, NotificationResponse,
     };
     pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
-    pub use aqua_shell::services::{Clipboard, ClipboardBackend};
+    pub use aqua_shell::services::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage};
     pub use aqua_shell::{AppId, AppIdError};
 }
 
@@ -293,7 +294,7 @@ pub mod prelude {
         AppIdentity, Notification, NotificationAction, NotificationError, NotificationResponse,
     };
     pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
-    pub use aqua_shell::services::{Clipboard, ClipboardBackend};
+    pub use aqua_shell::services::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage};
     #[cfg(windows)]
     pub use aqua_shell_win32::notifications::activation::{handle_launch, Activation, Launch};
     #[cfg(windows)]

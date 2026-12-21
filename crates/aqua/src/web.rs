@@ -18,9 +18,10 @@ use crate::zoom::NativeChrome;
 use crate::{Application, Aqua};
 
 mod access;
-mod clipboard;
+pub(crate) mod clipboard;
 mod prefs;
 mod renderer;
+mod transfer;
 mod viewport;
 mod window;
 
@@ -136,7 +137,7 @@ impl<A: Application + 'static> BrowserApp<A> {
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
-        aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard::default()));
+        aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard));
         aqua.add_native_window(
             observed,
             Rc::new(window::BrowserWindow::new(
@@ -164,7 +165,8 @@ impl<A: Application + 'static> BrowserApp<A> {
             pending: None,
             mirror: mirror_handle,
         }));
-        let listeners = input_listeners(&state)?;
+        let mut listeners = input_listeners(&state)?;
+        listeners.extend(clipboard::listeners(&state)?);
         Ok(Self { state, listeners })
     }
 
@@ -238,7 +240,7 @@ impl PreparedCanvas {
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
-        aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard::default()));
+        aqua.replace_clipboard(Box::new(clipboard::BrowserClipboard));
         aqua.add_native_window(
             observed,
             Rc::new(window::BrowserWindow::new(
@@ -297,6 +299,7 @@ impl PreparedCanvas {
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
+        listeners.extend(clipboard::listeners(&state)?);
         let weak = Rc::downgrade(&state);
         let mut running = state.borrow_mut();
         running.callback = Some(Closure::new(move |_time: f64| {
@@ -460,6 +463,9 @@ fn input_listeners<A: Application + 'static>(
                     return;
                 }
                 let (key, text) = keyboard(&event);
+                if clipboard::belongs_to_browser(&key) {
+                    return;
+                }
                 if matches!(key.key, Key::Named(NamedKey::Tab))
                     && !key.modifiers.contains(Modifiers::CONTROL)
                     && !key.modifiers.contains(Modifiers::ALT)

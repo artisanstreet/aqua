@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aqua_fonts_system::{FaceBytes, FontDatabase, Generic, Query, Stretch, Style, Weight, ID};
+use aqua_fonts_system::{
+    FaceBytes, FontDatabase, FontPreloadError, Generic, Query, Stretch, Style, Weight, ID,
+};
 use aqua_media::hash::FastMap;
 use icu_properties::props::{Emoji, EmojiPresentation};
 use icu_properties::CodePointSetData;
@@ -577,6 +579,7 @@ type MappedKey = (ID, u16, FontStretch, FontSlant, String);
 enum SystemFonts {
     Disabled,
     Deferred,
+    Prefetching,
     Loaded,
 }
 
@@ -585,6 +588,7 @@ pub struct FontManager {
     pub(crate) browser: crate::shape::browser::Fallback,
     database: FontDatabase,
     system_fonts: SystemFonts,
+    preload_error: Option<FontPreloadError>,
     locale: String,
     revision: u64,
     entries: HashMap<EntryKey, Option<Arc<FontEntry>>>,
@@ -622,6 +626,7 @@ impl FontManager {
             browser: crate::shape::browser::Fallback::new(),
             database,
             system_fonts,
+            preload_error: None,
             locale: aqua_fonts_system::system_locale(),
             revision: 0,
             entries: HashMap::new(),
@@ -674,23 +679,44 @@ impl FontManager {
         self.shape_buffer = None;
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn prefetch_system_fonts(&mut self) {
         if self.system_fonts == SystemFonts::Deferred {
-            self.database.prefetch_system();
+            match self.database.prefetch_system() {
+                Ok(()) => self.system_fonts = SystemFonts::Prefetching,
+                Err(error) => self.preload_error = Some(error),
+            }
         }
     }
 
+    pub fn take_preload_error(&mut self) -> Option<FontPreloadError> {
+        self.preload_error.take()
+    }
+
+    pub fn prewarm_failed(&mut self, error: std::io::Error) {
+        self.preload_error = Some(FontPreloadError::Prewarm(error));
+    }
+
     fn ensure_system_fonts(&mut self) {
-        if self.system_fonts != SystemFonts::Deferred {
-            return;
+        match self.system_fonts {
+            SystemFonts::Disabled | SystemFonts::Loaded => return,
+            SystemFonts::Prefetching if !self.database.prefetch_ready() => return,
+            SystemFonts::Prefetching | SystemFonts::Deferred => self.database.load_system(),
         }
+        self.system_loaded();
+    }
+
+    fn system_loaded(&mut self) {
+        let background = self.system_fonts == SystemFonts::Prefetching;
         self.system_fonts = SystemFonts::Loaded;
-        self.database.load_system();
-        self.family_cache.retain(|_, found| found.is_some());
-        self.scan_cache.retain(|_, found| found.is_some());
-        self.candidate_cache.clear();
-        self.ranked_faces.clear();
+        if background {
+            self.invalidate();
+        } else {
+            self.family_cache.retain(|_, found| found.is_some());
+            self.scan_cache.retain(|_, found| found.is_some());
+            self.candidate_cache.clear();
+            self.ranked_faces.clear();
+        }
     }
 
     pub fn set_locale(&mut self, locale: &str) {
@@ -833,7 +859,11 @@ impl FontManager {
             .find_map(|name| self.query_name(name, weight, stretch, slant));
         let found = match found {
             Some(id) => Some(id),
-            None if self.system_fonts == SystemFonts::Deferred => {
+            None if matches!(
+                self.system_fonts,
+                SystemFonts::Deferred | SystemFonts::Prefetching
+            ) =>
+            {
                 #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
                 {
                     let on_demand = match family {
@@ -907,15 +937,26 @@ impl FontManager {
     }
 
     pub fn prewarm_jobs(&mut self, styles: &[TextStyle]) -> Vec<PrewarmJob> {
-        if self.system_fonts == SystemFonts::Deferred {
+        if matches!(
+            self.system_fonts,
+            SystemFonts::Deferred | SystemFonts::Prefetching
+        ) {
             return Vec::new();
         }
         let mut jobs: Vec<PrewarmJob> = Vec::new();
         for style in styles {
             let mut ids: Vec<ID> = self.primary_id(style).into_iter().collect();
-            for name in self.fallback_names(style, FallbackKind::Emoji) {
-                ids.extend(self.query_name(&name, style.weight.0, style.stretch, style.slant));
+            for family in style.families.iter().skip(1) {
+                ids.extend(self.resolve_family(family, style.weight.0, style.stretch, style.slant));
             }
+            ids.extend(
+                self.database
+                    .configured_families(Generic::Emoji)
+                    .first()
+                    .and_then(|name| {
+                        self.query_name(name, style.weight.0, style.stretch, style.slant)
+                    }),
+            );
             for id in ids {
                 let job = self.entry_job(id, style);
                 let fresh = job.filter(|job| jobs.iter().all(|queued| queued.key != job.key));
@@ -1129,6 +1170,15 @@ impl FontManager {
         kind: FallbackKind,
     ) -> Vec<Arc<FontEntry>> {
         self.ensure_system_fonts();
+        #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
+        if self.system_fonts == SystemFonts::Prefetching {
+            for family in style.families.iter().skip(1) {
+                self.resolve_family(family, style.weight.0, style.stretch, style.slant);
+            }
+            if kind == FallbackKind::Emoji {
+                self.database.load_platform_generic(Generic::Emoji);
+            }
+        }
         let names = self.fallback_names(style, kind);
         let mut candidates: Vec<Arc<FontEntry>> = Vec::new();
         for name in names {
@@ -1233,6 +1283,22 @@ impl FontManager {
             return found.and_then(|id| self.entry(id, style));
         }
         self.ensure_system_fonts();
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        if self.system_fonts == SystemFonts::Prefetching {
+            let generic = style
+                .families
+                .first()
+                .map_or(Generic::SansSerif, generic_of);
+            match self.database.load_platform_character(generic, character) {
+                Ok(Some(id)) => {
+                    self.ranked_faces.clear();
+                    self.scan_cache.insert(character, Some(id));
+                    return self.entry(id, style);
+                }
+                Ok(None) => {}
+                Err(error) => self.preload_error = Some(error),
+            }
+        }
         let ranked = self.ranked_faces_for(style.weight.0);
         let found = ranked
             .iter()
@@ -1505,6 +1571,18 @@ impl SharedFonts {
         Self {
             revision: manager.revision_handle(),
             inner: Arc::new(Mutex::new(manager)),
+        }
+    }
+
+    pub fn finish_system_preload(&self) {
+        let pending = self.lock().database.take_prefetch();
+        if let Some(worker) = pending {
+            let discovered = worker
+                .join()
+                .expect("invariant: font discovery finishes without panicking");
+            let mut fonts = self.lock();
+            fonts.database.merge_system(discovered);
+            fonts.system_loaded();
         }
     }
 

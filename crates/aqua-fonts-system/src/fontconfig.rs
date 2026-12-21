@@ -23,7 +23,7 @@ const LCD_FILTER: &CStr = c"lcdfilter";
 const SANS_SERIF: &CStr = c"sans-serif";
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum FontconfigError {
+pub enum FontconfigError {
     #[error("{LIBRARY} could not be loaded: {0}")]
     Library(#[source] libloading::Error),
     #[error("{LIBRARY} has no {symbol}: {source}")]
@@ -56,6 +56,8 @@ type Handle = *mut c_void;
 struct Api {
     init: unsafe extern "C" fn() -> Handle,
     init_config: unsafe extern "C" fn() -> Handle,
+    get_charset: unsafe extern "C" fn(Handle, *const c_char, c_int, *mut Handle) -> c_int,
+    has_char: unsafe extern "C" fn(Handle, u32) -> c_int,
     get_bool: unsafe extern "C" fn(Handle, *const c_char, c_int, *mut c_int) -> c_int,
     destroy_config: unsafe extern "C" fn(Handle),
     font_dirs: unsafe extern "C" fn(Handle) -> Handle,
@@ -96,6 +98,8 @@ impl Api {
         Ok(Api {
             init: symbol(&library, "FcInitLoadConfigAndFonts")?,
             init_config: symbol(&library, "FcInitLoadConfig")?,
+            get_charset: symbol(&library, "FcPatternGetCharSet")?,
+            has_char: symbol(&library, "FcCharSetHasChar")?,
             get_bool: symbol(&library, "FcPatternGetBool")?,
             destroy_config: symbol(&library, "FcConfigDestroy")?,
             font_dirs: symbol(&library, "FcConfigGetFontDirs")?,
@@ -279,7 +283,20 @@ impl Config<'_> {
         }
     }
 
-    fn sorted(&self, generic: Generic) -> Result<Vec<FaceRef>, FontconfigError> {
+    fn covers(&self, pattern: Handle, character: char) -> bool {
+        let mut charset = std::ptr::null_mut();
+        unsafe {
+            (self.api.get_charset)(pattern, c"charset".as_ptr(), 0, &mut charset) == MATCH
+                && !charset.is_null()
+                && (self.api.has_char)(charset, character as u32) != 0
+        }
+    }
+
+    fn sorted(
+        &self,
+        generic: Generic,
+        character: Option<char>,
+    ) -> Result<Vec<FaceRef>, FontconfigError> {
         let pattern = self.pattern()?;
         let name = generic.fontconfig_name();
         unsafe {
@@ -315,7 +332,7 @@ impl Config<'_> {
         Ok(set
             .patterns()
             .iter()
-            .filter(|face| scoped(face))
+            .filter(|face| scoped(face) && character.is_none_or(|ch| self.covers(**face, ch)))
             .filter_map(|face| self.face(*face))
             .collect())
     }
@@ -402,7 +419,7 @@ pub(crate) fn snapshot() -> Result<Snapshot, FontconfigError> {
     let config = Config { api: &api, handle };
     let sorted = Generic::ALL
         .into_iter()
-        .map(|generic| config.sorted(generic).map(|faces| (generic, faces)))
+        .map(|generic| config.sorted(generic, None).map(|faces| (generic, faces)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Snapshot {
         directories: config.directories(),
@@ -463,7 +480,22 @@ pub(crate) fn generic_lead_faces(generic: Generic) -> Vec<FaceRef> {
         return Vec::new();
     }
     let config = Config { api: &api, handle };
-    let mut faces = config.sorted(generic).unwrap_or_default();
+    let mut faces = config.sorted(generic, None).unwrap_or_default();
     faces.truncate(4);
     faces
+}
+
+pub(crate) fn face_for(
+    generic: Generic,
+    character: char,
+) -> Result<Option<FaceRef>, FontconfigError> {
+    let api = Api::load()?;
+    let handle = unsafe { (api.init)() };
+    if handle.is_null() {
+        return Err(FontconfigError::Configuration {
+            call: "FcInitLoadConfigAndFonts",
+        });
+    }
+    let config = Config { api: &api, handle };
+    Ok(config.sorted(generic, Some(character))?.into_iter().next())
 }

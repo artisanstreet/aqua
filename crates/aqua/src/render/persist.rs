@@ -91,10 +91,12 @@ pub fn prewarm_styles() -> Vec<TextStyle> {
 }
 
 pub fn spawn_prewarm(fonts: SharedFonts, styles: Vec<TextStyle>) -> Option<JoinHandle<usize>> {
-    std::thread::Builder::new()
+    let manager = fonts.clone();
+    let worker = std::thread::Builder::new()
         .name("aqua-prewarm".into())
         .spawn(move || {
             let started = std::time::Instant::now();
+            fonts.finish_system_preload();
             let jobs = fonts.lock().prewarm_jobs(&styles);
             let queued = jobs.len();
             let installed = jobs
@@ -110,11 +112,25 @@ pub fn spawn_prewarm(fonts: SharedFonts, styles: Vec<TextStyle>) -> Option<JoinH
                 ));
             }
             installed
-        })
-        .ok()
+        });
+    match worker {
+        Ok(worker) => Some(worker),
+        Err(error) => {
+            manager.lock().prewarm_failed(error);
+            None
+        }
+    }
 }
 
 pub fn start_text_services(fonts: &SharedFonts) -> Option<JoinHandle<usize>> {
     attach_fallback_index(fonts);
-    None
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    {
+        fonts.lock().prefetch_system_fonts();
+        spawn_prewarm(fonts.clone(), prewarm_styles())
+    }
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    {
+        None
+    }
 }

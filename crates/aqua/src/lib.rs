@@ -95,7 +95,7 @@ host_export!(factory::{fr, Column, ColumnBuilder, ColumnWidth, List, MotionKit, 
 host_export!(inbox::AquaUserEvent);
 host_export!(runtime::{
     run_headless_externals, AccessSink, AppCtx, Application, Aqua, ExternalFileDrag, ExternalFrame,
-    ImeSink,
+    ImeSink, MotionPreference,
 });
 pub use services::Scope;
 pub use theme::{Appearance, Theme};

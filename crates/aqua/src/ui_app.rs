@@ -11,7 +11,7 @@ use aqua_runtime::Runtime;
 use aqua_shell::services::{Clipboard, ClipboardError};
 use aqua_ui::element::Element;
 
-use crate::runtime::{AppCtx, Application, Aqua};
+use crate::runtime::{AppCtx, Application, Aqua, MotionPreference};
 
 pub use aqua_runtime::RuntimeError as UiAppError;
 
@@ -65,6 +65,14 @@ pub struct UiApp {
 impl UiApp {
     pub fn new(fonts: aqua_text::SharedFonts, runs: aqua_text::SharedRuns) -> Self {
         Self::from_runtime(Runtime::new(fonts, runs))
+    }
+
+    pub fn set_motion_preference(&mut self, ctx: &mut AppCtx, preference: MotionPreference) {
+        ctx.set_motion_preference(preference);
+        let reduced = ctx.motion_reduced();
+        for slot in std::iter::once(&mut self.root).chain(self.extra.values_mut()) {
+            slot.runtime.set_motion_policy(reduced);
+        }
     }
 
     pub fn from_runtime(inner: Runtime) -> Self {
@@ -480,7 +488,7 @@ impl Application for UiApp {
             WindowEvent::PreferencesChanged(_, prefs) => {
                 self.set_appearance(self.appearance, prefs.theme);
                 let mut os_prefs = aqua_protocol::OsPreferences::from(prefs);
-                os_prefs.reduced_motion |= ctx.force_reduced_motion;
+                os_prefs.reduced_motion = ctx.motion_reduced();
                 if let Some(slot) = self.claim(id) {
                     slot.drive(RuntimeInput::Shell(ShellEvent::Preferences(os_prefs)));
                 }

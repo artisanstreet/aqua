@@ -186,6 +186,24 @@ impl WindowRecord {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MotionPreference {
+    #[default]
+    System,
+    Reduced,
+    Full,
+}
+
+impl MotionPreference {
+    fn reduces(self, system: bool) -> bool {
+        match self {
+            Self::System => system,
+            Self::Reduced => true,
+            Self::Full => false,
+        }
+    }
+}
+
 pub struct AppCtx<'a> {
     requested_frames: std::collections::HashSet<AquaWindowId>,
     now: Instant,
@@ -199,10 +217,32 @@ pub struct AppCtx<'a> {
     dialogs: &'a mut VecDeque<(AquaWindowId, RequestId, DialogSpec)>,
     next_request: &'a mut u64,
     prefs: &'a OsPreferences,
-    pub(crate) force_reduced_motion: bool,
+    motion_preference: &'a mut MotionPreference,
+    force_reduced_motion: bool,
 }
 
 impl AppCtx<'_> {
+    pub(crate) fn motion_reduced(&self) -> bool {
+        self.motion_preference
+            .reduces(self.prefs.reduce_motion.is_on() || self.force_reduced_motion)
+    }
+
+    pub(crate) fn set_motion_preference(&mut self, preference: MotionPreference) {
+        let before = self.motion_reduced();
+        *self.motion_preference = preference;
+        let reduced = self.motion_reduced();
+        if before == reduced {
+            return;
+        }
+        let windows = self.windows;
+        for (id, record) in windows {
+            if let Some(link) = &record.link {
+                link.external(ExternalUpdate::ReducedMotion(reduced));
+            }
+            self.request_frame(*id, FrameReason::MATERIAL);
+        }
+    }
+
     pub fn system_preferences(&self) -> &OsPreferences {
         self.prefs
     }
@@ -680,6 +720,7 @@ pub struct Aqua {
     fonts: aqua_text::SharedFonts,
     runs: aqua_text::SharedRuns,
     pub(crate) prefs: OsPreferences,
+    motion_preference: MotionPreference,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     desktop_text: aqua_protocol::prefs::DesktopText,
     clipboard: Box<dyn Clipboard>,
@@ -773,6 +814,7 @@ impl Aqua {
             fonts: aqua_text::SharedFonts::new_lazy(),
             runs: aqua_text::SharedRuns::new(),
             prefs,
+            motion_preference: MotionPreference::System,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             desktop_text: crate::native::platform::shell::prefs::text(),
             clipboard,
@@ -1291,6 +1333,7 @@ impl Aqua {
             dialogs: &mut self.dialogs,
             next_request: &mut self.next_request,
             prefs: &self.prefs,
+            motion_preference: &mut self.motion_preference,
             force_reduced_motion: self.config.reduced_motion,
         };
         f(&mut ctx)
@@ -1866,7 +1909,8 @@ impl Aqua {
     }
 
     pub(crate) fn motion_reduced(&self) -> bool {
-        self.prefs.reduce_motion.is_on() || self.config.reduced_motion
+        self.motion_preference
+            .reduces(self.prefs.reduce_motion.is_on() || self.config.reduced_motion)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -3037,6 +3081,67 @@ mod tests {
         let outside = at(300, 300);
         assert!(inside[2] > 150 && inside[0] < 80, "blue rect at {inside:?}");
         assert_eq!(outside[3], 0, "empty area is cleared transparent");
+    }
+
+    #[test]
+    fn a_motion_preference_outranks_the_system_for_the_interface_and_the_renderer() {
+        use aqua_protocol::prefs::PrefState;
+        use aqua_ui::motion::ReducedMotion;
+
+        let (mut aqua, _, id) = headless();
+        let mut app = crate::UiApp::new(aqua.fonts().clone(), aqua.runs().clone());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        assert!(aqua.attach_render(
+            id,
+            Box::new(move |context| {
+                sender
+                    .send(context.externals)
+                    .expect("the test waits for the renderer's updates");
+                Box::new(|| Err("this renderer only listens".to_owned()))
+            }),
+            Duration::from_millis(2),
+        ));
+        let updates = receiver
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the renderer's updates arrive");
+        let renderer_reduces = || {
+            updates
+                .try_iter()
+                .filter_map(|update| match update {
+                    ExternalUpdate::ReducedMotion(reduced) => Some(reduced),
+                    _ => None,
+                })
+                .last()
+        };
+        let system = |aqua: &mut Aqua, app: &mut crate::UiApp, reduce_motion| {
+            let prefs = OsPreferences {
+                reduce_motion,
+                ..OsPreferences::fallback()
+            };
+            aqua.dispatch_window_event(app, id, &WindowEvent::PreferencesChanged(id, prefs));
+        };
+        let prefer = |aqua: &mut Aqua, app: &mut crate::UiApp, preference| {
+            aqua.with_ctx(|ctx| app.set_motion_preference(ctx, preference));
+        };
+        let interface = |app: &crate::UiApp| app.host().motion().reduced_motion();
+        assert_eq!(renderer_reduces(), Some(false));
+
+        prefer(&mut aqua, &mut app, MotionPreference::Reduced);
+        assert_eq!(interface(&app), ReducedMotion::Reduce);
+        assert_eq!(renderer_reduces(), Some(true));
+
+        system(&mut aqua, &mut app, PrefState::Off);
+        assert_eq!(interface(&app), ReducedMotion::Reduce);
+        assert_eq!(renderer_reduces(), Some(true));
+
+        prefer(&mut aqua, &mut app, MotionPreference::Full);
+        system(&mut aqua, &mut app, PrefState::On);
+        assert_eq!(interface(&app), ReducedMotion::Full);
+        assert_eq!(renderer_reduces(), Some(false));
+
+        prefer(&mut aqua, &mut app, MotionPreference::System);
+        assert_eq!(interface(&app), ReducedMotion::Reduce);
+        assert_eq!(renderer_reduces(), Some(true));
     }
 
     #[derive(Default)]

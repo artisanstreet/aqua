@@ -14,17 +14,18 @@ use aqua_protocol::{
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
     AddEventListenerOptions, CanvasRenderingContext2d, Document, Element, Event, FocusOptions,
-    HtmlCanvasElement, HtmlElement, HtmlInputElement, InputEvent, MouseEvent,
+    HtmlCanvasElement, HtmlElement, HtmlInputElement, MouseEvent,
 };
 
 use super::canvas_box::{CanvasBox, Placement};
+use super::ime::FieldState;
+use super::text_control::TextControl;
 use super::viewport::client_scale;
 use crate::runtime::AccessSink;
 use crate::web_access_model::{
     child_origin, classify_click_action, classify_numeric_action, classify_scroll_key,
-    classify_text_input_action, compute_modal_domain, inline_content, is_interactive_node,
-    is_void_tag, project_web_node, tag_for_role, Area, InlineContent, LiveAnnouncementTracker,
-    Origin,
+    compute_modal_domain, inline_content, is_interactive_node, is_void_tag, project_web_node,
+    tag_for_role, Area, InlineContent, LiveAnnouncementTracker, Origin, TextLines,
 };
 
 const SCROLL_ATTRIBUTE: &str = "data-aqua-scroll";
@@ -148,6 +149,8 @@ struct Mirror {
     elements: HashMap<NodeId, Element>,
     applied: HashMap<NodeId, Applied>,
     touched: Rc<RefCell<HashSet<NodeId>>>,
+    editing: Rc<Cell<Option<NodeId>>>,
+    multiline: HashSet<NodeId>,
     canvas_box: Rc<CanvasBox>,
     placed: Option<LayerPlacement>,
     cached_numeric: Rc<RefCell<HashMap<NodeId, NumericRangeSemantics>>>,
@@ -212,6 +215,7 @@ impl DomMirror {
         let syncing_scroll = Rc::new(Cell::new(false));
         let suppress_click = Rc::new(Cell::new(false));
         let touched: Rc<RefCell<HashSet<NodeId>>> = Rc::new(RefCell::new(HashSet::new()));
+        let editing = Rc::new(Cell::new(None));
 
         let mut listeners: Vec<Closure<dyn FnMut(Event)>> = Vec::with_capacity(6);
 
@@ -287,97 +291,52 @@ impl DomMirror {
         layer.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())?;
         listeners.push(on_click);
 
-        let on_input = Closure::<dyn FnMut(Event)>::new({
+        for event_name in ["input", "change"] {
             let actions = Rc::clone(&actions);
             let cached_numeric = Rc::clone(&cached_numeric);
             let cached_text = Rc::clone(&cached_text);
             let touched = Rc::clone(&touched);
-            move |event: Event| {
+            let editing = Rc::clone(&editing);
+            let on_value = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
                 let Some((element, node)) = resolve_node(&event) else {
                     return;
                 };
+                if editing.get() == Some(node) {
+                    return;
+                }
                 touched.borrow_mut().insert(node);
-                if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
-                    let kind = input.type_();
-                    if kind == "range" {
-                        if let Ok(next) = input.value().parse::<f64>() {
-                            let previous = cached_numeric.borrow().get(&node).copied();
-                            if let Some((action, data)) = classify_numeric_action(previous, next) {
-                                if let Some(entry) = cached_numeric.borrow_mut().get_mut(&node) {
-                                    entry.value = next;
-                                }
-                                actions
-                                    .borrow_mut()
-                                    .push(A11yActionRequest { node, action, data });
-                            }
-                        }
-                    } else if matches!(kind.as_str(), "text" | "password") {
-                        let input_event = event.dyn_ref::<InputEvent>();
-                        let input_type = input_event.map(InputEvent::input_type);
-                        let data = input_event.and_then(InputEvent::data);
-                        let value = input.value();
-                        let (action, action_data) = classify_text_input_action(
-                            input_type.as_deref(),
-                            data.as_deref(),
-                            &value,
-                        );
-                        cached_text.borrow_mut().insert(node, value);
+                if let Some(control) = TextControl::of(&element) {
+                    let value = control.value();
+                    let known = cached_text.borrow_mut().insert(node, value.clone());
+                    if known.as_ref() != Some(&value) {
                         actions.borrow_mut().push(A11yActionRequest {
                             node,
-                            action,
-                            data: action_data,
+                            action: A11yAction::SetValue,
+                            data: A11yActionData::Value(value),
                         });
                     }
-                }
-            }
-        });
-        layer.add_event_listener_with_callback("input", on_input.as_ref().unchecked_ref())?;
-        listeners.push(on_input);
-
-        let on_change = Closure::<dyn FnMut(Event)>::new({
-            let actions = Rc::clone(&actions);
-            let cached_numeric = Rc::clone(&cached_numeric);
-            let cached_text = Rc::clone(&cached_text);
-            let touched = Rc::clone(&touched);
-            move |event: Event| {
-                let Some((element, node)) = resolve_node(&event) else {
                     return;
-                };
-                touched.borrow_mut().insert(node);
-                if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
-                    let kind = input.type_();
-                    if kind == "range" {
-                        if let Ok(next) = input.value().parse::<f64>() {
-                            let previous = cached_numeric.borrow().get(&node).copied();
-                            if let Some((action, data)) = classify_numeric_action(previous, next) {
-                                if let Some(entry) = cached_numeric.borrow_mut().get_mut(&node) {
-                                    entry.value = next;
-                                }
-                                actions
-                                    .borrow_mut()
-                                    .push(A11yActionRequest { node, action, data });
-                            }
-                        }
-                    } else if matches!(kind.as_str(), "text" | "password") {
-                        let value = input.value();
-                        let unchanged = cached_text
-                            .borrow()
-                            .get(&node)
-                            .is_some_and(|prev| prev == &value);
-                        if !unchanged {
-                            cached_text.borrow_mut().insert(node, value.clone());
-                            actions.borrow_mut().push(A11yActionRequest {
-                                node,
-                                action: A11yAction::SetValue,
-                                data: A11yActionData::Value(value),
-                            });
-                        }
-                    }
                 }
-            }
-        });
-        layer.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref())?;
-        listeners.push(on_change);
+                let next = element
+                    .dyn_ref::<HtmlInputElement>()
+                    .filter(|input| input.type_() == "range")
+                    .and_then(|input| input.value().parse::<f64>().ok());
+                let previous = cached_numeric.borrow().get(&node).copied();
+                if let Some(next) = next
+                    && let Some((action, data)) = classify_numeric_action(previous, next)
+                {
+                    if let Some(entry) = cached_numeric.borrow_mut().get_mut(&node) {
+                        entry.value = next;
+                    }
+                    actions
+                        .borrow_mut()
+                        .push(A11yActionRequest { node, action, data });
+                }
+            });
+            layer
+                .add_event_listener_with_callback(event_name, on_value.as_ref().unchecked_ref())?;
+            listeners.push(on_value);
+        }
 
         let on_contextmenu = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
@@ -466,6 +425,8 @@ impl DomMirror {
             elements: HashMap::new(),
             applied: HashMap::new(),
             touched,
+            editing,
+            multiline: HashSet::new(),
             canvas_box,
             placed: None,
             cached_numeric,
@@ -507,6 +468,64 @@ impl MirrorHandle {
 
     pub(super) fn clear_click_suppression(&self) {
         self.suppress_click.set(false);
+    }
+
+    pub(super) fn focused_control(&self) -> Option<(NodeId, TextControl)> {
+        let mirror = self.shared.borrow();
+        let id = mirror.focus?;
+        let control = mirror.elements.get(&id).and_then(TextControl::of)?;
+        Some((id, control))
+    }
+
+    pub(super) fn edit(&self, node: NodeId, lines: TextLines) -> Option<TextControl> {
+        let mut mirror = self.shared.borrow_mut();
+        mirror.editing.set(Some(node));
+        if lines == TextLines::Multiple {
+            self.syncing_focus.set(true);
+            let swapped = mirror.make_multiline(node);
+            self.syncing_focus.set(false);
+            match swapped {
+                Ok(Some(area)) => focus_without_scroll(&area, &self.syncing_focus),
+                Ok(None) => {}
+                Err(error) => web_sys::console::warn_1(&error),
+            }
+        }
+        mirror.elements.get(&node).and_then(TextControl::of)
+    }
+
+    pub(super) fn stop_editing(&self) {
+        let mirror = self.shared.borrow();
+        if let Some(node) = mirror.editing.take() {
+            mirror.touched.borrow_mut().insert(node);
+        }
+    }
+
+    pub(super) fn show_field(&self, control: &TextControl, field: &FieldState) {
+        let mirror = self.shared.borrow();
+        if let Some(node) = mirror.editing.get() {
+            mirror
+                .cached_text
+                .borrow_mut()
+                .insert(node, field.value.clone());
+        }
+        if let Err(error) = control.show(field) {
+            web_sys::console::warn_1(&error);
+        }
+    }
+
+    pub(super) fn focus_control_at(&self, x: f32, y: f32) {
+        let control = {
+            let mirror = self.shared.borrow();
+            mirror
+                .document
+                .element_from_point(x, y)
+                .filter(|element| mirror.layer.contains(Some(element.as_ref())))
+                .filter(|element| mirror.document.active_element().as_ref() != Some(element))
+                .filter(|element| TextControl::of(element).is_some())
+        };
+        if let Some(element) = control {
+            focus_without_scroll(element.unchecked_ref(), &self.syncing_focus);
+        }
     }
 
     pub(super) fn place_layer(&self) {
@@ -726,6 +745,7 @@ impl Mirror {
                 element.remove();
             }
             self.applied.remove(&id);
+            self.multiline.remove(&id);
             self.cached_numeric.borrow_mut().remove(&id);
             self.cached_text.borrow_mut().remove(&id);
             self.cached_scroll.borrow_mut().remove(&id);
@@ -819,7 +839,7 @@ impl Mirror {
     }
 
     fn element(&mut self, id: NodeId, node: &A11yNode) -> Result<(Element, bool), JsValue> {
-        let tag = tag_for_role(&node.semantic.role);
+        let tag = tag_for_role(&node.semantic.role, self.lines(node));
         if let Some(existing) = self.elements.get(&id)
             && self.applied.contains_key(&id)
             && existing.tag_name().eq_ignore_ascii_case(tag)
@@ -847,7 +867,7 @@ impl Mirror {
         if previous.is_none_or(|previous| previous.style != style) {
             element.set_attribute("style", &style)?;
         }
-        let spec = project_web_node(node, context.in_modal_domain);
+        let spec = project_web_node(node, context.in_modal_domain, self.lines(node));
         for (name, value) in spec.changes_from(previous.map(|previous| &previous.spec)) {
             match value {
                 Some(value) => element.set_attribute(name, value)?,
@@ -861,9 +881,7 @@ impl Mirror {
             (true, false) => element.remove_attribute(SCROLL_ATTRIBUTE)?,
             (true, true) | (false, false) => {}
         }
-        if let Some(input) = element.dyn_ref::<HtmlInputElement>() {
-            self.sync_input(input, node, &spec);
-        }
+        self.sync_control(element, node, &spec);
         let inline = match is_void_tag(spec.tag) {
             true => Vec::new(),
             false => inline_content(
@@ -887,33 +905,73 @@ impl Mirror {
         })
     }
 
-    fn sync_input(&self, input: &HtmlInputElement, node: &A11yNode, spec: &DomElementSpec) {
-        let semantic = &node.semantic;
-        if let Some(checked) = spec.input_checked {
+    fn lines(&self, node: &A11yNode) -> TextLines {
+        let wraps = node
+            .semantic
+            .value_text
+            .as_ref()
+            .is_some_and(|value| value.contains('\n'));
+        match wraps || self.multiline.contains(&node.semantic.node) {
+            true => TextLines::Multiple,
+            false => TextLines::Single,
+        }
+    }
+
+    fn make_multiline(&mut self, id: NodeId) -> Result<Option<HtmlElement>, JsValue> {
+        if !self.multiline.insert(id) {
+            return Ok(None);
+        }
+        let Some(previous) = self
+            .elements
+            .get(&id)
+            .filter(|element| element.dyn_ref::<HtmlInputElement>().is_some())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let Some(applied) = self.applied.remove(&id) else {
+            return Ok(None);
+        };
+        let was_active = self.document.active_element().as_ref() == Some(&previous);
+        let area = self.document.create_element("textarea")?;
+        area.set_attribute(NODE_ATTRIBUTE, &dom_node_key(id))?;
+        let painted = self.paint(&area, &applied.node, applied.context, None)?;
+        previous.replace_with_with_node_1(&area)?;
+        self.elements.insert(id, area.clone());
+        self.applied.insert(id, painted);
+        Ok(was_active.then(|| area.unchecked_into()))
+    }
+
+    fn sync_control(&self, element: &Element, node: &A11yNode, spec: &DomElementSpec) {
+        let id = node.semantic.node;
+        if let (Some(checked), Some(input)) =
+            (spec.input_checked, element.dyn_ref::<HtmlInputElement>())
+        {
             input.set_checked(checked);
         }
         let Some(value) = spec.input_value.as_deref() else {
             return;
         };
-        if input.value() != value {
+        if let Some(control) = TextControl::of(element) {
+            if self.editing.get() != Some(id) {
+                if control.value() != value {
+                    control.set_value(value);
+                }
+                self.cached_text.borrow_mut().insert(id, value.to_owned());
+            }
+            return;
+        }
+        if let Some(input) = element.dyn_ref::<HtmlInputElement>()
+            && input.value() != value
+        {
             input.set_value(value);
         }
-        match (spec.attribute("type"), semantic.numeric_range) {
-            (Some("range"), Some(range)) => {
-                let clamped = NumericRangeSemantics {
-                    value: range.value.clamp(range.min, range.max),
-                    ..range
-                };
-                self.cached_numeric
-                    .borrow_mut()
-                    .insert(semantic.node, clamped);
-            }
-            (Some("text" | "password"), _) => {
-                self.cached_text
-                    .borrow_mut()
-                    .insert(semantic.node, value.to_owned());
-            }
-            _ => {}
+        if let Some(range) = node.semantic.numeric_range {
+            let clamped = NumericRangeSemantics {
+                value: range.value.clamp(range.min, range.max),
+                ..range
+            };
+            self.cached_numeric.borrow_mut().insert(id, clamped);
         }
     }
 
@@ -1004,7 +1062,7 @@ fn element_style(node: &A11yNode, context: Context) -> String {
         "visible"
     };
     let transparent_control = if interactive {
-        "opacity:0;background:transparent;color:transparent;-webkit-text-fill-color:transparent;appearance:none;-webkit-appearance:none;outline:none;scrollbar-width:none;"
+        "opacity:0;background:transparent;color:transparent;-webkit-text-fill-color:transparent;appearance:none;-webkit-appearance:none;outline:none;resize:none;font-size:16px;scrollbar-width:none;"
     } else {
         ""
     };

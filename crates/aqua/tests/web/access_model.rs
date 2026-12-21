@@ -5,7 +5,9 @@ use aqua_protocol::{A11yNode, A11yText, A11yTextRun};
 #[allow(dead_code)]
 mod access_model;
 
-use access_model::{child_origin, inline_content, project_web_node, Area, InlineContent, Origin};
+use access_model::{
+    child_origin, inline_content, project_web_node, Area, InlineContent, Origin, TextLines,
+};
 
 fn node(index: u32, role: Role, bounds: Rect) -> A11yNode {
     let id = NodeId::from_raw(RawId {
@@ -77,7 +79,7 @@ fn moving_a_text_leaves_its_mirrored_runs_untouched() {
     let inline = |node: &A11yNode| {
         inline_content(
             node,
-            &project_web_node(node, true),
+            &project_web_node(node, true, TextLines::Single),
             Origin::default(),
             true,
             (1.0, 1.0),

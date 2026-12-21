@@ -6,35 +6,42 @@ use aqua_core::{
     Gesture, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Phase, PointerEvent, PointerKind,
     ScrollPhase,
 };
-use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
+use aqua_protocol::{
+    AquaWindowId, ImeBackend, ImeCommand, ImeEvent, LogicalSize, ObservedWindowState, WindowEvent,
+};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
-    AddEventListenerOptions, Event, EventTarget, FocusEvent, FocusOptions, HtmlCanvasElement,
-    KeyboardEvent, WheelEvent, Window,
+    AddEventListenerOptions, CompositionEvent, Element, Event, EventTarget, FocusEvent,
+    FocusOptions, HtmlCanvasElement, KeyboardEvent, WheelEvent, Window,
 };
 
 use crate::render::lower::Lowering;
+use crate::web_access_model::TextLines;
 use crate::zoom::NativeChrome;
 use crate::{Application, Aqua};
 
 mod access;
 mod canvas_box;
 mod clipboard;
+mod ime;
 mod keys;
 mod pointer;
 mod prefs;
 mod renderer;
+mod text_control;
 mod viewport;
 mod window;
 
 use access::{DomMirror, MirrorHandle};
 use canvas_box::{CanvasBox, PlacementWatch};
+use ime::{keyboard_hints, EditSession, FieldState, Refused};
 use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
 use pointer::{
     click_settings, pointer_button, pointer_detail, pointer_kind, wheel_delta, BrowserPointer,
     WheelAction, WheelGestures, WheelUnit,
 };
 use renderer::Renderer;
+use text_control::TextControl;
 use viewport::{Density, Viewport};
 
 pub struct BrowserApp<A: Application> {
@@ -61,6 +68,29 @@ struct State<A> {
     wheel_gestures: WheelGestures,
     click_kind: PointerKind,
     _placement_watch: PlacementWatch,
+    session: Rc<RefCell<EditSession>>,
+    editor: Option<Editor>,
+}
+
+struct Editor {
+    opened: u64,
+    control: TextControl,
+}
+
+struct WebIme {
+    session: Rc<RefCell<EditSession>>,
+}
+
+impl ImeBackend for WebIme {
+    type Error = Refused;
+
+    fn command(&mut self, command: ImeCommand) -> Result<(), Refused> {
+        self.session.borrow_mut().command(command)
+    }
+
+    fn drain(&mut self, out: &mut Vec<ImeEvent>) {
+        self.session.borrow_mut().drain(out);
+    }
 }
 
 impl Viewport {
@@ -113,6 +143,7 @@ impl<A: Application> State<A> {
         self.aqua.draw_ready(&mut self.app, now);
         self.aqua.render_browser_frame();
         self.aqua.pump_inbox(&mut self.app);
+        self.bind_editor();
     }
 
     fn schedule(&mut self) -> Result<(), JsValue> {
@@ -157,6 +188,9 @@ impl<A: Application> State<A> {
         let button = pointer_button(event.button());
         match (phase, button) {
             (PointerPhase::Down, Some(button)) => {
+                if self.session.borrow().is_composing() {
+                    self.edit(EditSession::finish);
+                }
                 if !self.pressed_pointers.contains(&id) {
                     self.pressed_pointers.push(id);
                 }
@@ -241,6 +275,98 @@ impl<A: Application> State<A> {
         }
     }
 
+    fn bind_editor(&mut self) {
+        let opened = self.session.borrow().opened();
+        let Some((opened, traits)) = opened else {
+            if self.editor.take().is_some() {
+                self.mirror.stop_editing();
+            }
+            return;
+        };
+        if self
+            .editor
+            .as_ref()
+            .is_none_or(|editor| editor.opened != opened)
+        {
+            self.mirror.stop_editing();
+            self.editor = self.mirror.focused_control().and_then(|(node, _)| {
+                let lines = match traits.multiline {
+                    true => TextLines::Multiple,
+                    false => TextLines::Single,
+                };
+                self.mirror
+                    .edit(node, lines)
+                    .map(|control| Editor { opened, control })
+            });
+            if let Some(editor) = &self.editor {
+                for (name, value) in keyboard_hints(traits) {
+                    if let Err(error) = editor.control.element().set_attribute(name, value) {
+                        web_sys::console::warn_1(&error);
+                    }
+                }
+            }
+        }
+        self.show_editor();
+    }
+
+    fn show_editor(&self) {
+        let current = self.session.borrow().opened().map(|(opened, _)| opened);
+        let Some(editor) = self
+            .editor
+            .as_ref()
+            .filter(|editor| current == Some(editor.opened))
+        else {
+            return;
+        };
+        if let Some(field) = self.session.borrow_mut().settle() {
+            self.mirror.show_field(&editor.control, &field);
+        }
+    }
+
+    fn edits_natively(&self, event: &Event) -> bool {
+        let current = self.session.borrow().opened().map(|(opened, _)| opened);
+        self.editor.as_ref().is_some_and(|editor| {
+            current == Some(editor.opened)
+                && event
+                    .target()
+                    .and_then(|target| target.dyn_into::<Element>().ok())
+                    .is_some_and(|target| target == *editor.control.element())
+        })
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut EditSession, FieldState)) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        match editor.control.field() {
+            Ok(field) => change(&mut self.session.borrow_mut(), field),
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+        self.aqua.drain_ime(&mut self.app, self.id);
+        self.show_editor();
+    }
+
+    fn selection_changed(&mut self) {
+        let focused = self
+            .browser
+            .document()
+            .and_then(|document| document.active_element());
+        let edited = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| focused.as_ref() == Some(editor.control.element()));
+        if edited && self.pressed_pointers.is_empty() {
+            self.edit(EditSession::selected);
+        }
+    }
+
+    fn focus_tapped_field(&self, event: &web_sys::MouseEvent) {
+        if self.session.borrow().opened().is_some() {
+            self.mirror
+                .focus_control_at(event.client_x() as f32, event.client_y() as f32);
+        }
+    }
+
     fn sync_modifiers(&mut self, held: Modifiers) {
         if let Some(changed) = self.keyboard.modifiers_changed(held) {
             self.input(InputEvent::ModifiersChanged(changed));
@@ -270,6 +396,9 @@ impl<A: Application> State<A> {
             return;
         }
         let handled = self.input(InputEvent::KeyDown(key));
+        if text.is_some() && self.edits_natively(event) {
+            return;
+        }
         let entered = text.is_some_and(|text| self.input(InputEvent::TextInput { text }));
         if handled || entered {
             event.prevent_default();
@@ -317,6 +446,13 @@ impl<A: Application + 'static> BrowserApp<A> {
         let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
         let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
+        let session = Rc::new(RefCell::new(EditSession::default()));
+        aqua.attach_ime(
+            id,
+            Box::new(WebIme {
+                session: Rc::clone(&session),
+            }),
+        );
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
         let state = Rc::new(RefCell::new(State {
@@ -336,6 +472,8 @@ impl<A: Application + 'static> BrowserApp<A> {
             wheel_gestures: WheelGestures::default(),
             click_kind: PointerKind::Mouse,
             _placement_watch: placement_watch,
+            session,
+            editor: None,
         }));
         let listeners = input_listeners(&state)?;
         Ok(Self { state, listeners })
@@ -429,6 +567,13 @@ impl PreparedCanvas {
         let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
         let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
+        let session = Rc::new(RefCell::new(EditSession::default()));
+        aqua.attach_ime(
+            id,
+            Box::new(WebIme {
+                session: Rc::clone(&session),
+            }),
+        );
         let initial_prefs = prefs::query(&browser);
         aqua.set_preferences(initial_prefs.clone());
         let reduced_motion = aqua.motion_reduced();
@@ -477,6 +622,8 @@ impl PreparedCanvas {
             wheel_gestures: WheelGestures::default(),
             click_kind: PointerKind::Mouse,
             _placement_watch: placement_watch,
+            session,
+            editor: None,
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
@@ -601,8 +748,11 @@ fn input_listeners<A: Application + 'static>(
                             web_sys::console::error_1(&error);
                         }
                     }
-                } else if matches!(phase, PointerPhase::Up) && handled {
-                    state.mirror.suppress_next_click();
+                } else if matches!(phase, PointerPhase::Up) {
+                    state.focus_tapped_field(&event);
+                    if handled {
+                        state.mirror.suppress_next_click();
+                    }
                 }
                 if handled {
                     event.prevent_default();
@@ -688,6 +838,68 @@ fn input_listeners<A: Application + 'static>(
             },
         )?);
     }
+    listeners.push(Listener::install(
+        &target,
+        "mousedown",
+        state,
+        |_, event: web_sys::MouseEvent| {
+            let field = event
+                .target()
+                .and_then(|target| target.dyn_into::<Element>().ok())
+                .and_then(|element| TextControl::of(&element));
+            if field.is_some() {
+                event.prevent_default();
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "click",
+        state,
+        |state, event: web_sys::MouseEvent| state.focus_tapped_field(&event),
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "compositionstart",
+        state,
+        |state, event: CompositionEvent| {
+            if state.edits_natively(&event) {
+                let data = event.data().unwrap_or_default();
+                state.edit(|session, field| session.compose(field, &data));
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "input",
+        state,
+        |state, event: Event| {
+            if state.edits_natively(&event) {
+                state.edit(EditSession::changed);
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "compositionend",
+        state,
+        |state, event: CompositionEvent| {
+            if state.edits_natively(&event) {
+                state.edit(EditSession::finish);
+            }
+        },
+    )?);
+    let document: EventTarget = host
+        .owner_document()
+        .expect("invariant: the mirror host belongs to a document")
+        .unchecked_into();
+    listeners.push(Listener::install_with(
+        &document,
+        "selectionchange",
+        Blocking::Passive,
+        state,
+        |state, _: Event| state.selection_changed(),
+    )?);
     listeners.push(Listener::install(
         &target,
         "contextmenu",

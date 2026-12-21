@@ -8,16 +8,31 @@ use aqua_core::{
 };
 use aqua_protocol::{A11yAction, A11yActionData, A11yNode, A11yScroll, AccessTreeUpdate};
 
-pub(crate) const fn tag_for_role(role: &Role) -> &'static str {
-    dom_tag_with_options(role, DomProjectionOptions::web_mirror(true))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextLines {
+    Single,
+    Multiple,
 }
 
-pub(crate) fn project_web_node(node: &A11yNode, in_modal_domain: bool) -> DomElementSpec {
-    project_dom_node_with_options(node, DomProjectionOptions::web_mirror(in_modal_domain))
+const fn projection(in_modal_domain: bool, lines: TextLines) -> DomProjectionOptions {
+    DomProjectionOptions::web_mirror(in_modal_domain)
+        .with_multiline_text(matches!(lines, TextLines::Multiple))
+}
+
+pub(crate) const fn tag_for_role(role: &Role, lines: TextLines) -> &'static str {
+    dom_tag_with_options(role, projection(true, lines))
+}
+
+pub(crate) fn project_web_node(
+    node: &A11yNode,
+    in_modal_domain: bool,
+    lines: TextLines,
+) -> DomElementSpec {
+    project_dom_node_with_options(node, projection(in_modal_domain, lines))
 }
 
 pub(crate) fn is_void_tag(tag: &str) -> bool {
-    tag.eq_ignore_ascii_case("input")
+    matches!(tag, "input" | "textarea")
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -254,25 +269,6 @@ pub(crate) fn classify_numeric_action(
     Some((A11yAction::SetValue, A11yActionData::Numeric(next)))
 }
 
-pub(crate) fn classify_text_input_action(
-    input_type: Option<&str>,
-    data: Option<&str>,
-    value: &str,
-) -> (A11yAction, A11yActionData) {
-    if input_type == Some("insertReplacementText") {
-        let replacement = data.unwrap_or(value).to_owned();
-        (
-            A11yAction::ReplaceSelectedText,
-            A11yActionData::Value(replacement),
-        )
-    } else {
-        (
-            A11yAction::SetValue,
-            A11yActionData::Value(value.to_owned()),
-        )
-    }
-}
-
 pub(crate) fn classify_scroll_key(key: &Key, modifiers: Modifiers) -> Option<A11yScroll> {
     if modifiers.contains(Modifiers::CONTROL)
         || modifiers.contains(Modifiers::ALT)
@@ -340,34 +336,49 @@ mod tests {
 
     #[test]
     fn native_tags_map_interactive_roles() {
-        assert_eq!(tag_for_role(&Role::Button), "button");
-        assert_eq!(tag_for_role(&Role::TextField), "input");
-        assert_eq!(tag_for_role(&Role::PasswordField), "input");
-        assert_eq!(tag_for_role(&Role::Slider), "input");
-        assert_eq!(tag_for_role(&Role::Checkbox), "input");
-        assert_eq!(tag_for_role(&Role::RadioButton), "input");
-        assert_eq!(tag_for_role(&Role::Link), "a");
-        assert_eq!(tag_for_role(&Role::ComboBox), "button");
+        assert_eq!(tag_for_role(&Role::Button, TextLines::Single), "button");
+        assert_eq!(tag_for_role(&Role::TextField, TextLines::Single), "input");
+        assert_eq!(
+            tag_for_role(&Role::PasswordField, TextLines::Single),
+            "input"
+        );
+        assert_eq!(tag_for_role(&Role::Slider, TextLines::Single), "input");
+        assert_eq!(tag_for_role(&Role::Checkbox, TextLines::Single), "input");
+        assert_eq!(tag_for_role(&Role::RadioButton, TextLines::Single), "input");
+        assert_eq!(tag_for_role(&Role::Link, TextLines::Single), "a");
+        assert_eq!(tag_for_role(&Role::ComboBox, TextLines::Single), "button");
         assert!(is_void_tag("input"));
         assert!(!is_void_tag("button"));
 
-        let spec_text =
-            project_web_node(&make_node(SemanticNode::new(id(1), Role::TextField)), true);
+        let spec_text = project_web_node(
+            &make_node(SemanticNode::new(id(1), Role::TextField)),
+            true,
+            TextLines::Single,
+        );
         assert_eq!(spec_text.attribute("type"), Some("text"));
         let spec_pw = project_web_node(
             &make_node(SemanticNode::new(id(2), Role::PasswordField)),
             true,
+            TextLines::Single,
         );
         assert_eq!(spec_pw.attribute("type"), Some("password"));
         assert_eq!(spec_pw.attribute("readonly"), None);
-        let spec_slider =
-            project_web_node(&make_node(SemanticNode::new(id(3), Role::Slider)), true);
+        let spec_slider = project_web_node(
+            &make_node(SemanticNode::new(id(3), Role::Slider)),
+            true,
+            TextLines::Single,
+        );
         assert_eq!(spec_slider.attribute("type"), Some("range"));
-        let spec_cb = project_web_node(&make_node(SemanticNode::new(id(4), Role::Checkbox)), true);
+        let spec_cb = project_web_node(
+            &make_node(SemanticNode::new(id(4), Role::Checkbox)),
+            true,
+            TextLines::Single,
+        );
         assert_eq!(spec_cb.attribute("type"), Some("checkbox"));
         let spec_radio = project_web_node(
             &make_node(SemanticNode::new(id(5), Role::RadioButton)),
             true,
+            TextLines::Single,
         );
         assert_eq!(spec_radio.attribute("type"), Some("radio"));
 
@@ -385,28 +396,31 @@ mod tests {
         button.focusable = true;
 
         assert_eq!(
-            project_web_node(&make_node(button.clone()), true).attribute("tabindex"),
+            project_web_node(&make_node(button.clone()), true, TextLines::Single)
+                .attribute("tabindex"),
             Some("0")
         );
         assert_eq!(
-            project_web_node(&make_node(button.clone()), false).attribute("tabindex"),
+            project_web_node(&make_node(button.clone()), false, TextLines::Single)
+                .attribute("tabindex"),
             Some("-1")
         );
 
         button.disabled = true;
         assert_eq!(
-            project_web_node(&make_node(button), true).attribute("tabindex"),
+            project_web_node(&make_node(button), true, TextLines::Single).attribute("tabindex"),
             Some("-1")
         );
 
         let mut tab = SemanticNode::new(id(2), Role::Tab);
         tab.focusable = true;
         assert_eq!(
-            project_web_node(&make_node(tab.clone()), true).attribute("tabindex"),
+            project_web_node(&make_node(tab.clone()), true, TextLines::Single)
+                .attribute("tabindex"),
             Some("0")
         );
         assert_eq!(
-            project_web_node(&make_node(tab), false).attribute("tabindex"),
+            project_web_node(&make_node(tab), false, TextLines::Single).attribute("tabindex"),
             None
         );
     }
@@ -459,7 +473,7 @@ mod tests {
             step: 5.0,
         });
 
-        let spec = project_web_node(&make_node(slider.clone()), true);
+        let spec = project_web_node(&make_node(slider.clone()), true, TextLines::Single);
         assert_eq!(spec.tag, "input");
         assert_eq!(spec.attribute("type"), Some("range"));
         assert_eq!(spec.attribute("role"), None);
@@ -478,7 +492,7 @@ mod tests {
             value: 50.0,
             step: 5.0,
         });
-        let invalid_spec = project_web_node(&make_node(slider.clone()), true);
+        let invalid_spec = project_web_node(&make_node(slider.clone()), true, TextLines::Single);
         assert_eq!(invalid_spec.attribute("aria-valuemin"), None);
         assert_eq!(invalid_spec.attribute("min"), None);
         assert_eq!(invalid_spec.input_value, None);
@@ -510,7 +524,7 @@ mod tests {
         let mut heading = SemanticNode::new(id(20), Role::Heading(2));
         heading.label = "Overview".to_owned();
         let heading_node = make_node(heading);
-        let label_only = project_web_node(&heading_node, true);
+        let label_only = project_web_node(&heading_node, true, TextLines::Single);
         assert_eq!(label_only.tag, "h2");
         assert_eq!(label_only.attribute("aria-label"), Some("Overview"));
 
@@ -522,13 +536,13 @@ mod tests {
             links: Vec::new(),
         });
         assert_eq!(
-            project_web_node(&heading_with_runs, true).attribute("aria-label"),
+            project_web_node(&heading_with_runs, true, TextLines::Single).attribute("aria-label"),
             None
         );
 
         let mut switch = SemanticNode::new(id(21), Role::Switch);
         switch.selected = true;
-        let switch_spec = project_web_node(&make_node(switch), true);
+        let switch_spec = project_web_node(&make_node(switch), true, TextLines::Single);
         assert_eq!(switch_spec.tag, "button");
         assert_eq!(switch_spec.attribute("role"), Some("switch"));
         assert_eq!(switch_spec.attribute("aria-checked"), Some("true"));
@@ -536,7 +550,7 @@ mod tests {
 
         let mut radio = SemanticNode::new(id(22), Role::RadioButton);
         radio.selected = true;
-        let radio_spec = project_web_node(&make_node(radio), true);
+        let radio_spec = project_web_node(&make_node(radio), true, TextLines::Single);
         assert_eq!(radio_spec.tag, "input");
         assert_eq!(radio_spec.attribute("type"), Some("radio"));
         assert_eq!(radio_spec.attribute("role"), None);
@@ -544,19 +558,19 @@ mod tests {
         assert_eq!(radio_spec.input_checked, Some(true));
 
         let decorative = SemanticNode::new(id(23), Role::Image);
-        let decorative_spec = project_web_node(&make_node(decorative), true);
+        let decorative_spec = project_web_node(&make_node(decorative), true, TextLines::Single);
         assert_eq!(decorative_spec.attribute("role"), None);
         assert_eq!(decorative_spec.attribute("aria-hidden"), Some("true"));
 
         let mut labeled_img = SemanticNode::new(id(24), Role::Image);
         labeled_img.label = "Diagram".to_owned();
-        let labeled_spec = project_web_node(&make_node(labeled_img), true);
+        let labeled_spec = project_web_node(&make_node(labeled_img), true, TextLines::Single);
         assert_eq!(labeled_spec.attribute("role"), Some("img"));
         assert_eq!(labeled_spec.attribute("aria-hidden"), None);
 
         let mut status = SemanticNode::new(id(25), Role::Text);
         status.live = Some(LiveRegion::Polite);
-        let status_spec = project_web_node(&make_node(status), true);
+        let status_spec = project_web_node(&make_node(status), true, TextLines::Single);
         assert_eq!(status_spec.attribute("aria-live"), None);
         assert!(status_spec
             .attribute_updates()
@@ -626,22 +640,10 @@ mod tests {
     }
 
     #[test]
-    fn click_text_and_scroll_action_classifications() {
+    fn click_and_scroll_action_classifications() {
         assert_eq!(classify_click_action(None), A11yAction::Press);
         assert_eq!(classify_click_action(Some("false")), A11yAction::Expand);
         assert_eq!(classify_click_action(Some("true")), A11yAction::Collapse);
-
-        assert_eq!(
-            classify_text_input_action(Some("insertReplacementText"), Some("world"), "hello world"),
-            (
-                A11yAction::ReplaceSelectedText,
-                A11yActionData::Value("world".to_owned())
-            )
-        );
-        assert_eq!(
-            classify_text_input_action(Some("insertText"), Some("a"), "a"),
-            (A11yAction::SetValue, A11yActionData::Value("a".to_owned()))
-        );
 
         assert_eq!(
             classify_scroll_key(&Key::Named(NamedKey::PageUp), Modifiers::NONE),

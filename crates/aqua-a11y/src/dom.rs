@@ -45,6 +45,7 @@ pub struct DomProjectionOptions {
     pub native_controls: bool,
     pub in_modal_domain: bool,
     pub emit_aria_live: bool,
+    pub multiline_text: bool,
 }
 
 impl Default for DomProjectionOptions {
@@ -53,6 +54,7 @@ impl Default for DomProjectionOptions {
             native_controls: false,
             in_modal_domain: true,
             emit_aria_live: true,
+            multiline_text: false,
         }
     }
 }
@@ -64,6 +66,15 @@ impl DomProjectionOptions {
             native_controls: true,
             in_modal_domain,
             emit_aria_live: false,
+            multiline_text: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_multiline_text(self, multiline_text: bool) -> Self {
+        Self {
+            multiline_text,
+            ..self
         }
     }
 }
@@ -151,6 +162,7 @@ pub const fn dom_tag(role: &Role) -> &'static str {
             native_controls: false,
             in_modal_domain: true,
             emit_aria_live: true,
+            multiline_text: false,
         },
     )
 }
@@ -170,6 +182,7 @@ pub const fn dom_tag_with_options(role: &Role, options: DomProjectionOptions) ->
             Role::List => "ul",
             Role::ListItem => "li",
             Role::Button | Role::Switch | Role::ComboBox => "button",
+            Role::TextField if options.multiline_text => "textarea",
             Role::Checkbox
             | Role::RadioButton
             | Role::TextField
@@ -251,8 +264,12 @@ const fn native_input_type(role: &Role) -> Option<&'static str> {
     }
 }
 
+fn is_void_control(tag: &str) -> bool {
+    matches!(tag, "input" | "textarea")
+}
+
 fn is_natively_focusable_tag(tag: &str) -> bool {
-    matches!(tag, "button" | "input" | "a")
+    matches!(tag, "button" | "input" | "textarea" | "a")
 }
 
 #[must_use]
@@ -392,7 +409,7 @@ pub fn project_dom_node_with_options(
     attributes.push(("id", id.clone()));
 
     if options.native_controls {
-        if let Some(input_type) = native_input_type(&semantic.role) {
+        if let Some(input_type) = native_input_type(&semantic.role).filter(|_| tag == "input") {
             attributes.push(("type", input_type.to_owned()));
         } else if tag == "button" {
             attributes.push(("type", "button".to_owned()));
@@ -537,7 +554,7 @@ pub fn project_dom_node_with_options(
     let input_checked = (tag == "input"
         && matches!(semantic.role, Role::Checkbox | Role::RadioButton))
     .then(|| checked.unwrap_or(false));
-    let input_value = if tag == "input" {
+    let input_value = if is_void_control(tag) {
         match semantic.role {
             Role::Slider => clamped_value,
             Role::TextField | Role::PasswordField => {
@@ -549,7 +566,7 @@ pub fn project_dom_node_with_options(
         None
     };
 
-    let links = if tag == "input" {
+    let links = if is_void_control(tag) {
         Vec::new()
     } else {
         node.text

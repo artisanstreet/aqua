@@ -32,3 +32,6 @@ mod pointer;
 
 #[path = "web/access_model.rs"]
 mod access_model;
+
+#[path = "web/ime.rs"]
+mod ime;

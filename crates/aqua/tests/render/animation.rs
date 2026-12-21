@@ -434,7 +434,11 @@ fn reduced_motion_skips_snapshot_transitions() {
 fn faded_strengths(content: DisplayItem) -> (Vec<f32>, bool) {
     let scene = scene_of(vec![pulse(1600, 0.4), content, DisplayItem::PopQuadPulse]);
     let mut lowering = lowering();
-    lowering.commands(&scene, SIZE, 1.0, Instant::from_secs_f64(0.0));
+    let (_, _, first) = lowering.commands(&scene, SIZE, 1.0, Instant::from_secs_f64(0.0));
+    assert!(
+        first.pulsing,
+        "a fully opaque first frame needs a follow-up"
+    );
     let (commands, _, report) = lowering.commands(&scene, SIZE, 1.0, Instant::from_secs_f64(0.8));
     let strengths = commands
         .iter()
@@ -482,4 +486,41 @@ fn rectangles_and_icons_inside_a_pulse_breathe_with_it() {
         assert!((0.35..0.6).contains(&strength), "{content:?}: {strength}");
         assert!(pulsing, "{content:?} keeps frames coming");
     }
+}
+
+#[test]
+fn invisible_groups_suppress_motion_without_swallowing_their_visible_siblings() {
+    let mut items = vec![
+        DisplayItem::PushOpacity(0.0),
+        pulse(1600, 0.4),
+        spin(900),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopSpin,
+        DisplayItem::PopQuadPulse,
+        DisplayItem::PopOpacity,
+    ];
+    let hidden = report_of(&scene_of(items.clone()));
+    assert!(!hidden.animated());
+    items.extend([
+        pulse(1600, 0.4),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopQuadPulse,
+    ]);
+    let shown = report_of(&scene_of(items));
+    assert!(shown.pulsing);
+    assert!(!shown.spinning);
+}
+
+#[test]
+fn a_pulse_may_cross_zero_opacity_and_keep_running() {
+    let scene = scene_of(vec![
+        pulse(1600, 0.0),
+        quad_at(10.0, 10.0),
+        DisplayItem::PopQuadPulse,
+    ]);
+    let mut lowering = lowering();
+    alpha_at(&mut lowering, &scene, 0.0);
+    let (_, _, trough) = lowering.commands(&scene, SIZE, 1.0, Instant::from_secs_f64(0.8));
+    assert!(trough.pulsing);
+    assert!(alpha_at(&mut lowering, &scene, 1.6) > 0.99);
 }

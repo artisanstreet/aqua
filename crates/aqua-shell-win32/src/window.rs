@@ -175,6 +175,7 @@ impl Window {
             let dpi = GetDpiForWindow(hwnd).max(96);
             let scale = f64::from(dpi) / 96.0;
             let id = WindowId::new(raw as u64).ok_or(ShellError::Win32("WindowId", 0))?;
+            let touchpad = crate::touchpad::register(hwnd, options.kind);
             state::with(|s| {
                 s.windows.insert(
                     raw,
@@ -207,7 +208,7 @@ impl Window {
                         covered: false,
                         text: Default::default(),
                         touch_buttons: Default::default(),
-                        touchpad: crate::touchpad::Touchpad::Untried,
+                        touchpad,
                         composition: None,
                     },
                 )

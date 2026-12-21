@@ -13,19 +13,25 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::DirectManipulation::*;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::System::Ole::OleInitialize;
-use windows::Win32::UI::Controls::{POINTER_DEVICE_INFO, POINTER_DEVICE_TYPE_TOUCH_PAD};
-use windows::Win32::UI::Input::Pointer::{GetPointerDevices, GetPointerType};
+use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::UI::Input::Pointer::GetPointerType;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, POINTER_INPUT_TYPE, PT_TOUCHPAD};
+
+mod precision;
+
+pub(crate) const WM_STOPINERTIA: u32 = 0x023B;
+pub(crate) const WM_ENDINERTIA: u32 = 0x023C;
 
 const EXTENT: i32 = 1000;
 const CONTACT_GRACE: Duration = Duration::from_millis(500);
 const FALLBACK_FRAME: Duration = Duration::from_micros(16_667);
 
+#[derive(Clone)]
 pub(crate) enum Touchpad {
     Untried,
     Unavailable,
     Ready(Rc<Viewport>),
+    Precision(Rc<precision::Context>),
 }
 
 pub(crate) struct Viewport {
@@ -37,6 +43,15 @@ pub(crate) struct Viewport {
     manipulation: Rc<RefCell<Manipulation>>,
     next_frame: Cell<Option<Instant>>,
     settle_by: Cell<Instant>,
+    _ole: Ole,
+}
+
+struct Ole;
+
+impl Drop for Ole {
+    fn drop(&mut self) {
+        unsafe { OleUninitialize() }
+    }
 }
 
 #[implement(IDirectManipulationViewportEventHandler)]
@@ -48,6 +63,10 @@ struct Observer {
 fn pointer_position(hwnd: isize) -> windows::core::Result<Point> {
     let mut at = POINT::default();
     unsafe { GetCursorPos(&mut at) }?;
+    to_client(hwnd, at)
+}
+
+fn to_client(hwnd: isize, mut at: POINT) -> windows::core::Result<Point> {
     unsafe { ScreenToClient(hwnd_from(hwnd), &mut at) }.ok()?;
     let scale = state::window(hwnd, |w| w.scale).unwrap_or(1.0);
     Ok(Point::new(
@@ -63,24 +82,28 @@ impl Observer {
             return Ok(());
         }
         let at = pointer_position(self.hwnd)?;
-        let scale = state::window(self.hwnd, |w| w.scale).unwrap_or(1.0) as f32;
-        motions.for_each(|motion| {
-            let input = match motion {
-                Motion::Scroll { by, phase } => InputEvent::Scroll {
-                    at,
-                    delta: ScrollDelta::Pixels {
-                        x: by.x / scale,
-                        y: by.y / scale,
-                    },
-                    phase,
-                    source: aqua_core::ScrollSource::Fingers,
-                },
-                Motion::Gesture { gesture, phase } => InputEvent::Gesture { at, phase, gesture },
-            };
-            state::emit(self.hwnd, crate::event::ShellEvent::Input(input));
-        });
+        emit(self.hwnd, at, motions);
         Ok(())
     }
+}
+
+fn emit(hwnd: isize, at: Point, motions: impl Iterator<Item = Motion>) {
+    let scale = state::window(hwnd, |w| w.scale).unwrap_or(1.0) as f32;
+    motions.for_each(|motion| {
+        let input = match motion {
+            Motion::Scroll { by, phase } => InputEvent::Scroll {
+                at,
+                delta: ScrollDelta::Pixels {
+                    x: by.x / scale,
+                    y: by.y / scale,
+                },
+                phase,
+                source: aqua_core::ScrollSource::Fingers,
+            },
+            Motion::Gesture { gesture, phase } => InputEvent::Gesture { at, phase, gesture },
+        };
+        state::emit(hwnd, crate::event::ShellEvent::Input(input));
+    });
 }
 
 impl IDirectManipulationViewportEventHandler_Impl for Observer_Impl {
@@ -125,23 +148,10 @@ impl IDirectManipulationViewportEventHandler_Impl for Observer_Impl {
     }
 }
 
-fn touchpad_present() -> windows::core::Result<bool> {
-    let mut count = 0u32;
-    unsafe { GetPointerDevices(&mut count, None) }?;
-    let mut devices = vec![POINTER_DEVICE_INFO::default(); count as usize];
-    if devices.is_empty() {
-        return Ok(false);
-    }
-    unsafe { GetPointerDevices(&mut count, Some(devices.as_mut_ptr())) }?;
-    Ok(devices
-        .iter()
-        .take(count as usize)
-        .any(|device| device.pointerDeviceType == POINTER_DEVICE_TYPE_TOUCH_PAD))
-}
-
 impl Viewport {
     pub(crate) fn create(hwnd: HWND) -> Result<Self, ShellError> {
         unsafe { OleInitialize(None) }.map_err(|e| win32("OleInitialize", e))?;
+        let ole = Ole;
         let manager: IDirectManipulationManager =
             unsafe { CoCreateInstance(&DirectManipulationManager, None, CLSCTX_INPROC_SERVER) }
                 .map_err(|e| win32("CoCreateInstance(DirectManipulationManager)", e))?;
@@ -190,6 +200,7 @@ impl Viewport {
             manipulation,
             next_frame: Cell::new(None),
             settle_by: Cell::new(now()),
+            _ole: ole,
         })
     }
 
@@ -208,7 +219,7 @@ impl Viewport {
         let updated = unsafe { self.updates.Update(None) };
         let live = self.manipulation.borrow().is_moving() || current < self.settle_by.get();
         let next = match updated {
-            Ok(()) if live => Some(current + self.frame()),
+            Ok(()) if live => Some(current + frame(self.hwnd)),
             Ok(()) => None,
             Err(error) => {
                 eprintln!(
@@ -220,13 +231,13 @@ impl Viewport {
         };
         self.next_frame.set(next);
     }
+}
 
-    fn frame(&self) -> Duration {
-        crate::Window { hwnd: self.hwnd }
-            .monitor()
-            .and_then(|monitor| monitor.refresh)
-            .unwrap_or(FALLBACK_FRAME)
-    }
+fn frame(hwnd: isize) -> Duration {
+    crate::Window { hwnd }
+        .monitor()
+        .and_then(|monitor| monitor.refresh)
+        .unwrap_or(FALLBACK_FRAME)
 }
 
 impl Drop for Viewport {
@@ -245,20 +256,27 @@ impl Drop for Viewport {
     }
 }
 
+pub(crate) fn register(hwnd: HWND, kind: WindowKind) -> Touchpad {
+    if kind != WindowKind::Normal {
+        return Touchpad::Unavailable;
+    }
+    match precision::Context::register(hwnd) {
+        Ok(Some(context)) => Touchpad::Precision(Rc::new(context)),
+        Ok(None) => Touchpad::Untried,
+        Err(error) => {
+            eprintln!("aqua: window {hwnd:?} will use DirectManipulation: {error}");
+            Touchpad::Untried
+        }
+    }
+}
+
 pub(crate) fn prepare(hwnd: HWND) {
     let raw = hwnd.0 as isize;
-    let untried = state::window(raw, |w| {
-        w.kind == WindowKind::Normal && matches!(w.touchpad, Touchpad::Untried)
-    });
-    if untried != Some(true) {
+    if state::window(raw, |w| matches!(w.touchpad, Touchpad::Untried)) != Some(true) {
         return;
     }
-    let opened = touchpad_present()
-        .map_err(|e| win32("GetPointerDevices", e))
-        .and_then(|present| present.then(|| Viewport::create(hwnd)).transpose());
-    let touchpad = match opened {
-        Ok(Some(viewport)) => Touchpad::Ready(Rc::new(viewport)),
-        Ok(None) => Touchpad::Untried,
+    let touchpad = match Viewport::create(hwnd) {
+        Ok(viewport) => Touchpad::Ready(Rc::new(viewport)),
         Err(error) => {
             eprintln!(
                 "aqua: window {raw:#x} scrolls by wheel messages, touchpad gestures failed: {error}"
@@ -269,47 +287,85 @@ pub(crate) fn prepare(hwnd: HWND) {
     state::window(raw, |w| w.touchpad = touchpad);
 }
 
-fn ready(touchpad: &Touchpad) -> Option<Rc<Viewport>> {
-    match touchpad {
-        Touchpad::Ready(viewport) => Some(viewport.clone()),
-        Touchpad::Untried | Touchpad::Unavailable => None,
-    }
+fn current(raw: isize) -> Option<Touchpad> {
+    state::window(raw, |w| w.touchpad.clone())
 }
 
 pub(crate) fn follow(raw: isize, pointer: u32) -> bool {
     let mut kind = POINTER_INPUT_TYPE::default();
-    let touchpad = unsafe { GetPointerType(pointer, &mut kind) }.is_ok() && kind == PT_TOUCHPAD;
-    let viewport = state::window(raw, |w| ready(&w.touchpad)).flatten();
-    match viewport.filter(|_| touchpad).map(|v| v.follow(pointer)) {
-        Some(Ok(())) => true,
-        Some(Err(error)) => {
+    if unsafe { GetPointerType(pointer, &mut kind) }.is_err() || kind != PT_TOUCHPAD {
+        return false;
+    }
+    let Some(Touchpad::Ready(viewport)) = current(raw) else {
+        return false;
+    };
+    match viewport.follow(pointer) {
+        Ok(()) => true,
+        Err(error) => {
             eprintln!("aqua: window {raw:#x} could not follow touchpad contact {pointer}: {error}");
             false
         }
-        None => false,
     }
 }
 
-fn viewports() -> Vec<Rc<Viewport>> {
-    state::with(|s| {
-        s.windows
-            .values()
-            .filter_map(|w| ready(&w.touchpad))
-            .collect()
-    })
+pub(crate) fn process(raw: isize, pointer: u32) -> bool {
+    let Some(Touchpad::Precision(context)) = current(raw) else {
+        return false;
+    };
+    match context.process(pointer) {
+        Ok(handled) => handled,
+        Err(error) => {
+            eprintln!("aqua: window {raw:#x} could not process touchpad frame {pointer}: {error}");
+            context.stop();
+            false
+        }
+    }
+}
+
+pub(crate) fn stop(raw: isize) -> bool {
+    let Some(Touchpad::Precision(context)) = current(raw) else {
+        return false;
+    };
+    context.stop();
+    true
+}
+
+impl Touchpad {
+    fn deadline(&self) -> Option<Instant> {
+        match self {
+            Self::Ready(viewport) => viewport.next_frame.get(),
+            Self::Precision(context) => context.deadline(),
+            Self::Untried | Self::Unavailable => None,
+        }
+    }
 }
 
 pub(crate) fn pump(current: Instant) {
-    viewports()
-        .iter()
-        .for_each(|viewport| viewport.pump(current));
+    let due: Vec<_> = state::with(|s| {
+        s.windows
+            .values()
+            .filter(|w| w.touchpad.deadline().is_some_and(|time| time <= current))
+            .map(|w| w.touchpad.clone())
+            .collect()
+    });
+    for input in due {
+        match input {
+            Touchpad::Ready(viewport) => viewport.pump(current),
+            Touchpad::Precision(context) => context.pump(current),
+            Touchpad::Untried | Touchpad::Unavailable => {
+                unreachable!("invariant: only an active touchpad requests a frame")
+            }
+        }
+    }
 }
 
 pub(crate) fn deadline() -> Option<Instant> {
-    viewports()
-        .iter()
-        .filter_map(|viewport| viewport.next_frame.get())
-        .min()
+    state::with(|s| {
+        s.windows
+            .values()
+            .filter_map(|w| w.touchpad.deadline())
+            .min()
+    })
 }
 
 pub(crate) fn close(raw: isize) {

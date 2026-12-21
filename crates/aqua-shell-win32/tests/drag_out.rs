@@ -24,8 +24,26 @@ fn dragged_images_get_a_name_every_program_can_save() {
         other => unreachable!("an image drag, not {other:?}"),
     };
     assert_eq!(name("chart.png"), "chart.png");
+    assert_eq!(name("Chart.PNG"), "Chart.png");
     assert_eq!(name("a/b: c?"), "a_b_ c_.png");
     assert_eq!(name("  .. "), "image.png");
+    assert_eq!(name("CON"), "_CON.png");
+    assert_eq!(name("nul.backup.png"), "_nul.backup.png");
+    assert_eq!(name("Lpt¹"), "_Lpt¹.png");
+    assert_eq!(name("COM9.png"), "_COM9.png");
+    assert_eq!(name("COM10.png"), "COM10.png");
+}
+
+#[test]
+fn a_long_unicode_drag_name_keeps_the_png_extension_inside_the_file_descriptor() {
+    let name = format!("a{}.png", "🧭".repeat(200));
+    let DragContent::Image(image) = DragContent::image(translucent(), &name) else {
+        unreachable!("an image drag");
+    };
+    let offered = image.file_name();
+    assert!(offered.encode_utf16().count() <= 255);
+    let stem = offered.strip_suffix(".png").expect("PNG extension");
+    assert!(name.starts_with(stem) && stem.contains('🧭'));
 }
 
 #[test]

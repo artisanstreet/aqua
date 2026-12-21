@@ -413,6 +413,9 @@ impl TextEditor {
     }
 
     pub fn set_line_mode(&mut self, mode: LineMode) {
+        if mode == self.line_mode {
+            return;
+        }
         self.break_typing_group();
         self.line_mode = mode;
         if mode == LineMode::Single {
@@ -421,9 +424,9 @@ impl TextEditor {
                 let clean: String = self.model.text().replace('\n', " ");
                 self.model.set_text(clean);
                 self.selection.clamp(self.model.len_bytes());
-                for record in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
-                    record.kind.fold_newlines();
-                }
+            }
+            for record in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
+                record.kind.fold_newlines();
             }
         }
     }
@@ -496,8 +499,7 @@ impl TextEditor {
         if s.is_empty() && self.selection.is_caret() {
             return self.selection.caret;
         }
-        self.vertical_column = None;
-        self.caret_affinity = CaretAffinity::Downstream;
+        self.reset_navigation();
         let merge_next = !s.contains(char::is_whitespace);
         let before = self.selection;
         let range = self.selection.range();
@@ -722,8 +724,12 @@ impl TextEditor {
     }
 
     pub fn break_typing_group(&mut self) {
-        self.caret_affinity = CaretAffinity::Downstream;
         self.merge_typing = false;
+        self.reset_navigation();
+    }
+
+    fn reset_navigation(&mut self) {
+        self.caret_affinity = CaretAffinity::Downstream;
         self.vertical_column = None;
         self.visual_goal = None;
     }
@@ -796,8 +802,7 @@ impl TextEditor {
     }
 
     fn insert_each(&mut self, s: &str) -> usize {
-        self.vertical_column = None;
-        self.caret_affinity = CaretAffinity::Downstream;
+        self.reset_navigation();
         let merge_next = !s.contains(char::is_whitespace);
         if !self.try_merge_insert_each(s) {
             let ranges = self.selections().iter().map(Selection::range).collect();
@@ -1119,8 +1124,12 @@ impl TextEditor {
     }
 
     pub fn move_lines(&mut self, up: bool, extend: bool, count: usize) {
+        let boundary = if up { 0 } else { self.model.len_bytes() };
         for _ in 0..count {
             self.move_vertical(up, extend);
+            if self.selection.caret == boundary && self.others.is_empty() {
+                break;
+            }
         }
     }
 
@@ -1139,7 +1148,8 @@ impl TextEditor {
     ) -> bool {
         self.move_visual(layout, extend, |layout, position, goal_x| {
             let caret = layout.caret_position(position)?;
-            let distance = if up { -page_height } else { page_height };
+            let height = page_height.max(caret.height);
+            let distance = if up { -height } else { height };
             layout.hit_position(goal_x, caret.y_top + caret.height * 0.5 + distance)
         })
     }
@@ -1279,7 +1289,7 @@ impl TextEditor {
             }
         }
         self.set_cursors(rec.after.clone());
-        self.undo_stack.push(rec);
+        self.push_record(rec);
         true
     }
 
@@ -1320,7 +1330,7 @@ impl TextEditor {
             None
         };
         if self.selection != selection || self.model.text() != text {
-            self.caret_affinity = CaretAffinity::Downstream;
+            self.reset_navigation();
         }
         let previous = std::mem::replace(&mut self.projection, Projection::Internal);
         let (base, before) = match previous {
@@ -1332,14 +1342,13 @@ impl TextEditor {
         self.model.set_text(text);
         self.selection = selection;
         self.others.clear();
-        self.vertical_column = None;
         self.projection = match ime {
             Some(_) => {
                 self.merge_typing = false;
                 Projection::Marked { base, before }
             }
             None => {
-                self.record_projection(&base, before, text);
+                self.record_projection(&base, before);
                 Projection::Committed
             }
         };
@@ -1347,8 +1356,8 @@ impl TextEditor {
         true
     }
 
-    fn record_projection(&mut self, base: &str, before: Selection, text: &str) {
-        let Some(splice) = Splice::between(base, text) else {
+    fn record_projection(&mut self, base: &str, before: Selection) {
+        let Some(splice) = Splice::between(base, self.model.text()) else {
             return;
         };
         let after = self.selection;
@@ -1412,6 +1421,13 @@ impl TextEditor {
         let Some(c) = self.ime.take() else {
             return false;
         };
+        if let Projection::Marked { base, before } =
+            std::mem::replace(&mut self.projection, Projection::Internal)
+        {
+            self.record_projection(&base, before);
+            self.projection = Projection::Committed;
+            return true;
+        }
         if c.text.is_empty() {
             self.restore_replaced(c.replaced, c.start);
             return true;
@@ -1447,6 +1463,14 @@ impl TextEditor {
         let Some(c) = self.ime.take() else {
             return false;
         };
+        if let Projection::Marked { base, before } =
+            std::mem::replace(&mut self.projection, Projection::Internal)
+        {
+            self.model.set_text(base);
+            self.selection = before;
+            self.projection = Projection::Committed;
+            return true;
+        }
         self.restore_replaced(c.replaced, c.start);
         true
     }
@@ -1506,6 +1530,10 @@ impl TextEditor {
     }
 
     fn commit_composition_if_any_without_record(&mut self) {
+        if matches!(self.projection, Projection::Marked { .. }) {
+            self.commit_composition();
+            return;
+        }
         let Some(c) = self.ime.take() else {
             return;
         };

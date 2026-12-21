@@ -69,6 +69,45 @@ fn external_projections_record_typing_and_finished_compositions() {
 }
 
 #[test]
+fn a_projected_composition_can_be_cancelled_or_committed_without_inserting_it_twice() {
+    let mut editor = TextEditor::with_text("hi", LineMode::Multi);
+    editor.set_caret(2);
+    let marked = |editor: &mut TextEditor| {
+        assert!(editor.set_external_projection("hi字", Selection::caret_at(5), Some(2..5)));
+    };
+    marked(&mut editor);
+    assert!(editor.cancel_composition());
+    assert_eq!(editor.text(), "hi");
+    assert_eq!(editor.selection(), Selection::caret_at(2));
+    assert!(!editor.can_undo());
+    marked(&mut editor);
+    assert!(editor.commit_composition());
+    assert_eq!(editor.text(), "hi字");
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "hi");
+    assert_eq!(editor.selection(), Selection::caret_at(2));
+    assert!(editor.redo());
+    assert_eq!(editor.text(), "hi字");
+}
+
+#[test]
+fn switching_to_single_line_folds_line_breaks_present_only_in_history() {
+    let mut editor = TextEditor::with_text("a\nb", LineMode::Multi);
+    editor.set_caret(1);
+    assert!(editor.delete_forward());
+    editor.insert("\n");
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "ab");
+    editor.set_line_mode(LineMode::Single);
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "a b");
+    assert!(editor.redo());
+    assert_eq!(editor.text(), "ab");
+    assert!(editor.redo());
+    assert_eq!(editor.text(), "a b");
+}
+
+#[test]
 fn folding_to_a_single_line_keeps_history_without_restoring_newlines() {
     let mut editor = TextEditor::new(LineMode::Multi);
     editor.insert("a\nb");
@@ -82,6 +121,26 @@ fn folding_to_a_single_line_keeps_history_without_restoring_newlines() {
     assert_eq!(editor.text(), "");
     assert!(editor.redo());
     assert_eq!(editor.text(), "a b");
+}
+
+#[test]
+fn redoing_edits_respects_a_reduced_undo_depth() {
+    let mut editor = TextEditor::new(LineMode::Multi);
+    for text in ["a ", "b ", "c "] {
+        editor.insert(text);
+    }
+    for _ in 0..3 {
+        assert!(editor.undo());
+    }
+    editor.set_undo_depth(aqua_text::UndoDepth::Limited(
+        std::num::NonZeroUsize::new(1).unwrap(),
+    ));
+    for _ in 0..3 {
+        assert!(editor.redo());
+    }
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "a b ");
+    assert!(!editor.undo());
 }
 
 #[test]
@@ -286,4 +345,18 @@ fn visual_line_movement_moves_every_cursor() {
     assert_eq!(carets(&editor), starts);
     editor.move_lines(true, false, 5);
     assert_eq!(carets(&editor), vec![0]);
+}
+
+#[test]
+fn typing_resets_the_horizontal_goal_and_short_pages_move_at_least_one_row() {
+    let mut editor = TextEditor::with_text("aaa\na\naaa", LineMode::Multi);
+    let (layout, _) = wrapped(editor.text());
+    assert!(editor.move_visual_line(&layout, false, false));
+    assert_eq!(editor.selection(), Selection::caret_at(4));
+    editor.insert("a");
+    let (updated, _) = wrapped(editor.text());
+    assert!(editor.move_visual_line(&updated, false, false));
+    assert_eq!(editor.selection(), Selection::caret_at(8));
+    assert!(editor.move_page(&updated, true, false, 1.0));
+    assert_eq!(editor.selection(), Selection::caret_at(5));
 }

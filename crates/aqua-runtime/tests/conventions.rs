@@ -281,3 +281,19 @@ fn control_shift_motions_extend_the_selection_under_mac_conventions() {
     }
     assert_eq!(field.text(), "first line\nfirst row");
 }
+
+#[test]
+fn moving_in_a_field_keeps_every_cursor_for_the_next_edit() {
+    let mut field = Field::new(EditingConventions::Mac, "abc\ndef\nghi\njkl", 0);
+    field
+        .runtime
+        .tree_mut()
+        .edit_editor(field.node, |editor| editor.add_cursor(8))
+        .unwrap();
+    assert!(field.press(named(NamedKey::Down), Modifiers::NONE));
+    assert!(field.press(named(NamedKey::Right), Modifiers::NONE));
+    assert!(field
+        .runtime
+        .handle_input(&InputEvent::TextInput { text: "!".into() }));
+    assert_eq!(field.text(), "abc\nd!ef\nghi\nj!kl");
+}

@@ -2049,6 +2049,9 @@ impl Runtime {
         if external_text_input && motion == VisualMotion::Page {
             return false;
         }
+        if !external_text_input && editor.cursor_count() > 1 {
+            return false;
+        }
         if editor.is_composing() && !external_text_input {
             return false;
         }

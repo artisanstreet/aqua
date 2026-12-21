@@ -581,7 +581,7 @@ fn auto_margins_absorb_free_space_on_their_side() {
         },
         ..block(20.0, 20.0)
     };
-    let laid = Laid::new(&row, &[centered.clone()]).compute(200.0, 100.0);
+    let laid = Laid::new(&row, &[centered]).compute(200.0, 100.0);
     assert_eq!((laid.rect(0).0, laid.rect(0).1), (80.0, 40.0));
     let laid = Laid::new(&row, &[block(20.0, 20.0), pushed]).compute(200.0, 100.0);
     assert_eq!(laid.rect(1).0, 180.0);

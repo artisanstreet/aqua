@@ -432,9 +432,6 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // Match items (children) to a definite grid position (row start/end and column start/end position)
     let mut cell_occupancy_matrix =
         CellOccupancyMatrix::with_track_counts(est_col_counts, est_row_counts);
-    // `items` is in order-modified document order from here on (placement only fills in each item's grid
-    // area). The track sizing and baseline passes sort references to the items rather than the items
-    // themselves.
     place_grid_items(
         &mut cell_occupancy_matrix,
         &mut items,

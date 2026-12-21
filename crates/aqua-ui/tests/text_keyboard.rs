@@ -98,3 +98,79 @@ fn replacing_editable_text_from_the_app_is_undone_with_the_keyboard() {
     assert_eq!(editor(&tree, id).text(), "draft");
     assert_eq!(editor(&tree, id).selection(), Selection::caret_at(5));
 }
+
+#[test]
+fn wrapped_arrows_and_pages_follow_the_measured_rows_and_extend_from_the_anchor() {
+    use aqua_ui::style::{px, Style};
+
+    let mut tree = UiTree::new();
+    let text = "word ".repeat(64);
+    let id = tree.mount_spec(NodeSpec::new(
+        NodeKind::text(TextContent::editable(text.clone(), true)),
+        Style::new()
+            .width(px(100.0))
+            .height(px(84.0))
+            .padding(px(8.0))
+            .resolve_layout(),
+    ));
+    let measurer = aqua_ui::layout::ShapedMeasurer {
+        fonts: aqua_text::SharedFonts::new(),
+        scale: 2.0,
+    };
+    tree.compute_layout(aqua_core::Size::new(100.0, 84.0), &measurer)
+        .unwrap();
+    assert!(tree.set_focused(Some(id)));
+    assert!(press(
+        &mut tree,
+        Key::Named(NamedKey::Down),
+        Modifiers::SHIFT
+    ));
+    let first = editor(&tree, id).selection();
+    assert_eq!(first.anchor, 0);
+    assert!(first.caret > 0 && first.caret < text.len());
+    assert!(press(
+        &mut tree,
+        Key::Named(NamedKey::PageDown),
+        Modifiers::SHIFT
+    ));
+    let page = editor(&tree, id).selection();
+    assert_eq!(page.anchor, 0);
+    assert!(page.caret > 2 * first.caret && page.caret < text.len());
+    assert!(press(
+        &mut tree,
+        Key::Named(NamedKey::PageUp),
+        Modifiers::SHIFT
+    ));
+    assert_eq!(editor(&tree, id).selection(), first);
+    assert!(press(&mut tree, Key::Named(NamedKey::Up), Modifiers::NONE));
+    assert_eq!(editor(&tree, id).selection(), Selection::caret_at(0));
+}
+
+#[test]
+fn page_keys_count_visible_logical_lines_with_an_unshaped_measurer() {
+    use aqua_ui::style::{px, Style};
+
+    let mut tree = UiTree::new();
+    let id = tree.mount_spec(NodeSpec::new(
+        NodeKind::text(TextContent::editable("aaa\nbbb\nccc\nddd", true)),
+        Style::new()
+            .height(px(60.0))
+            .padding(px(10.0))
+            .resolve_layout(),
+    ));
+    tree.compute_layout(aqua_core::Size::new(180.0, 60.0), &aqua_ui::NaiveMeasurer)
+        .unwrap();
+    assert!(tree.set_focused(Some(id)));
+    assert!(press(
+        &mut tree,
+        Key::Named(NamedKey::PageDown),
+        Modifiers::NONE
+    ));
+    assert_eq!(editor(&tree, id).selection(), Selection::caret_at(8));
+    assert!(press(
+        &mut tree,
+        Key::Named(NamedKey::PageUp),
+        Modifiers::SHIFT
+    ));
+    assert_eq!(editor(&tree, id).selection(), Selection::new(8, 0));
+}

@@ -163,6 +163,13 @@ fn requests_the_compositor_cannot_honour_are_reported_as_unsupported() {
         "sway draws this title bar"
     );
     assert_eq!(window.set_topmost(true), Err(Unsupported::Topmost));
+    let blur = window.set_material(aqua_protocol::WindowMaterial::Acrylic);
+    assert_eq!(
+        (blur.supported, blur.active),
+        (false, aqua_protocol::WindowMaterial::Solid),
+        "sway blurs nothing: {}",
+        blur.reason
+    );
 }
 
 #[test]

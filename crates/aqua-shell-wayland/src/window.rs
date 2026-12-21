@@ -141,6 +141,7 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
             redraw_pending: true,
             covered: false,
             minimize: Minimize::default(),
+            backdrop: None,
             starved: false,
             probe: crate::occlusion::Probe::Idle,
             announced: None,
@@ -203,6 +204,7 @@ impl Window {
         }
         let id = state::with(|shell| insert(shell, options));
         let window = Window { id };
+        window.set_material(options.material);
         match options.visible {
             true => window.show()?,
             false => {
@@ -299,7 +301,8 @@ impl Window {
     }
 
     pub fn set_material(self, material: WindowMaterial) -> MaterialCapability {
-        crate::capability::material_capability(material)
+        state::try_with(|shell| crate::backdrop::apply(shell, self.id, material))
+            .unwrap_or_else(|| MaterialCapability::fallback(material, "the window is gone"))
     }
 
     pub fn set_dark(self, dark: bool) -> bool {

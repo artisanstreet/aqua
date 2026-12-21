@@ -36,6 +36,7 @@ pub(crate) struct Globals {
     pub cursor_shape: Option<WpCursorShapeManagerV1>,
     pub gestures: Option<ZwpPointerGesturesV1>,
     pub tablets: Option<ZwpTabletManagerV2>,
+    pub backdrop: crate::backdrop::Offered,
     pub activation: Option<XdgActivationV1>,
     pub exporter: Option<crate::external::Exporter>,
     pub xdg_output: Option<ZxdgOutputManagerV1>,
@@ -61,6 +62,7 @@ impl Globals {
             cursor_shape: None,
             gestures: None,
             tablets: None,
+            backdrop: crate::backdrop::Offered::default(),
             activation: None,
             exporter: None,
             xdg_output: None,
@@ -133,6 +135,15 @@ impl Shell {
             "zwp_tablet_manager_v2" => {
                 globals.tablets = Some(registry.bind(name, 1, qh, ()));
                 crate::input::attach_tablets(self, qh);
+            }
+            "ext_background_effect_manager_v1" => {
+                globals.backdrop.standard = Some(crate::backdrop::Standard {
+                    manager: registry.bind(name, 1, qh, ()),
+                    blurs: false,
+                });
+            }
+            "org_kde_kwin_blur_manager" => {
+                globals.backdrop.kde = Some(registry.bind(name, 1, qh, ()));
             }
             "xdg_activation_v1" => globals.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => {

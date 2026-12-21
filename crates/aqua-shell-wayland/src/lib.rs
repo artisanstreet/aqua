@@ -15,6 +15,8 @@ pub mod testing;
 pub mod wake_trace;
 
 #[cfg(target_os = "linux")]
+mod backdrop;
+#[cfg(target_os = "linux")]
 mod chrome;
 #[cfg(target_os = "linux")]
 mod clipboard;

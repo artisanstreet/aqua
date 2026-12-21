@@ -20,6 +20,7 @@ pub enum MacosBackdrop {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LinuxBackdrop {
     Solid(Oklch),
+    Blur,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,8 +83,10 @@ impl Backdrop {
         }
         #[cfg(not(any(windows, target_vendor = "apple")))]
         {
-            let LinuxBackdrop::Solid(color) = self.linux;
-            color
+            match self.linux {
+                LinuxBackdrop::Solid(color) => color,
+                LinuxBackdrop::Blur => self.fallback,
+            }
         }
     }
 
@@ -107,7 +110,10 @@ impl Backdrop {
         }
         #[cfg(not(any(windows, target_vendor = "apple")))]
         {
-            WindowMaterial::Solid
+            match self.linux {
+                LinuxBackdrop::Solid(_) => WindowMaterial::Solid,
+                LinuxBackdrop::Blur => WindowMaterial::Acrylic,
+            }
         }
     }
 }

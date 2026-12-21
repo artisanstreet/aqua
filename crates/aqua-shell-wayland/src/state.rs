@@ -50,6 +50,7 @@ pub(crate) struct WindowState {
     pub redraw_pending: bool,
     pub covered: bool,
     pub minimize: Minimize,
+    pub backdrop: Option<crate::backdrop::Effect>,
     pub starved: bool,
     pub probe: crate::occlusion::Probe,
     pub announced: Option<Announced>,
@@ -211,6 +212,7 @@ pub(crate) fn flush() -> Result<(), ShellError> {
 
 impl Drop for WindowState {
     fn drop(&mut self) {
+        self.backdrop = None;
         self.role = Role::Unmapped;
     }
 }

@@ -229,6 +229,7 @@ fn pointer_contact(hwnd: HWND, raw: isize, wparam: WPARAM) -> Option<LRESULT> {
         flags: reading.flags,
         pen_flags: reading.pen_flags,
         position: logical(raw, (at.x, at.y)),
+        detail: pointer::logical_detail(reading.detail, scale_of(raw)),
     };
     let previous = state::window(raw, |w| w.touch_buttons.get(&id).copied().unwrap_or(0))?;
     let (events, held) = pointer::translate(previous, &sample);

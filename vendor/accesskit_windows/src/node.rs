@@ -792,6 +792,7 @@ fn enqueue_property_change(
 
 #[implement(
     IRawElementProviderSimple,
+    IRawElementProviderSimple2,
     IRawElementProviderFragment,
     IRawElementProviderFragmentRoot,
     IToggleProvider,
@@ -1009,6 +1010,26 @@ impl PlatformNode {
 
     fn is_root(&self, state: &TreeState) -> bool {
         self.node_id.is_some_and(|id| id == state.root_id())
+    }
+}
+
+#[allow(non_snake_case)]
+impl IRawElementProviderSimple2_Impl for PlatformNode_Impl {
+    fn ShowContextMenu(&self) -> Result<()> {
+        self.do_complex_action(|node, target_node, target_tree| {
+            if node.is_disabled() {
+                return Err(element_not_enabled());
+            }
+            if !node.supports_action(Action::ShowContextMenu, &filter) {
+                return Err(not_supported());
+            }
+            Ok(Some(ActionRequest {
+                action: Action::ShowContextMenu,
+                target_node,
+                target_tree,
+                data: None,
+            }))
+        })
     }
 }
 

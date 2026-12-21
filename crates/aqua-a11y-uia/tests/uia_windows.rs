@@ -396,6 +396,35 @@ fn uia_provider_alerts_readers_when_existing_children_move_or_disappear() {
     assert_eq!(first_name(), "First");
 }
 
+#[test]
+fn uia_provider_routes_context_menus_only_to_enabled_handlers() {
+    use windows::Win32::UI::Accessibility::IRawElementProviderSimple2;
+    for (has_menu, disabled) in [(true, false), (true, true), (false, false)] {
+        let mut button = item(8, Role::Button, "Attachment", vec![]);
+        button.semantic.context_menu = has_menu;
+        button.semantic.disabled = disabled;
+        let (_adapter, bridge, root) = provider(vec![button]);
+        let menu: IRawElementProviderSimple2 = root
+            .cast()
+            .expect("the UIA client can request a context menu");
+        let result = unsafe { menu.ShowContextMenu() };
+        if has_menu && !disabled {
+            result.unwrap();
+            assert_eq!(
+                bridge.drain_actions(),
+                [A11yActionRequest {
+                    node: id(8),
+                    action: A11yAction::ShowContextMenu,
+                    data: A11yActionData::None,
+                }]
+            );
+        } else {
+            assert!(result.is_err());
+            assert!(bridge.drain_actions().is_empty());
+        }
+    }
+}
+
 struct Host {
     hwnd: isize,
     initial: Connection,

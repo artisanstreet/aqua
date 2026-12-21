@@ -882,10 +882,20 @@ fn compositor_layers(
         let overlay = match (&mut overlay, layers.is_empty()) {
             (Some(overlay), _) => overlay,
             (None, true) => return Ok(()),
-            (None, false) => overlay.insert(gpu::window::overlay::Overlay::new(
-                lease.layer(),
-                backend.hub.backend.borrow().generation(),
-            )),
+            (None, false) => {
+                let hub = Rc::downgrade(&backend.hub);
+                overlay.insert(gpu::window::overlay::Overlay::new(
+                    lease.layer(),
+                    backend.hub.backend.borrow().generation(),
+                    move |surface| {
+                        if let Some(hub) = hub.upgrade()
+                            && let Err(error) = hub.backend.borrow_mut().destroy_surface(surface)
+                        {
+                            eprintln!("aqua: releasing Metal layer {}: {error}", surface.0);
+                        }
+                    },
+                ))
+            }
         };
         let scale = lease.geometry().scale;
         let mut device = OverlayDevice {

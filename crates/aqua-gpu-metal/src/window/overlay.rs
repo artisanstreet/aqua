@@ -96,6 +96,7 @@ pub struct Overlay {
     parent: Retained<CAMetalLayer>,
     generation: u32,
     entries: HashMap<OverlayKey, Entry>,
+    release_on_drop: Box<dyn FnMut(SurfaceId)>,
 }
 
 fn transaction<T>(change: impl FnOnce() -> T) -> T {
@@ -183,11 +184,16 @@ fn animate(content: &CAMetalLayer, motion: &Motion, placement: Placement) {
 }
 
 impl Overlay {
-    pub fn new(parent: Retained<CAMetalLayer>, generation: u32) -> Self {
+    pub fn new(
+        parent: Retained<CAMetalLayer>,
+        generation: u32,
+        release_on_drop: impl FnMut(SurfaceId) + 'static,
+    ) -> Self {
         Self {
             parent,
             generation,
             entries: HashMap::new(),
+            release_on_drop: Box::new(release_on_drop),
         }
     }
 
@@ -332,7 +338,15 @@ impl Overlay {
             container.addSublayer(&content);
         });
         let surface = host.create_surface(content.clone(), layer.extent)?;
-        host.render(surface, layer.extent, &layer.commands)?;
+        if let Err(error) = host.render(surface, layer.extent, &layer.commands) {
+            if let Err(cleanup) = host.destroy_surface(surface) {
+                eprintln!(
+                    "aqua: releasing failed Metal layer {}: {cleanup}",
+                    surface.0
+                );
+            }
+            return Err(error);
+        }
         transaction(|| {
             animate(&content, &layer.motion, placement);
             self.parent.addSublayer(&container);
@@ -359,5 +373,8 @@ impl Drop for Overlay {
                 .values()
                 .for_each(|entry| entry.container.removeFromSuperlayer())
         });
+        for entry in self.entries.values() {
+            (self.release_on_drop)(entry.surface);
+        }
     }
 }

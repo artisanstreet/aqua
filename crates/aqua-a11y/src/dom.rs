@@ -182,11 +182,11 @@ pub const fn dom_tag_with_options(role: &Role, options: DomProjectionOptions) ->
             Role::List => "ul",
             Role::ListItem => "li",
             Role::Button | Role::Switch | Role::ComboBox => "button",
+            Role::TextArea => "textarea",
             Role::TextField if options.multiline_text => "textarea",
             Role::Checkbox
             | Role::RadioButton
             | Role::TextField
-            | Role::TextArea
             | Role::PasswordField
             | Role::Slider => "input",
             Role::Image
@@ -259,7 +259,7 @@ const fn native_input_type(role: &Role) -> Option<&'static str> {
     match role {
         Role::Checkbox => Some("checkbox"),
         Role::RadioButton => Some("radio"),
-        Role::TextField | Role::TextArea => Some("text"),
+        Role::TextField => Some("text"),
         Role::PasswordField => Some("password"),
         Role::Slider => Some("range"),
         _ => None,

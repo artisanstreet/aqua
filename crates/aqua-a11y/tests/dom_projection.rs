@@ -886,3 +886,17 @@ fn updating_an_element_touches_only_the_attributes_that_changed() {
     assert_eq!(after.changes_from(Some(&after)).count(), 0);
     assert_eq!(after.changes_from(None).count(), after.attributes.len());
 }
+
+#[test]
+fn an_empty_multiline_field_keeps_its_control_through_typing_and_clearing() {
+    let mut field = node(2, Role::TextArea);
+    field.semantic.focusable = true;
+    let options = DomProjectionOptions::web_mirror(true);
+    for value in ["", "first", "first\nsecond", ""] {
+        field.semantic.value_text = Some(value.to_owned());
+        let projected = project_dom_node_with_options(&field, options);
+        assert_eq!(projected.tag, "textarea");
+        assert_eq!(projected.input_value.as_deref(), Some(value));
+        assert_eq!(projected.attribute("type"), None);
+    }
+}

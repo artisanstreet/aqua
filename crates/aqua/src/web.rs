@@ -259,7 +259,6 @@ impl<A: Application> State<A> {
             "invariant: the browser has no native window loop"
         );
         dialogs::refuse_path_dialogs(self);
-        self.bind_editor();
     }
 
     fn draw(&mut self) {

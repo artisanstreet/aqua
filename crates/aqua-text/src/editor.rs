@@ -399,6 +399,9 @@ impl TextEditor {
     }
 
     pub fn set_line_mode(&mut self, mode: LineMode) {
+        if mode == self.line_mode {
+            return;
+        }
         self.break_typing_group();
         self.line_mode = mode;
         if mode == LineMode::Single {
@@ -407,9 +410,9 @@ impl TextEditor {
                 let clean: String = self.model.text().replace('\n', " ");
                 self.model.set_text(clean);
                 self.selection.clamp(self.model.len_bytes());
-                for record in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
-                    record.kind.fold_newlines();
-                }
+            }
+            for record in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
+                record.kind.fold_newlines();
             }
         }
     }
@@ -797,7 +800,13 @@ impl TextEditor {
         let mut spans: Vec<std::ops::Range<usize>> = Vec::with_capacity(ranges.len());
         for range in ranges {
             match spans.last_mut() {
-                Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                Some(last)
+                    if range.start < last.end
+                        || (range.start == last.end
+                            && (range.is_empty() || last.start == last.end)) =>
+                {
+                    last.end = last.end.max(range.end);
+                }
                 _ => spans.push(range),
             }
         }
@@ -1054,7 +1063,7 @@ impl TextEditor {
             }
         }
         self.set_cursors(rec.after.clone());
-        self.undo_stack.push(rec);
+        self.push_record(rec);
         true
     }
 
@@ -1114,7 +1123,7 @@ impl TextEditor {
                 Projection::Marked { base, before }
             }
             None => {
-                self.record_projection(&base, before, text);
+                self.record_projection(&base, before);
                 Projection::Committed
             }
         };
@@ -1122,8 +1131,8 @@ impl TextEditor {
         true
     }
 
-    fn record_projection(&mut self, base: &str, before: Selection, text: &str) {
-        let Some(splice) = Splice::between(base, text) else {
+    fn record_projection(&mut self, base: &str, before: Selection) {
+        let Some(splice) = Splice::between(base, self.model.text()) else {
             return;
         };
         let after = self.selection;
@@ -1187,6 +1196,13 @@ impl TextEditor {
         let Some(c) = self.ime.take() else {
             return false;
         };
+        if let Projection::Marked { base, before } =
+            std::mem::replace(&mut self.projection, Projection::Internal)
+        {
+            self.record_projection(&base, before);
+            self.projection = Projection::Committed;
+            return true;
+        }
         if c.text.is_empty() {
             self.restore_replaced(c.replaced, c.start);
             return true;
@@ -1222,6 +1238,14 @@ impl TextEditor {
         let Some(c) = self.ime.take() else {
             return false;
         };
+        if let Projection::Marked { base, before } =
+            std::mem::replace(&mut self.projection, Projection::Internal)
+        {
+            self.model.set_text(base);
+            self.selection = before;
+            self.projection = Projection::Committed;
+            return true;
+        }
         self.restore_replaced(c.replaced, c.start);
         true
     }
@@ -1281,6 +1305,10 @@ impl TextEditor {
     }
 
     fn commit_composition_if_any_without_record(&mut self) {
+        if matches!(self.projection, Projection::Marked { .. }) {
+            self.commit_composition();
+            return;
+        }
         let Some(c) = self.ime.take() else {
             return;
         };

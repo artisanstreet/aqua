@@ -190,8 +190,17 @@ mod cases {
             LIMIT,
             vec![
                 stage("activate", testing::activate, move |_| {
-                    source.is_foreground()
+                    source.is_foreground() && testing::is_active()
                 }),
+                stage(
+                    "hover",
+                    move || post::mouse(source, Button::Left, Motion::Moved, START, 1),
+                    |cx| {
+                        cx.saw(|event| {
+                            matches!(event, ShellEvent::Input(InputEvent::PointerMove(..)))
+                        })
+                    },
+                ),
                 stage(
                     "press",
                     move || post::mouse(source, Button::Left, Motion::Down, START, 1),

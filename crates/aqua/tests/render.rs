@@ -12,6 +12,8 @@ mod lift;
 mod lowering;
 #[path = "render/mesh.rs"]
 mod mesh;
+#[path = "render/persist.rs"]
+mod persist;
 #[path = "render/shader.rs"]
 mod shader;
 #[path = "render/shape.rs"]

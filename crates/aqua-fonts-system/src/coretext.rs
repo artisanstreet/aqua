@@ -119,19 +119,22 @@ pub(crate) fn face_of(font: &CTFont) -> Option<FaceRef> {
     })
 }
 
-fn chosen_for_samples(lead: &CTFont) -> Vec<FaceRef> {
-    SCRIPT_SAMPLES
-        .iter()
-        .filter_map(|sample| {
-            let text = CFString::from_str(sample.encode_utf8(&mut [0; 4]));
-            let range = CFRange {
-                location: 0,
-                length: sample.len_utf16() as isize,
-            };
-            let chosen = unsafe { lead.for_string(&text, range) };
-            face_of(&chosen)
-        })
-        .collect()
+fn chosen_for(lead: &CTFont, sample: char) -> Option<FaceRef> {
+    let text = CFString::from_str(sample.encode_utf8(&mut [0; 4]));
+    let range = CFRange {
+        location: 0,
+        length: sample.len_utf16() as isize,
+    };
+    let chosen = unsafe { lead.for_string(&text, range) };
+    face_of(&chosen).filter(|face| !matches!(face, FaceRef::Named { post_script_name, .. } if post_script_name == LAST_RESORT))
+}
+
+pub(crate) fn face_for(generic: Generic, character: char) -> Option<FaceRef> {
+    let primary = match lead(generic) {
+        Lead::Interface(kind, _) => interface_font(kind)?,
+        Lead::Families(names) => names.iter().find_map(|family| family_font(family))?,
+    };
+    chosen_for(&primary, character)
 }
 
 fn cascade(lead: &CTFont) -> Vec<FaceRef> {
@@ -149,7 +152,11 @@ fn cascade(lead: &CTFont) -> Vec<FaceRef> {
         match (face_of(&font), composites_expanded) {
             (Some(face), _) => faces.push(face),
             (None, false) => {
-                faces.extend(chosen_for_samples(lead));
+                faces.extend(
+                    SCRIPT_SAMPLES
+                        .into_iter()
+                        .filter_map(|sample| chosen_for(lead, sample)),
+                );
                 composites_expanded = true;
             }
             (None, true) => {}

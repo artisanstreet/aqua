@@ -2790,7 +2790,6 @@ mod tests {
     use std::cell::RefCell;
     use std::sync::Mutex;
 
-    use aqua_core::geometry::Rect as CoreRect;
     use aqua_gpu_ref::RefBackend;
     use aqua_protocol::{GpuBackend, GpuReadback, SurfacePixels, SurfaceTarget};
 
@@ -2858,29 +2857,22 @@ mod tests {
         })
     }
 
-    fn scene_presented(aqua: &Aqua, id: AquaWindowId) -> bool {
-        aqua.windows
-            .get(&id)
-            .and_then(|record| record.link.as_ref())
-            .is_some_and(|link| {
-                link.submitted() > 0
-                    && link
-                        .stats()
-                        .scenes_presented
-                        .load(std::sync::atomic::Ordering::Acquire)
-                        >= link.submitted()
-            })
-    }
-
-    fn wait_for_scene_presented(aqua: &mut Aqua, app: &mut Probe, id: AquaWindowId) {
+    fn wait_for_scene_presented(aqua: &mut Aqua, id: AquaWindowId) {
+        let link = aqua.windows.get_mut(&id).unwrap().link.as_mut().unwrap();
+        let submitted = link.submitted();
+        assert!(submitted > 0, "the application submitted no scene");
         let deadline = WallInstant::now() + Duration::from_secs(20);
-        while !scene_presented(aqua, id) {
+        while link
+            .stats()
+            .scenes_presented
+            .load(std::sync::atomic::Ordering::Acquire)
+            < submitted
+        {
+            let remaining = deadline.saturating_duration_since(WallInstant::now());
             assert!(
-                WallInstant::now() < deadline,
-                "render thread never presented the scene"
+                !remaining.is_zero() && link.wait_event(remaining).is_some(),
+                "render thread never presented scene {submitted}"
             );
-            aqua.drain_render_events(app, id);
-            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -2902,7 +2894,7 @@ mod tests {
         aqua.scheduler.request_frame(id, FrameReason::EXPLICIT);
         let now = aqua.clock();
         aqua.draw_ready(&mut app, now);
-        wait_for_scene_presented(&mut aqua, &mut app, id);
+        wait_for_scene_presented(&mut aqua, id);
         let frame = pixels
             .lock()
             .unwrap()
@@ -2917,7 +2909,6 @@ mod tests {
         let outside = at(300, 300);
         assert!(inside[2] > 150 && inside[0] < 80, "blue rect at {inside:?}");
         assert_eq!(outside[3], 0, "empty area is cleared transparent");
-        let _ = CoreRect::from_edges(0.0, 0.0, 1.0, 1.0);
     }
 
     #[derive(Default)]

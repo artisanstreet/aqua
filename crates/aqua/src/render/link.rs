@@ -60,7 +60,6 @@ pub struct RenderLink {
     externals: Sender<ExternalUpdate>,
     viewport: Option<(Size, f32)>,
     stats: Arc<RenderStats>,
-    submitted: u64,
     scenes_queued: u64,
 }
 
@@ -106,7 +105,6 @@ impl RenderLink {
             externals,
             viewport: None,
             stats,
-            submitted: 0,
             scenes_queued: 0,
         }
     }
@@ -149,7 +147,7 @@ impl RenderLink {
     }
 
     pub fn submitted(&self) -> u64 {
-        self.submitted
+        self.scenes_queued
     }
 
     pub fn scenes_queued(&self) -> u64 {
@@ -175,7 +173,6 @@ impl RenderLink {
             true => false,
             false => {
                 self.backlog.push_back(vec![RenderCommand::Scene(diff)]);
-                self.submitted += 1;
                 self.scenes_queued += 1;
                 self.flush();
                 true
@@ -186,7 +183,6 @@ impl RenderLink {
     pub fn push_diff(&mut self, diff: SceneDiff) {
         if !diff.is_empty() {
             self.backlog.push_back(vec![RenderCommand::Scene(diff)]);
-            self.submitted += 1;
             self.scenes_queued += 1;
         }
         self.flush();

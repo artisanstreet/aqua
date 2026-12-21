@@ -154,6 +154,40 @@ fn inset_shadows_darken_the_inside_of_the_edges_only() {
 }
 
 #[test]
+fn inset_shadow_tracks_the_rounded_hole_and_never_doubles_alpha_at_its_corners() {
+    let bounds = rect(8.0, 8.0, 48.0, 32.0);
+    let corners = CornerRadii {
+        top_left: 14.0,
+        bottom_right: 14.0,
+        ..CornerRadii::default()
+    };
+    for mut painter in painters() {
+        for blur in [0.0, 3.0] {
+            let shadow = |dx| DisplayItem::Shadow {
+                bounds,
+                corners,
+                layer: ShadowLayer {
+                    dx,
+                    dy: 4.0,
+                    blur,
+                    spread: 2.0,
+                    inset: true,
+                    color: Oklch::BLACK.with_alpha(0.5),
+                },
+            };
+            let frame = paint(&mut painter, vec![shadow(4.0)]);
+            assert!(frame.pixel(15, 15)[3] > 100, "{}", painter.label);
+            assert!(frame.pixel(19, 19)[3] < 16, "{}", painter.label);
+            assert_eq!(frame.pixel(9, 9)[3], 0, "{}", painter.label);
+            assert!(frame.pixels().all(|p| p[3] <= 129), "{}", painter.label);
+            let shifted = paint(&mut painter, vec![shadow(64.0)]);
+            assert!(shifted.pixel(32, 24)[3] >= 126, "{}", painter.label);
+            assert_eq!(shifted.pixel(56, 24)[3], 0, "{}", painter.label);
+        }
+    }
+}
+
+#[test]
 fn encoded_inset_shadow_matches_the_native_one_in_shape() {
     let layer = HslaShadowLayer {
         dx: 0.0,

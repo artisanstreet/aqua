@@ -149,7 +149,10 @@ fn gaussian_coverage(silhouette: &Silhouette, sigma: f64, px: f64, py: f64) -> f
 
 pub fn draw_shadow(layer: &mut Layer, shadow: &ShadowInstance) {
     let (x0, y0, x1, y1) = pixel_window(
-        expand(shadow.covered(), 1.0),
+        match shadow.cast {
+            ShadowCast::Inset => shadow.bounds,
+            ShadowCast::Outside | ShadowCast::Whole => expand(shadow.covered(), 1.0),
+        },
         shadow.clip,
         layer.width,
         layer.height,
@@ -172,7 +175,7 @@ pub fn draw_shadow(layer: &mut Layer, shadow: &ShadowInstance) {
             true => None,
             false => RowProfile::at(&silhouette, shadow.sigma as f64, py as f64),
         };
-        if !hard && profile.is_none() {
+        if !hard && profile.is_none() && shadow.cast != ShadowCast::Inset {
             return;
         }
         (x0..x1).for_each(|x| {
@@ -183,13 +186,15 @@ pub fn draw_shadow(layer: &mut Layer, shadow: &ShadowInstance) {
             }
             let coverage = match &profile {
                 Some(row) => row.coverage(px as f64 - silhouette.center.0) as f32,
-                None => hard_shape.coverage(px, py),
+                None if hard => hard_shape.coverage(px, py),
+                None => 0.0,
             };
-            let outside = match shadow.cast {
-                ShadowCast::Whole => 1.0,
-                ShadowCast::Outside => 1.0 - element.coverage(px, py),
+            let alpha = match shadow.cast {
+                ShadowCast::Whole => coverage,
+                ShadowCast::Outside => coverage * (1.0 - element.coverage(px, py)),
+                ShadowCast::Inset => (1.0 - coverage).clamp(0.0, 1.0),
             };
-            let strength = coverage * outside * cover * shadow.opacity;
+            let strength = alpha * cover * shadow.opacity;
             layer.put(x, y, over(scaled(color, strength), layer.at(x, y)));
         });
     });

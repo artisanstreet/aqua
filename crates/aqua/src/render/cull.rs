@@ -18,6 +18,9 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 }
 
 fn shadow_reach(shadow: &aqua_graph::Shadow) -> Rect {
+    if shadow.cast == aqua_graph::ShadowCast::Inset {
+        return shadow.bounds;
+    }
     let spread = shadow.spread.max(0.0);
     let reach = shadow.sigma.abs() * SHADOW_SIGMAS + spread;
     let moved = Rect {

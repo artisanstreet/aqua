@@ -1,5 +1,5 @@
 use aqua::render::shape::{
-    dashes, emit_box, emit_shadow, pieces, Border, Fidelity, Paint, Radii, ShadowSpec, Sides,
+    dashes, emit_box, emit_shadow, pieces, Border, Paint, Radii, ShadowSpec, Sides,
 };
 use aqua_core::geometry::Rect;
 use aqua_core::Oklch;
@@ -167,25 +167,6 @@ fn inset(spread: f32) -> ShadowSpec {
         spread,
         color: Oklch::BLACK.with_alpha(0.5),
         inset: true,
-    }
-}
-
-#[test]
-fn inset_shadows_are_four_half_planes_inside_a_clip() {
-    let mut out = Vec::new();
-    let fidelity = emit_shadow(&mut out, bounds(), Radii::uniform(6.0), inset(0.0));
-    assert_eq!(fidelity, Fidelity::Exact);
-    assert!(matches!(
-        out.first(),
-        Some(PaintCommand::PushRoundedClip { .. })
-    ));
-    assert!(matches!(out.last(), Some(PaintCommand::PopClip)));
-    assert_eq!(count(&out, |c| matches!(c, PaintCommand::Shadow(_))), 4);
-    let hole = Rect::from_edges(10.0, 22.0, 110.0, 82.0);
-    for command in &out {
-        if let PaintCommand::Shadow(shadow) = command {
-            assert_eq!(area(shadow.bounds.intersect(hole)), 0.0);
-        }
     }
 }
 

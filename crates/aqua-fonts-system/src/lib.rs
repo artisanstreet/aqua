@@ -38,6 +38,7 @@ enum FaceKey {
     Browser {
         family: Generic,
         page: u16,
+        revision: u32,
     },
 }
 
@@ -55,15 +56,19 @@ impl ID {
     }
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    pub fn browser(family: Generic, page: u16) -> Self {
-        Self(FaceKey::Browser { family, page })
+    pub fn browser(family: Generic, page: u16, revision: u32) -> Self {
+        Self(FaceKey::Browser {
+            family,
+            page,
+            revision,
+        })
     }
 
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     pub fn browser_face(self) -> Option<(Generic, u16)> {
         match self.0 {
             FaceKey::Registered(_) => None,
-            FaceKey::Browser { family, page } => Some((family, page)),
+            FaceKey::Browser { family, page, .. } => Some((family, page)),
         }
     }
 }

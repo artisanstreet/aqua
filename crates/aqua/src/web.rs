@@ -29,6 +29,7 @@ pub(crate) mod clipboard;
 pub(crate) mod console;
 pub(crate) mod dialogs;
 pub(crate) mod drops;
+mod fonts;
 mod ime;
 mod insets;
 mod keys;
@@ -52,6 +53,7 @@ pub fn install_diagnostics() {
 }
 
 use access::{DomMirror, MirrorHandle};
+pub use fonts::{request_local_fonts, FontAccessFailure, LocalFontError};
 use canvas_box::{CanvasBox, Placement, PlacementWatch};
 use ime::{keyboard_hints, EditSession, FieldState, Refused};
 use insets::{css_pixels, view_insets, Edges, Page, Typing};
@@ -790,6 +792,7 @@ impl<A: Application> Drop for BrowserApp<A> {
 }
 
 pub struct PreparedCanvas {
+    families: aqua_fonts_system::raster::canvas::BrowserFamilies,
     browser: Window,
     canvas: HtmlCanvasElement,
     viewport: Viewport,
@@ -846,6 +849,7 @@ pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValu
     let renderer = Renderer::prepare(&canvas, guaranteed).await?;
     let viewport = measure_canvas(&browser, &canvas, None, renderer.max_extent());
     Ok(PreparedCanvas {
+        families: fonts::permitted(&browser).await,
         browser,
         canvas,
         viewport,
@@ -870,12 +874,14 @@ impl PreparedCanvas {
         title: String,
     ) -> Result<BrowserApp<A>, JsValue> {
         let Self {
+            families,
             browser,
             canvas,
             viewport,
             renderer,
         } = self;
         let refresh = Refresh::default();
+        aqua.fonts().lock().set_browser_families(families);
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
@@ -923,6 +929,10 @@ impl PreparedCanvas {
         };
         let max_extent = renderer.max_extent();
         let completion = renderer.completion();
+        let inbox = aqua.inbox();
+        wiring.fonts.lock().on_browser_font_change(move || {
+            inbox.post(crate::inbox::AquaUserEvent::FontsChanged(id));
+        });
         let extent = viewport.physical;
         let attached = aqua.attach_render(
             id,

@@ -1,4 +1,6 @@
-use aqua_fonts_system::raster::canvas::{presents_as_emoji, BrowserGlyph, Graphemes};
+use aqua_fonts_system::raster::canvas::{
+    presents_as_emoji, BrowserFamilies, BrowserGlyph, Graphemes,
+};
 use aqua_fonts_system::raster::{BrowserFont, BrowserMetrics, NativeBitmap};
 use aqua_fonts_system::{Generic, ID};
 use unicode_segmentation::UnicodeSegmentation;
@@ -23,6 +25,8 @@ struct Measurement {
 }
 
 pub(crate) struct Fallback {
+    families: BrowserFamilies,
+    revision: u32,
     glyphs: Graphemes,
     metrics: GenerationalCache<Measurement, BrowserMetrics>,
 }
@@ -41,9 +45,21 @@ fn family(style: &TextStyle, text: &str) -> Generic {
 impl Fallback {
     pub(crate) fn new() -> Self {
         Self {
+            families: BrowserFamilies::default(),
+            revision: 0,
             glyphs: Graphemes::default(),
             metrics: GenerationalCache::new(8192),
         }
+    }
+
+    pub(crate) fn set_families(&mut self, families: BrowserFamilies) -> bool {
+        if self.families == families {
+            return false;
+        }
+        self.families = families;
+        self.revision = self.revision.wrapping_add(1);
+        self.metrics.clear();
+        true
     }
 
     fn measure(
@@ -55,7 +71,7 @@ impl Fallback {
         let family = family(style, text);
         let (page, glyph) = self.glyphs.glyph(text);
         let key = Measurement {
-            id: ID::browser(family, page),
+            id: ID::browser(family, page, self.revision),
             glyph,
             size: size.to_bits(),
             weight: style.weight.0,
@@ -66,6 +82,7 @@ impl Fallback {
             return Some((key, *metrics));
         }
         let font = BrowserFont {
+            families: &self.families,
             family,
             weight: key.weight,
             size_px: size,
@@ -182,6 +199,7 @@ impl Fallback {
     ) -> Option<GlyphImage> {
         let text = self.glyphs.text(page, key.glyph_id)?;
         let font = BrowserFont {
+            families: &self.families,
             family,
             size_px: key.size_px(),
             weight: key.weight,

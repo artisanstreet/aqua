@@ -1911,6 +1911,10 @@ impl Aqua {
                         self.scheduler.request_frame(id, FrameReason::INPUT);
                     }
                 }
+                #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+                AquaUserEvent::FontsChanged(id) => {
+                    self.scheduler.request_frame(id, FrameReason::DAMAGE);
+                }
                 AquaUserEvent::A11yActions(id) => {
                     self.scheduler.request_frame(id, FrameReason::INPUT);
                     self.drain_access_actions(app, id);

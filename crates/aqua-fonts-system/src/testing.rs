@@ -29,6 +29,7 @@ pub struct ClipBox {
 
 #[derive(Clone, Debug)]
 pub enum ColorPaint {
+    Svg(Vec<u8>),
     Layers {
         entries: Vec<u16>,
     },
@@ -104,10 +105,18 @@ impl FixtureFont {
         codepoints.dedup();
         let glyphs = codepoints.len() as u16 + 1;
         let color_tables = self.color.iter().flat_map(|color| {
-            [
-                (b"COLR", colr(&color.paint, glyphs)),
-                (b"CPAL", cpal(&color.palettes)),
-            ]
+            let glyph_table = match &color.paint {
+                ColorPaint::Layers { entries } => (b"COLR", layered_colr(entries, glyphs)),
+                ColorPaint::Shifted {
+                    entry,
+                    dx,
+                    dy,
+                    clip,
+                } => (b"COLR", shifted_colr(*entry, *dx, *dy, *clip, glyphs)),
+                ColorPaint::Svg(document) => (b"SVG ", svg(document, glyphs)),
+            };
+            std::iter::once(glyph_table)
+                .chain((!color.palettes.is_empty()).then(|| (b"CPAL", cpal(&color.palettes))))
         });
         let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
             (b"OS/2", self.os2(&codepoints)),
@@ -382,16 +391,18 @@ fn shifted_colr(entry: u16, dx: i16, dy: i16, clip: Option<ClipBox>, glyphs: u16
     table
 }
 
-fn colr(paint: &ColorPaint, glyphs: u16) -> Vec<u8> {
-    match paint {
-        ColorPaint::Layers { entries } => layered_colr(entries, glyphs),
-        ColorPaint::Shifted {
-            entry,
-            dx,
-            dy,
-            clip,
-        } => shifted_colr(*entry, *dx, *dy, *clip, glyphs),
-    }
+fn svg(document: &[u8], glyphs: u16) -> Vec<u8> {
+    let mut table = Vec::new();
+    push16(&mut table, 0);
+    push32(&mut table, 10);
+    push32(&mut table, 0);
+    push16(&mut table, 1);
+    push16(&mut table, 1);
+    push16(&mut table, glyphs - 1);
+    push32(&mut table, 14);
+    push32(&mut table, document.len() as u32);
+    table.extend_from_slice(document);
+    table
 }
 
 fn cpal(palettes: &[FixturePalette]) -> Vec<u8> {

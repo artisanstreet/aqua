@@ -271,7 +271,7 @@ impl FontEntry {
                     .advance_width(glyph)
             })
             .map_or(0.25, |advance| advance / units_per_em);
-        let color = [b"COLR", b"CBDT", b"sbix"]
+        let color = [b"COLR", b"CBDT", b"sbix", b"SVG "]
             .iter()
             .any(|tag| font.data_for_tag(skrifa::Tag::new(tag)).is_some());
         let tracking_em = optical.points().map_or(0.0, |points| {

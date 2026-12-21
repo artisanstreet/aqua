@@ -3,6 +3,7 @@
 
 pub mod lease;
 pub mod looping;
+pub mod marked;
 pub mod notifications;
 pub mod pressure;
 pub mod wake_trace;

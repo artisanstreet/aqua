@@ -2,18 +2,20 @@ use crate::looping::emit;
 use crate::state::SharedClient;
 use crate::text_input::{Insertion, Utf16Range};
 use crate::view::AquaView;
-use aqua_core::{InputEvent, TextPurpose};
+use aqua_core::{InputEvent, PreeditClause, TextPurpose};
 use aqua_protocol::WindowId;
 use aqua_shell::ShellEvent;
+use aqua_shell_apple::marked;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass};
 use objc2_app_kit::{
-    NSAllRomanInputSourcesLocaleIdentifier, NSTextInputContext, NSTextInputTraitType,
+    NSAllRomanInputSourcesLocaleIdentifier, NSMarkedClauseSegmentAttributeName, NSTextInputContext,
+    NSTextInputTraitType, NSUnderlineStyleAttributeName,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRangePointer, NSRect, NSSize,
-    NSString, NSUInteger,
+    NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSPoint, NSRange,
+    NSRangePointer, NSRect, NSSize, NSString, NSUInteger,
 };
 use std::cell::RefCell;
 
@@ -91,6 +93,27 @@ fn string_of(object: &AnyObject) -> String {
             unreachable!("NSTextInputClient receives an NSString or NSAttributedString")
         }
     }
+}
+
+fn clauses_of(object: &AnyObject) -> Vec<PreeditClause> {
+    object
+        .downcast_ref::<NSAttributedString>()
+        .map_or_else(Vec::new, |attributed| {
+            marked::clauses(
+                attributed,
+                unsafe { NSUnderlineStyleAttributeName },
+                Some(unsafe { NSMarkedClauseSegmentAttributeName }),
+            )
+        })
+}
+
+pub(crate) fn marked_attributes() -> Retained<NSArray<NSAttributedStringKey>> {
+    NSArray::from_slice(&unsafe {
+        [
+            NSUnderlineStyleAttributeName,
+            NSMarkedClauseSegmentAttributeName,
+        ]
+    })
 }
 
 fn client(view: &AquaView) -> Option<SharedClient> {
@@ -181,9 +204,12 @@ pub(crate) fn set_marked(
                 start: utf16_len(&text),
                 len: 0,
             });
-            client
-                .borrow_mut()
-                .set_marked_text(&text, selected, range_of(replacement));
+            client.borrow_mut().set_marked_text(
+                &text,
+                clauses_of(string),
+                selected,
+                range_of(replacement),
+            );
         }
         None => {
             view.ivars()

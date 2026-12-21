@@ -196,7 +196,8 @@ mod cases {
                 composition(Composition::Start),
                 composition(Composition::Update {
                     marked: "\u{304b}".into(),
-                    cursor: Some((3, 3))
+                    cursor: Some((3, 3)),
+                    clauses: Vec::new()
                 }),
                 composition(Composition::Commit {
                     text: "\u{304b}".into()
@@ -517,7 +518,10 @@ mod cases {
             .expect("disabling is never refused");
         let detached = text_input::input_assistance(window);
         assert_eq!(plain, [1; 8], "a plain field turns every assistance off");
-        assert_eq!(assisted, [0; 8], "a prose field follows the user's settings");
+        assert_eq!(
+            assisted, [0; 8],
+            "a prose field follows the user's settings"
+        );
         assert_eq!(detached, [0; 8], "without a field AppKit decides");
     }
 }

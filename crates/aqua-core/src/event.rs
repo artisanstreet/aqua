@@ -190,21 +190,29 @@ pub struct KeyEvent {
     pub repeat: bool,
 }
 
-/// IME composition lifecycle, translated by the platform adapter. Editing
-/// operations themselves go through the text model; these events only carry
-/// composition state and candidate geometry requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PreeditUnderline {
+    None,
+    Thin,
+    Thick,
+    Dotted,
+    Dashed,
+    Squiggly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreeditClause {
+    pub range: std::ops::Range<usize>,
+    pub underline: PreeditUnderline,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ImeEvent {
-    /// Composition started.
     Start,
-    /// Composition updated (marked text, not yet committed).
     Update {
-        /// Current marked text.
         marked: String,
-        /// Candidate cursor/selection as BYTE offsets into `marked`
-        /// (from the native preedit event; `None` when the platform does not
-        /// report it). `marked` alone cannot place the candidate caret.
         cursor: Option<(usize, usize)>,
+        clauses: Vec<PreeditClause>,
     },
     /// Composition committed into the text model.
     Commit {

@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "What the AppKit and UIKit shells share: the explicit-time run loop, media clock, layer leases, user notifications and memory pressure"
 
 [dependencies]
+aqua-core = { path = "../aqua-core" }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-shell = { path = "../aqua-shell" }
 
@@ -19,11 +20,15 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "std",
   "block2",
   "NSArray",
+  "NSAttributedString",
   "NSBundle",
+  "NSDictionary",
   "NSError",
   "NSObject",
+  "NSRange",
   "NSSet",
   "NSString",
+  "NSValue",
 ] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
   "std",

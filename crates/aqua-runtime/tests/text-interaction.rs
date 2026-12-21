@@ -810,6 +810,7 @@ fn disabled_editor_ignores_ime_updates_and_commits() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "に".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Commit {
         text: "日本".into(),
@@ -1043,6 +1044,7 @@ fn composing_ime_owns_editing_navigation_and_default_action_keys() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "ni".into(),
         cursor: Some((2, 2)),
+        clauses: Vec::new(),
     }));
     for named in [
         NamedKey::Backspace,
@@ -1083,6 +1085,7 @@ fn composing_ime_owns_editing_navigation_and_default_action_keys() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Commit { text: "你".into() }));
     let NodeKind::Text(text) = &runtime.tree().get(nodes[0]).unwrap().kind else {
@@ -1113,10 +1116,12 @@ fn empty_preedit_restores_replaced_selection_before_following_commit() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "candidate".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     let NodeKind::Text(text) = &runtime.tree().get(nodes[0]).unwrap().kind else {
         panic!()

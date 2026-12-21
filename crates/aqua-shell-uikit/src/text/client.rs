@@ -1,3 +1,4 @@
+use aqua_core::PreeditClause;
 use aqua_protocol::ImeTraits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +50,7 @@ pub trait TextInputClient {
     fn selected_range(&self) -> Utf16Range;
     fn marked_range(&self) -> Option<Utf16Range>;
     fn select(&mut self, range: Utf16Range);
-    fn set_marked_text(&mut self, text: &str, selected: Utf16Range);
+    fn set_marked_text(&mut self, text: &str, clauses: Vec<PreeditClause>, selected: Utf16Range);
     fn unmark_text(&mut self);
     fn insert_text(&mut self, text: &str, replacement: Option<Utf16Range>) -> Insertion;
     fn delete_backward(&mut self) -> Deletion;

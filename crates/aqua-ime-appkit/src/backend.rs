@@ -1,4 +1,5 @@
-use crate::model::{Effect, Inserted, Refusal, ScreenMap, Session};
+use crate::model::{Effect, Inserted, MarkedText, Refusal, ScreenMap, Session};
+use aqua_core::PreeditClause;
 use aqua_protocol::{ImeBackend, ImeCommand, ImeEvent};
 use aqua_shell_appkit::{Insertion, ScreenRect, TextInputClient, Utf16Range, Window};
 use std::cell::RefCell;
@@ -79,11 +80,16 @@ impl TextInputClient for Client {
     fn set_marked_text(
         &mut self,
         text: &str,
+        clauses: Vec<PreeditClause>,
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     ) {
+        let marked = MarkedText {
+            text: text.to_owned(),
+            clauses,
+        };
         self.push(|session| {
-            session.set_marked_text(text, protocol(selected), replacement.map(protocol))
+            session.set_marked_text(marked, protocol(selected), replacement.map(protocol))
         });
     }
 

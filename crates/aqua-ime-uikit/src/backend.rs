@@ -1,8 +1,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aqua_core::{Point, Rect};
-use aqua_ime_appkit::model::{Effect, Erased, Inserted, Refusal, Session};
+use aqua_core::{Point, PreeditClause, Rect};
+use aqua_ime_appkit::model::{Effect, Erased, Inserted, MarkedText, Refusal, Session};
 use aqua_protocol::{ImeBackend, ImeCommand, ImeEvent, ImeTraits, Utf16Range as Units};
 use aqua_shell_apple::looping::nudge;
 use aqua_shell_uikit::{Deletion, Insertion, TextInputClient, Utf16Range, ViewRect, Window};
@@ -96,8 +96,12 @@ impl TextInputClient for Client {
         self.push(|session| session.select(protocol(range)));
     }
 
-    fn set_marked_text(&mut self, text: &str, selected: Utf16Range) {
-        self.push(|session| session.set_marked_text(text, protocol(selected), None));
+    fn set_marked_text(&mut self, text: &str, clauses: Vec<PreeditClause>, selected: Utf16Range) {
+        let marked = MarkedText {
+            text: text.to_owned(),
+            clauses,
+        };
+        self.push(|session| session.set_marked_text(marked, protocol(selected), None));
     }
 
     fn unmark_text(&mut self) {

@@ -1,26 +1,27 @@
 use std::cell::{Cell, RefCell};
 
-use aqua_core::{EditMenu, InputEvent, NamedKey, Point, TextPurpose};
+use aqua_core::{EditMenu, InputEvent, NamedKey, Point, PreeditClause, TextPurpose};
 use aqua_protocol::{ImeTraits, WindowId};
 use aqua_shell::ShellEvent;
 use aqua_shell_apple::looping::{callback_done, emit};
+use aqua_shell_apple::marked;
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    MainThreadMarker, NSArray, NSAttributedStringKey, NSComparisonResult, NSDictionary, NSInteger,
-    NSRange, NSSet, NSString,
+    MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSComparisonResult,
+    NSDictionary, NSInteger, NSRange, NSSet, NSString,
 };
 use objc2_ui_kit::{
-    NSWritingDirection, UIInteraction, UIKeyInput, UIKeyboardType, UIPress, UIPressesEvent,
-    UIResponder, UIResponderStandardEditActions, UIReturnKeyType, UITextAutocapitalizationType,
-    UITextAutocorrectionType, UITextContentType, UITextContentTypeEmailAddress,
-    UITextContentTypeOneTimeCode, UITextContentTypePassword, UITextContentTypeTelephoneNumber,
-    UITextContentTypeUsername, UITextInput, UITextInputDelegate, UITextInputStringTokenizer,
-    UITextInputTokenizer, UITextInputTraits, UITextInteraction, UITextInteractionDelegate,
-    UITextInteractionMode, UITextLayoutDirection, UITextPosition, UITextRange,
-    UITextSelectionDisplayInteraction, UITextSelectionRect, UITextSpellCheckingType,
+    NSUnderlineStyleAttributeName, NSWritingDirection, UIInteraction, UIKeyInput, UIKeyboardType,
+    UIPress, UIPressesEvent, UIResponder, UIResponderStandardEditActions, UIReturnKeyType,
+    UITextAutocapitalizationType, UITextAutocorrectionType, UITextContentType,
+    UITextContentTypeEmailAddress, UITextContentTypeOneTimeCode, UITextContentTypePassword,
+    UITextContentTypeTelephoneNumber, UITextContentTypeUsername, UITextInput, UITextInputDelegate,
+    UITextInputStringTokenizer, UITextInputTokenizer, UITextInputTraits, UITextInteraction,
+    UITextInteractionDelegate, UITextInteractionMode, UITextLayoutDirection, UITextPosition,
+    UITextRange, UITextSelectionDisplayInteraction, UITextSelectionRect, UITextSpellCheckingType,
     UITextStorageDirection, UIView,
 };
 
@@ -59,6 +60,7 @@ pub(crate) struct Ivars {
     delegate: RefCell<Option<Weak<AnyObject>>>,
     tokenizer: RefCell<Option<Retained<UITextInputStringTokenizer>>>,
     editing: Cell<bool>,
+    marked_style: RefCell<Option<Retained<marked::Attributes>>>,
 }
 
 define_class!(
@@ -261,29 +263,34 @@ define_class!(
         fn marked_text_style(
             &self,
         ) -> Option<Retained<NSDictionary<NSAttributedStringKey, AnyObject>>> {
-            None
+            self.ivars().marked_style.borrow().clone()
         }
 
         #[unsafe(method(setMarkedTextStyle:))]
         fn set_marked_text_style(
             &self,
-            _style: Option<&NSDictionary<NSAttributedStringKey, AnyObject>>,
+            style: Option<&NSDictionary<NSAttributedStringKey, AnyObject>>,
         ) {
+            *self.ivars().marked_style.borrow_mut() = style.map(objc2::Message::retain);
         }
 
         #[unsafe(method(setMarkedText:selectedRange:))]
         fn set_marked_text(&self, text: Option<&NSString>, selected: NSRange) {
-            let text = text.map(ToString::to_string).unwrap_or_default();
-            self.edit(|client| {
-                client.set_marked_text(
-                    &text,
-                    Utf16Range {
-                        start: selected.location,
-                        len: selected.length,
-                    },
-                )
+            let text = text.map_or_else(String::new, ToString::to_string);
+            let clauses = match self.ivars().marked_style.borrow().as_deref() {
+                Some(style) => marked::uniform(&text, style, unsafe { NSUnderlineStyleAttributeName }),
+                None => Vec::new(),
+            };
+            self.mark(&text, clauses, selected);
+        }
+
+        #[unsafe(method(setAttributedMarkedText:selectedRange:))]
+        fn set_attributed_marked_text(&self, text: Option<&NSAttributedString>, selected: NSRange) {
+            let clauses = text.map_or_else(Vec::new, |text| {
+                marked::clauses(text, unsafe { NSUnderlineStyleAttributeName }, None)
             });
-            callback_done();
+            let text = text.map_or_else(String::new, |text| text.string().to_string());
+            self.mark(&text, clauses, selected);
         }
 
         #[unsafe(method(unmarkText))]
@@ -527,6 +534,7 @@ impl AquaTextView {
             delegate: RefCell::new(None),
             tokenizer: RefCell::new(None),
             editing: Cell::new(false),
+            marked_style: RefCell::new(None),
             touched: Cell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] };
@@ -579,6 +587,20 @@ impl AquaTextView {
         let result = change(&mut **client.borrow_mut());
         self.ivars().editing.set(false);
         Some(result)
+    }
+
+    fn mark(&self, text: &str, clauses: Vec<PreeditClause>, selected: NSRange) {
+        self.edit(|client| {
+            client.set_marked_text(
+                text,
+                clauses,
+                Utf16Range {
+                    start: selected.location,
+                    len: selected.length,
+                },
+            )
+        });
+        callback_done();
     }
 
     fn traits(&self) -> ImeTraits {

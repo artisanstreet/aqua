@@ -296,6 +296,7 @@ fn padded_single_line_field_keeps_caret_visible_at_multiple_scales() {
         app.handle_input(&InputEvent::Ime(aqua_core::ImeEvent::Update {
             marked: "文".into(),
             cursor: Some((3, 3)),
+            clauses: Vec::new(),
         }));
         app.handle_input(&key(NamedKey::Enter, false));
         assert_eq!(

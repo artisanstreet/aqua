@@ -325,11 +325,13 @@ fn composition_flows_through_tsf_into_events() {
     );
     assert!(events.contains(&ImeEvent::Composition(Composition::Update {
         marked: "ka".into(),
-        cursor: Some((2, 2))
+        cursor: Some((2, 2)),
+        clauses: Vec::new()
     })));
     assert!(events.contains(&ImeEvent::Composition(Composition::Update {
         marked: "\u{304B}".into(),
-        cursor: Some((3, 3))
+        cursor: Some((3, 3)),
+        clauses: Vec::new()
     })));
     assert_eq!(
         events.last(),
@@ -359,7 +361,8 @@ fn direct_insertion_commits_and_range_edits_replace() {
             ImeEvent::Composition(Composition::Start),
             ImeEvent::Composition(Composition::Update {
                 marked: "!".into(),
-                cursor: Some((1, 1))
+                cursor: Some((1, 1)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit { text: "!".into() }),
             ImeEvent::Select {
@@ -369,7 +372,8 @@ fn direct_insertion_commits_and_range_edits_replace() {
             ImeEvent::Composition(Composition::Start),
             ImeEvent::Composition(Composition::Update {
                 marked: "HELLO".into(),
-                cursor: Some((5, 5))
+                cursor: Some((5, 5)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit {
                 text: "HELLO".into()

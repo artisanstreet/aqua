@@ -381,9 +381,12 @@ pub fn dispatch_ime(tree: &mut UiTree, event: &ImeEvent) -> bool {
     match event {
         ImeEvent::Start | ImeEvent::Update { .. } if focused_password(tree, id) => false,
         ImeEvent::Start => true,
-        ImeEvent::Update { marked, cursor } => {
+        ImeEvent::Update {
+            marked,
+            cursor,
+            clauses,
+        } => {
             let range = cursor.unwrap_or((marked.len(), marked.len()));
-            let marked = marked.clone();
             tree.edit_text(id, |tc| {
                 if let crate::tree::TextBacking::Editable(ref mut ed) = tc.backing {
                     if marked.is_empty() {
@@ -392,7 +395,7 @@ pub fn dispatch_ime(tree: &mut UiTree, event: &ImeEvent) -> bool {
                         ed.break_typing_group();
                         let end = marked.len();
                         let range = range.0.min(end)..range.1.min(end).max(range.0.min(end));
-                        ed.set_composition(&marked, range);
+                        ed.set_styled_composition(marked, range, clauses);
                     }
                 }
             });
@@ -1032,6 +1035,7 @@ mod tests {
             &ImeEvent::Update {
                 marked: "に".into(),
                 cursor: Some((0, 1)),
+                clauses: Vec::new()
             }
         ));
         assert!(dispatch_ime(
@@ -1105,6 +1109,7 @@ mod tests {
             &ImeEvent::Update {
                 marked: "に".into(),
                 cursor: Some((0, 3)),
+                clauses: Vec::new()
             }
         ));
         assert!(!dispatch_default(

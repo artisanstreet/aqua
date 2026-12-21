@@ -1,5 +1,4 @@
-use aqua_core::ImeEvent as Composition;
-use aqua_core::Rect;
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect};
 use aqua_protocol::{ImeBounds, ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Utf16Range};
 use std::ops::Range;
 
@@ -57,9 +56,16 @@ pub struct Model {
     geometry: ImeGeometry,
     traits: ImeTraits,
     events: Vec<ImeEvent>,
-    last_marked: Option<(Vec<u16>, Selection)>,
+    last_marked: Option<Marked>,
     app_selection: Range<u32>,
     last_edit: Option<LastEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Marked {
+    units: Vec<u16>,
+    selection: Selection,
+    clauses: Vec<PreeditClause>,
 }
 
 #[derive(Debug, Clone)]
@@ -373,24 +379,68 @@ impl Model {
     }
 
     fn publish_marked(&mut self) {
+        let units = self.marked_units();
+        let clauses = self
+            .last_marked
+            .as_ref()
+            .filter(|marked| marked.units == units)
+            .map_or_else(Vec::new, |marked| marked.clauses.clone());
+        self.publish(Marked {
+            units,
+            selection: self.selection,
+            clauses,
+        });
+    }
+
+    pub fn style_composition(&mut self, spans: &[(Range<u32>, PreeditUnderline)]) {
         let Some(range) = self.composition.clone() else {
             return;
         };
         let units = self.marked_units();
-        let snapshot = (units.clone(), self.selection);
-        if self.last_marked.as_ref() == Some(&snapshot) {
+        let byte = |at: u32| utf16_to_byte_offset(&units, at.saturating_sub(range.start) as usize);
+        let clauses = spans
+            .iter()
+            .map(|(span, underline)| PreeditClause {
+                range: byte(span.start)..byte(span.end),
+                underline: *underline,
+            })
+            .filter(|clause| !clause.range.is_empty())
+            .collect();
+        self.publish(Marked {
+            units,
+            selection: self.selection,
+            clauses,
+        });
+    }
+
+    fn publish(&mut self, marked: Marked) {
+        let Some(range) = self.composition.clone() else {
+            return;
+        };
+        if self.last_marked.as_ref() == Some(&marked) {
             return;
         }
-        self.last_marked = Some(snapshot);
-        let cursor = {
-            let relative =
-                |at: u32| utf16_to_byte_offset(&units, at.saturating_sub(range.start) as usize);
-            Some((relative(self.selection.start), relative(self.selection.end)))
-        };
-        self.events.push(ImeEvent::Composition(Composition::Update {
-            marked: String::from_utf16_lossy(&units),
-            cursor,
-        }));
+        let relative =
+            |at: u32| utf16_to_byte_offset(&marked.units, at.saturating_sub(range.start) as usize);
+        let update = ImeEvent::Composition(Composition::Update {
+            marked: String::from_utf16_lossy(&marked.units),
+            cursor: Some((
+                relative(marked.selection.start),
+                relative(marked.selection.end),
+            )),
+            clauses: marked.clauses.clone(),
+        });
+        let restyled = self
+            .last_marked
+            .as_ref()
+            .is_some_and(|last| last.units == marked.units && last.selection == marked.selection);
+        match self.events.last_mut() {
+            Some(last @ ImeEvent::Composition(Composition::Update { .. })) if restyled => {
+                *last = update;
+            }
+            _ => self.events.push(update),
+        }
+        self.last_marked = Some(marked);
     }
 
     pub fn end_composition(&mut self) {

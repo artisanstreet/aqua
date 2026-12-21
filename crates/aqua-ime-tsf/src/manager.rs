@@ -49,6 +49,7 @@ struct Active {
     document_mgr: ITfDocumentMgr,
     idle_mgr: ITfDocumentMgr,
     context: ITfContext,
+    attributes: crate::attribute::Subscription,
     shared: Rc<Shared>,
     enabled: bool,
     _store: ITextStoreACP,
@@ -109,12 +110,15 @@ fn build(hwnd: HWND, document: &ImeDocument) -> Result<Active, TsfError> {
         .map_err(win32("CreateContext"))?;
     let context = context.ok_or(TsfError::Win32("CreateContext", -1))?;
     unsafe { document_mgr.Push(&context) }.map_err(win32("Push"))?;
+    let attributes = crate::attribute::watch(&context, shared.clone())
+        .map_err(win32("AdviseSink(ITfTextEditSink)"))?;
     Ok(Active {
         thread_mgr,
         client_id,
         document_mgr,
         idle_mgr,
         context,
+        attributes,
         shared,
         enabled: false,
         _store: store,
@@ -312,15 +316,24 @@ impl Drop for TsfIme {
         if let Some(active) = self.active.take() {
             let hwnd = self.hwnd;
             let mut active = active;
-            if active.enabled {
-                let _ = active.unfocus(hwnd);
+            if active.enabled
+                && let Err(error) = active.unfocus(hwnd)
+            {
+                eprintln!("aqua: unfocusing TSF window {hwnd:?}: {error}");
             }
-            let _ = unsafe {
+            if let Err(error) = active.attributes.stop() {
+                eprintln!("aqua: unadvising TSF text edit sink for {hwnd:?}: {error}");
+            }
+            if let Err(error) = unsafe {
                 active
                     .document_mgr
                     .Pop(windows::Win32::UI::TextServices::TF_POPF_ALL)
-            };
-            let _ = unsafe { active.thread_mgr.Deactivate() };
+            } {
+                eprintln!("aqua: popping TSF document for {hwnd:?}: {error}");
+            }
+            if let Err(error) = unsafe { active.thread_mgr.Deactivate() } {
+                eprintln!("aqua: deactivating TSF for {hwnd:?}: {error}");
+            }
         }
     }
 }

@@ -17,24 +17,19 @@ pub struct Stream {
     loops: AnimationLoops,
 }
 
+type Restart = dyn Fn() -> Result<(AnimationLoops, FrameStream<'static>), MediaError> + Send + Sync;
+
 #[derive(Clone)]
 enum Source {
     Memory(Arc<[u8]>),
-    File {
-        format: AnimationFormat,
-        reopen: Arc<dyn Fn() -> std::io::Result<std::fs::File> + Send + Sync>,
-    },
+    Reader(Arc<Restart>),
 }
 
 impl Source {
     fn frames(&self) -> Result<(AnimationLoops, FrameStream<'static>), MediaError> {
         match self {
             Self::Memory(encoded) => frame_stream(Arc::clone(encoded), FRAME_BYTES),
-            Self::File { format, reopen } => {
-                let file = reopen()
-                    .map_err(|error| MediaError::Decode(format!("open animation: {error}")))?;
-                reader_frames(std::io::BufReader::new(file), *format, FRAME_BYTES)
-            }
+            Self::Reader(restart) => restart(),
         }
     }
 }
@@ -53,14 +48,15 @@ impl Preview {
         Self::read(Source::Memory(encoded))
     }
 
-    pub fn open_file(
+    pub fn open_file<R: std::io::Read + std::io::Seek + 'static>(
         format: AnimationFormat,
-        reopen: impl Fn() -> std::io::Result<std::fs::File> + Send + Sync + 'static,
+        reopen: impl Fn() -> std::io::Result<R> + Send + Sync + 'static,
     ) -> Result<Self, MediaError> {
-        Self::read(Source::File {
-            format,
-            reopen: Arc::new(reopen),
-        })
+        Self::read(Source::Reader(Arc::new(move || {
+            let reader = reopen()
+                .map_err(|error| MediaError::Decode(format!("open animation: {error}")))?;
+            reader_frames(std::io::BufReader::new(reader), format, FRAME_BYTES)
+        })))
     }
 
     fn read(encoded: Source) -> Result<Self, MediaError> {
@@ -87,7 +83,7 @@ impl Stream {
     pub fn bytes(&self) -> u64 {
         let resident = match &self.encoded {
             Source::Memory(bytes) => bytes.len() as u64,
-            Source::File { .. } => 0,
+            Source::Reader(_) => 0,
         };
         resident + self.poster.pixels().len() as u64
     }

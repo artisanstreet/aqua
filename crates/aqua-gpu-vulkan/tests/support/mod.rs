@@ -48,6 +48,7 @@ pub fn options(preference: AdapterPreference, descriptors: Descriptors) -> Devic
 
 #[allow(dead_code)]
 pub fn open_with(options: OffscreenOptions) -> Option<OffscreenBackend> {
+    let requirement = requirement();
     let preference = options.device.preference.clone();
     match OffscreenBackend::new(options) {
         Ok(backend) => Some(backend),
@@ -57,7 +58,6 @@ pub fn open_with(options: OffscreenOptions) -> Option<OffscreenBackend> {
             | DeviceError::MissingLayer { .. }),
         )) => {
             eprintln!("SKIP-NO-ADAPTER: {preference:?}: {error}");
-            let requirement = requirement();
             assert!(
                 !demands(requirement, &preference),
                 "AQUA_REQUIRE_GPU demands {requirement:?} adapters but {preference:?} is unavailable: {error}"

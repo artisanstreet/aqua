@@ -29,11 +29,19 @@ use super::client::{Deletion, Insertion, TextInputClient, Utf16Range, ViewRect};
 use super::hidden::{HiddenCaret, HiddenHighlight};
 use super::position::{offset_of, range_of, selection_rects, AquaTextPosition, AquaTextRange};
 use crate::input::keyboard::{self, Typing};
+use crate::model::navigation::{Direction, Directions, Navigation};
 
 type Delegate = ProtocolObject<dyn UITextInputDelegate>;
 
 const HANDLE_REACH: f64 = 24.0;
 const HOLD: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn writing(direction: Direction) -> NSWritingDirection {
+    match direction {
+        Direction::LeftToRight => NSWritingDirection::LeftToRight,
+        Direction::RightToLeft => NSWritingDirection::RightToLeft,
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Touched {
@@ -61,6 +69,7 @@ pub(crate) struct Ivars {
     tokenizer: RefCell<Option<Retained<UITextInputStringTokenizer>>>,
     editing: Cell<bool>,
     marked_style: RefCell<Option<Retained<marked::Attributes>>>,
+    directions: RefCell<Directions>,
 }
 
 define_class!(
@@ -339,20 +348,29 @@ define_class!(
             direction: UITextLayoutDirection,
             offset: NSInteger,
         ) -> Option<Retained<UITextPosition>> {
-            let target = offset_of(from).and_then(|from| match direction {
-                UITextLayoutDirection::Left => from.checked_add_signed(-offset),
-                UITextLayoutDirection::Right => from.checked_add_signed(offset),
-                UITextLayoutDirection::Up => {
-                    self.ask(|client| client.offset_on_next_line(from, -offset))
-                }
-                UITextLayoutDirection::Down => {
-                    self.ask(|client| client.offset_on_next_line(from, offset))
-                }
-                _ => None,
-            });
-            target
+            offset_of(from)
+                .and_then(|at| self.step(at, direction, offset))
                 .filter(|offset| *offset <= self.length())
                 .map(|offset| self.position(offset))
+        }
+
+        #[unsafe(method_id(positionWithinRange:atCharacterOffset:))]
+        fn character_position(
+            &self,
+            range: Option<&UITextRange>,
+            offset: NSInteger,
+        ) -> Option<Retained<UITextPosition>> {
+            range_of(range).filter(|_| offset >= 0)
+                .and_then(|range| self.navigation()?.position(range.start..range.end(), offset.cast_unsigned()))
+                .map(|at| self.position(at))
+        }
+
+        #[unsafe(method(characterOffsetOfPosition:withinRange:))]
+        fn character_offset(&self, position: Option<&UITextPosition>, range: Option<&UITextRange>) -> NSInteger {
+            let offset = range_of(range).zip(offset_of(position)).and_then(|(range, at)| {
+                self.navigation()?.offset(range.start..range.end(), at)
+            });
+            offset.map_or(NSInteger::MAX, usize::cast_signed)
         }
 
         #[unsafe(method(comparePosition:toPosition:))]
@@ -407,12 +425,14 @@ define_class!(
             range: Option<&UITextRange>,
             direction: UITextLayoutDirection,
         ) -> Option<Retained<UITextPosition>> {
-            range_of(range).map(|range| {
-                self.position(match direction {
-                    UITextLayoutDirection::Left | UITextLayoutDirection::Up => range.start,
-                    _ => range.end(),
-                })
-            })
+            range_of(range).and_then(|range| match direction {
+                UITextLayoutDirection::Left | UITextLayoutDirection::Right => {
+                    self.navigation()?.visual_edge(range.start..range.end(), direction == UITextLayoutDirection::Right)
+                }
+                UITextLayoutDirection::Up => Some(range.start),
+                UITextLayoutDirection::Down => Some(range.end()),
+                _ => None,
+            }).map(|at| self.position(at))
         }
 
         #[unsafe(method_id(characterRangeByExtendingPosition:inDirection:))]
@@ -421,27 +441,39 @@ define_class!(
             position: Option<&UITextPosition>,
             direction: UITextLayoutDirection,
         ) -> Option<Retained<UITextRange>> {
-            offset_of(position).map(|at| {
-                self.range(match direction {
-                    UITextLayoutDirection::Left | UITextLayoutDirection::Up => {
-                        Utf16Range::between(0, at)
-                    }
-                    _ => Utf16Range::between(at, self.length()),
-                })
-            })
+            offset_of(position).and_then(|at| match direction {
+                UITextLayoutDirection::Left | UITextLayoutDirection::Right => {
+                    self.navigation()?.adjacent(at, direction == UITextLayoutDirection::Right)
+                        .map(|range| Utf16Range::between(range.start, range.end))
+                }
+                _ => self.step(at, direction, 1).map(|to| Utf16Range::between(at, to)),
+            }).map(|range| self.range(range))
         }
 
         #[unsafe(method(baseWritingDirectionForPosition:inDirection:))]
         fn writing_direction(
             &self,
-            _position: Option<&UITextPosition>,
-            _direction: UITextStorageDirection,
+            position: Option<&UITextPosition>,
+            direction: UITextStorageDirection,
         ) -> NSWritingDirection {
-            NSWritingDirection::Natural
+            match offset_of(position).zip(self.navigation()) {
+                Some((at, navigation)) => writing(navigation.direction(at, direction == UITextStorageDirection::Backward)),
+                None => NSWritingDirection::Natural,
+            }
         }
 
         #[unsafe(method(setBaseWritingDirection:forRange:))]
-        fn set_writing_direction(&self, _direction: NSWritingDirection, _range: Option<&UITextRange>) {}
+        fn set_writing_direction(&self, direction: NSWritingDirection, range: Option<&UITextRange>) {
+            let direction = match direction {
+                NSWritingDirection::LeftToRight => Some(Direction::LeftToRight),
+                NSWritingDirection::RightToLeft => Some(Direction::RightToLeft),
+                _ => None,
+            };
+            if let Some((range, navigation)) = range_of(range).zip(self.navigation()) {
+                navigation.set_direction(&mut self.ivars().directions.borrow_mut(), range.start..range.end(), direction);
+                self.conceal_native_caret();
+            }
+        }
 
         #[unsafe(method(firstRectForRange:))]
         fn first_rect(&self, range: Option<&UITextRange>) -> CGRect {
@@ -466,12 +498,14 @@ define_class!(
 
         #[unsafe(method_id(selectionRectsForRange:))]
         fn selection_rects(&self, range: Option<&UITextRange>) -> Retained<NSArray<UITextSelectionRect>> {
-            let rects = range_of(range)
-                .and_then(|range| self.ask(|client| client.line_rects(range)))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|rect| self.local(rect))
-                .collect();
+            let rects = range_of(range).zip(self.navigation())
+                .and_then(|(range, navigation)| self.ask(|client| {
+                    client.line_rects(range).into_iter().map(|rect| {
+                        let at = client.closest_offset((rect.x, rect.y + rect.height / 2.0));
+                        (self.local(rect), writing(navigation.direction(at, false)))
+                    }).collect()
+                }))
+                .unwrap_or_else(Vec::new);
             NSArray::from_retained_slice(&selection_rects(MainThreadMarker::from(self), rects))
         }
 
@@ -497,11 +531,9 @@ define_class!(
         #[unsafe(method_id(characterRangeAtPoint:))]
         fn character_range(&self, point: CGPoint) -> Option<Retained<UITextRange>> {
             let at = self.in_window(point);
-            let length = self.length();
-            self.ask(|client| client.closest_offset(at)).map(|offset| {
-                let start = offset.min(length.saturating_sub(1));
-                self.range(Utf16Range::between(start, length.min(start + 1)))
-            })
+            self.ask(|client| client.closest_offset(at))
+                .and_then(|offset| self.navigation()?.character(offset))
+                .map(|range| self.range(Utf16Range::between(range.start, range.end)))
         }
     }
 
@@ -527,6 +559,15 @@ define_class!(
     }
 );
 
+impl crate::Window {
+    pub fn reset_text_context(self) {
+        if let Some(view) = crate::state::window(self.id(), |window| window.text_view.clone()) {
+            *view.ivars().marked_style.borrow_mut() = None;
+            *view.ivars().directions.borrow_mut() = Directions::default();
+        }
+    }
+}
+
 impl AquaTextView {
     pub(crate) fn new(mtm: MainThreadMarker, window: WindowId) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
@@ -535,6 +576,7 @@ impl AquaTextView {
             tokenizer: RefCell::new(None),
             editing: Cell::new(false),
             marked_style: RefCell::new(None),
+            directions: RefCell::new(Directions::default()),
             touched: Cell::new(None),
         });
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: CGRect::ZERO] };
@@ -609,6 +651,36 @@ impl AquaTextView {
 
     fn length(&self) -> usize {
         self.ask(|client| client.document_len()).unwrap_or(0)
+    }
+
+    fn navigation(&self) -> Option<Navigation> {
+        self.ask(|client| {
+            let text = client.text(Utf16Range {
+                start: 0,
+                len: client.document_len(),
+            });
+            Navigation::new(&text, &self.ivars().directions.borrow())
+        })
+    }
+
+    fn step(
+        &self,
+        at: usize,
+        direction: UITextLayoutDirection,
+        offset: NSInteger,
+    ) -> Option<usize> {
+        match direction {
+            UITextLayoutDirection::Left => self.navigation()?.step(at, offset.checked_neg()?),
+            UITextLayoutDirection::Right => self.navigation()?.step(at, offset),
+            UITextLayoutDirection::Up => {
+                let lines = offset.checked_neg()?;
+                self.ask(|client| client.offset_on_next_line(at, lines))
+            }
+            UITextLayoutDirection::Down => {
+                self.ask(|client| client.offset_on_next_line(at, offset))
+            }
+            _ => None,
+        }
     }
 
     fn position(&self, offset: usize) -> Retained<UITextPosition> {
@@ -698,6 +770,7 @@ impl AquaTextView {
         if self.frame() != frame {
             self.setFrame(frame);
         }
+        self.conceal_native_caret();
     }
 
     pub(crate) fn begin(&self) {

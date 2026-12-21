@@ -454,8 +454,38 @@ impl NodeWrapper<'_> {
         self.0.is_root()
     }
 
+    fn available_actions(&self) -> impl Iterator<Item = (Action, &'static str)> + '_ {
+        [
+            (Action::Click, "click"),
+            (Action::ShowContextMenu, "show-context-menu"),
+            (Action::Expand, "expand"),
+            (Action::Collapse, "collapse"),
+            (Action::ScrollUp, "scroll-up"),
+            (Action::ScrollDown, "scroll-down"),
+            (Action::ScrollLeft, "scroll-left"),
+            (Action::ScrollRight, "scroll-right"),
+        ]
+        .into_iter()
+        .filter(|(action, _)| {
+            !self.0.is_disabled()
+                && self.0.supports_action(*action, &filter)
+                && match action {
+                    Action::Expand => self.0.data().is_expanded() != Some(true),
+                    Action::Collapse => self.0.data().is_expanded() != Some(false),
+                    _ => true,
+                }
+        })
+    }
+
+    fn action_at(&self, index: i32) -> Option<(Action, &'static str)> {
+        match usize::try_from(index) {
+            Ok(index) => self.available_actions().nth(index),
+            Err(_) => None,
+        }
+    }
+
     fn supports_action(&self) -> bool {
-        self.0.is_clickable(&filter)
+        self.available_actions().next().is_some()
     }
 
     fn supports_component(&self) -> bool {
@@ -535,18 +565,12 @@ impl NodeWrapper<'_> {
     }
 
     fn n_actions(&self) -> i32 {
-        if self.0.is_clickable(&filter) { 1 } else { 0 }
+        self.available_actions().count() as i32
     }
 
     fn get_action_name(&self, index: i32) -> String {
-        if index != 0 {
-            return String::new();
-        }
-        String::from(if self.0.is_clickable(&filter) {
-            "click"
-        } else {
-            ""
-        })
+        self.action_at(index)
+            .map_or_else(String::new, |(_, name)| name.to_owned())
     }
 
     fn raw_bounds_and_transform(&self) -> (Option<Rect>, Affine) {
@@ -1116,29 +1140,38 @@ impl PlatformNode {
     pub fn actions(&self) -> Result<Vec<AtspiAction>> {
         self.resolve(|node| {
             let wrapper = NodeWrapper(&node);
-            let n_actions = wrapper.n_actions() as usize;
-            let mut actions = Vec::with_capacity(n_actions);
-            for i in 0..n_actions {
-                actions.push(AtspiAction {
-                    localized_name: wrapper.get_action_name(i as i32),
-                    description: "".into(),
-                    key_binding: "".into(),
-                });
-            }
-            Ok(actions)
+            Ok(wrapper
+                .available_actions()
+                .map(|(_, name)| AtspiAction {
+                    localized_name: name.to_owned(),
+                    description: String::new(),
+                    key_binding: String::new(),
+                })
+                .collect())
         })
     }
 
     pub fn do_action(&self, index: i32) -> Result<bool> {
-        if index != 0 {
+        let context = self.upgrade_context()?;
+        let tree = context.read_tree();
+        let node = tree.state().node_by_id(self.id).ok_or(Error::Defunct)?;
+        let Some((action, _)) = NodeWrapper(&node).action_at(index) else {
             return Ok(false);
-        }
-        self.do_action_internal(self.id, |_, _, target_node, target_tree| ActionRequest {
-            action: Action::Click,
+        };
+        let (target_node, target_tree) = tree.state().locate_node(self.id).ok_or(Error::Defunct)?;
+        drop(tree);
+        let data = match action {
+            Action::ScrollUp | Action::ScrollDown | Action::ScrollLeft | Action::ScrollRight => {
+                Some(ActionData::ScrollUnit(accesskit::ScrollUnit::Page))
+            }
+            _ => None,
+        };
+        context.do_action(ActionRequest {
+            action,
             target_tree,
             target_node,
-            data: None,
-        })?;
+            data,
+        });
         Ok(true)
     }
 

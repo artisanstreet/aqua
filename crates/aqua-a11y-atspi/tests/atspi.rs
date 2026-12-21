@@ -493,6 +493,96 @@ mod linux {
         assert_eq!(attached.wakes(), 2);
     }
 
+    fn actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Actions", "Directions");
+        update.nodes[1].semantic.context_menu = true;
+        update.nodes[2].semantic.role = Role::ScrollRegion;
+        update.nodes[2].semantic.scroll = Some(aqua_core::ScrollSemantics {
+            x: 0.0,
+            y: 50.0,
+            x_max: 0.0,
+            y_max: 600.0,
+        });
+        update.nodes[0].semantic.children.extend([id(3), id(4)]);
+        update.nodes[0].children.extend([id(3), id(4)]);
+        let mut disclosure = node(3, Role::TreeItem, "Details", vec![]);
+        disclosure.semantic.expanded = Some(false);
+        update.nodes.push(disclosure);
+        let mut menu = node(4, Role::Text, "Name", vec![]);
+        menu.semantic.context_menu = true;
+        update.nodes.push(menu);
+        attached.publish(client, &update);
+        let window = client.window("Actions");
+        let interface = "org.a11y.atspi.Action";
+        for (index, label, actions, chosen, action) in [
+            (
+                1,
+                "Save",
+                &["click", "show-context-menu"][..],
+                1i32,
+                A11yAction::ShowContextMenu,
+            ),
+            (
+                2,
+                "Directions",
+                &["scroll-up", "scroll-down"][..],
+                1,
+                A11yAction::Scroll(aqua_protocol::A11yScroll::Down),
+            ),
+            (
+                3,
+                "Details",
+                &["click", "expand"][..],
+                1,
+                A11yAction::Expand,
+            ),
+            (
+                4,
+                "Name",
+                &["show-context-menu"][..],
+                0,
+                A11yAction::ShowContextMenu,
+            ),
+        ] {
+            let source = client.descendant(&window, label);
+            let available: Vec<(String, String, String)> =
+                client.call(&source, interface, "GetActions", &());
+            assert_eq!(
+                available.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(),
+                actions
+            );
+            let name: String = client.call(&source, interface, "GetName", &chosen);
+            assert_eq!(name, actions[chosen as usize]);
+            for bad in [-1, actions.len() as i32] {
+                let invalid: bool = client.call(&source, interface, "DoAction", &bad);
+                assert!(!invalid);
+            }
+            let invoked: bool = client.call(&source, interface, "DoAction", &chosen);
+            assert!(invoked);
+            attached.woken(label);
+            let requests = attached.adapter.drain_actions();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].node, id(index));
+            assert_eq!(requests[0].action, action);
+        }
+        let mut changed = client.listen("org.a11y.atspi.Event.Object", "StateChanged");
+        update.nodes[3].semantic.expanded = Some(true);
+        attached.adapter.apply(&update);
+        wait_for(&mut changed, "the disclosure opening", |message| {
+            signal_kind(message) == "expanded"
+        });
+        let disclosure = client.descendant(&window, "Details");
+        let name: String = client.call(&disclosure, interface, "GetName", &1i32);
+        assert_eq!(name, "collapse");
+        let invoked: bool = client.call(&disclosure, interface, "DoAction", &1i32);
+        assert!(invoked);
+        attached.woken("closing the disclosure");
+        let requests = attached.adapter.drain_actions();
+        assert_eq!(requests[0].action, A11yAction::Collapse);
+    }
+
     fn editable_text_exposes_its_value_and_caret(client: &Client) {
         let mut attached = Attached::new();
         attached.woken("it attaches while a client is connected");
@@ -608,15 +698,12 @@ mod linux {
 
     fn state_bits(client: &Client, target: &Object) -> u64 {
         let words: Vec<u32> = client.call(target, ACCESSIBLE, "GetState", &());
-        words
-            .iter()
-            .enumerate()
-            .fold(0, |bits, (index, word)| bits | (u64::from(*word) << (32 * index)))
+        words.iter().enumerate().fold(0, |bits, (index, word)| {
+            bits | (u64::from(*word) << (32 * index))
+        })
     }
 
-    fn a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line(
-        client: &Client,
-    ) {
+    fn a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line(client: &Client) {
         for (title, multiline) in [("Notes", true), ("Subject", false)] {
             let mut attached = Attached::new();
             attached.woken("it attaches while a client is connected");
@@ -721,6 +808,10 @@ mod linux {
             (
                 "a_heading_reports_its_declared_level",
                 a_heading_reports_its_declared_level,
+            ),
+            (
+                "actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes",
+                actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes,
             ),
         ];
         for (name, test) in tests {

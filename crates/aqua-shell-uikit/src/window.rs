@@ -16,9 +16,11 @@ use objc2_ui_kit::{UIDevice, UIScreen, UITextInputDelegate};
 
 use crate::access::AccessHooks;
 use crate::controller::AquaViewController;
+use crate::model::scenes::Command;
 use crate::state::{self, Reported, WindowState};
 use crate::text::client::TextInputClient;
 use crate::text::view::AquaTextView;
+use crate::unsupported::Unsupported;
 use crate::view::AquaView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -267,11 +269,13 @@ impl Window {
     }
 
     pub fn is_foreground(self) -> bool {
-        state::scene().is_some_and(|connected| connected.foreground)
+        state::scene_of(self.id).is_some_and(|connected| connected.foreground)
     }
 
     pub fn show(self) -> Result<(), ShellError> {
-        crate::scene::show(self.id);
+        if let Some(command) = state::scenes(|scenes| scenes.shown(self.id)) {
+            crate::multi::run(command);
+        }
         for link in state::take_links() {
             emit(self.id, ShellEvent::OpenUrl(link));
         }
@@ -279,11 +283,29 @@ impl Window {
     }
 
     pub fn hide(self) {
-        state::window(self.id, |window| {
-            if let Some(native) = &window.native {
-                native.setHidden(true);
-            }
-        });
+        let native = state::window(self.id, |window| window.native.take());
+        if let Some(native) = native.flatten() {
+            native.setHidden(true);
+            native.setRootViewController(None);
+        }
+        self.withdraw();
+    }
+
+    fn withdraw(self) {
+        if let Some(command) = state::scenes(|scenes| scenes.withdrawn(self.id)) {
+            crate::multi::run(command);
+        }
+    }
+
+    pub fn can_activate(self) -> bool {
+        state::scenes(|scenes| scenes.activation(self.id)).is_some()
+    }
+
+    pub fn activate(self) -> Result<(), Unsupported> {
+        let session =
+            state::scenes(|scenes| scenes.activation(self.id)).ok_or(Unsupported::Activation)?;
+        crate::multi::run(Command::Reactivate(session));
+        Ok(())
     }
 
     pub fn destroy(self) {
@@ -294,6 +316,7 @@ impl Window {
                 native.setHidden(true);
                 native.setRootViewController(None);
             }
+            self.withdraw();
             emit(self.id, ShellEvent::Destroyed);
         }
     }

@@ -69,7 +69,11 @@ impl NativeWindow for UiKitWindow {
         true
     }
 
-    fn activate(&self) {}
+    fn activate(&self) {
+        if let Err(error) = self.window.activate() {
+            eprintln!("aqua: activate: {error}");
+        }
+    }
 
     fn set_outer_position(&self, _x: i32, _y: i32) {}
 
@@ -117,7 +121,9 @@ impl NativeWindow for UiKitWindow {
             WindowRequest::SetOuterPosition(..) | WindowRequest::Center(_) => {
                 Some(Unsupported::Position.reason())
             }
-            WindowRequest::Activate(_) => Some(Unsupported::Activation.reason()),
+            WindowRequest::Activate(_) if !self.window.can_activate() => {
+                Some(Unsupported::Activation.reason())
+            }
             _ => None,
         }
     }

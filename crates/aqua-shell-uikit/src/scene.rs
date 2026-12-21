@@ -3,9 +3,10 @@ use aqua_shell::ShellEvent;
 use aqua_shell_apple::looping::{callback_done, emit};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, MainThreadOnly};
+use objc2::{define_class, msg_send, MainThreadOnly, Message};
 use objc2_foundation::{
-    MainThreadMarker, NSObjectProtocol, NSSet, NSUserActivity, NSUserActivityTypeBrowsingWeb,
+    MainThreadMarker, NSObjectProtocol, NSSet, NSString, NSUserActivity,
+    NSUserActivityTypeBrowsingWeb,
 };
 use objc2_ui_kit::{
     UICoordinateSpace, UIInterfaceOrientation, UIOpenURLContext, UIResponder, UIScene,
@@ -14,7 +15,8 @@ use objc2_ui_kit::{
 };
 use objc2_user_notifications::UNNotificationResponse;
 
-use crate::state::{self, Connected};
+use crate::model::scenes::SessionId;
+use crate::state;
 
 define_class!(
     #[unsafe(super(UIResponder, objc2_foundation::NSObject))]
@@ -28,12 +30,12 @@ define_class!(
         #[unsafe(method(windowScene:didUpdateCoordinateSpace:interfaceOrientation:traitCollection:))]
         fn coordinates_changed(
             &self,
-            _scene: &UIWindowScene,
+            scene: &UIWindowScene,
             _space: &ProtocolObject<dyn UICoordinateSpace>,
             _orientation: UIInterfaceOrientation,
             _traits: &UITraitCollection,
         ) {
-            for id in state::window_ids() {
+            for id in windows_on(scene) {
                 crate::window::refresh_metrics(id);
                 emit(id, ShellEvent::DisplayChanged);
             }
@@ -46,16 +48,14 @@ define_class!(
         fn will_connect(
             &self,
             scene: &UIScene,
-            _session: &UISceneSession,
+            session: &UISceneSession,
             options: &UISceneConnectionOptions,
         ) {
             let Some(scene) = scene.downcast_ref::<UIWindowScene>() else {
                 return;
             };
-            state::set_scene(Some(Connected {
-                scene: objc2::Message::retain(scene),
-                foreground: false,
-            }));
+            let id = session_id(session);
+            state::connect(id.clone(), session.retain(), scene.retain());
             let links: Option<Retained<NSSet<UIOpenURLContext>>> =
                 unsafe { msg_send![options, URLContexts] };
             if let Some(links) = links {
@@ -63,6 +63,11 @@ define_class!(
             }
             let activities: Option<Retained<NSSet<NSUserActivity>>> =
                 unsafe { msg_send![options, userActivities] };
+            let asked = activities.as_ref().and_then(|activities| {
+                activities
+                    .iter()
+                    .find_map(|activity| crate::multi::asked_window(&activity))
+            });
             if let Some(activities) = activities {
                 activities.iter().for_each(|activity| continued(&activity));
             }
@@ -71,49 +76,58 @@ define_class!(
             if let Some(answered) = answered {
                 aqua_shell_apple::notifications::launched_with(&answered);
             }
-            state::window_ids().into_iter().for_each(show);
+            state::scenes(|scenes| scenes.connected(id, asked))
+                .into_iter()
+                .for_each(crate::multi::run);
             crate::prefs::changed();
             callback_done();
         }
 
         #[unsafe(method(sceneDidDisconnect:))]
-        fn did_disconnect(&self, _scene: &UIScene) {
-            state::set_scene(None);
-            state::cover(true);
-            for id in state::window_ids() {
+        fn did_disconnect(&self, scene: &UIScene) {
+            let session = session_id(&scene.session());
+            let sleeping = state::scenes(|scenes| scenes.disconnected(&session));
+            state::disconnect(&session);
+            state::cover(&sleeping, true);
+            for id in sleeping {
                 state::window(id, |window| window.native = None);
             }
             callback_done();
         }
 
         #[unsafe(method(sceneWillEnterForeground:))]
-        fn will_enter_foreground(&self, _scene: &UIScene) {
+        fn will_enter_foreground(&self, scene: &UIScene) {
             crate::app::returned_to_foreground();
-            foreground(true);
-            state::cover(false);
+            state::set_foreground(&session_id(&scene.session()), true);
+            state::cover(&windows_on(scene), false);
             callback_done();
         }
 
         #[unsafe(method(sceneDidEnterBackground:))]
-        fn did_enter_background(&self, _scene: &UIScene) {
-            foreground(false);
-            crate::app::finish_in_background();
-            state::cover(true);
+        fn did_enter_background(&self, scene: &UIScene) {
+            state::set_foreground(&session_id(&scene.session()), false);
+            if !state::any_foreground() {
+                crate::app::finish_in_background();
+            }
+            state::cover(&windows_on(scene), true);
             callback_done();
         }
 
         #[unsafe(method(sceneDidBecomeActive:))]
-        fn did_become_active(&self, _scene: &UIScene) {
-            focused(true);
-            state::window_ids()
-                .into_iter()
-                .for_each(crate::window::resumed);
+        fn did_become_active(&self, scene: &UIScene) {
+            let windows = windows_on(scene);
+            if let Some(front) = windows.last() {
+                state::set_active(*front);
+            }
+            focused(&windows, true);
+            windows.into_iter().for_each(crate::window::resumed);
         }
 
         #[unsafe(method(sceneWillResignActive:))]
-        fn will_resign_active(&self, _scene: &UIScene) {
-            crate::input::keyboard::released_all(&state::window_ids());
-            focused(false);
+        fn will_resign_active(&self, scene: &UIScene) {
+            let windows = windows_on(scene);
+            crate::input::keyboard::released_all(&windows);
+            focused(&windows, false);
         }
 
         #[unsafe(method(scene:openURLContexts:))]
@@ -130,18 +144,18 @@ define_class!(
     }
 );
 
-fn foreground(foreground: bool) {
-    if let Some(connected) = state::scene() {
-        state::set_scene(Some(Connected {
-            foreground,
-            ..connected
-        }));
-    }
+pub(crate) fn session_id(session: &UISceneSession) -> SessionId {
+    SessionId(session.persistentIdentifier().to_string())
 }
 
-fn focused(focused: bool) {
-    for id in state::window_ids() {
-        emit(id, ShellEvent::Focused(focused));
+fn windows_on(scene: &UIScene) -> Vec<WindowId> {
+    let session = session_id(&scene.session());
+    state::scenes(|scenes| scenes.windows_on(&session))
+}
+
+fn focused(windows: &[WindowId], focused: bool) {
+    for id in windows {
+        emit(*id, ShellEvent::Focused(focused));
     }
     callback_done();
 }
@@ -172,24 +186,34 @@ pub(crate) fn style(dark: bool) -> UIUserInterfaceStyle {
     }
 }
 
-pub(crate) fn show(id: WindowId) {
-    let Some(connected) = state::scene() else {
+pub(crate) fn place(id: WindowId, session: &SessionId) {
+    let Some(connected) = state::connected(session) else {
         return;
     };
     let mtm = MainThreadMarker::new().expect("invariant: scenes live on the main thread");
-    let native: Retained<UIWindow> =
-        UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &connected.scene);
-    let Some((controller, view)) = state::window(id, |window| {
-        native.setOverrideUserInterfaceStyle(style(window.dark));
-        window.native = Some(native.clone());
-        (window.controller.clone(), window.view.clone())
+    let Some((existing, dark, title, controller, view)) = state::window(id, |window| {
+        (
+            window.native.clone(),
+            window.dark,
+            window.title.clone(),
+            window.controller.clone(),
+            window.view.clone(),
+        )
     }) else {
         return;
     };
-    native.setRootViewController(Some(&controller));
+    let native = existing.unwrap_or_else(|| {
+        let native: Retained<UIWindow> =
+            UIWindow::initWithWindowScene(UIWindow::alloc(mtm), &connected.scene);
+        native.setOverrideUserInterfaceStyle(style(dark));
+        native.setRootViewController(Some(&controller));
+        native
+    });
+    state::window(id, |window| window.native = Some(native.clone()));
+    connected.scene.setTitle(Some(&NSString::from_str(&title)));
     native.makeKeyAndVisible();
     view.becomeFirstResponder();
     crate::insets::follow(mtm, id);
     crate::window::refresh_metrics(id);
-    state::cover(!connected.foreground);
+    state::cover(&[id], !connected.foreground);
 }

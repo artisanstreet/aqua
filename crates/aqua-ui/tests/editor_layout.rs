@@ -8,8 +8,8 @@ fn tree_opt_in_recomputes_on_scale_change_and_restores_legacy_layout() {
     let node = tree.mount_spec(NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(1.0),
-            height: Length::Px(1.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(1.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(1.0)),
             ..LayoutStyle::default()
         },
     ));
@@ -52,8 +52,8 @@ fn tree_opt_in_preserves_shared_flex_edges() {
         NodeSpec::new(
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
-                width: Length::Px(5.0),
-                height: Length::Px(1.0),
+                width: aqua_ui::style::Extent::Length(Length::Px(5.0)),
+                height: aqua_ui::style::Extent::Length(Length::Px(1.0)),
                 ..LayoutStyle::default()
             },
         )
@@ -152,16 +152,16 @@ fn source_border_widths_place_children_and_width_changes_relayout() {
     let root = NodeSpec::new(
         NodeKind::Box(BoxContent::new(paint)),
         LayoutStyle {
-            width: Length::Px(30.0),
-            height: Length::Px(20.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(30.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(20.0)),
             ..LayoutStyle::default()
         },
     );
     let node = tree.mount_spec(root.child(NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(4.0),
-            height: Length::Px(4.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(4.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(4.0)),
             ..LayoutStyle::default()
         },
     )));

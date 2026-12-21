@@ -210,7 +210,7 @@ fn bulk_ui_fills_reuse_scene_and_text_then_fall_back_for_geometry_changes() {
     assert_eq!(runtime.frame_work().tree_scene_ops_emitted, 0);
     assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::Rect { bounds, fill, .. } if bounds.w == 10.0 && *fill == Oklch::BLACK)));
     let mut style = runtime.tree().get(node).unwrap().style.clone();
-    style.width = aqua_ui::style::Length::Px(20.0);
+    style.width = aqua_ui::style::Extent::Length(aqua_ui::style::Length::Px(20.0));
     runtime.tree_mut().set_style(node, style);
     group.apply(runtime.tree_mut(), &[Oklch::BLACK]).unwrap();
     runtime.build_frame().unwrap();

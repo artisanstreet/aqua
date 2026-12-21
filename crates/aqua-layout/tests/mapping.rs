@@ -1,8 +1,11 @@
 use aqua_core::Insets;
 use aqua_layout::mapping::{dimension, to_taffy};
+use core::num::{NonZeroI16, NonZeroU16};
+
 use aqua_style::{
-    fr, minmax, px, repeat, Axis, GridLine, GridPlacement, GridTrack, LayoutStyle, Length,
-    MaxTrack, MinTrack, Repeat, Style, Track,
+    auto_fill, fr, minmax, px, repeat, AutoRepeat, AutoTemplate, Axis, Extent, FixedTrack,
+    GridLine, GridPlacement, GridTemplate, GridTrack, LayoutStyle, Length, MaxTrack, MinTrack,
+    NonEmpty, Style, Track,
 };
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{Dimension, Display, FlexDirection};
@@ -12,7 +15,7 @@ fn flex_row_maps_to_taffy() {
     let style = LayoutStyle {
         axis: Axis::Row,
         gap: 8.0,
-        width: Length::Px(100.0),
+        width: Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
     let mapped = to_taffy(&style);
@@ -24,7 +27,7 @@ fn flex_row_maps_to_taffy() {
 #[test]
 fn grid_tracks_map() {
     let style = LayoutStyle {
-        grid_columns: Some(vec![Length::Px(40.0).into(), Length::Auto.into()]),
+        grid_columns: Some(vec![Length::Px(40.0), Length::Auto].into()),
         ..Default::default()
     };
     let mapped = to_taffy(&style);
@@ -141,8 +144,8 @@ impl Laid {
 
 fn block(width: f32, height: f32) -> LayoutStyle {
     LayoutStyle {
-        width: Length::Px(width),
-        height: Length::Px(height),
+        width: Extent::Length(Length::Px(width)),
+        height: Extent::Length(Length::Px(height)),
         flex_shrink: 0.0,
         ..Default::default()
     }
@@ -167,18 +170,92 @@ fn order_rearranges_flex_items_without_reordering_children() {
 #[test]
 fn order_rearranges_grid_auto_placement() {
     let grid = LayoutStyle {
-        grid_columns: Some(vec![Length::Px(30.0).into(), Length::Px(30.0).into()]),
+        grid_columns: Some(vec![Length::Px(30.0), Length::Px(30.0)].into()),
         ..Default::default()
     };
     let ordered = |order: i32| LayoutStyle {
         order,
-        height: Length::Px(10.0),
+        height: Extent::Length(Length::Px(10.0)),
         ..Default::default()
     };
     let laid = Laid::new(&grid, &[ordered(1), ordered(0), ordered(0)]).compute(100.0, 100.0);
     assert_eq!((laid.rect(1).0, laid.rect(1).1), (0.0, 0.0));
     assert_eq!((laid.rect(2).0, laid.rect(2).1), (30.0, 0.0));
     assert_eq!((laid.rect(0).0, laid.rect(0).1), (0.0, 10.0));
+}
+
+fn assert_ordered_items_keep_their_out_of_flow_descendants(container: taffy::Style) {
+    use taffy::geometry::{Rect, Size};
+    use taffy::prelude::TaffyMaxContent as _;
+    use taffy::style::{LengthPercentageAuto, Position};
+    let mut tree: taffy::TaffyTree<()> = taffy::TaffyTree::new();
+    let fixed = |order: i32| taffy::Style {
+        position: Position::Static,
+        size: Size {
+            width: Dimension::length(10.0),
+            height: Dimension::length(10.0),
+        },
+        flex_shrink: 0.0,
+        order,
+        ..Default::default()
+    };
+    let mut pin = |left: f32| {
+        tree.new_leaf(taffy::Style {
+            position: Position::Absolute,
+            inset: Rect {
+                left: LengthPercentageAuto::length(left),
+                top: LengthPercentageAuto::length(3.0),
+                right: LengthPercentageAuto::AUTO,
+                bottom: LengthPercentageAuto::AUTO,
+            },
+            size: Size {
+                width: Dimension::length(4.0),
+                height: Dimension::length(4.0),
+            },
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let late_pin = pin(7.0);
+    let early_pin = pin(50.0);
+    let late = tree.new_with_children(fixed(1), &[late_pin]).unwrap();
+    let early = tree.new_with_children(fixed(0), &[early_pin]).unwrap();
+    let root = tree
+        .new_with_children(
+            taffy::Style {
+                position: Position::Relative,
+                size: Size {
+                    width: Dimension::length(100.0),
+                    height: Dimension::length(100.0),
+                },
+                ..container
+            },
+            &[late, early],
+        )
+        .unwrap();
+    tree.compute_layout(root, Size::MAX_CONTENT).unwrap();
+    assert_eq!(tree.layout(late).unwrap().location.x, 10.0);
+    assert_eq!(tree.layout(early).unwrap().location.x, 0.0);
+    let placed = |node| {
+        let layout = tree.layout(node).unwrap();
+        (layout.size.width, layout.location.x, layout.location.y)
+    };
+    assert_eq!(placed(late_pin), (4.0, 7.0, 3.0));
+    assert_eq!(placed(early_pin), (4.0, 50.0, 3.0));
+}
+
+#[test]
+fn ordered_flex_items_keep_their_out_of_flow_descendants() {
+    assert_ordered_items_keep_their_out_of_flow_descendants(taffy::Style::default());
+}
+
+#[test]
+fn ordered_grid_items_keep_their_out_of_flow_descendants() {
+    let grid = to_taffy(&LayoutStyle {
+        grid_columns: Some(vec![Length::Px(10.0), Length::Px(10.0)].into()),
+        ..Default::default()
+    });
+    assert_ordered_items_keep_their_out_of_flow_descendants(grid);
 }
 
 #[test]
@@ -189,7 +266,7 @@ fn aspect_ratio_derives_the_missing_dimension() {
             ..Default::default()
         },
         &[LayoutStyle {
-            width: Length::Px(120.0),
+            width: Extent::Length(Length::Px(120.0)),
             aspect_ratio: Some(3.0),
             ..Default::default()
         }],
@@ -203,12 +280,12 @@ fn flex_basis_sets_the_starting_size_before_free_space_is_shared() {
     let item = |basis: f32| LayoutStyle {
         flex_basis: Length::Px(basis),
         flex_grow: 1.0,
-        height: Length::Px(10.0),
+        height: Extent::Length(Length::Px(10.0)),
         ..Default::default()
     };
     let laid = Laid::new(
         &LayoutStyle {
-            width: Length::Px(100.0),
+            width: Extent::Length(Length::Px(100.0)),
             ..Default::default()
         },
         &[item(40.0), item(0.0)],
@@ -221,8 +298,8 @@ fn flex_basis_sets_the_starting_size_before_free_space_is_shared() {
 #[test]
 fn align_content_distributes_wrapped_lines() {
     let wrapping = |align_content| LayoutStyle {
-        width: Length::Px(100.0),
-        height: Length::Px(100.0),
+        width: Extent::Length(Length::Px(100.0)),
+        height: Extent::Length(Length::Px(100.0)),
         wrap: true,
         align_content,
         ..Default::default()
@@ -244,48 +321,105 @@ fn align_content_distributes_wrapped_lines() {
 fn content_size_keywords_size_items_from_their_content() {
     let column = LayoutStyle {
         axis: Axis::Column,
-        width: Length::Px(100.0),
+        width: Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
-    let text = |width: Length| LayoutStyle {
+    let text = |width: Extent| LayoutStyle {
         width,
         ..Default::default()
     };
     let laid = Laid::with_text(
         &column,
         &[
-            (text(Length::Auto), 4.0),
-            (text(Length::MinContent), 4.0),
-            (text(Length::MaxContent), 4.0),
-            (text(Length::FitContent), 4.0),
-            (text(Length::FitContent), 20.0),
+            (text(Extent::AUTO), 4.0),
+            (text(Extent::MinContent), 4.0),
+            (text(Extent::MaxContent), 4.0),
+            (text(Extent::FitContent), 4.0),
+            (text(Extent::FitContent), 20.0),
         ],
     )
     .compute(100.0, 400.0);
     assert_eq!(laid.rect(0).2, 100.0);
-    assert_eq!(laid.rect(1).2, 10.0);
-    assert_eq!(laid.rect(2).2, 40.0);
+    assert_eq!((laid.rect(1).2, laid.rect(1).3), (10.0, 40.0));
+    assert_eq!((laid.rect(2).2, laid.rect(2).3), (40.0, 10.0));
     assert_eq!(laid.rect(3).2, 40.0);
     assert_eq!(laid.rect(4).2, 100.0);
     assert_eq!(laid.rect(4).3, 20.0);
 }
 
+#[test]
+fn content_width_keywords_are_clamped_before_the_height_is_measured() {
+    let laid = Laid::with_text(
+        &LayoutStyle {
+            axis: Axis::Column,
+            width: Extent::Length(Length::Px(100.0)),
+            ..Default::default()
+        },
+        &[(
+            LayoutStyle {
+                width: Extent::MaxContent,
+                max_width: Length::Px(20.0),
+                ..Default::default()
+            },
+            4.0,
+        )],
+    )
+    .compute(100.0, 400.0);
+    assert_eq!((laid.rect(0).2, laid.rect(0).3), (20.0, 20.0));
+}
+
+#[test]
+fn content_width_keywords_size_grid_rows_from_the_wrapped_text() {
+    let laid = Laid::with_text(
+        &LayoutStyle {
+            width: Extent::Length(Length::Px(100.0)),
+            grid_columns: Some(vec![Length::Px(100.0)].into()),
+            ..Default::default()
+        },
+        &[
+            (
+                LayoutStyle {
+                    width: Extent::MinContent,
+                    ..Default::default()
+                },
+                4.0,
+            ),
+            (LayoutStyle::default(), 1.0),
+        ],
+    )
+    .compute(100.0, 400.0);
+    assert_eq!((laid.rect(0).2, laid.rect(0).3), (10.0, 40.0));
+    assert_eq!(laid.rect(1).1, 40.0);
+}
+
+const ONE: NonZeroU16 = NonZeroU16::new(1).unwrap();
+const TWO: NonZeroU16 = NonZeroU16::new(2).unwrap();
+const THREE: NonZeroU16 = NonZeroU16::new(3).unwrap();
+
+fn line(index: i16) -> NonZeroI16 {
+    NonZeroI16::new(index).expect("test grid lines are non-zero")
+}
+
 fn cell() -> LayoutStyle {
     LayoutStyle {
-        height: Length::Px(10.0),
+        height: Extent::Length(Length::Px(10.0)),
         ..Default::default()
     }
+}
+
+fn wide(width: f32) -> Extent {
+    Extent::Length(Length::Px(width))
 }
 
 #[test]
 fn fr_tracks_share_the_space_left_after_fixed_tracks() {
     let grid = LayoutStyle {
-        width: Length::Px(400.0),
-        grid_columns: Some(vec![
+        width: wide(400.0),
+        grid_columns: Some(GridTemplate::explicit([
             GridTrack::from(Track::px(100.0)),
             fr(1.0).into(),
             fr(2.0).into(),
-        ]),
+        ])),
         ..Default::default()
     };
     let laid = Laid::new(&grid, &[cell(), cell(), cell()]).compute(400.0, 100.0);
@@ -297,11 +431,11 @@ fn fr_tracks_share_the_space_left_after_fixed_tracks() {
 #[test]
 fn minmax_tracks_grow_to_their_maximum_and_never_shrink_below_their_minimum() {
     let grid = |width: f32| LayoutStyle {
-        width: Length::Px(width),
-        grid_columns: Some(vec![repeat(
-            Repeat::Count(2),
+        width: wide(width),
+        grid_columns: Some(GridTemplate::explicit([repeat(
+            TWO,
             [minmax(MinTrack::Px(50.0), MaxTrack::Px(120.0))],
-        )]),
+        )])),
         ..Default::default()
     };
     let roomy = Laid::new(&grid(400.0), &[cell(), cell()]).compute(400.0, 100.0);
@@ -313,8 +447,8 @@ fn minmax_tracks_grow_to_their_maximum_and_never_shrink_below_their_minimum() {
 #[test]
 fn auto_fill_repeats_as_many_tracks_as_fit() {
     let grid = LayoutStyle {
-        width: Length::Px(250.0),
-        grid_columns: Some(vec![repeat(Repeat::AutoFill, [Track::px(80.0)])]),
+        width: wide(250.0),
+        grid_columns: Some(auto_fill([FixedTrack::px(80.0)])),
         ..Default::default()
     };
     let laid = Laid::new(&grid, &[cell(), cell(), cell(), cell()]).compute(250.0, 100.0);
@@ -324,10 +458,35 @@ fn auto_fill_repeats_as_many_tracks_as_fit() {
 }
 
 #[test]
+fn auto_repeat_keeps_the_fixed_tracks_around_it() {
+    let grid = LayoutStyle {
+        width: wide(300.0),
+        grid_columns: Some(GridTemplate::Auto(AutoTemplate {
+            before: vec![FixedTrack::px(40.0)],
+            repeat: AutoRepeat::Fill,
+            tracks: NonEmpty::new(
+                FixedTrack::AtLeast(aqua_style::Limit::Px(70.0), MaxTrack::Fr(1.0)),
+                Vec::new(),
+            ),
+            after: vec![FixedTrack::px(20.0)],
+        })),
+        ..Default::default()
+    };
+    let laid = Laid::new(&grid, &[cell(), cell(), cell(), cell(), cell()]).compute(300.0, 100.0);
+    assert_eq!(laid.rect(0).2, 40.0);
+    assert_eq!((laid.rect(1).0, laid.rect(1).2), (40.0, 80.0));
+    assert_eq!((laid.rect(3).0, laid.rect(3).2), (200.0, 80.0));
+    assert_eq!((laid.rect(4).0, laid.rect(4).2), (280.0, 20.0));
+}
+
+#[test]
 fn counted_repeat_expands_its_track_list() {
     let grid = LayoutStyle {
-        width: Length::Px(300.0),
-        grid_columns: Some(vec![repeat(Repeat::Count(2), [Track::px(20.0), fr(1.0)])]),
+        width: wide(300.0),
+        grid_columns: Some(GridTemplate::explicit([repeat(
+            TWO,
+            [Track::px(20.0), fr(1.0)],
+        )])),
         ..Default::default()
     };
     let laid = Laid::new(&grid, &[cell(), cell(), cell(), cell()]).compute(300.0, 100.0);
@@ -339,28 +498,28 @@ fn counted_repeat_expands_its_track_list() {
 #[test]
 fn children_place_themselves_on_lines_and_span_tracks() {
     let grid = LayoutStyle {
-        width: Length::Px(300.0),
-        grid_columns: Some(vec![repeat(Repeat::Count(3), [fr(1.0)])]),
+        width: wide(300.0),
+        grid_columns: Some(GridTemplate::explicit([repeat(THREE, [fr(1.0)])])),
         grid_auto_rows: vec![Track::px(20.0)],
         ..Default::default()
     };
-    let wide = LayoutStyle {
-        grid_column: GridPlacement::span(2),
+    let spanning = LayoutStyle {
+        grid_column: GridPlacement::span(TWO),
         ..Default::default()
     };
     let placed = LayoutStyle {
-        grid_column: GridPlacement::lines(1, 2),
-        grid_row: GridPlacement::from_line(2, 2),
+        grid_column: GridPlacement::lines(line(1), line(2)),
+        grid_row: GridPlacement::from_line(line(2), TWO),
         ..Default::default()
     };
     let tail = LayoutStyle {
         grid_column: GridPlacement {
-            start: GridLine::Line(-2),
-            end: GridLine::Auto,
+            start: GridLine::Line(line(-2)),
+            end: GridLine::Span(ONE),
         },
         ..Default::default()
     };
-    let laid = Laid::new(&grid, &[wide, placed, tail]).compute(300.0, 200.0);
+    let laid = Laid::new(&grid, &[spanning, placed, tail]).compute(300.0, 200.0);
     assert_eq!(laid.rect(0), (0.0, 0.0, 200.0, 20.0));
     assert_eq!(laid.rect(1), (0.0, 20.0, 100.0, 40.0));
     assert_eq!(laid.rect(2), (200.0, 0.0, 100.0, 20.0));

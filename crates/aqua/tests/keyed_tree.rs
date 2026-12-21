@@ -146,8 +146,8 @@ fn button_fixture() -> (
 ) {
     let mut tree = UiTree::new();
     let bstyle = LayoutStyle {
-        width: Length::Px(100.0),
-        height: Length::Px(100.0),
+        width: aqua::style::Extent::Length(Length::Px(100.0)),
+        height: aqua::style::Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
     let root = tree.mount_spec(NodeSpec::new(

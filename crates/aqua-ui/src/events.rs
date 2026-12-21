@@ -777,8 +777,8 @@ mod tests {
     fn col(children: Vec<NodeSpec>) -> NodeSpec {
         let style = LayoutStyle {
             axis: Axis::Row,
-            width: Length::Px(300.0),
-            height: Length::Px(300.0),
+            width: crate::style::Extent::Length(Length::Px(300.0)),
+            height: crate::style::Extent::Length(Length::Px(300.0)),
             ..Default::default()
         };
         let mut root = NodeSpec::new(NodeKind::Box(BoxContent::default()), style);
@@ -819,8 +819,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let mut tree = UiTree::new();
         let bstyle = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let root = tree.mount_spec(col(vec![NodeSpec::new(
@@ -1098,8 +1098,8 @@ mod tests {
     fn hit_test_respects_paint_order_and_clips() {
         let style = LayoutStyle {
             axis: Axis::Row,
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let (tree, root) = laid_out(vec![
@@ -1115,13 +1115,13 @@ mod tests {
     #[test]
     fn scroll_gesture_scrolls_innermost_scroller() {
         let rs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let cs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(400.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(400.0)),
             ..Default::default()
         };
         let (mut tree, root) = laid_out(vec![NodeSpec::new(

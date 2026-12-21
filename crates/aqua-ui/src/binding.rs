@@ -1115,7 +1115,7 @@ impl View {
                     .get(&raw)
                     .map_or(0.0, |mount| mount.state.total_height());
                 let mut spacer = spacer_spec(height);
-                spacer.style.width = Length::Pct(100.0);
+                spacer.style.width = crate::style::Extent::Length(Length::Pct(100.0));
                 let nodes = tree.sync_children(body, vec![spacer]);
                 if let Some(mount) = self.collections.get_mut(&raw) {
                     mount.width_node = nodes.first().copied();
@@ -1476,8 +1476,9 @@ impl View {
                     };
                     if m.state.descriptor().fixed_row_height {
                         for spec in &mut rs {
-                            spec.style.height =
-                                Length::Px(m.state.descriptor().estimated_row_height);
+                            spec.style.height = crate::style::Extent::Length(Length::Px(
+                                m.state.descriptor().estimated_row_height,
+                            ));
                             spec.style.flex_shrink = 0.0;
                         }
                     }
@@ -1494,14 +1495,14 @@ impl View {
             }
             if m.probe_width > 0.0 {
                 let mut spacer = spacer_spec(0.0);
-                spacer.style.width = Length::Px(m.probe_width);
+                spacer.style.width = crate::style::Extent::Length(Length::Px(m.probe_width));
                 spacer.style.align_self = Some(taffy::style::AlignSelf::FLEX_START);
                 child_specs.push(spacer);
                 tags.push(BodyTag::Spacer);
             }
             if width_sensitive {
                 let mut spacer = spacer_spec(0.0);
-                spacer.style.width = Length::Pct(100.0);
+                spacer.style.width = crate::style::Extent::Length(Length::Pct(100.0));
                 child_specs.push(spacer);
                 tags.push(BodyTag::Width);
             }

@@ -404,7 +404,8 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
         .iter()
         .map(|item| tree.get_grid_child_style(item.node).order())
         .collect();
-    if orders.iter().any(|order| *order != 0) {
+    let reordered = orders.iter().any(|order| *order != 0);
+    if reordered {
         let mut ranked: Vec<usize> = (0..items.len()).collect();
         ranked.sort_by_key(|index| orders[*index]);
         let mut slots: Vec<Option<(GridItem, ItemPlacement)>> = items
@@ -413,7 +414,9 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
             .map(Some)
             .collect();
         for index in ranked {
-            let (item, placement) = slots[index].take().expect("invariant: each grid item is ranked once");
+            let (item, placement) = slots[index]
+                .take()
+                .expect("invariant: each grid item is ranked once");
             items.push(item);
             placements.push(placement);
         }
@@ -429,8 +432,6 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // Match items (children) to a definite grid position (row start/end and column start/end position)
     let mut cell_occupancy_matrix =
         CellOccupancyMatrix::with_track_counts(est_col_counts, est_row_counts);
-    // `items` is in document order from here on (placement only fills in each item's grid area). The track
-    // sizing and baseline passes sort references to the items rather than the items themselves.
     place_grid_items(
         &mut cell_occupancy_matrix,
         &mut items,
@@ -871,6 +872,10 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
         {
             item_overflow_rect = item_overflow_rect.union(overflow_contribution);
         }
+    }
+
+    if reordered {
+        items.sort_by_key(|item| item.source_order);
     }
 
     // Position hidden and absolutely positioned children, merging in the candidates bubbled out

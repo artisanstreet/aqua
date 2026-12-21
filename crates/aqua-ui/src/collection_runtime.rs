@@ -430,11 +430,11 @@ pub fn container_style(desc: &CollectionDescriptor) -> (LayoutStyle, Paint) {
     // The same viewport defaults apply on mount AND refresh. Otherwise a
     // refreshed Auto root expands to its spacer total and defeats clipping.
     if desc.virtualized {
-        if layout.height == Length::Auto {
-            layout.height = Length::Pct(100.0);
+        if layout.height == crate::style::Extent::Length(Length::Auto) {
+            layout.height = crate::style::Extent::Length(Length::Pct(100.0));
         }
-        if layout.width == Length::Auto {
-            layout.width = Length::Pct(100.0);
+        if layout.width == crate::style::Extent::Length(Length::Auto) {
+            layout.width = crate::style::Extent::Length(Length::Pct(100.0));
         }
     }
     (layout, paint)
@@ -532,7 +532,7 @@ pub fn lower_header_specs(
 /// bindings — pure geometry.
 pub fn spacer_spec(height: f32) -> NodeSpec {
     let style = LayoutStyle {
-        height: Length::Px(height.max(0.0)),
+        height: crate::style::Extent::Length(Length::Px(height.max(0.0))),
         flex_shrink: 0.0,
         flex_grow: 0.0,
         ..Default::default()

@@ -316,8 +316,8 @@ impl StyleArg for &LayoutStyle {
 fn resolved_layout_style(layout: &LayoutStyle) -> Style {
     use taffy::style::{AlignItems, JustifyContent};
     let mut s = Style::new()
-        .width(layout.width)
-        .height(layout.height)
+        .width_extent(layout.width)
+        .height_extent(layout.height)
         .min_width(layout.min_width)
         .min_height(layout.min_height)
         .max_width(layout.max_width)
@@ -351,11 +351,11 @@ fn resolved_layout_style(layout: &LayoutStyle) -> Style {
         None => s.clear_row_gap(),
     };
     s = match layout.grid_columns.clone() {
-        Some(t) => s.grid_columns(t),
+        Some(t) => s.grid_columns_template(t),
         None => s.clear_grid_columns(),
     };
     s = match layout.grid_rows.clone() {
-        Some(t) => s.grid_rows(t),
+        Some(t) => s.grid_rows_template(t),
         None => s.clear_grid_rows(),
     };
     s = s
@@ -500,13 +500,13 @@ macro_rules! layout_sugar {
         }
 
         /// Fixed width (`200` → `Px(200)`).
-        pub fn width(mut self, width: impl Into<Length>) -> Self {
+        pub fn width(mut self, width: impl Into<crate::style::Extent>) -> Self {
             self.style.width = width.into();
             self
         }
 
         /// Fixed height.
-        pub fn height(mut self, height: impl Into<Length>) -> Self {
+        pub fn height(mut self, height: impl Into<crate::style::Extent>) -> Self {
             self.style.height = height.into();
             self
         }
@@ -1009,8 +1009,16 @@ impl Text {
 
     /// Multiline editing/wrapping.
     pub fn multiline(mut self, multiline: bool) -> Self {
-        if self.input && self.style.height == Length::Px(if self.multiline { 64.0 } else { 32.0 }) {
-            self.style.height = Length::Px(if multiline { 64.0 } else { 32.0 });
+        if self.input
+            && self.style.height
+                == crate::style::Extent::Length(Length::Px(if self.multiline {
+                    64.0
+                } else {
+                    32.0
+                }))
+        {
+            self.style.height =
+                crate::style::Extent::Length(Length::Px(if multiline { 64.0 } else { 32.0 }));
         }
         self.multiline = multiline;
         self
@@ -1547,7 +1555,7 @@ impl Button {
             style: LayoutStyle {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
-                height: Length::Px(32.0),
+                height: crate::style::Extent::Length(Length::Px(32.0)),
                 padding: aqua_core::Insets::hv(10.0, 0.0),
                 align: Align::Center.into(),
                 justify: Justify::Center.into(),
@@ -1812,8 +1820,8 @@ impl Slider {
     pub fn builder() -> Self {
         Self {
             style: LayoutStyle {
-                width: Length::Px(160.0),
-                height: Length::Px(24.0),
+                width: crate::style::Extent::Length(Length::Px(160.0)),
+                height: crate::style::Extent::Length(Length::Px(24.0)),
                 align: Align::Center.into(),
                 padding: aqua_core::Insets::hv(6.0, 0.0),
                 ..LayoutStyle::default()
@@ -1924,7 +1932,7 @@ impl Dropdown {
             style: LayoutStyle {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
-                height: Length::Px(32.0),
+                height: crate::style::Extent::Length(Length::Px(32.0)),
                 align: Align::Center.into(),
                 padding: aqua_core::Insets::hv(10.0, 0.0),
                 gap: 6.0,
@@ -2041,7 +2049,7 @@ impl Tabs {
     pub fn builder() -> Self {
         Self {
             style: LayoutStyle {
-                height: Length::Px(32.0),
+                height: crate::style::Extent::Length(Length::Px(32.0)),
                 padding: aqua_core::Insets::uniform(3.0),
                 ..LayoutStyle::default()
             },
@@ -3992,7 +4000,10 @@ mod tests {
             other => panic!("expected Box, got {other:?}"),
         }
         assert_eq!(specs[0].style.gap, 16.0);
-        assert_eq!(specs[0].style.width, Length::Px(200.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(200.0))
+        );
         assert!(matches!(specs[0].style.axis, Axis::Column));
         assert_eq!(specs[0].children.len(), 1);
     }
@@ -4114,7 +4125,10 @@ mod tests {
             .build();
         let specs = lower_specs(&el).unwrap();
         // Untouched by the second style: still the first style's value.
-        assert_eq!(specs[0].style.width, Length::Px(100.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(100.0))
+        );
         // Set by the second style: wins.
         assert_eq!(specs[0].style.gap, 16.0);
     }
@@ -4128,7 +4142,10 @@ mod tests {
             .styles([Style::new().width(px(20.0))])
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(20.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(20.0))
+        );
         // Paint untouched by the style: the direct setter survives.
         assert_eq!(box_paint_of(&specs[0]).fill, Some(Oklch::BLACK));
 
@@ -4138,7 +4155,10 @@ mod tests {
             .width(30)
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(30.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(30.0))
+        );
         assert_eq!(specs[0].style.gap, 4.0);
     }
 
@@ -4154,7 +4174,10 @@ mod tests {
             })
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Auto);
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Auto)
+        );
         assert_eq!(specs[0].style.gap, 9.0);
     }
 
@@ -4200,7 +4223,10 @@ mod tests {
         // Explicit child override wins over inheritance.
         assert_eq!(text_color_of(&specs[0].children[1]), Oklch::WHITE);
         // Layout never inherits: the child keeps content sizing.
-        assert_eq!(specs[0].children[0].style.width, Length::Auto);
+        assert_eq!(
+            specs[0].children[0].style.width,
+            crate::style::Extent::Length(Length::Auto)
+        );
         // Paint never inherits: the child box stays transparent.
         assert_eq!(box_paint_of(&specs[0].children[2]).fill, None);
     }
@@ -4246,7 +4272,10 @@ mod tests {
         let _: ui::Typography = s.resolve_typography();
         let _: ui::Length = ui::auto();
         let el = ui::Container::new().styles([s]).build();
-        assert_eq!(lower_specs(&el).unwrap()[0].style.width, Length::Px(10.0));
+        assert_eq!(
+            lower_specs(&el).unwrap()[0].style.width,
+            crate::style::Extent::Length(Length::Px(10.0))
+        );
     }
 
     #[test]
@@ -4355,17 +4384,32 @@ mod tests {
         // `auto()` stays content-sized (no lower coercion snaps it back).
         let el = Slider::builder().build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(160.0));
-        assert_eq!(specs[0].style.height, Length::Px(24.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(160.0))
+        );
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Px(24.0))
+        );
         let el = Slider::builder().width(auto()).height(auto()).build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Auto);
-        assert_eq!(specs[0].style.height, Length::Auto);
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Auto)
+        );
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Auto)
+        );
         let el = Slider::builder()
             .styles([Style::new().width(px(200.0))])
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(200.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(200.0))
+        );
     }
 
     #[test]
@@ -4517,8 +4561,14 @@ mod tests {
         assert!(specs[0].children.is_empty());
         // Unbounded virtual height defaults to viewport fill so the root
         // cannot expand to the spacer total and defeat windowing.
-        assert_eq!(specs[0].style.height, Length::Pct(100.0));
-        assert_eq!(specs[0].style.width, Length::Pct(100.0));
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Pct(100.0))
+        );
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Pct(100.0))
+        );
     }
 
     #[test]
@@ -4530,7 +4580,10 @@ mod tests {
         assert!(specs[0].collection_managed);
         assert!(specs[0].children.is_empty());
         // Non-virtualized keeps content sizing (mount-all needs no bound).
-        assert_eq!(specs[0].style.height, Length::Auto);
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Auto)
+        );
     }
 
     #[test]
@@ -4683,7 +4736,10 @@ mod tests {
             .style(Style::new().width(px(200.0)))
             .styles([Style::new().gap(4.0)]);
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(200.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(200.0))
+        );
         assert_eq!(specs[0].style.gap, 4.0);
     }
 }

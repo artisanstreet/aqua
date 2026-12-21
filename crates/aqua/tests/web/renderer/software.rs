@@ -8,13 +8,19 @@ use wasm_bindgen_test::wasm_bindgen_test;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, Url};
 
 #[wasm_bindgen(inline_js = r#"
-let previousGpu, send, packets, broken
+let previousGpu, send, packets, broken, paint, patches
 export function intercept() {
     previousGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu')
     Object.defineProperty(navigator, 'gpu', {value: undefined, configurable: true})
     send = Worker.prototype.postMessage
     packets = 0
     broken = false
+    patches = 0
+    paint = CanvasRenderingContext2D.prototype.putImageData
+    CanvasRenderingContext2D.prototype.putImageData = function(image, ...args) {
+        if (this.canvas.isConnected && image.width < this.canvas.width / 2) patches++
+        return paint.call(this, image, ...args)
+    }
     Worker.prototype.postMessage = function(value, ...options) {
         if (value instanceof Uint8Array) {
             packets++
@@ -23,9 +29,11 @@ export function intercept() {
         return send.call(this, value, ...options)
     }
 }
+export function partial() { return patches }
 export function sent() { return packets }
 export function rejectTransfer() { broken = true }
 export function restore() {
+    CanvasRenderingContext2D.prototype.putImageData = paint
     Worker.prototype.postMessage = send
     if (previousGpu) Object.defineProperty(navigator, 'gpu', previousGpu)
     else delete navigator.gpu
@@ -34,6 +42,7 @@ export function restore() {
 extern "C" {
     fn intercept();
     fn sent() -> u32;
+    fn partial() -> u32;
     #[wasm_bindgen(js_name = rejectTransfer)]
     fn reject_transfer();
     fn restore();
@@ -90,12 +99,23 @@ async fn cpu_frames_resize_in_a_worker_and_replay_on_the_page_after_transfer_fai
     let mut ui = UiApp::new(aqua.fonts().clone(), aqua.runs().clone());
     let (color, update) = ui.scope().signal("#ff0000");
     ui.mount_reactive((color,), |(hex,)| {
-        Container::new()
+        Container::row()
             .style(
                 Style::new()
                     .width(px(150.0))
                     .height(px(40.0))
-                    .background(Oklch::from_hex(hex).unwrap()),
+                    .background(Oklch::from_hex("#e1339a").unwrap()),
+            )
+            .child(
+                Container::new()
+                    .style(
+                        Style::new()
+                            .width(px(20.0))
+                            .height(px(20.0))
+                            .radius(px(4.0))
+                            .background(Oklch::from_hex(hex).unwrap()),
+                    )
+                    .build(),
             )
             .build()
     })
@@ -112,11 +132,33 @@ async fn cpu_frames_resize_in_a_worker_and_replay_on_the_page_after_transfer_fai
     canvas.style().set_property("width", "96px").unwrap();
     wait_for_color(&canvas, 96, 1).await;
     let resized = sent();
+    let context: CanvasRenderingContext2d = canvas
+        .get_context("2d")
+        .unwrap()
+        .unwrap()
+        .dyn_into()
+        .unwrap();
+    let corner = || {
+        context
+            .get_image_data(f64::from(canvas.width() - 4), 4.0, 1.0, 1.0)
+            .unwrap()
+            .data()
+            .0
+    };
+    let retained = corner();
+    update.set("#ff0000");
+    app.tick_for_test();
+    wait_for_color(&canvas, 96, 0).await;
+    let patched = sent();
+    let worker_patches = partial();
+    assert_eq!(corner(), retained);
     reject_transfer();
     update.set("#0000ff");
-    canvas.style().set_property("width", "104px").unwrap();
-    wait_for_color(&canvas, 104, 2).await;
+    app.tick_for_test();
+    wait_for_color(&canvas, 96, 2).await;
     let failed = sent();
+    let page_patches = partial();
+    assert_eq!(corner(), retained);
     update.set("#ff0000");
     canvas.style().set_property("width", "112px").unwrap();
     wait_for_color(&canvas, 112, 0).await;
@@ -128,6 +170,11 @@ async fn cpu_frames_resize_in_a_worker_and_replay_on_the_page_after_transfer_fai
         first > 0 && resized > first,
         "The first frame and resize must run off the page"
     );
-    assert_eq!(failed, resized + 1);
+    assert!(patched > resized);
+    assert_eq!(failed, patched + 1);
+    assert!(
+        worker_patches > 0 && page_patches > worker_patches,
+        "a small edit must replace just its changed pixels, including after a transfer fails, got {worker_patches} on worker and {page_patches} total"
+    );
     assert_eq!(recovered, failed);
 }

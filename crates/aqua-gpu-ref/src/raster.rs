@@ -1,5 +1,6 @@
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::{Gradient, Linear2, QuadInstance};
+use aqua_protocol::{GpuError, TextureRegion};
 
 pub type Pixel = [f32; 4];
 
@@ -332,7 +333,31 @@ pub fn to_rgba8(layer: &Layer) -> Vec<u8> {
 
 pub fn to_straight_rgba8(layer: &Layer) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(layer.pixels.len() * 4);
-    for &[r, g, b, a] in &layer.pixels {
+    append_straight(&mut bytes, &layer.pixels);
+    bytes
+}
+
+pub fn to_straight_rgba8_region(layer: &Layer, region: TextureRegion) -> Result<Vec<u8>, GpuError> {
+    let x = region.x as usize;
+    let y = region.y as usize;
+    let width = region.extent.width as usize;
+    let height = region.extent.height as usize;
+    if x > layer.width || y > layer.height || width > layer.width - x || height > layer.height - y {
+        return Err(GpuError::DeviceFailure(format!(
+            "read {region:?} from a {} by {} raster layer",
+            layer.width, layer.height
+        )));
+    }
+    let mut bytes = Vec::with_capacity(width * height * 4);
+    for row in y..y + height {
+        let start = row * layer.width + x;
+        append_straight(&mut bytes, &layer.pixels[start..start + width]);
+    }
+    Ok(bytes)
+}
+
+fn append_straight(bytes: &mut Vec<u8>, pixels: &[Pixel]) {
+    for &[r, g, b, a] in pixels {
         let color = match a {
             0.0 => TRANSPARENT,
             1.0 => [r, g, b, a],
@@ -340,5 +365,4 @@ pub fn to_straight_rgba8(layer: &Layer) -> Vec<u8> {
         };
         bytes.extend(color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8));
     }
-    bytes
 }

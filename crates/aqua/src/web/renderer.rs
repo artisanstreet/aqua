@@ -141,18 +141,17 @@ impl Renderer {
                         }),
                 )
             }
-            Self::Software(gpu, surface) => Box::new(
-                GpuFrames::new(
-                    gpu.into_backend(),
-                    surface,
-                    extent,
-                    lowering,
-                    externals,
-                    stats,
+            Self::Software(gpu, surface) => {
+                let damage = DamageSlot::default();
+                let device = gpu.into_backend(damage.clone());
+                Box::new(
+                    GpuFrames::new(device, surface, extent, lowering, externals, stats)
+                        .on_page()
+                        .with_damage(damage, runs)
+                        .with_repaint_probe(|device, _, damage| device.bounds(damage))
+                        .with_visibility(|_, hidden| hidden),
                 )
-                .on_page()
-                .with_visibility(|_, hidden| hidden),
-            ),
+            }
         }
     }
 }

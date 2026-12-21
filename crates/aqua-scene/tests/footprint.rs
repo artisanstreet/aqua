@@ -161,29 +161,132 @@ fn unchanged_scene_is_clean() {
     assert!(damage(&a, &b).is_clean());
 }
 
-#[test]
-fn unmeasured_text_change_falls_back_to_full() {
-    let mut scene = Scene::new();
-    let text = scene.insert(DisplayItem::Text {
+fn text(x: f32, revision: u64) -> DisplayItem {
+    DisplayItem::Text {
         gradient: None,
-        at: [0.0, 0.0],
-        run: TextRun { id: 1, revision: 1 },
+        at: [x, 0.0],
+        run: TextRun { id: 1, revision },
         color: Oklch::from_hex("#ff0000").unwrap(),
         opacity: 1.0,
+    }
+}
+
+fn line(_: &TextRun) -> Option<TextExtent> {
+    Some(TextExtent(Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 60.0,
+        h: 14.0,
+    }))
+}
+
+#[test]
+fn text_awaiting_layout_damages_only_where_it_was_and_where_it_lands() {
+    let mut scene = Scene::new();
+    let item = scene.insert(text(0.0, 1));
+    scene.insert(quad(300.0, 200.0));
+    let laid = Footprints::of_scene(&scene, &line);
+    scene.update(item, text(4.0, 2));
+    let waiting = Footprints::of_scene(&scene, &no_ink);
+    assert!(waiting.awaits_text());
+    let erased = damage(&laid, &waiting);
+    assert!(!erased.full, "{erased:?}");
+    assert!(covers(&erased, laid.item(item).unwrap()));
+    let shown = Footprints::of_scene(&scene, &line);
+    assert!(!shown.awaits_text());
+    let drawn = damage(&waiting, &shown);
+    assert!(!drawn.full, "{drawn:?}");
+    assert!(covers(&drawn, shown.item(item).unwrap()));
+    assert!(drawn.bounding_box().unwrap().w < 100.0, "{drawn:?}");
+}
+
+#[test]
+fn scrolling_inside_a_clip_damages_only_the_visible_viewport() {
+    let viewport = Rect {
+        x: 20.0,
+        y: 30.0,
+        w: 100.0,
+        h: 80.0,
+    };
+    let mut scene = Scene::new();
+    scene.insert(DisplayItem::PushClip {
+        bounds: viewport,
+        radius: 0.0,
     });
+    let scroll = scene.insert(DisplayItem::PushTransform(Transform2D::translate(0.0, 0.0)));
+    for row in 0..200 {
+        scene.insert(quad(30.0, 30.0 + row as f32 * 20.0));
+    }
+    scene.insert(DisplayItem::PopTransform);
+    scene.insert(DisplayItem::PopClip);
+    scene.insert(quad(300.0, 250.0));
     let before = Footprints::of_scene(&scene, &no_ink);
     scene.update(
-        text,
-        DisplayItem::Text {
-            gradient: None,
-            at: [4.0, 0.0],
-            run: TextRun { id: 1, revision: 2 },
-            color: Oklch::from_hex("#ff0000").unwrap(),
-            opacity: 1.0,
-        },
+        scroll,
+        DisplayItem::PushTransform(Transform2D::translate(0.0, -45.0)),
     );
     let after = Footprints::of_scene(&scene, &no_ink);
-    assert!(damage(&before, &after).full);
+    let set = damage(&before, &after);
+    assert!(!set.full, "{set:?}");
+    assert!(covers(
+        &set,
+        viewport.intersect(Rect {
+            x: 30.0,
+            y: 30.0,
+            w: 10.0,
+            h: 80.0
+        })
+    ));
+    let bound = set.bounding_box().unwrap();
+    assert!(
+        bound.x >= viewport.x && bound.bottom() <= viewport.bottom(),
+        "{bound:?}"
+    );
+}
+
+#[test]
+fn a_changed_clip_replans_its_children_from_scratch() {
+    let mut scene = Scene::new();
+    let clip = scene.insert(DisplayItem::PushClip {
+        bounds: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 50.0,
+            h: 50.0,
+        },
+        radius: 0.0,
+    });
+    scene.insert(quad(60.0, 10.0));
+    scene.insert(DisplayItem::PopClip);
+    let committed = Footprints::of_scene(&scene, &no_ink);
+    let revision = scene.revision();
+    scene.update(
+        clip,
+        DisplayItem::PushClip {
+            bounds: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 50.0,
+            },
+            radius: 0.0,
+        },
+    );
+    let mut dirty = Vec::new();
+    scene.changed_since(revision, |pos| dirty.push(pos));
+    assert!(committed
+        .prepare_patch(&scene, &dirty, &mut |run| no_ink(run))
+        .is_none());
+    let set = damage(&committed, &Footprints::of_scene(&scene, &no_ink));
+    assert!(covers(
+        &set,
+        Rect {
+            x: 60.0,
+            y: 10.0,
+            w: 10.0,
+            h: 10.0
+        }
+    ));
 }
 
 #[test]
@@ -244,21 +347,6 @@ fn fading_in_an_svg_repaints_all_of_it() {
     let set = damage(&before, &after);
     assert!(!set.full, "{set:?}");
     assert!(covers(&set, face), "{:?}", set.damage);
-}
-
-#[test]
-fn fading_unmeasured_text_redraws_the_frame() {
-    let (mut scene, fade) = faded(DisplayItem::Text {
-        gradient: None,
-        at: [10.0, 10.0],
-        run: TextRun { id: 3, revision: 1 },
-        color: Oklch::WHITE,
-        opacity: 1.0,
-    });
-    let before = Footprints::of_scene(&scene, &no_ink);
-    scene.update(fade, DisplayItem::PushOpacity(1.0));
-    let after = Footprints::of_scene(&scene, &no_ink);
-    assert!(damage(&before, &after).full);
 }
 
 #[test]

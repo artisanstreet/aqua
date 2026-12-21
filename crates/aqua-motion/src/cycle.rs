@@ -12,6 +12,16 @@ pub enum Cycle {
 
 impl Cycle {
     #[must_use]
+    pub fn moves(self) -> bool {
+        let lasting = |span: Seconds| span.is_finite() && span > 0.0;
+        match self {
+            Cycle::Pulse { period, floor } => lasting(period) && floor.clamp(0.0, 1.0) < 1.0,
+            Cycle::Sweep { duration, .. } => lasting(duration),
+            Cycle::Turn { period } => lasting(period),
+        }
+    }
+
+    #[must_use]
     pub fn value(self, elapsed: Seconds) -> f32 {
         let elapsed = elapsed.max(0.0);
         match self {
@@ -139,7 +149,7 @@ impl<K: Copy + Eq + Hash> CycleSet<K> {
 
     #[must_use]
     pub fn active(&self) -> bool {
-        !self.anchors.is_empty()
+        self.anchors.values().any(|(cycle, _)| cycle.moves())
     }
 
     pub fn clear(&mut self) {

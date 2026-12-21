@@ -55,6 +55,12 @@ impl Affine {
     }
 
     #[must_use]
+    pub fn is_upright(self) -> bool {
+        let Transform2D { a, b, c, d, .. } = self.0;
+        b == 0.0 && c == 0.0 && a > 0.0 && d > 0.0
+    }
+
+    #[must_use]
     pub fn is_uniform(self) -> bool {
         let Transform2D { a, b, c, d, .. } = self.0;
         let straight = b == 0.0 && c == 0.0 && (a.abs() - d.abs()).abs() < 1e-5;

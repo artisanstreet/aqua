@@ -111,6 +111,7 @@ pub fn pack_shadow_with(instance: &ShadowInstance, memo: &mut ColorMemo) -> Shad
             match instance.cast {
                 ShadowCast::Whole => 0.0,
                 ShadowCast::Outside => 1.0,
+                ShadowCast::Inset => 2.0,
             },
             0.0,
         ],

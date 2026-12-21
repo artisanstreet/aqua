@@ -71,6 +71,7 @@ pub fn shadow(instance: &ShadowInstance) -> [[f32; 4]; 5] {
     let cast = match instance.cast {
         ShadowCast::Whole => 0.0,
         ShadowCast::Outside => 1.0,
+        ShadowCast::Inset => 2.0,
     };
     [
         rect(instance.bounds),

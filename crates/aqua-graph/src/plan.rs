@@ -175,6 +175,7 @@ pub struct ShadowInstance {
 pub enum ShadowCast {
     Whole,
     Outside,
+    Inset,
 }
 
 impl ShadowInstance {
@@ -183,6 +184,9 @@ impl ShadowInstance {
     }
 
     pub fn covered(&self) -> Rect {
+        if self.cast == ShadowCast::Inset {
+            return self.bounds;
+        }
         let reach = self.extent();
         Rect {
             x: self.bounds.x + self.offset[0] - reach,

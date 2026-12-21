@@ -19,8 +19,8 @@ pub use graph::{PlanLimits, PlanStats, RenderGraph, ResourceDesc};
 pub use ink::TextInk;
 pub use linear::Linear2;
 pub use paint::{
-    plan_paint, plan_paint_with, BackdropBlur, BlurMask, Glyph, GlyphList, GlyphRun, GradientQuad,
-    Image, PaintCommand, Quad, Shadow, SlugList, SlugRun,
+    plan_paint, plan_paint_with, plan_repaint, BackdropBlur, BlurMask, Glyph, GlyphList, GlyphRun,
+    GradientQuad, Image, PaintCommand, Quad, Repaint, Shadow, SlugList, SlugRun,
 };
 pub use plan::{
     Barrier, Blend, ColorMatrix, CompiledShader, CopySampling, Coverage, CustomPassSpec,

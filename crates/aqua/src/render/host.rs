@@ -201,8 +201,13 @@ pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static, C: HostClock = M
     counted: HostCounters,
     damage: Option<DamageStage<B>>,
     repaint_ratio: f32,
-    layers: Option<Layers<B>>,
-    layers_failed: bool,
+    compositor: Compositor<B>,
+}
+
+enum Compositor<B> {
+    InFrame,
+    Lifting(Layers<B>),
+    Fallen { error: GpuError, shown: bool },
 }
 
 impl<B: GpuBackend<Error = GpuError> + 'static> GpuFrames<B> {
@@ -259,8 +264,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
             counted: HostCounters::default(),
             damage: None,
             repaint_ratio: 1.0,
-            layers: None,
-            layers_failed: false,
+            compositor: Compositor::InFrame,
         }
     }
 
@@ -269,23 +273,33 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         layers: impl FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError> + 'static,
     ) -> Self {
         aqua_transport::Lowering::lift_pulses(self.host.lowering_mut(), true);
-        self.layers = Some(Box::new(layers));
+        self.compositor = Compositor::Lifting(Box::new(layers));
         self
+    }
+
+    pub fn compositor_failure(&self) -> Option<&GpuError> {
+        match &self.compositor {
+            Compositor::Fallen { error, .. } => Some(error),
+            Compositor::InFrame | Compositor::Lifting(_) => None,
+        }
     }
 
     fn compose_layers(&mut self) {
         let Some(layers) = self.host.take_layers() else {
             return;
         };
-        let Some(compose) = self.layers.as_mut() else {
+        let Compositor::Lifting(compose) = &mut self.compositor else {
             return;
         };
         if let Err(error) = compose(self.host.backend_mut(), layers) {
-            eprintln!("aqua: compositor layers failed, pulses render in frame: {error}");
-            self.layers = None;
+            crate::profile::note(|| format!("compositor layers failed: {error}"));
+            self.stats.failures.fetch_add(1, Ordering::Relaxed);
+            self.compositor = Compositor::Fallen {
+                error,
+                shown: false,
+            };
             aqua_transport::Lowering::lift_pulses(self.host.lowering_mut(), false);
             self.invalidate();
-            self.layers_failed = true;
         }
     }
 
@@ -382,6 +396,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
     }
 
     fn stage_damage(&mut self, side: &RenderSide) {
+        let refreshed = self.host.lowering_mut().take_refreshed_images();
         let Some(stage) = self.damage.as_mut() else {
             return;
         };
@@ -390,24 +405,28 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
                 stage.planner.invalidate();
                 Plan::Full
             }
-            _ if self.host.lowering().needs_full_frame() => super::damage::full_because(|| {
-                "a transition is running or the shown frame is unknown".to_owned()
-            }),
             _ if self.host.retains_solid_geometry(side) => {
                 super::damage::full_because(|| "solid geometry is retained".to_owned())
             }
             Some((size, scale)) => {
                 let lifted = self.host.lowering_mut().lifted_pulses(side.scene());
-                stage.planner.plan(
+                let planned = stage.planner.plan(
                     side.scene(),
                     &stage.runs,
                     size,
                     scale,
                     LastLowering {
                         lifted: &lifted,
+                        refreshed: &refreshed,
                         ..self.host.lowering().last_report().last_lowering()
                     },
-                )
+                );
+                match self.host.lowering().needs_full_frame() {
+                    true => super::damage::full_because(|| {
+                        "a transition is running or the shown frame is unknown".to_owned()
+                    }),
+                    false => planned,
+                }
             }
             None => super::damage::full_because(|| "the window has no viewport yet".to_owned()),
         };
@@ -421,7 +440,21 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         {
             plan = Plan::Regions(vec![expanded]);
         }
-        let region = expanded;
+        let mut repaint = expanded.map(|region| stage.planner.repaint(region));
+        let layered_frame = repaint.is_some_and(|repaint| {
+            side.viewport().is_some_and(|(size, scale)| {
+                let frame = (size.w * scale) * (size.h * scale);
+                repaint.drawn != repaint.shown
+                    && repaint.drawn.w * repaint.drawn.h > frame * super::damage::FULL_AREA_RATIO
+            })
+        });
+        if layered_frame {
+            plan = super::damage::full_because(|| {
+                "the backdrop under the damage spans most of the frame".to_owned()
+            });
+            repaint = None;
+        }
+        let region = repaint.map(|repaint| repaint.shown);
         let stats = &self.stats;
         match &plan {
             Plan::Full => {
@@ -445,12 +478,12 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         crate::profile::note(|| match &plan {
             Plan::Full => "plan=full".to_string(),
             Plan::Regions(rects) => format!(
-                "plan=regions:{} bound={:?} cull={region:?}",
+                "plan=regions:{} bound={:?} repaint={repaint:?}",
                 rects.len(),
                 rects.iter().copied().reduce(Rect::union)
             ),
         });
-        self.host.lowering_mut().set_cull(region);
+        self.host.lowering_mut().set_repaint(repaint);
         *stage.slot.borrow_mut() = match plan {
             Plan::Full => None,
             Plan::Regions(rects) => Some(rects),
@@ -573,7 +606,9 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
     }
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
-        self.layers_failed = false;
+        if let Compositor::Fallen { shown, .. } = &mut self.compositor {
+            *shown = true;
+        }
         self.prepare_present();
         let idle = self.stats.trim.swap(false, Ordering::AcqRel);
         if idle {
@@ -583,6 +618,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
                 maintenance(self.host.backend_mut());
             }
         }
+        aqua_transport::Lowering::sync(self.host.lowering_mut());
         let staging = WallInstant::now();
         self.stage_damage(side);
         crate::profile::note(|| format!("damage_us={}", staging.elapsed().as_micros()));
@@ -622,7 +658,9 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
     }
 
     fn repaint(&self) -> Repaint {
-        if self.layers_failed {
+        if matches!(self.compositor, Compositor::Fallen { shown: false, .. })
+            || self.host.lowering().refreshes_images()
+        {
             return Repaint::NextFrame;
         }
         let report = self.host.lowering().last_report();

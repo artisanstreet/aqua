@@ -34,19 +34,26 @@ enum Verdict {
     Thin,
 }
 
-fn judge(command: &PaintCommand, region: Rect) -> Verdict {
-    let hit = |rect: Rect| match overlaps(grown(rect, EDGE_PAD), region) {
-        true => Verdict::Keep,
-        false => Verdict::Drop,
-    };
+fn reach(command: &PaintCommand) -> Option<Rect> {
     match command {
-        PaintCommand::Quad(quad) => hit(quad.bounds),
-        PaintCommand::GradientQuad(item) => hit(item.quad.bounds),
-        PaintCommand::Shadow(shadow) => hit(shadow_reach(shadow)),
-        PaintCommand::Image(image) => hit(image.bounds),
-        PaintCommand::BackdropBlur(blur) => hit(blur.bounds),
-        PaintCommand::Glyphs(_) => Verdict::Thin,
-        _ => Verdict::Keep,
+        PaintCommand::Quad(quad) => Some(quad.bounds),
+        PaintCommand::GradientQuad(item) => Some(item.quad.bounds),
+        PaintCommand::Shadow(shadow) => Some(shadow_reach(shadow)),
+        PaintCommand::Image(image) => Some(image.bounds),
+        PaintCommand::BackdropBlur(blur) => Some(blur.bounds),
+        PaintCommand::Linear { linear, leaf } => reach(leaf).map(|rect| linear.cover(rect)),
+        _ => None,
+    }
+}
+
+fn judge(command: &PaintCommand, region: Rect) -> Verdict {
+    match (command, reach(command)) {
+        (_, Some(rect)) => match overlaps(grown(rect, EDGE_PAD), region) {
+            true => Verdict::Keep,
+            false => Verdict::Drop,
+        },
+        (PaintCommand::Glyphs(_), None) => Verdict::Thin,
+        (_, None) => Verdict::Keep,
     }
 }
 

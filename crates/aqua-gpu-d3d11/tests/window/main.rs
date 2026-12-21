@@ -12,6 +12,8 @@ mod cross_adapter;
 #[path = "../../../aqua-verify/tests/support/desktop.rs"]
 mod desktop;
 #[cfg(windows)]
+mod frame_queue;
+#[cfg(windows)]
 mod idle;
 #[cfg(windows)]
 mod memory;

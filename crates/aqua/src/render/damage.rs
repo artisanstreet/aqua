@@ -4,10 +4,13 @@ use aqua_core::geometry::{Point, Transform2D};
 use aqua_core::hash::FastMap;
 use aqua_core::NodeId;
 use aqua_core::{DisplayItem, Rect, Size};
+use aqua_motion::Cycle;
+use aqua_graph::Repaint;
 use aqua_scene::{DamageTracker, FootprintPatch, Footprints, Scene, TextExtent};
 use aqua_text::{RunId, RunRegistry, SharedRuns};
 use aqua_transport::LayerKey;
 
+use super::blur_zones::{BlurZone, DeviceZones};
 use super::lift::{layer_key, swept};
 
 const MAX_REGIONS: usize = 8;
@@ -15,7 +18,7 @@ const ANTIALIAS_PAD: f32 = 1.0;
 const OVERHANG_PAD: f32 = 6.0;
 const OVERHANG_RATIO: f32 = 0.15;
 const BLUR_EDGE_PAD: f32 = 2.0;
-const FULL_AREA_RATIO: f32 = 0.75;
+pub(super) const FULL_AREA_RATIO: f32 = 0.75;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Plan {
@@ -30,6 +33,17 @@ struct Viewport {
     scale: f32,
 }
 
+impl Viewport {
+    fn frame(self) -> Rect {
+        Rect {
+            x: 0.0,
+            y: 0.0,
+            w: (self.width * self.scale).round().max(1.0),
+            h: (self.height * self.scale).round().max(1.0),
+        }
+    }
+}
+
 #[derive(Debug)]
 enum StagedFootprints {
     Full(Footprints),
@@ -39,7 +53,7 @@ enum StagedFootprints {
 #[derive(Debug)]
 struct TraitsPatch {
     updates: Vec<(NodeId, NodeTrait)>,
-    blurs: Option<Vec<Rect>>,
+    blurs: Option<Vec<BlurZone>>,
 }
 
 #[derive(Debug)]
@@ -85,7 +99,7 @@ struct NodeTrait {
     exact_animated: Option<Rect>,
     moving: Option<MotionReach>,
     shape: Option<Rect>,
-    blurs: Vec<Rect>,
+    blurs: Vec<BlurZone>,
 }
 
 #[derive(Debug, Default)]
@@ -98,8 +112,8 @@ struct CachedTraits {
     exact_animated: FastMap<NodeId, Rect>,
     moving: FastMap<NodeId, MotionReach>,
     shapes: FastMap<NodeId, Rect>,
-    blurs: FastMap<NodeId, Vec<Rect>>,
-    blurs_flat: Vec<Rect>,
+    blurs: FastMap<NodeId, Vec<BlurZone>>,
+    blurs_flat: Vec<BlurZone>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,42 +129,65 @@ struct Spinning {
     painted: Option<Rect>,
 }
 
-fn push_unique_rect(list: &mut Vec<Rect>, rect: Rect) {
-    if !list.contains(&rect) {
-        list.push(rect);
+fn push_unique(list: &mut Vec<BlurZone>, zone: BlurZone) {
+    if !list.contains(&zone) {
+        list.push(zone);
     }
 }
 
-fn push_blur(list: &mut Vec<Rect>, bounds: Rect, clips: &[Option<Rect>]) {
-    list.push(bounds.inflate(BLUR_EDGE_PAD));
-    for clip in clips.iter().flatten() {
-        push_unique_rect(list, *clip);
+fn push_blur(
+    list: &mut Vec<BlurZone>,
+    blur: Blurred,
+    worlds: [Transform2D; 2],
+    clips: impl Iterator<Item = Rect>,
+) {
+    let bounds = worlds
+        .into_iter()
+        .fold(blur.bounds, transformed)
+        .inflate(BLUR_EDGE_PAD);
+    let within = clips.reduce(Rect::intersect);
+    let shown = within.map_or(bounds, |within| bounds.intersect(within));
+    if shown.is_empty() {
+        return;
     }
-}
-
-fn push_blur_rects(list: &mut Vec<Rect>, bounds: Rect, clips: &[Rect]) {
-    list.push(bounds.inflate(BLUR_EDGE_PAD));
-    for clip in clips {
-        push_unique_rect(list, *clip);
-    }
+    let upright = worlds
+        .iter()
+        .all(|world| world.is_axis_aligned() && world.a == world.d);
+    let scale: f32 = worlds.iter().map(|world| world.a.abs()).product();
+    let radius = blur.radius * scale;
+    push_unique(
+        list,
+        match (blur.sampling, within) {
+            (Sampling::Backdrop, _) if upright => BlurZone::Local {
+                bounds: shown,
+                radius,
+            },
+            (Sampling::Backdrop | Sampling::Shaped, Some(within)) => BlurZone::Sampled {
+                bounds: shown,
+                radius,
+                within,
+            },
+            _ => BlurZone::Whole(shown),
+        },
+    );
 }
 
 fn flatten_blurs(
-    committed: &FastMap<NodeId, Vec<Rect>>,
+    committed: &FastMap<NodeId, Vec<BlurZone>>,
     patches: &[(NodeId, NodeTrait)],
-) -> Vec<Rect> {
+) -> Vec<BlurZone> {
     let mut out = Vec::new();
-    for (id, rects) in committed {
+    for (id, zones) in committed {
         if patches.iter().any(|(patched, _)| patched == id) {
             continue;
         }
-        for &rect in rects {
-            push_unique_rect(&mut out, rect);
+        for &zone in zones {
+            push_unique(&mut out, zone);
         }
     }
     for (_, updated) in patches {
-        for &rect in &updated.blurs {
-            push_unique_rect(&mut out, rect);
+        for &zone in &updated.blurs {
+            push_unique(&mut out, zone);
         }
     }
     out
@@ -335,7 +372,11 @@ impl CachedTraits {
         Some(TraitsPatch { updates, blurs })
     }
 
-    fn apply_patch(&mut self, updates: Vec<(NodeId, NodeTrait)>, staged_blurs: Option<Vec<Rect>>) {
+    fn apply_patch(
+        &mut self,
+        updates: Vec<(NodeId, NodeTrait)>,
+        staged_blurs: Option<Vec<BlurZone>>,
+    ) {
         for (id, updated) in updates {
             self.set_node_trait(id, updated);
         }
@@ -345,15 +386,42 @@ impl CachedTraits {
     }
 }
 
-fn backdrop(item: &DisplayItem) -> Option<Rect> {
+#[derive(Clone, Copy, Debug)]
+enum Sampling {
+    Backdrop,
+    Shaped,
+    Content,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Blurred {
+    bounds: Rect,
+    radius: f32,
+    sampling: Sampling,
+}
+
+fn blurred(item: &DisplayItem) -> Option<Blurred> {
     match item {
-        DisplayItem::BackdropBlur { bounds, .. }
-        | DisplayItem::BackdropBlurRounded { bounds, .. }
+        DisplayItem::BackdropBlur { bounds, radius } => Some(Blurred {
+            bounds: *bounds,
+            radius: *radius,
+            sampling: Sampling::Backdrop,
+        }),
+        DisplayItem::BackdropBlurRounded { bounds, radius, .. }
         | DisplayItem::BackdropBlurPath {
             transformed_window_logical_bounds: bounds,
+            radius,
             ..
-        }
-        | DisplayItem::PushContentBlur { bounds, .. } => Some(*bounds),
+        } => Some(Blurred {
+            bounds: *bounds,
+            radius: *radius,
+            sampling: Sampling::Shaped,
+        }),
+        DisplayItem::PushContentBlur { bounds, radius } => Some(Blurred {
+            bounds: *bounds,
+            radius: *radius,
+            sampling: Sampling::Content,
+        }),
         _ => None,
     }
 }
@@ -378,11 +446,20 @@ fn is_scope_item(item: &DisplayItem) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Motion {
+    #[default]
+    Animated,
+    Reduced,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LastLowering<'a> {
     pub settled: bool,
     pub moving_shapes: &'a [NodeId],
     pub lifted: &'a [LayerKey],
+    pub refreshed: &'a [u64],
+    pub motion: Motion,
 }
 
 impl LastLowering<'static> {
@@ -390,6 +467,8 @@ impl LastLowering<'static> {
         settled: true,
         moving_shapes: &[],
         lifted: &[],
+        refreshed: &[],
+        motion: Motion::Animated,
     };
 }
 
@@ -418,7 +497,7 @@ pub(super) fn transformed(rect: Rect, transform: Transform2D) -> Rect {
 struct Space {
     base: Transform2D,
     worlds: Vec<Transform2D>,
-    clips: Vec<Option<Rect>>,
+    clips: Vec<Rect>,
 }
 
 impl Space {
@@ -448,16 +527,13 @@ impl Space {
             DisplayItem::PopTransform => {
                 self.worlds.pop();
             }
-            DisplayItem::PushClip { bounds, radius } => {
-                let placed = (*radius > 0.0).then(|| self.place(*bounds));
+            DisplayItem::PushClip { bounds, .. }
+            | DisplayItem::PushRoundedClip { bounds, .. }
+            | DisplayItem::PushPathClip { bounds, .. }
+            | DisplayItem::PushContentMask { bounds } => {
+                let placed = self.place(*bounds);
                 self.clips.push(placed);
             }
-            DisplayItem::PushRoundedClip { bounds, .. }
-            | DisplayItem::PushPathClip { bounds, .. } => {
-                let placed = self.place(*bounds);
-                self.clips.push(Some(placed));
-            }
-            DisplayItem::PushContentMask { .. } => self.clips.push(None),
             DisplayItem::PopClip => {
                 self.clips.pop();
             }
@@ -508,14 +584,19 @@ fn eval_node_trait(item: &DisplayItem, env: &ScopeEnv, ink: &mut InkCache<'_>) -
             let mut painted = Space {
                 base: env.world,
                 worlds: Vec::new(),
-                clips: env.clips.iter().copied().map(Some).collect(),
+                clips: env.clips.to_vec(),
             };
             for child in &output {
                 if painted.enter(child) {
                     continue;
                 }
-                if let Some(blurred) = backdrop(child) {
-                    push_blur(&mut out.blurs, painted.place(blurred), &painted.clips);
+                if let Some(blur) = blurred(child) {
+                    push_blur(
+                        &mut out.blurs,
+                        blur,
+                        [painted.local(), painted.base],
+                        painted.clips.iter().copied(),
+                    );
                 }
             }
             let swept = env.shimmer.is_some()
@@ -537,10 +618,31 @@ fn eval_node_trait(item: &DisplayItem, env: &ScopeEnv, ink: &mut InkCache<'_>) -
             }
         }
         other => {
-            if let Some(blurred) = backdrop(other) {
-                push_blur_rects(&mut out.blurs, transformed(blurred, env.world), &env.clips);
+            if let Some(blur) = blurred(other) {
+                push_blur(
+                    &mut out.blurs,
+                    blur,
+                    [Transform2D::IDENTITY, env.world],
+                    env.clips.iter().copied(),
+                );
             }
         }
+    }
+    if env.pulse != PulseContext::None
+        && out.moving.is_none()
+        && super::lower::fades_with_pulse(item)
+        && let Some(painted) = match item {
+            DisplayItem::Text { at, run, .. } => ink.get(run.id).map(|extent| extent.placed(*at)),
+            other => other.bounds(),
+        }
+    {
+        out.moving = Some(MotionReach {
+            layer: match (env.pulse, env.in_spin) {
+                (PulseContext::Single(only), false) => Some(only),
+                _ => None,
+            },
+            reach: transformed(painted, env.world),
+        });
     }
     out
 }
@@ -552,8 +654,8 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
         ..CachedTraits::default()
     };
     let mut space = Space::of_scene();
-    let mut pulses: Vec<LayerKey> = Vec::new();
-    let mut spins: Vec<Spinning> = Vec::new();
+    let mut pulses: Vec<Option<LayerKey>> = Vec::new();
+    let mut spins: Vec<Option<Spinning>> = Vec::new();
     let mut maps: Vec<Option<Rect>> = Vec::new();
     let mut current_env_idx: Option<u32> = None;
 
@@ -565,27 +667,31 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
         }
         match item {
             DisplayItem::PushSpin(spin) => {
-                spins.push(Spinning {
+                let turning = Cycle::Turn {
+                    period: f64::from(spin.period_ms) / 1000.0,
+                }
+                .moves();
+                spins.push(turning.then(|| Spinning {
                     key: layer_key(id),
                     center: space.place_point(spin.center),
                     painted: None,
-                });
+                }));
                 current_env_idx = None;
                 traits.node_env.push(u32::MAX);
                 continue;
             }
             DisplayItem::PopSpin => {
-                if let Some(spun) = spins.pop()
+                if let Some(Some(spun)) = spins.pop()
                     && let Some(painted) = spun.painted
                 {
                     let reach = swept(painted, spun.center);
-                    match spins.last_mut() {
+                    match spins.iter_mut().rev().flatten().next() {
                         Some(outer) => {
                             outer.painted =
                                 Some(outer.painted.map_or(reach, |rect| rect.union(reach)));
                         }
                         None => traits.spin_moving.push(MotionReach {
-                            layer: pulses.is_empty().then_some(spun.key),
+                            layer: pulses.iter().all(Option::is_none).then_some(spun.key),
                             reach,
                         }),
                     }
@@ -594,8 +700,13 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
                 traits.node_env.push(u32::MAX);
                 continue;
             }
-            DisplayItem::PushQuadPulse(_) => {
-                pulses.push(layer_key(id));
+            DisplayItem::PushQuadPulse(pulse) => {
+                let breathing = Cycle::Pulse {
+                    period: f64::from(pulse.period_ms) / 1000.0,
+                    floor: pulse.min_opacity,
+                }
+                .moves();
+                pulses.push(breathing.then(|| layer_key(id)));
                 current_env_idx = None;
                 traits.node_env.push(u32::MAX);
                 continue;
@@ -613,7 +724,12 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
                 continue;
             }
             DisplayItem::PushHslTextShimmer(shimmer) => {
-                maps.push(Some(space.place(shimmer.map.bounds)));
+                let sweeping = Cycle::Sweep {
+                    delay: shimmer.delay.as_secs_f64(),
+                    duration: shimmer.duration.as_secs_f64(),
+                }
+                .moves();
+                maps.push(sweeping.then(|| space.place(shimmer.map.bounds)));
                 current_env_idx = None;
                 traits.node_env.push(u32::MAX);
                 continue;
@@ -626,7 +742,7 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
             }
             _ => {}
         }
-        if let Some(spun) = spins.last_mut()
+        if let Some(spun) = spins.iter_mut().rev().flatten().next()
             && let Some(bounds) = item.bounds()
         {
             let placed = space.place(bounds);
@@ -637,14 +753,17 @@ fn traits_of(scene: &Scene, ink: &mut InkCache<'_>) -> CachedTraits {
             None => {
                 let env = ScopeEnv {
                     world: space.local(),
-                    clips: space.clips.iter().flatten().copied().collect(),
-                    pulse: match pulses.as_slice() {
-                        [] => PulseContext::None,
-                        [only] => PulseContext::Single(*only),
-                        _ => PulseContext::Nested,
+                    clips: space.clips.iter().copied().collect(),
+                    pulse: {
+                        let mut breathing = pulses.iter().flatten();
+                        match (breathing.next(), breathing.next()) {
+                            (None, _) => PulseContext::None,
+                            (Some(only), None) => PulseContext::Single(*only),
+                            (Some(_), Some(_)) => PulseContext::Nested,
+                        }
                     },
                     shimmer: maps.iter().rev().find_map(|map| *map),
-                    in_spin: !spins.is_empty(),
+                    in_spin: spins.iter().any(Option::is_some),
                 };
                 let idx = traits.envs.len() as u32;
                 traits.envs.push(env);
@@ -746,11 +865,19 @@ impl DamagePlanner {
             .copied()
             .collect();
         self.staged_lifted = Some(last.lifted.to_vec());
-        let unchanged = last.settled
+        let settled = last.settled
+            && self
+                .committed
+                .as_ref()
+                .is_some_and(|committed| !committed.awaits_text());
+        let unchanged = settled
             && self.committed.is_some()
             && self.viewport == Some(viewport)
             && self.committed_revision == Some(revision);
-        if unchanged && let Some(traits) = self.committed_traits.as_ref() {
+        if unchanged
+            && let Some(traits) = self.committed_traits.as_ref()
+            && let Some(committed) = self.committed.as_ref()
+        {
             self.staged = None;
             self.staged_traits = None;
             self.staged_viewport = None;
@@ -759,13 +886,18 @@ impl DamagePlanner {
                 DiffInput::None,
                 viewport,
                 &traits.blurs_flat,
+                last.motion,
                 &traits.animated(&steady),
                 &traits.exact_animated_vec(),
-                &traits.moving_shapes(last),
+                &[
+                    traits.moving_shapes(last),
+                    refreshed_footprints(scene, committed, last.refreshed),
+                ]
+                .concat(),
             );
         }
 
-        if last.settled
+        if settled
             && self.viewport == Some(viewport)
             && let Some(before) = self.committed.as_ref()
             && let Some(committed_rev) = self.committed_revision
@@ -792,12 +924,14 @@ impl DamagePlanner {
                         committed_traits.animated_patched(&steady, &traits_patch.updates);
                     let exact_animated =
                         committed_traits.exact_animated_patched(&traits_patch.updates);
-                    let moving_shapes =
+                    let mut moving_shapes =
                         committed_traits.moving_shapes_patched(last, &traits_patch.updates);
+                    moving_shapes.extend(refreshed_footprints(scene, before, last.refreshed));
                     let plan = diff(
                         DiffInput::Patch(&fp_patch),
                         viewport,
                         blurs,
+                        last.motion,
                         &animated,
                         &exact_animated,
                         &moving_shapes,
@@ -819,9 +953,14 @@ impl DamagePlanner {
                 DiffInput::Full(before, &after),
                 viewport,
                 &traits.blurs_flat,
+                last.motion,
                 &traits.animated(&steady),
                 &traits.exact_animated_vec(),
-                &traits.moving_shapes(last),
+                &[
+                    traits.moving_shapes(last),
+                    refreshed_footprints(scene, &after, last.refreshed),
+                ]
+                .concat(),
             ),
             (Some(_), Some(_)) => full_because(|| "the viewport changed".to_owned()),
             _ => full_because(|| "no committed baseline: first frame or invalidated".to_owned()),
@@ -834,45 +973,25 @@ impl DamagePlanner {
     }
 
     pub fn repaint_bounds(&self, region: Rect) -> Rect {
-        let Some(viewport) = self.staged_viewport.or(self.viewport) else {
-            return region;
-        };
+        self.zones()
+            .map_or(region, |zones| zones.repaint_bounds(region))
+    }
+
+    pub fn repaint(&self, shown: Rect) -> Repaint {
+        self.zones()
+            .map_or(Repaint::exactly(shown), |zones| zones.repaint(shown))
+    }
+
+    fn zones(&self) -> Option<DeviceZones> {
+        let viewport = self.staged_viewport.or(self.viewport)?;
         let blurs = match self.staged_traits.as_ref() {
             Some(StagedTraits::Full(traits)) => &traits.blurs_flat,
             Some(StagedTraits::Patch(TraitsPatch {
                 blurs: Some(blurs), ..
             })) => blurs,
-            _ => match self.committed_traits.as_ref() {
-                Some(traits) => &traits.blurs_flat,
-                None => return region,
-            },
+            _ => &self.committed_traits.as_ref()?.blurs_flat,
         };
-        let scale = viewport.scale;
-        let frame = Rect {
-            x: 0.0,
-            y: 0.0,
-            w: viewport.width * scale,
-            h: viewport.height * scale,
-        };
-        let zones: Vec<Rect> = blurs
-            .iter()
-            .map(|zone| {
-                Rect::from_edges(
-                    (zone.x * scale).floor(),
-                    (zone.y * scale).floor(),
-                    (zone.right() * scale).ceil(),
-                    (zone.bottom() * scale).ceil(),
-                )
-                .intersect(frame)
-            })
-            .collect();
-        let mut damage = vec![region];
-        absorb_blur_zones(&mut damage, &zones);
-        damage
-            .into_iter()
-            .reduce(Rect::union)
-            .unwrap_or(region)
-            .intersect(frame)
+        Some(DeviceZones::of(blurs, viewport.scale, viewport.frame()))
     }
 
     fn note_changes(&mut self, scene: &Scene) {
@@ -941,32 +1060,20 @@ impl DamagePlanner {
     }
 }
 
-fn overlaps(a: Rect, b: Rect) -> bool {
-    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
-}
-
-fn absorb_blur_zones(damage: &mut Vec<Rect>, zones: &[Rect]) -> bool {
-    let mut absorbed = vec![false; zones.len()];
-    loop {
-        let mut grew = false;
-        for (zone, taken) in zones.iter().zip(absorbed.iter_mut()) {
-            if !*taken
-                && damage
-                    .iter()
-                    .copied()
-                    .reduce(Rect::union)
-                    .is_some_and(|rect| overlaps(rect, *zone))
-            {
-                damage.push(*zone);
-                *taken = true;
-                grew = true;
-            }
-        }
-        if !grew {
-            break;
-        }
+fn refreshed_footprints(scene: &Scene, footprints: &Footprints, layers: &[u64]) -> Vec<Rect> {
+    match layers.is_empty() {
+        true => Vec::new(),
+        false => scene
+            .ordered()
+            .filter(|(_, item)| match item {
+                DisplayItem::Image { layer, .. } | DisplayItem::External { layer, .. } => {
+                    layers.contains(layer)
+                }
+                _ => false,
+            })
+            .filter_map(|(id, _)| footprints.item(id))
+            .collect(),
     }
-    absorbed.contains(&true)
 }
 
 pub(super) fn full_because(reason: impl FnOnce() -> String) -> Plan {
@@ -977,17 +1084,17 @@ pub(super) fn full_because(reason: impl FnOnce() -> String) -> Plan {
 fn diff(
     changes: DiffInput<'_>,
     viewport: Viewport,
-    blurs: &[Rect],
+    blurs: &[BlurZone],
+    motion: Motion,
     animated: &[Rect],
     exact_animated: &[Rect],
     moving_shapes: &[Rect],
 ) -> Plan {
-    let physical = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: (viewport.width * viewport.scale).round().max(1.0),
-        h: (viewport.height * viewport.scale).round().max(1.0),
+    let (animated, exact_animated) = match motion {
+        Motion::Animated => (animated, exact_animated),
+        Motion::Reduced => (&[][..], &[][..]),
     };
+    let physical = viewport.frame();
     let mut tracker = DamageTracker::new(viewport.scale);
     tracker.set_frame_size(physical.w, physical.h);
     let has_changes = !matches!(changes, DiffInput::None);
@@ -1006,19 +1113,8 @@ fn diff(
         .chain(moving_shapes)
         .for_each(|rect| tracker.record_rect_change(*rect, None));
     let mut set = tracker.take();
-    let scale = viewport.scale;
-    let widened = !set.full && {
-        let zones: Vec<Rect> = blurs
-            .iter()
-            .map(|zone| Rect {
-                x: zone.x * scale,
-                y: zone.y * scale,
-                w: zone.w * scale,
-                h: zone.h * scale,
-            })
-            .collect();
-        absorb_blur_zones(&mut set.damage, &zones)
-    };
+    let widened =
+        !set.full && DeviceZones::of(blurs, viewport.scale, physical).spread(&mut set.damage);
     let mostly_frame = widened
         && set
             .damage

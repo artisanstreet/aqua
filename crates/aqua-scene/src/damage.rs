@@ -1,9 +1,5 @@
 use crate::scene::{DisplayItem, Rect};
 
-/// Above this many precise regions, damage collapses to whole-frame.
-/// Keeps every accumulation path O(n) and every take O(1)-ish: a 10k-node
-/// mount must not minute-spin in a greedy coalescer. Conservative and
-/// correct: fewer, larger regions never under-cover.
 pub const MAX_PRECISE_REGIONS: usize = 64;
 
 /// Why a region needs work. Paint invalidation implies damage; damage alone
@@ -79,18 +75,43 @@ impl DamageSet {
     }
 }
 
+fn area(rect: Rect) -> f32 {
+    rect.w * rect.h
+}
+
+fn contains(outer: Rect, inner: Rect) -> bool {
+    outer.x <= inner.x
+        && outer.y <= inner.y
+        && inner.right() <= outer.right()
+        && inner.bottom() <= outer.bottom()
+}
+
+fn absorb(regions: &mut Vec<Rect>, rect: Rect) {
+    if rect.is_empty() || regions.iter().any(|region| contains(*region, rect)) {
+        return;
+    }
+    regions.retain(|region| !contains(rect, *region));
+    if regions.len() < MAX_PRECISE_REGIONS {
+        regions.push(rect);
+        return;
+    }
+    let cheapest = regions
+        .iter()
+        .enumerate()
+        .map(|(index, region)| (index, area(region.union(rect)) - area(*region)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(index, _)| index)
+        .expect("invariant: a full region list is not empty");
+    regions[cheapest] = regions[cheapest].union(rect);
+}
+
 fn coalesce_into(regions: &mut Vec<Rect>, max_regions: usize) {
     if regions.len() <= max_regions {
         return;
     }
-    // Bounded fallback: one bounding union, O(n). Greedy all-pairs below
-    // is O(n^3)-ish and must never see large inputs (mount storms).
     if regions.len() > MAX_PRECISE_REGIONS {
-        let mut iter = regions.drain(..);
-        let first = iter.next().unwrap();
-        let u = iter.fold(first, |a, r| a.union(r));
-        regions.push(u);
-        return;
+        let overflow = regions.split_off(MAX_PRECISE_REGIONS);
+        overflow.into_iter().for_each(|rect| absorb(regions, rect));
     }
     loop {
         if regions.len() <= max_regions {
@@ -152,22 +173,14 @@ impl DamageTracker {
         self.set.frame = self.frame_phys;
     }
 
-    /// Explicit whole-frame invalidation for structural/scale changes where
-    /// precise regions are not (yet) computable. Correct, never under-covers.
     pub fn invalidate_full(&mut self, reason: InvalidationReason) {
         self.set.full = true;
         self.set.reasons.push(reason);
     }
 
-    /// Bound accumulation: overflow collapses to whole-frame (conservative,
-    /// correct) instead of growing damage unboundedly.
-    fn bound(&mut self, reason: InvalidationReason) {
-        if !self.set.full
-            && (self.set.damage.len() > MAX_PRECISE_REGIONS
-                || self.set.raster_invalid.len() > MAX_PRECISE_REGIONS)
-        {
-            self.invalidate_full(reason);
-        }
+    fn mark(&mut self, rect: Rect) {
+        absorb(&mut self.set.damage, rect);
+        absorb(&mut self.set.raster_invalid, rect);
     }
 
     pub fn set_scale(&mut self, scale: f32) {
@@ -264,75 +277,41 @@ impl DamageTracker {
         }
     }
 
-    /// Precise rect change with effect-inclusive footprints (logical px).
+    fn physical(&self, rect: Rect) -> Rect {
+        Rect {
+            x: rect.x * self.scale,
+            y: rect.y * self.scale,
+            w: rect.w * self.scale,
+            h: rect.h * self.scale,
+        }
+    }
+
     pub fn record_rect_change(&mut self, new_footprint: Rect, old_footprint: Option<Rect>) {
+        self.set.reasons.push(InvalidationReason::ContentChanged);
         if self.set.full {
-            self.set.reasons.push(InvalidationReason::ContentChanged);
             return;
         }
-        let s = self.scale;
-        let to_phys = |r: Rect| Rect {
-            x: r.x * s,
-            y: r.y * s,
-            w: r.w * s,
-            h: r.h * s,
-        };
-        self.set.reasons.push(InvalidationReason::ContentChanged);
-        let np = to_phys(new_footprint);
-        self.set.damage.push(np);
-        self.set.raster_invalid.push(np);
+        let new = self.physical(new_footprint);
+        self.mark(new);
         if let Some(old) = old_footprint {
-            let op = to_phys(old);
-            self.set.damage.push(op);
-            self.set.raster_invalid.push(op);
+            let old = self.physical(old);
+            self.mark(old);
         }
-        self.bound(InvalidationReason::ContentChanged);
     }
 
-    /// Measured text change: old and new ink rects (logical px) from the
-    /// text provider's layout measurement. Both footprints repaint, so
-    /// cleared old glyphs can never ghost.
     pub fn record_text_change(&mut self, old_ink: Option<Rect>, new_ink: Rect) {
-        if self.set.full {
-            self.set.reasons.push(InvalidationReason::ContentChanged);
-            return;
-        }
-        let s = self.scale;
-        let to_phys = |r: Rect| Rect {
-            x: r.x * s,
-            y: r.y * s,
-            w: r.w * s,
-            h: r.h * s,
-        };
-        self.set.reasons.push(InvalidationReason::ContentChanged);
-        let np = to_phys(new_ink);
-        self.set.damage.push(np);
-        self.set.raster_invalid.push(np);
-        if let Some(old) = old_ink {
-            let op = to_phys(old);
-            self.set.damage.push(op);
-            self.set.raster_invalid.push(op);
-        }
-        self.bound(InvalidationReason::ContentChanged);
+        self.record_rect_change(new_ink, old_ink);
     }
 
-    /// A stationary backdrop blur depends on content behind it: when the
-    /// backdrop region overlaps new damage, the effect output is stale.
     pub fn record_backdrop_dependency(&mut self, blur_bounds_logical: Rect) {
         if self.set.full {
             return;
         }
-        let s = self.scale;
         self.set
             .reasons
             .push(InvalidationReason::BackdropDependencyChanged);
-        self.set.damage.push(Rect {
-            x: blur_bounds_logical.x * s,
-            y: blur_bounds_logical.y * s,
-            w: blur_bounds_logical.w * s,
-            h: blur_bounds_logical.h * s,
-        });
-        self.bound(InvalidationReason::BackdropDependencyChanged);
+        let blur = self.physical(blur_bounds_logical);
+        absorb(&mut self.set.damage, blur);
     }
 
     /// True when accumulated damage overlaps `phys_bounds`: used to decide
@@ -546,56 +525,74 @@ mod tests {
     }
 
     #[test]
-    fn mass_invalidation_collapses_to_full_frame() {
-        // 10k regions must NOT spin in the greedy coalescer: accumulation
-        // overflows to whole-frame (bounded), take() stays O(1)-ish.
-        // No timing assert (fragile); the full flag IS the bound proof.
+    fn mass_invalidation_merges_into_bounded_precise_regions() {
         let mut t = DamageTracker::new(1.0);
-        t.set_frame_size(1024.0, 1024.0);
-        for i in 0..10_000 {
-            t.record_rect_change(
-                Rect {
-                    x: i as f32,
-                    y: 0.0,
-                    w: 4.0,
-                    h: 4.0,
-                },
-                None,
-            );
-        }
+        t.set_frame_size(4096.0, 4096.0);
+        let changed: Vec<Rect> = (0..10_000)
+            .map(|i| Rect {
+                x: (i % 2) as f32 * 3000.0 + (i % 7) as f32,
+                y: (i / 2) as f32 * 0.8,
+                w: 4.0,
+                h: 4.0,
+            })
+            .collect();
+        changed
+            .iter()
+            .for_each(|rect| t.record_rect_change(*rect, None));
         let set = t.take();
-        assert!(set.full, "mass damage overflows to full-frame");
-        assert_eq!(set.damage.len(), 1);
-        assert_eq!(set.raster_invalid.len(), 1);
-        // And the tracker recovered: subsequent precise damage works again.
-        t.record_rect_change(
-            Rect {
-                x: 1.0,
-                y: 1.0,
-                w: 2.0,
-                h: 2.0,
-            },
-            None,
-        );
-        let set2 = t.take();
-        assert!(!set2.full);
-        assert_eq!(set2.damage.len(), 1);
+        assert!(!set.full);
+        assert!(set.damage.len() <= 16);
+        assert!(changed.iter().all(|rect| set.damage.iter().any(|d| {
+            d.x <= rect.x
+                && d.y <= rect.y
+                && d.right() >= rect.right()
+                && d.bottom() >= rect.bottom()
+        })));
+        let covered: f32 = set.damage.iter().map(|d| d.w * d.h).sum();
+        assert!(covered < 4096.0 * 4096.0 * 0.01, "{covered}");
     }
 
     #[test]
-    fn coalesce_large_set_is_single_union() {
+    fn a_change_inside_already_damaged_area_adds_no_region() {
+        let mut t = DamageTracker::new(1.0);
+        t.set_frame_size(800.0, 600.0);
+        let viewport = Rect {
+            x: 100.0,
+            y: 50.0,
+            w: 400.0,
+            h: 300.0,
+        };
+        let row = Rect {
+            x: 120.0,
+            y: 80.0,
+            w: 300.0,
+            h: 30.0,
+        };
+        t.record_rect_change(row, None);
+        t.record_rect_change(viewport, Some(viewport));
+        t.record_rect_change(row, Some(Rect { w: 0.0, ..row }));
+        let set = t.take();
+        assert_eq!(set.damage, vec![viewport]);
+        assert_eq!(set.raster_invalid, vec![viewport]);
+    }
+
+    #[test]
+    fn coalescing_a_large_set_keeps_separate_clusters_apart() {
         let mut set = DamageSet::default();
         for i in 0..500 {
+            let x = match i % 2 {
+                0 => 0.0,
+                _ => 3000.0,
+            };
             set.damage.push(Rect {
-                x: i as f32 * 10.0,
-                y: 0.0,
+                x,
+                y: (i / 2) as f32,
                 w: 4.0,
                 h: 4.0,
             });
         }
         set.coalesce(16);
-        assert_eq!(set.damage.len(), 1, "bounded O(n) union fallback");
-        let bb = set.bounding_box().unwrap();
-        assert_eq!(bb.w, 499.0 * 10.0 + 4.0);
+        assert!(set.damage.len() <= 16);
+        assert!(set.damage.iter().all(|d| d.w <= 4.0), "{:?}", set.damage);
     }
 }

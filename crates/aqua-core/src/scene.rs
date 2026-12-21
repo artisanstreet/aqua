@@ -217,6 +217,20 @@ impl Default for SvgTransform {
     }
 }
 
+impl SvgTransform {
+    #[must_use]
+    pub fn placing(self, bounds: Rect) -> crate::Transform2D {
+        let center = bounds.center();
+        crate::Transform2D::translate(-center.x, -center.y)
+            .then(crate::Transform2D::scale(self.scale.x, self.scale.y))
+            .then(crate::Transform2D::rotate(self.rotation_radians))
+            .then(crate::Transform2D::translate(
+                center.x + self.translation.x,
+                center.y + self.translation.y,
+            ))
+    }
+}
+
 impl HslaShadowLayer {
     pub fn bounds(self, bounds: Rect) -> Rect {
         if self.inset {
@@ -538,7 +552,10 @@ impl DisplayItem {
                 transformed_window_logical_bounds,
                 ..
             } => Some(*transformed_window_logical_bounds),
-            DisplayItem::SvgMask { .. } | DisplayItem::TransformedSvg { .. } => None,
+            DisplayItem::SvgMask { bounds, .. } => Some(*bounds),
+            DisplayItem::TransformedSvg {
+                bounds, transform, ..
+            } => Some(bounds.transform(transform.placing(*bounds))),
             DisplayItem::HslaBorder { bounds, .. }
             | DisplayItem::TriangleMesh { bounds, .. }
             | DisplayItem::Shader { bounds, .. }

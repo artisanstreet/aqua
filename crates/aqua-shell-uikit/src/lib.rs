@@ -29,6 +29,8 @@ pub mod passkeys;
 #[cfg(target_os = "ios")]
 pub mod prefs;
 #[cfg(target_os = "ios")]
+pub mod push;
+#[cfg(target_os = "ios")]
 pub mod services;
 #[cfg(target_os = "ios")]
 pub mod web_sign_in;

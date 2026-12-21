@@ -104,8 +104,18 @@ pub fn launched_with(response: &UNNotificationResponse) {
     *lock(&LAUNCHED_WITH) = answered(response);
 }
 
+fn remote_thread(request: &UNNotificationRequest) -> Option<String> {
+    let trigger = request.trigger()?;
+    if !trigger.isKindOfClass(objc2::class!(UNPushNotificationTrigger)) {
+        return None;
+    }
+    let tag = request.content().threadIdentifier().to_string();
+    (!tag.is_empty()).then_some(tag)
+}
+
 fn answered(response: &UNNotificationResponse) -> Option<NotificationResponse> {
-    let tag = response.notification().request().identifier().to_string();
+    let request = response.notification().request();
+    let tag = remote_thread(&request).unwrap_or_else(|| request.identifier().to_string());
     let action = response.actionIdentifier().to_string();
     let default_action = unsafe { UNNotificationDefaultActionIdentifier }.to_string();
     response_of(tag, &action, &default_action)
@@ -140,7 +150,10 @@ fn answer_of(granted: bool, error: Option<&NSError>) -> Authorization {
     }
 }
 
+type RemoteFilter = dyn Fn(&str) -> bool + Send + Sync;
+
 struct DelegateState {
+    remote: Mutex<Option<Arc<RemoteFilter>>>,
     response: ResponseHandler,
     active: Active,
 }
@@ -158,12 +171,19 @@ define_class!(
         fn will_present(
             &self,
             _center: &UNUserNotificationCenter,
-            _notification: &UNNotification,
+            notification: &UNNotification,
             done: &DynBlock<dyn Fn(UNNotificationPresentationOptions)>,
         ) {
-            done.call((
-                UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List,
-            ));
+            let filter = lock(&self.ivars().remote).clone();
+            let suppressed = filter.is_some_and(|filter| {
+                remote_thread(&notification.request()).is_some_and(|tag| !filter(&tag))
+            });
+            let options = if suppressed {
+                UNNotificationPresentationOptions::empty()
+            } else {
+                UNNotificationPresentationOptions::Banner | UNNotificationPresentationOptions::List
+            };
+            done.call((options,));
         }
 
         #[unsafe(method(userNotificationCenter:didReceiveNotificationResponse:withCompletionHandler:))]
@@ -191,7 +211,7 @@ impl Delegate {
 
 pub struct NotificationCenter {
     center: Retained<UNUserNotificationCenter>,
-    _delegate: Retained<Delegate>,
+    delegate: Retained<Delegate>,
     gate: Arc<Gate>,
     categories: HashMap<String, Retained<UNNotificationCategory>>,
     active: Active,
@@ -215,6 +235,7 @@ impl NotificationCenter {
             response(answer);
         }
         let delegate = Delegate::new(DelegateState {
+            remote: Mutex::default(),
             response,
             active: active.clone(),
         });
@@ -233,11 +254,15 @@ impl NotificationCenter {
         center.requestAuthorizationWithOptions_completionHandler(options, &answered);
         Ok(Self {
             center,
-            _delegate: delegate,
+            delegate,
             gate,
             categories: HashMap::new(),
             active,
         })
+    }
+
+    pub fn set_remote_filter(&self, show: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        *lock(&self.delegate.ivars().remote) = Some(Arc::new(show));
     }
 
     pub fn authorization(&self) -> Authorization {
@@ -345,6 +370,28 @@ impl NotificationCenter {
                 Err(native("UNUserNotificationCenter dropped the request"))
             }
         }
+    }
+
+    pub fn withdraw_remote(&self, thread: &str) {
+        let thread = thread.to_owned();
+        let collect = RcBlock::new(
+            move |notifications: std::ptr::NonNull<NSArray<UNNotification>>| {
+                let identifiers = unsafe { notifications.as_ref() }
+                    .iter()
+                    .map(|notification| notification.request())
+                    .filter(|request| remote_thread(request).as_deref() == Some(&thread))
+                    .map(|request| request.identifier())
+                    .collect::<Vec<_>>();
+                if !identifiers.is_empty() {
+                    UNUserNotificationCenter::currentNotificationCenter()
+                        .removeDeliveredNotificationsWithIdentifiers(
+                            &NSArray::from_retained_slice(&identifiers),
+                        );
+                }
+            },
+        );
+        self.center
+            .getDeliveredNotificationsWithCompletionHandler(&collect);
     }
 
     pub fn withdraw(&mut self, tag: &str) -> Result<(), NotificationError> {

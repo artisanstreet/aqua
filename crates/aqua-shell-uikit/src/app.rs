@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, ClassType, MainThreadOnly};
 use objc2_foundation::{
-    ns_string, MainThreadMarker, NSDictionary, NSObjectProtocol, NSSet, NSString,
+    ns_string, MainThreadMarker, NSData, NSDictionary, NSError, NSObjectProtocol, NSSet, NSString,
 };
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey,
@@ -51,6 +51,16 @@ define_class!(
                 }
                 Err(message) => panic!("aqua could not start its window: {message}"),
             }
+        }
+
+        #[unsafe(method(application:didRegisterForRemoteNotificationsWithDeviceToken:))]
+        fn registered(&self, _application: &UIApplication, token: &NSData) {
+            crate::push::registered(token);
+        }
+
+        #[unsafe(method(application:didFailToRegisterForRemoteNotificationsWithError:))]
+        fn registration_failed(&self, _application: &UIApplication, error: &NSError) {
+            crate::push::failed(error);
         }
 
         #[unsafe(method_id(application:configurationForConnectingSceneSession:options:))]

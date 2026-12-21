@@ -867,6 +867,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             None
         }
         WM_SYSCHAR if wparam.0 != 0x20 => Some(LRESULT(0)),
+        WM_SYSCOMMAND if input::is_bare_menu_key(wparam.0, lparam.0) => Some(LRESULT(0)),
         WM_CHAR => {
             let modifiers = state::window(raw, |w| w.modifiers).unwrap_or(Modifiers::NONE);
             let text = state::window(raw, |w| w.text.push(wparam.0 as u16)).flatten();

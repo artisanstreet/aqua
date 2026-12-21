@@ -1129,3 +1129,81 @@ fn a_wheel_message_scrolls_by_the_lines_set_in_mouse_settings() {
     );
     window.destroy();
 }
+
+struct KeyRelay {
+    keys: std::sync::mpsc::Sender<aqua_core::Key>,
+    finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Handler for KeyRelay {
+    fn window_event(&mut self, _id: WindowId, event: ShellEvent) {
+        if let ShellEvent::Input(InputEvent::KeyDown(key)) = event {
+            self.keys
+                .send(key.key)
+                .expect("the typist outlives the loop");
+        }
+    }
+
+    fn tick(&mut self, at: Instant) -> Option<Instant> {
+        match self.finished.load(std::sync::atomic::Ordering::SeqCst) {
+            true => {
+                quit();
+                None
+            }
+            false => Some(at + Duration::from_millis(5)),
+        }
+    }
+}
+
+fn keys_after_a_bare_menu_key(chrome: aqua_shell_win32::Chrome) -> Vec<aqua_core::Key> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SC_KEYMENU, WM_CANCELMODE, WM_KEYDOWN, WM_KEYUP, WM_SYSCOMMAND,
+    };
+    let window = Window::create(&WindowOptions { chrome, ..hidden() }).expect("window");
+    window.show_inactive();
+    let _ = unsafe { SetActiveWindow(hwnd(window)) };
+    let target = window.raw_hwnd();
+    let (sender, received) = std::sync::mpsc::channel();
+    let finished = std::sync::Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let typist = std::thread::spawn(move || {
+        let post = |message, key: usize, flags: isize| {
+            unsafe {
+                PostMessageW(
+                    Some(HWND(target as *mut _)),
+                    message,
+                    WPARAM(key),
+                    LPARAM(flags),
+                )
+            }
+            .expect("post key");
+        };
+        post(WM_SYSCOMMAND, SC_KEYMENU as usize, 0);
+        post(WM_KEYDOWN, 0x41, 0x001E_0001);
+        post(WM_KEYUP, 0x41, 0xC01E_0001u32 as i32 as isize);
+        let first = received.recv_timeout(Duration::from_secs(3));
+        post(WM_CANCELMODE, 0, 0);
+        done.store(true, Ordering::SeqCst);
+        first.into_iter().collect::<Vec<_>>()
+    });
+    run(KeyRelay {
+        keys: sender,
+        finished,
+    })
+    .expect("loop");
+    window.destroy();
+    typist.join().expect("typist")
+}
+
+#[test]
+fn a_bare_alt_or_f10_does_not_open_menu_mode_and_swallow_the_next_key() {
+    use aqua_shell_win32::Chrome;
+    for chrome in [Chrome::Custom, Chrome::Native] {
+        let keys = std::thread::spawn(move || keys_after_a_bare_menu_key(chrome))
+            .join()
+            .expect("window thread");
+        assert_eq!(keys, vec![aqua_core::Key::Char('a')], "{chrome:?}");
+    }
+}

@@ -127,6 +127,13 @@ pub fn clipboard_shortcut(message: u32) -> Option<aqua_core::KeyEvent> {
     })
 }
 
+const SC_KEYMENU: usize = 0xF100;
+const SYSTEM_COMMAND_BITS: usize = 0xFFF0;
+
+pub fn is_bare_menu_key(command: usize, mnemonic: isize) -> bool {
+    command & SYSTEM_COMMAND_BITS == SC_KEYMENU && mnemonic == 0
+}
+
 pub fn wheel_delta(wparam: usize) -> i16 {
     ((wparam >> 16) & 0xFFFF) as u16 as i16
 }

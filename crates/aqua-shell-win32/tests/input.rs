@@ -158,3 +158,13 @@ fn clipboard_window_messages_become_control_shortcuts() {
     assert_eq!(clipboard_shortcut(WM_CUT).expect("cut").key, Key::Char('x'));
     assert_eq!(clipboard_shortcut(0x0100), None);
 }
+
+#[test]
+fn only_a_bare_menu_key_is_ignored_so_alt_space_still_opens_the_system_menu() {
+    const SC_KEYMENU: usize = 0xF100;
+    const SC_MAXIMIZE: usize = 0xF030;
+    assert!(is_bare_menu_key(SC_KEYMENU, 0));
+    assert!(is_bare_menu_key(SC_KEYMENU | 0x2, 0));
+    assert!(!is_bare_menu_key(SC_KEYMENU, ' ' as isize));
+    assert!(!is_bare_menu_key(SC_MAXIMIZE, 0));
+}

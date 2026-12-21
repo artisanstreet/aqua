@@ -13,7 +13,7 @@ aqua-a11y = { path = "../aqua-a11y" }
 accesskit = "0.25"
 
 [target.'cfg(windows)'.dependencies]
-accesskit_windows = "0.35"
+accesskit_windows = { version = "0.35.1", path = "../../vendor/accesskit_windows" }
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
   "Win32_System_Com",

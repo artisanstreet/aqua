@@ -313,7 +313,8 @@ impl<A: Application> State<A> {
                 gesture: Gesture::Magnify { ratio: 1.0 },
             });
         }
-        match outcome.action {
+        let over_scroller = event.ctrl_key() && MirrorHandle::over_scroller(event);
+        let handled = match outcome.action {
             WheelAction::Scroll(delta) => self.input(InputEvent::Scroll {
                 at,
                 delta,
@@ -324,7 +325,8 @@ impl<A: Application> State<A> {
                 phase,
                 gesture: Gesture::Magnify { ratio },
             }),
-        }
+        };
+        outcome.action.blocks_default(handled, over_scroller)
     }
 
     fn measured_insets(&self) -> Result<ViewInsets, JsValue> {
@@ -754,10 +756,13 @@ impl PreparedCanvas {
         listeners.extend(prefs::listeners(&state)?);
         let weak = Rc::downgrade(&state);
         let mut running = state.borrow_mut();
-        running.callback = Some(Closure::new(move |_time: f64| {
+        running.callback = Some(Closure::new(move |time: f64| {
             if let Some(state) = weak.upgrade() {
                 let mut state = state.borrow_mut();
                 state.pending = None;
+                if state.wheel_gestures.remaining_ms(|| time) == Some(0.0) {
+                    state.end_pinch();
+                }
                 state.tick();
                 if let Err(error) = state.schedule() {
                     web_sys::console::error_1(&error);
@@ -920,16 +925,19 @@ fn input_listeners<A: Application + 'static>(
             state.input(InputEvent::PointerLeft);
         },
     )?);
-    listeners.push(Listener::install(
-        &target,
-        "wheel",
-        state,
-        |state, event: WheelEvent| {
-            if state.wheel(&event) {
-                event.prevent_default();
-            }
-        },
-    )?);
+    let layer = state.borrow().mirror.layer();
+    for surface in [canvas.as_ref(), layer.as_ref()] {
+        listeners.push(Listener::install(
+            surface,
+            "wheel",
+            state,
+            |state, event: WheelEvent| {
+                if state.wheel(&event) {
+                    event.prevent_default();
+                }
+            },
+        )?);
+    }
     for (name, direction) in [("keydown", KeyDirection::Down), ("keyup", KeyDirection::Up)] {
         listeners.push(Listener::install(
             &target,

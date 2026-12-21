@@ -69,8 +69,15 @@ fn control_wheel_becomes_one_pinch_that_ends_when_scrolling_resumes_or_pauses() 
     let mut gestures = WheelGestures::default();
     let at = Point::new(10.0, 20.0);
     let zoom_in = ScrollDelta::Pixels { x: 0.0, y: -10.0 };
+    assert_eq!(
+        gestures.remaining_ms(|| panic!("an idle wheel should not read the clock")),
+        None
+    );
     let first = gestures.wheel(zoom_in, true, at, 1000.0);
     assert_eq!(first.ended, None);
+    assert!(first.action.blocks_default(false, true));
+    assert!(!first.action.blocks_default(false, false));
+    assert!(first.action.blocks_default(true, false));
     match first.action {
         WheelAction::Magnify { phase, ratio } => {
             assert_eq!(phase, Phase::Began);
@@ -86,14 +93,19 @@ fn control_wheel_becomes_one_pinch_that_ends_when_scrolling_resumes_or_pauses() 
             ..
         }
     ));
+    assert_eq!(gestures.remaining_ms(|| 1020.0), Some(246.0));
     let scroll = ScrollDelta::Pixels { x: 0.0, y: 40.0 };
     let resumed = gestures.wheel(scroll, false, at, 1030.0);
     assert_eq!(resumed.ended, Some(Point::new(12.0, 20.0)));
     assert_eq!(resumed.action, WheelAction::Scroll(scroll));
+    assert!(!resumed.action.blocks_default(false, true));
+    assert!(resumed.action.blocks_default(true, true));
     assert_eq!(gestures.wheel(scroll, false, at, 1040.0).ended, None);
 
     gestures.wheel(zoom_in, true, at, 2000.0);
-    let later = gestures.wheel(zoom_in, true, at, 2300.0);
+    assert_eq!(gestures.remaining_ms(|| 2249.0), Some(1.0));
+    assert_eq!(gestures.remaining_ms(|| 2250.0), Some(0.0));
+    let later = gestures.wheel(zoom_in, true, at, 2250.0);
     assert_eq!(later.ended, Some(at));
     assert!(matches!(
         later.action,
@@ -103,5 +115,6 @@ fn control_wheel_becomes_one_pinch_that_ends_when_scrolling_resumes_or_pauses() 
         }
     ));
     assert_eq!(gestures.end(), Some(at));
+    assert_eq!(gestures.remaining_ms(|| 2251.0), None);
     assert_eq!(gestures.end(), None);
 }

@@ -114,3 +114,107 @@ fn touching_while_the_content_coasts_ends_the_momentum() {
         [scroll(0.0, 0.0, ScrollPhase::Momentum(Phase::Ended))]
     );
 }
+
+fn rotate(clockwise_radians: f32, phase: Phase) -> Motion {
+    Motion::Gesture {
+        gesture: Gesture::Rotate { clockwise_radians },
+        phase,
+    }
+}
+
+#[test]
+fn twisting_during_a_pan_stops_the_scroll_and_can_also_scale() {
+    let mut interaction = Interaction::default();
+    let frame = |scale, y| Transform { scale, x: 0.0, y };
+    assert!(interaction.status(Status::Touched).is_empty());
+    assert_eq!(
+        interaction.moved(frame(1.0, -10.0), 0.0001),
+        [scroll(0.0, 10.0, ScrollPhase::Contact(Phase::Began))]
+    );
+    assert_eq!(
+        interaction.moved(frame(1.0, -13.0), -0.25),
+        [
+            scroll(0.0, 0.0, ScrollPhase::Contact(Phase::Ended)),
+            rotate(-0.25, Phase::Began)
+        ]
+    );
+    assert_eq!(
+        interaction.moved(frame(1.25, -20.0), -0.375),
+        [magnify(1.25, Phase::Began), rotate(-0.125, Phase::Changed)]
+    );
+    assert_eq!(
+        interaction.moved(frame(2.5, -30.0), -0.25),
+        [magnify(2.0, Phase::Changed), rotate(0.125, Phase::Changed)]
+    );
+    assert_eq!(
+        interaction.status(Status::Coasting),
+        [magnify(1.0, Phase::Ended), rotate(0.0, Phase::Ended)]
+    );
+    assert!(interaction.moved(frame(2.5, -40.0), 0.0).is_empty());
+    assert!(interaction.status(Status::Settled).is_empty());
+}
+
+#[test]
+fn interrupting_inertia_resets_the_origin_for_the_next_gesture() {
+    let mut interaction = Interaction::default();
+    let pan = |x| Transform {
+        x,
+        ..Transform::IDENTITY
+    };
+    interaction.status(Status::Touched);
+    interaction.moved(pan(200.0), 0.0);
+    interaction.status(Status::Coasting);
+    assert_eq!(
+        interaction.moved(pan(205.0), 0.0),
+        [scroll(-5.0, 0.0, ScrollPhase::Momentum(Phase::Began))]
+    );
+    assert_eq!(
+        interaction.status(Status::Touched),
+        [scroll(0.0, 0.0, ScrollPhase::Momentum(Phase::Ended))]
+    );
+    assert_eq!(
+        interaction.moved(pan(-2.0), 0.0),
+        [scroll(2.0, 0.0, ScrollPhase::Contact(Phase::Began))]
+    );
+    assert_eq!(
+        interaction.cancel(),
+        [scroll(0.0, 0.0, ScrollPhase::Contact(Phase::Cancelled))]
+    );
+    assert!(interaction.cancel().is_empty());
+}
+
+#[test]
+fn a_cancelled_twist_does_not_leak_into_the_next_contact() {
+    let mut interaction = Interaction::default();
+    interaction.status(Status::Touched);
+    interaction.moved(Transform::IDENTITY, 0.25);
+    assert_eq!(interaction.cancel(), [rotate(0.0, Phase::Cancelled)]);
+    interaction.status(Status::Touched);
+    assert_eq!(
+        interaction.moved(Transform::IDENTITY, 0.375),
+        [rotate(0.375, Phase::Began)]
+    );
+    assert_eq!(
+        interaction.status(Status::Settled),
+        [rotate(0.0, Phase::Ended)]
+    );
+}
+
+#[test]
+fn small_scaling_steps_accumulate_even_while_the_centroid_drifts() {
+    let mut interaction = Manipulation::default();
+    interaction.status(Status::Touched);
+    let magnification = |scale, x| Transform { scale, x, y: 0.0 };
+    interaction.moved(magnification(1.0005, 1.0));
+    assert_eq!(
+        interaction.moved(magnification(1.0012, 2.0)),
+        [
+            scroll(0.0, 0.0, ScrollPhase::Contact(Phase::Ended)),
+            magnify(1.0012, Phase::Began)
+        ]
+    );
+    assert_eq!(
+        interaction.status(Status::Settled),
+        Some(magnify(1.0, Phase::Ended))
+    );
+}

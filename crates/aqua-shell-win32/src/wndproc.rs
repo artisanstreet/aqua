@@ -215,7 +215,9 @@ fn key(raw: isize, wparam: WPARAM, lparam: LPARAM, pressed: bool) {
 
 fn pointer_contact(hwnd: HWND, raw: isize, wparam: WPARAM) -> Option<LRESULT> {
     let id = (wparam.0 & 0xFFFF) as u32;
-    let device = pointer_source::kind_of(id)?;
+    let Some(device) = pointer_source::kind_of(id) else {
+        return crate::touchpad::process(raw, id).then_some(LRESULT(0));
+    };
     let reading = pointer_source::read(id, device)?;
     let mut at = POINT {
         x: reading.screen.0,
@@ -576,6 +578,9 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => pointer_contact(hwnd, raw, wparam),
         WM_POINTERCAPTURECHANGED => pointer_gone(raw, wparam, true),
         WM_POINTERLEAVE => pointer_gone(raw, wparam, false),
+        crate::touchpad::WM_STOPINERTIA | crate::touchpad::WM_ENDINERTIA => {
+            crate::touchpad::stop(raw).then_some(LRESULT(0))
+        }
         DM_POINTERHITTEST => {
             crate::touchpad::follow(raw, (wparam.0 & 0xFFFF) as u32).then_some(LRESULT(0))
         }

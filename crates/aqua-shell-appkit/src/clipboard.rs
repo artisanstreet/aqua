@@ -189,7 +189,7 @@ fn decode_bitmap(data: &NSData) -> Result<ClipboardImage, ClipboardError> {
             true,
             false,
             NSCalibratedRGBColorSpace,
-            NSBitmapFormat::AlphaNonpremultiplied,
+            NSBitmapFormat::empty(),
             layout.bytes_per_row,
             32,
         )
@@ -199,11 +199,22 @@ fn decode_bitmap(data: &NSData) -> Result<ClipboardImage, ClipboardError> {
         .ok_or_else(|| ClipboardError::Os("failed to create graphics context".into()))?;
     NSGraphicsContext::saveGraphicsState_class();
     NSGraphicsContext::setCurrentContext(Some(&context));
-    rep.drawInRect(NSRect::new(
+    let drawn = rep.drawInRect(NSRect::new(
         NSPoint::new(0.0, 0.0),
         NSSize::new(layout.width as f64, layout.height as f64),
     ));
     NSGraphicsContext::restoreGraphicsState_class();
+    if !drawn {
+        return Err(ClipboardError::Os("failed to draw the pasteboard bitmap".into()));
+    }
+    for pixel in out.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        if alpha != 0 && alpha != 255 {
+            for component in &mut pixel[..3] {
+                *component = ((u32::from(*component) * 255 + alpha / 2) / alpha).min(255) as u8;
+            }
+        }
+    }
     ClipboardImage::new(layout.width, layout.height, out)
 }
 

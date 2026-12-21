@@ -1,5 +1,7 @@
-use std::ffi::{c_char, c_int, c_void, CStr, OsStr};
+use std::cell::RefCell;
+use std::ffi::{c_char, c_int, c_void, CStr, CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use libloading::os::unix::{Library, RTLD_LOCAL, RTLD_NOW};
@@ -32,10 +34,20 @@ pub enum FontconfigError {
         #[source]
         source: libloading::Error,
     },
+    #[error("fontconfig could not inspect {path:?}: {source}")]
+    Metadata {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("{call} returned no configuration")]
     Configuration { call: &'static str },
     #[error("{call} returned nothing")]
     Empty { call: &'static str },
+    #[error("the font family contains a null byte: {0}")]
+    InvalidFamily(#[source] std::ffi::NulError),
+    #[error("{call} failed to prepare the font pattern")]
+    Pattern { call: &'static str },
 }
 
 pub(crate) struct Snapshot {
@@ -54,7 +66,8 @@ struct FontSet {
 type Handle = *mut c_void;
 
 struct Api {
-    init: unsafe extern "C" fn() -> Handle,
+    current: unsafe extern "C" fn(Handle) -> c_int,
+    build_fonts: unsafe extern "C" fn(Handle) -> c_int,
     init_config: unsafe extern "C" fn() -> Handle,
     get_charset: unsafe extern "C" fn(Handle, *const c_char, c_int, *mut Handle) -> c_int,
     has_char: unsafe extern "C" fn(Handle, u32) -> c_int,
@@ -96,7 +109,8 @@ impl Api {
             unsafe { Library::open(Some(LIBRARY), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE) }
                 .map_err(FontconfigError::Library)?;
         Ok(Api {
-            init: symbol(&library, "FcInitLoadConfigAndFonts")?,
+            current: symbol(&library, "FcConfigUptoDate")?,
+            build_fonts: symbol(&library, "FcConfigBuildFonts")?,
             init_config: symbol(&library, "FcInitLoadConfig")?,
             get_charset: symbol(&library, "FcPatternGetCharSet")?,
             has_char: symbol(&library, "FcCharSetHasChar")?,
@@ -123,15 +137,123 @@ impl Api {
     }
 }
 
-struct Config<'a> {
-    api: &'a Api,
-    handle: Handle,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    Settings,
+    Fonts,
 }
 
-impl Drop for Config<'_> {
+#[derive(PartialEq, Eq)]
+struct Sources {
+    file: Option<PathBuf>,
+    revision: Option<(u64, u64, i64, i64)>,
+    environment: [Option<OsString>; 8],
+}
+
+impl Sources {
+    fn read() -> Result<Self, FontconfigError> {
+        let file = std::env::var_os("FONTCONFIG_FILE").map(PathBuf::from);
+        let revision = match &file {
+            Some(path)
+                if path.is_absolute() && std::env::var_os("FONTCONFIG_SYSROOT").is_none() =>
+            {
+                let stat = path
+                    .metadata()
+                    .map_err(|source| FontconfigError::Metadata {
+                        path: path.clone(),
+                        source,
+                    })?;
+                Some((stat.ino(), stat.size(), stat.mtime(), stat.mtime_nsec()))
+            }
+            Some(_) | None => None,
+        };
+        let environment = [
+            "FONTCONFIG_PATH",
+            "FONTCONFIG_SYSROOT",
+            "XDG_CONFIG_HOME",
+            "XDG_CONFIG_DIRS",
+            "XDG_CACHE_HOME",
+            "XDG_DATA_HOME",
+            "XDG_DATA_DIRS",
+            "HOME",
+        ]
+        .map(std::env::var_os);
+        Ok(Self {
+            file,
+            revision,
+            environment,
+        })
+    }
+}
+
+struct Config {
+    api: Api,
+    handle: Handle,
+    sources: Sources,
+    contents: Contents,
+}
+
+impl Drop for Config {
     fn drop(&mut self) {
         unsafe { (self.api.destroy_config)(self.handle) }
     }
+}
+
+impl Config {
+    fn new(sources: Sources) -> Result<Self, FontconfigError> {
+        let api = Api::load()?;
+        let handle = unsafe { (api.init_config)() };
+        if handle.is_null() {
+            return Err(FontconfigError::Configuration {
+                call: "FcInitLoadConfig",
+            });
+        }
+        Ok(Self {
+            api,
+            handle,
+            sources,
+            contents: Contents::Settings,
+        })
+    }
+
+    fn current(&self, sources: &Sources) -> bool {
+        self.sources == *sources && unsafe { (self.api.current)(self.handle) != 0 }
+    }
+
+    fn prepare(&mut self, contents: Contents) -> Result<(), FontconfigError> {
+        if self.contents == Contents::Settings && contents == Contents::Fonts {
+            if unsafe { (self.api.build_fonts)(self.handle) } == 0 {
+                return Err(FontconfigError::Configuration {
+                    call: "FcConfigBuildFonts",
+                });
+            }
+            self.contents = Contents::Fonts;
+        }
+        Ok(())
+    }
+}
+
+fn with_config<T>(
+    contents: Contents,
+    use_config: impl FnOnce(&Config) -> Result<T, FontconfigError>,
+) -> Result<T, FontconfigError> {
+    thread_local! {
+        static CACHE: RefCell<Option<Config>> = const { RefCell::new(None) };
+    }
+    let sources = Sources::read()?;
+    CACHE.with_borrow_mut(|cached| {
+        if cached
+            .as_ref()
+            .is_none_or(|config| !config.current(&sources))
+        {
+            *cached = Some(Config::new(sources)?);
+        }
+        let config = cached
+            .as_mut()
+            .expect("invariant: the current fontconfig was loaded");
+        config.prepare(contents)?;
+        use_config(config)
+    })
 }
 
 struct Pattern<'a> {
@@ -182,11 +304,13 @@ fn path_of(text: *const c_char) -> PathBuf {
     PathBuf::from(OsStr::from_bytes(bytes))
 }
 
-impl Config<'_> {
-    fn directories(&self) -> Vec<PathBuf> {
+impl Config {
+    fn directories(&self) -> Result<Vec<PathBuf>, FontconfigError> {
         let list = unsafe { (self.api.font_dirs)(self.handle) };
         if list.is_null() {
-            return Vec::new();
+            return Err(FontconfigError::Empty {
+                call: "FcConfigGetFontDirs",
+            });
         }
         let mut found = Vec::new();
         loop {
@@ -197,7 +321,7 @@ impl Config<'_> {
             found.push(path_of(next));
         }
         unsafe { (self.api.strings_done)(list) };
-        found
+        Ok(found)
     }
 
     fn pattern(&self) -> Result<Pattern<'_>, FontconfigError> {
@@ -207,7 +331,7 @@ impl Config<'_> {
                 call: "FcPatternCreate",
             }),
             false => Ok(Pattern {
-                api: self.api,
+                api: &self.api,
                 handle,
             }),
         }
@@ -216,7 +340,10 @@ impl Config<'_> {
     fn set(&self, set: *mut FontSet, call: &'static str) -> Result<Set<'_>, FontconfigError> {
         match set.is_null() {
             true => Err(FontconfigError::Empty { call }),
-            false => Ok(Set { api: self.api, set }),
+            false => Ok(Set {
+                api: &self.api,
+                set,
+            }),
         }
     }
 
@@ -229,7 +356,8 @@ impl Config<'_> {
         let mut index: c_int = 0;
         let indexed = unsafe { (self.api.get_integer)(pattern, INDEX.as_ptr(), 0, &mut index) };
         let index = match indexed {
-            MATCH => u32::try_from(index).ok()? & 0xffff,
+            MATCH if index >= 0 => (index as u32) & 0xffff,
+            MATCH => return None,
             _ => 0,
         };
         Some(FaceRef::Indexed {
@@ -238,19 +366,48 @@ impl Config<'_> {
         })
     }
 
-    fn files(&self) -> Result<Vec<PathBuf>, FontconfigError> {
+    fn family_pattern(&self, family: &CStr) -> Result<Pattern<'_>, FontconfigError> {
         let pattern = self.pattern()?;
-        let objects = Objects {
-            api: self.api,
-            handle: unsafe { (self.api.objects_create)() },
+        if unsafe { (self.api.add_string)(pattern.handle, FAMILY.as_ptr(), family.as_ptr()) } == 0 {
+            return Err(FontconfigError::Pattern {
+                call: "FcPatternAddString",
+            });
+        }
+        Ok(pattern)
+    }
+
+    fn substituted(&self, family: &CStr) -> Result<Pattern<'_>, FontconfigError> {
+        let pattern = self.family_pattern(family)?;
+        if unsafe { (self.api.substitute)(self.handle, pattern.handle, MATCH_PATTERN) } == 0 {
+            return Err(FontconfigError::Pattern {
+                call: "FcConfigSubstitute",
+            });
+        }
+        unsafe { (self.api.default_substitute)(pattern.handle) };
+        Ok(pattern)
+    }
+
+    fn files(&self, family: Option<&CStr>) -> Result<Vec<PathBuf>, FontconfigError> {
+        let pattern = match family {
+            Some(name) => self.family_pattern(name)?,
+            None => self.pattern()?,
         };
-        if objects.handle.is_null() {
+        let handle = unsafe { (self.api.objects_create)() };
+        if handle.is_null() {
             return Err(FontconfigError::Empty {
                 call: "FcObjectSetCreate",
             });
         }
+        let objects = Objects {
+            api: &self.api,
+            handle,
+        };
         for object in [FILE, INDEX] {
-            unsafe { (self.api.objects_add)(objects.handle, object.as_ptr()) };
+            if unsafe { (self.api.objects_add)(objects.handle, object.as_ptr()) } == 0 {
+                return Err(FontconfigError::Pattern {
+                    call: "FcObjectSetAdd",
+                });
+            }
         }
         let listed = unsafe { (self.api.list)(self.handle, pattern.handle, objects.handle) };
         let set = self.set(listed, "FcFontList")?;
@@ -297,13 +454,8 @@ impl Config<'_> {
         generic: Generic,
         character: Option<char>,
     ) -> Result<Vec<FaceRef>, FontconfigError> {
-        let pattern = self.pattern()?;
         let name = generic.fontconfig_name();
-        unsafe {
-            (self.api.add_string)(pattern.handle, FAMILY.as_ptr(), name.as_ptr());
-            (self.api.substitute)(self.handle, pattern.handle, MATCH_PATTERN);
-            (self.api.default_substitute)(pattern.handle);
-        }
+        let pattern = self.substituted(name)?;
         let generic_name = name.to_string_lossy();
         let preferred: Vec<String> = self
             .strings(pattern.handle, FAMILY)
@@ -338,7 +490,7 @@ impl Config<'_> {
     }
 }
 
-impl Config<'_> {
+impl Config {
     fn flag(&self, pattern: Handle, object: &CStr) -> Option<bool> {
         let mut value: c_int = 0;
         match unsafe { (self.api.get_bool)(pattern, object.as_ptr(), 0, &mut value) } {
@@ -356,12 +508,7 @@ impl Config<'_> {
     }
 
     fn text_settings(&self) -> Result<TextSettings, FontconfigError> {
-        let pattern = self.pattern()?;
-        unsafe {
-            (self.api.add_string)(pattern.handle, FAMILY.as_ptr(), SANS_SERIF.as_ptr());
-            (self.api.substitute)(self.handle, pattern.handle, MATCH_PATTERN);
-            (self.api.default_substitute)(pattern.handle);
-        }
+        let pattern = self.substituted(SANS_SERIF)?;
         let smoothing = match (
             self.flag(pattern.handle, ANTIALIAS),
             self.integer(pattern.handle, RGBA),
@@ -398,104 +545,41 @@ impl Config<'_> {
 }
 
 pub(crate) fn text_settings() -> Result<TextSettings, FontconfigError> {
-    let api = Api::load()?;
-    let handle = unsafe { (api.init_config)() };
-    if handle.is_null() {
-        return Err(FontconfigError::Configuration {
-            call: "FcInitLoadConfig",
-        });
-    }
-    Config { api: &api, handle }.text_settings()
+    with_config(Contents::Settings, Config::text_settings)
 }
 
 pub(crate) fn snapshot() -> Result<Snapshot, FontconfigError> {
-    let api = Api::load()?;
-    let handle = unsafe { (api.init)() };
-    if handle.is_null() {
-        return Err(FontconfigError::Configuration {
-            call: "FcInitLoadConfigAndFonts",
-        });
-    }
-    let config = Config { api: &api, handle };
-    let sorted = Generic::ALL
-        .into_iter()
-        .map(|generic| config.sorted(generic, None).map(|faces| (generic, faces)))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(Snapshot {
-        directories: config.directories(),
-        files: config.files()?,
-        sorted,
+    with_config(Contents::Fonts, |config| {
+        let sorted = Generic::ALL
+            .into_iter()
+            .map(|generic| config.sorted(generic, None).map(|faces| (generic, faces)))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Snapshot {
+            directories: config.directories()?,
+            files: config.files(None)?,
+            sorted,
+        })
     })
 }
 
-pub(crate) fn family_files(family: &str) -> Vec<PathBuf> {
-    let Ok(api) = Api::load() else {
-        return Vec::new();
-    };
-    let handle = unsafe { (api.init)() };
-    if handle.is_null() {
-        return Vec::new();
-    }
-    let config = Config { api: &api, handle };
-    let Ok(pattern) = config.pattern() else {
-        return Vec::new();
-    };
-    let Ok(c_family) = std::ffi::CString::new(family) else {
-        return Vec::new();
-    };
-    unsafe {
-        (api.add_string)(pattern.handle, FAMILY.as_ptr(), c_family.as_ptr());
-    }
-    let objects = Objects {
-        api: &api,
-        handle: unsafe { (api.objects_create)() },
-    };
-    if objects.handle.is_null() {
-        return Vec::new();
-    }
-    for object in [FILE, INDEX] {
-        unsafe { (api.objects_add)(objects.handle, object.as_ptr()) };
-    }
-    let listed = unsafe { (api.list)(config.handle, pattern.handle, objects.handle) };
-    let Ok(set) = config.set(listed, "FcFontList") else {
-        return Vec::new();
-    };
-    let mut files: Vec<PathBuf> = set
-        .patterns()
-        .iter()
-        .filter_map(|pat| config.face(*pat))
-        .map(FaceRef::into_path)
-        .collect();
-    files.sort();
-    files.dedup();
-    files
+pub(crate) fn family_files(family: &str) -> Result<Vec<PathBuf>, FontconfigError> {
+    let family = CString::new(family).map_err(FontconfigError::InvalidFamily)?;
+    with_config(Contents::Fonts, |config| config.files(Some(&family)))
 }
 
-pub(crate) fn generic_lead_faces(generic: Generic) -> Vec<FaceRef> {
-    let Ok(api) = Api::load() else {
-        return Vec::new();
-    };
-    let handle = unsafe { (api.init)() };
-    if handle.is_null() {
-        return Vec::new();
-    }
-    let config = Config { api: &api, handle };
-    let mut faces = config.sorted(generic, None).unwrap_or_default();
-    faces.truncate(4);
-    faces
+pub(crate) fn generic_lead_faces(generic: Generic) -> Result<Vec<FaceRef>, FontconfigError> {
+    with_config(Contents::Fonts, |config| {
+        let mut faces = config.sorted(generic, None)?;
+        faces.truncate(4);
+        Ok(faces)
+    })
 }
 
 pub(crate) fn face_for(
     generic: Generic,
     character: char,
 ) -> Result<Option<FaceRef>, FontconfigError> {
-    let api = Api::load()?;
-    let handle = unsafe { (api.init)() };
-    if handle.is_null() {
-        return Err(FontconfigError::Configuration {
-            call: "FcInitLoadConfigAndFonts",
-        });
-    }
-    let config = Config { api: &api, handle };
-    Ok(config.sorted(generic, Some(character))?.into_iter().next())
+    with_config(Contents::Fonts, |config| {
+        Ok(config.sorted(generic, Some(character))?.into_iter().next())
+    })
 }

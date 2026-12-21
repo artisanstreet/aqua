@@ -697,6 +697,11 @@ impl FontManager {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn take_fontconfig_error(&mut self) -> Option<aqua_fonts_system::FontconfigError> {
+        self.database.take_fontconfig_error()
+    }
+
     pub fn take_preload_error(&mut self) -> Option<FontPreloadError> {
         self.preload_error.take()
     }

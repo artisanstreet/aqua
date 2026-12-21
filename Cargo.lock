@@ -244,6 +244,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-text",
+ "rustix",
  "skrifa",
  "thiserror 2.0.21",
  "wasm-bindgen",

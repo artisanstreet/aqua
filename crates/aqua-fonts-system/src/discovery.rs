@@ -35,6 +35,8 @@ impl FaceRef {
 }
 
 pub(crate) struct Discovery {
+    #[cfg(target_os = "linux")]
+    pub(crate) fontconfig_error: Option<crate::FontconfigError>,
     #[cfg(windows)]
     pub(crate) direct_write_error: Option<crate::DirectWriteError>,
     pub(crate) directories: Vec<PathBuf>,
@@ -173,9 +175,6 @@ fn xdg_directories() -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn discover() -> Discovery {
-    use std::sync::Once;
-
-    static REPORTED: Once = Once::new();
     let configured = configured_directories();
     let extra = nested_files(&configured);
     match crate::fontconfig::snapshot() {
@@ -185,18 +184,17 @@ pub(crate) fn discover() -> Discovery {
             let mut files = snapshot.files;
             files.extend(extra.into_iter().filter(|path| !listed.contains(path)));
             Discovery {
+                fontconfig_error: None,
                 directories: snapshot.directories.into_iter().chain(configured).collect(),
                 files,
                 sorted: snapshot.sorted,
             }
         }
         Err(error) => {
-            REPORTED.call_once(|| {
-                eprintln!("aqua: fontconfig is unavailable ({error}); scanning the XDG font directories instead");
-            });
             let directories: Vec<PathBuf> =
                 xdg_directories().into_iter().chain(configured).collect();
             Discovery {
+                fontconfig_error: Some(error),
                 files: nested_files(&directories),
                 directories,
                 sorted: Vec::new(),

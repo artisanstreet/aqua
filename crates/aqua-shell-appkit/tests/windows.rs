@@ -3,7 +3,7 @@ mod support;
 
 fn main() {
     #[cfg(target_os = "macos")]
-    support::main(&cases::ALL);
+    support::main(cases::ALL);
     #[cfg(not(target_os = "macos"))]
     println!("windows: skipped; requires macOS");
 }
@@ -21,7 +21,7 @@ mod cases {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    pub const ALL: [Case; 9] = [
+    pub const ALL: &[Case] = &[
         case(
             "a_new_window_reports_its_backing_scale_before_its_physical_size",
             scale_first,

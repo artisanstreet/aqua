@@ -185,3 +185,84 @@ fn glyph_alpha_follows_the_plan_tone_curve_in_encoded_space() {
     let light = single_glyph(128, native, "#ffffff")[3];
     assert!(light > dark + 0.02, "{light} vs {dark}");
 }
+
+#[test]
+fn a_glyph_run_filtered_through_an_effect_and_colour_matrix_turns_as_a_unit() {
+    use aqua_gpu_ref::conformance::assets::standard_uploads;
+    use aqua_gpu_ref::conformance::cases::glyph_run;
+    use aqua_gpu_ref::conformance::render;
+    use aqua_gpu_ref::kernels::INVERT;
+    use aqua_gpu_ref::RefBackend;
+    use aqua_graph::{plan_paint, ColorMatrix, CustomPassSpec, PaintCommand};
+    use aqua_protocol::GpuBackend;
+
+    let extent = Extent::new(64, 64);
+    let bounds = rect(8.0, 12.0, 44.0, 28.0);
+    let commands = vec![
+        PaintCommand::PushColorMatrix {
+            bounds,
+            matrix: ColorMatrix::saturation(0.35),
+        },
+        PaintCommand::PushCustomEffect {
+            bounds,
+            spec: CustomPassSpec {
+                isolate_backdrop: false,
+                reference: None,
+                name: INVERT.into(),
+                hlsl: String::new(),
+                entry: "main".into(),
+                compiled: None,
+                bounds,
+                params: vec![0.8],
+            },
+        },
+        glyph_run(&[
+            (
+                rect(11.0, 14.0, 16.0, 24.0),
+                rect(0.0, 0.0, 16.0, 24.0),
+                "#ee2040",
+                1.0,
+            ),
+            (
+                rect(29.0, 14.0, 16.0, 24.0),
+                rect(16.0, 0.0, 16.0, 24.0),
+                "#20ee40",
+                0.7,
+            ),
+        ]),
+        PaintCommand::PopCustomEffect,
+        PaintCommand::PopColorMatrix,
+    ];
+    let mut backend = RefBackend::new();
+    backend.upload(standard_uploads()).unwrap();
+    let source = plan_paint(extent, Oklch::TRANSPARENT, &commands).unwrap();
+    let original = render(&mut backend, &source).unwrap();
+    let turn = aqua_core::Transform2D {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        tx: 64.0,
+        ty: 0.0,
+    };
+    let rotated = plan_paint(
+        extent,
+        Oklch::TRANSPARENT,
+        &[PaintCommand::Transformed {
+            transform: turn,
+            commands,
+        }],
+    )
+    .unwrap();
+    let turned = render(&mut backend, &rotated).unwrap();
+    assert_ne!(turned, original);
+    for (index, pixel) in original.rgba8.as_chunks::<4>().0.iter().enumerate() {
+        let x = 63 - index / 64;
+        let y = index % 64;
+        assert_eq!(
+            *pixel,
+            turned.rgba8.as_chunks::<4>().0[y * 64 + x],
+            "expected at {x}, {y}"
+        );
+    }
+}

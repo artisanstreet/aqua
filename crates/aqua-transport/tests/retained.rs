@@ -291,3 +291,59 @@ fn changing_only_the_text_gradient_replans_glyph_and_slug_runs() {
     .unwrap();
     assert!(reuse(&mut cache, &recolored).is_none_or(|plan| plan == &expected));
 }
+
+#[test]
+fn a_transformed_shader_updates_uniforms_but_rebuilds_for_a_different_angle() {
+    let transformed = |angle, time| {
+        [PaintCommand::Transformed {
+            transform: aqua_core::Transform2D::rotate_about(
+                aqua_core::Point::new(22.0, 22.0),
+                angle,
+            ),
+            commands: shader(time),
+        }]
+    };
+    let mut cache = RetainedPlan::default();
+    store(&mut cache, &transformed(0.4, 0.0));
+    let next = transformed(0.4, 1.0);
+    let updated = reuse(&mut cache, &next).unwrap();
+    let fresh = plan_paint_with(
+        Extent::new(64, 64),
+        Oklch::BLACK,
+        &next,
+        PlanLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(updated, &fresh);
+    assert!(reuse(&mut cache, &transformed(-0.4, 1.0)).is_none());
+}
+
+#[test]
+fn nested_effects_patch_the_inner_shader_before_its_rotated_parent() {
+    let nested = |outer, inner| {
+        let mut commands = shader(outer);
+        let mut source = shader(inner);
+        let PaintCommand::PushCustomEffect { spec, .. } = &mut source[0] else {
+            unreachable!()
+        };
+        spec.name = "retained.inner".into();
+        commands.splice(1..1, source);
+        [PaintCommand::Transformed {
+            transform: aqua_core::Transform2D::rotate_about(aqua_core::Point::new(22.0, 22.0), 0.4),
+            commands,
+        }]
+    };
+    let mut cache = RetainedPlan::default();
+    store(&mut cache, &nested(0.0, 0.0));
+    for commands in [nested(0.0, 1.0), nested(2.0, 1.0)] {
+        let updated = reuse(&mut cache, &commands).unwrap();
+        let fresh = plan_paint_with(
+            Extent::new(64, 64),
+            Oklch::BLACK,
+            &commands,
+            PlanLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(updated, &fresh);
+    }
+}

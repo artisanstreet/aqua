@@ -1492,47 +1492,122 @@ fn a_backdrop_blur_keeps_each_of_its_own_corner_radii() {
 }
 
 #[test]
-fn a_rotated_shader_is_painted_where_its_rotation_places_it() {
-    let lowered = |items: Vec<DisplayItem>| {
-        let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
-        let (commands, _, _) =
-            lowering.commands(&scene_of(items), SIZE, 2.0, aqua_protocol::Instant::ZERO);
-        commands
-            .into_iter()
-            .find_map(|command| match command {
-                aqua_graph::PaintCommand::PushCustomEffect { bounds, .. } => Some(bounds),
-                _ => None,
-            })
-            .expect("a shader pass")
-    };
+fn a_rotated_shader_preserves_local_uvs_and_leaves_the_unused_corners_clear() {
+    fn fragment(_: &[f32], uv: [f32; 2]) -> [f32; 4] {
+        if uv[0] < 0.4 {
+            [1.0, 0.0, 0.0, 1.0]
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        }
+    }
+    let mut painter = support::reference(SharedFonts::new(), SharedRuns::new());
     let shader = DisplayItem::Shader {
-        bounds: rect(0.0, 0.0, 20.0, 10.0),
+        bounds: rect(0.0, 0.0, 30.0, 12.0),
         program: Arc::new(aqua_core::shader::FragmentShader {
             name: "test.turned".into(),
             compiled: None,
-            hlsl: "float4 shade() : SV_Target { return 1.0; }".into(),
+            hlsl: "".into(),
             entry: "shade".into(),
-            reference: None,
+            reference: Some(aqua_core::shader::ReferenceShader(fragment)),
         }),
-        parameters: Arc::from([0.0f32; 4]),
+        parameters: Arc::from([]),
         animated: false,
     };
-    let turned = Transform2D::rotate(0.3).then(Transform2D::translate(30.0, 12.0));
-    let bounds = lowered(vec![
-        DisplayItem::PushTransform(turned),
-        shader,
-        DisplayItem::PopTransform,
-    ]);
-    let expected = rect(0.0, 0.0, 20.0, 10.0)
-        .transform(turned)
-        .transform(Transform2D::scale(2.0, 2.0));
-    assert!(
-        (bounds.x - expected.x).abs() <= 1.0
-            && (bounds.y - expected.y).abs() <= 1.0
-            && (bounds.right() - expected.right()).abs() <= 1.0
-            && (bounds.bottom() - expected.bottom()).abs() <= 1.0,
-        "{bounds:?} vs {expected:?}"
+    let transform = Transform2D {
+        a: 0.8,
+        b: 0.6,
+        c: -0.6,
+        d: 0.8,
+        tx: 24.0,
+        ty: 4.0,
+    };
+    let frame = paint(
+        &mut painter,
+        vec![
+            DisplayItem::PushTransform(transform),
+            shader,
+            DisplayItem::PopTransform,
+        ],
     );
+    assert_eq!(frame.pixel(23, 11), [255, 0, 0, 255]);
+    assert_eq!(frame.pixel(39, 23), [0, 0, 255, 255]);
+    assert_eq!(frame.pixel(18, 6)[3], 0);
+    assert_eq!(frame.pixel(46, 29)[3], 0);
+    assert_eq!(painter.report.approximated, 0);
+}
+
+#[test]
+fn a_quarter_turn_rotates_the_text_baseline_with_its_origin() {
+    let (app, fonts, runs) = text_app();
+    let mut painter = support::reference(fonts, runs);
+    let size = Size::new(160.0, 160.0);
+    let width_and_height = |frame: Frame| {
+        let ink = frame
+            .pixels()
+            .enumerate()
+            .filter(|(_, pixel)| pixel[3] > 100)
+            .map(|(index, _)| {
+                rect(
+                    (index % frame.width) as f32,
+                    (index / frame.width) as f32,
+                    1.0,
+                    1.0,
+                )
+            })
+            .reduce(Rect::union)
+            .expect("the text has visible ink");
+        (ink.w, ink.h)
+    };
+    let (width, height) = width_and_height(painter.paint(app.scene(), size, 1.0));
+    let mut turned = Scene::new();
+    turned.insert(DisplayItem::PushTransform(Transform2D {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        tx: size.w,
+        ty: 0.0,
+    }));
+    for (_, item) in app.scene().ordered() {
+        turned.insert(item.clone());
+    }
+    turned.insert(DisplayItem::PopTransform);
+    let (turned_width, turned_height) = width_and_height(painter.paint(&turned, size, 1.0));
+    assert!(width > 3.0 * height && height > 0.0);
+    assert!((width - turned_height).abs() <= 3.0);
+    assert!((height - turned_width).abs() <= 3.0);
+}
+
+#[test]
+fn a_turned_box_keeps_its_square_and_round_corners_in_local_order() {
+    let corners = CornerRadii {
+        top_left: 8.0,
+        bottom_right: 8.0,
+        ..CornerRadii::default()
+    };
+    let transform = Transform2D {
+        a: 0.0,
+        b: 1.0,
+        c: -1.0,
+        d: 0.0,
+        tx: 44.0,
+        ty: 8.0,
+    };
+    for mut painter in painters() {
+        let frame = paint(
+            &mut painter,
+            vec![
+                DisplayItem::PushTransform(transform),
+                quad(rect(0.0, 0.0, 26.0, 18.0), corners),
+                DisplayItem::PopTransform,
+            ],
+        );
+        assert_eq!(frame.pixel(43, 8)[3], 0, "{}", painter.label);
+        assert_eq!(frame.pixel(26, 33)[3], 0, "{}", painter.label);
+        assert!(frame.pixel(26, 8)[3] > 250, "{}", painter.label);
+        assert!(frame.pixel(43, 33)[3] > 250, "{}", painter.label);
+        assert_eq!(painter.report.approximated, 0, "{}", painter.label);
+    }
 }
 
 const ARROW: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\"><rect x=\"0\" y=\"0\" width=\"20\" height=\"20\" fill=\"#ffffff\"/></svg>";

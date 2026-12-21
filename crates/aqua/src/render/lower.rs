@@ -69,6 +69,7 @@ fn touch_curves(
             .iter()
             .all(|glyph| paths.touch_index(glyph.glyph)),
         PaintCommand::Linear { leaf, .. } => touch_curves(std::slice::from_ref(leaf), text, paths),
+        PaintCommand::Transformed { commands, .. } => touch_curves(commands, text, paths),
         _ => true,
     })
 }
@@ -719,30 +720,6 @@ impl Walk {
         match self.hidden(bounds, reach) {
             true => Fidelity::Exact,
             false => shape::emit_shadow(&mut self.out, bounds, radii, spec),
-        }
-    }
-
-    fn flat_radii(&mut self, radii: Radii, bounds: Rect) -> Radii {
-        match self.lifted && !radii.is_uniform() {
-            true => {
-                self.report.approximated += 1;
-                Radii::uniform(radii.fitted(bounds).max())
-            }
-            false => radii,
-        }
-    }
-
-    fn flat_border(&mut self, border: Border) -> Border {
-        match self.lifted && (!border.widths.is_uniform() || border.dashed) {
-            true => {
-                self.report.approximated += 1;
-                Border {
-                    widths: Sides::uniform(border.widths.max()),
-                    dashed: false,
-                    ..border
-                }
-            }
-            false => border,
         }
     }
 
@@ -2296,7 +2273,6 @@ impl Lowering {
                 | DisplayItem::PushSpin(_)
                 | DisplayItem::PopSpin
                 | DisplayItem::Text { .. }
-                | DisplayItem::Shader { .. }
                 | DisplayItem::PushHslTextColorMap(_)
                 | DisplayItem::PushHslTextShimmer(_)
         );
@@ -2320,9 +2296,14 @@ impl Lowering {
     }
 
     fn emit_placed(&mut self, item: &DisplayItem, walk: &mut Walk, current: Affine, stays: bool) {
-        match current.is_exact() || stays {
+        match current.is_upright() || stays {
             true => self.emit_item(item, walk),
             false => {
+                if let DisplayItem::Shader { bounds, .. } = item
+                    && walk.hidden_exact(current.rect(*bounds))
+                {
+                    return;
+                }
                 let lift = Transform2D::scale(1.0 / walk.base.scale(), 1.0 / walk.base.scale())
                     .then(current.0);
                 let saved = std::mem::take(&mut walk.transforms);
@@ -2331,8 +2312,11 @@ impl Lowering {
                 self.emit_item(item, walk);
                 walk.lifted = lifted;
                 walk.transforms = saved;
-                let approximated = lift_commands(&mut walk.out[start..], lift);
-                walk.report.approximated += approximated;
+                if scope_kind(item) == ScopeKind::Leaf && needs_layer(&walk.out[start..]) {
+                    transform_layer(&mut walk.out, start, lift);
+                } else {
+                    walk.report.approximated += lift_commands(&mut walk.out[start..], lift);
+                }
             }
         }
     }
@@ -2388,12 +2372,12 @@ impl Lowering {
             } => {
                 let factor = walk.pulse_factor();
                 let bounds = snapped(at.rect(*bounds));
-                let border = walk.flat_border(Border {
+                let border = Border {
                     widths: border_sides(*border_widths, s),
                     color: with_factor(*border_color, factor),
                     dashed: *dashed,
-                });
-                let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
+                };
+                let radii = Radii::scaled(*corners, s);
                 let paint = scale_paint(Paint::Solid(*fill), factor);
                 walk.emit_pulsed_box(bounds, radii, Some(paint), Some(border));
             }
@@ -2405,7 +2389,7 @@ impl Lowering {
                 let factor = walk.pulse_factor();
                 let bounds = snapped(at.rect(*bounds));
                 let paint = scale_paint(background_paint(*background, bounds), factor);
-                let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
+                let radii = Radii::scaled(*corners, s);
                 walk.emit_pulsed_box(bounds, radii, Some(paint), None);
             }
             DisplayItem::HslaBorder {
@@ -2416,13 +2400,13 @@ impl Lowering {
                 dashed,
             } => {
                 let factor = walk.pulse_factor();
-                let border = walk.flat_border(Border {
+                let border = Border {
                     widths: border_sides(*widths, s),
                     color: with_factor(hsla_oklch(*color), factor),
                     dashed: *dashed,
-                });
+                };
                 let bounds = snapped(at.rect(*bounds));
-                let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
+                let radii = Radii::scaled(*corners, s);
                 walk.emit_pulsed_box(bounds, radii, None, Some(border));
             }
             DisplayItem::Shadow {
@@ -2718,9 +2702,6 @@ impl Lowering {
                 if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden_exact(destination) {
                     return;
                 }
-                if !at.is_exact() {
-                    walk.note(Fidelity::Approximated);
-                }
                 let clock = self.shader_clock(walk.now_secs);
                 let time = match animated {
                     true => clock.seconds() as f32,
@@ -2916,7 +2897,24 @@ impl Lowering {
         let scene_scale = at.scale();
         let s = scene_scale / run_scale;
         let (base_x, base_y) = at.point(origin[0], origin[1]);
-        if walk.cull.is_some() && at.is_exact() {
+        let raster_transform = (!at.is_upright() || !at.is_uniform()).then(|| {
+            let scale = scene_scale.recip();
+            let linear = Linear2::scale(scale, scale).then(Linear2::of(at.0));
+            let about_pen = |matrix: Linear2| {
+                let [x, y] = matrix.apply([base_x, base_y]);
+                Transform2D {
+                    a: matrix.a,
+                    b: matrix.b,
+                    c: matrix.c,
+                    d: matrix.d,
+                    tx: base_x - x,
+                    ty: base_y - y,
+                }
+            };
+            let inverse = linear.inverse().expect("invariant: collapsed text transforms have been removed");
+            (about_pen(linear), about_pen(inverse))
+        });
+        if walk.cull.is_some() && raster_transform.is_none() {
             let pad = TEXT_OVERHANG_PAD * scene_scale + TEXT_OVERHANG_RATIO * laid.size.1 * s;
             let ink = Rect {
                 x: base_x,
@@ -2965,7 +2963,7 @@ impl Lowering {
         let mut color_pens: Vec<PenY> = Vec::new();
         let mut last_color: Option<([f32; 4], Oklch)> = None;
         let moving = !walk.transforms.is_empty()
-            && (!at.is_exact() || (scene_scale / walk.base.scale() - 1.0).abs() > 1.0e-3);
+            && (raster_transform.is_some() || (scene_scale / walk.base.scale() - 1.0).abs() > 1.0e-3);
         let mut curves: Vec<(Option<TextInk>, Vec<SlugInstance>)> = Vec::new();
         let signature = self
             .text
@@ -3219,6 +3217,10 @@ impl Lowering {
             pens,
         } in batches
         {
+            let ink = match raster_transform {
+                Some((_, inverse)) => ink.and_then(|ink| ink.transformed(inverse)),
+                None => ink,
+            };
             walk.out.push(PaintCommand::Glyphs(GlyphRun {
                 ink,
                 atlas: texture_handle(page),
@@ -3229,6 +3231,10 @@ impl Lowering {
                 glyphs: glyphs.into(),
             }));
             run_pens.push(pens);
+        }
+        if let Some((transform, _)) = raster_transform {
+            transform_layer(&mut walk.out, started, transform);
+            walk.report.approximated += lift_commands(&mut color_images, transform);
         }
         for (ink, curves) in curves {
             walk.out.push(PaintCommand::Slug(SlugRun {
@@ -4106,6 +4112,28 @@ pub(super) fn fades_with_pulse(item: &DisplayItem) -> bool {
     )
 }
 
+fn needs_layer(commands: &[PaintCommand]) -> bool {
+    !commands.iter().any(|command| matches!(command, PaintCommand::BackdropBlur(_)))
+        && commands.iter().any(|command| matches!(command,
+            PaintCommand::PushClip(_)
+            | PaintCommand::PushCornerClip { .. }
+            | PaintCommand::PushRoundedClip { .. }
+            | PaintCommand::PushMask { .. }
+            | PaintCommand::PushCustomEffect { .. }
+            | PaintCommand::PushColorMatrix { .. }
+            | PaintCommand::PushContentBlur { .. }
+            | PaintCommand::Shadow(_)
+            | PaintCommand::Glyphs(_)
+        ))
+}
+
+fn transform_layer(out: &mut Vec<PaintCommand>, start: usize, transform: Transform2D) {
+    if start < out.len() {
+        let commands = out.split_off(start);
+        out.push(PaintCommand::Transformed { transform, commands });
+    }
+}
+
 fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
     let linear = Linear2::of(lift);
     let scale = linear.scale_factor();
@@ -4168,7 +4196,15 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                     },
                 })
             }
-            PaintCommand::Glyphs(run) if linear.is_identity() => {
+            PaintCommand::Transformed { transform, .. } => {
+                *transform = transform.then(lift);
+                None
+            }
+            PaintCommand::Glyphs(run) if !linear.is_identity() => Some(PaintCommand::Transformed {
+                transform: lift,
+                commands: vec![PaintCommand::Glyphs(run.clone())],
+            }),
+            PaintCommand::Glyphs(run) => {
                 let shift = |rect: Rect| Rect {
                     x: rect.x + lift.tx,
                     y: rect.y + lift.ty,

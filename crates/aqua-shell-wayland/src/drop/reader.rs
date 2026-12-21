@@ -95,6 +95,7 @@ impl Format {
         let slot = read_slot().ok_or(ReadError::Busy)?;
         let reader = clipboard::request(connection, offer, self.mime())?;
         let (send, receive) = channel();
+        let waker = Waker::current();
         let format = self.clone();
         std::thread::Builder::new()
             .name("aqua-drop".into())
@@ -104,7 +105,7 @@ impl Format {
                     .and_then(|bytes| format.decode(bytes));
                 drop(slot);
                 if send.send(result).is_ok() {
-                    Waker::current().wake();
+                    waker.wake();
                 }
             })
             .map_err(ReadError::Start)?;

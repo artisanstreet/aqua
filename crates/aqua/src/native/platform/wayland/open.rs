@@ -3,7 +3,7 @@ use std::path::Path;
 pub use aqua_portal::open::{OpenError, Origin};
 use aqua_shell_wayland::Window;
 
-use super::failures::{report, Failure};
+use super::failures::{reporter, Failure};
 use crate::desktop::{DesktopFailure, DesktopRequest};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,7 +28,8 @@ impl OpenTarget {
         let request = DesktopRequest::Open {
             target: self.0.describe(),
         };
-        self.0.dispatch(&bus, &origin(), |result| {
+        let report = reporter();
+        self.0.dispatch(&bus, &origin(), move |result| {
             if let Err(error) = result {
                 report(Failure::Desktop(DesktopFailure::new(
                     request,

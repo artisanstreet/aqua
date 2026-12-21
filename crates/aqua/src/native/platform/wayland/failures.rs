@@ -1,4 +1,4 @@
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aqua_protocol::{BadgeError, TaskbarBadge, WindowId};
 use aqua_shell_wayland::Waker;
@@ -15,17 +15,24 @@ pub enum Failure {
     },
 }
 
-static WAITING: Mutex<Vec<Failure>> = Mutex::new(Vec::new());
-
-fn waiting() -> MutexGuard<'static, Vec<Failure>> {
-    WAITING.lock().unwrap_or_else(PoisonError::into_inner)
+thread_local! {
+    static WAITING: Arc<Mutex<Vec<Failure>>> = Arc::default();
 }
 
-pub fn report(failure: Failure) {
-    waiting().push(failure);
-    Waker::current().wake();
+pub fn reporter() -> impl Fn(Failure) + Send + Sync + 'static {
+    let waker = Waker::current();
+    let waiting = WAITING.with(Arc::clone);
+    move |failure| {
+        waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(failure);
+        waker.wake();
+    }
 }
 
 pub fn take() -> Vec<Failure> {
-    std::mem::take(&mut *waiting())
+    WAITING.with(|waiting| {
+        std::mem::take(&mut *waiting.lock().unwrap_or_else(PoisonError::into_inner))
+    })
 }

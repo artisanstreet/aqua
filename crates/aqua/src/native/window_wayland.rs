@@ -47,10 +47,11 @@ impl Badge {
         let latest = self.latest.clone();
         match self.launcher.get_or_init(|| {
             Launcher::new(self.app_id.clone()).map(|launcher| {
+                let report = failures::reporter();
                 launcher.on_failure(move |error| {
                     let asked = *latest.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some((window, badge)) = asked {
-                        failures::report(Failure::Badge {
+                        report(Failure::Badge {
                             window,
                             badge,
                             error,

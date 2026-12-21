@@ -5,7 +5,11 @@ mod custom;
 #[cfg(target_os = "macos")]
 mod damage;
 #[cfg(target_os = "macos")]
+mod overlay;
+#[cfg(target_os = "macos")]
 mod pacing;
+#[cfg(target_os = "macos")]
+mod placement;
 #[cfg(target_os = "macos")]
 mod present;
 #[cfg(target_os = "macos")]
@@ -30,7 +34,7 @@ fn main() {
 mod cases {
     use super::support::{case, Case};
 
-    pub const ALL: [Case; 14] = [
+    pub const ALL: [Case; 17] = [
         case(
             "the_presented_drawable_equals_the_offscreen_render",
             super::present::drawable_equals_offscreen,
@@ -42,6 +46,18 @@ mod cases {
         case(
             "a_premultiplied_partial_frame_equals_the_full_repaint_of_the_same_scene",
             super::damage::premultiplied_partial_frames,
+        ),
+        case(
+            "an_unclipped_compositor_layer_sits_at_its_origin_in_points",
+            super::placement::unclipped_layers_sit_at_their_origin_in_points,
+        ),
+        case(
+            "a_clipped_compositor_layer_masks_and_offsets_its_content",
+            super::placement::clipped_layers_mask_and_offset_their_content,
+        ),
+        case(
+            "compositor_layers_follow_the_scene_and_redraw_only_new_content",
+            super::overlay::lifted_layers_follow_the_scene,
         ),
         case(
             "the_screen_shows_what_was_presented",

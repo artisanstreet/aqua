@@ -737,6 +737,125 @@ fn compositor_layers(
     }
 }
 
+#[cfg(target_vendor = "apple")]
+const PULSE_SAMPLES: u32 = 32;
+
+#[cfg(target_vendor = "apple")]
+fn lifted(layer: aqua_transport::MotionLayer) -> gpu::window::overlay::Lifted {
+    use gpu::window::overlay::{Lifted, Motion, OverlayKey};
+    let motion = match layer.motion {
+        aqua_transport::LayerMotion::Breathing(breathing) => {
+            let period = f64::from(breathing.period_ms.max(1)) / 1000.0;
+            let cycle = aqua_motion::Cycle::Pulse {
+                period,
+                floor: breathing.floor,
+            };
+            Motion::Breathing {
+                period: Duration::from_secs_f64(period),
+                opacity: (0..=PULSE_SAMPLES)
+                    .map(|sample| {
+                        cycle.value(period * f64::from(sample) / f64::from(PULSE_SAMPLES))
+                    })
+                    .collect(),
+            }
+        }
+        aqua_transport::LayerMotion::Turning { period_ms, center } => Motion::Turning {
+            period: Duration::from_millis(u64::from(period_ms.max(1))),
+            center,
+        },
+    };
+    Lifted {
+        key: OverlayKey {
+            index: layer.key.index,
+            generation: layer.key.generation,
+        },
+        origin: layer.origin,
+        extent: layer.extent,
+        clip: layer.clip,
+        motion,
+        commands: layer.commands,
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+struct OverlayDevice<'a> {
+    handle: &'a mut WindowHandle,
+    lease: &'a crate::native::platform::shell::LayerLease,
+}
+
+#[cfg(target_vendor = "apple")]
+impl gpu::window::overlay::OverlayHost for OverlayDevice<'_> {
+    fn generation(&self) -> u32 {
+        self.handle.hub.backend.borrow().generation()
+    }
+
+    fn create_surface(
+        &mut self,
+        layer: gpu::window::overlay::ContentLayer,
+        extent: Extent,
+    ) -> Result<SurfaceId, GpuError> {
+        let target = gpu::window::LayerTarget {
+            window: self.lease.window(),
+            layer,
+            extent,
+        };
+        self.handle.hub.backend.borrow_mut().create_layer_surface(
+            target,
+            gpu::window::Alpha::Premultiplied,
+            Box::new(super::pacer_apple::LayerPacer(self.lease.clone())),
+        )
+    }
+
+    fn render(
+        &mut self,
+        surface: SurfaceId,
+        extent: Extent,
+        commands: &[aqua_graph::PaintCommand],
+    ) -> Result<(), GpuError> {
+        let limits = self.handle.capabilities().plan_limits();
+        let plan = aqua_graph::plan_paint_with(extent, Oklch::TRANSPARENT, commands, limits)
+            .map_err(GpuError::PlanRejected)?;
+        self.handle
+            .wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)?;
+        if self.handle.defer_unavailable_frame(surface) {
+            return Err(GpuError::DeviceFailure(format!(
+                "compositor layer surface {} has no drawable after a bounded wait",
+                surface.0
+            )));
+        }
+        self.handle.execute(&plan, &FrameInputs::new(surface))?;
+        self.handle.present(surface, PresentHint::Immediate)?;
+        Ok(())
+    }
+
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
+        self.handle.destroy_surface(surface)
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn compositor_layers(
+    lease: crate::native::platform::shell::LayerLease,
+) -> impl FnMut(&mut WindowHandle, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError> {
+    let mut overlay: Option<gpu::window::overlay::Overlay> = None;
+    move |backend, layers| {
+        let overlay = match (&mut overlay, layers.is_empty()) {
+            (Some(overlay), _) => overlay,
+            (None, true) => return Ok(()),
+            (None, false) => overlay.insert(gpu::window::overlay::Overlay::new(
+                lease.layer(),
+                backend.hub.backend.borrow().generation(),
+            )),
+        };
+        let scale = lease.geometry().scale;
+        let mut device = OverlayDevice {
+            handle: backend,
+            lease: &lease,
+        };
+        overlay.compose(&mut device, layers.into_iter().map(lifted).collect(), scale)
+    }
+}
+
 impl Drop for WindowHandle {
     fn drop(&mut self) {
         self.hub.namespaces.borrow_mut().release(self.namespace);
@@ -1303,6 +1422,7 @@ pub fn factory(
                 layer: lease.layer(),
                 extent,
             };
+            let overlay_lease = lease.clone();
             let surface = hub
                 .backend
                 .borrow_mut()
@@ -1328,7 +1448,8 @@ pub fn factory(
                 runs,
                 clear,
             };
-            let frames = window_frames(wiring, handle, surface, extent, externals, stats);
+            let frames = window_frames(wiring, handle, surface, extent, externals, stats)
+                .with_layers(compositor_layers(overlay_lease));
             let target = WindowTarget {
                 stats: shared_stats,
                 frames,

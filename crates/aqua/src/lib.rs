@@ -182,6 +182,8 @@ pub mod input {
 
 pub mod platform {
     pub use crate::desktop::{DesktopFailure, DesktopRequest};
+    #[cfg(target_os = "linux")]
+    pub use crate::native::platform::shell::instance;
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     #[cfg(target_os = "ios")]
     pub use crate::native::platform::shell::{device, passkeys, web_sign_in};

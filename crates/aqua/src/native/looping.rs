@@ -554,6 +554,8 @@ impl<A: Application + 'static> Handler for Host<A> {
         self.follow_preferences();
         #[cfg(target_os = "linux")]
         self.report_failures();
+        #[cfg(target_os = "linux")]
+        shell::instance::deliver();
         self.aqua.pump_inbox(&mut self.app);
     }
 

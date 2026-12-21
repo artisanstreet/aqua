@@ -882,6 +882,9 @@ impl Application for ManagedUiApp {
         paths: &[std::path::PathBuf],
         at: Option<aqua_core::Point>,
     ) {
+        if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
+            platform.dropped_paths(paths, at);
+        }
         self.ui.on_files_dropped_at(ctx, id, paths, at);
     }
     fn on_external_file_drag(

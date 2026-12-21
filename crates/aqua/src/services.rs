@@ -24,8 +24,10 @@ use crate::{Appearance, ResolvedConfig};
 
 mod clipboard;
 mod dialogs;
+mod drops;
 
 pub use dialogs::{PickedFile, PickedFolder, SaveOutcome};
+pub use drops::{DropService, Dropped};
 
 pub use clipboard::{ClipboardContents, ClipboardFailure, ClipboardOperation, ClipboardService};
 
@@ -229,6 +231,7 @@ pub struct Platform {
     notifications: Stored<Notifications>,
     requests: Stored<Rc<RefCell<Requests>>>,
     clipboard: ClipboardService,
+    drops: DropService,
 }
 
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
@@ -377,6 +380,12 @@ impl Platform {
     pub fn notifications(self) -> NotificationService {
         NotificationService
     }
+    pub fn drops(self) -> DropService {
+        self.drops
+    }
+    pub(crate) fn dropped_paths(self, paths: &[PathBuf], at: Option<aqua_core::Point>) {
+        self.drops.deliver_paths(paths, at);
+    }
     pub fn dialogs(self) -> DialogService {
         DialogService(self.requests)
     }
@@ -498,6 +507,10 @@ pub(crate) fn install(
         clipboard: ClipboardService {
             settle: scope.stored(settle.clone()),
             failure: clipboard_failure,
+        },
+        drops: DropService {
+            settle: scope.stored(settle.clone()),
+            receiver: scope.stored(None),
         },
     };
     clipboard::report_failures(settle, set_clipboard_failure);

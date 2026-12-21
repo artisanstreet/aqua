@@ -20,10 +20,12 @@ use crate::{Application, Aqua};
 mod access;
 pub(crate) mod clipboard;
 pub(crate) mod dialogs;
+pub(crate) mod drops;
 mod picker;
 mod prefs;
 mod renderer;
 pub(crate) mod transfer;
+mod uri_list;
 mod viewport;
 mod window;
 
@@ -170,6 +172,7 @@ impl<A: Application + 'static> BrowserApp<A> {
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(clipboard::listeners(&state)?);
+        listeners.extend(drops::listeners(&state)?);
         Ok(Self { state, listeners })
     }
 
@@ -303,6 +306,7 @@ impl PreparedCanvas {
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
         listeners.extend(clipboard::listeners(&state)?);
+        listeners.extend(drops::listeners(&state)?);
         let weak = Rc::downgrade(&state);
         let mut running = state.borrow_mut();
         running.callback = Some(Closure::new(move |_time: f64| {

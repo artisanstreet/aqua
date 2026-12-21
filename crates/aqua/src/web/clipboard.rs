@@ -10,6 +10,7 @@ use wasm_bindgen_futures::JsFuture;
 use web_sys::js_sys::{Array, Object, Promise, Reflect};
 use web_sys::{Event, EventTarget, ImageData};
 
+use super::drops::PageDrop;
 use super::transfer::{describe, BrowserFile, Bytes, ClipboardEvent, Transfer};
 use super::{Listener, State};
 use crate::services::{ClipboardContents, ClipboardFailure, ClipboardOperation};
@@ -366,26 +367,36 @@ fn press<A: Application>(state: &mut State<A>, letter: char) {
     state.input(InputEvent::KeyUp(key));
 }
 
+#[derive(Clone, Copy)]
+enum Origin {
+    Clipboard,
+    Drop,
+}
+
 struct Pasted {
     text: Option<String>,
     html: Option<String>,
-    images: Vec<BrowserFile>,
-    others: usize,
+    files: Vec<BrowserFile>,
+    origin: Origin,
 }
 
 impl Pasted {
     fn of(transfer: &Transfer) -> Result<Self, JsValue> {
-        let (images, others): (Vec<_>, Vec<_>) = transfer
-            .files()
-            .all()
-            .into_iter()
-            .partition(|file| file.mime().starts_with("image/"));
         Ok(Self {
             text: transfer.text(PLAIN)?,
             html: transfer.text(HTML)?,
-            images,
-            others: others.len(),
+            files: transfer.files().all(),
+            origin: Origin::Clipboard,
         })
+    }
+}
+
+fn deliver<A: Application>(state: &mut State<A>, contents: ClipboardContents, origin: Origin) {
+    let previous = with_board(|board| std::mem::replace(&mut board.known, contents));
+    press(state, 'v');
+    match origin {
+        Origin::Clipboard => {}
+        Origin::Drop => with_board(|board| board.known = previous),
     }
 }
 
@@ -394,39 +405,82 @@ fn paste<A: Application + 'static>(
     weak: &std::rc::Weak<RefCell<State<A>>>,
     pasted: Pasted,
 ) {
-    if pasted.others > 0 {
+    let Pasted {
+        text,
+        html,
+        files,
+        origin,
+    } = pasted;
+    let (images, others): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|file| file.mime().starts_with("image/"));
+    if !others.is_empty() {
         report(
             ClipboardOperation::Read,
-            ClipboardError::Unsupported("pasted files other than images"),
+            ClipboardError::Unsupported("files other than images"),
         );
     }
-    let known = ClipboardContents {
-        text: pasted.text,
-        html: pasted.html,
-        image: None,
-    };
-    match pasted.images.into_iter().next() {
-        None => {
-            with_board(|board| board.known = known);
-            press(state, 'v');
-        }
-        Some(file) => {
-            let weak = weak.clone();
-            wasm_bindgen_futures::spawn_local(async move {
-                let image = match decode(&file).await {
-                    Ok(image) => Some(image),
-                    Err(error) => {
-                        report(ClipboardOperation::Read, error);
-                        None
-                    }
-                };
-                with_board(|board| board.known = ClipboardContents { image, ..known });
-                if let Some(state) = weak.upgrade() {
-                    press(&mut state.borrow_mut(), 'v');
-                }
-            });
-        }
+    if images.is_empty() {
+        let contents = ClipboardContents {
+            text,
+            html,
+            image: None,
+        };
+        deliver(state, contents, origin);
+        return;
     }
+    let weak = weak.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let mut contents = ClipboardContents {
+            text,
+            html,
+            image: None,
+        };
+        for file in images {
+            match decode(&file).await {
+                Ok(image) => {
+                    contents.image = Some(image);
+                    if let Some(state) = weak.upgrade() {
+                        deliver(
+                            &mut state.borrow_mut(),
+                            std::mem::take(&mut contents),
+                            origin,
+                        );
+                    }
+                }
+                Err(error) => report(ClipboardOperation::Read, error),
+            }
+        }
+        if let Some(state) = weak.upgrade()
+            && contents.text.is_some()
+        {
+            deliver(&mut state.borrow_mut(), contents, origin);
+        }
+    });
+}
+
+pub(super) fn insert_drop<A: Application + 'static>(
+    state: &mut State<A>,
+    weak: &std::rc::Weak<RefCell<State<A>>>,
+    drop: PageDrop,
+) {
+    let text = drop
+        .text
+        .or_else(|| (!drop.urls.is_empty()).then(|| drop.urls.join("\n")));
+    paste(
+        state,
+        weak,
+        Pasted {
+            text,
+            html: drop.html,
+            files: drop.files,
+            origin: Origin::Drop,
+        },
+    );
+}
+
+pub(super) fn report_read(reason: String) {
+    report(ClipboardOperation::Read, ClipboardError::Os(reason));
 }
 
 pub(super) fn listeners<A: Application + 'static>(

@@ -85,7 +85,7 @@ mod system {
 
     use super::{
         Contents, DialogService, FileDialogError, Folder, Opened, PickedFile, PickedFolder,
-        SaveOutcome, Saved, Selection,
+        SaveOutcome, Saved, Selection, Settle,
     };
 
     #[derive(Clone)]
@@ -94,6 +94,19 @@ mod system {
     impl Handle {
         pub(super) fn path(&self) -> Option<&Path> {
             Some(&self.0)
+        }
+    }
+
+    impl PickedFile {
+        pub(in crate::services) fn at_path(path: PathBuf, settle: Settle) -> Self {
+            Self {
+                name: path.file_name().map_or_else(
+                    || path.to_string_lossy().into_owned(),
+                    |name| name.to_string_lossy().into_owned(),
+                ),
+                handle: Handle(path),
+                settle,
+            }
         }
     }
 
@@ -114,14 +127,7 @@ mod system {
 
     pub(super) fn open(service: DialogService, spec: DialogSpec, callback: Opened) {
         let settle = service.settle();
-        let picked = move |path: PathBuf| PickedFile {
-            name: path.file_name().map_or_else(
-                || path.to_string_lossy().into_owned(),
-                |name| name.to_string_lossy().into_owned(),
-            ),
-            handle: Handle(path),
-            settle: settle.clone(),
-        };
+        let picked = move |path: PathBuf| PickedFile::at_path(path, settle.clone());
         paths(
             service,
             spec,
@@ -187,7 +193,7 @@ mod system {
 
     use super::{
         Contents, DialogService, FileDialogError, Folder, Opened, PickedFile, PickedFolder, Saved,
-        Selection,
+        Selection, Settle,
     };
     use crate::web::dialogs as page;
     use crate::web::transfer::{describe, BrowserFile};
@@ -198,6 +204,16 @@ mod system {
     impl Handle {
         pub(super) fn path(&self) -> Option<&Path> {
             None
+        }
+    }
+
+    impl PickedFile {
+        pub(in crate::services) fn in_browser(file: BrowserFile, settle: Settle) -> Self {
+            Self {
+                name: file.name(),
+                handle: Handle(file),
+                settle,
+            }
         }
     }
 
@@ -232,11 +248,7 @@ mod system {
                 .map(|files| {
                     files
                         .into_iter()
-                        .map(|file| PickedFile {
-                            name: file.name(),
-                            handle: Handle(file),
-                            settle: settle.clone(),
-                        })
+                        .map(|file| PickedFile::in_browser(file, settle.clone()))
                         .collect()
                 })
                 .map_err(|error| FileDialogError::Native(describe(&error)));

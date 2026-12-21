@@ -185,7 +185,7 @@ pub mod platform {
     pub use crate::native::platform::shell::{device, passkeys, web_sign_in};
     pub use crate::services::{
         Capability, CapabilityError, ClipboardContents, ClipboardFailure, ClipboardOperation,
-        ClipboardService, DialogService, FileDialog, FileDialogError, NotificationService,
+        ClipboardService, DialogService, DropService, Dropped, FileDialog, FileDialogError, NotificationService,
         PickedFile, PickedFolder, Platform, Preferences, SaveOutcome,
     };
     pub use aqua_protocol::prefs::{

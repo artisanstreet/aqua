@@ -11,13 +11,16 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod cases {
     use super::support::{self, case, inputs, script, stage, Case};
-    use aqua_core::{InputEvent, PointerButton, ScrollDelta};
-    use aqua_shell_appkit::testing::inject::{self, Button, Motion, Wheel};
+    use aqua_core::{
+        Gesture, InputEvent, Phase, PointerButton, PointerKind, ScrollDelta, ScrollPhase,
+    };
+    use aqua_shell_appkit::testing::inject::{self, Button, Motion, Stylus, Trackpad, Wheel};
     use aqua_shell_appkit::testing::post;
     use aqua_shell_appkit::{ShellEvent, Window};
+    use objc2_app_kit::NSEventPhase;
     use std::time::Duration;
 
-    pub const ALL: [Case; 5] = [
+    pub const ALL: [Case; 8] = [
         case("one_wheel_notch_scrolls_sixteen_units", wheel_notch),
         case(
             "trackpad_deltas_pass_through_in_points_including_momentum",
@@ -29,6 +32,15 @@ mod cases {
             positions,
         ),
         case("entering_and_leaving_the_view_reports_pointer_edges", edges),
+        case(
+            "lifting_the_fingers_ends_the_scroll_before_momentum",
+            scroll_phases,
+        ),
+        case(
+            "pinching_and_rotating_report_gestures_with_phases",
+            gestures,
+        ),
+        case("a_stylus_reports_pressure_tilt_and_twist", stylus),
     ];
 
     const LIMIT: Duration = Duration::from_secs(20);
@@ -304,5 +316,170 @@ mod cases {
             .position(|(_, event, _)| *event == ShellEvent::PointerLeft)
             .expect("left");
         assert!(entered < left);
+    }
+
+    fn scroll_phases() {
+        if !support::appkit() {
+            return;
+        }
+        let window = window("phases");
+        let at = (60.0, 60.0);
+        let pixels = |momentum| Wheel::Pixels {
+            dx: 0,
+            dy: -9,
+            momentum,
+        };
+        let log = script(
+            LIMIT,
+            vec![
+                shown(),
+                stage(
+                    "swipe",
+                    move || {
+                        inject::scroll(window, at, pixels(false));
+                        inject::scroll(window, at, Wheel::ContactEnded);
+                        inject::scroll(window, at, pixels(true));
+                        inject::scroll(window, at, Wheel::Lines { dx: 0, dy: 1 });
+                    },
+                    scroll_count(4),
+                ),
+            ],
+        );
+        let phases: Vec<ScrollPhase> = inputs(&log)
+            .into_iter()
+            .filter_map(|input| match input {
+                InputEvent::Scroll { phase, .. } => Some(phase),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            phases,
+            [
+                ScrollPhase::Contact(Phase::Changed),
+                ScrollPhase::Contact(Phase::Ended),
+                ScrollPhase::Momentum(Phase::Changed),
+                ScrollPhase::NotReported,
+            ]
+        );
+    }
+
+    fn gestures() {
+        if !support::appkit() {
+            return;
+        }
+        let window = window("gestures");
+        let at = (100.0, 80.0);
+        let log = script(
+            LIMIT,
+            vec![
+                shown(),
+                stage(
+                    "pinch and rotate",
+                    move || {
+                        for (gesture, phase) in [
+                            (Trackpad::Magnify(0.0), NSEventPhase::Began),
+                            (Trackpad::Magnify(0.25), NSEventPhase::Changed),
+                            (Trackpad::Magnify(0.0), NSEventPhase::Ended),
+                            (Trackpad::Rotate(90.0), NSEventPhase::Changed),
+                            (Trackpad::Rotate(0.0), NSEventPhase::Cancelled),
+                        ] {
+                            inject::gesture(window, at, gesture, phase);
+                        }
+                    },
+                    |cx| {
+                        cx.count(|event| {
+                            matches!(event, ShellEvent::Input(InputEvent::Gesture { .. }))
+                        }) >= 5
+                    },
+                ),
+            ],
+        );
+        let seen: Vec<(Phase, Gesture)> = inputs(&log)
+            .into_iter()
+            .filter_map(|input| match input {
+                InputEvent::Gesture { phase, gesture, .. } => Some((phase, gesture)),
+                _ => None,
+            })
+            .collect();
+        let quarter_turn = std::f32::consts::FRAC_PI_2;
+        assert_eq!(
+            seen,
+            [
+                (Phase::Began, Gesture::Magnify { ratio: 1.0 }),
+                (Phase::Changed, Gesture::Magnify { ratio: 1.25 }),
+                (Phase::Ended, Gesture::Magnify { ratio: 1.0 }),
+                (
+                    Phase::Changed,
+                    Gesture::Rotate {
+                        clockwise_radians: -quarter_turn
+                    }
+                ),
+                (
+                    Phase::Cancelled,
+                    Gesture::Rotate {
+                        clockwise_radians: 0.0
+                    }
+                ),
+            ]
+        );
+    }
+
+    fn stylus() {
+        if !support::appkit() {
+            return;
+        }
+        let window = window("stylus");
+        let log = script(
+            LIMIT,
+            vec![
+                shown(),
+                stage(
+                    "press",
+                    move || {
+                        inject::stylus_down(
+                            window,
+                            (50.0, 50.0),
+                            Stylus {
+                                pressure: 0.5,
+                                tilt: (0.5, 0.25),
+                                rotation_degrees: 30.0,
+                            },
+                        );
+                        inject::mouse(window, Button::Left, Motion::Down, (50.0, 50.0));
+                    },
+                    |cx| {
+                        cx.count(|event| {
+                            matches!(event, ShellEvent::Input(InputEvent::PointerDown(..)))
+                        }) >= 2
+                    },
+                ),
+            ],
+        );
+        let presses: Vec<_> = inputs(&log)
+            .into_iter()
+            .filter_map(|input| match input {
+                InputEvent::PointerDown(pointer, _) => Some(pointer),
+                _ => None,
+            })
+            .collect();
+        let pen = presses[0].detail;
+        let near = |value: Option<f32>, wanted: f32| {
+            value.is_some_and(|value| (value - wanted).abs() < 0.5)
+        };
+        assert_eq!(presses[0].kind, PointerKind::Pen);
+        assert!(
+            pen.pressure
+                .reported()
+                .is_some_and(|pressure| (pressure.get() - 0.5).abs() < 0.01)
+                && near(pen.tilt.reported().map(|tilt| tilt.x_degrees()), 45.0)
+                && near(pen.tilt.reported().map(|tilt| tilt.y_degrees()), -22.5)
+                && near(
+                    pen.twist.reported().map(|twist| twist.clockwise_degrees()),
+                    30.0
+                ),
+            "{pen:?}"
+        );
+        assert_eq!(presses[1].kind, PointerKind::Mouse);
+        assert_eq!(presses[1].detail.pressure.reported(), None);
     }
 }

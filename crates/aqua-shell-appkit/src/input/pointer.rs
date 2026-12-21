@@ -1,9 +1,15 @@
 use crate::looping::emit;
+use crate::model::pen::{describe, TabletPoint, Tool};
 use crate::view::AquaView;
-use aqua_core::{InputEvent, Point, PointerDetail, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerEvent};
 use aqua_shell::input::{button, PointerButtonSource};
 use aqua_shell::ShellEvent;
-use objc2_app_kit::{NSEvent, NSEventType};
+use objc2_app_kit::{NSEvent, NSEventSubtype, NSEventType, NSPointingDeviceType};
+use std::cell::Cell;
+
+thread_local! {
+    static TOOL: Cell<Tool> = const { Cell::new(Tool::Pen) };
+}
 
 pub(crate) fn location(view: &AquaView, event: &NSEvent) -> Point {
     let in_window = match (
@@ -32,13 +38,51 @@ fn source(event: &NSEvent) -> PointerButtonSource {
     }
 }
 
+fn carries_mouse_subtype(event: &NSEvent) -> bool {
+    matches!(
+        event.r#type(),
+        NSEventType::LeftMouseDown
+            | NSEventType::LeftMouseUp
+            | NSEventType::LeftMouseDragged
+            | NSEventType::RightMouseDown
+            | NSEventType::RightMouseUp
+            | NSEventType::RightMouseDragged
+            | NSEventType::OtherMouseDown
+            | NSEventType::OtherMouseUp
+            | NSEventType::OtherMouseDragged
+            | NSEventType::MouseMoved
+    )
+}
+
+fn tablet_point(event: &NSEvent) -> Option<TabletPoint> {
+    let reported = carries_mouse_subtype(event) && event.subtype() == NSEventSubtype::TabletPoint;
+    reported.then(|| {
+        let tilt = event.tilt();
+        TabletPoint {
+            pressure: event.pressure(),
+            tangential_pressure: event.tangentialPressure(),
+            tilt: (tilt.x, tilt.y),
+            rotation_degrees: event.rotation(),
+        }
+    })
+}
+
+pub(crate) fn proximity(event: &NSEvent) {
+    let tool = match event.pointingDeviceType() {
+        NSPointingDeviceType::Cursor => Tool::Puck,
+        _ => Tool::Pen,
+    };
+    TOOL.set(tool);
+}
+
 fn pointer(view: &AquaView, event: &NSEvent, buttons: u8) -> PointerEvent {
+    let (kind, detail) = describe(TOOL.get(), tablet_point(event));
     PointerEvent {
         contact: 0,
-        kind: PointerKind::Mouse,
+        kind,
         position: location(view, event),
         buttons,
-        detail: PointerDetail::NOT_REPORTED,
+        detail,
     }
 }
 

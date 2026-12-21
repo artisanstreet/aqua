@@ -1,4 +1,4 @@
-use crate::input::{keyboard, pointer, scroll, text};
+use crate::input::{gesture, keyboard, pointer, scroll, text};
 use crate::menu::Standard;
 use crate::model::keys::Interpretation;
 use aqua_protocol::WindowId;
@@ -202,7 +202,21 @@ define_class!(
         }
 
         #[unsafe(method(magnifyWithEvent:))]
-        fn magnify(&self, _event: &NSEvent) {}
+        fn magnify(&self, event: &NSEvent) {
+            gesture::magnified(self, event);
+            crate::looping::callback_done();
+        }
+
+        #[unsafe(method(rotateWithEvent:))]
+        fn rotate(&self, event: &NSEvent) {
+            gesture::rotated(self, event);
+            crate::looping::callback_done();
+        }
+
+        #[unsafe(method(tabletProximity:))]
+        fn tablet_proximity(&self, event: &NSEvent) {
+            pointer::proximity(event);
+        }
 
         #[unsafe(method_id(accessibilityChildren))]
         fn accessibility_children(&self) -> Option<Retained<AnyObject>> {

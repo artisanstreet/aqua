@@ -1,4 +1,5 @@
-use aqua_core::ScrollDelta;
+use crate::model::gesture::NativePhase;
+use aqua_core::{Phase, ScrollDelta, ScrollPhase};
 use aqua_shell::input::WHEEL_NOTCH;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -26,4 +27,30 @@ pub fn delta(wheel: Wheel) -> Option<ScrollDelta> {
         },
     };
     (!delta.is_zero()).then_some(delta)
+}
+
+pub fn phase(contact: NativePhase, momentum: NativePhase) -> ScrollPhase {
+    match (contact, momentum) {
+        (_, NativePhase::Active(phase)) => ScrollPhase::Momentum(phase),
+        (NativePhase::Active(phase), _) => ScrollPhase::Contact(phase),
+        (
+            NativePhase::Absent | NativePhase::Resting,
+            NativePhase::Absent | NativePhase::Resting,
+        ) => ScrollPhase::NotReported,
+    }
+}
+
+pub fn scrolled(wheel: Wheel, phase: ScrollPhase) -> Option<ScrollDelta> {
+    match (delta(wheel), phase) {
+        (Some(delta), _) => Some(delta),
+        (
+            None,
+            ScrollPhase::NotReported
+            | ScrollPhase::Contact(Phase::Changed)
+            | ScrollPhase::Momentum(Phase::Changed),
+        ) => None,
+        (None, ScrollPhase::Contact(_) | ScrollPhase::Momentum(_)) => {
+            Some(ScrollDelta::Pixels { x: 0.0, y: 0.0 })
+        }
+    }
 }

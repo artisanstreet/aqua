@@ -162,11 +162,33 @@ fn unicode_words_keep_script_boundaries_and_combining_sequences() {
 fn word_drag_omits_initial_windows_trailing_spaces() {
     let text = "one   two...three\nfour";
     let unit = SelectionUnit::Word;
-    assert_eq!(unit.range_at(text, 1), 0..6);
-    assert_eq!(unit.drag_range_at(text, 7), 6..9);
-    assert_eq!(unit.drag_range_at(text, 13), 12..17);
-    assert_eq!(unit.drag_range_at(text, 10), 10..11);
-    assert_eq!(unit.range_at(text, 17), 12..17);
+    let skip = WordBehavior::SkipSpaces;
+    assert_eq!(unit.range_at(text, 1, skip), 0..6);
+    assert_eq!(unit.drag_range_at(text, 7, skip), 6..9);
+    assert_eq!(unit.drag_range_at(text, 13, skip), 12..17);
+    assert_eq!(unit.drag_range_at(text, 10, skip), 10..11);
+    assert_eq!(unit.range_at(text, 17, skip), 12..17);
+}
+
+#[test]
+fn mac_word_selection_stops_before_trailing_spaces() {
+    let text = "one   two";
+    assert_eq!(
+        SelectionUnit::Word.range_at(text, 1, WordBehavior::StopAtWordEnd),
+        0..3
+    );
+    let boundaries = WordBoundaries::new(text);
+    assert_eq!(
+        boundaries.selection_range(
+            SelectionUnit::Word,
+            text,
+            1,
+            false,
+            WordBehavior::StopAtWordEnd
+        ),
+        0..3
+    );
+    assert_eq!(boundaries.next_start(text, 0), 6);
 }
 
 #[test]
@@ -188,7 +210,7 @@ fn dictionary_word_units_cover_thai_japanese_and_chinese() {
             assert_eq!(boundaries.previous(&text, end), offset);
             assert_eq!(word_range_at(&text, offset), offset..end);
             assert_eq!(
-                SelectionUnit::Word.drag_range_at(&text, offset),
+                SelectionUnit::Word.drag_range_at(&text, offset, WordBehavior::SkipSpaces),
                 offset..end
             );
             offset = end;

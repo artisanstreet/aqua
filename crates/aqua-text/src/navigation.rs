@@ -18,11 +18,6 @@ pub enum WordBehavior {
 
 impl WordBehavior {
     #[must_use]
-    pub const fn platform() -> Self {
-        Self::SkipSpaces
-    }
-
-    #[must_use]
     pub const fn for_conventions(conventions: aqua_core::EditingConventions) -> Self {
         match conventions {
             aqua_core::EditingConventions::Mac => Self::StopAtWordEnd,
@@ -130,19 +125,20 @@ impl WordBoundaries {
         text: &str,
         offset: usize,
         dragging: bool,
+        behavior: WordBehavior,
     ) -> Range<usize> {
         if unit != SelectionUnit::Word {
             return if dragging {
-                unit.drag_range_at(text, offset)
+                unit.drag_range_at(text, offset, behavior)
             } else {
-                unit.range_at(text, offset)
+                unit.range_at(text, offset, behavior)
             };
         }
         let word = self.range_at(text, offset);
         if dragging || word.is_empty() {
             word
         } else {
-            word.start..skip_whitespace(text, word.end, WordBehavior::platform())
+            word.start..skip_whitespace(text, word.end, behavior)
         }
     }
 
@@ -154,6 +150,9 @@ impl WordBoundaries {
     }
     pub fn previous(&self, text: &str, offset: usize) -> usize {
         previous_with_breaks(text, offset, &self.0)
+    }
+    pub fn next_start(&self, text: &str, offset: usize) -> usize {
+        next_with_breaks(text, offset, WordBehavior::SkipSpaces, &self.0)
     }
 }
 
@@ -288,11 +287,11 @@ impl SelectionUnit {
     }
 
     #[must_use]
-    pub fn range_at(self, text: &str, offset: usize) -> Range<usize> {
+    pub fn range_at(self, text: &str, offset: usize, behavior: WordBehavior) -> Range<usize> {
         match self {
             Self::Character => offset..offset,
             Self::Word => {
-                let word = double_click_range(text, offset, WordBehavior::platform());
+                let word = double_click_range(text, offset, behavior);
                 if word.is_empty() {
                     offset..offset
                 } else {
@@ -304,7 +303,7 @@ impl SelectionUnit {
     }
 
     #[must_use]
-    pub fn drag_range_at(self, text: &str, offset: usize) -> Range<usize> {
+    pub fn drag_range_at(self, text: &str, offset: usize, behavior: WordBehavior) -> Range<usize> {
         match self {
             Self::Word => {
                 let word = word_range_at(text, offset);
@@ -314,7 +313,7 @@ impl SelectionUnit {
                     word
                 }
             }
-            Self::Character | Self::Paragraph => self.range_at(text, offset),
+            Self::Character | Self::Paragraph => self.range_at(text, offset, behavior),
         }
     }
 }

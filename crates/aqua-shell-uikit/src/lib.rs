@@ -6,6 +6,9 @@ pub use aqua_shell::{
 };
 
 pub mod model;
+mod unsupported;
+
+pub use unsupported::Unsupported;
 
 #[cfg(target_os = "ios")]
 pub mod badge;

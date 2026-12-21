@@ -12,7 +12,7 @@ use objc2::rc::Retained;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSString};
 use objc2_quartz_core::CAMetalLayer;
-use objc2_ui_kit::{UIScreen, UITextInputDelegate};
+use objc2_ui_kit::{UIDevice, UIScreen, UITextInputDelegate};
 
 use crate::access::AccessHooks;
 use crate::controller::AquaViewController;
@@ -28,7 +28,7 @@ pub struct Window {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Monitor {
-    pub name: String,
+    pub name: Option<String>,
     pub bounds: (i32, i32, i32, i32),
     pub work_area: (i32, i32, i32, i32),
     pub scale: f64,
@@ -48,6 +48,25 @@ fn screen() -> Retained<UIScreen> {
         Some(connected) => connected.scene.screen(),
         None => UIScreen::mainScreen(marker()),
     }
+}
+
+fn screen_of(id: WindowId) -> Retained<UIScreen> {
+    state::window(id, |window| {
+        window
+            .native
+            .as_ref()
+            .and_then(|native| native.windowScene())
+    })
+    .flatten()
+    .map_or_else(screen, |scene| scene.screen())
+}
+
+#[expect(
+    deprecated,
+    reason = "the main screen is the only way UIKit names the device's own display"
+)]
+fn built_in(screen: &UIScreen) -> bool {
+    *screen == *UIScreen::mainScreen(marker())
 }
 
 fn refresh_of(screen: &UIScreen) -> Option<Duration> {
@@ -73,7 +92,7 @@ pub(crate) fn refresh_metrics(id: WindowId) {
     }) else {
         return;
     };
-    let screen = screen();
+    let screen = screen_of(id);
     let scale = screen.nativeScale();
     let size = view.bounds().size;
     let physical = physical(size, scale);
@@ -171,12 +190,16 @@ impl Window {
     }
 
     pub fn monitor(self) -> Option<Monitor> {
-        let screen = screen();
+        let screen = screen_of(self.id);
         let scale = screen.nativeScale();
         let (width, height) = physical(screen.bounds().size, scale);
         let bounds = (0, 0, width as i32, height as i32);
+        let name = built_in(&screen).then(|| {
+            let model = UIDevice::currentDevice(marker()).model();
+            format!("{model} display")
+        });
         Some(Monitor {
-            name: "Built-in display".into(),
+            name,
             bounds,
             work_area: bounds,
             scale,
@@ -185,7 +208,7 @@ impl Window {
     }
 
     pub fn refresh_interval(self) -> Option<Duration> {
-        refresh_of(&screen())
+        refresh_of(&screen_of(self.id))
     }
 
     pub fn click_settings(self) -> ClickSettings {

@@ -2,13 +2,15 @@ use aqua_protocol::WindowId;
 use aqua_shell::ShellEvent;
 use aqua_shell_apple::looping::{callback_done, emit};
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, MainThreadOnly};
 use objc2_foundation::{
     MainThreadMarker, NSObjectProtocol, NSSet, NSUserActivity, NSUserActivityTypeBrowsingWeb,
 };
 use objc2_ui_kit::{
-    UIOpenURLContext, UIResponder, UIScene, UISceneConnectionOptions, UISceneDelegate,
-    UISceneSession, UIUserInterfaceStyle, UIWindow, UIWindowScene, UIWindowSceneDelegate,
+    UICoordinateSpace, UIInterfaceOrientation, UIOpenURLContext, UIResponder, UIScene,
+    UISceneConnectionOptions, UISceneDelegate, UISceneSession, UITraitCollection,
+    UIUserInterfaceStyle, UIWindow, UIWindowScene, UIWindowSceneDelegate,
 };
 use objc2_user_notifications::UNNotificationResponse;
 
@@ -22,7 +24,22 @@ define_class!(
 
     unsafe impl NSObjectProtocol for SceneDelegate {}
 
-    unsafe impl UIWindowSceneDelegate for SceneDelegate {}
+    unsafe impl UIWindowSceneDelegate for SceneDelegate {
+        #[unsafe(method(windowScene:didUpdateCoordinateSpace:interfaceOrientation:traitCollection:))]
+        fn coordinates_changed(
+            &self,
+            _scene: &UIWindowScene,
+            _space: &ProtocolObject<dyn UICoordinateSpace>,
+            _orientation: UIInterfaceOrientation,
+            _traits: &UITraitCollection,
+        ) {
+            for id in state::window_ids() {
+                crate::window::refresh_metrics(id);
+                emit(id, ShellEvent::DisplayChanged);
+            }
+            callback_done();
+        }
+    }
 
     unsafe impl UISceneDelegate for SceneDelegate {
         #[unsafe(method(scene:willConnectToSession:options:))]
@@ -95,6 +112,7 @@ define_class!(
 
         #[unsafe(method(sceneWillResignActive:))]
         fn will_resign_active(&self, _scene: &UIScene) {
+            crate::input::keyboard::released_all(&state::window_ids());
             focused(false);
         }
 

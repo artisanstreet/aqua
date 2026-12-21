@@ -3,7 +3,7 @@ use aqua_core::{ClickSettings, CursorIcon, Rect};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowRequest};
-use aqua_shell_uikit::Window;
+use aqua_shell_uikit::{Unsupported, Window};
 use aqua_transport::Inspector;
 
 use crate::native_window::NativeWindow;
@@ -93,7 +93,7 @@ impl NativeWindow for UiKitWindow {
 
     fn display(&self) -> Option<DisplayInfo> {
         self.window.monitor().map(|monitor| DisplayInfo {
-            name: Some(monitor.name),
+            name: monitor.name,
             physical_bounds: rect_of(monitor.bounds),
             physical_work_area: rect_of(monitor.work_area),
             scale_factor: monitor.scale,
@@ -111,9 +111,13 @@ impl NativeWindow for UiKitWindow {
 
     fn unsupported(&self, request: &WindowRequest) -> Option<&'static str> {
         match request {
-            WindowRequest::SetInnerSize(..)
-            | WindowRequest::SetMinimized(..)
-            | WindowRequest::SetMaximized(..) => Some("an iOS app fills the screen"),
+            WindowRequest::SetInnerSize(..) => Some(Unsupported::Size.reason()),
+            WindowRequest::SetMinimized(..) => Some(Unsupported::Minimize.reason()),
+            WindowRequest::SetMaximized(..) => Some(Unsupported::Maximize.reason()),
+            WindowRequest::SetOuterPosition(..) | WindowRequest::Center(_) => {
+                Some(Unsupported::Position.reason())
+            }
+            WindowRequest::Activate(_) => Some(Unsupported::Activation.reason()),
             _ => None,
         }
     }

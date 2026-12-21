@@ -194,6 +194,14 @@ pub fn opted_out_of_app_nap() -> bool {
     crate::nap::opted_out()
 }
 
+pub fn cursor_image(icon: aqua_core::CursorIcon) -> Vec<u8> {
+    crate::cursor::native(icon)
+        .image()
+        .TIFFRepresentation()
+        .expect("a system cursor has an image")
+        .to_vec()
+}
+
 pub fn track_events_for(duration: std::time::Duration) {
     let mtm = MainThreadMarker::new().expect("tests drive AppKit from the main thread");
     let app = crate::app::shared(mtm);

@@ -950,6 +950,38 @@ fn a_fullscreen_window_covers_its_monitor_again_after_display_and_dpi_changes() 
 }
 
 #[test]
+fn creation_respects_the_client_bounds_before_any_resize_request() {
+    use aqua_shell_win32::Chrome;
+    for chrome in [Chrome::Native, Chrome::Custom] {
+        for (requested, expected) in [
+            ((740.0, 510.0), (420.0, 320.0)),
+            ((240.0, 190.0), (300.0, 230.0)),
+            ((360.0, 270.0), (360.0, 270.0)),
+        ] {
+            let window = Window::create(&WindowOptions {
+                chrome,
+                logical_size: requested,
+                min_logical_size: Some((300.0, 230.0)),
+                max_logical_size: Some((420.0, 320.0)),
+                ..hidden()
+            })
+            .expect("window");
+            let scale = window.scale();
+            let actual = window.inner_size();
+            window.destroy();
+            assert_eq!(
+                actual,
+                (
+                    (expected.0 * scale).round() as u32,
+                    (expected.1 * scale).round() as u32
+                ),
+                "{chrome:?} requested {requested:?} at scale {scale}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_maximum_size_stops_the_window_growing_past_it() {
     let log: Log = Default::default();
     let window = Window::create(&shown()).expect("window");

@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 mod support;
 
@@ -54,16 +54,32 @@ fn run(mut backend: OffscreenBackend, tolerance: Tolerance) {
     support::assert_clean(&backend);
 }
 
+#[cfg(target_os = "macos")]
+fn check(format: SurfaceFormat, tolerance: Tolerance) {
+    if let Some(backend) = support::open(format).and_then(support::compiling) {
+        run(backend, tolerance);
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn check(format: SurfaceFormat, tolerance: Tolerance) {
+    use aqua_gpu_metal::scene::{OffscreenOptions, ShaderCompiler};
+
+    let backend = OffscreenBackend::new(OffscreenOptions {
+        format,
+        compiler: ShaderCompiler::Disabled,
+        ..OffscreenOptions::default()
+    })
+    .expect("the iOS conformance suite requires a Metal device");
+    run(backend, tolerance);
+}
+
 #[test]
 fn a_float_surface_matches_the_reference() {
-    if let Some(backend) = support::open(SurfaceFormat::Rgba16Float).and_then(support::compiling) {
-        run(backend, Tolerance::default());
-    }
+    check(SurfaceFormat::Rgba16Float, Tolerance::default());
 }
 
 #[test]
 fn an_eight_bit_surface_matches_the_reference() {
-    if let Some(backend) = support::open(SurfaceFormat::Bgra8Unorm).and_then(support::compiling) {
-        run(backend, EIGHT_BIT);
-    }
+    check(SurfaceFormat::Bgra8Unorm, EIGHT_BIT);
 }

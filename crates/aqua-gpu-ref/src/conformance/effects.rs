@@ -74,6 +74,13 @@ fn invert_spec(amount: f32) -> CustomPassSpec {
         name: INVERT.into(),
         hlsl: INVERT_HLSL.into(),
         entry: "invert".into(),
+        #[cfg(target_os = "ios")]
+        compiled: Some(aqua_graph::CompiledShader {
+            entry: "invert",
+            msl: include_str!("invert.metal"),
+            ..aqua_graph::CompiledShader::default()
+        }),
+        #[cfg(not(target_os = "ios"))]
         compiled: None,
         bounds: STANDARD.bounds(),
         params: vec![amount],

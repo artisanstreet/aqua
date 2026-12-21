@@ -73,6 +73,7 @@ impl Observer {
                         y: by.y / scale,
                     },
                     phase,
+                    source: aqua_core::ScrollSource::Fingers,
                 },
                 Motion::Gesture { gesture, phase } => InputEvent::Gesture { at, phase, gesture },
             };

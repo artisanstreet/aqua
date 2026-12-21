@@ -228,6 +228,13 @@ pub enum TouchTarget {
     Text,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrollSource {
+    Wheel,
+    Fingers,
+    Touch,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ScrollDelta {
     Pixels { x: f32, y: f32 },
@@ -361,6 +368,7 @@ pub enum InputEvent {
     Scroll {
         at: Point,
         delta: ScrollDelta,
+        source: ScrollSource,
         phase: ScrollPhase,
     },
     Gesture {

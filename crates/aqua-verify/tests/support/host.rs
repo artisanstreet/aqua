@@ -205,6 +205,7 @@ impl Host {
             at: Point::new(300.0, 200.0),
             delta: ScrollDelta::Pixels { x: 0.0, y },
             phase: aqua_core::ScrollPhase::NotReported,
+            source: aqua_core::ScrollSource::Wheel,
         });
     }
 

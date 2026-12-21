@@ -73,6 +73,7 @@ fn keyed_runtime_access_reports_real_follow_state() {
         at: Point::new(10.0, 10.0),
         delta: ScrollDelta::Pixels { x: 0.0, y: -40.0 },
         phase: aqua_core::ScrollPhase::NotReported,
+        source: aqua_core::ScrollSource::Wheel,
     });
     assert_eq!(
         app.collection_follow_state("list"),

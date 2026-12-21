@@ -1,5 +1,6 @@
 use aqua_core::{
     InputEvent, Point, PointerDetail, PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
+    ScrollSource,
 };
 use aqua_shell::ShellEvent;
 use aqua_shell_apple::looping::emit;
@@ -43,6 +44,7 @@ pub(crate) fn scrolled(view: &AquaView, recognizer: &UIPanGestureRecognizer) {
                 y: -moved.y as f32,
             },
             phase: ScrollPhase::NotReported,
+            source: ScrollSource::Fingers,
         }),
     );
 }

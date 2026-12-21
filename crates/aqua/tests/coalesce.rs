@@ -1,6 +1,7 @@
 use aqua::coalesce::{merge, Coalescible, Held, Merge};
 use aqua_core::{
     InputEvent, Phase, Point, PointerDetail, PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
+    ScrollSource,
 };
 use aqua_protocol::AquaWindowId;
 
@@ -9,12 +10,23 @@ fn window(raw: u64) -> AquaWindowId {
 }
 
 fn scrolled(window_raw: u64, x: f32, delta: ScrollDelta, phase: ScrollPhase) -> Held {
+    scroll_from(ScrollSource::Wheel, window_raw, x, delta, phase)
+}
+
+fn scroll_from(
+    source: ScrollSource,
+    window_raw: u64,
+    x: f32,
+    delta: ScrollDelta,
+    phase: ScrollPhase,
+) -> Held {
     Held {
         window: window(window_raw),
         input: Coalescible::Scroll {
             at: Point::new(x, 5.0),
             delta,
             phase,
+            source,
         },
     }
 }
@@ -102,6 +114,19 @@ fn scrolls_in_different_windows_are_delivered_in_order() {
     let first = scroll(1, 0.0, 0.0, 16.0);
     let second = scroll(2, 0.0, 0.0, 16.0);
     assert_eq!(merge(first, second), Merge::Split(first, second));
+}
+
+#[test]
+fn scrolls_from_different_devices_are_delivered_in_order() {
+    let wheel = scroll(1, 0.0, 0.0, 16.0);
+    let fingers = scroll_from(
+        ScrollSource::Fingers,
+        1,
+        0.0,
+        ScrollDelta::Pixels { x: 0.0, y: 3.0 },
+        ScrollPhase::NotReported,
+    );
+    assert_eq!(merge(wheel, fingers), Merge::Split(wheel, fingers));
 }
 
 #[test]

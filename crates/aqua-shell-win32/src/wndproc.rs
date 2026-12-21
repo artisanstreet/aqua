@@ -859,9 +859,10 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
                 WM_MOUSEWHEEL => WheelAxis::Vertical,
                 _ => WheelAxis::Horizontal,
             };
+            let device = wheel_device();
             let delta = input::wheel_scroll(&WheelMessage {
                 axis,
-                device: wheel_device(),
+                device,
                 raw_delta: input::wheel_delta(wparam.0),
                 step: wheel_step(axis),
                 page: page_length(hwnd, raw, axis),
@@ -874,6 +875,10 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
                         at,
                         delta,
                         phase: aqua_core::ScrollPhase::NotReported,
+                        source: match device {
+                            WheelDevice::Touchpad => aqua_core::ScrollSource::Fingers,
+                            WheelDevice::Wheel => aqua_core::ScrollSource::Wheel,
+                        },
                     },
                 );
             }

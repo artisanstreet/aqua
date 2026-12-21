@@ -179,6 +179,9 @@ impl UiApp {
         match built {
             Ok(mut runtime) => {
                 runtime.set_editing_conventions(self.root.runtime.editing_conventions());
+                runtime
+                    .tree_mut()
+                    .set_scroll_physics(self.root.runtime.tree().scroll_physics());
                 runtime.set_text_scale(self.root.runtime.text_scale());
                 runtime
                     .tree_mut()
@@ -452,6 +455,12 @@ impl Application for UiApp {
             .for_each(|slot| slot.runtime.set_editing_conventions(conventions));
     }
 
+    fn on_scroll_physics(&mut self, physics: aqua_ui::scroll_gesture::ScrollPhysics) {
+        for slot in std::iter::once(&mut self.root).chain(self.extra.values_mut()) {
+            slot.runtime.tree_mut().set_scroll_physics(physics);
+        }
+    }
+
     fn on_click_settings(&mut self, settings: aqua_core::ClickSettings) {
         self.root.runtime.set_click_settings(settings);
         self.extra
@@ -600,7 +609,9 @@ impl Aqua {
         app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
-        app.set_frame_stats(crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
+        app.set_frame_stats(
+            crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"),
+        );
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
         opening.into_iter().for_each(|spec| {
@@ -614,7 +625,9 @@ impl Aqua {
         app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
-        app.set_frame_stats(crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
+        app.set_frame_stats(
+            crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"),
+        );
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
         self.run(app)

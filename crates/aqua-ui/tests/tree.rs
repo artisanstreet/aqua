@@ -626,3 +626,47 @@ fn committed_bounds_do_not_survive_cache_reset_or_slot_reuse() {
     assert_eq!(tree.rect(old), None);
     assert_eq!(tree.rect(new).unwrap().w, 25.0);
 }
+
+#[test]
+fn a_scrolled_plain_scroller_keeps_its_visible_content_still_when_content_above_grows() {
+    use aqua_core::Point;
+    use aqua_ui::style::{Axis, Length};
+    use aqua_ui::tree::{BoxContent, ScrollContent};
+    let block = |height: f32| LayoutStyle {
+        width: Length::Px(200.0),
+        height: Length::Px(height),
+        flex_shrink: 0.0,
+        ..Default::default()
+    };
+    let mut tree = UiTree::new();
+    let mut spec = NodeSpec::new(
+        NodeKind::Scroll(ScrollContent::default()),
+        LayoutStyle {
+            axis: Axis::Column,
+            width: Length::Px(200.0),
+            height: Length::Px(100.0),
+            ..Default::default()
+        },
+    );
+    for _ in 0..4 {
+        spec = spec.child(NodeSpec::new(
+            NodeKind::Box(BoxContent::default()),
+            block(100.0),
+        ));
+    }
+    let scroll = tree.mount_spec(spec);
+    let viewport = Size::new(200.0, 100.0);
+    tree.compute_layout(viewport, &NaiveMeasurer).unwrap();
+    let first = tree.get(scroll).unwrap().children[0];
+    tree.scroll_to(scroll, Point::new(0.0, 150.0));
+    tree.set_style(first, block(160.0));
+    tree.compute_layout(viewport, &NaiveMeasurer).unwrap();
+    assert_eq!(tree.scroll_offset(scroll), Some(Point::new(0.0, 210.0)));
+    tree.set_style(first, block(40.0));
+    tree.compute_layout(viewport, &NaiveMeasurer).unwrap();
+    assert_eq!(tree.scroll_offset(scroll), Some(Point::new(0.0, 90.0)));
+    tree.scroll_to(scroll, Point::ZERO);
+    tree.set_style(first, block(100.0));
+    tree.compute_layout(viewport, &NaiveMeasurer).unwrap();
+    assert_eq!(tree.scroll_offset(scroll), Some(Point::ZERO));
+}

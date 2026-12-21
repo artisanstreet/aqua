@@ -45,6 +45,7 @@ impl Axis {
     fn scroll(self, at: Point, distance: f32) -> InputEvent {
         InputEvent::Scroll {
             at,
+            source: aqua_core::ScrollSource::Touch,
             delta: match self {
                 Axis::Horizontal => ScrollDelta::Pixels {
                     x: distance,

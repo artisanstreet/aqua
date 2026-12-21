@@ -137,6 +137,7 @@ fn script(seed: u64) -> Vec<RuntimeInput> {
                     y: (rng.unit() - 0.5) * 160.0,
                 },
                 phase: aqua_core::ScrollPhase::NotReported,
+                source: aqua_core::ScrollSource::Wheel,
             }),
             7 => shell(InputEvent::TextInput {
                 text: ["x", "é", "wor", "日本"][rng.below(4) as usize].to_string(),

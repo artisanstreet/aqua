@@ -4,7 +4,7 @@ use crate::looping::emit;
 use crate::state::Shell;
 use aqua_core::{
     ClickSettings, CursorIcon, InputEvent, Point, PointerDetail, PointerEvent, PointerKind,
-    ScrollDelta, ScrollPhase,
+    ScrollDelta, ScrollPhase, ScrollSource,
 };
 use aqua_protocol::{CaptionControl, WindowId};
 use aqua_shell::input::{button, PointerButtonSource};
@@ -448,6 +448,10 @@ fn emit_scrolls(focus: Focus, scrolls: impl IntoIterator<Item = (ScrollDelta, Sc
                 at: Point::new(focus.at.0 as f32, focus.at.1 as f32),
                 delta,
                 phase,
+                source: match phase {
+                    ScrollPhase::NotReported => ScrollSource::Wheel,
+                    ScrollPhase::Contact(_) | ScrollPhase::Momentum(_) => ScrollSource::Fingers,
+                },
             }),
         );
     }

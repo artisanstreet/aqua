@@ -114,10 +114,16 @@ impl Zoom {
             InputEvent::PointerUp(pointer, button) => {
                 InputEvent::PointerUp(self.pointer(pointer), *button)
             }
-            InputEvent::Scroll { at, delta, phase } => InputEvent::Scroll {
+            InputEvent::Scroll {
+                at,
+                delta,
+                phase,
+                source,
+            } => InputEvent::Scroll {
                 at: self.inward_point(*at),
                 delta: *delta,
                 phase: *phase,
+                source: *source,
             },
             InputEvent::Gesture { at, phase, gesture } => InputEvent::Gesture {
                 at: self.inward_point(*at),

@@ -343,6 +343,8 @@ pub trait Application {
 
     fn on_editing_conventions(&mut self, _conventions: aqua_core::EditingConventions) {}
 
+    fn on_scroll_physics(&mut self, _physics: aqua_ui::scroll_gesture::ScrollPhysics) {}
+
     fn on_caption_hover(
         &mut self,
         _ctx: &mut AppCtx,

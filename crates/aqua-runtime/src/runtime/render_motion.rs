@@ -52,13 +52,34 @@ fn opens_clip(item: &DisplayItem) -> bool {
     )
 }
 
+fn widest(widths: &aqua_core::Insets) -> f32 {
+    widths
+        .left
+        .max(widths.top)
+        .max(widths.right)
+        .max(widths.bottom)
+}
+
 fn accepts_motion(item: &DisplayItem, property: Property) -> bool {
     match (item, property) {
         (DisplayItem::PushOpacity(_), Property::Opacity)
         | (DisplayItem::PushTransform(_), Property::Translate)
         | (DisplayItem::Text { .. }, Property::TextColor)
         | (
-            DisplayItem::Rect { .. } | DisplayItem::Quad { .. } | DisplayItem::Shadow { .. },
+            DisplayItem::BackgroundPaint {
+                background: aqua_core::BackgroundPaint::Solid(_),
+                ..
+            },
+            Property::Fill,
+        )
+        | (DisplayItem::HslaBorder { .. }, Property::BorderColor)
+        | (
+            DisplayItem::Rect { .. }
+            | DisplayItem::Quad { .. }
+            | DisplayItem::Shadow { .. }
+            | DisplayItem::HslaShadow { .. }
+            | DisplayItem::BackgroundPaint { .. }
+            | DisplayItem::HslaBorder { .. },
             Property::Edge(_),
         ) => true,
         (
@@ -72,12 +93,7 @@ fn accepts_motion(item: &DisplayItem, property: Property) -> bool {
         ) => !(shadow.is_some() && fill.alpha <= 0.0 && *border_width <= 0.0),
         (DisplayItem::Rect { border_width, .. }, Property::BorderColor) => *border_width > 0.0,
         (DisplayItem::Quad { border_widths, .. }, Property::Fill | Property::BorderColor) => {
-            let widest = border_widths
-                .left
-                .max(border_widths.top)
-                .max(border_widths.right)
-                .max(border_widths.bottom);
-            (widest > 0.0) == matches!(property, Property::BorderColor)
+            (widest(border_widths) > 0.0) == matches!(property, Property::BorderColor)
         }
         _ => false,
     }
@@ -356,8 +372,7 @@ impl Runtime {
             .glides
             .shifts(|track| tracks.value(track))
             .into_iter()
-            .filter(|(_, shift)| *shift != 0.0)
-            .map(|(node, shift)| (node, Point::new(0.0, shift)))
+            .filter(|(_, shift)| *shift != Point::ZERO)
             .collect();
         self.tree.present_motion(MotionPresentation {
             layers,

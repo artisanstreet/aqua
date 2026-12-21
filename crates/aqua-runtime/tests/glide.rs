@@ -7,11 +7,19 @@ fn lines(x: f32, y: f32) -> ScrollDelta {
 }
 
 #[test]
-fn whole_line_deltas_are_notches_and_fractions_are_precise() {
-    assert_eq!(glide::notch_pixels(lines(0.0, 1.0)), Some(NOTCH_PIXELS));
+fn whole_line_deltas_on_either_axis_are_notches_and_fractions_are_precise() {
+    use aqua_core::Point;
+    assert_eq!(
+        glide::notch_pixels(lines(0.0, 1.0)),
+        Some(Point::new(0.0, NOTCH_PIXELS))
+    );
     assert_eq!(
         glide::notch_pixels(lines(0.0, -2.0)),
-        Some(-2.0 * NOTCH_PIXELS)
+        Some(Point::new(0.0, -2.0 * NOTCH_PIXELS))
+    );
+    assert_eq!(
+        glide::notch_pixels(lines(1.0, 0.0)),
+        Some(Point::new(NOTCH_PIXELS, 0.0))
     );
     assert_eq!(glide::notch_pixels(lines(0.0, 0.33)), None);
     assert_eq!(glide::notch_pixels(lines(0.25, 1.0)), None);

@@ -108,6 +108,7 @@ impl Rig {
                     at: Point::new(20.0, 20.0),
                     delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
                     phase: aqua_core::ScrollPhase::NotReported,
+                    source: aqua_core::ScrollSource::Wheel,
                 },
             }));
         self.app_frame(secs);

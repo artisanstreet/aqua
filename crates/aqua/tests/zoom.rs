@@ -113,6 +113,7 @@ fn zooming_a_window_shrinks_its_logical_size_and_pointer_positions_but_keeps_whe
             at: Point::new(250.0, 125.0),
             delta: ScrollDelta::Pixels { x: 0.0, y: 16.0 },
             phase: aqua_core::ScrollPhase::NotReported,
+            source: aqua_core::ScrollSource::Wheel,
         },
     );
     assert_eq!(

@@ -117,6 +117,7 @@ fn one_wheel_notch_scrolls_the_same_distance_as_on_windows() {
             at: Point::new(200.0, 150.0),
             delta: windows_notch_down,
             phase: aqua_core::ScrollPhase::NotReported,
+            source: aqua_core::ScrollSource::Wheel,
         }]
     );
     assert_eq!(windows_notch_down.logical().y, 16.0);

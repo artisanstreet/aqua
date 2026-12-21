@@ -29,6 +29,7 @@ pub mod paint;
 pub mod popup;
 pub mod program;
 pub mod region;
+pub mod scroll_gesture;
 pub mod style;
 pub mod theme;
 pub mod tree;

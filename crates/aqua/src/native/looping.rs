@@ -708,6 +708,8 @@ fn start<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<Host<A>, St
         debug_panel: None,
     };
     host.app.on_editing_conventions(crate::keys::conventions());
+    host.app
+        .on_scroll_physics(aqua_ui::scroll_gesture::ScrollPhysics::native());
     super::startup_mark("host_ready");
     #[cfg(windows)]
     shell::set_message_hook(TsfHook::new());

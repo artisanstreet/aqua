@@ -452,6 +452,7 @@ fn input_listeners<A: Application + 'static>(
                 at,
                 delta,
                 phase: ScrollPhase::NotReported,
+                source: aqua_core::ScrollSource::Wheel,
             }) {
                 event.prevent_default();
             }

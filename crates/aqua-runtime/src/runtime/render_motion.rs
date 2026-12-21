@@ -1,9 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
-use aqua_core::{DisplayItem, NodeId, Transform2D};
+use aqua_core::{DisplayItem, NodeId, Point, Transform2D};
 use aqua_motion::{Binding, MotionCommand, MotionValue, Property, TrackId};
 use aqua_protocol::{RenderCommand, RenderEvent};
-use aqua_ui::{overlay::OverlayId, overlay_host::PopupMotion, tree::NodeKind};
+use aqua_ui::{
+    overlay::OverlayId,
+    overlay_host::PopupMotion,
+    tree::{MotionPresentation, NodeKind},
+};
 
 use super::{Runtime, SceneKey};
 
@@ -318,10 +322,48 @@ impl Runtime {
             |node| tree.get(node).is_some(),
         );
         let drained = self.host.tracks_mut().drain_commands();
+        for command in &drained {
+            self.presented_tracks.apply(*command);
+        }
         self.route_motion(drained)
             .into_iter()
             .map(RenderCommand::Motion)
             .collect()
+    }
+
+    pub(super) fn present_motion(&mut self) {
+        let mut sampled = aqua_motion::Sampled::default();
+        self.presented_tracks.sample_into(self.clock, &mut sampled);
+        let tracks = &self.presented_tracks;
+        let pair = |track: TrackId| match tracks.value(track) {
+            Some(MotionValue::Pair(x, y)) => Some(Point::new(x, y)),
+            _ => None,
+        };
+        let translations = self
+            .motion_rt
+            .bindings()
+            .into_iter()
+            .filter(|(_, binding)| binding.property == Property::Translate)
+            .filter_map(|(track, binding)| Some((binding.node, pair(track)?)))
+            .collect();
+        let layers = self
+            .host
+            .popup_tracks()
+            .filter(|(_, property, _)| *property == Property::Translate)
+            .filter_map(|(root, _, track)| Some((root, pair(track)?)))
+            .collect();
+        let content_shifts = self
+            .glides
+            .shifts(|track| tracks.value(track))
+            .into_iter()
+            .filter(|(_, shift)| *shift != 0.0)
+            .map(|(node, shift)| (node, Point::new(0.0, shift)))
+            .collect();
+        self.tree.present_motion(MotionPresentation {
+            layers,
+            translations,
+            content_shifts,
+        });
     }
 
     pub(super) fn deliver_motion_event(&mut self, event: &RenderEvent) -> bool {

@@ -14,12 +14,12 @@ fn find_target(tree: &UiTree, at: Point) -> Option<NodeId> {
         if hit_test_excluded(tree, portal) {
             continue;
         }
-        if let Some(hit) = hit_node(tree, portal, at, None, VisualSpace::ROOT) {
+        if let Some(hit) = hit_node(tree, portal, at, VisualSpace::presented(tree)) {
             return Some(hit);
         }
     }
     let root = tree.root()?;
-    hit_node(tree, root, at, None, VisualSpace::ROOT)
+    hit_node(tree, root, at, VisualSpace::presented(tree))
 }
 
 fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
@@ -37,40 +37,137 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
     }
 }
 
-fn hit_node(
-    tree: &UiTree,
-    id: NodeId,
-    at: Point,
-    clip: Option<Rect>,
-    mut space: VisualSpace,
-) -> Option<NodeId> {
+fn hit_node(tree: &UiTree, id: NodeId, at: Point, mut space: VisualSpace<'_>) -> Option<NodeId> {
     let record = tree.get(id)?;
     if record.hit_test_excluded {
         return None;
     }
     let bounds = record.bounds?;
-    let (transform, clips) = space.enter(record, bounds);
-    let local = Rect::from_edges(0.0, 0.0, bounds.w, bounds.h);
-    let child_clip = if clips {
-        let rect = local.transform(transform);
-        let visible = clip.map_or(rect, |parent| parent.intersect(rect));
-        if !visible.contains(at) {
-            return None;
-        }
-        Some(visible)
-    } else {
-        clip
-    };
+    let (transform, clips) = space.enter(id, record, bounds);
+    let local = crate::input::unproject(transform, at);
+    let shape = HitShape::of(record, bounds.size(), clips);
+    let inside = local.is_some_and(|local| shape.contains(local));
+    if clips && !inside {
+        return None;
+    }
     for &child in record.children.iter().rev() {
         if !tree.is_portal(child)
-            && let Some(hit) = hit_node(tree, child, at, child_clip, space)
+            && let Some(hit) = hit_node(tree, child, at, space)
         {
             return Some(hit);
         }
     }
-    local
-        .contains(crate::input::unproject(transform, at)?)
-        .then_some(id)
+    inside.then_some(id)
+}
+
+enum HitShape<'a> {
+    Rect(aqua_core::Size),
+    Rounded(aqua_core::Size, aqua_core::CornerRadii),
+    Path(aqua_core::Size, &'a crate::style::ClipPath),
+}
+
+impl<'a> HitShape<'a> {
+    fn of(record: &'a crate::tree::NodeRecord, size: aqua_core::Size, clips: bool) -> Self {
+        let paint = record.paint();
+        let corners = paint
+            .corners
+            .unwrap_or_else(|| aqua_core::CornerRadii::uniform(paint.radius))
+            .clamp_to(Rect::from_edges(0.0, 0.0, size.w, size.h));
+        match (&paint.clip_path, clips) {
+            (Some(path), true) => Self::Path(size, path),
+            _ if corners == aqua_core::CornerRadii::default() => Self::Rect(size),
+            _ => Self::Rounded(size, corners),
+        }
+    }
+
+    fn contains(&self, at: Point) -> bool {
+        use kurbo::Shape;
+        let point = kurbo::Point::new(f64::from(at.x), f64::from(at.y));
+        let rect = |size: aqua_core::Size| {
+            kurbo::Rect::new(0.0, 0.0, f64::from(size.w), f64::from(size.h))
+        };
+        match self {
+            Self::Rect(size) => Rect::from_edges(0.0, 0.0, size.w, size.h).contains(at),
+            Self::Rounded(size, corners) => kurbo::RoundedRect::from_rect(
+                rect(*size),
+                kurbo::RoundedRectRadii::new(
+                    f64::from(corners.top_left),
+                    f64::from(corners.top_right),
+                    f64::from(corners.bottom_right),
+                    f64::from(corners.bottom_left),
+                ),
+            )
+            .contains(point),
+            Self::Path(size, path) => {
+                Rect::from_edges(0.0, 0.0, size.w, size.h).contains(at)
+                    && clip_outline(&path.fitted(*size)).winding(point) != 0
+            }
+        }
+    }
+}
+
+fn clip_outline(commands: &[aqua_core::vector::PathCommand]) -> kurbo::BezPath {
+    use aqua_core::vector::PathCommand;
+    let at = |point: Point| kurbo::Point::new(f64::from(point.x), f64::from(point.y));
+    let mut outline = kurbo::BezPath::new();
+    let mut open = false;
+    let mut current = kurbo::Point::ZERO;
+    let mut start = kurbo::Point::ZERO;
+    for command in commands {
+        match command {
+            PathCommand::Move(to) => {
+                if open {
+                    outline.close_path();
+                }
+                current = at(*to);
+                start = current;
+                outline.move_to(current);
+                open = true;
+            }
+            PathCommand::Line(to) => {
+                current = at(*to);
+                outline.line_to(current);
+            }
+            PathCommand::Quadratic { control, to } => {
+                current = at(*to);
+                outline.quad_to(at(*control), current);
+            }
+            PathCommand::Cubic { first, second, to } => {
+                current = at(*to);
+                outline.curve_to(at(*first), at(*second), current);
+            }
+            PathCommand::Arc {
+                radii,
+                rotation_radians,
+                large,
+                sweep,
+                to,
+            } => {
+                let arc = kurbo::SvgArc {
+                    from: current,
+                    to: at(*to),
+                    radii: kurbo::Vec2::new(f64::from(radii.x), f64::from(radii.y)),
+                    x_rotation: f64::from(*rotation_radians),
+                    large_arc: *large,
+                    sweep: *sweep,
+                };
+                match kurbo::Arc::from_svg_arc(&arc) {
+                    Some(arc) => outline.extend(arc.append_iter(0.05)),
+                    None => outline.line_to(at(*to)),
+                }
+                current = at(*to);
+            }
+            PathCommand::Close => {
+                outline.close_path();
+                current = start;
+                open = false;
+            }
+        }
+    }
+    if open {
+        outline.close_path();
+    }
+    outline
 }
 
 #[must_use]
@@ -100,32 +197,29 @@ fn focus_position(tree: &UiTree, order: &[NodeId]) -> Option<usize> {
     order.iter().position(|node| *node == focused)
 }
 
-pub fn focus_next(tree: &mut UiTree) -> Option<NodeId> {
-    let order = focusable_nodes(tree);
-    if order.is_empty() {
-        tree.set_focused(None);
-        return None;
-    }
-    let next = match focus_position(tree, &order) {
-        None => order[0],
-        Some(pos) => order[(pos + 1) % order.len()],
+#[must_use]
+pub fn tab_target(tree: &UiTree, reverse: bool) -> Option<NodeId> {
+    let order = crate::navigation::tab_stops(tree, focusable_nodes(tree));
+    let last = order.len().checked_sub(1)?;
+    let index = match (focus_position(tree, &order), reverse) {
+        (None, false) => 0,
+        (None, true) => last,
+        (Some(pos), false) => (pos + 1) % order.len(),
+        (Some(pos), true) => (pos + last) % order.len(),
     };
-    tree.set_focused(Some(next));
-    Some(next)
+    Some(order[index])
+}
+
+pub fn focus_next(tree: &mut UiTree) -> Option<NodeId> {
+    let next = tab_target(tree, false);
+    tree.set_focused(next);
+    next
 }
 
 pub fn focus_prev(tree: &mut UiTree) -> Option<NodeId> {
-    let order = focusable_nodes(tree);
-    if order.is_empty() {
-        tree.set_focused(None);
-        return None;
-    }
-    let prev = match focus_position(tree, &order) {
-        None => order[order.len() - 1],
-        Some(pos) => order[(pos + order.len() - 1) % order.len()],
-    };
-    tree.set_focused(Some(prev));
-    Some(prev)
+    let prev = tab_target(tree, true);
+    tree.set_focused(prev);
+    prev
 }
 
 #[must_use]
@@ -460,14 +554,24 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
         Key::Named(NamedKey::Tab) => {
             let reverse = event.modifiers.contains(Modifiers::SHIFT);
             if tree.step_link_focus(reverse) {
+                if let Some(focused) = tree.focused() {
+                    tree.scroll_into_view(focused);
+                }
                 return true;
             }
-            if reverse {
-                focus_prev(tree);
-            } else {
-                focus_next(tree);
+            let to = tab_target(tree, reverse);
+            match crate::navigation::unmounted_row_between(tree, tree.focused(), to, reverse) {
+                Some(row) => tree
+                    .control_router
+                    .request(crate::controls::ControlRequest::FocusCollectionRow(row)),
+                None => {
+                    tree.set_focused(to);
+                    tree.enter_link_focus(reverse);
+                    if let Some(focused) = tree.focused() {
+                        tree.scroll_into_view(focused);
+                    }
+                }
             }
-            tree.enter_link_focus(reverse);
             true
         }
         _ => {
@@ -482,6 +586,9 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
                 .map(|r| matches!(r.kind, NodeKind::Text(ref t) if t.is_editable()))
                 .unwrap_or(false);
             if !is_editable {
+                if crate::navigation::navigate(tree, event) {
+                    return true;
+                }
                 if tree
                     .get(id)
                     .is_some_and(|record| record.keyboard_release_activation)

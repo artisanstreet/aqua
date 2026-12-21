@@ -22,6 +22,7 @@ pub mod input;
 pub mod layout;
 pub mod live;
 pub mod motion;
+pub mod navigation;
 pub mod overlay;
 pub mod overlay_host;
 pub mod paint;

@@ -13,6 +13,7 @@ aqua-style = { workspace = true }
 aqua-layout = { workspace = true }
 aqua-reactive = { workspace = true }
 aqua-text = { workspace = true }
+kurbo = "0.13"
 taffy = { workspace = true }
 
 [dev-dependencies]

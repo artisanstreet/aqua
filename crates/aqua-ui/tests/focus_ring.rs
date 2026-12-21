@@ -425,3 +425,49 @@ fn focus_resting_on_a_plain_container_paints_no_ring() {
     assert_eq!(tree.focused(), Some(container));
     assert!(!has_theme_ring(&tree.emit_scene(), container, false));
 }
+
+#[test]
+fn custom_focus_ring_appears_only_for_keyboard_focus() {
+    let runtime = Runtime::new();
+    let mut tree = UiTree::new();
+    let mut view = View::new(runtime.create_scope(), tree.command_sink());
+    let custom_color = Oklch::new(0.72, 0.14, 150.0);
+    let button = view
+        .set_content(
+            &mut tree,
+            vec![Button::builder()
+                .style(
+                    Style::new()
+                        .width(px(120.0))
+                        .height(px(32.0))
+                        .focus_ring(3.0, custom_color),
+                )
+                .child(Text::builder().arg("Custom").build())
+                .build()],
+        )
+        .unwrap()[0];
+    tree.drain_commands();
+    tree.compute_layout(Size::new(300.0, 200.0), &NaiveMeasurer)
+        .unwrap();
+    let custom_ring = |tree: &mut UiTree| {
+        tree.emit_scene().iter().any(|(node, item)| {
+            *node == button
+                && matches!(item, DisplayItem::Rect { border_color, .. } if *border_color == custom_color)
+        })
+    };
+
+    aqua_ui::events::dispatch_input(&mut tree, &pointer_down(Point::new(20.0, 16.0)));
+    assert_eq!(tree.focused(), Some(button));
+    assert!(!custom_ring(&mut tree));
+
+    tree.set_focused(None);
+    dispatch_tab(&mut tree);
+    assert_eq!(tree.focused(), Some(button));
+    assert!(custom_ring(&mut tree));
+
+    route_input(&mut tree, &pointer_down(Point::new(20.0, 16.0)), |_, _| {
+        true
+    });
+    tree.drain_commands();
+    assert!(!custom_ring(&mut tree));
+}

@@ -625,6 +625,9 @@ mod selection_sources;
 #[path = "runtime/controls.rs"]
 mod controls;
 
+#[path = "runtime/interaction.rs"]
+mod interaction;
+
 #[path = "runtime/incremental.rs"]
 mod incremental;
 #[path = "runtime/paint.rs"]

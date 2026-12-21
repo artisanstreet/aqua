@@ -39,6 +39,22 @@ impl ScrollGlides {
         self.glides.get(&node).and_then(|glide| glide.track)
     }
 
+    pub fn shifts(
+        &self,
+        presented: impl Fn(TrackId) -> Option<MotionValue>,
+    ) -> Vec<(NodeId, f32)> {
+        self.glides
+            .iter()
+            .map(|(node, glide)| {
+                let gliding = match glide.track.and_then(&presented) {
+                    Some(MotionValue::Pair(_, y)) => y,
+                    _ => 0.0,
+                };
+                (*node, gliding + glide.pending)
+            })
+            .collect()
+    }
+
     pub fn flush(
         &mut self,
         tracks: &mut AppMotion,

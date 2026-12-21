@@ -361,7 +361,7 @@ impl Runtime {
         !closed.is_empty()
     }
 
-    fn overlay_for_node(&self, mut node: NodeId) -> Option<OverlayId> {
+    pub(super) fn overlay_for_node(&self, mut node: NodeId) -> Option<OverlayId> {
         loop {
             if let Some(overlay) = self.host.overlay_of_root(node) {
                 return Some(overlay);
@@ -640,6 +640,8 @@ impl Runtime {
                 ControlRequest::HighlightSelect { owner, index } => {
                     self.highlight_select(owner, index)
                 }
+                ControlRequest::FocusCollectionRow(focus) => self.focus_collection_row(focus),
+                ControlRequest::CloseSubmenu { item } => self.close_submenu(item),
             }
         }
         self.advance_tooltip();

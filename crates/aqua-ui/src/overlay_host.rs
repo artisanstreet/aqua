@@ -766,6 +766,14 @@ impl OverlayHost {
             .map(|entry| (entry.root, entry.motion.property, entry.motion.from))
     }
 
+    pub fn popup_tracks(&self) -> impl Iterator<Item = (NodeId, Property, TrackId)> + '_ {
+        self.popup_animations.iter().filter_map(|entry| {
+            entry
+                .track
+                .map(|track| (entry.root, entry.motion.property, track))
+        })
+    }
+
     pub fn popup_track(&self, overlay: OverlayId, property: Property) -> Option<TrackId> {
         self.popup_animations
             .iter()

@@ -1144,8 +1144,15 @@ fn js_error(error: impl std::fmt::Display) -> JsValue {
     JsValue::from_str(&error.to_string())
 }
 
+#[derive(Clone, Copy)]
+enum EventPhase {
+    Capture,
+    Bubble,
+}
+
 struct Listener {
     target: EventTarget,
+    phase: EventPhase,
     event: &'static str,
     handler: Closure<dyn FnMut(Event)>,
 }
@@ -1182,7 +1189,18 @@ impl Listener {
                 state.reschedule();
             }
         });
+        Self::register(target, event, EventPhase::Bubble, blocking, handler)
+    }
+
+    fn register(
+        target: &EventTarget,
+        event: &'static str,
+        phase: EventPhase,
+        blocking: Blocking,
+        handler: Closure<dyn FnMut(Event)>,
+    ) -> Result<Self, JsValue> {
         let options = AddEventListenerOptions::new();
+        options.set_capture(matches!(phase, EventPhase::Capture));
         options.set_passive(matches!(blocking, Blocking::Passive));
         target.add_event_listener_with_callback_and_add_event_listener_options(
             event,
@@ -1192,6 +1210,7 @@ impl Listener {
         Ok(Self {
             target: target.clone(),
             event,
+            phase,
             handler,
         })
     }
@@ -1199,10 +1218,11 @@ impl Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        if let Err(error) = self
-            .target
-            .remove_event_listener_with_callback(self.event, self.handler.as_ref().unchecked_ref())
-        {
+        if let Err(error) = self.target.remove_event_listener_with_callback_and_bool(
+            self.event,
+            self.handler.as_ref().unchecked_ref(),
+            matches!(self.phase, EventPhase::Capture),
+        ) {
             web_sys::console::error_1(&error);
         }
     }

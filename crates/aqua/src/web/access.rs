@@ -14,14 +14,15 @@ use aqua_protocol::{
 };
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
-    AddEventListenerOptions, CanvasRenderingContext2d, Document, Element, Event, FocusOptions,
-    HtmlCanvasElement, HtmlElement, HtmlInputElement, MouseEvent,
+    CanvasRenderingContext2d, Document, Element, Event, FocusOptions, HtmlCanvasElement,
+    HtmlElement, HtmlInputElement, MouseEvent,
 };
 
 use super::canvas_box::{CanvasBox, Placement};
 use super::ime::FieldState;
 use super::text_control::TextControl;
 use super::viewport::client_scale;
+use super::{Blocking, EventPhase, Listener};
 use crate::inbox::{AquaUserEvent, Inbox};
 use crate::runtime::AccessSink;
 use crate::web_access_model::{
@@ -200,7 +201,7 @@ struct Mirror {
     syncing_scroll: Rc<Cell<bool>>,
     focus: Option<NodeId>,
     has_modal: bool,
-    _listeners: Vec<Closure<dyn FnMut(Event)>>,
+    listeners: Vec<Listener>,
 }
 
 impl DomMirror {
@@ -268,7 +269,10 @@ impl DomMirror {
         let touched: Rc<RefCell<HashSet<NodeId>>> = Rc::new(RefCell::new(HashSet::new()));
         let editing = Rc::new(Cell::new(None));
 
-        let mut listeners: Vec<Closure<dyn FnMut(Event)>> = Vec::with_capacity(6);
+        let mut listeners = Vec::with_capacity(6);
+        let listen = |event, phase, handler| {
+            Listener::register(&layer, event, phase, Blocking::Cancelable, handler)
+        };
 
         let on_focusin = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
@@ -303,8 +307,7 @@ impl DomMirror {
                 }
             }
         });
-        layer.add_event_listener_with_callback("focusin", on_focusin.as_ref().unchecked_ref())?;
-        listeners.push(on_focusin);
+        listeners.push(listen("focusin", EventPhase::Bubble, on_focusin)?);
 
         let on_click = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
@@ -338,8 +341,7 @@ impl DomMirror {
                 });
             }
         });
-        layer.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())?;
-        listeners.push(on_click);
+        listeners.push(listen("click", EventPhase::Bubble, on_click)?);
 
         for event_name in ["input", "change"] {
             let actions = Rc::clone(&actions);
@@ -381,9 +383,7 @@ impl DomMirror {
                     actions.push(A11yActionRequest { node, action, data });
                 }
             });
-            layer
-                .add_event_listener_with_callback(event_name, on_value.as_ref().unchecked_ref())?;
-            listeners.push(on_value);
+            listeners.push(listen(event_name, EventPhase::Bubble, on_value)?);
         }
 
         let on_contextmenu = Closure::<dyn FnMut(Event)>::new({
@@ -405,11 +405,7 @@ impl DomMirror {
                 });
             }
         });
-        layer.add_event_listener_with_callback(
-            "contextmenu",
-            on_contextmenu.as_ref().unchecked_ref(),
-        )?;
-        listeners.push(on_contextmenu);
+        listeners.push(listen("contextmenu", EventPhase::Bubble, on_contextmenu)?);
 
         let on_scroll = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
@@ -453,14 +449,7 @@ impl DomMirror {
                 });
             }
         });
-        let capture_options = AddEventListenerOptions::new();
-        capture_options.set_capture(true);
-        layer.add_event_listener_with_callback_and_add_event_listener_options(
-            "scroll",
-            on_scroll.as_ref().unchecked_ref(),
-            &capture_options,
-        )?;
-        listeners.push(on_scroll);
+        listeners.push(listen("scroll", EventPhase::Capture, on_scroll)?);
 
         let shared = Rc::new(RefCell::new(Mirror {
             document,
@@ -486,7 +475,7 @@ impl DomMirror {
             syncing_scroll,
             focus: None,
             has_modal: false,
-            _listeners: listeners,
+            listeners,
         }));
         Ok((
             Self {
@@ -668,8 +657,11 @@ impl MirrorHandle {
 
 impl Drop for Mirror {
     fn drop(&mut self) {
-        if let Some(parent) = self.host.parent_node() {
-            let _ = parent.insert_before(self.canvas.as_ref(), Some(self.host.as_ref()));
+        self.listeners.clear();
+        if let Some(parent) = self.host.parent_node()
+            && let Err(error) = parent.insert_before(self.canvas.as_ref(), Some(self.host.as_ref()))
+        {
+            web_sys::console::error_1(&error);
         }
         self.frame.remove();
         self.polite_announcer.remove();

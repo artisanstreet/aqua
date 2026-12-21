@@ -227,3 +227,40 @@ async fn removing_the_attachment_above_a_message_keeps_the_keyboard_in_the_messa
     drop(app);
     canvas.remove();
 }
+
+#[wasm_bindgen_test]
+async fn a_queued_scroll_or_click_after_the_app_closes_does_not_call_released_handlers() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use wasm_bindgen::closure::Closure;
+    use web_sys::Event;
+
+    let window = web_sys::window().unwrap();
+    let document = window.document().unwrap();
+    let (app, canvas) = editors(&document.body().unwrap()).await;
+    let host = canvas.parent_element().unwrap();
+    let field: HtmlTextAreaElement = control(&host, "textarea");
+    let button: HtmlElement = control(&host, "button");
+    drop(app);
+    canvas.remove();
+
+    let errors = Rc::new(Cell::new(0));
+    let listener = Closure::<dyn FnMut(Event)>::new({
+        let errors = Rc::clone(&errors);
+        move |event: Event| {
+            errors.set(errors.get() + 1);
+            event.prevent_default();
+        }
+    });
+    window
+        .add_event_listener_with_callback("error", listener.as_ref().unchecked_ref())
+        .unwrap();
+    field
+        .dispatch_event(&Event::new("scroll").unwrap())
+        .unwrap();
+    button.click();
+    window
+        .remove_event_listener_with_callback("error", listener.as_ref().unchecked_ref())
+        .unwrap();
+    assert_eq!(errors.get(), 0);
+}

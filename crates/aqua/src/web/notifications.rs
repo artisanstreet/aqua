@@ -7,13 +7,13 @@ use aqua_shell::notifications::{
     Notification, NotificationError, NotificationResponse, ResponseHandler,
 };
 use wasm_bindgen::prelude::wasm_bindgen;
-use wasm_bindgen::{closure::Closure, JsCast, JsValue};
+use wasm_bindgen::{closure::Closure, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::js_sys::{Object, Promise, Reflect};
 use web_sys::{Event, EventTarget};
 
 use super::transfer::describe;
-use super::Listener;
+use super::{Blocking, EventPhase, Listener};
 use active::{Active, Delivery};
 
 #[wasm_bindgen]
@@ -139,14 +139,14 @@ fn listen(
     receive: impl FnMut(Event) + 'static,
 ) -> Result<Listener, NotificationError> {
     let handler = Closure::wrap(Box::new(receive) as Box<dyn FnMut(Event)>);
-    shown
-        .add_event_listener_with_callback(event, handler.as_ref().unchecked_ref())
-        .map_err(|error| native(&error))?;
-    Ok(Listener {
-        target: shown.clone().into(),
+    Listener::register(
+        shown,
         event,
+        EventPhase::Bubble,
+        Blocking::Cancelable,
         handler,
-    })
+    )
+    .map_err(|error| native(&error))
 }
 
 fn show(

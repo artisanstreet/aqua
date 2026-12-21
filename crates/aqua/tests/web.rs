@@ -1,3 +1,5 @@
+#[path = "../src/web/text_scale.rs"]
+mod text_scale;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 #[path = "web/pressure.rs"]
 mod pressure;
@@ -34,4 +36,20 @@ fn a_dropped_link_list_keeps_its_addresses_and_loses_its_comments() {
         uri_list::urls("# Aqua\r\nhttps://a.example/x#top\r\n\r\nhttps://b.example/\r\n"),
         ["https://a.example/x#top", "https://b.example/"]
     );
+}
+
+#[test]
+fn the_root_font_size_sets_the_text_scale_in_both_directions() {
+    for (css, percent) in [
+        ("16px", 100),
+        ("12px", 75),
+        ("24px", 150),
+        (" 14.4px ", 90),
+        ("2px", 50),
+        ("96px", 225),
+        ("medium", 100),
+        ("-3px", 100),
+    ] {
+        assert_eq!(text_scale::from_root_font(css).percent(), percent, "{css}");
+    }
 }

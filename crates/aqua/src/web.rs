@@ -29,6 +29,7 @@ pub(crate) mod transfer;
 mod uri_list;
 pub(crate) mod console;
 pub mod switches;
+mod text_scale;
 mod viewport;
 mod window;
 
@@ -43,6 +44,7 @@ use viewport::{Density, Viewport};
 pub struct BrowserApp<A: Application> {
     state: Rc<RefCell<State<A>>>,
     listeners: Vec<Listener>,
+    _root_font: prefs::RootFontWatch,
 }
 
 type Animation = Closure<dyn FnMut(f64)>;
@@ -180,7 +182,12 @@ impl<A: Application + 'static> BrowserApp<A> {
         let mut listeners = input_listeners(&state)?;
         listeners.extend(clipboard::listeners(&state)?);
         listeners.extend(drops::listeners(&state)?);
-        Ok(Self { state, listeners })
+        let root_font = prefs::watch_root_font(&state)?;
+        Ok(Self {
+            state,
+            listeners,
+            _root_font: root_font,
+        })
     }
 
     pub fn tick_for_test(&self) {
@@ -329,7 +336,12 @@ impl PreparedCanvas {
         }));
         running.schedule()?;
         drop(running);
-        Ok(BrowserApp { state, listeners })
+        let root_font = prefs::watch_root_font(&state)?;
+        Ok(BrowserApp {
+            state,
+            listeners,
+            _root_font: root_font,
+        })
     }
 }
 

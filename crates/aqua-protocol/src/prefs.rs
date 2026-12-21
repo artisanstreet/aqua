@@ -136,7 +136,7 @@ impl TextScale {
     pub const NORMAL: Self = Self(100);
 
     pub fn from_percent(percent: u32) -> Self {
-        Self(percent.clamp(100, 225) as u16)
+        Self(percent.clamp(50, 225) as u16)
     }
 
     pub fn percent(self) -> u16 {

@@ -321,6 +321,11 @@ impl DialogService {
 }
 
 impl Platform {
+    #[cfg(target_os = "linux")]
+    pub fn text_input(self) -> shell::capability::TextInputCapability {
+        shell::capability::text_input_capability()
+    }
+
     pub fn preferences(self) -> Preferences {
         self.preferences
     }

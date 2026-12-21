@@ -1,7 +1,7 @@
 mod caption;
 mod gesture;
 mod keyboard;
-mod keys;
+pub(crate) mod keys;
 mod pen;
 mod pointer;
 mod repeat;

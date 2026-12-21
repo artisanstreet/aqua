@@ -266,8 +266,14 @@ impl Dispatch<WlKeyboard, ()> for Shell {
                     .data::<WindowId>()
                     .copied()
                     .filter(|id| windows.contains_key(id));
+                state
+                    .text_input
+                    .keyboard_focus(keyboard.focus.map(|window| (window, surface)));
             }
-            wl_keyboard::Event::Leave { .. } => keyboard.leave(),
+            wl_keyboard::Event::Leave { .. } => {
+                state.text_input.keyboard_focus(None);
+                keyboard.leave();
+            }
             wl_keyboard::Event::Modifiers {
                 mods_depressed,
                 mods_latched,

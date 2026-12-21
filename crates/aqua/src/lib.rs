@@ -197,6 +197,10 @@ pub mod platform {
     pub use crate::native::platform::shell::drag_out;
     #[cfg(target_os = "linux")]
     pub use crate::native::platform::shell::{drag_out, instance};
+    #[cfg(target_os = "linux")]
+    pub use crate::native::platform::shell::capability::{
+        text_input_capability, TextInputCapability,
+    };
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     #[cfg(target_os = "ios")]
     pub use crate::native::platform::shell::{device, drag_out, passkeys, web_sign_in};

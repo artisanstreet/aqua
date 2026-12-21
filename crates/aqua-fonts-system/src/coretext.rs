@@ -11,7 +11,7 @@ use objc2_core_text::{
     kCTFontFamilyNameAttribute, kCTFontURLAttribute, CTFont, CTFontDescriptor, CTFontUIFontType,
 };
 
-use crate::discovery::{is_font_file, FaceRef};
+use crate::discovery::{is_font_file, FaceRef, SCRIPT_SAMPLES};
 use crate::{Generic, Scope};
 
 #[derive(Debug, thiserror::Error)]
@@ -23,11 +23,6 @@ pub(crate) enum CoreTextError {
 }
 
 const LAST_RESORT: &str = "LastResort";
-
-const SCRIPT_SAMPLES: [char; 31] = [
-    'あ', 'ア', '中', '한', 'ع', 'ے', 'א', 'क', 'ক', 'ਕ', 'ક', 'କ', 'த', 'క', 'ಕ', 'ക', 'ක', 'ก',
-    'ກ', 'ཀ', 'က', 'ក', 'ሀ', 'ᐁ', 'Ա', 'ა', '★', '→', '∑', '⌘', '♪',
-];
 
 pub(crate) struct Snapshot {
     pub(crate) files: Vec<PathBuf>,

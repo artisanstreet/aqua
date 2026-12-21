@@ -27,13 +27,17 @@ web-sys = { version = "0.3", features = [
   "FontFaceSet",
   "HtmlCanvasElement",
   "ImageData",
+  "Navigator",
   "TextMetrics",
   "Window",
 ] }
 
 [target.'cfg(windows)'.dependencies]
+thiserror = "2"
+windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
   "Win32_Foundation",
+  "Win32_Globalization",
   "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Gdi",
 ] }

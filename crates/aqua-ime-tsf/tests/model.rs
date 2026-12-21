@@ -60,6 +60,23 @@ fn composition_lifecycle_emits_start_updates_and_commit() {
 }
 
 #[test]
+fn password_store_rejects_composition_and_never_echoes_unconfirmed_edits() {
+    let mut field = document("x🔑", (3, 3));
+    field.traits.purpose = aqua_core::TextPurpose::Password;
+    let mut model = Model::new(&field);
+    assert!(!model.start_composition(Some(3..3)));
+    model.insert_at_selection(&units("a😀")).unwrap();
+    assert_eq!(model.get_text(0, None).unwrap().0, units("••••••"));
+    assert_eq!(model.selection().start, 6);
+    assert_eq!(
+        drain(&mut model),
+        [ImeEvent::Composition(Composition::Commit {
+            text: "a😀".into()
+        })]
+    );
+}
+
+#[test]
 fn a_display_attribute_change_restyles_the_same_preedit_in_byte_offsets_once() {
     let mut model = Model::new(&document("ab", (2, 2)));
     model.start_composition(Some(2..2));

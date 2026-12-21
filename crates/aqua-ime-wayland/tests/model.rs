@@ -83,6 +83,21 @@ fn composing(text: &str) -> (Session, Wire) {
 }
 
 #[test]
+fn switching_to_password_resets_the_cached_context_and_ignores_a_late_commit() {
+    let (mut session, mut wire) = composing("か");
+    let mut field = document("••", 0, (2, 2), false);
+    field.traits.purpose = aqua_core::TextPurpose::Password;
+    session
+        .command(ImeCommand::Update(field), &mut wire)
+        .unwrap();
+    assert_eq!(wire.sent, ["enable", "disable", "enable"]);
+    session.done(commit("か", wire.commits));
+    session.done(preedit("bad", wire.commits));
+    assert!(!session.is_composing());
+    assert!(drained(&mut session).is_empty());
+}
+
+#[test]
 fn a_reversed_multibyte_candidate_selection_highlights_only_the_selected_clause() {
     let (mut session, wire) = composing("か");
     session.done(Batch {

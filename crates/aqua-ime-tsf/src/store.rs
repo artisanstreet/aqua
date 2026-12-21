@@ -650,8 +650,9 @@ fn slice_of<'a>(text: &windows::core::PCWSTR, cch: u32) -> &'a [u16] {
 impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
     fn OnStartComposition(&self, composition: Ref<ITfCompositionView>) -> Result<BOOL> {
         let range = composition_extent(composition)?;
-        self.shared.model.borrow_mut().start_composition(range);
-        Ok(BOOL(1))
+        Ok(BOOL::from(
+            self.shared.model.borrow_mut().start_composition(range),
+        ))
     }
 
     fn OnUpdateComposition(

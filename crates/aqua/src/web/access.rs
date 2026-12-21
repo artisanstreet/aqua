@@ -29,6 +29,7 @@ const REFRESH_SECONDS: f64 = 0.25;
 
 const SCROLL_ATTRIBUTE: &str = "data-aqua-scroll";
 const SPACER_ATTRIBUTE: &str = "data-aqua-spacer";
+const TABBABLE: &str = "[tabindex=\"0\"]";
 
 pub(super) struct DomMirror {
     shared: Rc<RefCell<Mirror>>,
@@ -475,10 +476,6 @@ impl MirrorHandle {
         self.shared.borrow().host.clone()
     }
 
-    pub(super) fn has_active_modal(&self) -> bool {
-        self.shared.borrow().has_modal
-    }
-
     pub(super) fn is_syncing_focus(&self) -> bool {
         self.syncing_focus.get()
     }
@@ -523,6 +520,25 @@ impl MirrorHandle {
                 focus_without_scroll(&element, &self.syncing_focus);
             }
         }
+    }
+
+    pub(super) fn tab_leaves_app(&self, backwards: bool) -> bool {
+        let mirror = self.shared.borrow();
+        if mirror.has_modal {
+            return false;
+        }
+        let Some(active) = mirror.document.active_element() else {
+            return false;
+        };
+        let tabbable = mirror
+            .layer
+            .query_selector_all(TABBABLE)
+            .expect("invariant: the tabbable selector is valid");
+        let edge = match backwards {
+            true => tabbable.item(0),
+            false => tabbable.item(tabbable.length().saturating_sub(1)),
+        };
+        edge.is_some_and(|edge| active.is_same_node(Some(&edge)))
     }
 
     pub(super) fn dispatch_scroll_key(&self, key: &Key, modifiers: Modifiers) -> bool {

@@ -19,12 +19,14 @@ use crate::{Application, Aqua};
 
 mod access;
 mod clipboard;
+mod keys;
 mod prefs;
 mod renderer;
 mod viewport;
 mod window;
 
 use access::{DomMirror, MirrorHandle};
+use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
 use renderer::Renderer;
 use viewport::{Density, Viewport};
 
@@ -45,6 +47,8 @@ struct State<A> {
     callback: Option<Animation>,
     pending: Option<i32>,
     mirror: MirrorHandle,
+    keyboard: Keyboard,
+    platform: KeyboardPlatform,
 }
 
 impl Viewport {
@@ -118,6 +122,47 @@ impl<A: Application> State<A> {
     fn input(&mut self, input: InputEvent) -> bool {
         self.aqua.dispatch_input(&mut self.app, self.id, &input)
     }
+
+    fn sync_modifiers(&mut self, held: Modifiers) {
+        if let Some(changed) = self.keyboard.modifiers_changed(held) {
+            self.input(InputEvent::ModifiersChanged(changed));
+        }
+    }
+
+    fn release_keys(&mut self) {
+        let (modifiers, released) = self.keyboard.release_all();
+        for key in released {
+            self.input(InputEvent::KeyUp(key));
+        }
+        if let Some(modifiers) = modifiers {
+            self.input(InputEvent::ModifiersChanged(modifiers));
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyboardEvent, key: KeyEvent, text: Option<String>) {
+        let tab = matches!(key.key, Key::Named(NamedKey::Tab))
+            && !key.modifiers.contains(Modifiers::CONTROL)
+            && !key.modifiers.contains(Modifiers::ALT)
+            && !key.modifiers.contains(Modifiers::LOGO);
+        if tab
+            && self
+                .mirror
+                .tab_leaves_app(key.modifiers.contains(Modifiers::SHIFT))
+        {
+            return;
+        }
+        let handled = self.input(InputEvent::KeyDown(key));
+        let entered = text.is_some_and(|text| self.input(InputEvent::TextInput { text }));
+        if handled || entered {
+            event.prevent_default();
+            if matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' ')) {
+                self.mirror.suppress_next_click();
+            }
+        } else if self.mirror.dispatch_scroll_key(&key.key, key.modifiers) {
+            event.prevent_default();
+            self.aqua.drain_access_actions(&mut self.app, self.id);
+        }
+    }
 }
 
 #[cfg(feature = "testing")]
@@ -149,6 +194,7 @@ impl<A: Application + 'static> BrowserApp<A> {
                 max_size: None,
             },
         );
+        let platform = keyboard_platform(&browser);
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
         aqua.dispatch_start(&mut app, id);
@@ -163,6 +209,8 @@ impl<A: Application + 'static> BrowserApp<A> {
             callback: None,
             pending: None,
             mirror: mirror_handle,
+            keyboard: Keyboard::default(),
+            platform,
         }));
         let listeners = input_listeners(&state)?;
         Ok(Self { state, listeners })
@@ -251,6 +299,7 @@ impl PreparedCanvas {
                 max_size: None,
             },
         );
+        let platform = keyboard_platform(&browser);
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
         let initial_prefs = prefs::query(&browser);
@@ -294,6 +343,8 @@ impl PreparedCanvas {
             callback: None,
             pending: None,
             mirror: mirror_handle,
+            keyboard: Keyboard::default(),
+            platform,
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
@@ -450,39 +501,35 @@ fn input_listeners<A: Application + 'static>(
             }
         },
     )?);
-    for (name, down) in [("keydown", true), ("keyup", false)] {
+    for (name, direction) in [("keydown", KeyDirection::Down), ("keyup", KeyDirection::Up)] {
         listeners.push(Listener::install(
             &target,
             name,
             state,
             move |state, event: KeyboardEvent| {
-                if event.is_composing() {
-                    return;
-                }
-                let (key, text) = keyboard(&event);
-                if matches!(key.key, Key::Named(NamedKey::Tab))
-                    && !key.modifiers.contains(Modifiers::CONTROL)
-                    && !key.modifiers.contains(Modifiers::ALT)
-                    && !key.modifiers.contains(Modifiers::LOGO)
-                    && !state.mirror.has_active_modal()
-                {
-                    return;
-                }
-                let handled = state.input(if down {
-                    InputEvent::KeyDown(key)
-                } else {
-                    InputEvent::KeyUp(key)
-                });
-                let entered =
-                    down && text.is_some_and(|text| state.input(InputEvent::TextInput { text }));
-                if handled || entered {
-                    event.prevent_default();
-                    if matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' ')) {
-                        state.mirror.suppress_next_click();
+                let (key, code) = (event.key(), event.code());
+                let held = held_modifiers(&event);
+                let browser = BrowserKey {
+                    key: &key,
+                    code: &code,
+                    held,
+                    repeat: event.repeat(),
+                    composing: event.is_composing(),
+                    key_code: event.key_code(),
+                };
+                state.sync_modifiers(held.modifiers());
+                let platform = state.platform;
+                match state.keyboard.deliver(direction, &browser, platform) {
+                    KeyDelivery::Down { event: key, text } => state.key_down(&event, key, text),
+                    KeyDelivery::Up(key) => {
+                        if state.input(InputEvent::KeyUp(key)) {
+                            event.prevent_default();
+                        }
                     }
-                } else if down && state.mirror.dispatch_scroll_key(&key.key, key.modifiers) {
-                    event.prevent_default();
-                    state.aqua.drain_access_actions(&mut state.app, state.id);
+                    KeyDelivery::Dead
+                    | KeyDelivery::Composing
+                    | KeyDelivery::Modifier
+                    | KeyDelivery::Unpaired => {}
                 }
             },
         )?);
@@ -515,6 +562,9 @@ fn input_listeners<A: Application + 'static>(
                     .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
                     .is_some_and(|node| host_for_focus.contains(Some(&node)));
                 if !related_inside {
+                    if !focused {
+                        state.release_keys();
+                    }
                     state.aqua.dispatch_window_event(
                         &mut state.app,
                         state.id,
@@ -578,53 +628,22 @@ fn pointer(
     }
 }
 
-fn keyboard(event: &KeyboardEvent) -> (KeyEvent, Option<String>) {
-    let modifiers = [
-        (event.shift_key(), Modifiers::SHIFT),
-        (event.ctrl_key(), Modifiers::CONTROL),
-        (event.alt_key(), Modifiers::ALT),
-        (event.meta_key(), Modifiers::LOGO),
-    ]
-    .into_iter()
-    .filter_map(|(active, flag)| active.then_some(flag))
-    .fold(Modifiers::NONE, Modifiers::union);
-    let label = event.key();
-    let named = match label.as_str() {
-        "Enter" => NamedKey::Enter,
-        "Tab" => NamedKey::Tab,
-        "Backspace" => NamedKey::Backspace,
-        "Delete" => NamedKey::Delete,
-        "Insert" => NamedKey::Insert,
-        "Escape" => NamedKey::Escape,
-        "ArrowLeft" => NamedKey::Left,
-        "ArrowRight" => NamedKey::Right,
-        "ArrowUp" => NamedKey::Up,
-        "ArrowDown" => NamedKey::Down,
-        "Home" => NamedKey::Home,
-        "End" => NamedKey::End,
-        "PageUp" => NamedKey::PageUp,
-        "PageDown" => NamedKey::PageDown,
-        "ContextMenu" => NamedKey::ContextMenu,
-        other => other
-            .strip_prefix('F')
-            .and_then(|number| number.parse::<u8>().ok())
-            .filter(|number| (1..=24).contains(number))
-            .map_or(NamedKey::Unidentified, NamedKey::Function),
-    };
-    let mut chars = label.chars();
-    let printable = chars
-        .next()
-        .filter(|first| !first.is_control() && chars.next().is_none());
-    let key = printable.map_or(Key::Named(named), Key::Char);
-    let text = printable
-        .filter(|_| !event.meta_key() && !event.ctrl_key() && !event.alt_key())
-        .map(|_| label);
-    (
-        KeyEvent {
-            key,
-            modifiers,
-            repeat: event.repeat(),
-        },
-        text,
-    )
+fn held_modifiers(event: &KeyboardEvent) -> HeldModifiers {
+    HeldModifiers {
+        shift: event.shift_key(),
+        control: event.ctrl_key(),
+        alt: event.alt_key(),
+        meta: event.meta_key(),
+        alt_graph: event.get_modifier_state("AltGraph"),
+    }
+}
+
+fn keyboard_platform(browser: &Window) -> KeyboardPlatform {
+    match browser.navigator().platform() {
+        Ok(platform) => KeyboardPlatform::of(&platform),
+        Err(error) => {
+            web_sys::console::warn_2(&JsValue::from_str("aqua: navigator.platform"), &error);
+            KeyboardPlatform::Other
+        }
+    }
 }

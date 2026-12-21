@@ -1,18 +1,33 @@
 use std::path::Path;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
+use objc2::Message;
+use objc2_app_kit::NSApplicationDelegate;
 use objc2_app_kit::{
-    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSModalResponseOK,
+    NSAppearance, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSMenu, NSModalResponseOK,
     NSRunningApplication, NSWindow, NSWindowWillBeginSheetNotification, NSWorkspace,
 };
+use objc2_foundation::NSArray;
 use objc2_foundation::{
     MainThreadMarker, NSBundle, NSDistributedNotificationCenter, NSNotification,
     NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
 };
+
+pub fn request_termination() -> Arc<AtomicBool> {
+    let answered = Arc::new(AtomicBool::new(false));
+    let flag = answered.clone();
+    DispatchQueue::main().exec_async(move || {
+        crate::app::shared(main_thread()).terminate(None);
+        flag.store(true, Ordering::Release);
+    });
+    answered
+}
 
 fn main_thread() -> MainThreadMarker {
     MainThreadMarker::new().expect("tests drive AppKit from the main thread")
@@ -139,4 +154,42 @@ pub fn ballast_above(floor: u64) -> Vec<u8> {
     ballast.iter_mut().step_by(page).for_each(|byte| *byte = 1);
     std::hint::black_box(&ballast);
     ballast
+}
+
+fn find(menu: &NSMenu, title: &str) -> Option<(Retained<NSMenu>, isize)> {
+    menu.itemArray()
+        .iter()
+        .enumerate()
+        .find_map(|(index, item)| match item.submenu() {
+            Some(submenu) => find(&submenu, title),
+            None => (item.title().to_string() == title).then(|| (menu.retain(), index as isize)),
+        })
+}
+
+pub fn choose_menu_item(title: &str) -> bool {
+    let bar = crate::app::shared(main_thread())
+        .mainMenu()
+        .expect("the app installs its menu bar at launch");
+    let (menu, index) =
+        find(&bar, title).unwrap_or_else(|| panic!("the menu bar has no item named {title:?}"));
+    menu.update();
+    let enabled = menu
+        .itemAtIndex(index)
+        .expect("the item was just found")
+        .isEnabled();
+    if enabled {
+        menu.performActionForItemAtIndex(index);
+    }
+    enabled
+}
+
+pub fn open_links(links: &[&str]) {
+    crate::app::ensure(main_thread());
+    let app = crate::app::shared(main_thread());
+    let urls: Vec<Retained<NSURL>> = links
+        .iter()
+        .map(|link| NSURL::URLWithString(&NSString::from_str(link)).expect("tests open valid URLs"))
+        .collect();
+    let delegate = app.delegate().expect("the app has a delegate");
+    delegate.application_openURLs(&app, &NSArray::from_retained_slice(&urls));
 }

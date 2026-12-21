@@ -306,6 +306,7 @@ impl Window {
         crate::chrome::configure_buttons(id);
         refresh_metrics(id);
         report_position(id);
+        crate::link::window_created(id);
         if options.visible {
             window.show()?;
         }

@@ -1,13 +1,15 @@
+mod families;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aqua_fonts_system::{FaceBytes, FontDatabase, Generic, Query, Stretch, Style, Weight, ID};
 use aqua_media::hash::FastMap;
-use icu_properties::props::EmojiPresentation;
+use icu_properties::props::{Emoji, EmojiPresentation};
 use icu_properties::CodePointSetData;
-use skrifa::raw::TableProvider;
 use skrifa::MetadataProvider;
+use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fallback::{Coverage, FallbackIndex};
@@ -20,29 +22,15 @@ pub type FontId = ID;
 
 pub const SYNTHETIC_BOLD_FROM: u16 = 600;
 
-const COLOR_FONT_POSTSCRIPT: [&str; 5] = [
-    "NotoColorEmoji",
-    "SegoeUIEmoji",
-    "AppleColorEmoji",
-    ".AppleColorEmojiUI",
-    "TwemojiMozilla",
-];
-
 const TEXT_PRESENTATION: char = '\u{fe0e}';
 const EMOJI_PRESENTATION: char = '\u{fe0f}';
 
-const EMOJI_FAMILIES: [&str; 4] = [
-    "Segoe UI Emoji",
-    "Noto Color Emoji",
-    "Apple Color Emoji",
-    "Twemoji Mozilla",
-];
-
-const PLATFORM_FALLBACK_FAMILIES: [&str; 18] = [
+const PLATFORM_FALLBACK_FAMILIES: [&str; 19] = [
     "Segoe UI",
     "Segoe UI Symbol",
     "Segoe UI Historic",
     "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
     "Yu Gothic UI",
     "Malgun Gothic",
     "Nirmala UI",
@@ -199,6 +187,7 @@ pub struct FontEntry {
     max_width: f32,
     space: f32,
     color: bool,
+    emoji: bool,
     postscript_name: String,
     ascii_glyphs: [u16; 96],
     glyphs: Mutex<HashMap<char, u16>>,
@@ -271,9 +260,13 @@ impl FontEntry {
                     .advance_width(glyph)
             })
             .map_or(0.25, |advance| advance / units_per_em);
-        let color = [b"COLR", b"CBDT", b"sbix", b"SVG "]
-            .iter()
-            .any(|tag| font.data_for_tag(skrifa::Tag::new(tag)).is_some());
+        let color = aqua_fonts_system::has_color_tables(&font);
+        let emoji = color
+            && charmap.mappings().any(|(codepoint, glyph)| {
+                codepoint > 0x7f
+                    && glyph.to_u32() != 0
+                    && CodePointSetData::new::<Emoji>().contains32(codepoint)
+            });
         let tracking_em = optical.points().map_or(0.0, |points| {
             optical::tracking_em(&font, points, units_per_em)
         });
@@ -303,6 +296,7 @@ impl FontEntry {
             max_width: metrics.max_width.unwrap_or(0.0) / units_per_em,
             space,
             color,
+            emoji,
             postscript_name,
             ascii_glyphs,
             glyphs: Mutex::new(HashMap::new()),
@@ -377,7 +371,7 @@ impl FontEntry {
     }
 
     pub fn is_emoji(&self) -> bool {
-        COLOR_FONT_POSTSCRIPT.contains(&self.postscript_name.as_str())
+        self.emoji
     }
 
     pub(crate) fn face_bytes(&self) -> &FaceBytes {
@@ -561,7 +555,23 @@ impl<K: std::hash::Hash + Eq, V> GenerationalCache<K, V> {
     }
 }
 
-type CandidateKey = (Vec<FontFamily>, u16, FontStretch, FontSlant, u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FallbackKind {
+    Emoji,
+    Text(Script),
+}
+
+type CandidateKey = (
+    Vec<FontFamily>,
+    u16,
+    FontStretch,
+    FontSlant,
+    u32,
+    FallbackKind,
+);
+
+#[cfg(windows)]
+type MappedKey = (ID, u16, FontStretch, FontSlant, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SystemFonts {
@@ -575,10 +585,13 @@ pub struct FontManager {
     pub(crate) browser: crate::shape::browser::Fallback,
     database: FontDatabase,
     system_fonts: SystemFonts,
+    locale: String,
     revision: u64,
     entries: HashMap<EntryKey, Option<Arc<FontEntry>>>,
     family_cache: HashMap<(FontFamily, u16, FontStretch, FontSlant), Option<ID>>,
     formation_cache: HashMap<(ID, String), bool>,
+    #[cfg(windows)]
+    mapped: GenerationalCache<MappedKey, Option<ID>>,
     scan_cache: GenerationalCache<char, Option<ID>>,
     face_coverage: GenerationalCache<(ID, char), bool>,
     sized_faces: HashMap<ID, bool>,
@@ -609,10 +622,13 @@ impl FontManager {
             browser: crate::shape::browser::Fallback::new(),
             database,
             system_fonts,
+            locale: aqua_fonts_system::system_locale(),
             revision: 0,
             entries: HashMap::new(),
             family_cache: HashMap::new(),
             formation_cache: HashMap::new(),
+            #[cfg(windows)]
+            mapped: GenerationalCache::new(SCAN_CACHE_LIMIT),
             scan_cache: GenerationalCache::new(SCAN_CACHE_LIMIT),
             face_coverage: GenerationalCache::new(COVERAGE_CACHE_LIMIT),
             sized_faces: HashMap::new(),
@@ -644,6 +660,8 @@ impl FontManager {
         self.entries.clear();
         self.family_cache.clear();
         self.formation_cache.clear();
+        #[cfg(windows)]
+        self.mapped.clear();
         self.scan_cache.clear();
         self.face_coverage.clear();
         self.sized_faces.clear();
@@ -673,6 +691,14 @@ impl FontManager {
         self.scan_cache.retain(|_, found| found.is_some());
         self.candidate_cache.clear();
         self.ranked_faces.clear();
+    }
+
+    pub fn set_locale(&mut self, locale: &str) {
+        let locale = aqua_fonts_system::normalize_locale(locale);
+        if locale != self.locale {
+            self.locale = locale;
+            self.invalidate();
+        }
     }
 
     pub fn font_revision(&self) -> u64 {
@@ -887,7 +913,7 @@ impl FontManager {
         let mut jobs: Vec<PrewarmJob> = Vec::new();
         for style in styles {
             let mut ids: Vec<ID> = self.primary_id(style).into_iter().collect();
-            for name in self.fallback_names(style) {
+            for name in self.fallback_names(style, FallbackKind::Emoji) {
                 ids.extend(self.query_name(&name, style.weight.0, style.stretch, style.slant));
             }
             for id in ids {
@@ -1019,57 +1045,91 @@ impl FontManager {
             .or_else(|| self.first_face())
     }
 
-    fn fallback_candidates(&mut self, style: &TextStyle) -> Vec<Arc<FontEntry>> {
+    fn fallback_candidates(
+        &mut self,
+        style: &TextStyle,
+        kind: FallbackKind,
+    ) -> Vec<Arc<FontEntry>> {
         let key = (
             style.families.clone(),
             style.weight.0,
             style.stretch,
             style.slant,
             style.size_px.to_bits(),
+            kind,
         );
         if let Some(found) = self.candidate_cache.get(&key) {
             return found.clone();
         }
-        let candidates = self.build_fallback_candidates(style);
+        let candidates = self.build_fallback_candidates(style, kind);
         self.candidate_cache.insert(key, candidates.clone());
         candidates
     }
 
-    fn fallback_names(&self, style: &TextStyle) -> Vec<String> {
-        let mut names: Vec<String> = style
-            .families
-            .iter()
-            .skip(1)
-            .filter_map(|family| match family {
-                FontFamily::Named(name) => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        if style.families.len() <= 1 {
-            let generic = style
-                .families
-                .first()
-                .map_or(Generic::SansSerif, generic_of);
+    fn fallback_names(&self, style: &TextStyle, kind: FallbackKind) -> Vec<String> {
+        let mut names = Vec::new();
+        for family in style.families.iter().skip(1) {
+            match family {
+                FontFamily::Named(name) => names.push(name.clone()),
+                generic => names.extend(
+                    self.database
+                        .configured_families(generic_of(generic))
+                        .first()
+                        .cloned(),
+                ),
+            }
+        }
+        if kind == FallbackKind::Text(Script::Han) {
+            names.extend(
+                families::han(&self.locale)
+                    .iter()
+                    .copied()
+                    .map(str::to_owned),
+            );
+        }
+        if kind == FallbackKind::Emoji {
             names.extend(
                 self.database
                     .configured_families(Generic::Emoji)
                     .iter()
                     .cloned(),
             );
-            names.extend(EMOJI_FAMILIES.iter().map(|name| (*name).to_owned()));
-            names.extend(self.database.configured_families(generic).iter().cloned());
             names.extend(
-                PLATFORM_FALLBACK_FAMILIES
-                    .iter()
-                    .map(|name| (*name).to_owned()),
+                self.database
+                    .faces()
+                    .filter(|face| face.has_color)
+                    .filter_map(|face| face.families.first().cloned()),
             );
         }
+        let generic = style
+            .families
+            .first()
+            .map_or(Generic::SansSerif, generic_of);
+        names.extend(self.database.configured_families(generic).iter().cloned());
+        if let FallbackKind::Text(script) = kind {
+            names.extend(
+                families::for_script(script)
+                    .iter()
+                    .copied()
+                    .map(str::to_owned),
+            );
+        }
+        names.extend(
+            PLATFORM_FALLBACK_FAMILIES
+                .iter()
+                .copied()
+                .map(str::to_owned),
+        );
         names
     }
 
-    fn build_fallback_candidates(&mut self, style: &TextStyle) -> Vec<Arc<FontEntry>> {
+    fn build_fallback_candidates(
+        &mut self,
+        style: &TextStyle,
+        kind: FallbackKind,
+    ) -> Vec<Arc<FontEntry>> {
         self.ensure_system_fonts();
-        let names = self.fallback_names(style);
+        let names = self.fallback_names(style, kind);
         let mut candidates: Vec<Arc<FontEntry>> = Vec::new();
         for name in names {
             let Some(id) = self.query_name(&name, style.weight.0, style.stretch, style.slant)
@@ -1182,6 +1242,67 @@ impl FontManager {
         found.and_then(|id| self.entry(id, style))
     }
 
+    #[cfg(windows)]
+    pub fn take_direct_write_error(&mut self) -> Option<aqua_fonts_system::DirectWriteError> {
+        self.database.take_direct_write_error()
+    }
+
+    #[cfg(windows)]
+    fn mapped_fallback(
+        &mut self,
+        primary: &FontEntry,
+        style: &TextStyle,
+        grapheme: &str,
+        selected: Option<Arc<FontEntry>>,
+    ) -> Option<Arc<FontEntry>> {
+        if self.system_fonts == SystemFonts::Disabled
+            || selected.as_ref().is_some_and(|entry| {
+                entry.is_emoji() && presents_as_emoji(grapheme)
+                    || style.families.iter().skip(1).any(|family| {
+                        self.resolve_family(family, style.weight.0, style.stretch, style.slant)
+                            == Some(entry.id)
+                    })
+            })
+        {
+            return selected;
+        }
+        let key = (
+            primary.id,
+            style.weight.0,
+            style.stretch,
+            style.slant,
+            grapheme.to_owned(),
+        );
+        let mapped = match self.mapped.get(&key).copied() {
+            Some(mapped) => mapped,
+            None => {
+                let family = self
+                    .database
+                    .face(primary.id)
+                    .and_then(|face| face.families.first())
+                    .cloned()
+                    .expect("invariant: a primary face has a family");
+                let mapped = self.database.map_characters(
+                    grapheme,
+                    &self.locale,
+                    Query {
+                        family: &family,
+                        weight: Weight(style.weight.0),
+                        stretch: query_stretch(style.stretch),
+                        style: query_style(style.slant),
+                    },
+                );
+                self.mapped.insert(key, mapped);
+                mapped
+            }
+        };
+        mapped
+            .filter(|id| *id != primary.id)
+            .and_then(|id| self.entry(id, style))
+            .filter(|entry| grapheme.chars().all(|ch| entry.covers(ch)))
+            .or(selected)
+    }
+
     pub(crate) fn font_runs(
         &mut self,
         text: &str,
@@ -1196,35 +1317,52 @@ impl FontManager {
         {
             return vec![(0..text.len(), Some(primary), false)];
         }
-        let candidates = self.fallback_candidates(style);
+        let mut active = None;
         let mut runs: Vec<(std::ops::Range<usize>, Option<Arc<FontEntry>>, bool)> = Vec::new();
         for (index, grapheme) in text.grapheme_indices(true) {
-            let slot = if let Some(slot) = emoji_slot(&primary, &candidates, grapheme) {
-                Some(slot)
-            } else if grapheme.is_ascii() || grapheme.chars().all(|ch| primary.covers(ch)) {
+            let emoji = !primary.is_emoji() && presents_as_emoji(grapheme);
+            let fallback = if grapheme.is_ascii()
+                || (!emoji && grapheme.chars().all(|ch| primary.covers(ch)))
+            {
                 None
             } else {
-                select_cluster(
-                    grapheme,
-                    candidates.len(),
-                    |ch| primary.covers(ch),
-                    |slot, ch| candidates[slot].covers(ch),
-                    |slot| self.forms_single(&candidates[slot], grapheme, style),
-                )
-            };
-            let (entry, fallback) = match slot {
-                Some(slot) => (candidates[slot].clone(), true),
-                None => {
-                    let first = grapheme.chars().find(|ch| !default_ignorable(*ch));
-                    let scanned = first
+                let first = grapheme.chars().find(|ch| !default_ignorable(*ch));
+                let kind = if emoji {
+                    FallbackKind::Emoji
+                } else {
+                    FallbackKind::Text(first.map_or(Script::Common, |ch| ch.script()))
+                };
+                if !matches!(active, Some((current, _)) if current == kind) {
+                    active = Some((kind, self.fallback_candidates(style, kind)));
+                }
+                let (_, candidates) = active
+                    .as_ref()
+                    .expect("invariant: a candidate list exists for the active script");
+                let slot = emoji
+                    .then(|| emoji_slot(candidates, grapheme))
+                    .flatten()
+                    .or_else(|| {
+                        select_cluster(
+                            grapheme,
+                            candidates.len(),
+                            |ch| primary.covers(ch),
+                            |slot, ch| candidates[slot].covers(ch),
+                            |slot| self.forms_single(&candidates[slot], grapheme, style),
+                        )
+                    });
+                let selected = slot.map(|slot| Arc::clone(&candidates[slot]));
+                #[cfg(windows)]
+                let selected = self.mapped_fallback(&primary, style, grapheme, selected);
+                selected.or_else(|| {
+                    first
                         .filter(|ch| !primary.covers(*ch))
                         .and_then(|ch| self.scan_for(ch, style))
-                        .filter(|entry| grapheme.chars().all(|ch| entry.covers(ch)));
-                    match scanned {
-                        Some(entry) => (entry, true),
-                        None => (primary.clone(), false),
-                    }
-                }
+                        .filter(|entry| grapheme.chars().all(|ch| entry.covers(ch)))
+                })
+            };
+            let (entry, fallback) = match fallback {
+                Some(entry) => (entry, true),
+                None => (primary.clone(), false),
             };
             let end = index + grapheme.len();
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -1300,16 +1438,10 @@ fn presents_as_emoji(grapheme: &str) -> bool {
                 .is_some_and(|ch| emoji_presentation.contains(ch)))
 }
 
-fn emoji_slot(primary: &FontEntry, candidates: &[Arc<FontEntry>], grapheme: &str) -> Option<usize> {
-    match !primary.is_emoji() && presents_as_emoji(grapheme) {
-        true => candidates.iter().position(|candidate| {
-            candidate.is_emoji()
-                && grapheme
-                    .chars()
-                    .all(|ch| default_ignorable(ch) || candidate.covers(ch))
-        }),
-        false => None,
-    }
+fn emoji_slot(candidates: &[Arc<FontEntry>], grapheme: &str) -> Option<usize> {
+    candidates.iter().position(|candidate| {
+        candidate.is_emoji() && grapheme.chars().all(|ch| candidate.covers(ch))
+    })
 }
 
 pub(crate) fn generic_of(family: &FontFamily) -> Generic {

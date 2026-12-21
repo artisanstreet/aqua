@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use skrifa::attribute::Style as SkrifaStyle;
-use skrifa::raw::FileRef;
+use skrifa::raw::{FileRef, TableProvider};
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
@@ -13,8 +13,12 @@ mod coretext;
 mod discovery;
 #[cfg(windows)]
 mod dwrite;
+#[cfg(windows)]
+pub use dwrite::DirectWriteError;
 #[cfg(target_os = "linux")]
 mod fontconfig;
+mod locale;
+pub use locale::{normalize_locale, system_locale};
 pub mod raster;
 #[cfg(any(target_vendor = "apple", windows))]
 #[path = "segment_icu.rs"]
@@ -142,6 +146,7 @@ pub struct FaceInfo {
     pub index: u32,
     pub families: Vec<String>,
     pub post_script_name: String,
+    pub has_color: bool,
     pub style: Style,
     pub weight: Weight,
     pub stretch: Stretch,
@@ -201,6 +206,8 @@ struct Record {
 }
 
 pub struct FontDatabase {
+    #[cfg(windows)]
+    direct_write_error: Option<DirectWriteError>,
     records: Vec<Record>,
     path_records: HashMap<PathBuf, Vec<usize>>,
     fingerprints: HashMap<ID, Option<FaceFingerprint>>,
@@ -287,6 +294,12 @@ fn family_names(font: &FontRef) -> Vec<String> {
     names
 }
 
+pub fn has_color_tables(font: &FontRef<'_>) -> bool {
+    [b"COLR", b"CBDT", b"sbix", b"SVG "]
+        .iter()
+        .any(|tag| font.data_for_tag(skrifa::Tag::new(tag)).is_some())
+}
+
 fn describe(font: &FontRef, index: u32, source: Source) -> Option<FaceInfo> {
     let families = family_names(font);
     if families.is_empty() {
@@ -303,6 +316,7 @@ fn describe(font: &FontRef, index: u32, source: Source) -> Option<FaceInfo> {
         source,
         index,
         families,
+        has_color: has_color_tables(font),
         post_script_name: string_of(font, StringId::POSTSCRIPT_NAME).unwrap_or_default(),
         style,
         weight: Weight(attributes.weight.value().round().clamp(1.0, 1000.0) as u16),
@@ -372,6 +386,8 @@ fn locate<'a>(in_file: &[&'a FaceInfo], face: &discovery::FaceRef) -> Option<&'a
 impl FontDatabase {
     pub fn empty() -> Self {
         Self {
+            #[cfg(windows)]
+            direct_write_error: None,
             records: Vec::new(),
             path_records: HashMap::new(),
             fingerprints: HashMap::new(),
@@ -404,7 +420,13 @@ impl FontDatabase {
         #[cfg(target_os = "linux")]
         let paths = fontconfig::family_files(family);
         #[cfg(windows)]
-        let paths = dwrite::family_files(family);
+        let paths = match dwrite::family_files(family) {
+            Ok(files) => files,
+            Err(error) => {
+                self.direct_write_error = Some(error);
+                return false;
+            }
+        };
         let mut loaded = false;
         for path in paths {
             if !self.path_records.contains_key(&path) && self.load_file(&path).is_ok() {
@@ -417,48 +439,76 @@ impl FontDatabase {
     #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
     pub fn load_platform_generic(&mut self, generic: Generic) -> bool {
         #[cfg(windows)]
-        {
-            let mut loaded = false;
-            for name in dwrite::generic_lead_families(generic) {
-                if self.load_platform_family(name) {
-                    loaded = true;
-                    break;
-                }
+        let faces = match dwrite::generic_lead_faces(generic, &system_locale()) {
+            Ok(faces) => faces,
+            Err(error) => {
+                self.direct_write_error = Some(error);
+                return false;
             }
-            return loaded;
+        };
+        #[cfg(target_vendor = "apple")]
+        let faces = coretext::generic_lead_faces(generic);
+        #[cfg(target_os = "linux")]
+        let faces = fontconfig::generic_lead_faces(generic);
+        let mut loaded = false;
+        for face in &faces {
+            let path = face.path();
+            if !self.path_records.contains_key(path) && self.load_file(path).is_ok() {
+                loaded = true;
+            }
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-        {
-            #[cfg(target_vendor = "apple")]
-            let faces = coretext::generic_lead_faces(generic);
-            #[cfg(target_os = "linux")]
-            let faces = fontconfig::generic_lead_faces(generic);
-            let mut loaded = false;
-            for face in &faces {
-                let path = face.path();
-                if !self.path_records.contains_key(path) && self.load_file(path).is_ok() {
-                    loaded = true;
-                }
-            }
-            let families = self.families_of(&faces);
-            if !families.is_empty() {
-                if let Some((_, existing)) = self
-                    .configured
-                    .iter_mut()
-                    .find(|(kind, _)| *kind == generic)
-                {
-                    for name in families {
-                        if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
-                            existing.push(name);
-                        }
+        let families = self.families_of(&faces);
+        if !families.is_empty() {
+            if let Some((_, existing)) = self
+                .configured
+                .iter_mut()
+                .find(|(kind, _)| *kind == generic)
+            {
+                for name in families {
+                    if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
+                        existing.push(name);
                     }
-                } else {
-                    self.configured.push((generic, families));
                 }
-                return true;
+            } else {
+                self.configured.push((generic, families));
             }
-            loaded
+            return true;
         }
+        loaded
+    }
+
+    #[cfg(windows)]
+    pub fn take_direct_write_error(&mut self) -> Option<DirectWriteError> {
+        self.direct_write_error.take()
+    }
+
+    #[cfg(windows)]
+    pub fn map_characters(&mut self, text: &str, locale: &str, query: Query<'_>) -> Option<ID> {
+        let face = match dwrite::map_characters(text, locale, query) {
+            Ok(Some(face)) => face,
+            Ok(None) => return None,
+            Err(error) => {
+                self.direct_write_error = Some(error);
+                return None;
+            }
+        };
+        let path = face.path();
+        if !self.path_records.contains_key(path)
+            && let Err(source) = self.load_file(path)
+        {
+            self.direct_write_error = Some(DirectWriteError::Load {
+                path: path.to_owned(),
+                source,
+            });
+            return None;
+        }
+        let faces: Vec<_> = self
+            .path_records
+            .get(path)?
+            .iter()
+            .map(|&index| &self.records[index].info)
+            .collect();
+        locate(&faces, &face).map(|info| info.id)
     }
 
     pub fn load_system(&mut self) {
@@ -471,6 +521,10 @@ impl FontDatabase {
             return;
         }
         let found = discovery::discover();
+        #[cfg(windows)]
+        if let Some(error) = found.direct_write_error {
+            self.direct_write_error = Some(error);
+        }
         for path in &found.files {
             let _ = self.load_file(path);
         }

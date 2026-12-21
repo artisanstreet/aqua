@@ -175,3 +175,55 @@ async fn a_touch_without_a_browser_click_leaves_assistive_activation_available()
     drop(app);
     canvas.remove();
 }
+
+#[wasm_bindgen_test]
+async fn removing_the_attachment_above_a_message_keeps_the_keyboard_in_the_message() {
+    let document = web_sys::window().unwrap().document().unwrap();
+    let canvas: HtmlCanvasElement = document.create_element("canvas").unwrap().unchecked_into();
+    canvas
+        .set_attribute("style", "width:320px;height:180px;display:block")
+        .unwrap();
+    document.body().unwrap().append_child(&canvas).unwrap();
+    let aqua = App::new().into_runtime().unwrap();
+    let mut ui = UiApp::new(aqua.fonts().clone(), aqua.runs().clone());
+    let message = || {
+        Text::new("Keep typing")
+            .editable(true)
+            .multiline(true)
+            .build()
+            .with_key("message")
+            .focusable(true)
+    };
+    ui.mount(|_| {
+        Container::column()
+            .child(Text::new("Photo").build().with_key("photo"))
+            .child(message())
+            .build()
+    })
+    .unwrap();
+    let app = prepare(canvas.clone())
+        .await
+        .unwrap()
+        .run(aqua, ui, "Compose".to_owned())
+        .unwrap();
+    app.tick_for_test();
+    let host = canvas.parent_element().unwrap();
+    let field: HtmlTextAreaElement = control(&host, "textarea");
+    field.focus().unwrap();
+    app.tick_for_test();
+    assert_eq!(document.active_element().as_ref(), Some(field.as_ref()));
+    app.with_app(|ui, aqua, id| {
+        ui.refresh(vec![Container::column().child(message()).build()])
+            .unwrap();
+        aqua.dispatch_input(
+            ui,
+            id,
+            &aqua_core::InputEvent::TextInput { text: "!".into() },
+        );
+    });
+    app.tick_for_test();
+    assert!(!host.text_content().unwrap().contains("Photo"));
+    assert_eq!(document.active_element().as_ref(), Some(field.as_ref()));
+    drop(app);
+    canvas.remove();
+}

@@ -822,9 +822,6 @@ impl Mirror {
                 parent_is_new: is_new,
             }));
         }
-        for id in unordered {
-            self.order(id, &nodes)?;
-        }
         let stale: Vec<NodeId> = self
             .elements
             .keys()
@@ -841,6 +838,9 @@ impl Mirror {
             self.cached_text.borrow_mut().remove(&id);
             self.cached_scroll.borrow_mut().remove(&id);
             self.live_announcer.remove(id);
+        }
+        for id in unordered {
+            self.order(id, &nodes)?;
         }
         for (id, element) in scrolled {
             let offset = nodes[&id].scroll;

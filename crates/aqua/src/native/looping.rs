@@ -552,6 +552,10 @@ impl<A: Application + 'static> Handler for Host<A> {
         self.flush_pending();
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         self.follow_preferences();
+        #[cfg(target_os = "ios")]
+        for (request, error) in super::window_uikit::badge_failures() {
+            self.app.on_window_request_error(&request, &error);
+        }
         self.aqua.pump_inbox(&mut self.app);
     }
 

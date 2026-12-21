@@ -530,7 +530,7 @@ impl<A: Application + 'static> Handler for Host<A> {
             ShellEvent::Input(input) => self.input(id, input),
             ShellEvent::FileDrag(drag) => self.file_drag(id, drag, scale),
             ShellEvent::PreferencesChanged => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 self.aqua.follow_desktop_text(shell::prefs::text());
                 let prefs = shell::prefs::query();
                 let scheme = prefs.theme;

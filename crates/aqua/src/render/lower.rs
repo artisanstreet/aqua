@@ -853,7 +853,7 @@ pub struct Lowering {
     resolver: GlyphResolver,
     #[cfg(windows)]
     text_window: Option<isize>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     desktop_text: aqua_protocol::prefs::DesktopText,
     slug_cache: SlugCache,
     slug_store: SlugStore,
@@ -1081,7 +1081,7 @@ impl Lowering {
             resolver: GlyphResolver::native(),
             #[cfg(windows)]
             text_window: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             desktop_text: aqua_protocol::prefs::DesktopText::default(),
             slug_cache: SlugCache::new(),
             slug_store: SlugStore::new(),
@@ -1238,7 +1238,7 @@ impl Lowering {
         if let Some(hwnd) = self.text_window {
             self.resolver.refresh_window(hwnd);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.resolver.follow_desktop(self.desktop_text);
         self.reset_residency();
     }
@@ -3659,7 +3659,7 @@ impl Lowering {
                     self.reset();
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             ExternalUpdate::DesktopText(text) => {
                 self.desktop_text = text;
                 if self.resolver.follow_desktop(text) {

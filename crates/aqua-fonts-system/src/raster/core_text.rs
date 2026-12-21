@@ -9,7 +9,10 @@ use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontManagerCreateFontDescriptorsFromData, CTFontOrientation,
 };
 
-use super::{Ink, NativeBitmap, NativeGlyph, NativeRasterRequest, TextBlend, Variation};
+use super::{
+    DesktopText, Ink, NativeBitmap, NativeGlyph, NativeRasterRequest, Smoothing, TextBlend,
+    Variation,
+};
 use crate::FaceBytes;
 
 const SMOOTHING_BANDS: [(u8, u8); 5] = [(0, 99), (100, 164), (165, 207), (208, 240), (241, 255)];
@@ -28,6 +31,31 @@ type FaceKey = (usize, u32);
 
 type VariedKey = (FaceKey, Vec<([u8; 4], u32)>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Edges {
+    Aliased,
+    Antialiased,
+    Smoothed,
+}
+
+impl Edges {
+    fn on_desktop(desktop: DesktopText) -> Self {
+        match desktop.smoothing {
+            Some(Smoothing::Aliased) => Self::Aliased,
+            Some(Smoothing::Grayscale) => Self::Antialiased,
+            Some(Smoothing::Subpixel(_)) | None => Self::Smoothed,
+        }
+    }
+
+    fn antialias(self) -> bool {
+        !matches!(self, Self::Aliased)
+    }
+
+    fn smooth(self) -> bool {
+        matches!(self, Self::Smoothed)
+    }
+}
+
 pub struct Impl {
     faces: HashMap<FaceKey, (FaceBytes, CFRetained<CTFontDescriptor>)>,
     varied: HashMap<VariedKey, CFRetained<CTFontDescriptor>>,
@@ -36,6 +64,7 @@ pub struct Impl {
     black: CFRetained<CGColor>,
     white: CFRetained<CGColor>,
     band_colors: [CFRetained<CGColor>; 5],
+    edges: Edges,
 }
 
 impl Impl {
@@ -52,6 +81,7 @@ impl Impl {
             black: CGColor::new_srgb(0.0, 0.0, 0.0, 1.0),
             white: CGColor::new_srgb(1.0, 1.0, 1.0, 1.0),
             band_colors,
+            edges: Edges::Smoothed,
         })
     }
 
@@ -59,8 +89,11 @@ impl Impl {
         TextBlend::InkMatched
     }
 
-    pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
-        false
+    pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
+        let edges = Edges::on_desktop(desktop);
+        let changed = edges != self.edges;
+        self.edges = edges;
+        changed
     }
 
     pub fn ink(&self, luminance: f32) -> Ink {
@@ -148,8 +181,9 @@ impl Impl {
             Some(&context),
             CGRect::new(CGPoint::ZERO, CGSize::new(width as f64, height as f64)),
         );
-        CGContext::set_allows_font_smoothing(Some(&context), true);
-        CGContext::set_should_smooth_fonts(Some(&context), true);
+        CGContext::set_should_antialias(Some(&context), self.edges.antialias());
+        CGContext::set_allows_font_smoothing(Some(&context), self.edges.smooth());
+        CGContext::set_should_smooth_fonts(Some(&context), self.edges.smooth());
         CGContext::set_fill_color_with_color(Some(&context), Some(ink_color));
         let position = CGPoint::new(x - f64::from(left), -f64::from(bottom));
         unsafe {

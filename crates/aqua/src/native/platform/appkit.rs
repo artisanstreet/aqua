@@ -22,4 +22,8 @@ pub mod prefs {
     pub fn take_changed() -> bool {
         aqua_shell_appkit::prefs::take_changed()
     }
+
+    pub fn text() -> aqua_protocol::prefs::DesktopText {
+        aqua_shell_appkit::prefs::text()
+    }
 }

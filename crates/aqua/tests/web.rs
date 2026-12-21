@@ -1,3 +1,6 @@
+#[path = "web/prefs.rs"]
+mod prefs;
+
 #[path = "../src/web/text_scale.rs"]
 mod text_scale;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]

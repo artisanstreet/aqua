@@ -185,7 +185,9 @@ fn kde_accent(text: &str) -> Option<Srgba8> {
         channels.next(),
         channels.next(),
     ) {
-        (Some(Ok(red)), Some(Ok(green)), Some(Ok(blue)), None | Some(Ok(255))) => {
+        (Some(Ok(red)), Some(Ok(green)), Some(Ok(blue)), None | Some(Ok(255)))
+            if channels.next().is_none() =>
+        {
             Some(Srgba8::new(red, green, blue, 255))
         }
         _ => None,

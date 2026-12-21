@@ -178,6 +178,12 @@ type Visibility<B> = Box<dyn FnMut(&mut B, bool) -> bool>;
 type MemoryPlot<B> = Box<dyn FnMut(&B)>;
 type Layers<B> = Box<dyn FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError>>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Compositor {
+    Window,
+    Page,
+}
+
 struct DamageStage<B> {
     enabled: fn(&B) -> bool,
     planner: DamagePlanner,
@@ -201,6 +207,7 @@ pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static, C: HostClock = M
     counted: HostCounters,
     damage: Option<DamageStage<B>>,
     repaint_ratio: f32,
+    compositor: Compositor,
     layers: Option<Layers<B>>,
     layers_failed: bool,
 }
@@ -259,6 +266,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
             counted: HostCounters::default(),
             damage: None,
             repaint_ratio: 1.0,
+            compositor: Compositor::Window,
             layers: None,
             layers_failed: false,
         }
@@ -305,6 +313,11 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
             slot,
             runs,
         });
+        self
+    }
+
+    pub fn on_page(mut self) -> Self {
+        self.compositor = Compositor::Page;
         self
     }
 
@@ -546,7 +559,10 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> Drop for GpuFrames
 
 impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for GpuFrames<B, C> {
     fn paced(&self) -> bool {
-        !self.host.backend().capabilities().features.window_surfaces
+        match self.compositor {
+            Compositor::Page => false,
+            Compositor::Window => !self.host.backend().capabilities().features.window_surfaces,
+        }
     }
 
     fn animation_interval(&self, fallback: Duration) -> Duration {
@@ -554,6 +570,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
             self.present_hint(),
             self.host.backend().capabilities().features.window_surfaces,
         ) {
+            _ if self.compositor == Compositor::Page => Duration::ZERO,
             (PresentHint::Vsync, true) => Duration::ZERO,
             _ => fallback.max(Duration::from_nanos(4_166_667)),
         }
@@ -622,6 +639,9 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
     }
 
     fn repaint(&self) -> Repaint {
+        if self.compositor == Compositor::Page && self.host.needs_recovery() {
+            return Repaint::Poll(PENDING_POLL);
+        }
         if self.layers_failed {
             return Repaint::NextFrame;
         }
@@ -637,7 +657,11 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
                 transition
             )
         });
-        Repaint::from_report(report, transition, self.repaint_ratio)
+        let composited = match self.compositor {
+            Compositor::Window => self.repaint_ratio,
+            Compositor::Page => 1.0,
+        };
+        Repaint::from_report(report, transition, composited)
     }
 }
 

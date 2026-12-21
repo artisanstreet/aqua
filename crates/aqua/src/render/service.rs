@@ -126,12 +126,17 @@ impl RenderService {
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub fn frame(&self) -> Option<WallInstant> {
+    pub fn frame(&self, interval: Option<Duration>) -> Option<WallInstant> {
         let mut slots = self.slots.borrow_mut();
-        match apply_controls(&self.shared, &mut slots) {
-            true => None,
-            false => tick_slots(&mut slots, WallInstant::now()),
+        if apply_controls(&self.shared, &mut slots) {
+            return None;
         }
+        if let Some(interval) = interval {
+            for slot in slots.iter_mut() {
+                slot.interval = interval;
+            }
+        }
+        tick_slots(&mut slots, WallInstant::now())
     }
 
     pub fn handle(&self) -> ServiceHandle {
@@ -170,6 +175,22 @@ enum Status {
     Closed,
     Ran,
     Waiting(Option<WallInstant>),
+}
+
+struct Deadlines {
+    repaint: Option<WallInstant>,
+    wake: Option<WallInstant>,
+    idle: Option<WallInstant>,
+    maintenance: Option<WallInstant>,
+}
+
+impl Deadlines {
+    fn earliest(&self) -> Option<WallInstant> {
+        [self.repaint, self.wake, self.idle, self.maintenance]
+            .into_iter()
+            .flatten()
+            .min()
+    }
 }
 
 struct Execution {
@@ -306,7 +327,34 @@ impl Slot {
         }
     }
 
+    fn deadlines(&mut self, now: WallInstant, hidden: bool) -> Deadlines {
+        Deadlines {
+            repaint: match (hidden, self.pending) {
+                (true, _) | (_, Pending::Settled) => None,
+                (false, Pending::Continuous) => Some(now),
+                (false, Pending::At(at)) => Some(at),
+            },
+            wake: self.wake_deadline(now),
+            idle: self.idle_trim_deadline(now),
+            maintenance: match &self.stage {
+                Stage::Running(target) => target.maintenance_in().map(|after| now + after),
+                _ => None,
+            },
+        }
+    }
+
     fn tick(&mut self, now: WallInstant) -> Status {
+        #[cfg(target_arch = "wasm32")]
+        if self.stats.hidden.load(Ordering::Acquire) {
+            if !self.hidden_seen
+                && let Stage::Running(target) = &mut self.stage
+            {
+                target.visibility(true);
+                self.hidden_seen = true;
+            }
+            return Status::Waiting(None);
+        }
+
         let closed = drain(&mut self.commands, &mut self.inbox);
         if closed && self.inbox.is_empty() {
             return Status::Closed;
@@ -316,40 +364,26 @@ impl Slot {
         let trim = self.stats.trim.load(Ordering::Acquire);
         let hidden = self.stats.hidden.load(Ordering::Acquire);
         let visibility = hidden != self.hidden_seen;
-        let repaint_at = match (hidden, self.pending) {
-            (true, _) | (_, Pending::Settled) => None,
-            (false, Pending::Continuous) => Some(now),
-            (false, Pending::At(at)) => Some(at),
-        };
-        let wake_at = self.wake_deadline(now);
-        let idle_at = self.idle_trim_deadline(now);
-        let maintenance_at = match &self.stage {
-            Stage::Running(target) => target.maintenance_in().map(|after| now + after),
-            _ => None,
-        };
-        let idle_due = idle_at.is_some_and(|at| at <= now);
+        let deadlines = self.deadlines(now, hidden);
+        let idle_due = deadlines.idle.is_some_and(|at| at <= now);
         if idle_due {
             self.stats.trim.store(true, Ordering::Release);
         }
         let trim = trim || idle_due;
         let due = |at: Option<WallInstant>| at.is_some_and(|at| at <= now);
-        let maintenance = due(maintenance_at) && self.inbox.is_empty() && !arrived;
+        let maintenance = due(deadlines.maintenance) && self.inbox.is_empty() && !arrived;
         let urgent = !self.inbox.is_empty()
             || arrived
             || trim
             || visibility
             || maintenance
-            || due(repaint_at)
-            || due(wake_at);
+            || due(deadlines.repaint)
+            || due(deadlines.wake);
         if !urgent && self.startup_step() {
             return Status::Ran;
         }
         if !urgent {
-            let earliest = [repaint_at, wake_at, idle_at, maintenance_at]
-                .into_iter()
-                .flatten()
-                .min();
-            return Status::Waiting(earliest);
+            return Status::Waiting(deadlines.earliest());
         }
         if let Some(not_before) = self.not_before.filter(|at| *at > now) {
             return Status::Waiting(Some(not_before));
@@ -368,15 +402,15 @@ impl Slot {
             arrived,
             forced: false,
             trim,
-            repaint: due(repaint_at) || maintained,
-            wake_due: due(wake_at),
+            repaint: due(deadlines.repaint) || maintained,
+            wake_due: due(deadlines.wake),
             inbox: !self.inbox.is_empty(),
             feedback: false,
             visibility,
             framed: false,
             presented: false,
         };
-        self.run(now, arrived, trim, due(repaint_at) || maintained);
+        self.run(now, arrived, trim, due(deadlines.repaint) || maintained);
         Status::Ran
     }
 
@@ -515,7 +549,10 @@ impl Slot {
             }
             Repaint::Heavy => {
                 self.quiet = true;
-                Pending::At(now + interval.max(Duration::from_nanos(33_333_333)))
+                let delay = interval.max(Duration::from_nanos(33_333_333));
+                #[cfg(target_arch = "wasm32")]
+                let delay = delay.saturating_sub(self.interval / 4);
+                Pending::At(now + delay)
             }
             Repaint::Still(rest) => {
                 self.quiet = true;
@@ -638,7 +675,11 @@ fn tick_slots(slots: &mut Vec<Slot>, now: WallInstant) -> Option<WallInstant> {
     slots.retain_mut(|slot| match slot.tick(now) {
         Status::Closed => false,
         Status::Ran => {
-            next = Some(now);
+            #[cfg(target_arch = "wasm32")]
+            let at = slot.deadlines(WallInstant::now(), false).earliest();
+            #[cfg(not(target_arch = "wasm32"))]
+            let at = Some(now);
+            next = [next, at].into_iter().flatten().min();
             true
         }
         Status::Waiting(at) => {

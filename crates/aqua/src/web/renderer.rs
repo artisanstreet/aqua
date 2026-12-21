@@ -1,22 +1,20 @@
 use std::sync::Arc;
-use std::time::Duration;
 
 use aqua_core::{Oklch, Rect};
 use aqua_gpu_ref::{raster::to_straight_rgba8, RefBackend};
 use aqua_gpu_webgpu::{Submissions, WebGpu};
 use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::{
-    Feedback, FrameId, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError,
-    PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfaceTarget, UploadBatch,
+    FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError, PresentHint, PresentTimes,
+    RecoveryReport, SurfaceId, SurfaceTarget, UploadBatch,
 };
-use aqua_runtime::RenderSide;
 use aqua_text::{SharedFonts, SharedRuns};
 use wasm_bindgen::{Clamped, JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
 
 use super::{js_error, Viewport};
 use crate::render::{
-    host::{DamageSlot, FrameTarget, GpuFrames, Repaint},
+    host::{DamageSlot, FrameTarget, GpuFrames},
     link::RenderContext,
     lower::Lowering,
 };
@@ -37,6 +35,13 @@ impl Completion {
         match self {
             Self::Immediate => false,
             Self::Tracked(submissions) => submissions.pending(),
+        }
+    }
+
+    pub(super) fn needs_repaint(&self) -> bool {
+        match self {
+            Self::Immediate => false,
+            Self::Tracked(submissions) => submissions.needs_repaint(),
         }
     }
 
@@ -135,86 +140,34 @@ impl Renderer {
             .with_reduced_motion(reduced_motion);
         match self {
             Self::WebGpu(gpu, surface) => {
-                let damage: DamageSlot = DamageSlot::default();
+                let damage = DamageSlot::default();
                 let device = DamagedCanvas {
                     gpu: *gpu,
                     damage: damage.clone(),
                 };
-                Box::new(CanvasFrames(
+                Box::new(
                     GpuFrames::new(device, surface, extent, lowering, externals, stats)
-                        .with_hint(PresentHint::Vsync)
+                        .on_page()
                         .with_damage(damage, runs)
                         .with_repaint_probe(|device, surface, damage| {
                             device.gpu.repaint_bounds(surface, damage)
                         })
                         .with_idle_release(|device| device.gpu.release_idle())
+                        .with_maintenance(|device| device.gpu.maintain())
+                        .with_pressure(|device| device.gpu.service_budget())
                         .with_visibility(|device, hidden| {
                             if hidden {
                                 device.gpu.release_idle();
                             }
                             hidden
                         }),
-                ))
+                )
             }
-            Self::Software(gpu, surface) => Box::new(CanvasFrames(
+            Self::Software(gpu, surface) => Box::new(
                 GpuFrames::new(*gpu, surface, extent, lowering, externals, stats)
+                    .on_page()
                     .with_visibility(|_, hidden| hidden),
-            )),
-        }
-    }
-}
-
-struct CanvasFrames<T>(T);
-
-impl<T: FrameTarget> FrameTarget for CanvasFrames<T> {
-    fn paced(&self) -> bool {
-        self.0.paced()
-    }
-
-    fn animation_interval(&self, fallback: Duration) -> Duration {
-        self.0.animation_interval(fallback)
-    }
-
-    fn wait_frame(&mut self) {
-        self.0.wait_frame();
-    }
-
-    fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
-        self.0.present(side, frame)
-    }
-
-    fn invalidate(&mut self) {
-        self.0.invalidate();
-    }
-
-    fn startup_pending(&self) -> bool {
-        self.0.startup_pending()
-    }
-
-    fn startup_step(&mut self) {
-        self.0.startup_step();
-    }
-
-    fn maintenance_in(&self) -> Option<Duration> {
-        self.0.maintenance_in()
-    }
-
-    fn maintenance(&mut self) -> bool {
-        self.0.maintenance()
-    }
-
-    fn idle_trim_in(&mut self) -> Option<Duration> {
-        self.0.idle_trim_in()
-    }
-
-    fn visibility(&mut self, hidden: bool) {
-        self.0.visibility(hidden);
-    }
-
-    fn repaint(&self) -> Repaint {
-        match self.0.repaint() {
-            Repaint::Animating => Repaint::Heavy,
-            other => other,
+            ),
         }
     }
 }

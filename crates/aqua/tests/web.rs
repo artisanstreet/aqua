@@ -70,6 +70,22 @@ fn a_fractional_canvas_without_a_device_box_keeps_the_host_extent_in_step() {
 }
 
 #[test]
+fn browser_zoom_that_keeps_the_device_box_changes_the_logical_size() {
+    let device = Some(Extent::new(2000, 1000));
+    let before = Viewport::fit(Measurement {
+        device,
+        ..measured(LogicalSize::new(1600.0, 800.0), 1.25)
+    });
+    let zoomed = Viewport::fit(Measurement {
+        device,
+        ..measured(LogicalSize::new(1333.3333740234375, 666.6666870117188), 1.5)
+    });
+    assert_eq!(before.physical, zoomed.physical);
+    assert_eq!(zoomed.scale, 1.5);
+    assert!((zoomed.logical.width - 1333.33).abs() < 0.01);
+}
+
+#[test]
 fn a_stale_device_box_from_before_a_zoom_change_is_ignored() {
     let viewport = Viewport::fit(Measurement {
         device: Some(Extent::new(2000, 1000)),
@@ -79,7 +95,7 @@ fn a_stale_device_box_from_before_a_zoom_change_is_ignored() {
 }
 
 #[test]
-fn the_software_canvas_renders_at_the_full_device_density() {
+fn a_three_x_display_renders_at_its_full_density() {
     let viewport = Viewport::fit(measured(LogicalSize::new(390.0, 844.0), 3.0));
     assert_eq!(viewport.scale, 3.0);
     assert_eq!(viewport.physical, Extent::new(1170, 2532));
@@ -112,6 +128,7 @@ fn demand() -> Demand {
     Demand {
         frame_in: None,
         inbox: false,
+        service_in: None,
         visibility: Visibility::Shown,
         gpu: Gpu::Ready,
         refresh: REFRESH_165,
@@ -143,7 +160,10 @@ fn a_distant_deadline_sleeps_on_a_timer_until_one_refresh_before_it() {
         frame_in: Some(Duration::from_millis(500)),
         ..demand()
     };
-    assert_eq!(plan(later), Plan::Timer(Duration::from_millis(500) - REFRESH_165));
+    assert_eq!(
+        plan(later),
+        Plan::Timer(Duration::from_millis(500) - REFRESH_165)
+    );
 }
 
 #[test]
@@ -154,7 +174,13 @@ fn a_frame_does_not_start_while_the_previous_submission_is_on_the_gpu() {
         ..demand()
     };
     assert_eq!(plan(busy), Plan::AwaitGpu);
-    assert_eq!(plan(Demand { inbox: true, ..busy }), Plan::Task);
+    assert_eq!(
+        plan(Demand {
+            inbox: true,
+            ..busy
+        }),
+        Plan::Task
+    );
 }
 
 #[test]
@@ -165,7 +191,13 @@ fn a_hidden_page_keeps_delivering_messages_without_drawing() {
         ..demand()
     };
     assert_eq!(plan(hidden), Plan::Idle);
-    assert_eq!(plan(Demand { inbox: true, ..hidden }), Plan::Task);
+    assert_eq!(
+        plan(Demand {
+            inbox: true,
+            ..hidden
+        }),
+        Plan::Task
+    );
 }
 
 #[test]
@@ -186,4 +218,34 @@ fn a_hidden_page_never_reports_a_refresh_interval() {
     refresh.observe(Duration::from_millis(1_000));
     refresh.observe(Duration::from_millis(1_000));
     assert_eq!(refresh.interval(), None);
+}
+
+#[test]
+fn deferred_accessibility_updates_do_not_wait_for_the_gpu_or_a_frame() {
+    let delay = Duration::from_millis(19);
+    let pending = Demand {
+        service_in: Some(delay),
+        ..demand()
+    };
+    assert_eq!(plan(pending), Plan::Timer(delay));
+    let busy = Demand {
+        gpu: Gpu::Busy,
+        frame_in: Some(Duration::ZERO),
+        ..pending
+    };
+    assert_eq!(plan(busy), Plan::Timer(delay));
+    assert_eq!(
+        plan(Demand {
+            service_in: Some(Duration::ZERO),
+            ..busy
+        }),
+        Plan::Task
+    );
+    assert_eq!(
+        plan(Demand {
+            frame_in: Some(Duration::from_secs(1)),
+            ..pending
+        }),
+        Plan::Timer(delay)
+    );
 }

@@ -16,6 +16,7 @@ pub(super) enum Gpu {
 pub(super) struct Demand {
     pub(super) frame_in: Option<Duration>,
     pub(super) inbox: bool,
+    pub(super) service_in: Option<Duration>,
     pub(super) visibility: Visibility,
     pub(super) gpu: Gpu,
     pub(super) refresh: Duration,
@@ -31,19 +32,23 @@ pub(super) enum Plan {
 }
 
 pub(super) fn plan(demand: Demand) -> Plan {
-    let rest = match demand.inbox {
-        true => Plan::Task,
-        false => Plan::Idle,
+    let rest = match (demand.inbox, demand.service_in) {
+        (true, _) | (false, Some(Duration::ZERO)) => Plan::Task,
+        (false, Some(wait)) => Plan::Timer(wait),
+        (false, None) => Plan::Idle,
     };
     match (demand.frame_in, demand.visibility, demand.gpu) {
         (None, ..) | (Some(_), Visibility::Hidden, _) => rest,
-        (Some(_), Visibility::Shown, Gpu::Busy) => match demand.inbox {
-            true => Plan::Task,
-            false => Plan::AwaitGpu,
+        (Some(_), Visibility::Shown, Gpu::Busy) => match rest {
+            Plan::Idle => Plan::AwaitGpu,
+            other => other,
         },
         (Some(wait), Visibility::Shown, Gpu::Ready) if wait <= demand.refresh => Plan::Frame,
-        (Some(_), Visibility::Shown, Gpu::Ready) if demand.inbox => Plan::Task,
-        (Some(wait), Visibility::Shown, Gpu::Ready) => Plan::Timer(wait - demand.refresh),
+        (Some(wait), Visibility::Shown, Gpu::Ready) => match rest {
+            Plan::Task => Plan::Task,
+            Plan::Timer(service) => Plan::Timer(service.min(wait - demand.refresh)),
+            _ => Plan::Timer(wait - demand.refresh),
+        },
     }
 }
 
@@ -76,13 +81,12 @@ impl Refresh {
     }
 
     fn estimate(&self) -> Option<Duration> {
-        let mut sorted = self.samples.clone();
+        let mut buffer = [Duration::ZERO; SAMPLES];
+        let sorted = &mut buffer[..self.samples.len()];
+        sorted.copy_from_slice(&self.samples);
         sorted.sort_unstable();
         let fastest = *sorted.first()?;
-        let consecutive: Vec<Duration> = sorted
-            .into_iter()
-            .filter(|sample| sample.as_secs_f64() < fastest.as_secs_f64() * 1.5)
-            .collect();
-        (consecutive.len() >= 3).then(|| consecutive[consecutive.len() / 2])
+        let consecutive = sorted.partition_point(|&gap| gap * 2 < fastest * 3);
+        (consecutive >= 3).then(|| sorted[consecutive / 2])
     }
 }

@@ -1,4 +1,4 @@
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -11,8 +11,8 @@ use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent}
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
     AddEventListenerOptions, Event, EventTarget, FocusEvent, FocusOptions, HtmlCanvasElement,
-    KeyboardEvent, MessageChannel, MessageEvent, MessagePort, ResizeObserver,
-    ResizeObserverBoxOptions, ResizeObserverEntry, ResizeObserverOptions, WheelEvent, Window,
+    KeyboardEvent, MessageEvent, ResizeObserver, ResizeObserverBoxOptions, ResizeObserverEntry,
+    ResizeObserverOptions, WheelEvent, Window,
 };
 use web_time::Instant as WallInstant;
 
@@ -21,6 +21,7 @@ use crate::{Application, Aqua};
 
 mod access;
 mod clipboard;
+mod pacer;
 mod pacing;
 mod prefs;
 mod renderer;
@@ -28,6 +29,7 @@ mod viewport;
 mod window;
 
 use access::{DomMirror, MirrorHandle};
+use pacer::Pacer;
 use pacing::{Demand, Gpu, Plan, Refresh, Visibility};
 use renderer::{Completion, Renderer, Wiring};
 use viewport::{Measurement, Viewport};
@@ -39,190 +41,6 @@ pub struct BrowserApp<A: Application> {
     observer: Option<Observer>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Armed {
-    Idle,
-    Frame(i32),
-    Task(u64),
-    Timer(i32),
-}
-
-struct Pacer {
-    browser: Window,
-    armed: Cell<Armed>,
-    tokens: Cell<u64>,
-    port: MessagePort,
-    receiver: MessagePort,
-    frame: OnceCell<Closure<dyn FnMut(f64)>>,
-    timer: OnceCell<Closure<dyn FnMut()>>,
-    task: OnceCell<Closure<dyn FnMut(MessageEvent)>>,
-    waker: usize,
-}
-
-thread_local! {
-    static PACERS: RefCell<Vec<Weak<Pacer>>> = const { RefCell::new(Vec::new()) };
-}
-
-fn poke(waker: usize) {
-    let pacer = PACERS.with(|pacers| pacers.borrow().get(waker).and_then(Weak::upgrade));
-    if let Some(pacer) = pacer {
-        pacer.poke();
-    }
-}
-
-impl Pacer {
-    fn new(browser: Window) -> Result<Rc<Self>, JsValue> {
-        let channel = MessageChannel::new()?;
-        let pacer = Rc::new_cyclic(|this: &Weak<Pacer>| {
-            let waker = PACERS.with(|pacers| {
-                let mut pacers = pacers.borrow_mut();
-                let free = pacers.iter().position(|slot| slot.strong_count() == 0);
-                match free {
-                    Some(index) => {
-                        pacers[index] = this.clone();
-                        index
-                    }
-                    None => {
-                        pacers.push(this.clone());
-                        pacers.len() - 1
-                    }
-                }
-            });
-            Self {
-                browser,
-                armed: Cell::new(Armed::Idle),
-                tokens: Cell::new(0),
-                port: channel.port2(),
-                receiver: channel.port1(),
-                frame: OnceCell::new(),
-                timer: OnceCell::new(),
-                task: OnceCell::new(),
-                waker,
-            }
-        });
-        Ok(pacer)
-    }
-
-    fn install(
-        &self,
-        frame: Closure<dyn FnMut(f64)>,
-        timer: Closure<dyn FnMut()>,
-        task: Closure<dyn FnMut(MessageEvent)>,
-    ) {
-        self.receiver
-            .set_onmessage(Some(task.as_ref().unchecked_ref()));
-        assert!(
-            self.frame.set(frame).is_ok()
-                && self.timer.set(timer).is_ok()
-                && self.task.set(task).is_ok(),
-            "invariant: pacer {} callbacks are installed once",
-            self.waker
-        );
-    }
-
-    fn waker(&self) -> crate::inbox::Waker {
-        let waker = self.waker;
-        std::sync::Arc::new(move || poke(waker))
-    }
-
-    fn fired(&self) {
-        self.armed.set(Armed::Idle);
-    }
-
-    fn accepts(&self, token: u64) -> bool {
-        match self.armed.get() == Armed::Task(token) {
-            true => {
-                self.armed.set(Armed::Idle);
-                true
-            }
-            false => false,
-        }
-    }
-
-    fn poke(&self) {
-        if matches!(self.armed.get(), Armed::Idle | Armed::Timer(_))
-            && let Err(error) = self.arm(Plan::Task)
-        {
-            web_sys::console::error_1(&error);
-        }
-    }
-
-    fn arm(&self, plan: Plan) -> Result<(), JsValue> {
-        match (self.armed.get(), plan) {
-            (Armed::Frame(_), Plan::Frame) | (Armed::Task(_), Plan::Task) => Ok(()),
-            (current, plan) => {
-                self.cancel(current)?;
-                self.armed.set(Armed::Idle);
-                let next = self.start(plan)?;
-                self.armed.set(next);
-                Ok(())
-            }
-        }
-    }
-
-    fn start(&self, plan: Plan) -> Result<Armed, JsValue> {
-        match plan {
-            Plan::Frame => {
-                let frame = self
-                    .frame
-                    .get()
-                    .expect("invariant: the frame callback is installed before arming");
-                Ok(Armed::Frame(
-                    self.browser
-                        .request_animation_frame(frame.as_ref().unchecked_ref())?,
-                ))
-            }
-            Plan::Task => {
-                let token = self.tokens.get().wrapping_add(1);
-                self.tokens.set(token);
-                self.port.post_message(&JsValue::from_f64(token as f64))?;
-                Ok(Armed::Task(token))
-            }
-            Plan::Timer(wait) => {
-                let timer = self
-                    .timer
-                    .get()
-                    .expect("invariant: the timer callback is installed before arming");
-                let millis = i32::try_from(wait.as_millis()).unwrap_or(i32::MAX);
-                Ok(Armed::Timer(
-                    self.browser
-                        .set_timeout_with_callback_and_timeout_and_arguments_0(
-                            timer.as_ref().unchecked_ref(),
-                            millis,
-                        )?,
-                ))
-            }
-            Plan::AwaitGpu | Plan::Idle => Ok(Armed::Idle),
-        }
-    }
-
-    fn cancel(&self, armed: Armed) -> Result<(), JsValue> {
-        match armed {
-            Armed::Frame(handle) => self.browser.cancel_animation_frame(handle),
-            Armed::Timer(handle) => {
-                self.browser.clear_timeout_with_handle(handle);
-                Ok(())
-            }
-            Armed::Task(_) | Armed::Idle => Ok(()),
-        }
-    }
-}
-
-impl Drop for Pacer {
-    fn drop(&mut self) {
-        self.receiver.set_onmessage(None);
-        if let Err(error) = self.cancel(self.armed.get()) {
-            web_sys::console::error_1(&error);
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ObservedBox {
-    css: LogicalSize,
-    device: Option<Extent>,
-}
-
 struct State<A> {
     browser: Window,
     canvas: HtmlCanvasElement,
@@ -230,7 +48,7 @@ struct State<A> {
     app: A,
     id: AquaWindowId,
     viewport: Viewport,
-    observed: Option<ObservedBox>,
+    device_box: Option<Extent>,
     max_extent: u32,
     surface: Rc<Surface>,
     mirror: MirrorHandle,
@@ -246,29 +64,23 @@ struct State<A> {
 fn measure_canvas(
     browser: &Window,
     canvas: &HtmlCanvasElement,
-    observed: Option<ObservedBox>,
+    device: Option<Extent>,
     max_extent: u32,
 ) -> Viewport {
-    let observed = observed.unwrap_or_else(|| {
-        let rect = canvas.get_bounding_client_rect();
-        ObservedBox {
-            css: LogicalSize::new(rect.width(), rect.height()),
-            device: None,
-        }
-    });
+    let rect = canvas.get_bounding_client_rect();
     let pinch = browser
         .visual_viewport()
         .map_or(1.0, |visual| visual.scale());
     Viewport::fit(Measurement {
-        css: observed.css,
+        css: LogicalSize::new(rect.width(), rect.height()),
         ratio: browser.device_pixel_ratio(),
         pinch,
-        device: observed.device,
+        device,
         max_extent,
     })
 }
 
-fn document_hidden(browser: &Window) -> Visibility {
+fn page_visibility(browser: &Window) -> Visibility {
     match browser.document().is_some_and(|document| document.hidden()) {
         true => Visibility::Hidden,
         false => Visibility::Shown,
@@ -276,8 +88,30 @@ fn document_hidden(browser: &Window) -> Visibility {
 }
 
 impl<A: Application> State<A> {
+    fn follow_visibility(&mut self) {
+        let visibility = page_visibility(&self.browser);
+        if visibility == self.visibility {
+            return;
+        }
+        self.visibility = visibility;
+        self.last_frame = None;
+        self.aqua.dispatch_window_event(
+            &mut self.app,
+            self.id,
+            &WindowEvent::Occluded(self.id, visibility == Visibility::Hidden),
+        );
+        if visibility == Visibility::Hidden {
+            self.render_at = self.aqua.render_browser_frame(self.refresh.interval());
+        }
+    }
+
     fn remeasure(&mut self) {
-        let next = measure_canvas(&self.browser, &self.canvas, self.observed, self.max_extent);
+        let next = measure_canvas(
+            &self.browser,
+            &self.canvas,
+            self.device_box,
+            self.max_extent,
+        );
         self.resize(next);
     }
 
@@ -302,28 +136,10 @@ impl<A: Application> State<A> {
         prefs::sync_preferences(self);
     }
 
-    fn set_visibility(&mut self, visibility: Visibility) {
-        if visibility == self.visibility {
-            return;
-        }
-        self.visibility = visibility;
-        self.last_frame = None;
-        self.aqua.dispatch_window_event(
-            &mut self.app,
-            self.id,
-            &WindowEvent::Occluded(self.id, visibility == Visibility::Hidden),
-        );
-    }
-
     fn service(&mut self) {
         self.mirror.clear_click_suppression();
         self.aqua.pump_inbox(&mut self.app);
-        self.aqua.drain_access_actions(&mut self.app, self.id);
         self.mirror.flush_deferred();
-        if self.mirror.wants_refresh() {
-            self.aqua
-                .request_window_frame(self.id, aqua_protocol::FrameReason::INPUT);
-        }
         self.aqua.drain_text(&mut self.app);
         let native_windows = self.aqua.dispatch_window_requests(&mut self.app);
         debug_assert!(
@@ -337,7 +153,10 @@ impl<A: Application> State<A> {
         let now = self.aqua.clock();
         self.aqua.advance_touches(&mut self.app, now);
         self.aqua.draw_ready(&mut self.app, now);
-        self.render_at = self.aqua.render_browser_frame();
+        if self.completion.needs_repaint() {
+            self.aqua.request_trim(self.id);
+        }
+        self.render_at = self.aqua.render_browser_frame(self.refresh.interval());
         self.aqua.pump_inbox(&mut self.app);
     }
 
@@ -357,7 +176,7 @@ impl<A: Application> State<A> {
             }
         }
         self.service();
-        if !self.completion.pending() {
+        if self.visibility == Visibility::Shown && !self.completion.pending() {
             self.draw();
         }
     }
@@ -372,9 +191,11 @@ impl<A: Application> State<A> {
             .render_at
             .map(|at| at.saturating_duration_since(WallInstant::now()));
         let pointer = self.pointer.map(|_| Duration::ZERO);
+        let recovery = self.completion.needs_repaint().then_some(Duration::ZERO);
         Demand {
-            frame_in: [app, render, pointer].into_iter().flatten().min(),
+            frame_in: [app, render, pointer, recovery].into_iter().flatten().min(),
             inbox: !self.aqua.inbox().is_empty(),
+            service_in: self.mirror.next_refresh_in(),
             visibility: self.visibility,
             gpu: match self.completion.pending() {
                 true => Gpu::Busy,
@@ -446,20 +267,20 @@ impl<A: Application + 'static> BrowserApp<A> {
             )),
             NativeChrome { min_size: None },
         );
-        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        let (mirror, mirror_handle) = DomMirror::install(&canvas, aqua.inbox(), id)?;
         aqua.attach_access(id, Box::new(mirror));
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
         let pacer = Pacer::new(browser.clone())?;
         let state = Rc::new(RefCell::new(State {
-            visibility: document_hidden(&browser),
+            visibility: page_visibility(&browser),
             browser,
             canvas,
             aqua,
             app,
             id,
             viewport,
-            observed: None,
+            device_box: None,
             max_extent,
             surface,
             mirror: mirror_handle,
@@ -507,36 +328,30 @@ pub struct PreparedCanvas {
     canvas: HtmlCanvasElement,
     viewport: Viewport,
     renderer: Renderer,
-    refresh: Refresh,
-}
-
-async fn next_frame(browser: &Window) -> Result<Option<f64>, JsValue> {
-    let mut armed: Result<(), JsValue> = Ok(());
-    let promise = js_sys::Promise::new(&mut |resolve, _reject| {
-        armed = browser
-            .request_animation_frame(&resolve)
-            .and_then(|_| {
-                browser.set_timeout_with_callback_and_timeout_and_arguments_0(
-                    &resolve,
-                    REFRESH_PROBE_TIMEOUT_MS,
-                )
-            })
-            .map(|_| ());
-    });
-    armed?;
-    let fired = wasm_bindgen_futures::JsFuture::from(promise).await?;
-    Ok(fired.as_f64())
 }
 
 const GUARANTEED_EXTENT: u32 = 8192;
 const REFRESH_PROBE_FRAMES: usize = 6;
-const REFRESH_PROBE_TIMEOUT_MS: i32 = 100;
 
-async fn probe_refresh(browser: &Window) -> Result<Refresh, JsValue> {
+async fn probe_refresh<A: Application + 'static>(
+    state: Weak<RefCell<State<A>>>,
+    browser: Window,
+) -> Result<(), JsValue> {
     let mut refresh = Refresh::default();
     let mut previous = None;
     for _ in 0..REFRESH_PROBE_FRAMES {
-        let Some(time) = next_frame(browser).await? else {
+        let promise = js_sys::Promise::new(&mut |resolve, reject| {
+            if let Err(error) = browser.request_animation_frame(&resolve) {
+                reject
+                    .call1(&JsValue::UNDEFINED, &error)
+                    .expect("invariant: rejecting a new refresh probe promise succeeds");
+            }
+        });
+        let time = wasm_bindgen_futures::JsFuture::from(promise)
+            .await?
+            .as_f64()
+            .expect("invariant: requestAnimationFrame supplies a timestamp");
+        let Some(state) = state.upgrade() else {
             break;
         };
         if let Some(previous) = previous.replace(time) {
@@ -544,8 +359,15 @@ async fn probe_refresh(browser: &Window) -> Result<Refresh, JsValue> {
                 ((time - previous) / 1000.0).max(0.0),
             ));
         }
+        if let Some(interval) = refresh.interval() {
+            let mut state = state.borrow_mut();
+            state.refresh = refresh;
+            state.surface.refresh.set(Some(interval));
+            state.reschedule();
+            break;
+        }
     }
-    Ok(refresh)
+    Ok(())
 }
 
 pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValue> {
@@ -553,7 +375,6 @@ pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValu
         web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
     canvas.set_tab_index(-1);
     canvas.set_attribute("aria-hidden", "true")?;
-    let refresh = probe_refresh(&browser).await?;
     let guaranteed = measure_canvas(&browser, &canvas, None, GUARANTEED_EXTENT);
     let renderer = Renderer::prepare(&canvas, guaranteed).await?;
     let viewport = measure_canvas(&browser, &canvas, None, renderer.max_extent());
@@ -562,7 +383,6 @@ pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValu
         canvas,
         viewport,
         renderer,
-        refresh,
     })
 }
 
@@ -587,8 +407,8 @@ impl PreparedCanvas {
             canvas,
             viewport,
             renderer,
-            refresh,
         } = self;
+        let refresh = Refresh::default();
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
@@ -604,7 +424,7 @@ impl PreparedCanvas {
             )),
             NativeChrome { min_size: None },
         );
-        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        let (mirror, mirror_handle) = DomMirror::install(&canvas, aqua.inbox(), id)?;
         aqua.attach_access(id, Box::new(mirror));
         let initial_prefs = prefs::query(&browser);
         aqua.set_preferences(initial_prefs.clone());
@@ -638,10 +458,6 @@ impl PreparedCanvas {
             &WindowEvent::PreferencesChanged(id, initial_prefs),
         );
         let pacer = Pacer::new(browser.clone())?;
-        let visibility = document_hidden(&browser);
-        if visibility == Visibility::Hidden {
-            aqua.dispatch_window_event(&mut app, id, &WindowEvent::Occluded(id, true));
-        }
         aqua.inbox().set_waker(Some(pacer.waker()));
         completion.wake_with(pacer.waker());
         let state = Rc::new(RefCell::new(State {
@@ -651,13 +467,13 @@ impl PreparedCanvas {
             app,
             id,
             viewport,
-            observed: None,
+            device_box: None,
             max_extent,
             surface,
             mirror: mirror_handle,
             pacer: pacer.clone(),
             completion,
-            visibility,
+            visibility: Visibility::Shown,
             refresh,
             last_frame: None,
             render_at: None,
@@ -665,9 +481,17 @@ impl PreparedCanvas {
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
-        listeners.extend(frame_listeners(&state)?);
+        listeners.extend(viewport_listeners(&state)?);
+        listeners.push(visibility_listener(&state)?);
+        state.borrow_mut().follow_visibility();
         let observer = Observer::install(&state)?;
         install_pacing(&state, &pacer);
+        let probe = probe_refresh(Rc::downgrade(&state), state.borrow().browser.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(error) = probe.await {
+                web_sys::console::error_1(&error);
+            }
+        });
         state.borrow_mut().reschedule();
         Ok(BrowserApp {
             state,
@@ -710,28 +534,32 @@ fn install_pacing<A: Application + 'static>(state: &Rc<RefCell<State<A>>>, pacer
     pacer.install(frame, timer, task);
 }
 
-fn frame_listeners<A: Application + 'static>(
+fn visibility_listener<A: Application + 'static>(
+    state: &Rc<RefCell<State<A>>>,
+) -> Result<Listener, JsValue> {
+    let document = state
+        .borrow()
+        .browser
+        .document()
+        .ok_or_else(|| JsValue::from_str("Aqua requires a browser document"))?;
+    Listener::install(
+        &document,
+        "visibilitychange",
+        state,
+        |state, _event: Event| state.follow_visibility(),
+    )
+}
+
+fn viewport_listeners<A: Application + 'static>(
     state: &Rc<RefCell<State<A>>>,
 ) -> Result<Vec<Listener>, JsValue> {
     let browser = state.borrow().browser.clone();
-    let mut listeners = Vec::new();
-    if let Some(document) = browser.document() {
-        listeners.push(Listener::install(
-            &document.unchecked_into::<EventTarget>(),
-            "visibilitychange",
-            state,
-            |state, _event: Event| {
-                let visibility = document_hidden(&state.browser);
-                state.set_visibility(visibility);
-            },
-        )?);
-    }
-    listeners.push(Listener::install(
+    let mut listeners = vec![Listener::install(
         &browser,
         "resize",
         state,
         |state, _event: Event| state.remeasure(),
-    )?);
+    )?];
     if let Some(visual) = browser.visual_viewport() {
         listeners.push(Listener::install(
             &visual,
@@ -748,32 +576,25 @@ struct Observer {
     _callback: Closure<dyn FnMut(js_sys::Array)>,
 }
 
-fn observed_box(entry: &ResizeObserverEntry) -> ObservedBox {
-    let rect = entry.content_rect();
-    let device = js_sys::Reflect::get(entry, &JsValue::from_str("devicePixelContentBoxSize"))
-        .ok()
-        .filter(|sizes| !sizes.is_undefined())
-        .map(|sizes| js_sys::Array::from(&sizes))
-        .and_then(|sizes| sizes.get(0).dyn_into::<web_sys::ResizeObserverSize>().ok())
-        .map(|size| {
-            Extent::new(
-                size.inline_size().round() as u32,
-                size.block_size().round() as u32,
-            )
-        });
-    ObservedBox {
-        css: LogicalSize::new(rect.width(), rect.height()),
-        device,
+fn device_box(entry: &ResizeObserverEntry) -> Option<Extent> {
+    let sizes = entry.device_pixel_content_box_size();
+    if sizes.is_undefined() || sizes.length() == 0 {
+        return None;
     }
+    let size = sizes
+        .get(0)
+        .dyn_into::<web_sys::ResizeObserverSize>()
+        .expect("invariant: devicePixelContentBoxSize carries ResizeObserverSize values");
+    Some(Extent::new(
+        size.inline_size().round() as u32,
+        size.block_size().round() as u32,
+    ))
 }
 
-fn device_pixel_boxes() -> bool {
-    js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("ResizeObserverEntry"))
-        .and_then(|entry| js_sys::Reflect::get(&entry, &JsValue::from_str("prototype")))
-        .and_then(|prototype| {
-            js_sys::Reflect::has(&prototype, &JsValue::from_str("devicePixelContentBoxSize"))
-        })
-        .is_ok_and(|supported| supported)
+fn device_pixel_boxes() -> Result<bool, JsValue> {
+    let entry = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("ResizeObserverEntry"))?;
+    let prototype = js_sys::Reflect::get(&entry, &JsValue::from_str("prototype"))?;
+    js_sys::Reflect::has(&prototype, &JsValue::from_str("devicePixelContentBoxSize"))
 }
 
 impl Observer {
@@ -785,19 +606,18 @@ impl Observer {
                     return;
                 };
                 let entry = entries
-                    .iter()
-                    .rev()
-                    .find_map(|entry| entry.dyn_into::<ResizeObserverEntry>().ok())
+                    .get(0)
+                    .dyn_into::<ResizeObserverEntry>()
                     .expect("invariant: a resize observation carries the canvas entry");
                 let mut state = state.borrow_mut();
-                state.observed = Some(observed_box(&entry));
+                state.device_box = device_box(&entry);
                 state.remeasure();
                 state.reschedule();
             });
         let observer = ResizeObserver::new(callback.as_ref().unchecked_ref())?;
         let canvas = state.borrow().canvas.clone();
         let options = ResizeObserverOptions::new();
-        options.set_box(match device_pixel_boxes() {
+        options.set_box(match device_pixel_boxes()? {
             true => ResizeObserverBoxOptions::DevicePixelContentBox,
             false => ResizeObserverBoxOptions::ContentBox,
         });

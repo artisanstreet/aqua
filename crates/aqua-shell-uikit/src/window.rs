@@ -285,6 +285,7 @@ impl Window {
     pub fn destroy(self) {
         crate::insets::forget(self.id);
         if let Some(window) = state::remove(self.id) {
+            crate::input::pointer::stop_coasting(&window.view);
             if let Some(native) = window.native {
                 native.setHidden(true);
                 native.setRootViewController(None);

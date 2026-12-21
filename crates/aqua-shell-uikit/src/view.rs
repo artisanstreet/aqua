@@ -1,6 +1,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
-use aqua_core::{EditMenu, Point};
+use aqua_core::{EditMenu, Point, PointerButton};
 use aqua_protocol::WindowId;
 use aqua_shell_apple::looping::callback_done;
 use objc2::rc::Retained;
@@ -8,12 +8,13 @@ use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSArray, NSObjectProtocol, NSSet};
-use objc2_quartz_core::CAMetalLayer;
+use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
     UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionDelegate, UIEvent,
-    UIHoverGestureRecognizer, UIInteraction, UIPanGestureRecognizer, UIPress, UIPressesEvent,
-    UIResponder, UIResponderStandardEditActions, UIScrollTypeMask, UITouch, UITraitCollection,
-    UIView,
+    UIGestureRecognizer, UIGestureRecognizerDelegate, UIHoverGestureRecognizer, UIInteraction,
+    UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIResponder,
+    UIResponderStandardEditActions, UIRotationGestureRecognizer, UIScrollTypeMask, UITouch,
+    UITraitCollection, UIView,
 };
 
 use crate::input::{keyboard, pointer, touch};
@@ -26,6 +27,8 @@ pub(crate) struct Ivars {
     contacts: RefCell<Vec<u64>>,
     edit_menu: Cell<Option<(Point, EditMenu)>>,
     menu_interaction: OnceCell<Retained<UIEditMenuInteraction>>,
+    pressed_button: Cell<PointerButton>,
+    coasting: RefCell<Option<pointer::Coasting>>,
 }
 
 define_class!(
@@ -139,6 +142,30 @@ define_class!(
             callback_done();
         }
 
+        #[unsafe(method(wheeled:))]
+        fn wheeled(&self, recognizer: &UIPanGestureRecognizer) {
+            pointer::wheeled(self, recognizer);
+            callback_done();
+        }
+
+        #[unsafe(method(coasted:))]
+        fn coasted(&self, link: &CADisplayLink) {
+            pointer::coasted(self, link);
+            callback_done();
+        }
+
+        #[unsafe(method(pinched:))]
+        fn pinched(&self, recognizer: &UIPinchGestureRecognizer) {
+            pointer::pinched(self, recognizer);
+            callback_done();
+        }
+
+        #[unsafe(method(rotated:))]
+        fn rotated(&self, recognizer: &UIRotationGestureRecognizer) {
+            pointer::rotated(self, recognizer);
+            callback_done();
+        }
+
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
             self.access().is_some_and(|access| access.is_element())
@@ -205,6 +232,17 @@ define_class!(
         }
     }
 
+    unsafe impl UIGestureRecognizerDelegate for AquaView {
+        #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
+        fn recognizes_together(
+            &self,
+            _recognizer: &UIGestureRecognizer,
+            _other: &UIGestureRecognizer,
+        ) -> bool {
+            true
+        }
+    }
+
     unsafe impl UIEditMenuInteractionDelegate for AquaView {
         #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
         fn menu_target(
@@ -244,6 +282,8 @@ impl AquaView {
             contacts: RefCell::default(),
             edit_menu: Cell::new(None),
             menu_interaction: OnceCell::new(),
+            pressed_button: Cell::new(PointerButton::Primary),
+            coasting: RefCell::new(None),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -254,6 +294,14 @@ impl AquaView {
 
     pub(crate) fn contacts(&self) -> &RefCell<Vec<u64>> {
         &self.ivars().contacts
+    }
+
+    pub(crate) fn pressed_button(&self) -> &Cell<PointerButton> {
+        &self.ivars().pressed_button
+    }
+
+    pub(crate) fn coasting(&self) -> &RefCell<Option<pointer::Coasting>> {
+        &self.ivars().coasting
     }
 
     fn shortcut(&self, letter: char) {
@@ -299,15 +347,41 @@ impl AquaView {
         };
         hover.setCancelsTouchesInView(false);
         self.addGestureRecognizer(&hover);
-        let scroll = unsafe {
-            UIPanGestureRecognizer::initWithTarget_action(
-                UIPanGestureRecognizer::alloc(mtm),
+        for (kind, action) in [
+            (UIScrollTypeMask::Continuous, sel!(scrolled:)),
+            (UIScrollTypeMask::Discrete, sel!(wheeled:)),
+        ] {
+            let scroll = unsafe {
+                UIPanGestureRecognizer::initWithTarget_action(
+                    UIPanGestureRecognizer::alloc(mtm),
+                    Some(self),
+                    Some(action),
+                )
+            };
+            scroll.setAllowedScrollTypesMask(kind);
+            self.attach_trackpad_gesture(&scroll);
+        }
+        let pinch = unsafe {
+            UIPinchGestureRecognizer::initWithTarget_action(
+                UIPinchGestureRecognizer::alloc(mtm),
                 Some(self),
-                Some(sel!(scrolled:)),
+                Some(sel!(pinched:)),
             )
         };
-        scroll.setAllowedScrollTypesMask(UIScrollTypeMask::All);
-        scroll.setAllowedTouchTypes(&NSArray::new());
-        self.addGestureRecognizer(&scroll);
+        self.attach_trackpad_gesture(&pinch);
+        let rotation = unsafe {
+            UIRotationGestureRecognizer::initWithTarget_action(
+                UIRotationGestureRecognizer::alloc(mtm),
+                Some(self),
+                Some(sel!(rotated:)),
+            )
+        };
+        self.attach_trackpad_gesture(&rotation);
+    }
+
+    fn attach_trackpad_gesture(&self, recognizer: &UIGestureRecognizer) {
+        recognizer.setAllowedTouchTypes(&NSArray::new());
+        recognizer.setDelegate(Some(ProtocolObject::from_ref(self)));
+        self.addGestureRecognizer(recognizer);
     }
 }

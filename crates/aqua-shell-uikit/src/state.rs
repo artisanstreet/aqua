@@ -9,10 +9,11 @@ use aqua_shell_apple::lease::{self, LayerGeometry};
 use aqua_shell_apple::looping::emit;
 use objc2::rc::Retained;
 use objc2_quartz_core::CAMetalLayer;
-use objc2_ui_kit::{UIUserInterfaceStyle, UIWindow, UIWindowScene};
+use objc2_ui_kit::{UISceneSession, UIUserInterfaceStyle, UIWindow, UIWindowScene};
 
 use crate::access::AccessHooks;
 use crate::controller::AquaViewController;
+use crate::model::scenes::{SceneSupport, Scenes, SessionId};
 use crate::text::client::TextInputClient;
 use crate::text::view::AquaTextView;
 use crate::view::AquaView;
@@ -52,13 +53,24 @@ pub(crate) struct Connected {
 struct Registry {
     windows: BTreeMap<WindowId, WindowState>,
     next: u64,
-    scene: Option<Connected>,
+    scenes: Scenes,
+    connected: BTreeMap<SessionId, Connected>,
+    sessions: BTreeMap<SessionId, Retained<UISceneSession>>,
+    active: Option<WindowId>,
     links: Vec<String>,
 }
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = const {
-        RefCell::new(Registry { windows: BTreeMap::new(), next: 1, scene: None, links: Vec::new() })
+        RefCell::new(Registry {
+            windows: BTreeMap::new(),
+            next: 1,
+            scenes: Scenes::new(SceneSupport::Single),
+            connected: BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            active: None,
+            links: Vec::new(),
+        })
     };
 }
 
@@ -89,20 +101,77 @@ pub(crate) fn window<T>(id: WindowId, read: impl FnOnce(&mut WindowState) -> T) 
     REGISTRY.with_borrow_mut(|registry| registry.windows.get_mut(&id).map(read))
 }
 
-pub(crate) fn window_ids() -> Vec<WindowId> {
-    REGISTRY.with_borrow(|registry| registry.windows.keys().copied().collect())
+pub(crate) fn front() -> Option<WindowId> {
+    REGISTRY.with_borrow(|registry| {
+        registry
+            .active
+            .filter(|active| registry.windows.contains_key(active))
+            .or_else(|| registry.windows.keys().next_back().copied())
+    })
 }
 
-pub(crate) fn front() -> Option<WindowId> {
-    REGISTRY.with_borrow(|registry| registry.windows.keys().next_back().copied())
+pub(crate) fn set_active(id: WindowId) {
+    REGISTRY.with_borrow_mut(|registry| registry.active = Some(id));
+}
+
+pub(crate) fn scenes<T>(change: impl FnOnce(&mut Scenes) -> T) -> T {
+    REGISTRY.with_borrow_mut(|registry| change(&mut registry.scenes))
+}
+
+pub(crate) fn connect(
+    id: SessionId,
+    session: Retained<UISceneSession>,
+    scene: Retained<UIWindowScene>,
+) {
+    REGISTRY.with_borrow_mut(|registry| {
+        registry.sessions.insert(id.clone(), session);
+        registry.connected.insert(
+            id,
+            Connected {
+                scene,
+                foreground: false,
+            },
+        );
+    });
+}
+
+pub(crate) fn disconnect(id: &SessionId) {
+    REGISTRY.with_borrow_mut(|registry| registry.connected.remove(id));
+}
+
+pub(crate) fn forget_session(id: &SessionId) {
+    REGISTRY.with_borrow_mut(|registry| registry.sessions.remove(id));
+}
+
+pub(crate) fn session(id: &SessionId) -> Option<Retained<UISceneSession>> {
+    REGISTRY.with_borrow(|registry| registry.sessions.get(id).cloned())
+}
+
+pub(crate) fn connected(id: &SessionId) -> Option<Connected> {
+    REGISTRY.with_borrow(|registry| registry.connected.get(id).cloned())
+}
+
+pub(crate) fn scene_of(id: WindowId) -> Option<Connected> {
+    REGISTRY.with_borrow(|registry| {
+        let session = registry.scenes.session_of(id)?;
+        registry.connected.get(session).cloned()
+    })
+}
+
+pub(crate) fn set_foreground(id: &SessionId, foreground: bool) {
+    REGISTRY.with_borrow_mut(|registry| {
+        if let Some(connected) = registry.connected.get_mut(id) {
+            connected.foreground = foreground;
+        }
+    });
+}
+
+pub(crate) fn any_foreground() -> bool {
+    REGISTRY.with_borrow(|registry| registry.connected.values().any(|scene| scene.foreground))
 }
 
 pub(crate) fn scene() -> Option<Connected> {
-    REGISTRY.with_borrow(|registry| registry.scene.clone())
-}
-
-pub(crate) fn set_scene(scene: Option<Connected>) {
-    REGISTRY.with_borrow_mut(|registry| registry.scene = scene);
+    REGISTRY.with_borrow(|registry| registry.connected.values().next().cloned())
 }
 
 pub(crate) fn system_style() -> Option<UIUserInterfaceStyle> {
@@ -139,8 +208,8 @@ pub(crate) fn take_redraws() -> Vec<WindowId> {
     })
 }
 
-pub(crate) fn cover(covered: bool) {
-    for id in window_ids() {
+pub(crate) fn cover(windows: &[WindowId], covered: bool) {
+    for id in windows.iter().copied() {
         let changed = window(id, |window| {
             let mut changed = false;
             lease::update(&window.geometry, |geometry| {

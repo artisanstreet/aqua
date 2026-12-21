@@ -1,6 +1,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
-use aqua_core::{EditMenu, NamedKey, Point};
+use aqua_core::{EditMenu, NamedKey, Point, PointerButton};
 use aqua_protocol::WindowId;
 use aqua_shell_apple::looping::callback_done;
 use objc2::rc::Retained;
@@ -8,15 +8,19 @@ use objc2::runtime::{AnyClass, AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, DefinedClass, MainThreadOnly};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSArray, NSObjectProtocol, NSSet};
-use objc2_quartz_core::CAMetalLayer;
+use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
+    UIDropInteraction, UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
     UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionDelegate, UIEvent,
-    UIHoverGestureRecognizer, UIInteraction, UIPanGestureRecognizer, UIPress, UIPressesEvent,
-    UIResponder, UIResponderStandardEditActions, UIScrollTypeMask, UITouch, UITraitCollection,
-    UIView,
+    UIGestureRecognizer, UIGestureRecognizerDelegate, UIHoverGestureRecognizer, UIInteraction,
+    UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPointerInteraction,
+    UIPointerInteractionDelegate, UIPointerRegion, UIPointerStyle, UIPress, UIPressesEvent,
+    UIResponder, UIResponderStandardEditActions, UIRotationGestureRecognizer, UIScrollTypeMask,
+    UITouch, UITraitCollection, UIView,
 };
 
-use crate::input::{keyboard, pointer, touch};
+use crate::input::{cursor, drop, keyboard, pointer, touch};
+use crate::model::cursor::PointerShape;
 use crate::state::SharedAccess;
 
 const MENU_CLEARANCE: f64 = 22.0;
@@ -26,6 +30,11 @@ pub(crate) struct Ivars {
     contacts: RefCell<Vec<u64>>,
     edit_menu: Cell<Option<(Point, EditMenu)>>,
     menu_interaction: OnceCell<Retained<UIEditMenuInteraction>>,
+    pressed_button: Cell<PointerButton>,
+    coasting: RefCell<Option<pointer::Coasting>>,
+    pointer_shape: Cell<PointerShape>,
+    pointer_interaction: OnceCell<Retained<UIPointerInteraction>>,
+    drop_interaction: OnceCell<Retained<UIDropInteraction>>,
 }
 
 define_class!(
@@ -139,6 +148,30 @@ define_class!(
             callback_done();
         }
 
+        #[unsafe(method(wheeled:))]
+        fn wheeled(&self, recognizer: &UIPanGestureRecognizer) {
+            pointer::wheeled(self, recognizer);
+            callback_done();
+        }
+
+        #[unsafe(method(coasted:))]
+        fn coasted(&self, link: &CADisplayLink) {
+            pointer::coasted(self, link);
+            callback_done();
+        }
+
+        #[unsafe(method(pinched:))]
+        fn pinched(&self, recognizer: &UIPinchGestureRecognizer) {
+            pointer::pinched(self, recognizer);
+            callback_done();
+        }
+
+        #[unsafe(method(rotated:))]
+        fn rotated(&self, recognizer: &UIRotationGestureRecognizer) {
+            pointer::rotated(self, recognizer);
+            callback_done();
+        }
+
         #[unsafe(method(isAccessibilityElement))]
         fn is_accessibility_element(&self) -> bool {
             self.access().is_some_and(|access| access.is_element())
@@ -215,6 +248,86 @@ define_class!(
         }
     }
 
+    unsafe impl UIGestureRecognizerDelegate for AquaView {
+        #[unsafe(method(gestureRecognizer:shouldRecognizeSimultaneouslyWithGestureRecognizer:))]
+        fn recognizes_together(
+            &self,
+            _recognizer: &UIGestureRecognizer,
+            _other: &UIGestureRecognizer,
+        ) -> bool {
+            true
+        }
+    }
+
+    unsafe impl UIDropInteractionDelegate for AquaView {
+        #[unsafe(method(dropInteraction:canHandleSession:))]
+        fn accepts_drop(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) -> bool {
+            drop::accepts(session)
+        }
+
+        #[unsafe(method(dropInteraction:sessionDidEnter:))]
+        fn drop_entered(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) {
+            drop::entered(self, session);
+            callback_done();
+        }
+
+        #[unsafe(method_id(dropInteraction:sessionDidUpdate:))]
+        fn drop_moved(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) -> Retained<UIDropProposal> {
+            drop::moved(self, session);
+            callback_done();
+            UIDropProposal::initWithDropOperation(
+                UIDropProposal::alloc(MainThreadMarker::from(self)),
+                UIDropOperation::Copy,
+            )
+        }
+
+        #[unsafe(method(dropInteraction:sessionDidExit:))]
+        fn drop_left(
+            &self,
+            _interaction: &UIDropInteraction,
+            _session: &ProtocolObject<dyn UIDropSession>,
+        ) {
+            drop::left(self);
+            callback_done();
+        }
+
+        #[unsafe(method(dropInteraction:performDrop:))]
+        fn drop_performed(
+            &self,
+            _interaction: &UIDropInteraction,
+            session: &ProtocolObject<dyn UIDropSession>,
+        ) {
+            drop::dropped(self, session);
+            callback_done();
+        }
+    }
+
+    unsafe impl UIPointerInteractionDelegate for AquaView {
+        #[unsafe(method_id(pointerInteraction:styleForRegion:))]
+        fn pointer_style(
+            &self,
+            _interaction: &UIPointerInteraction,
+            _region: &UIPointerRegion,
+        ) -> Option<Retained<UIPointerStyle>> {
+            Some(cursor::style(
+                self.ivars().pointer_shape.get(),
+                MainThreadMarker::from(self),
+            ))
+        }
+    }
+
     unsafe impl UIEditMenuInteractionDelegate for AquaView {
         #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
         fn menu_target(
@@ -254,6 +367,11 @@ impl AquaView {
             contacts: RefCell::default(),
             edit_menu: Cell::new(None),
             menu_interaction: OnceCell::new(),
+            pressed_button: Cell::new(PointerButton::Primary),
+            coasting: RefCell::new(None),
+            pointer_shape: Cell::new(PointerShape::System),
+            pointer_interaction: OnceCell::new(),
+            drop_interaction: OnceCell::new(),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -264,6 +382,14 @@ impl AquaView {
 
     pub(crate) fn contacts(&self) -> &RefCell<Vec<u64>> {
         &self.ivars().contacts
+    }
+
+    pub(crate) fn pressed_button(&self) -> &Cell<PointerButton> {
+        &self.ivars().pressed_button
+    }
+
+    pub(crate) fn coasting(&self) -> &RefCell<Option<pointer::Coasting>> {
+        &self.ivars().coasting
     }
 
     fn shortcut(&self, letter: char) {
@@ -298,8 +424,37 @@ impl AquaView {
         crate::state::window(self.id(), |window| window.access.clone()).flatten()
     }
 
+    pub(crate) fn enable_file_drop(&self) {
+        self.ivars().drop_interaction.get_or_init(|| {
+            let interaction = UIDropInteraction::initWithDelegate(
+                UIDropInteraction::alloc(MainThreadMarker::from(self)),
+                ProtocolObject::from_ref(self),
+            );
+            let attached: &ProtocolObject<dyn UIInteraction> =
+                ProtocolObject::from_ref(&*interaction);
+            self.addInteraction(attached);
+            interaction
+        });
+    }
+
+    pub(crate) fn set_pointer_shape(&self, shape: PointerShape) {
+        if self.ivars().pointer_shape.replace(shape) != shape
+            && let Some(interaction) = self.ivars().pointer_interaction.get()
+        {
+            interaction.invalidate();
+        }
+    }
+
     pub(crate) fn attach_pointer_input(&self) {
         let mtm = MainThreadMarker::from(self);
+        let interaction = self.ivars().pointer_interaction.get_or_init(|| {
+            UIPointerInteraction::initWithDelegate(
+                UIPointerInteraction::alloc(mtm),
+                Some(ProtocolObject::from_ref(self)),
+            )
+        });
+        let attached: &ProtocolObject<dyn UIInteraction> = ProtocolObject::from_ref(&**interaction);
+        self.addInteraction(attached);
         let hover = unsafe {
             UIHoverGestureRecognizer::initWithTarget_action(
                 UIHoverGestureRecognizer::alloc(mtm),
@@ -309,15 +464,41 @@ impl AquaView {
         };
         hover.setCancelsTouchesInView(false);
         self.addGestureRecognizer(&hover);
-        let scroll = unsafe {
-            UIPanGestureRecognizer::initWithTarget_action(
-                UIPanGestureRecognizer::alloc(mtm),
+        for (kind, action) in [
+            (UIScrollTypeMask::Continuous, sel!(scrolled:)),
+            (UIScrollTypeMask::Discrete, sel!(wheeled:)),
+        ] {
+            let scroll = unsafe {
+                UIPanGestureRecognizer::initWithTarget_action(
+                    UIPanGestureRecognizer::alloc(mtm),
+                    Some(self),
+                    Some(action),
+                )
+            };
+            scroll.setAllowedScrollTypesMask(kind);
+            self.attach_trackpad_gesture(&scroll);
+        }
+        let pinch = unsafe {
+            UIPinchGestureRecognizer::initWithTarget_action(
+                UIPinchGestureRecognizer::alloc(mtm),
                 Some(self),
-                Some(sel!(scrolled:)),
+                Some(sel!(pinched:)),
             )
         };
-        scroll.setAllowedScrollTypesMask(UIScrollTypeMask::All);
-        scroll.setAllowedTouchTypes(&NSArray::new());
-        self.addGestureRecognizer(&scroll);
+        self.attach_trackpad_gesture(&pinch);
+        let rotation = unsafe {
+            UIRotationGestureRecognizer::initWithTarget_action(
+                UIRotationGestureRecognizer::alloc(mtm),
+                Some(self),
+                Some(sel!(rotated:)),
+            )
+        };
+        self.attach_trackpad_gesture(&rotation);
+    }
+
+    fn attach_trackpad_gesture(&self, recognizer: &UIGestureRecognizer) {
+        recognizer.setAllowedTouchTypes(&NSArray::new());
+        recognizer.setDelegate(Some(ProtocolObject::from_ref(self)));
+        self.addGestureRecognizer(recognizer);
     }
 }

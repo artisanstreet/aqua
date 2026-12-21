@@ -12,7 +12,7 @@ impl Unsupported {
         match self {
             Unsupported::Position => "placing a window: iOS positions every scene itself",
             Unsupported::Activation => {
-                "activating a window: iOS brings scenes forward only when the user does"
+                "activating a window: this device or app shows one scene, or the window has none yet"
             }
             Unsupported::Size => "sizing a window: iOS sizes every scene itself",
             Unsupported::Minimize => "minimizing a window: iOS has no minimized state",

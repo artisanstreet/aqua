@@ -44,6 +44,8 @@ mod input;
 #[cfg(target_os = "ios")]
 mod insets;
 #[cfg(target_os = "ios")]
+mod multi;
+#[cfg(target_os = "ios")]
 mod posture;
 #[cfg(target_os = "ios")]
 mod scene;

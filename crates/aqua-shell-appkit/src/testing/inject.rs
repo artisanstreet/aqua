@@ -3,7 +3,7 @@ use crate::window::Window;
 use aqua_core::Modifiers;
 use objc2::msg_send;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType};
 use objc2_core_foundation::CGPoint;
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventType, CGMouseButton, CGScrollEventUnit,
@@ -177,8 +177,69 @@ pub fn pointer_entered(window: Window, at: (f64, f64)) {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stylus {
+    pub pressure: f64,
+    pub tilt: (f64, f64),
+    pub rotation_degrees: f64,
+}
+
+pub fn stylus_down(window: Window, at: (f64, f64), stylus: Stylus) {
+    const TABLET_POINT: i64 = 1;
+    let event = mouse_event(window, Button::Left, Motion::Down, at, 1);
+    CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventSubtype, TABLET_POINT);
+    for (field, value) in [
+        (CGEventField::MouseEventPressure, stylus.pressure),
+        (CGEventField::TabletEventPointPressure, stylus.pressure),
+        (CGEventField::TabletEventTiltX, stylus.tilt.0),
+        (CGEventField::TabletEventTiltY, stylus.tilt.1),
+        (CGEventField::TabletEventRotation, stylus.rotation_degrees),
+    ] {
+        CGEvent::set_double_value_field(Some(&event), field, value);
+    }
+    let event = NSEvent::eventWithCGEvent(&event).expect("AppKit wraps CoreGraphics events");
+    let view = view_of(window);
+    unsafe { msg_send![&*view, mouseDown: &*event] }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Trackpad {
+    Magnify(f64),
+    Rotate(f64),
+}
+
+pub fn gesture(window: Window, at: (f64, f64), gesture: Trackpad, phase: NSEventPhase) {
+    const GESTURE: CGEventType = CGEventType(29);
+    const KIND: CGEventField = CGEventField(110);
+    const VALUE: CGEventField = CGEventField(113);
+    const PHASE: CGEventField = CGEventField(132);
+    let event = mouse_event(window, Button::Left, Motion::Moved, at, 0);
+    CGEvent::set_type(Some(&event), GESTURE);
+    let (kind, value) = match gesture {
+        Trackpad::Magnify(value) => (8, value),
+        Trackpad::Rotate(value) => (5, value),
+    };
+    CGEvent::set_integer_value_field(Some(&event), KIND, kind);
+    CGEvent::set_double_value_field(Some(&event), VALUE, value);
+    let phase = match phase {
+        NSEventPhase::Began => 1,
+        NSEventPhase::Changed => 2,
+        NSEventPhase::Ended => 4,
+        NSEventPhase::Cancelled => 8,
+        other => panic!("tests do not inject gesture phase {other:?}"),
+    };
+    CGEvent::set_integer_value_field(Some(&event), PHASE, phase);
+    let event = NSEvent::eventWithCGEvent(&event).expect("AppKit wraps CoreGraphics events");
+    let view = view_of(window);
+    match gesture {
+        Trackpad::Magnify(_) => unsafe { msg_send![&*view, magnifyWithEvent: &*event] },
+        Trackpad::Rotate(_) => unsafe { msg_send![&*view, rotateWithEvent: &*event] },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Wheel {
     Pixels { dx: i32, dy: i32, momentum: bool },
+    ContactEnded,
     Lines { dx: i32, dy: i32 },
 }
 
@@ -189,11 +250,20 @@ pub fn scroll(window: Window, at: (f64, f64), wheel: Wheel) {
     let (unit, dx, dy) = match wheel {
         Wheel::Pixels { dx, dy, .. } => (CGScrollEventUnit::Pixel, dx, dy),
         Wheel::Lines { dx, dy } => (CGScrollEventUnit::Line, dx, dy),
+        Wheel::ContactEnded => (CGScrollEventUnit::Pixel, 0, 0),
     };
     let event = CGEvent::new_scroll_wheel_event2(None, unit, 2, dy, dx, 0)
         .expect("CoreGraphics builds scroll events");
     let (x, y) = super::screen_point(window, at).expect("tests inject into a live window");
     CGEvent::set_location(Some(&event), CGPoint::new(x, y));
+    if wheel == Wheel::ContactEnded {
+        const PHASE_ENDED: i64 = 4;
+        CGEvent::set_integer_value_field(
+            Some(&event),
+            CGEventField::ScrollWheelEventScrollPhase,
+            PHASE_ENDED,
+        );
+    }
     if let Wheel::Pixels { momentum, .. } = wheel {
         match momentum {
             true => CGEvent::set_integer_value_field(

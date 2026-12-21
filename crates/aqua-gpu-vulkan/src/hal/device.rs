@@ -4,10 +4,12 @@ use std::sync::{Arc, Mutex};
 
 use ash::vk;
 
-use super::budget::MemoryBudget;
+use super::budget::{estimate, BudgetSource, MemoryBudget};
 use super::error::{Checked, Error};
 use super::instance::{Instance, Purpose, SurfaceLoaders, Validation};
-use super::selection::{choose, Adapter, AdapterPreference, Candidate, Fitness};
+use super::selection::{
+    choose_excluding, Adapter, AdapterId, AdapterPreference, Candidate, Fitness, LostAdapter,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Descriptors {
@@ -41,6 +43,7 @@ pub enum Binding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceInfo {
+    pub adapter_id: AdapterId,
     pub name: String,
     pub kind: Adapter,
     pub api_version: u32,
@@ -122,6 +125,7 @@ fn has_extension(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
 }
 
 struct Probe {
+    id: AdapterId,
     physical: vk::PhysicalDevice,
     properties: vk::PhysicalDeviceProperties,
     family: Option<u32>,
@@ -173,12 +177,16 @@ fn core_fitness(instance: &ash::Instance, probe: &Probe) -> Fitness {
 }
 
 fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Probe, Error> {
-    let properties = unsafe { instance.get_physical_device_properties(physical) };
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+    unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
+    let properties = properties.properties;
     let extensions = unsafe { instance.enumerate_device_extension_properties(physical) }
         .checked("vkEnumerateDeviceExtensionProperties")?;
     let family = graphics_family(instance, physical);
     let core = unsafe { instance.get_physical_device_features(physical) };
     Ok(Probe {
+        id: AdapterId(id.device_uuid),
         without_format: core.shader_storage_image_write_without_format == vk::TRUE
             && core.shader_storage_image_read_without_format == vk::TRUE,
         physical,
@@ -203,6 +211,7 @@ fn select(
     instance: &ash::Instance,
     preference: &AdapterPreference,
     purpose: Purpose,
+    excluded: &[LostAdapter],
 ) -> Result<Probe, Error> {
     let devices =
         unsafe { instance.enumerate_physical_devices() }.checked("vkEnumeratePhysicalDevices")?;
@@ -213,18 +222,22 @@ fn select(
     let candidates: Vec<Candidate> = probes
         .iter()
         .map(|probe| Candidate {
+            id: probe.id,
             name: device_name(&probe.properties),
             kind: kind(probe.properties.device_type),
             fitness: fitness(instance, probe, purpose),
         })
         .collect();
-    match choose(preference, &candidates) {
+    match choose_excluding(preference, &candidates, excluded) {
         Some(index) => Ok(probes.swap_remove(index)),
         None => Err(Error::NoAdapter {
             preference: preference.clone(),
             found: candidates
                 .iter()
                 .map(|candidate| match &candidate.fitness {
+                    Fitness::Usable if excluded.iter().any(|lost| lost.id == candidate.id) => {
+                        format!("{} (lost repeatedly)", candidate.name)
+                    }
                     Fitness::Usable => format!("{} ({:?})", candidate.name, candidate.kind),
                     Fitness::Lacks(what) => format!("{} (lacks {what})", candidate.name),
                 })
@@ -236,16 +249,27 @@ fn select(
 
 impl Device {
     pub fn create(options: &DeviceOptions) -> Result<Arc<Self>, Error> {
-        Self::create_for(options, Purpose::Offscreen)
+        Self::create_for(options, Purpose::Offscreen, &[])
     }
 
     pub fn create_presenting(options: &DeviceOptions) -> Result<Arc<Self>, Error> {
-        Self::create_for(options, Purpose::Present)
+        Self::create_for(options, Purpose::Present, &[])
     }
 
-    fn create_for(options: &DeviceOptions, purpose: Purpose) -> Result<Arc<Self>, Error> {
+    pub fn create_presenting_excluding(
+        options: &DeviceOptions,
+        excluded: &[LostAdapter],
+    ) -> Result<Arc<Self>, Error> {
+        Self::create_for(options, Purpose::Present, excluded)
+    }
+
+    fn create_for(
+        options: &DeviceOptions,
+        purpose: Purpose,
+        excluded: &[LostAdapter],
+    ) -> Result<Arc<Self>, Error> {
         let instance = Instance::new(options.validation, purpose)?;
-        let chosen = select(&instance.raw, &options.preference, purpose)?;
+        let chosen = select(&instance.raw, &options.preference, purpose, excluded)?;
         let family = chosen
             .family
             .expect("a usable adapter always has a graphics and compute queue");
@@ -291,6 +315,7 @@ impl Device {
         };
         let limits = chosen.properties.limits;
         let info = DeviceInfo {
+            adapter_id: chosen.id,
             name: device_name(&chosen.properties),
             kind: kind(chosen.properties.device_type),
             api_version: chosen.properties.api_version,
@@ -413,10 +438,27 @@ impl Device {
             .ok_or(Error::NoMemoryType { purpose, wanted })
     }
 
-    pub fn memory_budget(&self) -> Option<MemoryBudget> {
-        if !self.info.memory_budget {
-            return None;
+    pub fn memory_budget(&self) -> MemoryBudget {
+        match self.info.memory_budget {
+            true => self.driver_budget(),
+            false => estimate(
+                self.device_local_heaps()
+                    .map(|index| self.memory.memory_heaps[index].size),
+                crate::ledger::snapshot().live_bytes(),
+            ),
         }
+    }
+
+    fn device_local_heaps(&self) -> impl Iterator<Item = usize> + '_ {
+        let heaps = self.memory.memory_heap_count as usize;
+        self.memory.memory_heaps[..heaps]
+            .iter()
+            .enumerate()
+            .filter(|(_, heap)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|(index, _)| index)
+    }
+
+    fn driver_budget(&self) -> MemoryBudget {
         let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
         let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
         unsafe {
@@ -424,27 +466,31 @@ impl Device {
                 .raw
                 .get_physical_device_memory_properties2(self.physical, &mut properties)
         };
-        let heaps = properties.memory_properties.memory_heap_count as usize;
-        let local = properties.memory_properties.memory_heaps[..heaps]
-            .iter()
-            .enumerate()
-            .filter(|(_, heap)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
-            .map(|(index, _)| index);
-        let (budget, usage) = local.fold((0u64, 0u64), |(total, used), index| {
-            (
-                total + budget.heap_budget[index],
-                used + budget.heap_usage[index],
-            )
-        });
-        Some(MemoryBudget { budget, usage })
+        let (total, used) = self
+            .device_local_heaps()
+            .fold((0u64, 0u64), |(total, used), index| {
+                (
+                    total + budget.heap_budget[index],
+                    used + budget.heap_usage[index],
+                )
+            });
+        MemoryBudget {
+            budget: total,
+            usage: used,
+            source: BudgetSource::Driver,
+        }
     }
 
     pub(crate) fn begin_submission(&self) -> u64 {
         self.submitted.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    pub(crate) fn next_serial(&self) -> u64 {
+        self.submitted.load(Ordering::SeqCst) + 1
+    }
+
     pub(crate) fn retire(&self, garbage: Garbage) {
-        let serial = self.submitted.load(Ordering::SeqCst) + 1;
+        let serial = self.next_serial();
         self.graveyard
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

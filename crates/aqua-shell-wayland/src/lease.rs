@@ -164,13 +164,22 @@ impl SurfaceLease {
     }
 
     pub fn present_bgra(&self, size: (u32, u32), pixels: &[u8]) -> Result<(), ShellError> {
+        self.present_bgra_regions(size, pixels, &[[0, 0, size.0 as i32, size.1 as i32]])
+    }
+
+    pub fn present_bgra_regions(
+        &self,
+        size: (u32, u32),
+        pixels: &[u8],
+        damage: &[[i32; 4]],
+    ) -> Result<(), ShellError> {
         let mut frames = locked(&self.frames);
         let qh = frames.queue.handle();
         frames.buffers.attach(&self.core, &qh, size, pixels)?;
         self.prepare(&mut frames, size);
-        self.core
-            .surface
-            .damage_buffer(0, 0, size.0 as i32, size.1 as i32);
+        for &[x, y, width, height] in damage {
+            self.core.surface.damage_buffer(x, y, width, height);
+        }
         self.core.surface.commit();
         match self.core.conn.flush() {
             Err(wayland_client::backend::WaylandError::Io(error))
@@ -189,6 +198,25 @@ impl SurfaceLease {
 
     pub fn before_present(&self, buffer: (u32, u32)) -> SurfaceGeometry {
         self.prepare(&mut locked(&self.frames), buffer)
+    }
+
+    pub fn crops(&self) -> bool {
+        self.core.viewport.is_some() && self.geometry().scaling == Scaling::Viewport
+    }
+
+    pub fn before_cropped_present(
+        &self,
+        buffer: (u32, u32),
+        content: (u32, u32),
+    ) -> SurfaceGeometry {
+        let geometry = self.before_present(content);
+        if let Some(viewport) = &self.core.viewport {
+            match buffer == content {
+                true => viewport.set_source(-1.0, -1.0, -1.0, -1.0),
+                false => viewport.set_source(0.0, 0.0, f64::from(content.0), f64::from(content.1)),
+            }
+        }
+        geometry
     }
 
     fn prepare(&self, frames: &mut Frames, buffer: (u32, u32)) -> SurfaceGeometry {

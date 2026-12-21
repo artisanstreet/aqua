@@ -23,4 +23,4 @@ pub use error::Error;
 #[cfg(target_os = "linux")]
 pub use instance::Validation;
 #[cfg(target_os = "linux")]
-pub use memory::{barrier, Access, Buffer, Image, ImageDesc, ImageRef, COLOR};
+pub use memory::{barrier, Access, Buffer, Image, ImageDesc, ImageRef, Sampling, COLOR};

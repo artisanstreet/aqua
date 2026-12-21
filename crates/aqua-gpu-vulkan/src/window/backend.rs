@@ -12,8 +12,12 @@ use aqua_protocol::{
 use ash::vk;
 
 use super::damage::{Damage, DamageTracker, PixelRect};
-use super::pacing::{FrameSlot, PaceReport, Pacer, Slot, SurfacePacer, Wait};
-use super::swapchain::{Acquire, Alpha, PresentOutcome, Swapchain, SwapchainError};
+use super::losses::{Losses, Verdict, LOSS_SPAN, REPEATED_LOSSES};
+use super::pacing::{starvation_bound, FrameSlot, PaceReport, Pacer, Slot, SurfacePacer, Wait};
+use super::sizing::Sizing;
+use super::swapchain::{
+    Acquire, Alpha, Composition, PresentOutcome, Resized, Swapchain, SwapchainError,
+};
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Trim, Visibility};
 use crate::hal::{Access, Device, DeviceOptions};
 use crate::half::bgra8_rows_to_rgba8;
@@ -45,6 +49,12 @@ impl WindowOptions {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextureRecovery {
     HostMustReupload,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    Available,
+    Exhausted { lost: Vec<String> },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +92,7 @@ pub struct MemoryBreakdown {
     pub transient_heap_bytes: u64,
     pub frame_upload_bytes: u64,
     pub atlas_resident_bytes: u64,
+    pub surface_mirror_bytes: u64,
     pub local_usage: u64,
     pub local_budget: u64,
 }
@@ -92,6 +103,7 @@ impl MemoryBreakdown {
             + self.transient_heap_bytes
             + self.frame_upload_bytes
             + self.atlas_resident_bytes
+            + self.surface_mirror_bytes
     }
 
     pub fn unattributed(&self) -> u64 {
@@ -119,6 +131,7 @@ struct WindowSurface {
     target: WaylandSurface,
     damage: DamageTracker,
     frame: FrameState,
+    owed: Option<Instant>,
     slot: FrameSlot,
     pacing: Pacer,
     pacer: Box<dyn SurfacePacer>,
@@ -144,6 +157,8 @@ pub struct WindowBackend {
     stats: WindowStats,
     phases: PhaseTimes,
     listener: Option<Box<dyn FnMut(RecoveryNotice)>>,
+    losses: Losses,
+    recovery: Recovery,
 }
 
 impl From<SwapchainError> for GpuError {
@@ -159,16 +174,20 @@ impl From<SwapchainError> for GpuError {
             SwapchainError::NoFormat => {
                 GpuError::Unsupported("a Wayland surface without an 8-bit UNORM format")
             }
-            SwapchainError::NoAlpha {
-                alpha: Alpha::Premultiplied,
-            } => GpuError::Unsupported("premultiplied alpha on this Wayland surface"),
-            SwapchainError::NoAlpha {
-                alpha: Alpha::Opaque,
-            } => GpuError::Unsupported("opaque composition on this Wayland surface"),
+            SwapchainError::NoAlpha { .. } => {
+                GpuError::Unsupported("a Wayland surface without any composite alpha mode")
+            }
             SwapchainError::NoUsage { .. } => {
                 GpuError::Unsupported("rendering into this Wayland surface's images")
             }
         }
+    }
+}
+
+fn sizing(pacer: &dyn SurfacePacer) -> Sizing {
+    match pacer.crops() {
+        true => Sizing::Slack,
+        false => Sizing::Exact,
     }
 }
 
@@ -242,12 +261,13 @@ impl WindowSurface {
         alpha: Alpha,
         pacer: Box<dyn SurfacePacer>,
     ) -> Result<Self, GpuError> {
-        let swapchain = Swapchain::new(device, &target, alpha)?;
+        let swapchain = Swapchain::new(device, &target, alpha, sizing(pacer.as_ref()))?;
         Ok(Self {
             damage: DamageTracker::new(swapchain.image_count()),
             swapchain,
             target,
             frame: FrameState::Idle,
+            owed: None,
             slot: FrameSlot::default(),
             pacing: Pacer::default(),
             pacer,
@@ -259,22 +279,29 @@ impl WindowSurface {
             mut swapchain,
             target,
             frame,
+            owed,
             slot,
             mut pacing,
             pacer,
             ..
         } = self;
-        let alpha = swapchain.alpha();
+        let alpha = swapchain.composition().requested;
         let extent = swapchain.extent();
         Self::release(&mut swapchain, frame);
         drop(swapchain);
-        let swapchain = Swapchain::new(device, &WaylandSurface { extent, ..target }, alpha)?;
+        let swapchain = Swapchain::new(
+            device,
+            &WaylandSurface { extent, ..target },
+            alpha,
+            sizing(pacer.as_ref()),
+        )?;
         pacing.restart();
         Ok(Self {
             damage: DamageTracker::new(swapchain.image_count()),
             swapchain,
             target,
             frame: FrameState::Idle,
+            owed,
             slot,
             pacing,
             pacer,
@@ -332,8 +359,7 @@ impl WindowSurface {
         };
         let acquired = match self.swapchain.acquire(limit).map_err(device_error)? {
             Acquire::Stale => {
-                let extent = self.swapchain.extent();
-                self.swapchain.resize(extent)?;
+                self.swapchain.refresh()?;
                 self.damage = DamageTracker::new(self.swapchain.image_count());
                 self.swapchain.acquire(limit).map_err(device_error)?
             }
@@ -414,6 +440,8 @@ impl WindowBackend {
             stats: WindowStats::default(),
             phases: PhaseTimes::default(),
             listener: None,
+            losses: Losses::default(),
+            recovery: Recovery::Available,
         })
     }
 
@@ -424,6 +452,16 @@ impl WindowBackend {
         pacer: Box<dyn SurfacePacer>,
     ) -> Result<SurfaceId, GpuError> {
         let surface = WindowSurface::new(&self.gpu.device, target, alpha, pacer)?;
+        let composition = surface.swapchain.composition();
+        if composition.shown != composition.requested {
+            eprintln!(
+                "aqua: window {} asked for {:?} alpha but its Wayland surface only composites {:?}, so it is shown {:?}",
+                surface.target.window.raw(),
+                composition.requested,
+                composition.mode,
+                composition.shown
+            );
+        }
         let id = SurfaceId(self.next_surface);
         self.next_surface += 1;
         self.surfaces.insert(id, surface);
@@ -440,6 +478,10 @@ impl WindowBackend {
 
     pub fn generation(&self) -> u32 {
         self.generation
+    }
+
+    pub fn recovery(&self) -> &Recovery {
+        &self.recovery
     }
 
     pub fn device_status(&self) -> DeviceStatus {
@@ -506,7 +548,7 @@ impl WindowBackend {
         self.gpu.textures.stats()
     }
 
-    pub fn memory_budget(&self) -> Option<MemoryBudget> {
+    pub fn memory_budget(&self) -> MemoryBudget {
         self.gpu.device.memory_budget()
     }
 
@@ -522,8 +564,9 @@ impl WindowBackend {
             transient_heap_bytes: self.gpu.renderer.transient_bytes(),
             frame_upload_bytes: self.gpu.frames.ring_bytes(),
             atlas_resident_bytes: textures.resident_bytes + textures.pooled_bytes,
-            local_usage: local.map_or(0, |local| local.usage),
-            local_budget: local.map_or(0, |local| local.budget),
+            surface_mirror_bytes: self.gpu.renderer.mirror_bytes(),
+            local_usage: local.usage,
+            local_budget: local.budget,
         }
     }
 
@@ -553,10 +596,7 @@ impl WindowBackend {
     }
 
     fn pressure(&self) -> crate::hal::budget::Pressure {
-        pressure(self.memory_budget().unwrap_or(MemoryBudget {
-            budget: 0,
-            usage: 0,
-        }))
+        pressure(self.memory_budget())
     }
 
     pub fn surface_extent(&self, surface: SurfaceId) -> Option<Extent> {
@@ -565,10 +605,67 @@ impl WindowBackend {
             .map(|entry| entry.swapchain.extent())
     }
 
+    pub fn surface_capacity(&self, surface: SurfaceId) -> Option<Extent> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.capacity())
+    }
+
+    pub fn swapchain_builds(&self, surface: SurfaceId) -> Option<u64> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.built())
+    }
+
+    pub fn retired_swapchains(&self, surface: SurfaceId) -> Option<usize> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.retired())
+    }
+
+    pub fn settle_surface(&mut self, surface: SurfaceId) -> Result<bool, GpuError> {
+        let entry = self
+            .surfaces
+            .get_mut(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        if entry.swapchain.capacity() == entry.swapchain.extent() {
+            return Ok(false);
+        }
+        let started = Instant::now();
+        entry.settle();
+        entry.swapchain.settle()?;
+        entry.damage = DamageTracker::new(entry.swapchain.image_count());
+        self.phases.resize = started.elapsed();
+        Ok(true)
+    }
+
+    pub fn surface_alpha(&self, surface: SurfaceId) -> Option<Composition> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.composition())
+    }
+
     pub fn present_mode(&self, surface: SurfaceId) -> Option<vk::PresentModeKHR> {
         self.surfaces
             .get(&surface)
             .map(|entry| entry.swapchain.present_mode())
+    }
+
+    pub fn offered_present_modes(&self, surface: SurfaceId) -> Option<Vec<vk::PresentModeKHR>> {
+        self.surfaces
+            .get(&surface)
+            .map(|entry| entry.swapchain.offered_modes().to_vec())
+    }
+
+    pub fn owed_frame_in(&self, surface: SurfaceId) -> Result<Option<Duration>, GpuError> {
+        let entry = self
+            .surfaces
+            .get(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        let retry = starvation_bound(entry.interval());
+        Ok(entry
+            .owed
+            .map(|since| (since + retry).saturating_duration_since(Instant::now())))
     }
 
     pub fn frame_slot(&self, surface: SurfaceId) -> Option<Slot> {
@@ -776,11 +873,14 @@ impl WindowBackend {
                 };
                 let rects: Vec<vk::RectLayerKHR> =
                     damage.present_rects().iter().map(layer).collect();
-                entry.pacer.before_present(entry.swapchain.extent());
+                entry
+                    .pacer
+                    .before_present(entry.swapchain.capacity(), entry.swapchain.extent());
                 let presented = entry.swapchain.present(image, rendered, &rects);
                 self.phases.present = started.elapsed();
                 match presented.map_err(device_error)? {
                     PresentOutcome::Presented => {
+                        entry.owed = None;
                         entry.damage.commit(image as usize, damage);
                         entry.slot.presented(Instant::now());
                         self.stats.presents += 1;
@@ -789,8 +889,7 @@ impl WindowBackend {
                         }
                     }
                     PresentOutcome::Stale => {
-                        let extent = entry.swapchain.extent();
-                        entry.swapchain.resize(extent)?;
+                        entry.swapchain.refresh()?;
                         entry.damage = DamageTracker::new(entry.swapchain.image_count());
                     }
                 }
@@ -809,8 +908,40 @@ impl WindowBackend {
     }
 
     fn recover_inner(&mut self) -> Result<RecoveryReport, GpuError> {
+        if let Recovery::Exhausted { lost } = &self.recovery {
+            return Err(GpuError::DeviceFailure(format!(
+                "no Vulkan adapter is left to recover on: {} lost repeatedly",
+                lost.join(", ")
+            )));
+        }
+        if self.gpu.device.is_lost() {
+            let info = self.gpu.device.info();
+            if self
+                .losses
+                .record(info.adapter_id, &info.name, Instant::now())
+                == Verdict::Exclude
+            {
+                eprintln!(
+                    "aqua: Vulkan adapter {} was lost {REPEATED_LOSSES} times within {}s; recovering without it",
+                    info.name,
+                    LOSS_SPAN.as_secs()
+                );
+            }
+        }
         let cache = self.pipeline_cache();
-        let device = Device::create_presenting(&self.options.device).map_err(device_error)?;
+        let excluded = self.losses.excluded();
+        let device = match Device::create_presenting_excluding(&self.options.device, excluded) {
+            Ok(device) => device,
+            Err(crate::hal::Error::NoAdapter { found, .. }) if !excluded.is_empty() => {
+                self.recovery = Recovery::Exhausted {
+                    lost: excluded.iter().map(|lost| lost.name.clone()).collect(),
+                };
+                return Err(GpuError::DeviceFailure(format!(
+                    "no Vulkan adapter is left to recover on: {found}"
+                )));
+            }
+            Err(error) => return Err(device_error(error)),
+        };
         let gpu = Gpu::from_device(device, &self.options, cache.as_deref(), &self.compiler)?;
         let surfaces: Vec<(SurfaceId, WindowSurface)> = self.surfaces.drain().collect();
         self.pending.clear();
@@ -938,9 +1069,17 @@ impl GpuBackend for WindowBackend {
             return Ok(());
         }
         let started = Instant::now();
-        entry.settle();
-        entry.swapchain.resize(extent)?;
-        entry.damage = DamageTracker::new(entry.swapchain.image_count());
+        match entry.swapchain.resizing(extent)? {
+            Resized::InPlace => {
+                entry.swapchain.resize(extent)?;
+                entry.damage.reset();
+            }
+            Resized::Rebuilt => {
+                entry.settle();
+                entry.swapchain.resize(extent)?;
+                entry.damage = DamageTracker::new(entry.swapchain.image_count());
+            }
+        }
         self.phases.resize = started.elapsed();
         Ok(())
     }
@@ -956,6 +1095,19 @@ impl GpuBackend for WindowBackend {
 
     fn wait_for_frame_slot(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
         self.wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)
+    }
+
+    fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
+        let Some(entry) = self.surfaces.get_mut(&surface) else {
+            return false;
+        };
+        if !matches!(entry.frame, FrameState::Unavailable) {
+            return false;
+        }
+        entry.frame = FrameState::Idle;
+        entry.owed = Some(Instant::now());
+        self.stats.unavailable += 1;
+        true
     }
 
     fn wait_for_frame_slot_with_hint(
@@ -981,6 +1133,9 @@ impl GpuBackend for WindowBackend {
             Some(Err(error)) => entry.pacer_failed(&error),
         }
         entry.observe_presentations();
+        if matches!(entry.frame, FrameState::Idle) && entry.swapchain.follow(hint)? {
+            entry.damage = DamageTracker::new(entry.swapchain.image_count());
+        }
         let acquired = entry.acquire();
         self.phases.slot_wait = started.elapsed();
         acquired

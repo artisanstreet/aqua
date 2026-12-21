@@ -95,13 +95,25 @@ fn reset_forgets_every_buffer() {
 }
 
 #[test]
-fn history_that_is_too_old_falls_back_to_full() {
-    let mut tracker = DamageTracker::new(2);
-    tracker.commit(0, Damage::none());
+fn a_late_swapchain_image_keeps_the_damage_from_every_missed_frame() {
+    let mut tracker = DamageTracker::new(3);
+    let first = pixels(10, 20, 20, 30);
+    let next = pixels(30, 40, 50, 60);
+    let last = pixels(70, 50, 80, 60);
+    tracker.commit(0, Damage::Full);
+    tracker.commit(1, Damage::rects(&[first]));
     for _ in 0..20 {
+        tracker.commit(2, Damage::rects(&[next]));
         tracker.commit(1, Damage::none());
     }
-    assert_eq!(tracker.repaint(0, &Damage::none()), Damage::Full);
+    assert_eq!(tracker.age(0), 42);
+    assert_eq!(
+        tracker.repaint(0, &Damage::rects(&[last])),
+        Damage::rects(&[last, first, next])
+    );
+    tracker.commit(0, Damage::rects(&[last]));
+    assert_eq!(tracker.repaint(0, &Damage::none()), Damage::none());
+    assert_eq!(tracker.repaint(1, &Damage::none()), Damage::rects(&[last]));
 }
 
 #[test]

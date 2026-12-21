@@ -241,7 +241,7 @@ impl OffscreenBackend {
         self.gpu.renderer.pipeline_cache().map_err(GpuError::from)
     }
 
-    pub fn memory_budget(&self) -> Option<MemoryBudget> {
+    pub fn memory_budget(&self) -> MemoryBudget {
         self.gpu.device.memory_budget()
     }
 
@@ -258,11 +258,7 @@ impl OffscreenBackend {
     }
 
     pub fn service_budget(&mut self, visibility: Visibility) -> u64 {
-        let local = self.memory_budget().unwrap_or(MemoryBudget {
-            budget: 0,
-            usage: 0,
-        });
-        self.trim(&trim_for(pressure(local), visibility))
+        self.trim(&trim_for(pressure(self.memory_budget()), visibility))
     }
 
     fn run_frame(&mut self, plan: &FramePlan, surface: SurfaceId) -> Result<FrameReport, GpuError> {

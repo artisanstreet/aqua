@@ -1,7 +1,29 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetSource {
+    Driver,
+    Estimated,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MemoryBudget {
     pub budget: u64,
     pub usage: u64,
+    pub source: BudgetSource,
+}
+
+const ESTIMATED_SHARE_NUMERATOR: u64 = 4;
+const ESTIMATED_SHARE_DENOMINATOR: u64 = 5;
+
+pub fn estimate(
+    device_local_heaps: impl IntoIterator<Item = u64>,
+    live_bytes: u64,
+) -> MemoryBudget {
+    let heaps: u64 = device_local_heaps.into_iter().sum();
+    MemoryBudget {
+        budget: heaps / ESTIMATED_SHARE_DENOMINATOR * ESTIMATED_SHARE_NUMERATOR,
+        usage: live_bytes,
+        source: BudgetSource::Estimated,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

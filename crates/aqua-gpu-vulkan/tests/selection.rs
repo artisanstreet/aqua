@@ -1,9 +1,10 @@
 use aqua_gpu_vulkan::hal::selection::{
-    choose, parse_preference, Adapter, AdapterPreference, Candidate, Fitness,
+    choose, parse_preference, Adapter, AdapterId, AdapterPreference, Candidate, Fitness,
 };
 
-fn candidate(name: &str, kind: Adapter, fitness: Fitness) -> Candidate {
+fn candidate(id: u8, name: &str, kind: Adapter, fitness: Fitness) -> Candidate {
     Candidate {
+        id: AdapterId([id; 16]),
         name: name.into(),
         kind,
         fitness,
@@ -12,14 +13,20 @@ fn candidate(name: &str, kind: Adapter, fitness: Fitness) -> Candidate {
 
 fn machine() -> Vec<Candidate> {
     vec![
-        candidate("llvmpipe (LLVM 21)", Adapter::Software, Fitness::Usable),
+        candidate(1, "llvmpipe (LLVM 21)", Adapter::Software, Fitness::Usable),
         candidate(
+            2,
             "Microsoft Direct3D12 (dzn)",
             Adapter::Discrete,
             Fitness::Lacks("Vulkan 1.3"),
         ),
-        candidate("Intel Arc A380", Adapter::Integrated, Fitness::Usable),
-        candidate("AMD Radeon RX 9070 XT", Adapter::Discrete, Fitness::Usable),
+        candidate(3, "Intel Arc A380", Adapter::Integrated, Fitness::Usable),
+        candidate(
+            4,
+            "AMD Radeon RX 9070 XT",
+            Adapter::Discrete,
+            Fitness::Usable,
+        ),
     ]
 }
 

@@ -4,7 +4,8 @@ use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
 use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge};
-use web_sys::{HtmlCanvasElement, Window};
+use wasm_bindgen::JsCast;
+use web_sys::{HtmlCanvasElement, HtmlElement, Window};
 
 use crate::native_window::NativeWindow;
 
@@ -109,7 +110,12 @@ impl NativeWindow for BrowserWindow {
     fn center(&self) {}
 
     fn set_cursor(&self, cursor: CursorIcon) {
-        let style = self.canvas.style();
+        let host = self
+            .canvas
+            .parent_element()
+            .and_then(|parent| parent.dyn_into::<HtmlElement>().ok())
+            .unwrap_or_else(|| self.canvas.clone().into());
+        let style = host.style();
         let next = css_cursor(cursor);
         if style.get_property_value("cursor").ok().as_deref() != Some(next)
             && let Err(error) = style.set_property("cursor", next)

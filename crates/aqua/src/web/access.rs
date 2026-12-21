@@ -841,14 +841,14 @@ impl Mirror {
         };
         let style = match node.bounds {
             Some(bounds) => format!(
-                "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0;box-sizing:border-box;overflow:{overflow};pointer-events:{pointer_events};{transparent_control}",
+                "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0;box-sizing:border-box;overflow:{overflow};cursor:inherit;pointer-events:{pointer_events};{transparent_control}",
                 bounds.x - origin.x,
                 bounds.y - origin.y,
                 bounds.w.max(0.0),
                 bounds.h.max(0.0),
             ),
             None => format!(
-                "position:absolute;left:0;top:0;margin:0;padding:0;border:0;pointer-events:{pointer_events};{transparent_control}"
+                "position:absolute;left:0;top:0;margin:0;padding:0;border:0;cursor:inherit;pointer-events:{pointer_events};{transparent_control}"
             ),
         };
         element.set_attribute("style", &style)?;
@@ -972,7 +972,7 @@ impl Mirror {
             anchor_element.set_attribute(
                 "style",
                 &format!(
-                    "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0",
+                    "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0;cursor:inherit",
                     link.bounds.x - own.x,
                     link.bounds.y - own.y,
                     link.bounds.w.max(0.0),

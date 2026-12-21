@@ -20,43 +20,45 @@ impl OpenTarget {
         ExternalTarget::path(path).map(Self)
     }
 
-    pub fn reveal(path: &Path) -> Result<Self, OpenError> {
-        ExternalTarget::reveal(path).map(Self)
+    pub fn reveal(_path: &Path) -> Result<Self, OpenError> {
+        Err(OpenError::Unsupported(
+            "iOS cannot reveal files in another app",
+        ))
     }
 
     pub fn execute(&self) -> Result<(), OpenError> {
         match self.0.destination() {
-            Destination::Url(url) => open_url(url.as_str().to_owned()),
-            Destination::Path(path) | Destination::Reveal(path) => share(path.to_path_buf()),
+            Destination::Url(url) => open_url(url),
+            Destination::Path(path) => share(path.to_path_buf()),
+            Destination::Reveal(_) => {
+                unreachable!("OpenTarget::reveal never constructs a target on iOS")
+            }
         }
     }
 }
 
-fn open_url(address: String) -> Result<(), OpenError> {
-    let parsed =
-        NSURL::URLWithString(&NSString::from_str(&address)).ok_or(OpenError::InvalidUrl)?;
-    drop(parsed);
-    dispatch2::DispatchQueue::main().exec_async(move || {
-        let mtm = crate::window::marker();
-        let url = NSURL::URLWithString(&NSString::from_str(&address))
-            .expect("invariant: the address parsed before it was queued");
-        let scheme = url
-            .scheme()
-            .map_or_else(String::new, |scheme| scheme.to_string());
+fn open_url(address: &url::Url) -> Result<(), OpenError> {
+    dispatch2::run_on_main(|mtm| {
+        let scheme = address.scheme();
+        let probe = NSURL::URLWithString(&NSString::from_str(&format!("{scheme}:")))
+            .ok_or(OpenError::InvalidUrl)?;
+        let app = UIApplication::sharedApplication(mtm);
+        if !app.canOpenURL(&probe) {
+            return Err(OpenError::UnsupportedScheme(scheme.to_owned()));
+        }
+        let url = NSURL::URLWithString(&NSString::from_str(address.as_str()))
+            .ok_or(OpenError::InvalidUrl)?;
+        let scheme = scheme.to_owned();
         let opened = RcBlock::new(move |opened: Bool| {
             if !opened.as_bool() {
-                eprintln!("aqua: iOS found no app to open the {scheme} URL");
+                eprintln!("aqua: iOS declined to open the {scheme} URL");
             }
         });
         unsafe {
-            UIApplication::sharedApplication(mtm).openURL_options_completionHandler(
-                &url,
-                &NSDictionary::new(),
-                Some(&opened),
-            );
+            app.openURL_options_completionHandler(&url, &NSDictionary::new(), Some(&opened));
         }
-    });
-    Ok(())
+        Ok(())
+    })
 }
 
 fn share(path: std::path::PathBuf) -> Result<(), OpenError> {

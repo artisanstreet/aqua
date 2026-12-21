@@ -35,3 +35,6 @@ mod access_model;
 
 #[path = "web/ime.rs"]
 mod ime;
+
+#[path = "web/insets.rs"]
+mod insets;

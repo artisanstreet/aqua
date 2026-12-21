@@ -7,12 +7,13 @@ use aqua_core::{
     ScrollPhase,
 };
 use aqua_protocol::{
-    AquaWindowId, ImeBackend, ImeCommand, ImeEvent, LogicalSize, ObservedWindowState, WindowEvent,
+    AquaWindowId, ImeBackend, ImeCommand, ImeEvent, LogicalSize, ObservedWindowState, ViewInsets,
+    WindowEvent,
 };
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
     AddEventListenerOptions, CompositionEvent, Element, Event, EventTarget, FocusEvent,
-    FocusOptions, HtmlCanvasElement, KeyboardEvent, WheelEvent, Window,
+    FocusOptions, HtmlCanvasElement, HtmlElement, KeyboardEvent, WheelEvent, Window,
 };
 
 use crate::render::lower::Lowering;
@@ -24,6 +25,7 @@ mod access;
 mod canvas_box;
 mod clipboard;
 mod ime;
+mod insets;
 mod keys;
 mod pointer;
 mod prefs;
@@ -35,6 +37,7 @@ mod window;
 use access::{DomMirror, MirrorHandle};
 use canvas_box::{CanvasBox, PlacementWatch};
 use ime::{keyboard_hints, EditSession, FieldState, Refused};
+use insets::{css_pixels, view_insets, Edges, Page, Typing};
 use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
 use pointer::{
     click_settings, pointer_button, pointer_detail, pointer_kind, wheel_delta, BrowserPointer,
@@ -70,6 +73,46 @@ struct State<A> {
     _placement_watch: PlacementWatch,
     session: Rc<RefCell<EditSession>>,
     editor: Option<Editor>,
+    safe_area: SafeAreaProbe,
+    insets: ViewInsets,
+}
+
+struct SafeAreaProbe {
+    element: HtmlElement,
+}
+
+impl SafeAreaProbe {
+    fn install(host: &HtmlElement) -> Result<Self, JsValue> {
+        let document = host
+            .owner_document()
+            .expect("invariant: the mirror host belongs to a document");
+        let element: HtmlElement = document.create_element("div")?.unchecked_into();
+        element.set_attribute("aria-hidden", "true")?;
+        element.set_attribute(
+            "style",
+            "position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)",
+        )?;
+        host.append_child(&element)?;
+        Ok(Self { element })
+    }
+
+    fn measure(&self, browser: &Window) -> Result<Edges, JsValue> {
+        let style = browser
+            .get_computed_style(&self.element)?
+            .ok_or_else(|| JsValue::from_str("the safe area probe has no computed style"))?;
+        let edge = |name: &str| {
+            let value = style.get_property_value(name)?;
+            css_pixels(&value).ok_or_else(|| {
+                JsValue::from_str(&format!("{name} is not a pixel length: {value:?}"))
+            })
+        };
+        Ok(Edges {
+            top: edge("padding-top")?,
+            right: edge("padding-right")?,
+            bottom: edge("padding-bottom")?,
+            left: edge("padding-left")?,
+        })
+    }
 }
 
 struct Editor {
@@ -275,11 +318,64 @@ impl<A: Application> State<A> {
         }
     }
 
+    fn measured_insets(&self) -> Result<ViewInsets, JsValue> {
+        let placement = self.canvas_box.placement();
+        let root = self
+            .canvas
+            .owner_document()
+            .and_then(|document| document.document_element())
+            .ok_or_else(|| JsValue::from_str("the canvas is not in a document"))?;
+        let (width, height) = (
+            f64::from(root.client_width()),
+            f64::from(root.client_height()),
+        );
+        let (visible_bottom, zoom) = self
+            .browser
+            .visual_viewport()
+            .map_or((height, 1.0), |visual| {
+                (visual.offset_top() + visual.height(), visual.scale())
+            });
+        let typing = match self.session.borrow().opened() {
+            Some(_) => Typing::Active,
+            None => Typing::Inactive,
+        };
+        let page = Page {
+            canvas: Edges {
+                top: placement.top,
+                right: placement.left + placement.width,
+                bottom: placement.top + placement.height,
+                left: placement.left,
+            },
+            width,
+            height,
+            safe_area: self.safe_area.measure(&self.browser)?,
+            visible_bottom,
+            zoom,
+        };
+        Ok(view_insets(page, typing))
+    }
+
+    fn sync_insets(&mut self) {
+        match self.measured_insets() {
+            Ok(insets) if insets != self.insets => {
+                self.insets = insets;
+                self.aqua.dispatch_window_event(
+                    &mut self.app,
+                    self.id,
+                    &WindowEvent::InsetsChanged(self.id, insets),
+                );
+            }
+            Ok(_) => {}
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+    }
+
     fn bind_editor(&mut self) {
         let opened = self.session.borrow().opened();
         let Some((opened, traits)) = opened else {
             if self.editor.take().is_some() {
                 self.mirror.stop_editing();
+                self.sync_insets();
             }
             return;
         };
@@ -305,6 +401,7 @@ impl<A: Application> State<A> {
                     }
                 }
             }
+            self.sync_insets();
         }
         self.show_editor();
     }
@@ -446,6 +543,7 @@ impl<A: Application + 'static> BrowserApp<A> {
         let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
         let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
+        let safe_area = SafeAreaProbe::install(&mirror_handle.host())?;
         let session = Rc::new(RefCell::new(EditSession::default()));
         aqua.attach_ime(
             id,
@@ -474,6 +572,8 @@ impl<A: Application + 'static> BrowserApp<A> {
             _placement_watch: placement_watch,
             session,
             editor: None,
+            safe_area,
+            insets: ViewInsets::NONE,
         }));
         let listeners = input_listeners(&state)?;
         Ok(Self { state, listeners })
@@ -567,6 +667,7 @@ impl PreparedCanvas {
         let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
         let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
+        let safe_area = SafeAreaProbe::install(&mirror_handle.host())?;
         let session = Rc::new(RefCell::new(EditSession::default()));
         aqua.attach_ime(
             id,
@@ -624,6 +725,8 @@ impl PreparedCanvas {
             _placement_watch: placement_watch,
             session,
             editor: None,
+            safe_area,
+            insets: ViewInsets::NONE,
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
@@ -889,6 +992,23 @@ fn input_listeners<A: Application + 'static>(
             }
         },
     )?);
+    let browser = state.borrow().browser.clone();
+    let mut viewports: Vec<(EventTarget, &'static str)> =
+        vec![(browser.clone().unchecked_into(), "resize")];
+    if let Some(visual) = browser.visual_viewport() {
+        viewports.push((visual.clone().unchecked_into(), "resize"));
+        viewports.push((visual.unchecked_into(), "scroll"));
+    }
+    for (viewport, event) in viewports {
+        listeners.push(Listener::install_with(
+            &viewport,
+            event,
+            Blocking::Passive,
+            state,
+            |state, _: Event| state.sync_insets(),
+        )?);
+    }
+    state.borrow_mut().sync_insets();
     let document: EventTarget = host
         .owner_document()
         .expect("invariant: the mirror host belongs to a document")

@@ -453,6 +453,9 @@ pub(crate) fn draw_ink_slug(
                     continue;
                 }
                 let coverage = slug::coverage(fetch, glyph.glyph, em, pixels_per_em);
+                if paint != 0 && coverage == 0.0 {
+                    continue;
+                }
                 let (sampled, cover) = match paint {
                     0 => match (ink, &rows) {
                         (Some(ink), _) => {

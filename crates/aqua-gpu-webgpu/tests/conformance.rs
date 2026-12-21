@@ -160,6 +160,72 @@ fn custom_pass_over_drawn_content() -> Case {
     }
 }
 
+fn translucent_frame_with_a_hollow_center() -> Case {
+    use aqua_core::vector::Brush;
+    use aqua_graph::curve_paint::CurvePaint;
+    use aqua_graph::slug::{pack_glyph, PathCommand::*, SlugGlyph, STORE_WIDTH};
+    use aqua_graph::{SlugInstance, TextureHandle};
+    use aqua_protocol::{TextureOp, TextureRegion, TextureUpload};
+
+    let mut outline = SlugGlyph::from_path(&[
+        Move([0.0, 0.0]),
+        Line([1.0, 0.0]),
+        Line([1.0, 0.75]),
+        Line([0.0, 0.75]),
+        Close,
+        Move([0.02, 0.02]),
+        Line([0.02, 0.73]),
+        Line([0.98, 0.73]),
+        Line([0.98, 0.02]),
+        Close,
+    ])
+    .expect("the frame has two closed contours");
+    outline.paint = Some(CurvePaint {
+        brush: Brush::Solid(hex("#2078a8", 0.75)),
+        from_em: aqua_core::Transform2D::IDENTITY,
+    });
+    let handle = TextureHandle(72);
+    let extent = Extent::new(STORE_WIDTH, 2);
+    let glyph = STORE_WIDTH - 12;
+    let mut store = vec![[0.0; 4]; glyph as usize];
+    store.extend(pack_glyph(&outline, glyph));
+    store.resize((extent.width * extent.height) as usize, [0.0; 4]);
+    let textures = [
+        TextureOp::Create {
+            extent,
+            format: TextureFormat::Rgba32Float,
+        },
+        TextureOp::Write {
+            region: TextureRegion { x: 0, y: 0, extent },
+            data: bytemuck::cast_slice(&store).to_vec(),
+        },
+    ]
+    .into_iter()
+    .map(|op| TextureUpload { handle, op })
+    .collect();
+    let mut graph = RenderGraph::new(Extent::new(144, 112), hex("#ead6bd", 1.0));
+    graph.draw_slug(
+        TextureRef::Surface,
+        handle,
+        None,
+        None,
+        std::iter::once(SlugInstance {
+            origin: [11.25, 5.75],
+            linear: Linear2::scale(128.0, 128.0).then(Linear2::rotation(0.04)),
+            glyph,
+            em_bounds: outline.bounds,
+            color: Oklch::WHITE,
+            clip: Some(rect(6.5, 2.0, 130.0, 108.0)),
+            opacity: 0.9,
+        }),
+    );
+    Case {
+        name: "translucent_frame_with_a_hollow_center".into(),
+        plan: graph.plan(PlanLimits::default()).expect("the frame fits"),
+        uploads: UploadBatch { textures },
+    }
+}
+
 fn canvas() -> HtmlCanvasElement {
     let document = web_sys::window()
         .and_then(|window| window.document())
@@ -218,10 +284,10 @@ async fn suite(blending: Blending, target: Target) {
     let mut shown = None;
     let mut failures = Vec::new();
     let mut compared = 0;
-    let cases = all_cases(&config)
-        .into_iter()
-        .map(translated)
-        .chain([custom_pass_over_drawn_content()]);
+    let cases = all_cases(&config).into_iter().map(translated).chain([
+        custom_pass_over_drawn_content(),
+        translucent_frame_with_a_hollow_center(),
+    ]);
     for case in cases {
         if let Some(missing) = requirements(&case.plan)
             .into_iter()

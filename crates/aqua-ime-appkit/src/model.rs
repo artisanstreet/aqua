@@ -226,21 +226,6 @@ impl Active {
         }
     }
 
-    fn to_document(&self, offset: u32) -> u32 {
-        document_offset(self.marked(), offset)
-    }
-
-    fn to_virtual(&self, offset: u32) -> u32 {
-        match self.marked() {
-            Some(marked) if offset > marked.anchor => offset + marked.len(),
-            _ => offset,
-        }
-    }
-
-    fn document_range(&self, range: Utf16Range) -> Utf16Range {
-        Utf16Range::new(self.to_document(range.start), self.to_document(range.end))
-    }
-
     fn excerpt(&self) -> (u32, String) {
         let document = &self.document;
         let mut text = document.text.clone();
@@ -585,7 +570,7 @@ impl Session {
     ) -> Option<((f64, f64, f64, f64), Utf16Range)> {
         let active = self.active()?;
         let document = &active.document;
-        let line = first_line(&document.geometry, active.document_range(range));
+        let line = first_line(&document.geometry, range);
         let bounds = document
             .geometry
             .range_bounds(line)
@@ -597,17 +582,13 @@ impl Session {
                     .map(|bounds| bounds.rect)
             })
             .or_else(|| has_area(document.area).then_some(document.area))?;
-        let actual = match line.end == active.document_range(range).end {
-            true => range,
-            false => Utf16Range::new(range.start, active.to_virtual(line.end)),
-        };
-        Some((map.to_screen(bounds), actual))
+        Some((map.to_screen(bounds), line))
     }
 
     pub fn character_index(&self, screen: (f64, f64), map: ScreenMap) -> Option<u32> {
         let active = self.active()?;
         let hit = active.document.geometry.hit(map.to_view(screen))?;
-        hit.inside.map(|offset| active.to_virtual(offset))
+        hit.inside
     }
 
     pub fn document(&self) -> Option<&ImeDocument> {
@@ -684,11 +665,10 @@ impl Session {
 
     pub fn caret(&self, offset: u32) -> Option<Rect> {
         let active = self.active()?;
-        let at = active.to_document(offset);
         active
             .document
             .geometry
-            .range_bounds(Utf16Range::new(at, at))
+            .range_bounds(Utf16Range::new(offset, offset))
             .map(|bounds| bounds.rect)
             .or_else(|| has_area(active.document.area).then_some(active.document.area))
     }
@@ -697,7 +677,6 @@ impl Session {
         let Some(active) = self.active() else {
             return Vec::new();
         };
-        let range = active.document_range(range);
         active
             .document
             .geometry
@@ -719,7 +698,7 @@ impl Session {
     pub fn nearest(&self, point: Point) -> Option<u32> {
         let active = self.active()?;
         let hit = active.document.geometry.hit(point)?;
-        Some(active.to_virtual(hit.nearest))
+        Some(hit.nearest)
     }
 
     pub fn line_step(&self, offset: u32, lines: i32) -> Option<u32> {

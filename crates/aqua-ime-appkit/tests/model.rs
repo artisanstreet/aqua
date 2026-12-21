@@ -296,6 +296,30 @@ fn a_requested_range_outside_the_excerpt_is_not_found() {
 }
 
 #[test]
+fn candidate_and_hit_testing_use_the_laid_out_preedit_without_rebasing_it_twice() {
+    let mut session = enabled("ab", range(1, 1));
+    session.set_marked_text("xyz", range(2, 2), None);
+    let mut update = document("ab", range(1, 1));
+    update.geometry.lines = vec![line(10.0, 30.0, 0, 5, 4.0)];
+    session.command(ImeCommand::Update(update)).unwrap();
+    let map = ScreenMap {
+        left: 100.0,
+        top: 800.0,
+    };
+    assert_eq!(
+        session.first_rect(range(1, 4), map),
+        Some(((112.0, 770.0, 24.0, 20.0), range(1, 4)))
+    );
+    assert_eq!(session.character_index((129.0, 780.0), map), Some(3));
+    assert_eq!(session.nearest(aqua_core::Point::new(27.0, 15.0)), Some(3));
+    assert_eq!(session.caret(3), Some(rect(28.0, 10.0, 0.0, 20.0)));
+    assert_eq!(
+        session.line_rects(range(1, 4)),
+        [rect(12.0, 10.0, 24.0, 20.0)]
+    );
+}
+
+#[test]
 fn the_caret_rect_is_in_screen_coordinates_with_a_bottom_left_origin() {
     let session = enabled("hello", range(2, 2));
     let map = ScreenMap {

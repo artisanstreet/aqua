@@ -60,8 +60,12 @@ pub struct InputDispatchOutcome {
 
 fn text_caret_position(text: &TextContent) -> Option<CaretPosition> {
     match &text.backing {
-        TextBacking::Editable(editor) if !editor.is_composing() => Some(editor.caret_position()),
-        _ => text.caret().map(|byte| CaretPosition {
+        TextBacking::Editable(editor) if editor.is_composing() => Some(CaretPosition {
+            byte: editor.ime_caret(),
+            affinity: CaretAffinity::Downstream,
+        }),
+        TextBacking::Editable(editor) => Some(editor.caret_position()),
+        TextBacking::Static(_) => text.caret().map(|byte| CaretPosition {
             byte,
             affinity: CaretAffinity::Downstream,
         }),

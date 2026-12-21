@@ -98,6 +98,22 @@ fn switching_to_password_resets_the_cached_context_and_ignores_a_late_commit() {
 }
 
 #[test]
+fn candidate_rectangle_follows_the_preedit_caret_instead_of_the_document_selection() {
+    let mut field = document("ab", 0, (2, 2), false);
+    field.geometry = ImeGeometry {
+        clip: field.area,
+        lines: vec![aqua_protocol::ImeLine {
+            top: 20.0,
+            bottom: 36.0,
+            stops: vec![aqua_protocol::ImeStop { offset: 2, x: 27.0 }],
+        }],
+    };
+    assert_eq!(aqua_ime_wayland::model::caret_box(&field).unwrap().x, 10);
+    field.area.h = 0.0;
+    assert_eq!(aqua_ime_wayland::model::caret_box(&field).unwrap().x, 27);
+}
+
+#[test]
 fn a_reversed_multibyte_candidate_selection_highlights_only_the_selected_clause() {
     let (mut session, wire) = composing("か");
     session.done(Batch {

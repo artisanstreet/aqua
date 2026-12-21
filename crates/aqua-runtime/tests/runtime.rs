@@ -573,6 +573,20 @@ fn candidate_geometry_during_a_composition_covers_the_marked_text() {
         .unwrap();
     assert!(marked.rect.x >= committed.rect.right() - 0.01);
     assert!(marked.rect.w > committed.rect.w);
+    assert!((document.area.x - marked.rect.right()).abs() < 0.01);
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Update {
+            marked: "kan".into(),
+            cursor: Some((1, 1)),
+            clauses: Vec::new(),
+        },
+    )));
+    runtime.step(frame_input(0.2));
+    let inside = document
+        .geometry
+        .range_bounds(Utf16Range::new(3, 3))
+        .unwrap();
+    assert!((runtime.ime_anchor().unwrap().x - inside.rect.x).abs() < 0.01);
 }
 
 #[test]

@@ -52,7 +52,9 @@ mod cases {
     }
 
     fn activate() -> Stage {
-        stage("activate", testing::activate, |cx| cx.focused())
+        stage("activate", testing::activate, |cx| {
+            cx.focused() && testing::is_active()
+        })
     }
 
     fn stroke(code: u16, characters: &'static str, modifiers: Modifiers) -> Keystroke<'static> {
@@ -227,8 +229,8 @@ mod cases {
     }
 
     fn post_stroke(code: u16, modifiers: Modifiers) {
-        post::key(code, true, modifiers);
-        post::key(code, false, modifiers);
+        post::key_to_self(code, true, modifiers);
+        post::key_to_self(code, false, modifiers);
     }
 
     fn dead_key() {
@@ -245,11 +247,13 @@ mod cases {
                 stage(
                     "option e",
                     || {
-                        post::key(KEY_OPTION, true, Modifiers::ALT);
+                        post::key_to_self(KEY_OPTION, true, Modifiers::ALT);
                         post_stroke(KEY_E, Modifiers::ALT);
-                        post::key(KEY_OPTION, false, Modifiers::NONE);
+                        post::key_to_self(KEY_OPTION, false, Modifiers::NONE);
                     },
-                    |cx| cx.elapsed() >= Duration::from_millis(300),
+                    |cx| {
+                        cx.saw(|event| matches!(event, ShellEvent::Input(InputEvent::ModifiersChanged(modifiers)) if modifiers.is_empty()))
+                    },
                 ),
                 stage(
                     "e",
@@ -273,6 +277,8 @@ mod cases {
         if !support::posting() {
             return;
         }
+        let _us = input_source::select(input_source::US)
+            .unwrap_or_else(|error| panic!("the US layout is selectable: {error}"));
         let _window = focused("posted");
         let log = script(
             LIMIT,

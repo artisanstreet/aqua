@@ -106,6 +106,12 @@ pub(crate) enum WheelAction {
     Magnify { phase: Phase, ratio: f32 },
 }
 
+impl WheelAction {
+    pub(crate) fn blocks_default(self, handled: bool, over_scroller: bool) -> bool {
+        handled || (over_scroller && matches!(self, Self::Magnify { .. }))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct WheelOutcome {
     pub(crate) ended: Option<Point>,
@@ -118,6 +124,11 @@ pub(crate) struct WheelGestures {
 }
 
 impl WheelGestures {
+    pub(crate) fn remaining_ms(&self, now_ms: impl FnOnce() -> f64) -> Option<f64> {
+        self.pinch
+            .map(|(last, _)| (last + MAGNIFY_GAP_MS - now_ms()).max(0.0))
+    }
+
     pub(crate) fn wheel(
         &mut self,
         delta: ScrollDelta,
@@ -125,12 +136,10 @@ impl WheelGestures {
         at: Point,
         time_ms: f64,
     ) -> WheelOutcome {
-        let ended = match self.pinch {
-            Some((last, place)) if !control || time_ms - last > MAGNIFY_GAP_MS => {
-                self.pinch = None;
-                Some(place)
-            }
-            _ => None,
+        let ended = if !control || self.remaining_ms(|| time_ms) == Some(0.0) {
+            self.end()
+        } else {
+            None
         };
         let action = match control {
             false => WheelAction::Scroll(delta),

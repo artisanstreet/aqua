@@ -247,7 +247,21 @@ impl<A: Application> State<A> {
         prefs::sync_preferences(self);
     }
 
+    fn pinch_timeout(&self) -> Option<Duration> {
+        self.wheel_gestures
+            .remaining_ms(|| {
+                self.browser
+                    .performance()
+                    .expect("invariant: a browser window exposes a monotonic clock")
+                    .now()
+            })
+            .map(|ms| Duration::from_secs_f64(ms / 1000.0))
+    }
+
     fn service(&mut self) {
+        if self.pinch_timeout() == Some(Duration::ZERO) {
+            self.end_pinch();
+        }
         self.mirror.clear_click_suppression();
         self.aqua.pump_inbox(&mut self.app);
         self.mirror.place_layer();
@@ -312,7 +326,7 @@ impl<A: Application> State<A> {
         Demand {
             frame_in: [app, render, pointer, recovery].into_iter().flatten().min(),
             inbox: !self.aqua.inbox().is_empty(),
-            service_in: None,
+            service_in: self.pinch_timeout(),
             visibility: self.visibility,
             gpu: match self.completion.pending() {
                 true => Gpu::Busy,
@@ -457,7 +471,8 @@ impl<A: Application> State<A> {
                 gesture: Gesture::Magnify { ratio: 1.0 },
             });
         }
-        match outcome.action {
+        let over_scroller = event.ctrl_key() && MirrorHandle::over_scroller(event);
+        let handled = match outcome.action {
             WheelAction::Scroll(delta) => self.input(InputEvent::Scroll {
                 source: aqua_core::ScrollSource::Wheel,
                 at,
@@ -469,7 +484,8 @@ impl<A: Application> State<A> {
                 phase,
                 gesture: Gesture::Magnify { ratio },
             }),
-        }
+        };
+        outcome.action.blocks_default(handled, over_scroller)
     }
 
     fn measured_insets(&self) -> Result<ViewInsets, JsValue> {
@@ -1271,16 +1287,19 @@ fn input_listeners<A: Application + 'static>(
             state.input(InputEvent::PointerLeft);
         },
     )?);
-    listeners.push(Listener::install(
-        &target,
-        "wheel",
-        state,
-        |state, event: WheelEvent| {
-            if state.wheel(&event) {
-                event.prevent_default();
-            }
-        },
-    )?);
+    let layer = state.borrow().mirror.layer();
+    for surface in [canvas.as_ref(), layer.as_ref()] {
+        listeners.push(Listener::install(
+            surface,
+            "wheel",
+            state,
+            |state, event: WheelEvent| {
+                if state.wheel(&event) {
+                    event.prevent_default();
+                }
+            },
+        )?);
+    }
     for (name, direction) in [("keydown", KeyDirection::Down), ("keyup", KeyDirection::Up)] {
         listeners.push(Listener::install(
             &target,

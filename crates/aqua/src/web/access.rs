@@ -476,6 +476,21 @@ impl MirrorHandle {
         self.shared.borrow().host.clone()
     }
 
+    pub(super) fn layer(&self) -> HtmlElement {
+        self.shared.borrow().layer.clone()
+    }
+
+    pub(super) fn over_scroller(event: &Event) -> bool {
+        event.target().is_some_and(|target| {
+            target.dyn_ref::<Element>().is_some_and(|element| {
+                element
+                    .closest(&format!("[{SCROLL_ATTRIBUTE}]"))
+                    .expect("invariant: the mirror scroll selector is valid")
+                    .is_some()
+            })
+        })
+    }
+
     pub(super) fn is_syncing_focus(&self) -> bool {
         self.syncing_focus.get()
     }

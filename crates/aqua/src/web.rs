@@ -35,7 +35,7 @@ mod viewport;
 mod window;
 
 use access::{DomMirror, MirrorHandle};
-use canvas_box::{CanvasBox, PlacementWatch};
+use canvas_box::{CanvasBox, Placement, PlacementWatch};
 use ime::{keyboard_hints, EditSession, FieldState, Refused};
 use insets::{css_pixels, view_insets, Edges, Page, Typing};
 use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
@@ -79,6 +79,7 @@ struct State<A> {
 
 struct SafeAreaProbe {
     element: HtmlElement,
+    placement: Option<Placement>,
 }
 
 impl SafeAreaProbe {
@@ -93,7 +94,10 @@ impl SafeAreaProbe {
             "position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)",
         )?;
         host.append_child(&element)?;
-        Ok(Self { element })
+        Ok(Self {
+            element,
+            placement: None,
+        })
     }
 
     fn measure(&self, browser: &Window) -> Result<Edges, JsValue> {
@@ -175,6 +179,9 @@ impl<A: Application> State<A> {
         self.aqua.pump_inbox(&mut self.app);
         self.aqua.drain_access_actions(&mut self.app, self.id);
         self.mirror.place_layer();
+        if self.safe_area.placement != Some(self.canvas_box.placement()) {
+            self.sync_insets();
+        }
         self.aqua.drain_text(&mut self.app);
         let native_windows = self.aqua.dispatch_window_requests(&mut self.app);
         debug_assert!(
@@ -356,6 +363,7 @@ impl<A: Application> State<A> {
     }
 
     fn sync_insets(&mut self) {
+        self.safe_area.placement = Some(self.canvas_box.placement());
         match self.measured_insets() {
             Ok(insets) if insets != self.insets => {
                 self.insets = insets;

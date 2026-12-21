@@ -60,3 +60,37 @@ fn a_canvas_away_from_the_screen_edges_has_no_insets() {
     };
     assert_eq!(view_insets(embedded, Typing::Active), ViewInsets::NONE);
 }
+
+#[test]
+fn scrolling_past_the_canvas_does_not_create_a_notch_or_keyboard() {
+    let mut page = phone();
+    page.canvas.top = -170.0;
+    page.canvas.bottom = 20.0;
+    page.canvas.left = -15.0;
+    page.canvas.right = 405.0;
+    let shown = view_insets(page, Typing::Active);
+    assert_eq!(
+        shown,
+        ViewInsets {
+            top: 20.0,
+            ..ViewInsets::NONE
+        }
+    );
+    page.canvas.bottom = -5.0;
+    assert_eq!(view_insets(page, Typing::Active), ViewInsets::NONE);
+
+    page.canvas.top = 800.0;
+    page.canvas.bottom = 900.0;
+    page.visible_bottom = 508.0;
+    let shown = view_insets(page, Typing::Active);
+    assert_eq!(
+        shown,
+        ViewInsets {
+            bottom: 34.0,
+            keyboard: 44.0,
+            ..ViewInsets::NONE
+        }
+    );
+    page.canvas.left = 400.0;
+    assert_eq!(view_insets(page, Typing::Active), ViewInsets::NONE);
+}

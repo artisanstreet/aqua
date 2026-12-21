@@ -1,6 +1,6 @@
 use crate::event::{Chrome, ShellEvent, WindowKind};
 use crate::hooks::{self, RawMessage};
-use crate::input::{self, PointerButtonSource};
+use crate::input::{self, PointerButtonSource, WheelAxis, WheelDevice, WheelMessage, WheelStep};
 use crate::looping::turn;
 use crate::pointer::{self, Device};
 use crate::pointer_source;
@@ -22,7 +22,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, GetKeyboardState, ReleaseCapture, SetCapture, ToUnicodeEx,
     TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
 };
-use windows::Win32::UI::Input::{GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTHEADER, RID_INPUT};
+use windows::Win32::UI::Input::{
+    GetCurrentInputMessageSource, GetRawInputData, HRAWINPUT, IMDT_TOUCHPAD, INPUT_MESSAGE_SOURCE,
+    RAWINPUT, RAWINPUTHEADER, RID_INPUT,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub(crate) static CLASS_NAME: [u16; 12] = {
@@ -365,6 +368,51 @@ pub(crate) fn refresh_cursor(hwnd: HWND) {
         {
             apply_cursor(icon);
         }
+    }
+}
+
+fn wheel_device() -> WheelDevice {
+    let mut source = INPUT_MESSAGE_SOURCE::default();
+    match unsafe { GetCurrentInputMessageSource(&mut source) } {
+        Ok(()) if source.deviceType == IMDT_TOUCHPAD => WheelDevice::Touchpad,
+        Ok(()) => WheelDevice::Wheel,
+        Err(error) => {
+            eprintln!("aqua: the device behind a wheel message is unknown: {error}");
+            WheelDevice::Wheel
+        }
+    }
+}
+
+fn wheel_step(axis: WheelAxis) -> WheelStep {
+    let action = match axis {
+        WheelAxis::Vertical => SPI_GETWHEELSCROLLLINES,
+        WheelAxis::Horizontal => SPI_GETWHEELSCROLLCHARS,
+    };
+    let mut setting = 0u32;
+    let read = unsafe {
+        SystemParametersInfoW(
+            action,
+            0,
+            Some((&mut setting as *mut u32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    match read {
+        Ok(()) => WheelStep::from_setting(setting),
+        Err(error) => {
+            eprintln!("aqua: reading the {axis:?} wheel setting failed: {error}");
+            WheelStep::Lines(input::DEFAULT_WHEEL_STEP)
+        }
+    }
+}
+
+fn page_length(hwnd: HWND, raw: isize, axis: WheelAxis) -> f32 {
+    let mut client = RECT::default();
+    let _ = unsafe { GetClientRect(hwnd, &mut client) };
+    let corner = logical(raw, (client.right, client.bottom));
+    match axis {
+        WheelAxis::Vertical => corner.y,
+        WheelAxis::Horizontal => corner.x,
     }
 }
 
@@ -780,16 +828,28 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             sync_modifiers(raw);
-            let delta = input::scroll(msg == WM_MOUSEWHEEL, input::wheel_delta(wparam.0));
-            let at = logical(raw, client_point(hwnd, lparam));
-            emit_input(
-                raw,
-                InputEvent::Scroll {
-                    at,
-                    delta,
-                    phase: aqua_core::ScrollPhase::NotReported,
-                },
-            );
+            let axis = match msg {
+                WM_MOUSEWHEEL => WheelAxis::Vertical,
+                _ => WheelAxis::Horizontal,
+            };
+            let delta = input::wheel_scroll(&WheelMessage {
+                axis,
+                device: wheel_device(),
+                raw_delta: input::wheel_delta(wparam.0),
+                step: wheel_step(axis),
+                page: page_length(hwnd, raw, axis),
+            });
+            if !delta.is_zero() {
+                let at = logical(raw, client_point(hwnd, lparam));
+                emit_input(
+                    raw,
+                    InputEvent::Scroll {
+                        at,
+                        delta,
+                        phase: aqua_core::ScrollPhase::NotReported,
+                    },
+                );
+            }
             Some(LRESULT(0))
         }
         WM_KEYDOWN | WM_KEYUP => {

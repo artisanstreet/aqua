@@ -1,13 +1,70 @@
 use aqua_core::{Key, Modifiers, NamedKey, PointerButton, ScrollDelta};
 use aqua_shell_win32::input::*;
 
+fn turned(axis: WheelAxis, device: WheelDevice, raw_delta: i16, setting: u32) -> ScrollDelta {
+    wheel_scroll(&WheelMessage {
+        axis,
+        device,
+        raw_delta,
+        step: WheelStep::from_setting(setting),
+        page: 600.0,
+    })
+}
+
 #[test]
-fn wheel_notches_become_signed_lines() {
-    assert_eq!(scroll(true, 120), ScrollDelta::Lines { x: 0.0, y: -1.0 });
-    assert_eq!(scroll(true, -240), ScrollDelta::Lines { x: 0.0, y: 2.0 });
-    assert_eq!(scroll(false, 120), ScrollDelta::Lines { x: 1.0, y: 0.0 });
-    assert_eq!(scroll(true, 60).logical().y, -8.0);
+fn a_wheel_notch_scrolls_in_proportion_to_the_lines_the_user_chose() {
+    use WheelAxis::{Horizontal, Vertical};
+    use WheelDevice::Wheel;
+    assert_eq!(
+        turned(Vertical, Wheel, 120, 3),
+        ScrollDelta::Lines { x: 0.0, y: -1.0 }
+    );
+    assert_eq!(
+        turned(Vertical, Wheel, -240, 6),
+        ScrollDelta::Lines { x: 0.0, y: 4.0 }
+    );
+    assert_eq!(
+        turned(Horizontal, Wheel, 120, 3),
+        ScrollDelta::Lines { x: 1.0, y: 0.0 }
+    );
+    let one_line = turned(Vertical, Wheel, -120, 1).logical().y;
+    assert!(
+        (one_line - ScrollDelta::NOTCH_PIXELS / 3.0).abs() < 0.01,
+        "{one_line}"
+    );
+    assert!(
+        turned(Vertical, Wheel, 120, 0).is_zero(),
+        "zero lines turns the wheel off"
+    );
     assert_eq!(wheel_delta((0xFF88usize) << 16), -120);
+}
+
+#[test]
+fn fine_grained_and_touchpad_turns_become_pixels_at_the_same_speed_as_a_notch() {
+    use WheelAxis::Vertical;
+    let sum = |device, raw: i16, count: usize| -> f32 {
+        (0..count)
+            .map(|_| match turned(Vertical, device, raw, 3) {
+                ScrollDelta::Pixels { y, .. } => y,
+                ScrollDelta::Lines { .. } => f32::NAN,
+            })
+            .sum()
+    };
+    assert!((sum(WheelDevice::Wheel, -15, 8) - ScrollDelta::NOTCH_PIXELS).abs() < 0.01);
+    assert!((sum(WheelDevice::Touchpad, -120, 2) - 2.0 * ScrollDelta::NOTCH_PIXELS).abs() < 0.01);
+}
+
+#[test]
+fn a_page_scroll_setting_moves_one_page_per_notch_in_pixels() {
+    assert_eq!(
+        turned(
+            WheelAxis::Vertical,
+            WheelDevice::Wheel,
+            -120,
+            WHEEL_PAGESCROLL
+        ),
+        ScrollDelta::Pixels { x: 0.0, y: 600.0 }
+    );
 }
 
 #[test]

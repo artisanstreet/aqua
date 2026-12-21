@@ -236,6 +236,7 @@ pub enum ScrollDelta {
 
 impl ScrollDelta {
     pub const LINE_UNITS: f32 = 16.0;
+    pub const NOTCH_PIXELS: f32 = 77.7;
 
     pub fn logical(self) -> Point {
         match self {

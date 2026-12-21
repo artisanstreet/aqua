@@ -1069,3 +1069,63 @@ fn ending_the_session_allows_logoff_and_delivers_a_close_request_before_returnin
     assert_eq!(*verdict.borrow(), Some((1, 1)));
     window.destroy();
 }
+
+#[test]
+fn a_wheel_message_scrolls_by_the_lines_set_in_mouse_settings() {
+    use aqua_core::ScrollDelta;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        WM_MOUSEWHEEL,
+    };
+    let mut lines = 0u32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&mut lines as *mut u32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .expect("wheel lines");
+    let log: Log = Default::default();
+    let window = Window::create(&hidden()).expect("window");
+    let target = hwnd(window);
+    drive(
+        log.clone(),
+        vec![
+            once(move || {
+                let notch_down = (-120i16 as u16 as usize) << 16;
+                unsafe { SendMessageW(target, WM_MOUSEWHEEL, Some(WPARAM(notch_down)), None) };
+            }),
+            Box::new(|log| {
+                log.borrow()
+                    .iter()
+                    .any(|(_, e)| matches!(e, ShellEvent::Input(InputEvent::Scroll { .. })))
+            }),
+        ],
+    );
+    let deltas: Vec<ScrollDelta> = events_of(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            ShellEvent::Input(InputEvent::Scroll { delta, .. }) => Some(delta),
+            _ => None,
+        })
+        .collect();
+    let travelled: f32 = deltas
+        .iter()
+        .map(|delta| match delta {
+            ScrollDelta::Lines { y, .. } => y * ScrollDelta::NOTCH_PIXELS,
+            ScrollDelta::Pixels { y, .. } => *y,
+        })
+        .sum();
+    let expected = match lines {
+        u32::MAX => window.inner_size().1 as f32 / window.scale() as f32,
+        lines => lines as f32 / 3.0 * ScrollDelta::NOTCH_PIXELS,
+    };
+    assert_eq!(deltas.len(), 1);
+    assert!(
+        (travelled - expected).abs() < 0.01,
+        "{travelled} for {lines} lines"
+    );
+    window.destroy();
+}

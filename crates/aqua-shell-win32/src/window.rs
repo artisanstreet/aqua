@@ -184,9 +184,12 @@ impl Window {
                         chrome: options.chrome,
                         kind: options.kind,
                         min_logical: options.min_logical_size,
+                        max_logical: options.max_logical_size,
                         modifiers: Modifiers::NONE,
                         resizable: options.resizable,
                         minimizable: options.minimizable,
+                        closable: options.closable,
+                        presentation: crate::fullscreen::Presentation::Windowed,
                         regions: DragRegions::default(),
                         rects: DragRects::default(),
                         cursor: CursorIcon::Default,
@@ -234,6 +237,9 @@ impl Window {
             material::set_dark(hwnd, options.dark);
             if options.kind == WindowKind::Panel {
                 material::round_corners(hwnd);
+            }
+            if !options.closable {
+                window.set_closable(false);
             }
             if options.material != WindowMaterial::Solid {
                 material::apply(hwnd, options.material, custom);
@@ -397,13 +403,12 @@ impl Window {
         material::set_dark(self.hwnd(), dark)
     }
 
-    pub fn set_topmost(self, topmost: bool) {
-        let order = if topmost {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
+    pub fn set_topmost(self, topmost: bool) -> Result<(), ShellError> {
+        let order = match topmost {
+            true => HWND_TOPMOST,
+            false => HWND_NOTOPMOST,
         };
-        let _ = unsafe {
+        unsafe {
             SetWindowPos(
                 self.hwnd(),
                 Some(order),
@@ -413,7 +418,8 @@ impl Window {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             )
-        };
+        }
+        .map_err(|e| win32("SetWindowPos", e))
     }
 
     pub fn set_position(self, x: i32, y: i32) {
@@ -432,6 +438,55 @@ impl Window {
 
     pub fn set_min_logical_size(self, size: Option<(f64, f64)>) {
         state::window(self.hwnd, |w| w.min_logical = size);
+    }
+
+    pub fn set_max_logical_size(self, size: Option<(f64, f64)>) {
+        state::window(self.hwnd, |w| w.max_logical = size);
+        if self.is_maximized() || self.is_fullscreen() {
+            return;
+        }
+        let (left, top, right, bottom) = self.outer_rect();
+        let _ = unsafe {
+            SetWindowPos(
+                self.hwnd(),
+                None,
+                left,
+                top,
+                right - left,
+                bottom - top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+    }
+
+    pub fn set_closable(self, closable: bool) {
+        state::window(self.hwnd, |w| w.closable = closable);
+        let menu = unsafe { GetSystemMenu(self.hwnd(), false) };
+        let enable = match closable {
+            true => MF_ENABLED,
+            false => MF_GRAYED,
+        };
+        let _ = unsafe { EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | enable) };
+    }
+
+    pub fn is_closable(self) -> bool {
+        state::window(self.hwnd, |w| w.closable).unwrap_or(false)
+    }
+
+    pub fn set_fullscreen(self, fullscreen: bool) -> Result<(), ShellError> {
+        match fullscreen {
+            true => crate::fullscreen::enter(self.hwnd()),
+            false => crate::fullscreen::leave(self.hwnd()),
+        }
+    }
+
+    pub fn is_fullscreen(self) -> bool {
+        state::window(self.hwnd, |w| w.presentation.is_fullscreen()).unwrap_or(false)
+    }
+
+    pub fn is_topmost(self) -> bool {
+        let ex = unsafe { GetWindowLongW(self.hwnd(), GWL_EXSTYLE) } as u32;
+        ex & WS_EX_TOPMOST.0 != 0
     }
 
     pub fn set_logical_size(self, width: f64, height: f64) {

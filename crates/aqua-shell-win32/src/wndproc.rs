@@ -256,6 +256,10 @@ fn pointer_gone(raw: isize, wparam: WPARAM, cancel: bool) -> Option<LRESULT> {
     Some(LRESULT(0))
 }
 
+fn fullscreen(raw: isize) -> bool {
+    state::window(raw, |w| w.presentation.is_fullscreen()).unwrap_or(false)
+}
+
 fn frame_border(hwnd: HWND) -> i32 {
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     unsafe {
@@ -264,8 +268,8 @@ fn frame_border(hwnd: HWND) -> i32 {
 }
 
 fn hit_test(hwnd: HWND, raw: isize, lparam: LPARAM) -> Option<i32> {
-    let (chrome, resizable, minimizable) =
-        state::window(raw, |w| (w.chrome, w.resizable, w.minimizable))?;
+    let (chrome, resizable, minimizable, closable) =
+        state::window(raw, |w| (w.chrome, w.resizable, w.minimizable, w.closable))?;
     (chrome == Chrome::Custom).then_some(())?;
     let mut window = RECT::default();
     let _ = unsafe { GetWindowRect(hwnd, &mut window) };
@@ -285,7 +289,10 @@ fn hit_test(hwnd: HWND, raw: isize, lparam: LPARAM) -> Option<i32> {
         resizable,
         minimizable,
     };
-    state::window(raw, |w| regions::hit_test(&geometry, &w.rects))
+    state::window(raw, |w| regions::hit_test(&geometry, &w.rects)).map(|code| match code {
+        ht::CLOSE if !closable => ht::CAPTION,
+        code => code,
+    })
 }
 
 fn caption_for(hit: i32) -> Option<CaptionControl> {
@@ -412,10 +419,13 @@ fn report_client_size(hwnd: HWND, raw: isize) {
     }
 }
 
-fn min_track(hwnd: HWND, raw: isize) -> Option<(i32, i32)> {
-    let (min, scale, chrome, kind) =
-        state::window(raw, |w| (w.min_logical, w.scale, w.chrome, w.kind))?;
-    let (width, height) = min?;
+fn track_size(
+    hwnd: HWND,
+    kind: WindowKind,
+    chrome: Chrome,
+    scale: f64,
+    (width, height): (f64, f64),
+) -> POINT {
     let mut rect = RECT {
         left: 0,
         top: 0,
@@ -429,7 +439,35 @@ fn min_track(hwnd: HWND, raw: isize) -> Option<(i32, i32)> {
             let _ = AdjustWindowRectExForDpi(&mut rect, style, false, ex, GetDpiForWindow(hwnd));
         }
     }
-    Some((rect.right - rect.left, rect.bottom - rect.top))
+    POINT {
+        x: rect.right - rect.left,
+        y: rect.bottom - rect.top,
+    }
+}
+
+fn constrain_tracking(hwnd: HWND, raw: isize, info: &mut MINMAXINFO) -> Option<LRESULT> {
+    let (min, max, scale, chrome, kind, fullscreen) = state::window(raw, |w| {
+        (
+            w.min_logical,
+            w.max_logical,
+            w.scale,
+            w.chrome,
+            w.kind,
+            w.presentation.is_fullscreen(),
+        )
+    })?;
+    match (fullscreen, min, max) {
+        (true, ..) | (false, None, None) => None,
+        (false, min, max) => {
+            if let Some(min) = min {
+                info.ptMinTrackSize = track_size(hwnd, kind, chrome, scale, min);
+            }
+            if let Some(max) = max {
+                info.ptMaxTrackSize = track_size(hwnd, kind, chrome, scale, max);
+            }
+            Some(LRESULT(0))
+        }
+    }
 }
 
 pub(crate) unsafe extern "system" fn wndproc(
@@ -488,14 +526,10 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_MOUSEACTIVATE => state::window(raw, |w| w.kind == WindowKind::Panel)
             .unwrap_or(false)
             .then_some(LRESULT(MA_NOACTIVATE_RESULT)),
-        WM_GETMINMAXINFO => min_track(hwnd, raw).map(|(width, height)| {
-            let info = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
-            info.ptMinTrackSize = POINT {
-                x: width,
-                y: height,
-            };
-            LRESULT(0)
-        }),
+        WM_GETMINMAXINFO => {
+            constrain_tracking(hwnd, raw, unsafe { &mut *(lparam.0 as *mut MINMAXINFO) })
+        }
+        WM_NCCALCSIZE if wparam.0 != 0 && fullscreen(raw) => Some(LRESULT(0)),
         WM_NCCALCSIZE if wparam.0 != 0 => {
             let custom = state::window(raw, |w| {
                 w.chrome == Chrome::Custom && w.kind == WindowKind::Normal
@@ -513,6 +547,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
                 LRESULT(0)
             })
         }
+        WM_NCHITTEST if fullscreen(raw) => Some(LRESULT(ht::CLIENT as isize)),
         WM_NCHITTEST => hit_test(hwnd, raw, lparam).map(|code| LRESULT(code as isize)),
         WM_NCMOUSEMOVE => {
             let custom = state::window(raw, |w| w.chrome == Chrome::Custom).unwrap_or(false);
@@ -595,22 +630,32 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             });
             state::emit(raw, ShellEvent::ScaleChanged { scale });
             let suggested = unsafe { &*(lparam.0 as *const RECT) };
-            unsafe {
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    suggested.left,
-                    suggested.top,
-                    suggested.right - suggested.left,
-                    suggested.bottom - suggested.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
+            let placed = match fullscreen(raw) {
+                true => crate::fullscreen::refit_to(hwnd, suggested),
+                false => unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        suggested.left,
+                        suggested.top,
+                        suggested.right - suggested.left,
+                        suggested.bottom - suggested.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                }
+                .map_err(|e| crate::event::win32("SetWindowPos", e)),
+            };
+            if let Err(error) = placed {
+                eprintln!("aqua: window {raw:#x} could not follow its DPI change: {error}");
             }
             report_client_size(hwnd, raw);
             Some(LRESULT(0))
         }
         WM_DISPLAYCHANGE => {
             crate::window::forget_refresh_rates();
+            if let Err(error) = crate::fullscreen::refit(hwnd) {
+                eprintln!("aqua: fullscreen window {raw:#x} could not cover its monitor after a display change: {error}");
+            }
             state::emit(raw, ShellEvent::DisplayChanged);
             None
         }

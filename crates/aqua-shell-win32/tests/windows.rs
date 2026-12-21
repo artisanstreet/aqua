@@ -839,3 +839,181 @@ fn activating_a_minimized_window_restores_it_and_brings_it_to_the_foreground() {
     window.destroy();
     other.destroy();
 }
+
+fn has_caption(window: Window) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WS_CAPTION};
+    let style = unsafe { GetWindowLongW(hwnd(window), GWL_STYLE) } as u32;
+    style & WS_CAPTION.0 == WS_CAPTION.0
+}
+
+#[test]
+fn fullscreen_covers_the_monitor_without_a_frame_and_leaving_restores_the_placement() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    window.set_position(120, 90);
+    let windowed = window.outer_rect();
+    let monitor = window.monitor().expect("monitor").bounds;
+    let covered = Rc::new(RefCell::new(None));
+    let seen = covered.clone();
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.set_fullscreen(true).expect("enter fullscreen")),
+            wait_for(ShellEvent::Fullscreen(true)),
+            once(move || {
+                *seen.borrow_mut() = Some((window.outer_rect(), has_caption(window)));
+                window.set_fullscreen(false).expect("leave fullscreen");
+            }),
+            wait_for(ShellEvent::Fullscreen(false)),
+        ],
+    );
+    assert_eq!(*covered.borrow(), Some((monitor, false)));
+    assert_eq!(window.outer_rect(), windowed);
+    assert!(has_caption(window));
+    assert!(!window.is_fullscreen());
+    window.destroy();
+}
+
+#[test]
+fn a_maximized_window_returns_to_maximized_after_fullscreen() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.toggle_maximize()),
+            wait_for(ShellEvent::Maximized(true)),
+            once(move || window.set_fullscreen(true).expect("enter fullscreen")),
+            wait_for(ShellEvent::Fullscreen(true)),
+            once(move || assert!(!window.is_maximized())),
+            once(move || window.set_fullscreen(false).expect("leave fullscreen")),
+            wait_for(ShellEvent::Fullscreen(false)),
+        ],
+    );
+    assert!(window.is_maximized());
+    window.destroy();
+}
+
+#[test]
+fn a_fullscreen_window_covers_its_monitor_again_after_display_and_dpi_changes() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    let monitor = window.monitor().expect("monitor").bounds;
+    let dpi = (window.scale() * 96.0).round() as usize;
+    let rects = Rc::new(RefCell::new(Vec::new()));
+    let seen = rects.clone();
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.set_fullscreen(true).expect("enter fullscreen")),
+            wait_for(ShellEvent::Fullscreen(true)),
+            once(move || {
+                window.set_position(monitor.0 + 40, monitor.1 + 30);
+                unsafe {
+                    SendMessageW(
+                        hwnd(window),
+                        windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE,
+                        Some(WPARAM(32)),
+                        Some(LPARAM(0)),
+                    )
+                };
+                seen.borrow_mut().push(window.outer_rect());
+                let suggested = RECT {
+                    left: monitor.0 + 10,
+                    top: monitor.1 + 10,
+                    right: monitor.0 + 400,
+                    bottom: monitor.1 + 300,
+                };
+                unsafe {
+                    SendMessageW(
+                        hwnd(window),
+                        WM_DPICHANGED,
+                        Some(WPARAM(dpi | (dpi << 16))),
+                        Some(LPARAM(&suggested as *const RECT as isize)),
+                    )
+                };
+                seen.borrow_mut().push(window.outer_rect());
+            }),
+        ],
+    );
+    assert_eq!(*rects.borrow(), vec![monitor, monitor]);
+    assert_eq!(
+        window.monitor().map(|m| m.bounds),
+        Some(monitor),
+        "the monitor a fullscreen window reports is the one it covers"
+    );
+    window.destroy();
+}
+
+#[test]
+fn a_maximum_size_stops_the_window_growing_past_it() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![once(move || {
+            window.set_max_logical_size(Some((300.0, 180.0)));
+            window.set_logical_size(900.0, 700.0);
+        })],
+    );
+    let (width, height) = window.inner_size();
+    let scale = window.scale();
+    assert!(
+        f64::from(width) <= (300.0 * scale).round() && f64::from(height) <= (180.0 * scale).round(),
+        "{width}x{height} at scale {scale}"
+    );
+    window.destroy();
+}
+
+#[test]
+fn a_window_that_is_not_closable_greys_out_close_and_its_close_button_drags() {
+    use aqua_protocol::{CaptionControl, CaptionRegion, DragRegions};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuState, GetSystemMenu, MF_BYCOMMAND, MF_GRAYED, SC_CLOSE, WM_NCHITTEST,
+    };
+    let window = Window::create(&WindowOptions {
+        chrome: aqua_shell_win32::Chrome::Custom,
+        closable: false,
+        ..shown()
+    })
+    .expect("window");
+    window.set_drag_regions(&DragRegions {
+        draggable: vec![],
+        no_drag: vec![],
+        caption_controls: vec![CaptionRegion {
+            control: CaptionControl::Close,
+            bounds: (200.0, 0.0, 40.0, 30.0),
+        }],
+    });
+    let state = unsafe { GetMenuState(GetSystemMenu(hwnd(window), false), SC_CLOSE, MF_BYCOMMAND) };
+    assert_ne!(state & MF_GRAYED.0, 0, "close is greyed in the system menu");
+    let origin = client_origin(window);
+    let scale = window.scale();
+    let hit = |window: Window| {
+        let x = origin.x + (220.0 * scale) as i32;
+        let y = origin.y + (15.0 * scale) as i32;
+        unsafe {
+            SendMessageW(
+                hwnd(window),
+                WM_NCHITTEST,
+                Some(WPARAM(0)),
+                Some(LPARAM(((y as u16 as isize) << 16) | x as u16 as isize)),
+            )
+        }
+        .0 as i32
+    };
+    assert_eq!(hit(window), aqua_shell_win32::regions::ht::CAPTION);
+    window.set_closable(true);
+    assert_eq!(hit(window), aqua_shell_win32::regions::ht::CLOSE);
+    window.destroy();
+}
+
+#[test]
+fn always_on_top_moves_the_window_into_and_out_of_the_topmost_band() {
+    let window = Window::create(&shown()).expect("window");
+    window.set_topmost(true).expect("topmost");
+    assert!(window.is_topmost());
+    window.set_topmost(false).expect("not topmost");
+    assert!(!window.is_topmost());
+    window.destroy();
+}

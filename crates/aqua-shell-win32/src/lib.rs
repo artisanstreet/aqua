@@ -29,6 +29,8 @@ mod drop_target;
 #[cfg(windows)]
 mod foreground;
 #[cfg(windows)]
+mod fullscreen;
+#[cfg(windows)]
 mod gaps;
 #[cfg(windows)]
 mod handle;

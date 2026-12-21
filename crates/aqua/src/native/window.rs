@@ -2,6 +2,7 @@ use aqua_a11y_uia::{Connection, UiaAdapter};
 use aqua_core::{ClickSettings, CursorIcon, Rect};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
+use aqua_protocol::window::WindowError;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge};
 use aqua_shell_win32::{Activation, Window};
 use aqua_transport::Inspector;
@@ -52,6 +53,32 @@ impl NativeWindow for Win32Window {
     fn set_min_logical_size(&self, size: Option<aqua_protocol::LogicalSize>) {
         self.window
             .set_min_logical_size(size.map(|size| (size.width, size.height)));
+    }
+
+    fn set_max_logical_size(
+        &self,
+        size: Option<aqua_protocol::LogicalSize>,
+    ) -> Result<(), WindowError> {
+        self.window
+            .set_max_logical_size(size.map(|size| (size.width, size.height)));
+        Ok(())
+    }
+
+    fn set_closable(&self, closable: bool) -> Result<(), WindowError> {
+        self.window.set_closable(closable);
+        Ok(())
+    }
+
+    fn set_fullscreen(&self, fullscreen: bool) -> Result<(), WindowError> {
+        self.window
+            .set_fullscreen(fullscreen)
+            .map_err(|error| WindowError::Native(error.to_string()))
+    }
+
+    fn set_always_on_top(&self, on_top: bool) -> Result<(), WindowError> {
+        self.window
+            .set_topmost(on_top)
+            .map_err(|error| WindowError::Native(error.to_string()))
     }
 
     fn set_visible(&self, visible: bool) {

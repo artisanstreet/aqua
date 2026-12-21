@@ -47,13 +47,7 @@ pub fn sequence(
     let movie = parse_movie(&file)
         .map_err(container)?
         .ok_or(AvifError::Unsupported("missing sequence"))?;
-    let track = movie
-        .visual_tracks()
-        .find(|t| {
-            matches!(&t.handler, b"pict" | b"vide")
-                && t.primary_entry().is_some_and(|e| e.entry_type == *b"av01")
-        })
-        .ok_or(AvifError::Unsupported("missing AV1 picture track"))?;
+    let track = crate::picture_track(&movie)?;
     if track.samples.len() > max_frames {
         return Err(AvifError::Unsupported("too many sequence frames"));
     }

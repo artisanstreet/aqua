@@ -14,10 +14,11 @@ mod monochrome;
 mod playback;
 mod spill;
 pub use application::ManagedUiApp;
-use aqua_media::decode::animation::stream::{Preview, Stream};
+use aqua_media::decode::animation::stream::Preview;
 use aqua_media::decode::Detail;
 pub use aqua_media::decode::{DecodedImage, MediaError};
 pub use monochrome::MonochromeImage;
+use playback::Stream;
 pub use spill::{SpillConfig, SpillFailure, SpillStep};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -355,7 +356,9 @@ enum SpillerPhase {
     Running,
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     Waiting(std::thread::Thread),
-    Backoff { until: web_time::Instant },
+    Backoff {
+        until: web_time::Instant,
+    },
 }
 
 struct Spiller {
@@ -1205,17 +1208,18 @@ async fn browser_worker(weak: Weak<Mutex<State>>) {
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 async fn decode_in_browser(input: Input, next: &NextJob) -> Result<Decoded, ImageAssetError> {
     use aqua_media::decode::browser::{self, Extent, Plan, Sequence};
+    let decode_rust = |input| {
+        decode_input(
+            input,
+            &next.job,
+            next.admission,
+            next.budget,
+            next.fonts.as_ref(),
+        )
+    };
     let bytes = match &input {
         Input::Resident(bytes) => Arc::clone(bytes),
-        Input::File(_) => {
-            return decode_input(
-                input,
-                &next.job,
-                next.admission,
-                next.budget,
-                next.fonts.as_ref(),
-            )
-        }
+        Input::File(_) => return decode_rust(input),
     };
     let extent = match next.job.preview {
         true => Extent::Detail(next.job.detail),
@@ -1233,8 +1237,8 @@ async fn decode_in_browser(input: Input, next: &NextJob) -> Result<Decoded, Imag
             .await
             .map(still)
             .map_err(decode_failure),
-        Plan::Sequence => browser::sequence(
-            &bytes,
+        Plan::Sequence => match browser::sequence(
+            bytes,
             extent,
             AnimationBudget {
                 max_bytes: next.budget.min(64 * 1024 * 1024),
@@ -1242,21 +1246,20 @@ async fn decode_in_browser(input: Input, next: &NextJob) -> Result<Decoded, Imag
             },
         )
         .await
-        .map(|sequence| match sequence {
-            Sequence::Animated(animation) => Decoded {
+        .map_err(decode_failure)?
+        {
+            Sequence::Animated(animation) => Ok(Decoded {
                 data: Data::animation(animation.into()),
                 source: None,
-            },
-            Sequence::Poster(poster) => still(poster),
-        })
-        .map_err(decode_failure),
-        Plan::Rust => decode_input(
-            input,
-            &next.job,
-            next.admission,
-            next.budget,
-            next.fonts.as_ref(),
-        ),
+            }),
+            Sequence::Streaming(stream) => Ok(Decoded {
+                data: Data::Stream(Arc::new(Stream::Browser(stream))),
+                source: None,
+            }),
+            Sequence::Poster(poster) => Ok(still(poster)),
+            Sequence::Rust => decode_rust(input),
+        },
+        Plan::Rust => decode_rust(input),
     }
 }
 
@@ -1276,7 +1279,7 @@ fn decode_input(
     };
     let animation = |preview| {
         whole(match preview {
-            Preview::Streaming(stream) => Data::Stream(Arc::new(stream)),
+            Preview::Streaming(stream) => Data::Stream(playback::stream(stream)),
             Preview::Short(animation) => Data::animation(animation.into()),
         })
     };
@@ -1471,7 +1474,8 @@ async fn browser_spiller(weak: Weak<Mutex<State>>) {
                     }
                     return;
                 };
-                next.upgrade().map_or(Ok(()), |encoded| encoded.finish_spill())
+                next.upgrade()
+                    .map_or(Ok(()), |encoded| encoded.finish_spill())
             }
         };
         if let Err(failure) = spilled {

@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 use js_sys::{Object, Promise, Reflect, Uint8Array};
@@ -9,11 +11,13 @@ use web_sys::{
     MessageChannel, OffscreenCanvas, PremultiplyAlpha, ResizeQuality, WorkerGlobalScope,
 };
 
-use super::super::animation::{AnimationBudget, AnimationFrame, DecodedAnimation};
-use super::super::still::StillFormat;
-use super::super::still::{admitted, admitted_whole, validate_dimensions, validate_whole, Still};
+use super::super::animation::{AnimationBudget, AnimationFrame, AnimationLoops, DecodedAnimation};
+use super::super::still::{
+    admitted, admitted_whole, validate_dimensions, validate_whole, Still, StillFormat,
+    MAX_DETAIL_PIXELS,
+};
 use super::super::{DecodedImage, MediaError};
-use super::{loops_from_repetitions, mime, Extent};
+use super::{loops_from_repetitions, mime, Extent, FrameIndices};
 
 #[wasm_bindgen]
 extern "C" {
@@ -34,6 +38,8 @@ extern "C" {
     type SequenceDecoder;
     #[wasm_bindgen(constructor, catch, js_class = "ImageDecoder")]
     fn new(init: &Object) -> Result<SequenceDecoder, JsValue>;
+    #[wasm_bindgen(static_method_of = SequenceDecoder, catch, js_class = "ImageDecoder", js_name = isTypeSupported)]
+    fn supports(mime: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, getter)]
     fn tracks(this: &SequenceDecoder) -> Tracks;
     #[wasm_bindgen(method, catch)]
@@ -71,6 +77,8 @@ extern "C" {
 pub enum Sequence {
     Animated(DecodedAnimation),
     Poster(Still),
+    Streaming(Stream),
+    Rust,
 }
 
 fn failure(step: &'static str) -> impl Fn(JsValue) -> MediaError {
@@ -204,11 +212,21 @@ fn fits(max_bytes: u64, (width, height): (u32, u32)) -> Result<(), MediaError> {
 }
 
 pub async fn still(bytes: &[u8], extent: Extent, max_bytes: u64) -> Result<Still, MediaError> {
-    let (format, _) = match extent {
+    let (format, source) = match extent {
         Extent::Detail(_) => admitted(bytes)?,
         Extent::Whole => admitted_whole(bytes)?,
     };
+    fits(max_bytes, extent.fit(source))?;
     render(bytes, format, extent, max_bytes).await
+}
+
+impl Extent {
+    fn fit(self, source: (u32, u32)) -> (u32, u32) {
+        match self {
+            Self::Detail(detail) => detail.fit(source),
+            Self::Whole => source,
+        }
+    }
 }
 
 fn admit(extent: Extent, source: (u32, u32)) -> Result<(), MediaError> {
@@ -228,10 +246,7 @@ async fn render(
     let decoded = decode_blob(&blob(bytes, format)?).await?;
     let source = (decoded.0.width(), decoded.0.height());
     admit(extent, source)?;
-    let target = match extent {
-        Extent::Detail(detail) => detail.fit(source),
-        Extent::Whole => source,
-    };
+    let target = extent.fit(source);
     fits(max_bytes, target)?;
     let shown = match target == source {
         true => decoded,
@@ -245,86 +260,198 @@ async fn render(
 }
 
 pub fn decodes_sequences() -> bool {
-    Reflect::has(&js_sys::global(), &"ImageDecoder".into())
-        .expect("invariant: the global scope is an object")
+    Reflect::get(&js_sys::global(), &"ImageDecoder".into())
+        .expect("invariant: the browser global exposes its decoder constructor")
+        .is_function()
 }
 
-pub async fn sequence(
-    bytes: &[u8],
-    poster: Extent,
-    budget: AnimationBudget,
-) -> Result<Sequence, MediaError> {
+async fn supports(format: StillFormat) -> Result<bool, MediaError> {
     if !decodes_sequences() {
-        return render(bytes, StillFormat::Avif, poster, budget.max_bytes)
-            .await
-            .map(Sequence::Poster);
+        return Ok(false);
     }
-    let format = StillFormat::Avif;
-    let init = Object::new();
-    let set = |key: &str, value: &JsValue| {
-        Reflect::set(&init, &key.into(), value).map_err(failure("configure sequence decoder"))
-    };
-    set("type", &mime(format).into())?;
-    set("data", &Uint8Array::from(bytes))?;
-    set("colorSpaceConversion", &"default".into())?;
-    set("preferAnimation", &JsValue::TRUE)?;
-    let decoder = Decoder(SequenceDecoder::new(&init).map_err(failure("open sequence decoder"))?);
-    JsFuture::from(decoder.0.tracks().ready())
+    let promise =
+        SequenceDecoder::supports(mime(format)).map_err(failure("query sequence support"))?;
+    JsFuture::from(promise)
         .await
-        .map_err(failure("read sequence tracks"))?;
-    let track = decoder
-        .0
-        .tracks()
-        .selected_track()
-        .ok_or_else(|| MediaError::Decode("browser found no image track".into()))?;
-    let count = track.frame_count();
-    if count as usize > budget.max_frames {
-        return Err(MediaError::OverBudget);
+        .map_err(failure("query sequence support"))?
+        .as_bool()
+        .ok_or_else(|| MediaError::Decode("invalid browser decoder capability".into()))
+}
+
+impl Decoder {
+    async fn open(
+        bytes: &[u8],
+        format: StillFormat,
+    ) -> Result<(Self, NonZeroU32, AnimationLoops), MediaError> {
+        let init = Object::new();
+        let set = |key: &str, value: &JsValue| {
+            Reflect::set(&init, &key.into(), value).map_err(failure("configure sequence decoder"))
+        };
+        set("type", &mime(format).into())?;
+        set("data", &Uint8Array::from(bytes))?;
+        set("colorSpaceConversion", &"default".into())?;
+        set("preferAnimation", &JsValue::TRUE)?;
+        let decoder = Self(SequenceDecoder::new(&init).map_err(failure("open sequence decoder"))?);
+        JsFuture::from(decoder.0.tracks().ready())
+            .await
+            .map_err(failure("read sequence tracks"))?;
+        let track = decoder
+            .0
+            .tracks()
+            .selected_track()
+            .ok_or_else(|| MediaError::Decode("browser found no image track".into()))?;
+        let count = NonZeroU32::new(track.frame_count()).ok_or(MediaError::Empty)?;
+        Ok((
+            decoder,
+            count,
+            loops_from_repetitions(track.repetition_count()),
+        ))
     }
-    let mut remaining = budget.max_bytes;
-    let mut frames = Vec::with_capacity(count as usize);
-    for index in 0..count {
+
+    async fn frame(
+        &self,
+        index: u32,
+        max_bytes: u64,
+        minimum_delay: Duration,
+    ) -> Result<AnimationFrame, MediaError> {
         let options = Object::new();
         Reflect::set(&options, &"frameIndex".into(), &index.into())
             .map_err(failure("select sequence frame"))?;
-        let decoded = JsFuture::from(
-            decoder
-                .0
-                .decode(&options)
-                .map_err(failure("decode frame"))?,
-        )
-        .await
-        .map_err(failure("decode frame"))?
-        .unchecked_into::<Decoded>();
+        let decoded = JsFuture::from(self.0.decode(&options).map_err(failure("decode frame"))?)
+            .await
+            .map_err(failure("decode frame"))?
+            .unchecked_into::<Decoded>();
         let frame = Frame(decoded.image());
         let extent = (frame.0.display_width(), frame.0.display_height());
         admit(Extent::Whole, extent)?;
-        let bytes = u64::from(extent.0) * u64::from(extent.1) * 4;
-        remaining = remaining.checked_sub(bytes).ok_or(MediaError::OverBudget)?;
+        fits(max_bytes, extent)?;
         let pixels = read_pixels(&frame.0, extent.0, extent.1)?;
         let delay = frame.0.duration().map_or(Duration::ZERO, |micros| {
             Duration::from_secs_f64(micros.max(0.0) / 1e6)
         });
-        frames.push(AnimationFrame {
+        Ok(AnimationFrame {
             image: DecodedImage::from_rgba(extent.0, extent.1, pixels)?,
-            delay: delay.max(budget.minimum_delay),
-        });
-        drop(frame);
+            delay: delay.max(minimum_delay),
+        })
+    }
+}
+
+pub struct Stream {
+    bytes: Arc<[u8]>,
+    format: StillFormat,
+    poster: Arc<DecodedImage>,
+    delay: Duration,
+    budget: AnimationBudget,
+}
+
+impl Stream {
+    pub fn bytes(&self) -> u64 {
+        self.bytes.len() as u64 + self.poster.pixels().len() as u64
+    }
+
+    pub fn poster(&self) -> &Arc<DecodedImage> {
+        &self.poster
+    }
+
+    pub fn delay(&self) -> Duration {
+        self.delay
+    }
+
+    pub async fn playback(&self) -> Result<Player, MediaError> {
+        let (decoder, count, loops) = Decoder::open(&self.bytes, self.format).await?;
+        Ok(Player {
+            decoder,
+            indices: FrameIndices::after_poster(count, loops),
+            budget: self.budget,
+        })
+    }
+}
+
+pub struct Player {
+    decoder: Decoder,
+    indices: FrameIndices,
+    budget: AnimationBudget,
+}
+
+impl Player {
+    pub async fn next_frame(&mut self) -> Option<Result<AnimationFrame, MediaError>> {
+        let index = self.indices.next()?;
+        Some(
+            self.decoder
+                .frame(index, self.budget.max_bytes, self.budget.minimum_delay)
+                .await,
+        )
+    }
+}
+
+pub async fn sequence(
+    bytes: impl Into<Arc<[u8]>>,
+    poster: Extent,
+    mut budget: AnimationBudget,
+) -> Result<Sequence, MediaError> {
+    if budget.max_frames == 0 || budget.minimum_delay.is_zero() || budget.max_bytes < 4 {
+        return Err(MediaError::OverBudget);
+    }
+    let bytes = bytes.into();
+    let (format, extent) = admitted_whole(&bytes)?;
+    if !supports(format).await? {
+        return match format {
+            StillFormat::Avif => {
+                fits(budget.max_bytes, poster.fit(extent))?;
+                render(&bytes, format, poster, budget.max_bytes)
+                    .await
+                    .map(Sequence::Poster)
+            }
+            _ => Ok(Sequence::Rust),
+        };
+    }
+    if matches!(poster, Extent::Detail(_)) {
+        budget.max_bytes = budget.max_bytes.min(MAX_DETAIL_PIXELS * 4);
+    }
+    fits(budget.max_bytes, extent)?;
+    let (decoder, count, loops) = Decoder::open(&bytes, format).await?;
+    if count.get() >= 3 && matches!(poster, Extent::Detail(_)) {
+        let first = decoder
+            .frame(0, budget.max_bytes, budget.minimum_delay)
+            .await?;
+        return Ok(Sequence::Streaming(Stream {
+            bytes,
+            format,
+            poster: Arc::new(first.image),
+            delay: first.delay,
+            budget,
+        }));
+    }
+    if count.get() as usize > budget.max_frames {
+        return Err(MediaError::OverBudget);
+    }
+    let mut remaining = budget.max_bytes;
+    let mut frames = Vec::with_capacity(count.get() as usize);
+    for index in 0..count.get() {
+        let frame = decoder
+            .frame(index, remaining, budget.minimum_delay)
+            .await?;
+        remaining -= frame.image.pixels().len() as u64;
+        frames.push(frame);
         yield_now().await?;
     }
-    DecodedAnimation::new(frames, loops_from_repetitions(track.repetition_count()))
-        .map(Sequence::Animated)
+    DecodedAnimation::new(frames, loops).map(Sequence::Animated)
 }
 
 pub async fn yield_now() -> Result<(), MediaError> {
     let channel = MessageChannel::new().map_err(failure("open yield channel"))?;
-    let promise = Promise::new(&mut |resolve, _| channel.port1().set_onmessage(Some(&resolve)));
-    channel
-        .port2()
-        .post_message(&JsValue::NULL)
-        .map_err(failure("post yield message"))?;
-    JsFuture::from(promise)
-        .await
-        .map(drop)
-        .map_err(failure("yield"))
+    let receive = channel.port1();
+    let send = channel.port2();
+    let promise = Promise::new(&mut |resolve, _| receive.set_onmessage(Some(&resolve)));
+    let result = match send.post_message(&JsValue::NULL) {
+        Ok(()) => JsFuture::from(promise)
+            .await
+            .map(drop)
+            .map_err(failure("yield")),
+        Err(error) => Err(failure("post yield message")(error)),
+    };
+    receive.set_onmessage(None);
+    receive.close();
+    send.close();
+    result
 }

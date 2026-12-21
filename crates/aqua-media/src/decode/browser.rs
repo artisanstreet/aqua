@@ -6,7 +6,7 @@ use super::still::{Detail, StillFormat};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod bridge;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use bridge::{decodes_sequences, sequence, still, yield_now, Sequence};
+pub use bridge::{decodes_sequences, sequence, still, yield_now, Player, Sequence, Stream};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plan {
@@ -27,8 +27,11 @@ pub fn plan(bytes: &[u8]) -> Plan {
     }
     let animated = super::animation::is_animated(bytes);
     match super::still::sniff(bytes) {
-        Some(StillFormat::Avif) if animated => Plan::Sequence,
-        Some(StillFormat::Png | StillFormat::WebP) if animated => Plan::Rust,
+        Some(StillFormat::Avif | StillFormat::Png | StillFormat::WebP | StillFormat::Gif)
+            if animated =>
+        {
+            Plan::Sequence
+        }
         Some(
             format @ (StillFormat::Png
             | StillFormat::Jpeg
@@ -62,5 +65,37 @@ pub fn loops_from_repetitions(repetitions: f64) -> AnimationLoops {
             NonZeroU32::new(plays as u32).expect("invariant: at least one play"),
         ),
         false => AnimationLoops::Infinite,
+    }
+}
+
+pub struct FrameIndices {
+    next: u32,
+    frames: NonZeroU32,
+    plays: AnimationLoops,
+}
+
+impl FrameIndices {
+    pub fn after_poster(frames: NonZeroU32, plays: AnimationLoops) -> Self {
+        Self {
+            next: 1,
+            frames,
+            plays,
+        }
+    }
+}
+
+impl Iterator for FrameIndices {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        if self.next == self.frames.get() {
+            if let AnimationLoops::Count(remaining) = self.plays {
+                self.plays = AnimationLoops::Count(NonZeroU32::new(remaining.get() - 1)?);
+            }
+            self.next = 0;
+        }
+        let index = self.next;
+        self.next += 1;
+        Some(index)
     }
 }

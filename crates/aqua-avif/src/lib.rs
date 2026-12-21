@@ -86,6 +86,31 @@ pub(crate) fn extent(
     }
 }
 
+fn picture_track(
+    movie: &oxideav_heif::sequence::Movie,
+) -> Result<&oxideav_heif::sequence::Track, AvifError> {
+    movie
+        .visual_tracks()
+        .find(|track| {
+            matches!(&track.handler, b"pict" | b"vide")
+                && track
+                    .primary_entry()
+                    .is_some_and(|entry| entry.entry_type == *b"av01")
+        })
+        .ok_or(AvifError::Unsupported("missing AV1 picture track"))
+}
+
 pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), AvifError> {
+    if bytes.get(4..12) == Some(b"ftypavis") {
+        let file = oxideav_heif::HeifFile::from_data(bytes)
+            .map_err(|error| AvifError::Container(error.to_string()))?;
+        let movie = oxideav_heif::sequence::parse_movie(&file)
+            .map_err(|error| AvifError::Container(error.to_string()))?
+            .ok_or(AvifError::Unsupported("missing sequence"))?;
+        let entry = picture_track(&movie)?
+            .primary_entry()
+            .expect("invariant: the AV1 picture track has a primary sample entry");
+        return Ok((u32::from(entry.width), u32::from(entry.height)));
+    }
     extent(&parse(bytes)?, u64::MAX)
 }

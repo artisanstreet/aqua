@@ -69,6 +69,7 @@ pub enum Setting {
     Float(f64),
     Bool(bool),
     Text(&'static str),
+    Triple(f64, f64, f64),
 }
 
 impl Setting {
@@ -79,6 +80,7 @@ impl Setting {
             Setting::Float(value) => Value::from(*value),
             Setting::Bool(value) => Value::from(*value),
             Setting::Text(value) => Value::from(*value),
+            Setting::Triple(first, second, third) => Value::from((*first, *second, *third)),
         };
         OwnedValue::try_from(value).expect("settings values have no descriptors")
     }

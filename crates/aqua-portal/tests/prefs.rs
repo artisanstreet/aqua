@@ -7,6 +7,7 @@ use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aqua_core::{Reading, Srgba8};
 use aqua_portal::prefs::{Preferences, STARTUP_TIMEOUT};
 use aqua_protocol::prefs::{
     DesktopText, FontHinting, FontSmoothing, PrefState, PreferenceSource, SubpixelOrder, TextScale,
@@ -16,6 +17,7 @@ use support::{desktop, Desktop, Setting, PORTAL_PATH, WAIT};
 
 const APPEARANCE: &str = "org.freedesktop.appearance";
 const GNOME: &str = "org.gnome.desktop.interface";
+const KDE: &str = "org.kde.kdeglobals.General";
 
 fn quiet() -> aqua_portal::Wake {
     Arc::new(|| {})
@@ -356,4 +358,35 @@ fn an_override_changes_only_its_own_preference_and_keeps_the_desktop_values() {
     assert_eq!(overridden.theme, ColorScheme::Dark);
     assert_eq!(overridden.high_contrast, PrefState::On);
     assert_eq!(overridden.text_scale, TextScale::from_percent(150));
+}
+
+#[test]
+fn the_accent_colour_follows_the_portal_and_falls_back_to_kde() {
+    let blue = Srgba8::new(61, 174, 233, 255);
+    let Some(portal) = preferences(vec![
+        (
+            APPEARANCE,
+            "accent-color",
+            Setting::Triple(61.0 / 255.0, 174.0 / 255.0, 233.0 / 255.0),
+        ),
+        (KDE, "AccentColor", Setting::Text("1,2,3")),
+    ]) else {
+        return;
+    };
+    assert_eq!(portal.system().accent, Reading::Reported(blue));
+    let Some(unset) = preferences(vec![
+        (
+            APPEARANCE,
+            "accent-color",
+            Setting::Triple(-1.0, -1.0, -1.0),
+        ),
+        (KDE, "AccentColor", Setting::Text("61,174,233")),
+    ]) else {
+        return;
+    };
+    assert_eq!(unset.system().accent, Reading::NotReported);
+    let Some(kde) = preferences(vec![(KDE, "AccentColor", Setting::Text("61,174,233"))]) else {
+        return;
+    };
+    assert_eq!(kde.system().accent, Reading::Reported(blue));
 }

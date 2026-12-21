@@ -131,6 +131,12 @@ fn reading(value: &Value<'_>) -> Option<Reading> {
         Value::F64(value) => Some(Reading::Float(*value)),
         Value::Bool(value) => Some(Reading::Bool(*value)),
         Value::Str(text) => Some(Reading::Text(text.as_str().to_owned())),
+        Value::Structure(fields) => match fields.fields() {
+            [Value::F64(red), Value::F64(green), Value::F64(blue)] => {
+                Some(Reading::Triple([*red, *green, *blue]))
+            }
+            _ => None,
+        },
         _ => None,
     }
 }

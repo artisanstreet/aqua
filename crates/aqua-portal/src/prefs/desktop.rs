@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use aqua_core::{ClickSettings, Point};
+use aqua_core::{ClickSettings, Point, Reading as Reported, Srgba8};
 use aqua_protocol::prefs::{
-    DesktopText, FontHinting, FontSmoothing, PrefState, PreferenceSource, SubpixelOrder,
-    SystemPrefs, TextScale,
+    DesktopText, FontHinting, FontSmoothing, ForcedColors, PrefState, PreferenceSource,
+    SubpixelOrder, SystemPrefs, TextScale,
 };
 use aqua_protocol::ColorScheme;
 
@@ -35,6 +35,8 @@ pub(crate) enum Key {
     KdeAntialias,
     KdeHintStyle,
     KdeSubPixel,
+    Accent,
+    KdeAccent,
 }
 
 impl Key {
@@ -54,6 +56,8 @@ impl Key {
             ("org.kde.kdeglobals.General", "XftAntialias") => Some(Key::KdeAntialias),
             ("org.kde.kdeglobals.General", "XftHintStyle") => Some(Key::KdeHintStyle),
             ("org.kde.kdeglobals.General", "XftSubPixel") => Some(Key::KdeSubPixel),
+            ("org.kde.kdeglobals.General", "AccentColor") => Some(Key::KdeAccent),
+            ("org.freedesktop.appearance", "accent-color") => Some(Key::Accent),
             _ => None,
         }
     }
@@ -66,6 +70,7 @@ pub(crate) enum Reading {
     Float(f64),
     Bool(bool),
     Text(String),
+    Triple([f64; 3]),
 }
 
 impl Reading {
@@ -74,7 +79,7 @@ impl Reading {
             Reading::Unsigned(value) => Some(*value),
             Reading::Signed(value) => u64::try_from(*value).ok(),
             Reading::Text(text) => text.trim().parse().ok(),
-            Reading::Float(_) | Reading::Bool(_) => None,
+            Reading::Float(_) | Reading::Bool(_) | Reading::Triple(_) => None,
         }
     }
 
@@ -82,7 +87,9 @@ impl Reading {
         match self {
             Reading::Float(value) => Some(*value),
             Reading::Text(text) => text.trim().parse().ok(),
-            Reading::Unsigned(_) | Reading::Signed(_) | Reading::Bool(_) => None,
+            Reading::Unsigned(_) | Reading::Signed(_) | Reading::Bool(_) | Reading::Triple(_) => {
+                None
+            }
         }
     }
 
@@ -94,16 +101,31 @@ impl Reading {
                 "false" => Some(false),
                 _ => None,
             },
-            Reading::Unsigned(_) | Reading::Signed(_) | Reading::Float(_) => None,
+            Reading::Unsigned(_) | Reading::Signed(_) | Reading::Float(_) | Reading::Triple(_) => {
+                None
+            }
         }
     }
 
     fn word(&self) -> Option<&str> {
         match self {
             Reading::Text(text) => Some(text.trim()),
-            Reading::Unsigned(_) | Reading::Signed(_) | Reading::Float(_) | Reading::Bool(_) => {
-                None
-            }
+            Reading::Unsigned(_)
+            | Reading::Signed(_)
+            | Reading::Float(_)
+            | Reading::Bool(_)
+            | Reading::Triple(_) => None,
+        }
+    }
+
+    fn triple(&self) -> Option<[f64; 3]> {
+        match self {
+            Reading::Triple(values) => Some(*values),
+            Reading::Unsigned(_)
+            | Reading::Signed(_)
+            | Reading::Float(_)
+            | Reading::Bool(_)
+            | Reading::Text(_) => None,
         }
     }
 
@@ -130,6 +152,40 @@ pub(crate) struct Desktop {
     kde_antialias: Option<bool>,
     kde_subpixel: Option<KdeSubpixel>,
     hinting: Option<FontHinting>,
+    accent: Option<Accent>,
+    kde_accent: Option<Srgba8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Accent {
+    Unset,
+    Chosen(Srgba8),
+}
+
+fn portal_accent([red, green, blue]: [f64; 3]) -> Accent {
+    let channels = [red, green, blue];
+    match channels.iter().all(|value| (0.0..=1.0).contains(value)) {
+        true => {
+            let [red, green, blue] = channels.map(|value| (value * 255.0).round() as u8);
+            Accent::Chosen(Srgba8::new(red, green, blue, 255))
+        }
+        false => Accent::Unset,
+    }
+}
+
+fn kde_accent(text: &str) -> Option<Srgba8> {
+    let mut channels = text.split(',').map(|part| part.trim().parse::<u8>());
+    match (
+        channels.next(),
+        channels.next(),
+        channels.next(),
+        channels.next(),
+    ) {
+        (Some(Ok(red)), Some(Ok(green)), Some(Ok(blue)), None | Some(Ok(255))) => {
+            Some(Srgba8::new(red, green, blue, 255))
+        }
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -237,6 +293,10 @@ impl Desktop {
                     None => self.kde_subpixel,
                 }
             }
+            Key::Accent => self.accent = reading.triple().map(portal_accent).or(self.accent),
+            Key::KdeAccent => {
+                self.kde_accent = reading.word().and_then(kde_accent).or(self.kde_accent)
+            }
             Key::GnomeHinting | Key::KdeHintStyle => {
                 self.hinting = reading.word().and_then(hinting).or(self.hinting)
             }
@@ -255,11 +315,19 @@ impl Desktop {
             reduce_motion: either(self.reduced_motion, self.animations.map(|on| !on)),
             reduce_transparency: PrefState::Unknown,
             high_contrast: either(self.contrast, self.high_contrast),
-            forced_colors: aqua_protocol::prefs::ForcedColors::Unknown,
-            accent: aqua_core::Reading::NotReported,
+            forced_colors: ForcedColors::Unknown,
+            accent: self.accent(),
             text_scale: self.text_scale.unwrap_or(TextScale::NORMAL),
             theme: self.scheme.unwrap_or(ColorScheme::Unknown),
             source: PreferenceSource::Portal,
+        }
+    }
+
+    fn accent(&self) -> Reported<Srgba8> {
+        match self.accent {
+            Some(Accent::Chosen(color)) => Reported::Reported(color),
+            Some(Accent::Unset) => Reported::NotReported,
+            None => self.kde_accent.into(),
         }
     }
 

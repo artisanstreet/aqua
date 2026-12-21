@@ -58,6 +58,7 @@ pub async fn acquire(instance: &wgpu::Instance, blending: Blending) -> Result<Ac
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
     CreateSurface,
+    PaintLayer,
     ResizeSurface(SurfaceId),
     Upload,
     Execute(SurfaceId),
@@ -70,6 +71,7 @@ impl fmt::Display for Operation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::CreateSurface => write!(f, "creating a surface"),
+            Self::PaintLayer => write!(f, "drawing an animated browser layer"),
             Self::ResizeSurface(id) => write!(f, "resizing surface {}", id.0),
             Self::Upload => write!(f, "uploading textures"),
             Self::Execute(id) => write!(f, "executing a frame on surface {}", id.0),
@@ -165,7 +167,7 @@ pub struct Shared {
     state: Arc<Mutex<State>>,
     events: async_channel::Sender<DeviceEvent>,
     pub submissions: Arc<Submissions>,
-    instance: wgpu::Instance,
+    pub instance: wgpu::Instance,
     blending: Blending,
 }
 
@@ -231,6 +233,10 @@ impl Shared {
 
     pub fn renew(&self) {
         self.lock().epoch += 1;
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.lock().epoch
     }
 
     pub fn retire(&self) {

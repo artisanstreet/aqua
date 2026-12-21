@@ -1,3 +1,4 @@
+mod motion;
 mod software;
 
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use aqua_protocol::{
 use aqua_text::{SharedFonts, SharedRuns};
 use software::Page;
 use wasm_bindgen::JsValue;
-use web_sys::{HtmlCanvasElement, Url};
+use web_sys::{HtmlCanvasElement, HtmlElement, Url};
 
 use super::{js_error, Viewport};
 use crate::render::{
@@ -29,6 +30,7 @@ pub(super) enum Renderer {
 pub(super) struct Wiring {
     pub(super) fonts: SharedFonts,
     pub(super) runs: SharedRuns,
+    pub(super) motion: HtmlElement,
     pub(super) clear: Oklch,
     pub(super) reduced_motion: bool,
 }
@@ -81,6 +83,7 @@ impl Renderer {
         let Wiring {
             fonts,
             runs,
+            motion,
             clear,
             reduced_motion,
         } = wiring;
@@ -97,6 +100,7 @@ impl Renderer {
                 Box::new(
                     GpuFrames::new(device, surface, extent, lowering, externals, stats)
                         .on_page()
+                        .with_layers(motion::compositor(motion))
                         .with_damage(damage, runs)
                         .with_repaint_probe(|device, surface, damage| {
                             device.gpu.repaint_bounds(surface, damage)
@@ -118,6 +122,7 @@ impl Renderer {
                 Box::new(
                     GpuFrames::new(device, surface, extent, lowering, externals, stats)
                         .on_page()
+                        .with_layers(motion::compositor(motion))
                         .with_damage(damage, runs)
                         .with_repaint_probe(|device, _, damage| device.bounds(damage))
                         .with_visibility(|_, hidden| hidden),
@@ -130,6 +135,16 @@ impl Renderer {
 struct DamagedCanvas {
     gpu: WebGpu,
     damage: DamageSlot,
+}
+
+impl motion::Painter for DamagedCanvas {
+    fn epoch(&self) -> u64 {
+        self.gpu.epoch()
+    }
+
+    fn paint(&mut self, canvas: &HtmlCanvasElement, plan: &FramePlan) -> Result<(), GpuError> {
+        self.gpu.paint_layer(canvas, plan)
+    }
 }
 
 impl GpuBackend for DamagedCanvas {

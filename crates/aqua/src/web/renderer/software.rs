@@ -5,7 +5,10 @@ mod worker;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use aqua_core::Rect;
-use aqua_gpu_ref::{raster::to_straight_rgba8_region, RefBackend};
+use aqua_gpu_ref::{
+    raster::{to_straight_rgba8, to_straight_rgba8_region},
+    RefBackend,
+};
 use aqua_gpu_webgpu::{damage_bounds, Retained, Submissions};
 use aqua_graph::{Extent, FramePlan, PassKind};
 use aqua_protocol::{
@@ -201,6 +204,37 @@ impl Page {
 impl Software {
     pub(super) fn bounds(&self, damage: &[Rect]) -> Option<Rect> {
         damage_bounds(damage, Retained::Current, self.page.canvas.extent())
+    }
+}
+
+impl super::motion::Painter for Software {
+    fn epoch(&self) -> u64 {
+        0
+    }
+
+    fn paint(&mut self, canvas: &HtmlCanvasElement, plan: &FramePlan) -> Result<(), GpuError> {
+        let mut device = self.page.local.borrow_mut();
+        let id = device.create_surface(SurfaceTarget::Offscreen(plan.extent))?;
+        let frame = device
+            .execute(plan, &FrameInputs::new(id))
+            .and_then(|_| device.pixels(id))
+            .map(|(_, pixels)| to_straight_rgba8(pixels));
+        device.destroy_surface(id)?;
+        let image = ImageData::new_with_u8_clamped_array_and_sh(
+            Clamped(&frame?),
+            plan.extent.width,
+            plan.extent.height,
+        )
+        .map_err(canvas_error)?;
+        let context = canvas
+            .get_context("2d")
+            .map_err(canvas_error)?
+            .ok_or(GpuError::Unsupported("browser layer without a 2D canvas"))?
+            .dyn_into::<CanvasRenderingContext2d>()
+            .map_err(|value| canvas_error(value.into()))?;
+        context
+            .put_image_data(&image, 0.0, 0.0)
+            .map_err(canvas_error)
     }
 }
 

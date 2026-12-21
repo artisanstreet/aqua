@@ -154,6 +154,59 @@ impl WebGpu {
         surface::bounds(damage, entry.retained, entry.image.extent)
     }
 
+    pub fn epoch(&self) -> u64 {
+        self.shared.epoch()
+    }
+
+    pub fn paint_layer(
+        &mut self,
+        canvas: &HtmlCanvasElement,
+        plan: &FramePlan,
+    ) -> Result<(), GpuError> {
+        if !self.check_extent(plan.extent) {
+            return Err(GpuError::Unsupported(
+                "browser layer outside the device's texture limits",
+            ));
+        }
+        self.scoped(Operation::PaintLayer, |gpu| {
+            let surface = gpu
+                .shared
+                .instance
+                .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+                .map_err(failure)?;
+            let config = wgpu::SurfaceConfiguration {
+                alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
+                width: plan.extent.width,
+                height: plan.extent.height,
+                ..gpu.config.clone()
+            };
+            surface.configure(&gpu.device, &config);
+            let texture = match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(texture)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(texture) => texture,
+                status => return Err(failure(format!("acquire an animated canvas: {status:?}"))),
+            };
+            let target = Image::wrap(texture.texture.clone(), plan.extent);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            let layers = gpu.encoder.encode(
+                Gpu {
+                    device: &gpu.device,
+                    queue: &gpu.queue,
+                },
+                &mut encoder,
+                &target,
+                &gpu.textures,
+                plan,
+                None,
+            )?;
+            gpu.queue.submit([encoder.finish()]);
+            gpu.encoder.layers.finish(layers);
+            texture.present();
+            gpu.track_submission();
+            Ok(())
+        })
+    }
+
     pub fn execute_damaged(
         &mut self,
         plan: &FramePlan,

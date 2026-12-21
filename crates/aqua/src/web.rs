@@ -957,6 +957,7 @@ impl PreparedCanvas {
         let wiring = Wiring {
             fonts: aqua.fonts().clone(),
             runs: aqua.runs().clone(),
+            motion: mirror_handle.motion(),
             clear: aqua
                 .config()
                 .backdrop_color

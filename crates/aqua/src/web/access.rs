@@ -182,6 +182,7 @@ struct Mirror {
     host: HtmlElement,
     canvas: HtmlCanvasElement,
     frame: HtmlElement,
+    motion: HtmlElement,
     layer: HtmlElement,
     polite_announcer: AnnouncerChannel,
     assertive_announcer: AnnouncerChannel,
@@ -229,6 +230,13 @@ impl DomMirror {
             "style",
             "position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;z-index:1",
         )?;
+        let motion: HtmlElement = document.create_element("div")?.unchecked_into();
+        motion.set_attribute("aria-hidden", "true")?;
+        motion.set_attribute("inert", "")?;
+        motion.set_attribute(
+            "style",
+            "position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;contain:strict",
+        )?;
         let layer: HtmlElement = document.create_element("div")?.unchecked_into();
         layer.set_attribute("data-aqua-mirror", "")?;
         layer.set_attribute(
@@ -240,6 +248,7 @@ impl DomMirror {
         let assertive_announcer =
             AnnouncerChannel::new(&document, "assertive", "alert", "assertive")?;
 
+        frame.append_child(&motion)?;
         frame.append_child(&layer)?;
         host.append_child(&frame)?;
         host.append_child(&polite_announcer.container)?;
@@ -456,6 +465,7 @@ impl DomMirror {
             host,
             canvas: canvas.clone(),
             frame,
+            motion,
             layer,
             polite_announcer,
             assertive_announcer,
@@ -494,6 +504,10 @@ impl DomMirror {
 impl MirrorHandle {
     pub(super) fn host(&self) -> HtmlElement {
         self.shared.borrow().host.clone()
+    }
+
+    pub(super) fn motion(&self) -> HtmlElement {
+        self.shared.borrow().motion.clone()
     }
 
     pub(super) fn layer(&self) -> HtmlElement {
@@ -712,13 +726,15 @@ impl Mirror {
         let left = (canvas.left - frame.left()) / frame.width();
         let top = (canvas.top - frame.top()) / frame.height();
         let (x, y) = (x / frame.width(), y / frame.height());
-        let style = self.layer.style();
-        style.set_property("left", &px(left))?;
-        style.set_property("top", &px(top))?;
-        style.set_property("width", &px(f64::from(pixels.width)))?;
-        style.set_property("height", &px(f64::from(pixels.height)))?;
-        style.set_property("transform-origin", "0 0")?;
-        style.set_property("transform", &format!("scale({x}, {y})"))?;
+        for layer in [&self.motion, &self.layer] {
+            let style = layer.style();
+            style.set_property("left", &px(left))?;
+            style.set_property("top", &px(top))?;
+            style.set_property("width", &px(f64::from(pixels.width)))?;
+            style.set_property("height", &px(f64::from(pixels.height)))?;
+            style.set_property("transform-origin", "0 0")?;
+            style.set_property("transform", &format!("scale({x}, {y})"))?;
+        }
         self.placed = Some(placement);
         Ok(placement)
     }

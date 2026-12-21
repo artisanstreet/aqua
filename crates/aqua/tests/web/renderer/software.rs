@@ -40,12 +40,12 @@ export function restore() {
 }
 "#)]
 extern "C" {
-    fn intercept();
+    pub(super) fn intercept();
     fn sent() -> u32;
     fn partial() -> u32;
     #[wasm_bindgen(js_name = rejectTransfer)]
     fn reject_transfer();
-    fn restore();
+    pub(super) fn restore();
 }
 
 async fn wait_for_color(canvas: &HtmlCanvasElement, width: u32, channel: usize) {

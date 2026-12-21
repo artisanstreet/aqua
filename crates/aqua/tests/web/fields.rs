@@ -13,6 +13,8 @@ use web_sys::{
 
 wasm_bindgen_test_configure!(run_in_browser);
 
+#[path = "renderer/motion.rs"]
+mod motion;
 #[path = "renderer/software.rs"]
 mod software;
 

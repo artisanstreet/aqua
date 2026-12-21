@@ -115,6 +115,11 @@ fn ask_to_terminate() -> NSApplicationTerminateReply {
     }
 }
 
+fn turn_finished() {
+    settle_termination();
+    crate::nap::turned();
+}
+
 fn settle_termination() {
     let open = crate::state::window_ids();
     let verdict = TERMINATION.with_borrow_mut(|termination| {
@@ -144,7 +149,7 @@ pub(crate) fn ensure(mtm: MainThreadMarker) {
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     DELEGATE.set(Some(delegate));
     crate::looping::install(mtm);
-    aqua_shell_apple::looping::after_each_turn(settle_termination);
+    aqua_shell_apple::looping::after_each_turn(turn_finished);
 }
 
 pub(crate) fn run(mtm: MainThreadMarker) {

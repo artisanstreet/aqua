@@ -1,3 +1,4 @@
+mod activity;
 mod chrome;
 mod drop;
 mod keys;

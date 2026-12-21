@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod chrome;
 pub mod drop;
 pub mod keys;

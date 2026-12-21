@@ -236,6 +236,7 @@ impl App {
         let images = crate::images::ImageAssets::default();
         images.set_fonts(aqua.fonts().clone());
         ui.scope().provide(ui.scope().stored(images.clone()));
+        ui.scope().provide(ui.scope().stored(aqua.fonts().clone()));
         let view = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let ctx = Context {
                 scope: ui.scope(),
@@ -260,6 +261,35 @@ impl App {
             resolved,
             images,
         })
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+impl App {
+    pub async fn run_in_browser<E>(
+        self,
+        canvas: web_sys::HtmlCanvasElement,
+        setup: impl FnOnce(&crate::Scope) -> E,
+    ) -> Result<crate::web::BrowserApp<crate::images::ManagedUiApp>, wasm_bindgen::JsValue>
+    where
+        E: Into<Element>,
+    {
+        let surface = crate::web::prepare(canvas).await?;
+        let prefs = query_preferences();
+        let Prepared {
+            aqua,
+            ui,
+            resolved,
+            images,
+        } = Self::prepare(self.config.unwrap_or_default(), &prefs, |cx| {
+            cx.program(|scope| setup(&crate::Scope(scope.clone())).into())
+        })
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))?;
+        surface.run(
+            aqua,
+            crate::images::ManagedUiApp::new(ui, images),
+            resolved.runtime.window.title.clone(),
+        )
     }
 }
 

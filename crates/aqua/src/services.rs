@@ -40,6 +40,12 @@ impl Scope {
             .get()
     }
 
+    pub fn fonts(&self) -> aqua_text::SharedFonts {
+        self.context::<Stored<aqua_text::SharedFonts>>()
+            .expect("invariant: the application provides its fonts")
+            .get()
+    }
+
     pub fn platform(&self) -> Platform {
         self.context()
             .expect("invariant: the application provides platform services")

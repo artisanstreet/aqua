@@ -82,9 +82,9 @@ mod cases {
         ClipboardImage::new(3, 2, rgba).expect("six RGBA pixels")
     }
 
-    fn opaque_png() -> Vec<u8> {
+    fn tiff_source_png() -> Vec<u8> {
         let rgba = [
-            255u8, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 40, 108, 220, 255,
+            255u8, 0, 0, 255, 0, 255, 0, 128, 0, 0, 0, 0, 40, 108, 220, 255,
         ];
         let mut bytes = Vec::new();
         image::codecs::png::PngEncoder::new(&mut bytes)
@@ -216,7 +216,7 @@ mod cases {
                 None => println!("no image"),
             },
             "write-tiff" => {
-                pasteboard::write_tiff_only(&PasteboardName::from_environment(), &opaque_png())
+                pasteboard::write_tiff_only(&PasteboardName::from_environment(), &tiff_source_png())
             }
             "read-files" => match clipboard.get_files().expect("files read") {
                 Some(paths) => println!("{}", joined(&paths)),
@@ -273,7 +273,7 @@ mod cases {
             .get_image()
             .expect("the TIFF reads")
             .expect("a TIFF counts as an image");
-        let expected = image::load_from_memory(&opaque_png())
+        let expected = image::load_from_memory(&tiff_source_png())
             .expect("the test PNG decodes")
             .to_rgba8()
             .into_raw();

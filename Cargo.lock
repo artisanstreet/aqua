@@ -240,6 +240,8 @@ version = "0.1.0"
 name = "aqua-fonts-system"
 version = "0.1.0"
 dependencies = [
+ "harfrust",
+ "icu_properties",
  "libloading",
  "memmap2",
  "objc2-core-foundation",

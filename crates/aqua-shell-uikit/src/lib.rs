@@ -19,6 +19,8 @@ pub mod device;
 #[cfg(target_os = "ios")]
 pub mod dialogs;
 #[cfg(target_os = "ios")]
+pub mod drag_out;
+#[cfg(target_os = "ios")]
 pub mod icon;
 #[cfg(target_os = "ios")]
 pub mod open;

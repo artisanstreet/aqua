@@ -10,13 +10,14 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSArray, NSObjectProtocol, NSSet};
 use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
-    UIDropInteraction, UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
+    UIDragInteraction, UIDragInteractionDelegate, UIDragItem, UIDragSession, UIDropInteraction,
+    UIDropInteractionDelegate, UIDropOperation, UIDropProposal, UIDropSession,
     UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionDelegate, UIEvent,
     UIGestureRecognizer, UIGestureRecognizerDelegate, UIHoverGestureRecognizer, UIInteraction,
     UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPointerInteraction,
     UIPointerInteractionDelegate, UIPointerRegion, UIPointerStyle, UIPress, UIPressesEvent,
     UIResponder, UIResponderStandardEditActions, UIRotationGestureRecognizer, UIScrollTypeMask,
-    UITouch, UITraitCollection, UIView,
+    UITargetedDragPreview, UITouch, UITraitCollection, UIView,
 };
 
 use crate::input::{cursor, drop, keyboard, pointer, touch};
@@ -35,6 +36,7 @@ pub(crate) struct Ivars {
     pointer_shape: Cell<PointerShape>,
     pointer_interaction: OnceCell<Retained<UIPointerInteraction>>,
     drop_interaction: OnceCell<Retained<UIDropInteraction>>,
+    drag_source: crate::drag_out::Source,
 }
 
 define_class!(
@@ -259,6 +261,46 @@ define_class!(
         }
     }
 
+    unsafe impl UIDragInteractionDelegate for AquaView {
+        #[unsafe(method_id(dragInteraction:itemsForBeginningSession:))]
+        fn begin_drag(
+            &self,
+            _interaction: &UIDragInteraction,
+            session: &ProtocolObject<dyn UIDragSession>,
+        ) -> Retained<NSArray<UIDragItem>> {
+            self.drag_source().begin(self, session)
+        }
+
+        #[unsafe(method(dragInteraction:sessionAllowsMoveOperation:))]
+        fn allows_moving(
+            &self,
+            _interaction: &UIDragInteraction,
+            _session: &ProtocolObject<dyn UIDragSession>,
+        ) -> bool {
+            false
+        }
+
+        #[unsafe(method_id(dragInteraction:previewForLiftingItem:session:))]
+        fn lifting(
+            &self,
+            _interaction: &UIDragInteraction,
+            _item: &UIDragItem,
+            session: &ProtocolObject<dyn UIDragSession>,
+        ) -> Option<Retained<UITargetedDragPreview>> {
+            self.drag_source().preview(self, session)
+        }
+
+        #[unsafe(method(dragInteraction:session:didEndWithOperation:))]
+        fn drag_ended(
+            &self,
+            _interaction: &UIDragInteraction,
+            session: &ProtocolObject<dyn UIDragSession>,
+            operation: UIDropOperation,
+        ) {
+            self.drag_source().end(session, operation);
+        }
+    }
+
     unsafe impl UIDropInteractionDelegate for AquaView {
         #[unsafe(method(dropInteraction:canHandleSession:))]
         fn accepts_drop(
@@ -372,12 +414,17 @@ impl AquaView {
             pointer_shape: Cell::new(PointerShape::System),
             pointer_interaction: OnceCell::new(),
             drop_interaction: OnceCell::new(),
+            drag_source: crate::drag_out::Source::default(),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
 
     pub(crate) fn id(&self) -> WindowId {
         self.ivars().window
+    }
+
+    pub(crate) fn drag_source(&self) -> &crate::drag_out::Source {
+        &self.ivars().drag_source
     }
 
     pub(crate) fn contacts(&self) -> &RefCell<Vec<u64>> {

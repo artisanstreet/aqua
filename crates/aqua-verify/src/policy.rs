@@ -435,6 +435,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "badge",
             "capability",
             "dialogs",
+            "drag_out",
             "icon",
             "model",
             "notifications",

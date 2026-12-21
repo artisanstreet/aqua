@@ -4,11 +4,18 @@ use std::sync::{Mutex, MutexGuard};
 
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbaImage};
 
+use super::color::{ColorSpace, Conversion, SourceColor};
 use super::{truncate, DecodedImage, MediaError, MAX_IMAGE_DIM};
 
 pub const MAX_SOURCE_DIM: u32 = 65_535;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub const MAX_SOURCE_PIXELS: u64 = 128 * 1024 * 1024;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub const MAX_SOURCE_PIXELS: u64 = 64 * 1024 * 1024;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub const MAX_DETAIL_PIXELS: u64 = 32 * 1024 * 1024;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub const MAX_DETAIL_PIXELS: u64 = 8 * 1024 * 1024;
 
 const SERIAL_PIXELS: u64 = 32 * 1024 * 1024;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -153,9 +160,9 @@ fn failed(error: image::ImageError) -> MediaError {
     }
 }
 
-fn heic_options() -> heic_rs::DecodeOptions {
+fn heic_options(layout: heic_rs::PixelLayout) -> heic_rs::DecodeOptions {
     heic_rs::DecodeOptions::default()
-        .with_layout(heic_rs::PixelLayout::Rgba8)
+        .with_layout(layout)
         .with_max_pixels(Some(MAX_SOURCE_PIXELS))
         .with_threads(Some(DECODER_THREADS))
 }
@@ -165,24 +172,107 @@ fn extent(bytes: &[u8], format: StillFormat) -> Result<(u32, u32), MediaError> {
         (_, Some(container)) => ImageReader::with_format(Cursor::new(bytes), container)
             .into_dimensions()
             .map_err(failed),
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         (StillFormat::Avif, _) => {
             aqua_avif::dimensions(bytes).map_err(|error| MediaError::Decode(error.to_string()))
         }
-        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-        (StillFormat::Avif, _) => Err(MediaError::UnsupportedFormat),
         _ => heic_rs::probe(bytes)
             .map(|info| (info.width, info.height))
             .map_err(|error| MediaError::Decode(truncate(error.to_string()))),
     }
 }
 
+fn mismatched() -> MediaError {
+    MediaError::Decode("RGBA byte length does not match image dimensions".into())
+}
+
 fn rgba(width: u32, height: u32, pixels: Vec<u8>) -> Result<DynamicImage, MediaError> {
     RgbaImage::from_raw(width, height, pixels)
         .map(DynamicImage::ImageRgba8)
-        .ok_or_else(|| {
-            MediaError::Decode("RGBA byte length does not match image dimensions".into())
-        })
+        .ok_or_else(mismatched)
+}
+
+fn rgba16(width: u32, height: u32, pixels: Vec<u16>) -> Result<DynamicImage, MediaError> {
+    image::ImageBuffer::from_raw(width, height, pixels)
+        .map(DynamicImage::ImageRgba16)
+        .ok_or_else(mismatched)
+}
+
+struct Sourced {
+    image: DynamicImage,
+    color: SourceColor,
+}
+
+impl Sourced {
+    fn managed(self, space: ColorSpace) -> Result<DynamicImage, MediaError> {
+        Conversion::new(&self.color, space).apply(self.image)
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn avif(bytes: &[u8]) -> Result<Sourced, MediaError> {
+    let decoded = aqua_avif::decode(bytes, MAX_SOURCE_PIXELS)
+        .map_err(|error| MediaError::Decode(error.to_string()))?;
+    Ok(Sourced {
+        image: avif_image(decoded.width, decoded.height, decoded.samples)?,
+        color: avif_color(&decoded.color),
+    })
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(super) fn avif_image(
+    width: u32,
+    height: u32,
+    samples: aqua_avif::Samples,
+) -> Result<DynamicImage, MediaError> {
+    match samples {
+        aqua_avif::Samples::Eight(pixels) => rgba(width, height, pixels),
+        aqua_avif::Samples::Sixteen(pixels) => rgba16(width, height, pixels),
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub(super) fn avif_color(color: &aqua_avif::Color) -> SourceColor {
+    match color {
+        aqua_avif::Color::Icc(profile) => SourceColor::icc(profile),
+        aqua_avif::Color::Coded(coded) => SourceColor::coded(coded.primaries, coded.transfer),
+    }
+}
+
+fn heic_error(error: heic_rs::Error) -> MediaError {
+    MediaError::Decode(truncate(error.to_string()))
+}
+
+fn heic_color(bytes: &[u8], item: u32) -> Result<SourceColor, MediaError> {
+    let context = heic_rs::context::Context::open(bytes).map_err(heic_error)?;
+    let properties = context.props(item).map_err(heic_error)?;
+    Ok(match (context.icc(&properties), properties.nclx) {
+        (Some(icc), _) => SourceColor::icc(icc),
+        (None, Some(nclx)) => SourceColor::coded(nclx.primaries, nclx.transfer),
+        (None, None) => SourceColor::Srgb,
+    })
+}
+
+fn heic(bytes: &[u8]) -> Result<Sourced, MediaError> {
+    let info = heic_rs::probe(bytes).map_err(heic_error)?;
+    let color = heic_color(bytes, info.primary_item)?;
+    let image = match info.bit_depth > 8 {
+        false => heic_rs::decode(bytes, &heic_options(heic_rs::PixelLayout::Rgba8))
+            .map_err(heic_error)
+            .and_then(|image| rgba(image.width, image.height, image.data))?,
+        true => heic_rs::decode(bytes, &heic_options(heic_rs::PixelLayout::Rgba16))
+            .map_err(heic_error)
+            .and_then(|image| {
+                let samples = image
+                    .data
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|sample| u16::from_ne_bytes(*sample))
+                    .collect();
+                rgba16(image.width, image.height, samples)
+            })?,
+    };
+    Ok(Sourced { image, color })
 }
 
 pub(super) fn decoder_limits() -> image::Limits {
@@ -202,29 +292,33 @@ fn decoder<'a>(
     reader.into_decoder().map_err(failed)
 }
 
-fn read_image(mut decoder: impl ImageDecoder) -> Result<DynamicImage, MediaError> {
-    let orientation = decoder.orientation().map_err(failed)?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
-    image.apply_orientation(orientation);
-    Ok(image)
+pub(super) fn embedded_color(decoder: &mut impl ImageDecoder) -> Result<SourceColor, MediaError> {
+    Ok(decoder
+        .icc_profile()
+        .map_err(failed)?
+        .map_or(SourceColor::Srgb, |profile| SourceColor::icc(&profile)))
 }
 
-fn load(bytes: &[u8], format: StillFormat) -> Result<DynamicImage, MediaError> {
+fn read_image(mut decoder: impl ImageDecoder) -> Result<Sourced, MediaError> {
+    let orientation = decoder.orientation().map_err(failed)?;
+    let color = embedded_color(&mut decoder)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    image.apply_orientation(orientation);
+    Ok(Sourced { image, color })
+}
+
+fn load(bytes: &[u8], format: StillFormat) -> Result<Sourced, MediaError> {
     match (format, format.container()) {
         (_, Some(container)) => read_image(decoder(Cursor::new(bytes), container)?),
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-        (StillFormat::Avif, _) => aqua_avif::decode(bytes, MAX_SOURCE_PIXELS)
-            .map_err(|error| MediaError::Decode(error.to_string()))
-            .and_then(|image| rgba(image.width, image.height, image.pixels)),
+        (StillFormat::Avif, _) => avif(bytes),
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         (StillFormat::Avif, _) => Err(MediaError::UnsupportedFormat),
-        _ => heic_rs::decode(bytes, &heic_options())
-            .map_err(|error| MediaError::Decode(truncate(error.to_string())))
-            .and_then(|image| rgba(image.width, image.height, image.data)),
+        _ => heic(bytes),
     }
 }
 
-fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
+pub(super) fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
     if bytes.is_empty() {
         return Err(MediaError::Empty);
     }
@@ -235,7 +329,7 @@ fn admitted(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
     Ok((format, dimensions))
 }
 
-fn validate_dimensions((width, height): (u32, u32)) -> Result<(), MediaError> {
+pub(super) fn validate_dimensions((width, height): (u32, u32)) -> Result<(), MediaError> {
     if width == 0 || height == 0 {
         return Err(MediaError::Decode("zero-sized image".into()));
     }
@@ -257,7 +351,7 @@ fn serialize_large_decode(extent: (u32, u32)) -> Option<MutexGuard<'static, ()>>
     })
 }
 
-fn oriented(bytes: &[u8], format: StillFormat) -> Result<DynamicImage, MediaError> {
+fn oriented(bytes: &[u8], format: StillFormat) -> Result<Sourced, MediaError> {
     catch_unwind(AssertUnwindSafe(|| load(bytes, format)))
         .map_err(|_| MediaError::Decode("image data is malformed".into()))?
 }
@@ -267,9 +361,18 @@ pub fn dimensions(bytes: &[u8]) -> Result<(u32, u32), MediaError> {
 }
 
 pub fn decode_still(bytes: &[u8], detail: Detail, max_bytes: u64) -> Result<Still, MediaError> {
+    decode_still_in(bytes, detail, max_bytes, ColorSpace::Srgb)
+}
+
+pub fn decode_still_in(
+    bytes: &[u8],
+    detail: Detail,
+    max_bytes: u64,
+    space: ColorSpace,
+) -> Result<Still, MediaError> {
     let (format, extent) = admitted(bytes)?;
     let _serial = serialize_large_decode(extent);
-    resize(oriented(bytes, format)?, detail, max_bytes)
+    resize(oriented(bytes, format)?, detail, max_bytes, space)
 }
 
 pub fn decode_still_reader(
@@ -284,12 +387,18 @@ pub fn decode_still_reader(
         let dimensions = decoder.dimensions();
         validate_dimensions(dimensions)?;
         let _serial = serialize_large_decode(dimensions);
-        resize(read_image(decoder)?, detail, max_bytes)
+        resize(read_image(decoder)?, detail, max_bytes, ColorSpace::Srgb)
     }))
     .map_err(|_| MediaError::Decode("image data is malformed".into()))?
 }
 
-fn resize(image: DynamicImage, detail: Detail, max_bytes: u64) -> Result<Still, MediaError> {
+fn resize(
+    sourced: Sourced,
+    detail: Detail,
+    max_bytes: u64,
+    space: ColorSpace,
+) -> Result<Still, MediaError> {
+    let image = &sourced.image;
     let source = (image.width(), image.height());
     let (width, height) = detail.fit(source);
     if u64::from(width) * u64::from(height) * 4 > max_bytes {
@@ -299,18 +408,20 @@ fn resize(image: DynamicImage, detail: Detail, max_bytes: u64) -> Result<Still, 
         true => image::imageops::FilterType::Triangle,
         false => image::imageops::FilterType::CatmullRom,
     };
+    let Sourced { image, color } = sourced;
     let image = match (width, height) == source {
         true => image,
         false => image.resize_exact(width, height, filter),
     };
+    let image = Sourced { image, color }.managed(space)?;
     Ok(Still {
-        image: DecodedImage::from_rgba(width, height, image.into_rgba8().into_raw())?,
+        image: DecodedImage::from_rgba(width, height, image.into_rgba8().into_raw())?
+            .in_space(space),
         source,
     })
 }
 
-pub fn decode_whole(bytes: &[u8]) -> Result<DecodedImage, MediaError> {
-    let (format, (width, height)) = admitted(bytes)?;
+pub(super) fn validate_whole((width, height): (u32, u32)) -> Result<(), MediaError> {
     if width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
         return Err(MediaError::DimensionsTooLarge(width, height));
     }
@@ -318,7 +429,20 @@ pub fn decode_whole(bytes: &[u8]) -> Result<DecodedImage, MediaError> {
     if pixels > super::MAX_IMAGE_PIXELS {
         return Err(MediaError::TooManyPixels(pixels));
     }
+    Ok(())
+}
+
+pub(super) fn admitted_whole(bytes: &[u8]) -> Result<(StillFormat, (u32, u32)), MediaError> {
+    let (format, extent) = admitted(bytes)?;
+    validate_whole(extent)?;
+    Ok((format, extent))
+}
+
+pub fn decode_whole(bytes: &[u8]) -> Result<DecodedImage, MediaError> {
+    let (format, (width, height)) = admitted_whole(bytes)?;
     let _serial = serialize_large_decode((width, height));
-    let image = oriented(bytes, format)?.into_rgba8();
+    let image = oriented(bytes, format)?
+        .managed(ColorSpace::Srgb)?
+        .into_rgba8();
     DecodedImage::from_rgba(image.width(), image.height(), image.into_raw())
 }

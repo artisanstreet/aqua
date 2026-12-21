@@ -353,6 +353,7 @@ struct State {
 enum SpillerPhase {
     Idle,
     Running,
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     Waiting(std::thread::Thread),
     Backoff { until: web_time::Instant },
 }
@@ -368,6 +369,7 @@ struct Spiller {
 
 impl Drop for Spiller {
     fn drop(&mut self) {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         if let SpillerPhase::Waiting(thread) = &self.phase {
             thread.unpark();
         }
@@ -581,7 +583,7 @@ impl ImageAssets {
                 wake: Some(wake),
                 fonts: None,
                 spiller: Spiller {
-                    arena: spill::Arena::new(spill.dir, spill_capacity(budget.spilled_bytes)),
+                    arena: spill::Arena::new(spill.dir, budget.spilled_bytes),
                     retry_after: spill.retry_after,
                     queue: VecDeque::new(),
                     phase: SpillerPhase::Idle,
@@ -820,6 +822,7 @@ impl ImageAssets {
     fn spill_offscreen(&self, keep: &std::collections::HashSet<ImageId>) {
         let mut state = lock(&self.state);
         match state.spiller.phase {
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             SpillerPhase::Waiting(_) => return,
             SpillerPhase::Backoff { until } if web_time::Instant::now() < until => return,
             SpillerPhase::Backoff { .. } => state.spiller.phase = SpillerPhase::Idle,
@@ -1037,19 +1040,6 @@ fn decode_failure(error: MediaError) -> ImageAssetError {
     }
 }
 
-fn spill_capacity(budget: u64) -> u64 {
-    match cfg!(any(unix, windows)) {
-        true => budget,
-        false => 0,
-    }
-}
-
-#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-fn spawn_worker(shared: &Arc<Mutex<State>>) {
-    let weak = Arc::downgrade(shared);
-    wasm_bindgen_futures::spawn_local(async move { decode_worker(weak) });
-}
-
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn_worker(shared: &Arc<Mutex<State>>) {
     let weak = Arc::downgrade(shared);
@@ -1074,55 +1064,199 @@ fn spawn_worker(shared: &Arc<Mutex<State>>) {
     }
 }
 
+struct NextJob {
+    job: DecodeJob,
+    admission: Admission,
+    budget: u64,
+    fonts: Option<aqua_text::SharedFonts>,
+}
+
+fn next_job(weak: &Weak<Mutex<State>>) -> Option<NextJob> {
+    let shared = weak.upgrade()?;
+    let mut state = lock(&shared);
+    let Some(job) = state.dequeue() else {
+        state.stats.workers -= 1;
+        return None;
+    };
+    let budget = match state.admission {
+        Admission::Strict => state.budget.decoded_bytes,
+        Admission::Adaptive => aqua_media::decode::still::MAX_DETAIL_PIXELS * 4,
+    };
+    Some(NextJob {
+        job,
+        admission: state.admission,
+        budget,
+        fonts: state.fonts.clone(),
+    })
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn job_input(weak: &Weak<Mutex<State>>, next: NextJob) -> Option<(NextJob, Input)> {
+    let loaded = match &next.job.load {
+        Load::Ready(input) => Ok(input.clone()),
+        Load::Disk => next.job.encoded.read(),
+    };
+    accept(weak, next, loaded)
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn job_input(weak: &Weak<Mutex<State>>, next: NextJob) -> Option<(NextJob, Input)> {
+    let loaded = match &next.job.load {
+        Load::Ready(input) => Ok(input.clone()),
+        Load::Disk => next.job.encoded.read().await,
+    };
+    accept(weak, next, loaded)
+}
+
+fn accept(
+    weak: &Weak<Mutex<State>>,
+    next: NextJob,
+    loaded: Result<Input, SpillFailure>,
+) -> Option<(NextJob, Input)> {
+    match loaded {
+        Ok(input) => {
+            #[cfg(test)]
+            announce_decode(next.job.id);
+            Some((next, input))
+        }
+        Err(failure) => {
+            finish(
+                weak,
+                next.job,
+                Err(ImageAssetError::Spill(failure)),
+                Some(failure),
+            );
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+fn announce_decode(id: ImageId) {
+    let callback = DECODE_STARTED
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone();
+    if let Some(callback) = callback {
+        callback(id);
+    }
+}
+
+fn finish(
+    weak: &Weak<Mutex<State>>,
+    job: DecodeJob,
+    result: Result<Decoded, ImageAssetError>,
+    spill_failure: Option<SpillFailure>,
+) {
+    if let Some(shared) = weak.upgrade() {
+        if let Some(failure) = spill_failure {
+            lock(&shared).spiller.record(failure);
+        }
+        complete(&shared, job.id, job.encoded, result);
+    }
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn decode_worker(weak: Weak<Mutex<State>>) {
+    while let Some(next) = next_job(&weak) {
+        let Some((next, input)) = job_input(&weak, next) else {
+            continue;
+        };
+        let result = decode_input(
+            input,
+            &next.job,
+            next.admission,
+            next.budget,
+            next.fonts.as_ref(),
+        );
+        finish(&weak, next.job, result, None);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn spawn_worker(shared: &Arc<Mutex<State>>) {
+    wasm_bindgen_futures::spawn_local(browser_worker(Arc::downgrade(shared)));
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn browser_worker(weak: Weak<Mutex<State>>) {
     loop {
-        let (job, limits, admission, fonts) = {
-            let Some(shared) = weak.upgrade() else {
-                return;
-            };
-            let mut state = lock(&shared);
-            let Some(job) = state.dequeue() else {
-                state.stats.workers -= 1;
-                return;
-            };
-            (job, state.budget, state.admission, state.fonts.clone())
+        let yielded = aqua_media::decode::browser::yield_now().await;
+        let Some(next) = next_job(&weak) else {
+            return;
         };
-        let budget = match admission {
-            Admission::Strict => limits.decoded_bytes,
-            Admission::Adaptive => aqua_media::decode::still::MAX_DETAIL_PIXELS * 4,
-        };
-        let loaded = match &job.load {
-            Load::Ready(input) => Ok(input.clone()),
-            Load::Disk => job.encoded.read(),
-        };
-        let encoded = match loaded {
-            Ok(encoded) => encoded,
-            Err(failure) => {
-                if let Some(shared) = weak.upgrade() {
-                    lock(&shared).spiller.record(failure);
-                    complete(
-                        &shared,
-                        job.id,
-                        job.encoded,
-                        Err(ImageAssetError::Spill(failure)),
-                    );
-                }
-                continue;
-            }
-        };
-        #[cfg(test)]
-        let callback = DECODE_STARTED
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        #[cfg(test)]
-        if let Some(callback) = callback {
-            callback(job.id);
+        if let Err(error) = yielded {
+            finish(
+                &weak,
+                next.job,
+                Err(ImageAssetError::Worker(error.to_string())),
+                None,
+            );
+            continue;
         }
-        let result = decode_input(encoded, &job, admission, budget, fonts.as_ref());
-        if let Some(shared) = weak.upgrade() {
-            complete(&shared, job.id, job.encoded, result);
+        let Some((next, input)) = job_input(&weak, next).await else {
+            continue;
+        };
+        let result = decode_in_browser(input, &next).await;
+        finish(&weak, next.job, result, None);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn decode_in_browser(input: Input, next: &NextJob) -> Result<Decoded, ImageAssetError> {
+    use aqua_media::decode::browser::{self, Extent, Plan, Sequence};
+    let bytes = match &input {
+        Input::Resident(bytes) => Arc::clone(bytes),
+        Input::File(_) => {
+            return decode_input(
+                input,
+                &next.job,
+                next.admission,
+                next.budget,
+                next.fonts.as_ref(),
+            )
         }
+    };
+    let extent = match next.job.preview {
+        true => Extent::Detail(next.job.detail),
+        false => Extent::Whole,
+    };
+    let still = |still: aqua_media::decode::Still| Decoded {
+        source: match extent {
+            Extent::Detail(_) => Some(still.source),
+            Extent::Whole => None,
+        },
+        data: Data::Still(Arc::new(still.image)),
+    };
+    match browser::plan(&bytes) {
+        Plan::Still(_) => browser::still(&bytes, extent, next.budget)
+            .await
+            .map(still)
+            .map_err(decode_failure),
+        Plan::Sequence => browser::sequence(
+            &bytes,
+            extent,
+            AnimationBudget {
+                max_bytes: next.budget.min(64 * 1024 * 1024),
+                ..Default::default()
+            },
+        )
+        .await
+        .map(|sequence| match sequence {
+            Sequence::Animated(animation) => Decoded {
+                data: Data::animation(animation.into()),
+                source: None,
+            },
+            Sequence::Poster(poster) => still(poster),
+        })
+        .map_err(decode_failure),
+        Plan::Rust => decode_input(
+            input,
+            &next.job,
+            next.admission,
+            next.budget,
+            next.fonts.as_ref(),
+        ),
     }
 }
 
@@ -1209,6 +1343,7 @@ fn decode_input(
     }
 }
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn spawn_spiller(shared: &Arc<Mutex<State>>) {
     let weak = Arc::downgrade(shared);
     let spiller = std::thread::Builder::new()
@@ -1302,6 +1437,52 @@ fn spawn_spiller(shared: &Arc<Mutex<State>>) {
         state.spiller.phase = SpillerPhase::Backoff {
             until: web_time::Instant::now() + state.spiller.retry_after,
         };
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn spawn_spiller(shared: &Arc<Mutex<State>>) {
+    wasm_bindgen_futures::spawn_local(browser_spiller(Arc::downgrade(shared)));
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+async fn browser_spiller(weak: Weak<Mutex<State>>) {
+    loop {
+        let yielded = aqua_media::decode::browser::yield_now().await;
+        let Some(shared) = weak.upgrade() else {
+            return;
+        };
+        let spilled = match yielded {
+            Err(error) => Err(SpillFailure::new(
+                SpillStep::Thread,
+                &std::io::Error::other(error.to_string()),
+            )),
+            Ok(()) => {
+                let next = lock(&shared).spiller.queue.pop_front();
+                let Some(next) = next else {
+                    let wake = {
+                        let mut state = lock(&shared);
+                        state.spiller.phase = SpillerPhase::Idle;
+                        let freed = state.spiller.arena.take_freed();
+                        freed.then(|| state.wake.clone()).flatten()
+                    };
+                    if let Some(wake) = wake {
+                        wake();
+                    }
+                    return;
+                };
+                next.upgrade().map_or(Ok(()), |encoded| encoded.finish_spill())
+            }
+        };
+        if let Err(failure) = spilled {
+            let mut state = lock(&shared);
+            state.spiller.record(failure);
+            state.spiller.abandon_queue();
+            state.spiller.phase = SpillerPhase::Backoff {
+                until: web_time::Instant::now() + state.spiller.retry_after,
+            };
+            return;
+        }
     }
 }
 

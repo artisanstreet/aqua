@@ -178,7 +178,17 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     ("aqua-gpu-webgpu", &["WebGpu"]),
     (
         "aqua-avif",
-        &["decode", "dimensions", "sequence", "AvifError", "Rgba"],
+        &[
+            "decode",
+            "dimensions",
+            "sequence",
+            "AvifError",
+            "Cicp",
+            "Color",
+            "Loops",
+            "Rgba",
+            "Samples",
+        ],
     ),
     (
         "aqua-gpu-d3d11",

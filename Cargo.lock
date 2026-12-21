@@ -416,10 +416,15 @@ dependencies = [
  "aqua-protocol",
  "heic-rs",
  "image",
+ "js-sys",
  "kurbo",
+ "moxcms",
  "resvg",
  "roxmltree",
  "tiny-skia",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

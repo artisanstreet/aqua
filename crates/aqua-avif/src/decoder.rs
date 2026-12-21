@@ -169,6 +169,18 @@ impl Picture<'_> {
             .map_or(2, |header| unsafe { header.as_ref() }.mtrx)
     }
 
+    pub fn primaries(&self) -> u32 {
+        self.picture
+            .seq_hdr
+            .map_or(2, |header| unsafe { header.as_ref() }.pri)
+    }
+
+    pub fn transfer(&self) -> u32 {
+        self.picture
+            .seq_hdr
+            .map_or(2, |header| unsafe { header.as_ref() }.trc)
+    }
+
     pub fn full_range(&self) -> bool {
         self.picture
             .seq_hdr

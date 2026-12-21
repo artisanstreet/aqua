@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 pub mod atlas;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub mod blob;
 pub mod decode;
 pub mod hash;
 pub mod mesh;

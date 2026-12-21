@@ -4,9 +4,9 @@ $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 Set-Location $root
 $backend = "aqua-gpu-d3d11"
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "2" }
-$logs = if ($env:AQUA_VALIDATE_LOGS) { $env:AQUA_VALIDATE_LOGS } else { Join-Path $env:TEMP "aqua-validate" }
-if (Test-Path $logs) { Remove-Item -Recurse -Force $logs }
-New-Item -ItemType Directory -Path $logs | Out-Null
+$logRoot = if ($env:AQUA_VALIDATE_LOGS) { $env:AQUA_VALIDATE_LOGS } else { Join-Path ([System.IO.Path]::GetTempPath()) "aqua-validate" }
+$logs = Join-Path $logRoot ("run." + [Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $logs -Force | Out-Null
 $script:pass = 0; $script:fail = 0; $script:skip = 0; $script:last = "PASS"
 
 function Report($name, $status, $detail = "") {
@@ -16,20 +16,27 @@ function Report($name, $status, $detail = "") {
 }
 
 function Invoke-Step($name, $log, [string[]]$command) {
+  $arguments = $command[1..($command.Length - 1)]
   $ErrorActionPreference = "Continue"
-  & $command[0] $command[1..($command.Length - 1)] *> $log
+  & $command[0] @arguments *> $log
   $code = $LASTEXITCODE
-  $text = Get-Content $log -Raw
+  $ErrorActionPreference = "Stop"
+  $text = [string](Get-Content -LiteralPath $log -Raw)
   if ($code -eq 0) {
     $markers = [regex]::Matches($text, "SKIP-[A-Z0-9-]+") | ForEach-Object { $_.Value } | Sort-Object -Unique
     if ($markers) { Report $name "SKIP" "(environment missing: $($markers -join ' '); see $log)" }
+    elseif ($name -eq "conformance $backend" -and $text -notmatch 'test result: ok\. [1-9][0-9]* passed') {
+      Report $name "FAIL" "(no conformance tests passed; see $log)"
+    }
     else { Report $name "PASS" }
   }
   elseif ($text -match "(?m)^error\[E\d+\]|error: could not compile") { Report $name "FAIL" "(does not compile; see $log)" }
   else { Report $name "FAIL" "(see $log)" }
 }
 
-$metadata = (& cargo metadata --no-deps --format-version 1) | ConvertFrom-Json
+$metadataJson = & cargo metadata --no-deps --format-version 1
+if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed with exit code $LASTEXITCODE" }
+$metadata = $metadataJson | ConvertFrom-Json
 $packages = $metadata.packages | ForEach-Object { $_.name } | Sort-Object
 $backendTests = ($metadata.packages | Where-Object { $_.name -eq $backend }).targets |
   Where-Object { $_.kind -contains "test" } | ForEach-Object { $_.name } | Sort-Object

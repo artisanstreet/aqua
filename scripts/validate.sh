@@ -26,8 +26,8 @@ esac
 
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 logs="${AQUA_VALIDATE_LOGS:-${TMPDIR:-/tmp}/aqua-validate}"
-rm -rf "$logs"
 mkdir -p "$logs"
+logs=$(mktemp -d "$logs/run.XXXXXXXX")
 
 pass=0
 fail=0
@@ -55,6 +55,8 @@ run() {
     markers=$(skipped_markers "$log")
     if [[ -n "$markers" ]]; then
       report "$name" SKIP "(environment missing: $markers; see $log)"
+    elif [[ "$name" == "conformance $backend" ]] && ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$log"; then
+      report "$name" FAIL "(no conformance tests passed; see $log)"
     else
       report "$name" PASS
     fi

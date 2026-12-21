@@ -425,8 +425,8 @@ mod platform {
     use libloading::Library;
 
     use super::{
-        DesktopText, Hinting, Ink, LcdFilter, NativeBitmap, NativeGlyph, NativeRasterRequest,
-        Smoothing, SubpixelLayout, TextBlend, TextSettings, Variation,
+        DesktopText, Hinting, Ink, LcdFilter, MonitorTextParams, NativeBitmap, NativeGlyph,
+        NativeRasterRequest, Smoothing, SubpixelLayout, TextBlend, TextSettings, Variation,
     };
 
     type FtError = c_int;
@@ -499,6 +499,22 @@ mod platform {
                 },
             },
         }
+    }
+
+    pub(super) fn blend_for(settings: TextSettings) -> TextBlend {
+        let mode = mode(settings, true);
+        if mode.render == FT_RENDER_MODE_MONO {
+            return TextBlend::Exact;
+        }
+        let lcd = mode.render == FT_RENDER_MODE_LCD;
+        TextBlend::Corrected(MonitorTextParams {
+            gamma: 1.8,
+            enhanced_contrast: 0.5,
+            grayscale_enhanced_contrast: 1.0,
+            clear_type_level: if lcd { 1.0 } else { 0.0 },
+            subpixel_rgb: lcd,
+            subpixel_bgr: mode.channels == Channels::Bgr,
+        })
     }
 
     fn lcd_filter(filter: LcdFilter) -> c_int {
@@ -813,7 +829,7 @@ mod platform {
         }
 
         pub fn blend(&self) -> TextBlend {
-            TextBlend::Exact
+            blend_for(self.settings)
         }
 
         pub fn follow_desktop(&mut self, desktop: DesktopText) -> bool {
@@ -1099,7 +1115,7 @@ mod platform;
     all(target_arch = "wasm32", target_os = "unknown")
 )))]
 mod platform {
-    use super::{Ink, MonitorTextParams, NativeGlyph, NativeRasterRequest, TextBlend};
+    use super::{Ink, NativeGlyph, NativeRasterRequest, TextBlend};
 
     pub struct Impl;
 
@@ -1109,7 +1125,7 @@ mod platform {
         }
 
         pub fn blend(&self) -> TextBlend {
-            TextBlend::Corrected(MonitorTextParams::default())
+            TextBlend::Exact
         }
 
         pub fn follow_desktop(&mut self, _desktop: super::DesktopText) -> bool {
@@ -1175,10 +1191,16 @@ impl NativeRasterizer {
     }
 
     pub fn blend(&self) -> TextBlend {
-        self.inner.as_ref().map_or_else(
-            || TextBlend::Corrected(MonitorTextParams::default()),
-            platform::Impl::blend,
-        )
+        if let Some(inner) = &self.inner {
+            return inner.blend();
+        }
+        #[cfg(windows)]
+        let fallback = TextBlend::Corrected(MonitorTextParams::default());
+        #[cfg(target_os = "linux")]
+        let fallback = platform::blend_for(TextSettings::default());
+        #[cfg(not(any(windows, target_os = "linux")))]
+        let fallback = TextBlend::Exact;
+        fallback
     }
 
     pub fn ink(&self, luminance: f32) -> Ink {

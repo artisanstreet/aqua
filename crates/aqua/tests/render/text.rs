@@ -162,3 +162,78 @@ fn settled_opacity_scopes_restore_caching_and_pop_to_the_previous_scope() {
     assert!(stack.pop(TextScope::Opacity));
     assert_eq!(stack.cache_signature(), signature);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desktop_smoothing_changes_correct_text_coverage_in_the_rendered_frame() {
+    use aqua::render::link::ExternalUpdate;
+    use aqua::render::lower::Lowering;
+    use aqua::ui::Text;
+    use aqua::UiApp;
+    use aqua_core::{Oklch, Size};
+    use aqua_gpu_ref::conformance::render;
+    use aqua_gpu_ref::RefBackend;
+    use aqua_graph::ToneCurve;
+    use aqua_protocol::prefs::{DesktopText, FontHinting, FontSmoothing, SubpixelOrder};
+    use aqua_protocol::GpuBackend;
+    use aqua_text::{FontFamily, SharedFonts, SharedRuns, TextStyle};
+
+    let fonts = SharedFonts::new_lazy();
+    fonts.lock().load_font_static(include_bytes!(
+        "../../../aqua-fonts-system/tests/fonts/spline-sans-variable.ttf"
+    ));
+    let runs = SharedRuns::new();
+    let mut app = UiApp::new(fonts.clone(), runs.clone());
+    app.mount(|_| {
+        Text::builder()
+            .arg("Aqua")
+            .text_style(TextStyle {
+                families: vec![FontFamily::Named("Spline Sans".into())],
+                size_px: 20.0,
+                ..TextStyle::default()
+            })
+            .color(Oklch::from_srgb8(20, 20, 20, 1.0))
+            .build()
+    })
+    .unwrap();
+    let size = Size::new(96.0, 40.0);
+    app.set_viewport(size.w, size.h, 1.0);
+    app.build_frame().unwrap();
+
+    let mut lowering = Lowering::new(fonts, runs);
+    lowering.apply_external(ExternalUpdate::Clear(Oklch::from_srgb8(255, 255, 255, 1.0)));
+    let mut backend = RefBackend::new();
+    let mut frame = |smoothing| {
+        lowering.apply_external(ExternalUpdate::DesktopText(DesktopText {
+            smoothing,
+            hinting: FontHinting::Slight,
+        }));
+        let mut lowered = lowering
+            .lower(app.scene(), size, 1.0, backend.capabilities().plan_limits())
+            .unwrap();
+        backend.upload(lowered.uploads).unwrap();
+        let corrected = render(&mut backend, &lowered.plan).unwrap().rgba8;
+        let tone = lowered.plan.text_tone;
+        lowered.plan.text_tone = ToneCurve::EXACT;
+        let raw = render(&mut backend, &lowered.plan).unwrap().rgba8;
+        (tone, corrected, raw)
+    };
+    let (gray, smooth, raw) = frame(FontSmoothing::Grayscale);
+    assert!(smooth != raw, "smoothed glyphs have unmodified coverage");
+    assert_ne!(gray.alpha(0.5, 0.0), gray.alpha(0.5, 1.0));
+    let (lcd, _, _) = frame(FontSmoothing::Subpixel(SubpixelOrder::Bgr));
+    assert!(lcd.contrast() > 0.0 && lcd.contrast() < gray.contrast());
+    let (vertical, fallback, _) = frame(FontSmoothing::Subpixel(SubpixelOrder::VerticalRgb));
+    assert_eq!(vertical, gray);
+    assert!(
+        fallback == smooth,
+        "vertical LCD fallback differs from grayscale"
+    );
+    let (_, hard, reference) = frame(FontSmoothing::Off);
+    assert!(hard == reference, "hard edges were softened");
+    assert!(hard != smooth, "the atlas retained the smoothed glyphs");
+    assert!(
+        frame(FontSmoothing::Grayscale).1 == smooth,
+        "the atlas retained aliased glyphs"
+    );
+}

@@ -11,6 +11,36 @@ fn main() {
     use rustix::fs::inotify;
     use rustix::io::{read, Errno};
 
+    #[cfg(target_env = "gnu")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--missing-freetype")) {
+        use aqua_fonts_system::raster::TextBlend;
+
+        let mut rasterizer = NativeRasterizer::new();
+        assert!(matches!(
+            rasterizer.take_error(),
+            Some(NativeRasterError::Library(_))
+        ));
+        let TextBlend::Corrected(mask) = rasterizer.blend() else {
+            panic!("outline masks still need desktop coverage correction");
+        };
+        assert!(mask.gamma > 1.0 && mask.grayscale_enhanced_contrast > 0.0);
+        assert!(!mask.subpixel_rgb && !mask.subpixel_bgr && mask.clear_type_level == 0.0);
+        return;
+    }
+
+    #[cfg(target_env = "gnu")]
+    {
+        let broken = FontconfigFixture::new("missing-freetype").unwrap();
+        std::fs::write(broken.root().join("libfreetype.so.6"), []).unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--missing-freetype")
+            .env("LD_LIBRARY_PATH", broken.root())
+            .status()
+            .unwrap();
+        assert!(child.success());
+        println!("test outline_fallback_retains_grayscale_correction_without_cleartype ... ok");
+    }
+
     let first = FontconfigFixture::new("first")
         .unwrap()
         .prefer(Generic::SansSerif, &["Article"]);

@@ -347,6 +347,7 @@ fn a_wheel_past_the_overscan_window_re_emits_the_scene() {
 fn click(rig: &mut Rig, secs: f64, x: f32, y: f32) {
     support::tick(&mut rig.runtime, secs);
     let pointer = aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: aqua_core::PointerKind::Mouse,
         position: Point::new(x, y),
@@ -763,6 +764,7 @@ fn touching_down_mid_coast_stops_the_content_where_it_is_shown() {
     let shown = target - content_shift(&rig).y;
     support::tick(&mut rig.runtime, 1.4);
     let pointer = aqua_core::PointerEvent {
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
         contact: 0,
         kind: aqua_core::PointerKind::Touch,
         position: Point::new(20.0, 20.0),

@@ -633,8 +633,8 @@ fn a_scrolled_plain_scroller_keeps_its_visible_content_still_when_content_above_
     use aqua_ui::style::{Axis, Length};
     use aqua_ui::tree::{BoxContent, ScrollContent};
     let block = |height: f32| LayoutStyle {
-        width: Length::Px(200.0),
-        height: Length::Px(height),
+        width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+        height: aqua_ui::style::Extent::Length(Length::Px(height)),
         flex_shrink: 0.0,
         ..Default::default()
     };
@@ -643,8 +643,8 @@ fn a_scrolled_plain_scroller_keeps_its_visible_content_still_when_content_above_
         NodeKind::Scroll(ScrollContent::default()),
         LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(200.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         },
     );

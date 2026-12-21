@@ -130,7 +130,7 @@ fn rounded_clips_reject_presses_in_their_cut_corners() {
     let (tree, child) = clipped_container(
         Paint {
             clip: true,
-            radius: 30.0,
+            radius: aqua_ui::style::Radius::Pct(30.0),
             ..Default::default()
         },
         100.0,

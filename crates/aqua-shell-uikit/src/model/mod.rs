@@ -1,5 +1,6 @@
 pub mod coast;
 pub mod cursor;
+pub mod drag_out;
 pub mod drop;
 pub mod held;
 pub mod keys;

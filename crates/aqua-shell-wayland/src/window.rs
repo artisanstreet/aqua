@@ -241,7 +241,7 @@ impl Window {
     }
 
     pub fn waker(self) -> Waker {
-        Waker::new()
+        Waker::current()
     }
 
     pub fn scale(self) -> f64 {

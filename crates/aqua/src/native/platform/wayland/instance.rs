@@ -53,13 +53,14 @@ pub fn claim(
     let token = std::env::var_os("XDG_ACTIVATION_TOKEN");
     let launch = instance::this_launch(app_id, arguments, token.as_deref())?;
     let (sender, arrived) = sync_channel(MAX_PENDING);
+    let waker = Waker::current();
     let claim = instance::claim_on(
         &bus,
         app_id,
         launch,
         Arc::new(move |launch| match sender.try_send(launch) {
             Ok(()) => {
-                Waker::current().wake();
+                waker.wake();
                 Ok(())
             }
             Err(TrySendError::Full(_)) => Err(DeliveryError::Busy),

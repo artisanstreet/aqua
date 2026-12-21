@@ -201,11 +201,6 @@ pub trait CoreStyle {
     fn aspect_ratio(&self) -> Option<f32> {
         Style::<Self::CustomIdent>::DEFAULT.aspect_ratio
     }
-    #[allow(missing_docs)]
-    #[inline(always)]
-    fn order(&self) -> i32 {
-        Style::<Self::CustomIdent>::DEFAULT.order
-    }
 
     // Spacing Properties
     /// How large should the margin be on each side?
@@ -863,8 +858,6 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     ///
     /// The ratio is calculated as width divided by height.
     pub aspect_ratio: Option<f32>,
-    #[allow(missing_docs)]
-    pub order: i32,
 
     // Spacing Properties
     /// How large should the margin be on each side?
@@ -971,7 +964,6 @@ impl<S: CheapCloneStr> Style<S> {
         min_size: Size::auto(),
         max_size: Size::auto(),
         aspect_ratio: None,
-        order: 0,
         #[cfg(any(feature = "flexbox", feature = "grid"))]
         gap: Size::zero(),
         // Alignment
@@ -1074,10 +1066,6 @@ impl<S: CheapCloneStr> CoreStyle for Style<S> {
     #[inline(always)]
     fn aspect_ratio(&self) -> Option<f32> {
         self.aspect_ratio
-    }
-    #[inline(always)]
-    fn order(&self) -> i32 {
-        self.order
     }
     #[inline(always)]
     fn margin(&self) -> Rect<LengthPercentageAuto> {
@@ -1198,10 +1186,6 @@ impl<T: CoreStyle> CoreStyle for &'_ T {
     #[inline(always)]
     fn aspect_ratio(&self) -> Option<f32> {
         (*self).aspect_ratio()
-    }
-    #[inline(always)]
-    fn order(&self) -> i32 {
-        (*self).order()
     }
     #[inline(always)]
     fn margin(&self) -> Rect<LengthPercentageAuto> {
@@ -1819,7 +1803,6 @@ mod tests {
             min_size: Size::auto(),
             max_size: Size::auto(),
             aspect_ratio: Default::default(),
-            order: 0,
             #[cfg(feature = "grid")]
             grid: None,
         };

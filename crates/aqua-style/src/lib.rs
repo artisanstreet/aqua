@@ -8,16 +8,33 @@ pub use paint::PaintValue;
 
 use aqua_core::{CornerRadii, Insets, Oklch, Transform2D};
 use aqua_text::TextStyle;
-use taffy::style::{AlignContent, AlignItems, AlignSelf, JustifyContent};
+use taffy::style::{AlignItems, AlignSelf, JustifyContent};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Length {
     Px(f32),
     Pct(f32),
     Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Extent {
+    Length(Length),
     MinContent,
     MaxContent,
     FitContent,
+}
+
+impl Extent {
+    pub const AUTO: Self = Self::Length(Length::Auto);
+
+    #[must_use]
+    pub const fn length(self) -> Option<Length> {
+        match self {
+            Self::Length(length) => Some(length),
+            Self::MinContent | Self::MaxContent | Self::FitContent => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -71,8 +88,8 @@ impl From<Justify> for JustifyContent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutStyle {
-    pub width: Length,
-    pub height: Length,
+    pub width: Extent,
+    pub height: Extent,
     pub min_width: Length,
     pub min_height: Length,
     pub max_width: Length,
@@ -83,11 +100,7 @@ pub struct LayoutStyle {
     pub wrap: bool,
     pub align: AlignItems,
     pub align_self: Option<AlignSelf>,
-    pub align_content: AlignContent,
     pub justify: JustifyContent,
-    pub flex_basis: Length,
-    pub aspect_ratio: Option<f32>,
-    pub order: i32,
     pub gap: f32,
     pub column_gap: Option<f32>,
     pub row_gap: Option<f32>,
@@ -101,8 +114,8 @@ pub struct LayoutStyle {
 impl Default for LayoutStyle {
     fn default() -> Self {
         Self {
-            width: Length::Auto,
-            height: Length::Auto,
+            width: Extent::AUTO,
+            height: Extent::AUTO,
             min_width: Length::Auto,
             min_height: Length::Auto,
             max_width: Length::Auto,
@@ -113,11 +126,7 @@ impl Default for LayoutStyle {
             wrap: false,
             align: AlignItems::STRETCH,
             align_self: None,
-            align_content: AlignContent::START,
             justify: JustifyContent::START,
-            flex_basis: Length::Auto,
-            aspect_ratio: None,
-            order: 0,
             gap: 0.0,
             column_gap: None,
             row_gap: None,
@@ -265,18 +274,18 @@ pub const fn auto() -> Length {
 }
 
 #[must_use]
-pub const fn min_content() -> Length {
-    Length::MinContent
+pub const fn min_content() -> Extent {
+    Extent::MinContent
 }
 
 #[must_use]
-pub const fn max_content() -> Length {
-    Length::MaxContent
+pub const fn max_content() -> Extent {
+    Extent::MaxContent
 }
 
 #[must_use]
-pub const fn fit_content() -> Length {
-    Length::FitContent
+pub const fn fit_content() -> Extent {
+    Extent::FitContent
 }
 
 pub const fn px_only(len: Length) -> f32 {
@@ -285,7 +294,7 @@ pub const fn px_only(len: Length) -> f32 {
         Length::Pct(_) => {
             panic!("Style::padding/margin/radius accept px() only; Pct has no referent here")
         }
-        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent => {
+        Length::Auto => {
             panic!("Style::padding/margin/radius accept px() only; Auto has no meaning here")
         }
     }
@@ -339,8 +348,8 @@ impl Default for Typography {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Style {
     quad_pulse: Option<Option<aqua_core::scene::QuadPulse>>,
-    width: Option<Length>,
-    height: Option<Length>,
+    width: Option<Extent>,
+    height: Option<Extent>,
     min_width: Option<Length>,
     min_height: Option<Length>,
     max_width: Option<Length>,
@@ -351,11 +360,7 @@ pub struct Style {
     flex_wrap: Option<bool>,
     align: Option<AlignItems>,
     align_self: Option<Option<AlignSelf>>,
-    align_content: Option<AlignContent>,
     justify: Option<JustifyContent>,
-    flex_basis: Option<Length>,
-    aspect_ratio: Option<Option<f32>>,
-    order: Option<i32>,
     gap: Option<f32>,
     column_gap: Option<Option<f32>>,
     row_gap: Option<Option<f32>>,
@@ -411,11 +416,7 @@ impl Style {
             flex_wrap: None,
             align: None,
             align_self: None,
-            align_content: None,
             justify: None,
-            flex_basis: None,
-            aspect_ratio: None,
-            order: None,
             gap: None,
             column_gap: None,
             row_gap: None,
@@ -470,11 +471,7 @@ impl Style {
             && self.flex_wrap.is_none()
             && self.align.is_none()
             && self.align_self.is_none()
-            && self.align_content.is_none()
             && self.justify.is_none()
-            && self.flex_basis.is_none()
-            && self.aspect_ratio.is_none()
-            && self.order.is_none()
             && self.gap.is_none()
             && self.column_gap.is_none()
             && self.row_gap.is_none()
@@ -515,12 +512,24 @@ impl Style {
 
     #[must_use]
     pub const fn width(mut self, w: Length) -> Self {
+        self.width = Some(Extent::Length(w));
+        self
+    }
+
+    #[must_use]
+    pub const fn width_extent(mut self, w: Extent) -> Self {
         self.width = Some(w);
         self
     }
 
     #[must_use]
     pub const fn height(mut self, h: Length) -> Self {
+        self.height = Some(Extent::Length(h));
+        self
+    }
+
+    #[must_use]
+    pub const fn height_extent(mut self, h: Extent) -> Self {
         self.height = Some(h);
         self
     }
@@ -606,36 +615,6 @@ impl Style {
     #[must_use]
     pub const fn justify(mut self, justify: JustifyContent) -> Self {
         self.justify = Some(justify);
-        self
-    }
-
-    #[must_use]
-    pub const fn align_content(mut self, align: AlignContent) -> Self {
-        self.align_content = Some(align);
-        self
-    }
-
-    #[must_use]
-    pub const fn flex_basis(mut self, basis: Length) -> Self {
-        self.flex_basis = Some(basis);
-        self
-    }
-
-    #[must_use]
-    pub const fn aspect_ratio(mut self, width_over_height: f32) -> Self {
-        self.aspect_ratio = Some(Some(width_over_height));
-        self
-    }
-
-    #[must_use]
-    pub const fn clear_aspect_ratio(mut self) -> Self {
-        self.aspect_ratio = Some(None);
-        self
-    }
-
-    #[must_use]
-    pub const fn order(mut self, order: i32) -> Self {
-        self.order = Some(order);
         self
     }
 
@@ -1122,11 +1101,7 @@ impl Style {
         take!(flex_wrap);
         take!(align);
         take!(align_self);
-        take!(align_content);
         take!(justify);
-        take!(flex_basis);
-        take!(aspect_ratio);
-        take!(order);
         take!(gap);
         take!(column_gap);
         take!(row_gap);
@@ -1228,20 +1203,8 @@ impl Style {
         if let Some(v) = self.align_self {
             layout.align_self = v;
         }
-        if let Some(v) = self.align_content {
-            layout.align_content = v;
-        }
         if let Some(v) = self.justify {
             layout.justify = v;
-        }
-        if let Some(v) = self.flex_basis {
-            layout.flex_basis = v;
-        }
-        if let Some(v) = self.aspect_ratio {
-            layout.aspect_ratio = v;
-        }
-        if let Some(v) = self.order {
-            layout.order = v;
         }
         if let Some(v) = self.gap {
             layout.gap = v;
@@ -1393,6 +1356,12 @@ impl Style {
     }
 }
 
+impl<T: Into<Length>> From<T> for Extent {
+    fn from(value: T) -> Self {
+        Self::Length(value.into())
+    }
+}
+
 impl From<i32> for Length {
     fn from(v: i32) -> Self {
         Length::Px(v as f32)
@@ -1459,7 +1428,7 @@ mod tests {
     #[test]
     fn px_only_rejects_pct_and_auto() {
         let before = Style::new().width(px(1.0)).resolve_layout();
-        assert_eq!(before.width, Length::Px(1.0));
+        assert_eq!(before.width, Extent::Length(Length::Px(1.0)));
     }
 
     #[test]
@@ -1507,7 +1476,7 @@ mod tests {
         assert!(Style::new().is_empty());
         assert_eq!(Style::new(), Style::default());
         let mut layout = LayoutStyle {
-            width: Length::Px(33.0),
+            width: Extent::Length(Length::Px(33.0)),
             ..Default::default()
         };
         let mut paint = Paint {
@@ -1515,7 +1484,7 @@ mod tests {
             ..Default::default()
         };
         Style::new().apply_to(&mut layout, &mut paint);
-        assert_eq!(layout.width, Length::Px(33.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(33.0)));
         assert_eq!(paint.radius, 7.0);
     }
 
@@ -1543,8 +1512,8 @@ mod tests {
             .clip(true);
         assert!(!S.is_empty());
         let layout = S.resolve_layout();
-        assert_eq!(layout.width, Length::Px(120.0));
-        assert_eq!(layout.height, Length::Px(80.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(120.0)));
+        assert_eq!(layout.height, Extent::Length(Length::Px(80.0)));
         assert_eq!(layout.padding, Insets::uniform(8.0));
         let paint = S.resolve_paint();
         assert_eq!(paint.radius, 6.0);
@@ -1567,8 +1536,8 @@ mod tests {
             .font_size(14.0)
             .text_wrap(true);
         let layout = s.resolve_layout();
-        assert_eq!(layout.width, Length::Px(120.0));
-        assert_eq!(layout.height, Length::Pct(50.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(120.0)));
+        assert_eq!(layout.height, Extent::Length(Length::Pct(50.0)));
         assert_eq!(layout.padding, Insets::uniform(8.0));
         let paint = s.resolve_paint();
         assert_eq!(paint.radius, 6.0);
@@ -1591,7 +1560,7 @@ mod tests {
         let over = Style::new().gap(16.0).text_color(Oklch::BLACK);
         let composed = Style::compose(&[base, over]);
         let layout = composed.resolve_layout();
-        assert_eq!(layout.width, Length::Px(100.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(100.0)));
         assert_eq!(layout.gap, 16.0);
         assert_eq!(composed.resolve_paint().fill, Some(Oklch::WHITE));
         assert_eq!(composed.text_color_opt(), Some(Oklch::BLACK));

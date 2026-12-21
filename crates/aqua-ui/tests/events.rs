@@ -7,8 +7,8 @@ use aqua_ui::tree::{BoxContent, NodeKind, NodeSpec, ScrollContent, UiTree};
 
 fn bounds(width: f32, height: f32) -> LayoutStyle {
     LayoutStyle {
-        width: Length::Px(width),
-        height: Length::Px(height),
+        width: aqua_ui::style::Extent::Length(Length::Px(width)),
+        height: aqua_ui::style::Extent::Length(Length::Px(height)),
         flex_shrink: 0.0,
         ..Default::default()
     }

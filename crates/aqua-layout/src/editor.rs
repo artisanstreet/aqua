@@ -1,6 +1,6 @@
 use aqua_core::{Insets, Point, Rect, Size};
 
-use aqua_style::{Absolute, LayoutStyle, Length};
+use aqua_style::{Absolute, Extent, LayoutStyle, Length};
 
 pub fn round_half_toward_zero(value: f32) -> f32 {
     (value.abs() - 0.5).ceil().copysign(value)
@@ -71,6 +71,13 @@ fn length(value: Length, scale_factor: f32) -> Length {
     }
 }
 
+fn extent(value: Extent, scale_factor: f32) -> Extent {
+    match value {
+        Extent::Length(value) => Extent::Length(length(value, scale_factor)),
+        value => value,
+    }
+}
+
 fn insets(value: Insets, scale_factor: f32) -> Insets {
     Insets {
         left: round_to_device_pixel(value.left, scale_factor),
@@ -82,13 +89,12 @@ fn insets(value: Insets, scale_factor: f32) -> Insets {
 
 pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
     let mut scaled = style.clone();
-    scaled.width = length(style.width, scale_factor);
-    scaled.height = length(style.height, scale_factor);
+    scaled.width = extent(style.width, scale_factor);
+    scaled.height = extent(style.height, scale_factor);
     scaled.min_width = length(style.min_width, scale_factor);
     scaled.min_height = length(style.min_height, scale_factor);
     scaled.max_width = length(style.max_width, scale_factor);
     scaled.max_height = length(style.max_height, scale_factor);
-    scaled.flex_basis = length(style.flex_basis, scale_factor);
     scaled.gap = round_to_device_pixel(style.gap, scale_factor);
     scaled.column_gap = style
         .column_gap
@@ -98,11 +104,11 @@ pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
         .map(|v| round_to_device_pixel(v, scale_factor));
     scaled.margin = insets(style.margin, scale_factor);
     scaled.padding = insets(style.padding, scale_factor);
-    if style.width == Length::Auto {
+    if style.width == Extent::AUTO {
         (scaled.padding.left, scaled.padding.right) =
             snap_absolute_pair(style.padding.left, style.padding.right, scale_factor);
     }
-    if style.height == Length::Auto {
+    if style.height == Extent::AUTO {
         (scaled.padding.top, scaled.padding.bottom) =
             snap_absolute_pair(style.padding.top, style.padding.bottom, scale_factor);
     }

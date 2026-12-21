@@ -748,8 +748,8 @@ fn source_selection_does_not_copy_behind_a_new_modal() {
             content: NodeSpec::new(
                 NodeKind::Box(BoxContent::default()),
                 LayoutStyle {
-                    width: Length::Px(200.0),
-                    height: Length::Px(100.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
                     ..LayoutStyle::default()
                 },
             ),
@@ -867,8 +867,8 @@ fn modal_without_autofocus_blocks_background_editing_keys_and_ime() {
             content: NodeSpec::new(
                 NodeKind::Box(BoxContent::default()),
                 LayoutStyle {
-                    width: Length::Px(200.0),
-                    height: Length::Px(100.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
                     ..LayoutStyle::default()
                 },
             ),

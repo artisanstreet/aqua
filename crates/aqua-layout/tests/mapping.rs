@@ -1,6 +1,6 @@
 use aqua_core::Insets;
 use aqua_layout::mapping::{dimension, to_taffy};
-use aqua_style::{px, Axis, LayoutStyle, Length, Style};
+use aqua_style::{px, Axis, Extent, LayoutStyle, Length, Style};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{Dimension, Display, FlexDirection};
 
@@ -9,7 +9,7 @@ fn flex_row_maps_to_taffy() {
     let style = LayoutStyle {
         axis: Axis::Row,
         gap: 8.0,
-        width: Length::Px(100.0),
+        width: Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
     let mapped = to_taffy(&style);
@@ -57,20 +57,6 @@ struct Laid {
 }
 
 impl Laid {
-    fn new(parent: &LayoutStyle, children: &[LayoutStyle]) -> Self {
-        let mut tree: taffy::TaffyTree<f32> = taffy::TaffyTree::new();
-        let children: Vec<_> = children
-            .iter()
-            .map(|style| tree.new_leaf(to_taffy(style)).unwrap())
-            .collect();
-        let root = tree.new_with_children(to_taffy(parent), &children).unwrap();
-        Self {
-            tree,
-            root,
-            children,
-        }
-    }
-
     fn with_text(parent: &LayoutStyle, children: &[(LayoutStyle, f32)]) -> Self {
         let mut tree: taffy::TaffyTree<f32> = taffy::TaffyTree::new();
         let children: Vec<_> = children
@@ -136,133 +122,77 @@ impl Laid {
     }
 }
 
-fn block(width: f32, height: f32) -> LayoutStyle {
-    LayoutStyle {
-        width: Length::Px(width),
-        height: Length::Px(height),
-        flex_shrink: 0.0,
-        ..Default::default()
-    }
-}
-
-#[test]
-fn order_rearranges_flex_items_without_reordering_children() {
-    let ordered = |order: i32| LayoutStyle {
-        order,
-        ..block(10.0, 10.0)
-    };
-    let laid = Laid::new(
-        &LayoutStyle::default(),
-        &[ordered(2), ordered(-1), ordered(0)],
-    )
-    .compute(100.0, 100.0);
-    assert_eq!(laid.rect(0).0, 20.0);
-    assert_eq!(laid.rect(1).0, 0.0);
-    assert_eq!(laid.rect(2).0, 10.0);
-}
-
-#[test]
-fn order_rearranges_grid_auto_placement() {
-    let grid = LayoutStyle {
-        grid_columns: Some(vec![Length::Px(30.0), Length::Px(30.0)]),
-        ..Default::default()
-    };
-    let ordered = |order: i32| LayoutStyle {
-        order,
-        height: Length::Px(10.0),
-        ..Default::default()
-    };
-    let laid = Laid::new(&grid, &[ordered(1), ordered(0), ordered(0)]).compute(100.0, 100.0);
-    assert_eq!((laid.rect(1).0, laid.rect(1).1), (0.0, 0.0));
-    assert_eq!((laid.rect(2).0, laid.rect(2).1), (30.0, 0.0));
-    assert_eq!((laid.rect(0).0, laid.rect(0).1), (0.0, 10.0));
-}
-
-#[test]
-fn aspect_ratio_derives_the_missing_dimension() {
-    let laid = Laid::new(
-        &LayoutStyle {
-            align: taffy::style::AlignItems::START,
-            ..Default::default()
-        },
-        &[LayoutStyle {
-            width: Length::Px(120.0),
-            aspect_ratio: Some(3.0),
-            ..Default::default()
-        }],
-    )
-    .compute(400.0, 400.0);
-    assert_eq!(laid.rect(0).3, 40.0);
-}
-
-#[test]
-fn flex_basis_sets_the_starting_size_before_free_space_is_shared() {
-    let item = |basis: f32| LayoutStyle {
-        flex_basis: Length::Px(basis),
-        flex_grow: 1.0,
-        height: Length::Px(10.0),
-        ..Default::default()
-    };
-    let laid = Laid::new(
-        &LayoutStyle {
-            width: Length::Px(100.0),
-            ..Default::default()
-        },
-        &[item(40.0), item(0.0)],
-    )
-    .compute(100.0, 100.0);
-    assert_eq!(laid.rect(0).2, 70.0);
-    assert_eq!(laid.rect(1).2, 30.0);
-}
-
-#[test]
-fn align_content_distributes_wrapped_lines() {
-    let wrapping = |align_content| LayoutStyle {
-        width: Length::Px(100.0),
-        height: Length::Px(100.0),
-        wrap: true,
-        align_content,
-        ..Default::default()
-    };
-    let items = [block(60.0, 10.0), block(60.0, 10.0)];
-    let start =
-        Laid::new(&wrapping(taffy::style::AlignContent::START), &items).compute(100.0, 100.0);
-    assert_eq!(start.rect(1).1, 10.0);
-    let center =
-        Laid::new(&wrapping(taffy::style::AlignContent::CENTER), &items).compute(100.0, 100.0);
-    assert_eq!(center.rect(0).1, 40.0);
-    assert_eq!(center.rect(1).1, 50.0);
-    let between = Laid::new(&wrapping(taffy::style::AlignContent::SPACE_BETWEEN), &items)
-        .compute(100.0, 100.0);
-    assert_eq!(between.rect(1).1, 90.0);
-}
-
 #[test]
 fn content_size_keywords_size_items_from_their_content() {
     let column = LayoutStyle {
         axis: Axis::Column,
-        width: Length::Px(100.0),
+        width: Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
-    let text = |width: Length| LayoutStyle {
+    let text = |width: Extent| LayoutStyle {
         width,
         ..Default::default()
     };
     let laid = Laid::with_text(
         &column,
         &[
-            (text(Length::Auto), 4.0),
-            (text(Length::MinContent), 4.0),
-            (text(Length::MaxContent), 4.0),
-            (text(Length::FitContent), 4.0),
-            (text(Length::FitContent), 20.0),
+            (text(Extent::AUTO), 4.0),
+            (text(Extent::MinContent), 4.0),
+            (text(Extent::MaxContent), 4.0),
+            (text(Extent::FitContent), 4.0),
+            (text(Extent::FitContent), 20.0),
         ],
     )
     .compute(100.0, 400.0);
     assert_eq!(laid.rect(0).2, 100.0);
-    assert_eq!(laid.rect(1).2, 10.0);
-    assert_eq!(laid.rect(2).2, 40.0);
+    assert_eq!((laid.rect(1).2, laid.rect(1).3), (10.0, 40.0));
+    assert_eq!((laid.rect(2).2, laid.rect(2).3), (40.0, 10.0));
     assert_eq!(laid.rect(3).2, 40.0);
     assert_eq!(laid.rect(4).2, 100.0);
     assert_eq!(laid.rect(4).3, 20.0);
+}
+
+#[test]
+fn content_width_keywords_are_clamped_before_the_height_is_measured() {
+    let laid = Laid::with_text(
+        &LayoutStyle {
+            axis: Axis::Column,
+            width: Extent::Length(Length::Px(100.0)),
+            ..Default::default()
+        },
+        &[(
+            LayoutStyle {
+                width: Extent::MaxContent,
+                max_width: Length::Px(20.0),
+                ..Default::default()
+            },
+            4.0,
+        )],
+    )
+    .compute(100.0, 400.0);
+    assert_eq!((laid.rect(0).2, laid.rect(0).3), (20.0, 20.0));
+}
+
+#[test]
+fn content_width_keywords_size_grid_rows_from_the_wrapped_text() {
+    let laid = Laid::with_text(
+        &LayoutStyle {
+            width: Extent::Length(Length::Px(100.0)),
+            grid_columns: Some(vec![Length::Px(100.0)]),
+            ..Default::default()
+        },
+        &[
+            (
+                LayoutStyle {
+                    width: Extent::MinContent,
+                    ..Default::default()
+                },
+                4.0,
+            ),
+            (LayoutStyle::default(), 1.0),
+        ],
+    )
+    .compute(100.0, 400.0);
+    assert_eq!((laid.rect(0).2, laid.rect(0).3), (10.0, 40.0));
+    assert_eq!(laid.rect(1).1, 40.0);
 }

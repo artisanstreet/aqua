@@ -1,13 +1,17 @@
 use aqua_core::Insets;
-use aqua_style::{Axis, LayoutStyle, Length};
+use aqua_style::{Axis, Extent, LayoutStyle, Length};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{
-    Dimension, Display, FlexDirection, FlexWrap, LengthPercentage, LengthPercentageAuto,
-    MaxTrackSizingFunction, MinTrackSizingFunction, Position,
+    AlignContent, Dimension, Display, FlexDirection, FlexWrap, LengthPercentage,
+    LengthPercentageAuto, MaxTrackSizingFunction, MinTrackSizingFunction, Position,
 };
 
-fn length(value: f32) -> LengthPercentage {
-    LengthPercentage::length(value)
+fn length(value: Length) -> LengthPercentage {
+    match value {
+        Length::Px(v) => LengthPercentage::length(v),
+        Length::Pct(p) => LengthPercentage::percent(p / 100.0),
+        Length::Auto => LengthPercentage::length(0.0),
+    }
 }
 
 pub fn dimension(value: Length) -> Dimension {
@@ -15,19 +19,23 @@ pub fn dimension(value: Length) -> Dimension {
         Length::Px(v) => Dimension::length(v),
         Length::Pct(p) => Dimension::percent(p / 100.0),
         Length::Auto => Dimension::AUTO,
-        Length::MinContent => Dimension::min_content(),
-        Length::MaxContent => Dimension::max_content(),
-        Length::FitContent => Dimension::fit_content(),
     }
 }
 
-fn bound(value: Length) -> LengthPercentageAuto {
+pub fn extent(value: Extent) -> Dimension {
+    match value {
+        Extent::Length(length) => dimension(length),
+        Extent::MinContent => Dimension::min_content(),
+        Extent::MaxContent => Dimension::max_content(),
+        Extent::FitContent => Dimension::fit_content(),
+    }
+}
+
+fn auto_length(value: Length) -> LengthPercentageAuto {
     match value {
         Length::Px(v) => LengthPercentageAuto::length(v),
         Length::Pct(p) => LengthPercentageAuto::percent(p / 100.0),
-        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent => {
-            LengthPercentageAuto::AUTO
-        }
+        Length::Auto => LengthPercentageAuto::AUTO,
     }
 }
 
@@ -45,18 +53,6 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
                 MaxTrackSizingFunction::percent(p / 100.0),
             ),
             Length::Auto => (MinTrackSizingFunction::AUTO, MaxTrackSizingFunction::AUTO),
-            Length::MinContent => (
-                MinTrackSizingFunction::min_content(),
-                MaxTrackSizingFunction::min_content(),
-            ),
-            Length::MaxContent => (
-                MinTrackSizingFunction::max_content(),
-                MaxTrackSizingFunction::max_content(),
-            ),
-            Length::FitContent => (
-                MinTrackSizingFunction::AUTO,
-                MaxTrackSizingFunction::fit_content_percent(1.0),
-            ),
         };
         GridTemplateComponent::Single(TrackSizingFunction { min, max })
     };
@@ -89,20 +85,17 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
     taffy::Style {
         display,
         size: taffy::geometry::Size {
-            width: dimension(s.width),
-            height: dimension(s.height),
+            width: extent(s.width),
+            height: extent(s.height),
         },
         min_size: taffy::geometry::Size {
-            width: bound(s.min_width),
-            height: bound(s.min_height),
+            width: auto_length(s.min_width),
+            height: auto_length(s.min_height),
         },
         max_size: taffy::geometry::Size {
-            width: bound(s.max_width),
-            height: bound(s.max_height),
+            width: auto_length(s.max_width),
+            height: auto_length(s.max_height),
         },
-        aspect_ratio: s.aspect_ratio,
-        order: s.order,
-        flex_basis: dimension(s.flex_basis),
         flex_grow: s.flex_grow,
         flex_shrink: s.flex_shrink,
         flex_direction: match s.axis {
@@ -116,11 +109,11 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
         },
         align_items: s.align,
         align_self: s.align_self,
-        align_content: s.align_content,
+        align_content: AlignContent::START,
         justify_content: s.justify,
         gap: taffy::geometry::Size {
-            width: length(s.column_gap.unwrap_or(s.gap)),
-            height: length(s.row_gap.unwrap_or(s.gap)),
+            width: length(Length::Px(s.column_gap.unwrap_or(s.gap))),
+            height: length(Length::Px(s.row_gap.unwrap_or(s.gap))),
         },
         padding: rect(s.padding),
         margin: taffy::geometry::Rect {

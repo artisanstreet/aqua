@@ -24,6 +24,22 @@ fn clipboard_replaces_formats_and_clears_all_content() {
 }
 
 #[test]
+fn html_carries_its_plain_text_until_other_content_replaces_it() {
+    let mut clipboard = MemoryClipboard::new();
+    clipboard
+        .set_html("<b>bold</b>".into(), "bold".into())
+        .unwrap();
+    assert_eq!(
+        clipboard.get_html().unwrap().as_deref(),
+        Some("<b>bold</b>")
+    );
+    assert_eq!(clipboard.get_text().unwrap().as_deref(), Some("bold"));
+    clipboard.set_text("plain".into()).unwrap();
+    assert_eq!(clipboard.get_html().unwrap(), None);
+    assert_eq!(clipboard.get_text().unwrap().as_deref(), Some("plain"));
+}
+
+#[test]
 fn clipboard_image_rejects_invalid_dimensions_and_byte_lengths() {
     for (width, height, bytes) in [
         (0, 1, 0),

@@ -7,3 +7,31 @@ mod switches;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[path = "web/viewport.rs"]
 mod viewport;
+#[path = "../src/web/picker.rs"]
+mod picker;
+#[path = "../src/web/uri_list.rs"]
+mod uri_list;
+#[test]
+fn file_filters_become_the_extensions_the_browser_offers() {
+    assert_eq!(
+        picker::accepted(["PNG", ".jpg", " gif ", "png", ""]),
+        [".png", ".jpg", ".gif"]
+    );
+    assert!(picker::accepted(["txt", "*"]).is_empty());
+}
+
+#[test]
+fn files_of_a_picked_folder_are_named_relative_to_it() {
+    assert_eq!(
+        picker::split_root("photos/2026/summer/a b.png"),
+        ("photos", "2026/summer/a b.png")
+    );
+}
+
+#[test]
+fn a_dropped_link_list_keeps_its_addresses_and_loses_its_comments() {
+    assert_eq!(
+        uri_list::urls("# Aqua\r\nhttps://a.example/x#top\r\n\r\nhttps://b.example/\r\n"),
+        ["https://a.example/x#top", "https://b.example/"]
+    );
+}

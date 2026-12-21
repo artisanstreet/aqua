@@ -37,12 +37,6 @@ pub struct BrowserApp<A: Application> {
     observer: Option<Observer>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct ObservedBox {
-    css: LogicalSize,
-    device: Option<Extent>,
-}
-
 type Animation = Closure<dyn FnMut(f64)>;
 
 struct State<A> {
@@ -52,7 +46,7 @@ struct State<A> {
     app: A,
     id: AquaWindowId,
     viewport: Viewport,
-    observed: Option<ObservedBox>,
+    device_box: Option<Extent>,
     max_extent: u32,
     surface: Rc<Surface>,
     callback: Option<Animation>,
@@ -63,31 +57,30 @@ struct State<A> {
 fn measure_canvas(
     browser: &Window,
     canvas: &HtmlCanvasElement,
-    observed: Option<ObservedBox>,
+    device: Option<Extent>,
     max_extent: u32,
 ) -> Viewport {
-    let observed = observed.unwrap_or_else(|| {
-        let rect = canvas.get_bounding_client_rect();
-        ObservedBox {
-            css: LogicalSize::new(rect.width(), rect.height()),
-            device: None,
-        }
-    });
+    let rect = canvas.get_bounding_client_rect();
     let pinch = browser
         .visual_viewport()
         .map_or(1.0, |visual| visual.scale());
     Viewport::fit(Measurement {
-        css: observed.css,
+        css: LogicalSize::new(rect.width(), rect.height()),
         ratio: browser.device_pixel_ratio(),
         pinch,
-        device: observed.device,
+        device,
         max_extent,
     })
 }
 
 impl<A: Application> State<A> {
     fn remeasure(&mut self) {
-        let next = measure_canvas(&self.browser, &self.canvas, self.observed, self.max_extent);
+        let next = measure_canvas(
+            &self.browser,
+            &self.canvas,
+            self.device_box,
+            self.max_extent,
+        );
         self.resize(next);
     }
 
@@ -191,7 +184,7 @@ impl<A: Application + 'static> BrowserApp<A> {
             app,
             id,
             viewport,
-            observed: None,
+            device_box: None,
             max_extent,
             surface,
             callback: None,
@@ -334,7 +327,7 @@ impl PreparedCanvas {
             app,
             id,
             viewport,
-            observed: None,
+            device_box: None,
             max_extent,
             surface,
             callback: None,
@@ -393,9 +386,8 @@ struct Observer {
     _callback: Closure<dyn FnMut(js_sys::Array)>,
 }
 
-fn observed_box(entry: &ResizeObserverEntry) -> ObservedBox {
-    let rect = entry.content_rect();
-    let device = js_sys::Reflect::get(entry, &JsValue::from_str("devicePixelContentBoxSize"))
+fn device_box(entry: &ResizeObserverEntry) -> Option<Extent> {
+    js_sys::Reflect::get(entry, &JsValue::from_str("devicePixelContentBoxSize"))
         .ok()
         .filter(|sizes| !sizes.is_undefined())
         .map(|sizes| js_sys::Array::from(&sizes))
@@ -405,11 +397,7 @@ fn observed_box(entry: &ResizeObserverEntry) -> ObservedBox {
                 size.inline_size().round() as u32,
                 size.block_size().round() as u32,
             )
-        });
-    ObservedBox {
-        css: LogicalSize::new(rect.width(), rect.height()),
-        device,
-    }
+        })
 }
 
 fn device_pixel_boxes() -> bool {
@@ -435,8 +423,12 @@ impl Observer {
                     .find_map(|entry| entry.dyn_into::<ResizeObserverEntry>().ok())
                     .expect("invariant: a resize observation carries the canvas entry");
                 let mut state = state.borrow_mut();
-                state.observed = Some(observed_box(&entry));
+                let shown = state.viewport;
+                state.device_box = device_box(&entry);
                 state.remeasure();
+                if state.viewport != shown {
+                    state.tick();
+                }
             });
         let observer = ResizeObserver::new(callback.as_ref().unchecked_ref())?;
         let canvas = state.borrow().canvas.clone();

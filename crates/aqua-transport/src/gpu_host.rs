@@ -170,6 +170,16 @@ pub struct GpuRenderHost<B: GpuBackend<Error = GpuError>, L: Lowering, C: Clock>
     layers: Option<Vec<crate::MotionLayer>>,
 }
 
+fn release<B: GpuBackend<Error = GpuError>>(
+    backend: &mut B,
+    surface: SurfaceId,
+) -> Result<(), GpuError> {
+    match backend.destroy_surface(surface) {
+        Ok(()) | Err(GpuError::UnknownSurface(_)) | Err(GpuError::Unsupported(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn extent_of(size: Size, scale: f32) -> Extent {
     let px = |logical: f32| (logical * scale).round().max(1.0) as u32;
     Extent {
@@ -292,10 +302,11 @@ where
                 self.slot_acquired = false;
                 match self.backend.resize_surface(live.surface, extent) {
                     Ok(()) => {}
-                    Err(_) => {
-                        let _ = self.backend.destroy_surface(live.surface);
+                    Err(GpuError::Unsupported(_)) => {
+                        release(&mut self.backend, live.surface)?;
                         live.surface = self.backend.create_surface(self.config.target(extent))?;
                     }
+                    Err(error) => return Err(error),
                 }
                 live.extent = extent;
                 Ok(live.surface)
@@ -318,20 +329,18 @@ where
         Ok(())
     }
 
-    fn recover(&mut self) -> Option<Feedback> {
+    fn recover(&mut self) -> Result<Feedback, GpuError> {
         self.retained.clear();
-        match self.backend.recover() {
-            Ok(report) => {
-                self.lost = false;
-                self.slot_acquired = false;
-                if report.rebuilt_surfaces == 0 {
-                    self.live = None;
-                }
-                self.lowering.device_recovered();
-                Some(Feedback::DeviceRecovered)
-            }
-            Err(_) => None,
+        let report = self.backend.recover()?;
+        self.lost = false;
+        self.slot_acquired = false;
+        if report.rebuilt_surfaces == 0
+            && let Some(live) = self.live.take()
+        {
+            release(&mut self.backend, live.surface)?;
         }
+        self.lowering.device_recovered();
+        Ok(Feedback::DeviceRecovered)
     }
 
     pub fn retains_solid_geometry(&self, side: &RenderSide) -> bool {
@@ -581,8 +590,15 @@ where
         let mut feedback = Vec::new();
         if self.lost {
             match self.recover() {
-                Some(recovered) => feedback.push(recovered),
-                None => return feedback,
+                Ok(recovered) => feedback.push(recovered),
+                Err(error) => {
+                    self.failed += 1;
+                    let detail = format!("recover the GPU device: {error}");
+                    self.last_error = Some(detail.clone());
+                    self.publish(side, None, Some(detail));
+                    feedback.push(Feedback::DeviceLost);
+                    return feedback;
+                }
             }
         }
         let Some(outcome) = self.render(side).transpose() else {

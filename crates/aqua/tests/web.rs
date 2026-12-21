@@ -62,6 +62,22 @@ fn a_fractional_canvas_without_a_device_box_keeps_the_host_extent_in_step() {
 }
 
 #[test]
+fn browser_zoom_that_keeps_the_device_box_changes_the_logical_size() {
+    let device = Some(Extent::new(2000, 1000));
+    let before = Viewport::fit(Measurement {
+        device,
+        ..measured(LogicalSize::new(1600.0, 800.0), 1.25)
+    });
+    let zoomed = Viewport::fit(Measurement {
+        device,
+        ..measured(LogicalSize::new(1333.3333740234375, 666.6666870117188), 1.5)
+    });
+    assert_eq!(before.physical, zoomed.physical);
+    assert_eq!(zoomed.scale, 1.5);
+    assert!((zoomed.logical.width - 1333.33).abs() < 0.01);
+}
+
+#[test]
 fn a_stale_device_box_from_before_a_zoom_change_is_ignored() {
     let viewport = Viewport::fit(Measurement {
         device: Some(Extent::new(2000, 1000)),
@@ -71,7 +87,7 @@ fn a_stale_device_box_from_before_a_zoom_change_is_ignored() {
 }
 
 #[test]
-fn the_software_canvas_renders_at_the_full_device_density() {
+fn a_three_x_display_renders_at_its_full_density() {
     let viewport = Viewport::fit(measured(LogicalSize::new(390.0, 844.0), 3.0));
     assert_eq!(viewport.scale, 3.0);
     assert_eq!(viewport.physical, Extent::new(1170, 2532));

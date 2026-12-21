@@ -11,15 +11,19 @@ mod portal;
 
 #[cfg(target_os = "linux")]
 mod wayland {
+    use std::cell::Cell;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+    use std::rc::Rc;
     use std::sync::mpsc::{channel, Receiver};
     use std::time::{Duration, Instant};
 
     use aqua::config::{AquaConfig, Titlebar};
+    use aqua::platform::instance::{self, Claim};
     use aqua::runtime::{AppCtx, Application};
     use aqua::{px, AppId, Aqua, Context, IntoView};
     use aqua_core::InputEvent;
@@ -44,6 +48,7 @@ mod wayland {
     const APP_ID: &str = "org.aqua.HostWayland";
     const RECORDER_ID: &str = "org.aqua.HostWayland.Recorder";
     const SERVICES_ID: &str = "org.aqua.HostWayland.Services";
+    const LINKS_ID: &str = "org.aqua.HostWayland.Links";
     const HOVER_ID: &str = "org.aqua.HostWayland.Hover";
     const OPENED_URL: &str = "https://example.com/aqua?from=host-wayland";
     const CHOSEN: &str = "/tmp/aqua-host-wayland-chosen.txt";
@@ -76,6 +81,7 @@ mod wayland {
         match std::env::var(CHILD).as_deref() {
             Ok("recorder") => recorder(),
             Ok("services") => services(),
+            Ok("links") => links(),
             Ok("hover") => hover(),
             Ok(_) => child(),
             Err(_) => parent(),
@@ -161,6 +167,72 @@ mod wayland {
         if let Err(error) = result {
             eprintln!("host_wayland: the recorder failed: {error}");
             std::process::exit(1);
+        }
+    }
+
+    #[derive(Default)]
+    struct Links(Rc<Cell<Option<AquaWindowId>>>);
+
+    impl Application for Links {
+        fn on_start(&mut self, _ctx: &mut AppCtx, id: AquaWindowId) {
+            self.0.set(Some(id));
+        }
+
+        fn on_window_event(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &WindowEvent) {}
+
+        fn on_input(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &InputEvent) {}
+
+        fn on_open_url(&mut self, ctx: &mut AppCtx, id: AquaWindowId, url: &str) {
+            assert_eq!(self.0.get(), Some(id));
+            report(url);
+            if url == "artisan://desktop" {
+                ctx.quit();
+            }
+        }
+
+        fn build_scene(
+            &mut self,
+            _window: &ObservedWindowState,
+            _now: AquaInstant,
+        ) -> Option<AquaInstant> {
+            None
+        }
+    }
+
+    fn links() {
+        let app = Links::default();
+        let target = app.0.clone();
+        let id = AppId::new(LINKS_ID).unwrap();
+        let claim = instance::claim(
+            &id,
+            ["artisan://secondary".into()],
+            Box::new(move |launch| {
+                let window = target
+                    .get()
+                    .expect("on_start precedes the first launch callback");
+                instance::activate(window, &launch).unwrap();
+                for arg in launch.arguments() {
+                    instance::open_url(window, arg.into_string().unwrap());
+                }
+            }),
+        )
+        .unwrap();
+        match claim {
+            Claim::Done => report("forwarded"),
+            Claim::First(_owner) => {
+                let queued = instance::claim(
+                    &id,
+                    ["artisan://queued".into()],
+                    Box::new(|_| panic!("the second claim cannot take over")),
+                )
+                .unwrap();
+                assert!(matches!(queued, Claim::Done));
+                let config = AquaConfig {
+                    app_id: Some(id),
+                    ..AquaConfig::default()
+                };
+                Aqua::new(config).unwrap().run(app).unwrap();
+            }
         }
     }
 
@@ -969,6 +1041,46 @@ mod wayland {
         );
     }
 
+    fn links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window(
+        desktop: &Desktop,
+    ) {
+        let (mut app, lines) = desktop.spawn_reporting("links", "the link receiver");
+        lines.expect("the launch queued during startup", |line| {
+            line == "artisan://queued"
+        });
+        let window = desktop.mapped(LINKS_ID, 1)[0].0;
+        let (mut second, other) = desktop.spawn_reporting("links", "the second instance");
+        other.expect("the second process handing over its launch", |line| {
+            line == "forwarded"
+        });
+        assert!(second.exit().success());
+        lines.expect("the link forwarded by the second process", |line| {
+            line == "artisan://secondary"
+        });
+        assert_eq!(desktop.views(LINKS_ID)[0].0, window);
+        let client = zbus::block_on(
+            zbus::connection::Builder::address(desktop.bus.address())
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        zbus::block_on(client.call_method(
+            Some(LINKS_ID),
+            "/org/aqua/HostWayland/Links",
+            Some("org.freedesktop.Application"),
+            "Open",
+            &(
+                vec!["artisan://desktop"],
+                HashMap::<&str, Variant<'_>>::new(),
+            ),
+        ))
+        .unwrap();
+        lines.expect("the link opened by the desktop", |line| {
+            line == "artisan://desktop"
+        });
+        assert!(app.exit().success());
+    }
+
     fn exported_handle(parent: &str) -> &str {
         parent
             .strip_prefix("wayland:")
@@ -1190,6 +1302,10 @@ mod wayland {
             return;
         };
         let cases: &[Case] = &[
+            (
+                "links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window",
+                links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window,
+            ),
             (
                 "a_real_app_types_composes_copies_pastes_and_is_read_by_a_screen_reader",
                 a_real_app_types_composes_copies_pastes_and_is_read_by_a_screen_reader,

@@ -349,6 +349,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "SurfaceGeometry",
             "SurfaceLease",
             "now",
+            "open_url",
             "pump_sent_messages",
             "quit",
             "run",
@@ -551,6 +552,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-portal",
         &[
+            "instance",
             "notifications",
             "open",
             "prefs",

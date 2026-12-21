@@ -76,7 +76,7 @@ pub use clock::from_monotonic;
 #[cfg(target_os = "linux")]
 pub use lease::{FrameWait, Presented, SurfaceGeometry, SurfaceLease};
 #[cfg(target_os = "linux")]
-pub use looping::{now, pump_sent_messages, quit, run, schedule, set_waitables, Waker};
+pub use looping::{now, open_url, pump_sent_messages, quit, run, schedule, set_waitables, Waker};
 #[cfg(target_os = "linux")]
 pub use output::Monitor;
 #[cfg(target_os = "linux")]

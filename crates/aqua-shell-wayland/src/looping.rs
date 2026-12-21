@@ -106,6 +106,11 @@ pub(crate) fn emit(id: WindowId, event: ShellEvent) {
     LOOP.with_borrow_mut(|state| state.queue.push_back(Queued::Window(id, event)));
 }
 
+pub fn open_url(window: WindowId, url: String) {
+    emit(window, ShellEvent::OpenUrl(url));
+    Waker::new().wake();
+}
+
 const PUMP_SPACING: Duration = Duration::from_micros(300);
 
 pub fn pump_sent_messages(_location: &'static std::panic::Location<'static>) {
@@ -443,7 +448,9 @@ pub fn run<H: Handler>(mut handler: H) -> Result<(), ShellError> {
     if wake_fd().is_none() {
         return Err(wayland("eventfd", "the waker could not be created"));
     }
-    drain_wake();
+    if drain_wake() {
+        wake_turn();
+    }
     wake_trace::enable_from_env();
     let mut timer = Timer::new()?;
     loop {

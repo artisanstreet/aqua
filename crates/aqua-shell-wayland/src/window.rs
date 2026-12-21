@@ -41,6 +41,20 @@ fn executable_stem() -> String {
 static TOPMOST_LOGGED: Once = Once::new();
 static POSITION_LOGGED: Once = Once::new();
 
+fn startup_token() -> Option<String> {
+    static SPENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    std::env::var_os("XDG_ACTIVATION_TOKEN")
+        .and_then(|value| match value.into_string() {
+            Ok(token) => Some(token),
+            Err(_) => {
+                eprintln!("aqua: XDG_ACTIVATION_TOKEN is not valid UTF-8");
+                None
+            }
+        })
+        .filter(|token| !token.is_empty())
+        .filter(|_| !SPENT.swap(true, std::sync::atomic::Ordering::Relaxed))
+}
+
 fn rounded(logical: (f64, f64)) -> (i32, i32) {
     (
         logical.0.round().max(1.0) as i32,
@@ -212,6 +226,10 @@ impl Window {
             }
         }
         Ok(window)
+    }
+
+    pub fn find(id: WindowId) -> Option<Window> {
+        state::window(id, |window| Window { id: window.id })
     }
 
     pub fn id(self) -> WindowId {
@@ -509,6 +527,10 @@ impl Window {
 
     pub fn show(self) -> Result<(), ShellError> {
         state::with(|shell| toplevel::map(shell, self.id));
+        if let Some(token) = startup_token() {
+            self.activate_with_token(&token)
+                .unwrap_or_else(|error| eprintln!("aqua: the launch's activation token: {error}"));
+        }
         crate::looping::wait_until(CONFIGURE_LIMIT, "xdg_surface.configure", || {
             state::window(self.id, |window| window.role.configured())
         })

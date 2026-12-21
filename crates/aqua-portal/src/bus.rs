@@ -209,14 +209,18 @@ impl Endpoint {
         })
     }
 
-    async fn establish(&self) {
+    async fn fresh_connection(&self) -> Result<Connection, PortalError> {
         let label = self.target.label();
-        let built = match &self.target {
+        match &self.target {
             Target::Session => build_connection(&label, zbus::connection::Builder::session()).await,
             Target::Address(address) => {
                 build_connection(&label, zbus::connection::Builder::address(address.as_str())).await
             }
-        };
+        }
+    }
+
+    async fn establish(&self) {
+        let built = self.fresh_connection().await;
         let waiters = {
             let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
             let next = match &built {
@@ -306,6 +310,10 @@ impl Bus {
 
     pub(crate) async fn connection(&self) -> Result<Connection, PortalError> {
         self.endpoint.connect().await
+    }
+
+    pub(crate) async fn dedicated_connection(&self) -> Result<Connection, PortalError> {
+        self.endpoint.fresh_connection().await
     }
 
     pub(crate) async fn call_on<B, R>(

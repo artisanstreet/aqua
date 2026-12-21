@@ -418,6 +418,29 @@ fn field_state(runtime: &Runtime, node: aqua_core::NodeId) -> (String, bool) {
 }
 
 #[test]
+fn changing_only_the_purpose_resets_the_input_method_before_the_next_edit() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let node = runtime.tree().focused().unwrap();
+    runtime
+        .tree_mut()
+        .edit_text(node, |text| text.purpose = aqua_core::TextPurpose::Password);
+    let update = runtime.step(RuntimeInput::Tick(Instant::ZERO));
+    let [ImeCommand::Enable(document)] = update.ime.as_slice() else {
+        panic!("switching to a password starts a fresh input context");
+    };
+    assert_eq!(document.text, "••");
+    assert_eq!(
+        runtime.reconvert_selection(),
+        Err(ImeRequestError::SecureInput)
+    );
+    composing(&mut runtime, "ka");
+    assert_eq!(field_state(&runtime, node), ("ab".into(), false));
+}
+
+#[test]
 fn moving_focus_to_another_field_commits_the_composition_where_it_was_typed() {
     let mut runtime = mounted_pair();
     runtime.step(resized_input());

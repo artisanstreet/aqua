@@ -316,6 +316,12 @@ impl Session {
                 false => self.phase = Phase::Waiting(document),
             },
             (ImeCommand::Update(document), Phase::Waiting(waiting)) => *waiting = document,
+            (ImeCommand::Update(document), Phase::Active(active))
+                if concealed(&active.document) != concealed(&document) =>
+            {
+                let guard = active.composing.take().map_or(Guard::Open, Guard::Echo);
+                self.reset(document, guard, link);
+            }
             (ImeCommand::Update(document), Phase::Active(_)) => {
                 let state = self.outgoing(&document);
                 let Phase::Active(active) = &mut self.phase else {

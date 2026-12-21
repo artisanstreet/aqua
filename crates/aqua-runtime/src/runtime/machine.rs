@@ -19,12 +19,20 @@ use super::{emit_scene_diff, Runtime};
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ImeProbe {
     node: NodeId,
+    traits: ImeTraits,
     revision: u64,
     anchor: usize,
     caret: usize,
     composing: bool,
     area: Option<Rect>,
     layout: Option<LayoutKey>,
+}
+
+impl ImeProbe {
+    fn same_field(self, previous: Self) -> bool {
+        let secure = |traits: ImeTraits| traits.purpose == aqua_core::TextPurpose::Password;
+        self.node == previous.node && secure(self.traits) == secure(previous.traits)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +60,7 @@ enum CompositionEnd {
 pub enum ImeRequestError {
     NoTextInput,
     NoComposition,
+    SecureInput,
 }
 
 impl std::fmt::Display for ImeRequestError {
@@ -61,6 +70,7 @@ impl std::fmt::Display for ImeRequestError {
                 write!(f, "no focused text field holds the input method")
             }
             ImeRequestError::NoComposition => write!(f, "the focused text field is not composing"),
+            ImeRequestError::SecureInput => write!(f, "password text cannot be reconverted"),
         }
     }
 }
@@ -602,6 +612,7 @@ impl Runtime {
         let selection = editor.selection();
         Some(ImeProbe {
             node,
+            traits: self.ime_traits(node),
             revision: editor.revision(),
             anchor: selection.anchor,
             caret: selection.caret,
@@ -734,6 +745,9 @@ impl Runtime {
 
     pub fn reconvert_selection(&mut self) -> Result<(), ImeRequestError> {
         match self.bridge.ime {
+            ImeState::On(probe) if probe.traits.purpose == aqua_core::TextPurpose::Password => {
+                Err(ImeRequestError::SecureInput)
+            }
             ImeState::On(_) => {
                 self.bridge.ime_requests.push(ImeCommand::Reconvert);
                 Ok(())
@@ -759,7 +773,7 @@ impl Runtime {
             return;
         };
         match probe {
-            Some(probe) if probe.node == previous.node => {
+            Some(probe) if probe.same_field(previous) => {
                 if previous.composing && !probe.composing && ended == CompositionEnd::Unreported {
                     out.ime.push(ImeCommand::CancelComposition);
                 }
@@ -793,7 +807,7 @@ impl Runtime {
             (ImeState::On(previous), Some(probe)) => {
                 self.ime_document(probe.area).map(|document| {
                     self.bridge.ime = ImeState::On(probe);
-                    match previous.node == probe.node {
+                    match probe.same_field(previous) {
                         true => ImeCommand::Update(document),
                         false => ImeCommand::Enable(document),
                     }

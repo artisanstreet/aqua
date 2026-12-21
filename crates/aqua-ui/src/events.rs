@@ -415,8 +415,10 @@ fn concealed(text: &str) -> String {
 }
 
 fn focused_password(tree: &UiTree, id: NodeId) -> bool {
-    tree.get(id)
-        .is_some_and(|record| matches!(&record.kind, NodeKind::Text(text) if text.password))
+    tree.get(id).is_some_and(|record| {
+        matches!(&record.kind, NodeKind::Text(text)
+            if text.password || text.purpose == aqua_core::TextPurpose::Password)
+    })
 }
 
 pub fn ime_surroundings(tree: &UiTree) -> Option<ImeSurroundings> {
@@ -442,7 +444,7 @@ pub fn ime_surroundings(tree: &UiTree) -> Option<ImeSurroundings> {
         node,
         window_start: byte_to_utf16(text, window_start),
         total_len,
-        text: match content.password {
+        text: match focused_password(tree, node) {
             true => concealed(window),
             false => window.to_owned(),
         },

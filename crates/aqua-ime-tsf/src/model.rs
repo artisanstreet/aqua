@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect, TextPurpose};
 use aqua_protocol::{ImeBounds, ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Utf16Range};
 use std::ops::Range;
 
@@ -117,7 +117,10 @@ impl Model {
     fn load(&mut self, document: &ImeDocument) {
         self.window_start = document.window_start;
         self.total_len = document.total_len;
-        self.view = document.text.encode_utf16().collect();
+        self.view = match document.traits.purpose {
+            TextPurpose::Password => vec!['•' as u16; document.text.encode_utf16().count()],
+            _ => document.text.encode_utf16().collect(),
+        };
         let end = self.window_start + to_u32(self.view.len());
         self.total_len = self.total_len.max(end);
         self.selection = Selection {
@@ -249,7 +252,15 @@ impl Model {
         let inserted = to_u32(text.len());
         let removed = end - start;
         let at_selection = start == self.selection.start && end == self.selection.end;
-        self.view.splice(local, text.iter().copied());
+        match self.traits.purpose {
+            TextPurpose::Password => {
+                self.view
+                    .splice(local, std::iter::repeat_n('•' as u16, text.len()));
+            }
+            _ => {
+                self.view.splice(local, text.iter().copied());
+            }
+        }
         self.total_len = self.total_len - removed + inserted;
         let change = TextChange {
             start,
@@ -327,9 +338,12 @@ impl Model {
         Ok((change.start, change.new_end, change))
     }
 
-    pub fn start_composition(&mut self, range: Option<Range<u32>>) {
+    pub fn start_composition(&mut self, range: Option<Range<u32>>) -> bool {
+        if self.traits.purpose == TextPurpose::Password {
+            return false;
+        }
         if self.composition.is_some() {
-            return;
+            return true;
         }
         let range = range.unwrap_or(self.selection.start..self.selection.start);
         let retracted = match self.last_edit.take() {
@@ -356,6 +370,7 @@ impl Model {
         if retracted.is_some() {
             self.publish_marked();
         }
+        true
     }
 
     pub fn update_composition(&mut self, range: Range<u32>) {
@@ -507,6 +522,9 @@ impl Model {
         let area = area_of(document);
         let layout = area != self.area || document.geometry != self.geometry;
         let traits = document.traits != self.traits;
+        if self.composition.is_some() && document.traits.purpose == TextPurpose::Password {
+            self.abandon_composition(self.event_mark());
+        }
         if self.composition.is_some() {
             self.area = area;
             self.geometry = document.geometry.clone();

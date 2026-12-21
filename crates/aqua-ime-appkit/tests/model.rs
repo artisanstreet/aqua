@@ -370,6 +370,26 @@ fn password(text: &str) -> ImeDocument {
 }
 
 #[test]
+fn password_edits_are_masked_before_the_runtime_syncs_the_next_document() {
+    let mut session = enabled("hello", range(5, 5));
+    session.set_marked_text("ka", range(2, 2), None);
+    drained(&mut session);
+    let effects = session
+        .command(ImeCommand::Update(password("a🔑")))
+        .unwrap();
+    assert!(effects.contains(&Effect::Discard));
+    session.set_marked_text("bad", range(3, 3), None);
+    assert_eq!(session.marked_range(), None);
+    assert!(drained(&mut session).is_empty());
+    assert_eq!(session.insert_text("b😀", None), Inserted::Typed);
+    assert_eq!(
+        session.attributed_substring(range(0, 6)),
+        Some(("••••••".into(), range(0, 6)))
+    );
+    assert_eq!(session.selected_range(), Some(range(6, 6)));
+}
+
+#[test]
 fn secure_input_is_held_exactly_while_a_password_field_is_focused() {
     let mut session = enabled("ab", range(2, 2));
     let into_password = session

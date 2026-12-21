@@ -167,12 +167,17 @@ fn in_window(document: &ImeDocument, range: Utf16Range) -> Option<Utf16Range> {
 }
 
 fn replaced(document: &mut ImeDocument, range: Utf16Range, text: &str) {
+    let inserted = utf16_len(text);
     if let Some(local) = in_window(document, range) {
         let start = byte_at_utf16(&document.text, local.start);
         let end = byte_at_utf16(&document.text, local.end);
-        document.text.replace_range(start..end, text);
+        match document.traits.purpose {
+            TextPurpose::Password => document
+                .text
+                .replace_range(start..end, &"•".repeat(inserted as usize)),
+            _ => document.text.replace_range(start..end, text),
+        }
     }
-    let inserted = utf16_len(text);
     document.total_len = document.total_len.saturating_sub(range.len()) + inserted;
     let caret = range.start + inserted;
     document.selection = Utf16Range::new(caret, caret);
@@ -284,8 +289,22 @@ impl Session {
             .is_some_and(|document| document.traits.purpose == TextPurpose::Password)
     }
 
-    pub fn command(&mut self, command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
+    pub fn command(&mut self, mut command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
         let secure = self.secure();
+        if let ImeCommand::Enable(document) | ImeCommand::Update(document) = &mut command
+            && document.traits.purpose == TextPurpose::Password
+        {
+            document.text = "•".repeat(document.text.encode_utf16().count());
+        }
+        let command = match command {
+            ImeCommand::Update(document)
+                if self.is_active()
+                    && secure != (document.traits.purpose == TextPurpose::Password) =>
+            {
+                ImeCommand::Enable(document)
+            }
+            command => command,
+        };
         let mut effects = self.transition(command)?;
         match (secure, self.secure()) {
             (false, true) => effects.push(Effect::Secure(true)),
@@ -424,6 +443,9 @@ impl Session {
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     ) {
+        if self.secure() {
+            return;
+        }
         let MarkedText { text, clauses } = marked.into();
         self.with_active((), |session, active| {
             let length = utf16_len(&text);

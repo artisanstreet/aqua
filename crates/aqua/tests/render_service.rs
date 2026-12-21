@@ -229,6 +229,30 @@ fn unchanged_maintenance_returns_to_sleep_without_repainting() {
 }
 
 #[test]
+fn batched_scenes_advance_the_same_presentation_fence_as_direct_updates() {
+    let service = RenderService::new().unwrap();
+    let probe = Arc::new(Probe::default());
+    let mut link = settled_link(&service, &probe);
+    let first = link.submitted();
+    link.push_scene(&mut scene_with("#336699"));
+    let diff = aqua_runtime::emit_scene_diff(&mut scene_with("#993366"));
+    link.push_commands([
+        aqua_protocol::RenderCommand::Viewport {
+            size: Size::new(102.0, 100.0),
+            scale: 1.0,
+        },
+        aqua_protocol::RenderCommand::Scene(diff),
+    ]);
+    let expected = first + 2;
+    assert_eq!(link.submitted(), expected);
+    let deadline = WallInstant::now() + Duration::from_secs(5);
+    while link.stats().scenes_presented.load(Relaxed) < expected {
+        let remaining = deadline.saturating_duration_since(WallInstant::now());
+        assert!(!remaining.is_zero() && link.wait_event(remaining).is_some());
+    }
+}
+
+#[test]
 fn completion_and_unchanged_commands_do_not_consume_another_frame_slot() {
     let service = RenderService::new().unwrap();
     let probe = Arc::new(Probe::default());

@@ -89,3 +89,5 @@ mod ime;
 
 #[path = "web/insets.rs"]
 mod insets;
+#[path = "web/notifications/active.rs"]
+mod active;

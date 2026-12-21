@@ -18,6 +18,7 @@ mod text_attributes;
 mod util;
 
 pub use accesskit_consumer::FullNodeId;
+pub use accesskit_navigation::{Cell, Table};
 pub use atspi_common::{
     CoordType, Granularity, InterfaceSet, Layer, RelationType, Role, ScrollType, State, StateSet,
 };

@@ -546,6 +546,12 @@ impl NodeWrapper<'_> {
         if self.supports_selection() {
             interfaces.insert(Interface::Selection);
         }
+        if accesskit_navigation::dimensions(*self.0).is_some() {
+            interfaces.insert(Interface::Table);
+        }
+        if accesskit_navigation::position(*self.0).is_some() {
+            interfaces.insert(Interface::TableCell);
+        }
         if self.supports_text() {
             interfaces.insert(Interface::Text);
         }
@@ -1120,6 +1126,20 @@ impl PlatformNode {
         self.resolve(|node| {
             let wrapper = NodeWrapper(&node);
             Ok(wrapper.interfaces())
+        })
+    }
+
+    pub fn table(&self) -> Result<crate::Table> {
+        self.resolve(|node| crate::Table::read(node).ok_or(Error::UnsupportedInterface))
+    }
+
+    pub fn containing_table(&self) -> Result<(crate::Table, crate::Cell)> {
+        self.resolve(|node| {
+            let table = accesskit_navigation::container(node)
+                .and_then(crate::Table::read)
+                .ok_or(Error::UnsupportedInterface)?;
+            let cell = table.cell(node.id()).ok_or(Error::IndexOutOfRange)?;
+            Ok((table, cell))
         })
     }
 

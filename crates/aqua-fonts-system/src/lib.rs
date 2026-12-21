@@ -188,6 +188,8 @@ pub enum FontPreloadError {
 }
 
 pub struct FontDatabase {
+    #[cfg(target_os = "linux")]
+    fontconfig_error: Option<FontconfigError>,
     #[cfg(windows)]
     direct_write_error: Option<DirectWriteError>,
     records: Vec<Record>,
@@ -367,6 +369,8 @@ fn locate<'a>(in_file: &[&'a FaceInfo], face: &discovery::FaceRef) -> Option<&'a
 impl FontDatabase {
     pub fn empty() -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            fontconfig_error: None,
             #[cfg(windows)]
             direct_write_error: None,
             records: Vec::new(),
@@ -407,27 +411,37 @@ impl FontDatabase {
 
     pub fn merge_system(&mut self, discovered: Self) {
         if self.records.is_empty() {
-            *self = discovered;
-            return;
-        }
-        let existing = self.records.len();
-        for record in discovered.records {
-            if let Source::File(path) = &record.info.source
-                && self
-                    .path_records
-                    .get(path)
-                    .and_then(|faces| faces.first())
-                    .is_some_and(|first| *first < existing)
-            {
-                continue;
+            self.records = discovered.records;
+            self.path_records = discovered.path_records;
+        } else {
+            let existing = self.records.len();
+            for record in discovered.records {
+                if let Source::File(path) = &record.info.source
+                    && self
+                        .path_records
+                        .get(path)
+                        .and_then(|faces| faces.first())
+                        .is_some_and(|first| *first < existing)
+                {
+                    continue;
+                }
+                self.push_record(record);
             }
-            self.push_record(record);
         }
         self.configured = discovered.configured;
+        #[cfg(target_os = "linux")]
+        if let Some(error) = discovered.fontconfig_error {
+            self.fontconfig_error = Some(error);
+        }
         #[cfg(windows)]
         if let Some(error) = discovered.direct_write_error {
             self.direct_write_error = Some(error);
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_fontconfig_error(&mut self) -> Option<FontconfigError> {
+        self.fontconfig_error.take()
     }
 
     #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
@@ -435,7 +449,13 @@ impl FontDatabase {
         #[cfg(target_vendor = "apple")]
         let paths = coretext::family_files(family);
         #[cfg(target_os = "linux")]
-        let paths = fontconfig::family_files(family);
+        let paths = match fontconfig::family_files(family) {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.fontconfig_error = Some(error);
+                return false;
+            }
+        };
         #[cfg(windows)]
         let paths = match dwrite::family_files(family) {
             Ok(files) => files,
@@ -466,7 +486,13 @@ impl FontDatabase {
         #[cfg(target_vendor = "apple")]
         let faces = coretext::generic_lead_faces(generic);
         #[cfg(target_os = "linux")]
-        let faces = fontconfig::generic_lead_faces(generic);
+        let faces = match fontconfig::generic_lead_faces(generic) {
+            Ok(faces) => faces,
+            Err(error) => {
+                self.fontconfig_error = Some(error);
+                return false;
+            }
+        };
         let mut loaded = false;
         for face in &faces {
             let path = face.path();
@@ -570,6 +596,10 @@ impl FontDatabase {
             return;
         }
         let found = discovery::discover();
+        #[cfg(target_os = "linux")]
+        if let Some(error) = found.fontconfig_error {
+            self.fontconfig_error = Some(error);
+        }
         #[cfg(windows)]
         if let Some(error) = found.direct_write_error {
             self.direct_write_error = Some(error);

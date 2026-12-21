@@ -1497,6 +1497,7 @@ pub struct UiTree {
     pub(crate) control_skins: HashMap<NodeId, crate::theme::Skin>,
     pub(crate) control_router: crate::controls::ControlRouter,
     pub(crate) type_ahead: crate::navigation::TypeAhead,
+    pub(crate) roving: HashMap<NodeId, NodeId>,
     pub(crate) input: crate::input::InputRouter,
     nodes: Arena<NodeRecord>,
     root: Option<NodeId>,
@@ -1654,6 +1655,7 @@ impl UiTree {
             control_skins: HashMap::default(),
             control_router: crate::controls::ControlRouter::default(),
             type_ahead: crate::navigation::TypeAhead::Idle,
+            roving: HashMap::default(),
             input: crate::input::InputRouter::default(),
             nodes: Arena::new(),
             root: None,
@@ -2015,6 +2017,11 @@ impl UiTree {
             return true;
         }
         self.focused = id;
+        if let Some(node) = id
+            && let Some(composite) = crate::navigation::roving_composite(self, node)
+        {
+            self.roving.insert(composite, node);
+        }
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.pending_keyboard_activation = None;
         self.link_focus = None;
@@ -3817,6 +3824,7 @@ impl UiTree {
         self.remove_interaction(n);
         self.control_router.remove_node(n);
         self.control_skins.remove(&n);
+        self.roving.remove(&n);
         self.cancel_input_node(n);
         self.text_index.candidates.remove(&n);
         if self.text_index.viewport.remove(&n) {

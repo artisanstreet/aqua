@@ -125,6 +125,14 @@ pub fn unmounted_row_between(
         }
     };
     let (container, index) = target?;
+    if roving_composite(tree, container).is_some()
+        || tree
+            .get(container)
+            .and_then(|record| Kind::of(record.semantics.role))
+            .is_some_and(Kind::roves)
+    {
+        return None;
+    }
     mounted_row(tree, container, index)
         .is_none()
         .then_some(RowFocus {
@@ -189,6 +197,10 @@ impl Kind {
     }
 
     const fn types_ahead(self) -> bool {
+        matches!(self, Self::ListBox | Self::Menu | Self::Tree)
+    }
+
+    const fn roves(self) -> bool {
         matches!(self, Self::ListBox | Self::Menu | Self::Tree)
     }
 }
@@ -307,6 +319,62 @@ fn command(
 fn nearest_composite(tree: &UiTree, node: NodeId) -> Option<(NodeId, Kind)> {
     ancestors(tree, node)
         .find_map(|id| Kind::of(tree.get(id)?.semantics.role).map(|kind| (id, kind)))
+}
+
+#[must_use]
+pub fn roving_composite(tree: &UiTree, node: NodeId) -> Option<NodeId> {
+    ancestors(tree, node)
+        .skip(1)
+        .find(|id| {
+            tree.get(*id)
+                .and_then(|record| Kind::of(record.semantics.role))
+                .is_some()
+        })
+        .filter(|id| {
+            tree.get(*id)
+                .and_then(|record| Kind::of(record.semantics.role))
+                .is_some_and(Kind::roves)
+        })
+}
+
+fn active_stop(tree: &UiTree, composite: NodeId, members: &[NodeId]) -> Option<NodeId> {
+    let current = |node: &NodeId| members.contains(node);
+    tree.focused()
+        .filter(current)
+        .or_else(|| tree.roving.get(&composite).copied().filter(current))
+        .or_else(|| {
+            members.iter().copied().find(|node| {
+                tree.get(*node)
+                    .is_some_and(|record| record.semantics.selected)
+            })
+        })
+        .or_else(|| members.first().copied())
+}
+
+#[must_use]
+pub fn tab_stops(tree: &UiTree, order: Vec<NodeId>) -> Vec<NodeId> {
+    let mut members: std::collections::HashMap<NodeId, Vec<NodeId>> =
+        std::collections::HashMap::new();
+    let owners: Vec<Option<NodeId>> = order
+        .iter()
+        .map(|node| {
+            let owner = roving_composite(tree, *node);
+            if let Some(owner) = owner {
+                members.entry(owner).or_default().push(*node);
+            }
+            owner
+        })
+        .collect();
+    let stops: std::collections::HashMap<NodeId, Option<NodeId>> = members
+        .iter()
+        .map(|(owner, members)| (*owner, active_stop(tree, *owner, members)))
+        .collect();
+    order
+        .into_iter()
+        .zip(owners)
+        .filter(|(node, owner)| owner.is_none_or(|owner| stops.get(&owner) == Some(&Some(*node))))
+        .map(|(node, _)| node)
+        .collect()
 }
 
 #[must_use]

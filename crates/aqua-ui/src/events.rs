@@ -199,7 +199,7 @@ fn focus_position(tree: &UiTree, order: &[NodeId]) -> Option<usize> {
 
 #[must_use]
 pub fn tab_target(tree: &UiTree, reverse: bool) -> Option<NodeId> {
-    let order = focusable_nodes(tree);
+    let order = crate::navigation::tab_stops(tree, focusable_nodes(tree));
     let last = order.len().checked_sub(1)?;
     let index = match (focus_position(tree, &order), reverse) {
         (None, false) => 0,

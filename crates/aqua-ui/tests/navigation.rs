@@ -312,3 +312,71 @@ fn a_list_laid_out_in_a_row_moves_with_left_and_right() {
     assert!(!rig.arrow(NamedKey::Down));
     assert_eq!(rig.focused(), "two");
 }
+
+fn tab(rig: &mut Rig, reverse: bool) {
+    let modifiers = match reverse {
+        true => Modifiers::SHIFT,
+        false => Modifiers::NONE,
+    };
+    rig.press(Key::Named(NamedKey::Tab), modifiers);
+}
+
+fn between_buttons(list: Element) -> Element {
+    Container::new()
+        .style(Style::new().axis(Axis::Column))
+        .child(item("before", Role::Button))
+        .child(list)
+        .child(item("after", Role::Button))
+        .build()
+}
+
+#[test]
+fn a_list_box_is_one_tab_stop_that_remembers_its_last_option() {
+    let mut rig = Rig::new(between_buttons(composite(
+        Role::ListBox,
+        Role::Option,
+        &["one", "two", "three"],
+    )));
+    rig.focus("before");
+    tab(&mut rig, false);
+    assert_eq!(rig.focused(), "one");
+    rig.arrow(NamedKey::Down);
+    tab(&mut rig, false);
+    assert_eq!(rig.focused(), "after");
+    tab(&mut rig, true);
+    assert_eq!(rig.focused(), "two");
+    tab(&mut rig, true);
+    assert_eq!(rig.focused(), "before");
+}
+
+#[test]
+fn a_list_box_is_entered_at_its_selected_option() {
+    let mut rig = Rig::new(between_buttons(
+        Container::new()
+            .style(Style::new().axis(Axis::Column))
+            .child(item("one", Role::Option))
+            .child(item("two", Role::Option))
+            .child(item("three", Role::Option).aria_selected(true))
+            .build()
+            .role(Role::ListBox),
+    ));
+    rig.focus("after");
+    tab(&mut rig, true);
+    assert_eq!(rig.focused(), "three");
+}
+
+#[test]
+fn a_plain_list_keeps_a_tab_stop_on_every_control() {
+    let mut rig = Rig::new(between_buttons(composite(
+        Role::List,
+        Role::ListItem,
+        &["one", "two"],
+    )));
+    rig.focus("before");
+    tab(&mut rig, false);
+    assert_eq!(rig.focused(), "one");
+    tab(&mut rig, false);
+    assert_eq!(rig.focused(), "two");
+    tab(&mut rig, false);
+    assert_eq!(rig.focused(), "after");
+}

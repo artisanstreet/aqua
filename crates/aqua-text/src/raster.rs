@@ -5,6 +5,8 @@ use skrifa::raw::types::BoundingBox;
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Command, Mask, Origin, Point, Stroke, Transform, Vector};
 
+#[cfg(target_os = "linux")]
+pub use aqua_fonts_system::raster::NativeRasterError;
 pub use aqua_fonts_system::raster::{Ink, TextBlend};
 
 use aqua_protocol::prefs::{DesktopText, FontHinting, FontSmoothing, SubpixelOrder};
@@ -294,6 +296,11 @@ impl Rasterizer {
             backend: RasterBackend::Native,
             native: Some(aqua_fonts_system::raster::NativeRasterizer::new()),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_native_error(&mut self) -> Option<NativeRasterError> {
+        self.native.as_mut()?.take_error()
     }
 
     pub fn blend(&self) -> Option<TextBlend> {

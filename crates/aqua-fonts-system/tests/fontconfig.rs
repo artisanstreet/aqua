@@ -3,7 +3,9 @@ fn main() {}
 
 #[cfg(target_os = "linux")]
 fn main() {
-    use aqua_fonts_system::raster::NativeRasterizer;
+    use aqua_fonts_system::raster::{
+        Ink, NativeGlyph, NativeRasterError, NativeRasterRequest, NativeRasterizer,
+    };
     use aqua_fonts_system::testing::{FixtureFont, FontconfigFixture};
     use aqua_fonts_system::{FontDatabase, FontconfigError, Generic};
     use rustix::fs::inotify;
@@ -106,4 +108,30 @@ fn main() {
             if path == second_config && source.kind() == std::io::ErrorKind::NotFound
     ));
     println!("test missing_configuration_reports_its_path_and_io_failure ... ok");
+
+    let mut rasterizer = NativeRasterizer::new();
+    assert!(matches!(
+        rasterizer.take_error(),
+        Some(NativeRasterError::Settings(FontconfigError::Metadata { path, source }))
+            if path == second_config && source.kind() == std::io::ErrorKind::NotFound
+    ));
+    let mut fonts = FontDatabase::empty();
+    fonts.load_static(include_bytes!("fonts/spline-sans-variable.ttf"));
+    let id = fonts.faces().next().unwrap().id;
+    let face = fonts.face_bytes(id).unwrap();
+    let request = NativeRasterRequest {
+        face: &face,
+        glyph_id: 0,
+        size_px: 20.0,
+        subpixel_x: 0.0,
+        prefer_subpixel: false,
+        ink: Ink::Any,
+        variations: &[],
+    };
+    assert!(matches!(
+        rasterizer.rasterize(&request),
+        Some(NativeGlyph::Gray(_))
+    ));
+    assert!(rasterizer.take_error().is_none());
+    println!("test missing_settings_keeps_freetype_available_with_the_source_error ... ok");
 }

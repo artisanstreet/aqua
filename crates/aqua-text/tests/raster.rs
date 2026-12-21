@@ -113,3 +113,43 @@ fn bold_requests_never_lose_ink_and_fake_bold_widens_stems() {
         assert!(bold_width >= regular_width);
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn glyph_resolution_retains_a_native_error_when_later_glyphs_reach_the_atlas() {
+    use aqua_media::atlas::Slot;
+    use aqua_media::residency::{GlyphSlot, Residency, ResidencyConfig};
+    use aqua_text::raster::{NativeRasterError, RasterKey};
+    use aqua_text::residency::GlyphResolver;
+
+    let mut fonts = FontManager::new_without_system_fonts();
+    fonts.load_font_static(include_bytes!(
+        "../../aqua-fonts-system/tests/fonts/spline-sans-variable.ttf"
+    ));
+    let mut layout = TextLayout::new();
+    layout.set_text("H", &TextStyle::default());
+    let laid = layout.layout(&mut fonts);
+    let valid = place_glyph(&laid.lines[0].glyphs[0], 0.0, 20.0, true).key;
+    let invalid = RasterKey {
+        glyph_id: u16::MAX,
+        ..valid
+    };
+    let mut resolver = GlyphResolver::native();
+    let mut atlas = Residency::new(ResidencyConfig::default());
+    atlas.begin_frame();
+    let failed = resolver.resolve(&mut atlas, &mut fonts, &invalid).unwrap();
+    let recovered = resolver.resolve(&mut atlas, &mut fonts, &valid).unwrap();
+    assert!(matches!(failed, GlyphSlot::Mask(Slot::Blank { .. })));
+    assert!(matches!(
+        recovered,
+        GlyphSlot::Mask(Slot::Resident(_)) | GlyphSlot::Subpixel(Slot::Resident(_))
+    ));
+    assert!(matches!(
+        resolver.take_native_error(),
+        Some(NativeRasterError::LoadGlyph {
+            glyph: u16::MAX,
+            ..
+        })
+    ));
+    assert!(resolver.take_native_error().is_none());
+}

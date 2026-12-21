@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -141,7 +142,7 @@ enum MemoryProbe {
 
 enum Gpu {
     Promotable,
-    Exhausted { kernels: Box<Kernels> },
+    Exhausted,
 }
 
 enum Output {
@@ -156,6 +157,7 @@ enum Shown {
 
 struct Direct {
     gpu: Gpu,
+    kernels: OnceCell<Kernels>,
     frame: BgraFrame,
     output: Output,
     shown: Shown,
@@ -171,6 +173,7 @@ impl Direct {
     fn new(gpu: Gpu) -> Self {
         Self {
             gpu,
+            kernels: OnceCell::new(),
             frame: BgraFrame::default(),
             output: Output::Packed,
             shown: Shown::Nothing,
@@ -316,12 +319,19 @@ impl Direct {
         }
     }
 
-    fn present(&mut self, window: &Window, damage: Option<Vec<Rect>>) -> Result<PresentTimes, GpuError> {
+    fn present(
+        &mut self,
+        window: &Window,
+        damage: Option<Vec<Rect>>,
+    ) -> Result<PresentTimes, GpuError> {
         let extent = window.extent;
         let started = Instant::now();
         let regions = self.compose(extent, damage);
         let Shown::Frame { pixels, .. } = &self.shown else {
-            unreachable!("invariant: window {} composed a frame before presenting it", window.id.raw())
+            unreachable!(
+                "invariant: window {} composed a frame before presenting it",
+                window.id.raw()
+            )
         };
         window
             .lease
@@ -333,13 +343,25 @@ impl Direct {
         })
     }
 
+    fn may_promote(&self, extent: Extent) -> bool {
+        matches!(self.gpu, Gpu::Promotable) && (self.presenting.is_none() || !self.shows(extent))
+    }
+
+    fn incremental_present(&self) -> bool {
+        !matches!(
+            (&self.gpu, &self.output),
+            (Gpu::Promotable, Output::Reference(_))
+        )
+    }
+
     fn render(&mut self, plan: &FramePlan) -> Result<(), GpuError> {
-        match (self.frame.render(plan, &self.textures), &self.gpu) {
-            (Ok(()), _) => {
+        match self.frame.render(plan, &self.textures) {
+            Ok(()) => {
                 self.output = Output::Packed;
                 Ok(())
             }
-            (Err(GpuError::Unsupported(_)), Gpu::Exhausted { kernels }) => {
+            Err(GpuError::Unsupported(_)) if !self.may_promote(plan.extent) => {
+                let kernels = self.kernels.get_or_init(Kernels::standard);
                 let layer = Frame::new(plan, &self.textures, kernels).run()?;
                 let mut pixels = match std::mem::replace(&mut self.output, Output::Packed) {
                     Output::Reference(pixels) => pixels,
@@ -353,13 +375,14 @@ impl Direct {
                 self.output = Output::Reference(pixels);
                 Ok(())
             }
-            (Err(error), _) => Err(error),
+            Err(error) => Err(error),
         }
     }
 
     fn release(&mut self, window: &Window) {
         self.frame = BgraFrame::default();
         self.output = Output::Packed;
+        self.presenting = None;
         self.shown = Shown::Nothing;
         window.lease.trim_buffers();
     }
@@ -407,7 +430,10 @@ impl Drop for Vulkan {
         if let Some(surface) = self.surface.take()
             && let Err(error) = self.handle.destroy_surface(surface)
         {
-            eprintln!("aqua: destroying the Vulkan surface {} failed: {error}", surface.0);
+            eprintln!(
+                "aqua: destroying the Vulkan surface {} failed: {error}",
+                surface.0
+            );
         }
     }
 }
@@ -482,7 +508,7 @@ impl WindowDevice {
         match &mut self.renderer {
             Renderer::Vulkan(gpu) => render(gpu),
             Renderer::Direct(direct) => {
-                if let Gpu::Exhausted { .. } = direct.gpu {
+                if let Gpu::Exhausted = direct.gpu {
                     return Err(GpuError::Unsupported(
                         "Vulkan after every adapter was lost repeatedly",
                     ));
@@ -497,7 +523,7 @@ impl WindowDevice {
 
     pub(super) fn incremental_present(&self) -> bool {
         match &self.renderer {
-            Renderer::Direct(_) => true,
+            Renderer::Direct(direct) => direct.incremental_present(),
             Renderer::Vulkan(gpu) => gpu.handle.incremental_present(),
         }
     }
@@ -582,7 +608,12 @@ impl GpuBackend for WindowDevice {
         if let Renderer::Direct(direct) = &mut self.renderer {
             let supported = batch.textures.iter().all(|upload| match upload.op {
                 TextureOp::Create { format, .. } => {
-                    matches!(format, TextureFormat::R8Unorm | TextureFormat::Rgba8Unorm)
+                    matches!(
+                        format,
+                        TextureFormat::R8Unorm
+                            | TextureFormat::Rgba8Unorm
+                            | TextureFormat::Rgba32Float
+                    )
                 }
                 _ => true,
             });
@@ -606,7 +637,9 @@ impl GpuBackend for WindowDevice {
             let started = Instant::now();
             match direct.render(plan) {
                 Ok(()) => return Ok(FrameReport::from_plan(plan, started.elapsed())),
-                Err(GpuError::Unsupported(_)) => direct.presenting = None,
+                Err(GpuError::Unsupported(_)) if direct.may_promote(extent) => {
+                    direct.presenting = None
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -637,9 +670,7 @@ impl GpuBackend for WindowDevice {
                 direct.presenting = None;
                 direct.present(&self.window, Some(damage.to_vec()))
             }
-            Renderer::Vulkan(gpu) => gpu
-                .handle
-                .present_with_damage(gpu.surface()?, hint, damage),
+            Renderer::Vulkan(gpu) => gpu.handle.present_with_damage(gpu.surface()?, hint, damage),
         }
     }
 
@@ -656,14 +687,14 @@ impl GpuBackend for WindowDevice {
             }
             Renderer::Vulkan(gpu) => match gpu.handle.recover() {
                 Ok(report) => Ok(report),
-                Err(error) if gpu.handle.adapters_exhausted() && self.window.lease.supports_shm() => {
+                Err(error)
+                    if gpu.handle.adapters_exhausted() && self.window.lease.supports_shm() =>
+                {
                     eprintln!(
                         "aqua: window {} draws into shared memory from now on: {error}",
                         self.window.id.raw()
                     );
-                    self.renderer = Renderer::Direct(Box::new(Direct::new(Gpu::Exhausted {
-                        kernels: Box::new(Kernels::standard()),
-                    })));
+                    self.renderer = Renderer::Direct(Box::new(Direct::new(Gpu::Exhausted)));
                     self.window.recovery.textures_lost();
                     Ok(rebuilt)
                 }

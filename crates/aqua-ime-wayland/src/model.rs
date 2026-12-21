@@ -121,11 +121,16 @@ pub struct CaretBox {
 }
 
 pub fn caret_box(document: &ImeDocument) -> Option<CaretBox> {
-    let rect: Rect = document
-        .geometry
-        .range_bounds(document.selection)
-        .map(|bounds| bounds.rect)
-        .unwrap_or(document.area);
+    let rect: Rect = match document.area {
+        rect if rect.h > 0.0
+            && [rect.x, rect.y, rect.w, rect.h]
+                .iter()
+                .all(|v| v.is_finite()) =>
+        {
+            rect
+        }
+        _ => document.geometry.range_bounds(document.selection)?.rect,
+    };
     let (x, y) = (rect.x.floor(), rect.y.floor());
     let finite = [rect.x, rect.y, rect.w, rect.h]
         .iter()

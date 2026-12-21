@@ -72,7 +72,7 @@ impl<'a> HitShape<'a> {
         let paint = record.paint();
         let corners = paint
             .corners
-            .unwrap_or_else(|| aqua_core::CornerRadii::uniform(paint.radius))
+            .unwrap_or_else(|| aqua_core::CornerRadii::uniform(paint.radius.resolve(size)))
             .clamp_to(Rect::from_edges(0.0, 0.0, size.w, size.h));
         match (&paint.clip_path, clips) {
             (Some(path), true) => Self::Path(size, path),

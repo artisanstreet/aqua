@@ -178,6 +178,7 @@ harness = false
 
 [[test]]
 name = "drop"
+harness = false
 
 [[test]]
 name = "prefs"

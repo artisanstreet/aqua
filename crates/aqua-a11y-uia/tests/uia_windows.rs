@@ -26,12 +26,12 @@ use windows::Win32::UI::Accessibility::{
     TextPatternRangeEndpoint_Start, TextUnit_Character, ToggleState_Off, ToggleState_On,
     TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
     UIA_LevelPropertyId, UIA_RangeValuePatternId, UIA_TextControlTypeId, UIA_TextPatternId,
-    UIA_TogglePatternId, UIA_ValuePatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId, UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_WNDPROC, MSG, SW_SHOWNA, WINDOW_EX_STYLE,
-    WM_APP, WNDPROC, WS_POPUP,
+    SendMessageTimeoutW, SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_WNDPROC, MSG,
+    SMTO_ABORTIFHUNG, SW_SHOWNA, WINDOW_EX_STYLE, WM_APP, WM_GETOBJECT, WNDPROC, WS_POPUP,
 };
 
 thread_local! {
@@ -217,10 +217,13 @@ fn spawn_host() -> Host {
                 },
             }
         }
-        drop(adapter);
+        assert_eq!(adapter.epoch(), 1);
+        assert_eq!(adapter.connection(), Connection::Connected);
         unsafe {
-            let _ = DestroyWindow(hwnd);
+            DestroyWindow(hwnd).expect("the routed window can be destroyed");
         }
+        assert_eq!(adapter.connection(), Connection::Dormant);
+        ROUTER.with(|slot| assert!(slot.borrow().as_ref().unwrap().retired()));
     });
     let (hwnd, initial) = ready_rx.recv().unwrap();
     Host {
@@ -294,6 +297,27 @@ fn stop(host: Host) {
         .unwrap();
     }
     host.join.join().unwrap();
+}
+
+#[test]
+fn repeated_provider_queries_share_a_session_until_the_window_is_destroyed() {
+    let host = spawn_host();
+    assert_eq!(host.initial, Connection::Dormant);
+    for _ in 0..2 {
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                HWND(host.hwnd as *mut _),
+                WM_GETOBJECT,
+                WPARAM(0),
+                LPARAM(UiaRootObjectId as isize),
+                SMTO_ABORTIFHUNG,
+                5000,
+                None,
+            )
+        };
+        assert_ne!(sent.0, 0, "the provider query returned within five seconds");
+    }
+    stop(host);
 }
 
 #[test]

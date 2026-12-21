@@ -88,6 +88,18 @@ impl RefBackend {
         &mut self.kernels
     }
 
+    pub fn pixels(&self, surface: SurfaceId) -> Result<(Extent, &Layer), GpuError> {
+        let entry = self
+            .surfaces
+            .get(&surface)
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        let pixels = entry
+            .pixels
+            .as_ref()
+            .ok_or_else(|| GpuError::DeviceFailure("surface has no executed frame".into()))?;
+        Ok((entry.extent, pixels))
+    }
+
     pub fn textures(&self) -> &Textures {
         &self.textures
     }
@@ -224,16 +236,9 @@ impl GpuBackend for RefBackend {
 
 impl GpuReadback for RefBackend {
     fn read_surface(&mut self, surface: SurfaceId) -> Result<SurfacePixels, GpuError> {
-        let entry = self
-            .surfaces
-            .get(&surface)
-            .ok_or(GpuError::UnknownSurface(surface))?;
-        let layer = entry
-            .pixels
-            .as_ref()
-            .ok_or_else(|| GpuError::DeviceFailure("surface has no executed frame".into()))?;
+        let (extent, layer) = self.pixels(surface)?;
         Ok(SurfacePixels {
-            extent: entry.extent,
+            extent,
             rgba8: to_rgba8(layer),
         })
     }

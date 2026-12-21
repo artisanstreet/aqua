@@ -7,3 +7,6 @@ description = "Aqua render graph IR: FramePlan data, validation and the paint pl
 
 [dependencies]
 aqua-core = { path = "../aqua-core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+serde = { version = "1", features = ["derive", "rc"] }

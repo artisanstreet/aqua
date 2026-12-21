@@ -1,5 +1,6 @@
 use super::Oklch;
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Srgba8(pub [u8; 4]);
 

@@ -860,13 +860,27 @@ async fn probe_refresh<A: Application + 'static>(
 }
 
 pub async fn prepare(canvas: HtmlCanvasElement) -> Result<PreparedCanvas, JsValue> {
+    prepare_canvas(canvas, None).await
+}
+
+pub async fn prepare_with_worker(
+    canvas: HtmlCanvasElement,
+    module: &web_sys::Url,
+) -> Result<PreparedCanvas, JsValue> {
+    prepare_canvas(canvas, Some(module)).await
+}
+
+async fn prepare_canvas(
+    canvas: HtmlCanvasElement,
+    module: Option<&web_sys::Url>,
+) -> Result<PreparedCanvas, JsValue> {
     install_diagnostics();
     let browser =
         web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
     canvas.set_tab_index(-1);
     canvas.set_attribute("aria-hidden", "true")?;
     let guaranteed = measure_canvas(&browser, &canvas, None, GUARANTEED_EXTENT);
-    let renderer = Renderer::prepare(&canvas, guaranteed).await?;
+    let renderer = Renderer::prepare(&canvas, guaranteed, module).await?;
     let viewport = measure_canvas(&browser, &canvas, None, renderer.max_extent());
     Ok(PreparedCanvas {
         families: fonts::permitted(&browser).await,

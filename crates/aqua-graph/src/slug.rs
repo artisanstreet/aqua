@@ -14,6 +14,7 @@ const MAX_CUBIC_PIECES: usize = 16;
 const BAND_TARGET_CURVES: usize = 4;
 const MAX_BANDS: usize = 32;
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlugShimmer {
     pub key: u64,
@@ -61,6 +62,7 @@ impl SlugShimmer {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlugInstance {
     pub origin: [f32; 2],

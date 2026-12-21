@@ -17,6 +17,7 @@ const RATIOS: [[f32; 4]; 13] = [
     [0.2031 / 4.0, -1.3864 / 4.0, 1.9851 / 4.0, -0.3501 / 4.0],
 ];
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ToneCurve {
     ratios: [f32; 4],

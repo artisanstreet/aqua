@@ -7,4 +7,7 @@ description = "Aqua shared contract types: IDs, geometry, color, events, scene d
 
 [dependencies]
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+serde = { version = "1", features = ["derive"] }
+
 [dev-dependencies]

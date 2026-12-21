@@ -1,7 +1,8 @@
+mod software;
+
 use std::sync::Arc;
 
 use aqua_core::{Oklch, Rect};
-use aqua_gpu_ref::{raster::to_straight_rgba8, RefBackend};
 use aqua_gpu_webgpu::{Submissions, WebGpu};
 use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::{
@@ -9,8 +10,9 @@ use aqua_protocol::{
     RecoveryReport, SurfaceId, SurfaceTarget, UploadBatch,
 };
 use aqua_text::{SharedFonts, SharedRuns};
-use wasm_bindgen::{Clamped, JsCast, JsValue};
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
+use software::Page;
+use wasm_bindgen::JsValue;
+use web_sys::{HtmlCanvasElement, Url};
 
 use super::{js_error, Viewport};
 use crate::render::{
@@ -21,7 +23,7 @@ use crate::render::{
 
 pub(super) enum Renderer {
     WebGpu(Box<WebGpu>, SurfaceId),
-    Software(Box<RefBackend>, SurfaceId),
+    Software(Box<Page>, SurfaceId),
 }
 
 #[derive(Clone)]
@@ -64,6 +66,7 @@ impl Renderer {
     pub(super) async fn prepare(
         canvas: &HtmlCanvasElement,
         viewport: Viewport,
+        module: Option<&Url>,
     ) -> Result<Self, JsValue> {
         match WebGpu::new(canvas.clone()).await {
             Ok(mut gpu) => {
@@ -75,32 +78,7 @@ impl Renderer {
                     &JsValue::from_str("Aqua is using software rendering"),
                     &js_error(error),
                 );
-                let context = canvas
-                    .get_context("2d")?
-                    .ok_or_else(|| JsValue::from_str("Aqua requires a WebGPU or 2D canvas"))?
-                    .dyn_into::<CanvasRenderingContext2d>()?;
-                let target = canvas.clone();
-                let mut gpu = RefBackend::new();
-                let surface = gpu
-                    .create_presented_surface(viewport.physical, move |layer| {
-                        let width = layer.width as u32;
-                        let height = layer.height as u32;
-                        if target.width() != width || target.height() != height {
-                            target.set_width(width);
-                            target.set_height(height);
-                        }
-                        let rgba = to_straight_rgba8(layer);
-                        let image = ImageData::new_with_u8_clamped_array_and_sh(
-                            Clamped(&rgba),
-                            width,
-                            height,
-                        )
-                        .map_err(canvas_error)?;
-                        context
-                            .put_image_data(&image, 0.0, 0.0)
-                            .map_err(canvas_error)
-                    })
-                    .map_err(js_error)?;
+                let (gpu, surface) = Page::open(canvas, viewport.physical, module).await?;
                 Ok(Self::Software(Box::new(gpu), surface))
             }
         }
@@ -109,14 +87,14 @@ impl Renderer {
     pub(super) fn max_extent(&self) -> u32 {
         match self {
             Self::WebGpu(gpu, _) => gpu.capabilities().max_texture_extent,
-            Self::Software(gpu, _) => gpu.capabilities().max_texture_extent,
+            Self::Software(page, _) => page.max_extent(),
         }
     }
 
     pub(super) fn completion(&self) -> Completion {
         match self {
             Self::WebGpu(gpu, _) => Completion::Tracked(gpu.submissions()),
-            Self::Software(..) => Completion::Immediate,
+            Self::Software(gpu, _) => gpu.completion(),
         }
     }
 
@@ -164,9 +142,16 @@ impl Renderer {
                 )
             }
             Self::Software(gpu, surface) => Box::new(
-                GpuFrames::new(*gpu, surface, extent, lowering, externals, stats)
-                    .on_page()
-                    .with_visibility(|_, hidden| hidden),
+                GpuFrames::new(
+                    gpu.into_backend(),
+                    surface,
+                    extent,
+                    lowering,
+                    externals,
+                    stats,
+                )
+                .on_page()
+                .with_visibility(|_, hidden| hidden),
             ),
         }
     }

@@ -13,6 +13,9 @@ use web_sys::{
 
 wasm_bindgen_test_configure!(run_in_browser);
 
+#[path = "renderer/software.rs"]
+mod software;
+
 async fn editors(parent: &Element) -> (BrowserApp<UiApp>, HtmlCanvasElement) {
     let document = parent.owner_document().unwrap();
     let canvas: HtmlCanvasElement = document

@@ -10,3 +10,6 @@ aqua-core = { path = "../aqua-core" }
 aqua-motion = { path = "../aqua-motion" }
 bitflags = "2"
 aqua-graph = { path = "../aqua-graph" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+serde = { version = "1", features = ["derive"] }

@@ -4,6 +4,8 @@ use crate::view::AquaView;
 use aqua_core::{InputEvent, Point, PointerEvent};
 use aqua_shell::input::{button, PointerButtonSource};
 use aqua_shell::ShellEvent;
+use objc2::rc::Retained;
+use objc2::Message;
 use objc2_app_kit::{NSEvent, NSEventSubtype, NSEventType, NSPointingDeviceType};
 use std::cell::Cell;
 
@@ -94,6 +96,10 @@ fn buttons_after(view: &AquaView, change: impl FnOnce(u8) -> u8) -> u8 {
     .unwrap_or(0)
 }
 
+fn keep_press(view: &AquaView, press: Option<Retained<NSEvent>>) {
+    crate::state::window(view.id(), |window| window.pointer.press = press);
+}
+
 pub(crate) fn pressed(view: &AquaView, event: &NSEvent) {
     let which = source(event);
     if which == PointerButtonSource::Left && crate::chrome::caption_press(view, event) {
@@ -101,6 +107,9 @@ pub(crate) fn pressed(view: &AquaView, event: &NSEvent) {
     }
     let (button, bit) = button(which);
     let buttons = buttons_after(view, |held| held | bit);
+    if which == PointerButtonSource::Left {
+        keep_press(view, Some(event.retain()));
+    }
     emit(
         view.id(),
         ShellEvent::Input(InputEvent::PointerDown(
@@ -111,7 +120,11 @@ pub(crate) fn pressed(view: &AquaView, event: &NSEvent) {
 }
 
 pub(crate) fn released(view: &AquaView, event: &NSEvent) {
-    let (button, bit) = button(source(event));
+    let which = source(event);
+    if which == PointerButtonSource::Left {
+        keep_press(view, None);
+    }
+    let (button, bit) = button(which);
     let held = crate::state::window(view.id(), |window| window.pointer.buttons & bit != 0)
         .unwrap_or(false);
     if !held {

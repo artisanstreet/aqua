@@ -14,6 +14,8 @@ pub mod dialogs;
 #[cfg(target_os = "macos")]
 pub mod dock;
 #[cfg(target_os = "macos")]
+pub mod drag_out;
+#[cfg(target_os = "macos")]
 pub mod icon;
 #[cfg(target_os = "macos")]
 pub mod menu;

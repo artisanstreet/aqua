@@ -90,6 +90,7 @@ pub(crate) struct Toplevel {
     pub xdg_surface: XdgSurface,
     pub toplevel: XdgToplevel,
     pub decoration: Option<ZxdgToplevelDecorationV1>,
+    pub palette: Option<crate::palette::FramePalette>,
     pub handshake: Handshake,
     pub capabilities: Option<Capabilities>,
     pending: PendingConfigure,
@@ -97,6 +98,7 @@ pub(crate) struct Toplevel {
 
 impl Drop for Toplevel {
     fn drop(&mut self) {
+        self.palette = None;
         if let Some(decoration) = self.decoration.take() {
             decoration.destroy();
         }
@@ -130,6 +132,7 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
         return;
     };
     let decoration_manager = shell.globals.decoration.clone();
+    let palette_manager = shell.globals.frame_palette.clone();
     let subsurfaces = shell.globals.subcompositor.is_some();
     let owner = shell
         .windows
@@ -161,6 +164,7 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
         decoration.set_mode(decoration::requested(&window.spec));
         decoration
     });
+    let palette = crate::palette::create(palette_manager.as_ref(), &qh, window);
     let negotiation = match decoration {
         Some(_) => Negotiation::Pending,
         None => Negotiation::Unavailable,
@@ -169,6 +173,7 @@ pub(crate) fn map(shell: &mut Shell, id: WindowId) {
         xdg_surface,
         toplevel,
         decoration,
+        palette,
         handshake: Handshake::AwaitingFirstConfigure,
         capabilities: None,
         pending: PendingConfigure::default(),

@@ -16,6 +16,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter;
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_decoration_manager_v1::ZxdgDecorationManagerV1;
 use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
+use wayland_protocols_plasma::server_decoration_palette::client::org_kde_kwin_server_decoration_palette_manager::OrgKdeKwinServerDecorationPaletteManager;
 use wayland_protocols::xdg::xdg_output::zv1::client::zxdg_output_manager_v1::ZxdgOutputManagerV1;
 
 pub(crate) static PRESENTATION_CLOCK: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -27,6 +28,7 @@ pub(crate) struct Globals {
     pub shm: Option<WlShm>,
     pub wm_base: Option<XdgWmBase>,
     pub decoration: Option<ZxdgDecorationManagerV1>,
+    pub frame_palette: Option<OrgKdeKwinServerDecorationPaletteManager>,
     pub viewporter: Option<WpViewporter>,
     pub fractional: Option<WpFractionalScaleManagerV1>,
     pub cursor_shape: Option<WpCursorShapeManagerV1>,
@@ -49,6 +51,7 @@ impl Globals {
             shm: None,
             wm_base: None,
             decoration: None,
+            frame_palette: None,
             viewporter: None,
             fractional: None,
             cursor_shape: None,
@@ -106,6 +109,9 @@ impl Shell {
             "xdg_wm_base" => globals.wm_base = Some(registry.bind(name, version.min(6), qh, ())),
             "zxdg_decoration_manager_v1" => {
                 globals.decoration = Some(registry.bind(name, 1, qh, ()));
+            }
+            "org_kde_kwin_server_decoration_palette_manager" => {
+                globals.frame_palette = Some(registry.bind(name, 1, qh, ()));
             }
             "wp_viewporter" => globals.viewporter = Some(registry.bind(name, 1, qh, ())),
             "wp_fractional_scale_manager_v1" => {

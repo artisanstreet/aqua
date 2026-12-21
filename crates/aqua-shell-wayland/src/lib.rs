@@ -45,6 +45,8 @@ mod occlusion;
 #[cfg(target_os = "linux")]
 mod output;
 #[cfg(target_os = "linux")]
+mod palette;
+#[cfg(target_os = "linux")]
 mod scale;
 #[cfg(target_os = "linux")]
 mod shm;

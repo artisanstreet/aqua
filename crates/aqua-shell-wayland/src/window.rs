@@ -286,13 +286,13 @@ impl Window {
     }
 
     pub fn set_dark(self, dark: bool) -> bool {
-        let drawn = state::window(self.id, |window| {
+        let followed = state::window(self.id, |window| {
             window.spec.dark = dark;
-            window.frame.style() == Style::Drawn
+            window.frame.style() == Style::Drawn || crate::palette::follow(window)
         })
         .unwrap_or(false);
         state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
-        drawn
+        followed
     }
 
     pub fn set_topmost(self, topmost: bool) -> Result<(), Unsupported> {

@@ -446,7 +446,7 @@ struct Walk {
     spins: Vec<Spinning>,
     collapsed: usize,
     item: (u32, u32),
-    lifted: bool,
+    placement: Option<Transform2D>,
     cull: Option<Rect>,
     clips: Vec<Rect>,
     layer: Option<LayerBuild>,
@@ -631,7 +631,7 @@ impl Walk {
             spins: Vec::new(),
             collapsed: 0,
             item: (0, 0),
-            lifted: false,
+            placement: None,
             cull: None,
             clips: context.clip.into_iter().collect(),
             layer: None,
@@ -644,7 +644,7 @@ impl Walk {
     }
 
     fn visibility_padded(&mut self, rect: Rect, pad: f32) -> Visibility {
-        if self.lifted || self.layer.is_some() || self.open.contains(&Scope::Blur) {
+        if self.placement.is_some() || self.layer.is_some() || self.open.contains(&Scope::Blur) {
             return Visibility::Shown;
         }
         let outside =
@@ -666,10 +666,14 @@ impl Walk {
             .map_or(self.surface, |clip| clip.intersect(self.surface))
     }
 
+    fn placed(&self, rect: Rect) -> Rect {
+        self.placement.map_or(rect, |lift| rect.transform(lift))
+    }
+
     fn off_surface(&self, rect: Rect) -> bool {
-        !self.lifted
-            && !self.open.contains(&Scope::Blur)
-            && outside_region(rect, self.surface, CULL_EDGE_PAD)
+        let seen = self.seen();
+        !self.open.contains(&Scope::Blur)
+            && (seen.is_empty() || outside_region(self.placed(rect), seen, CULL_EDGE_PAD))
     }
 
     fn hidden(&mut self, rect: Rect, reach: f32) -> bool {
@@ -728,6 +732,7 @@ impl Walk {
     }
 
     fn open_clip(&mut self, rect: Rect) {
+        let rect = self.placed(rect);
         let nested = self
             .clips
             .last()
@@ -1448,7 +1453,7 @@ impl Lowering {
             spins: Vec::new(),
             collapsed: 0,
             item: (0, 0),
-            lifted: false,
+            placement: None,
             clips: Vec::new(),
             cull: match (self.begun.is_some(), self.transition.is_some()) {
                 (false, false) => self.cull(),
@@ -1742,7 +1747,7 @@ impl Lowering {
     fn span_origin(&mut self, walk: &Walk, local: &Transform2D) -> Option<(f32, f32)> {
         let at = walk.at();
         let reasons = [
-            walk.lifted || walk.collapsed > 0,
+            walk.placement.is_some() || walk.collapsed > 0,
             walk.cull.is_some(),
             !walk.pulses.is_empty() || !walk.spins.is_empty(),
             !self.text.is_balanced(),
@@ -1769,7 +1774,7 @@ impl Lowering {
             && walk.pulses.is_empty()
             && walk.spins.is_empty()
             && walk.collapsed == 0
-            && !walk.lifted
+            && walk.placement.is_none()
             && walk.cull.is_none()
             && self.text.is_balanced()
             && self.transition.is_none()
@@ -2307,10 +2312,11 @@ impl Lowering {
                 let lift = Transform2D::scale(1.0 / walk.base.scale(), 1.0 / walk.base.scale())
                     .then(current.0);
                 let saved = std::mem::take(&mut walk.transforms);
-                let lifted = std::mem::replace(&mut walk.lifted, true);
+                let placement = walk.placement;
+                walk.placement = Some(placement.map_or(lift, |outer| lift.then(outer)));
                 let start = walk.out.len();
                 self.emit_item(item, walk);
-                walk.lifted = lifted;
+                walk.placement = placement;
                 walk.transforms = saved;
                 if scope_kind(item) == ScopeKind::Leaf && needs_layer(&walk.out[start..]) {
                     transform_layer(&mut walk.out, start, lift);
@@ -4001,7 +4007,7 @@ fn snapped_nest(walk: &Walk, at: Affine, local: &Transform2D) -> Affine {
     let next = at.nested(*local);
     let translated =
         at.0.b == 0.0 && at.0.c == 0.0 && at.0.a == walk.base.0.a && at.0.d == walk.base.0.d;
-    match translated && !walk.lifted && is_translation(local) && next.finite() {
+    match translated && walk.placement.is_none() && is_translation(local) && next.finite() {
         true => Affine(Transform2D {
             tx: (next.0.tx + 0.5).floor(),
             ty: (next.0.ty + 0.5).floor(),

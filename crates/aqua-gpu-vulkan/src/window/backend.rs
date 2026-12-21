@@ -785,18 +785,28 @@ impl WindowBackend {
         };
         let rendered = entry.swapchain.signal_semaphore().map_err(device_error)?;
         let record_started = Instant::now();
-        let ring = gpu.renderer.prepare(plan) + staging_bytes(&self.pending);
+        let force_opaque =
+            entry.swapchain.composition().mode == vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED;
+        let mut ring = gpu.renderer.prepare(plan) + staging_bytes(&self.pending);
+        if force_opaque {
+            ring += gpu.renderer.opaque_alpha_bytes();
+        }
         let mut frame = gpu.frames.begin(ring).map_err(device_error)?;
         let pending = std::mem::take(&mut self.pending);
         let target = entry.swapchain.image(image);
         let recorded = gpu.textures.apply(&mut frame, &pending).and_then(|_| {
-            gpu.renderer.record(
+            let stats = gpu.renderer.record(
                 &mut frame,
                 plan,
                 target,
                 &gpu.textures,
                 repaint.map(scissor),
-            )
+            )?;
+            if force_opaque {
+                gpu.renderer
+                    .force_opaque_alpha(&mut frame, target, repaint.map(scissor))?;
+            }
+            Ok(stats)
         });
         let presentable: Vec<_> = target.transition(Access::Present).into_iter().collect();
         frame.barrier(&presentable);

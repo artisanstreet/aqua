@@ -169,6 +169,7 @@ pub fn composition(requested: Alpha, supported: vk::CompositeAlphaFlagsKHR) -> O
             ),
             (vk::CompositeAlphaFlagsKHR::INHERIT, Alpha::Premultiplied),
             (vk::CompositeAlphaFlagsKHR::OPAQUE, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED, Alpha::Opaque),
         ],
         Alpha::Opaque => &[
             (vk::CompositeAlphaFlagsKHR::OPAQUE, Alpha::Opaque),

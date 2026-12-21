@@ -1,4 +1,11 @@
-use aqua_core::{Key, Modifiers, NamedKey, ScrollDelta};
+use aqua_core::{ImeEvent, InputEvent, Key, Modifiers, NamedKey, ScrollDelta};
+
+#[cfg(windows)]
+mod dead;
+#[cfg(windows)]
+pub(crate) use dead::finish_key;
+#[cfg(windows)]
+pub use dead::with_dead_keys;
 
 pub use aqua_shell::input::{
     button, control_free, is_shortcut, modifiers, PointerButtonSource, WHEEL_NOTCH,
@@ -152,6 +159,20 @@ pub fn is_repeat(lparam: isize) -> bool {
 #[derive(Debug, Default)]
 pub struct Utf16Assembler {
     pending_high: Option<u16>,
+    accent: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndKey {
+    Commit,
+    Cancel,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum KeyResponse {
+    Forward,
+    Reset,
+    End(ImeEvent),
 }
 
 impl Utf16Assembler {
@@ -161,12 +182,67 @@ impl Utf16Assembler {
                 self.pending_high = Some(unit);
                 None
             }
-            (Some(high), 0xDC00..=0xDFFF) => String::from_utf16(&[high, unit])
-                .ok()
-                .map(|s| control_free(&s)),
-            (_, 0xD800..=0xDFFF) => None,
-            (_, unit) => String::from_utf16(&[unit]).ok().map(|s| control_free(&s)),
+            (Some(high), 0xDC00..=0xDFFF) => Some(
+                String::from_utf16(&[high, unit])
+                    .expect("invariant: a matched UTF-16 surrogate pair encodes one scalar"),
+            ),
+            (_, unit) => char::from_u32(u32::from(unit))
+                .filter(|value| !value.is_control())
+                .map(|value| value.to_string()),
         }
-        .filter(|s| !s.is_empty())
+    }
+
+    pub fn dead_key(&mut self, unit: u16) -> Vec<InputEvent> {
+        let mut events = Vec::new();
+        if let Some(marked) = self.push(unit) {
+            if self.accent.replace(marked.clone()).is_none() {
+                events.push(InputEvent::Ime(ImeEvent::Start));
+            }
+            let end = marked.len();
+            events.push(InputEvent::Ime(ImeEvent::Update {
+                marked,
+                cursor: Some((end, end)),
+                clauses: Vec::new(),
+            }));
+        }
+        events
+    }
+
+    pub fn has_dead_key(&self) -> bool {
+        self.accent.is_some()
+    }
+
+    pub fn character(&mut self, unit: u16) -> Option<InputEvent> {
+        let text = self.push(unit)?;
+        Some(match self.accent.take() {
+            Some(_) => InputEvent::Ime(ImeEvent::Commit { text }),
+            None => InputEvent::TextInput { text },
+        })
+    }
+
+    pub fn finish(&mut self, end: EndKey) -> Option<ImeEvent> {
+        self.pending_high = None;
+        let text = self.accent.take()?;
+        Some(match end {
+            EndKey::Commit => ImeEvent::Commit { text },
+            EndKey::Cancel => ImeEvent::Cancel,
+        })
+    }
+
+    pub fn command(&mut self, command: &aqua_protocol::ImeCommand) -> KeyResponse {
+        use aqua_protocol::ImeCommand;
+        match command {
+            ImeCommand::Enable(_) | ImeCommand::Disable => match self.finish(EndKey::Cancel) {
+                Some(_) => KeyResponse::Reset,
+                None => KeyResponse::Forward,
+            },
+            ImeCommand::CommitComposition => self
+                .finish(EndKey::Commit)
+                .map_or(KeyResponse::Forward, KeyResponse::End),
+            ImeCommand::CancelComposition => self
+                .finish(EndKey::Cancel)
+                .map_or(KeyResponse::Forward, KeyResponse::End),
+            ImeCommand::Update(_) | ImeCommand::Reconvert => KeyResponse::Forward,
+        }
     }
 }

@@ -18,6 +18,7 @@ aqua-core = { path = "../aqua-core" }
 roxmltree = "0.21"
 unicode-bidi = "0.3"
 unicode-script = "0.5"
+icu_properties = { version = "2.4", default-features = false, features = ["compiled_data"] }
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 unicode-segmentation = "1.12"
 

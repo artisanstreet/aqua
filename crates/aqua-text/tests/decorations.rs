@@ -1,9 +1,7 @@
-#![cfg_attr(not(windows), allow(unused))]
 use aqua_text::{
     DecorationKind, FontManager, SpanBackground, StyledSpan, TextLayout, TextStyle, WrapMode,
 };
 
-#[cfg(windows)]
 #[test]
 fn decorations_follow_styled_source_ranges_across_wrapped_lines() {
     let mut fonts = FontManager::new();
@@ -62,7 +60,6 @@ fn interaction_ids_preserve_exact_source_offsets_through_styling() {
     assert_eq!(ranges[1].range, 18..27);
 }
 
-#[cfg(windows)]
 #[test]
 fn inline_cells_keep_exact_advance_wrapping_and_source_hit_mapping() {
     use aqua_text::{FontManager, InlineCellError, StyledSpan, TextLayout, TextStyle, WrapMode};
@@ -101,7 +98,7 @@ fn inline_cells_keep_exact_advance_wrapping_and_source_hit_mapping() {
     );
 }
 
-#[cfg(windows)]
+#[cfg(not(target_vendor = "apple"))]
 #[test]
 fn inline_cell_does_not_compress_glyphs_wider_than_the_cell() {
     let style = TextStyle {
@@ -126,7 +123,6 @@ fn inline_cell_does_not_compress_glyphs_wider_than_the_cell() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn background_paints_follow_glyph_boundaries_and_preserve_float_colors() {
     let mut fonts = FontManager::new();
@@ -156,7 +152,6 @@ fn background_paints_follow_glyph_boundaries_and_preserve_float_colors() {
     assert_eq!(backgrounds[0].fill, SpanBackground::Solid(color));
 }
 
-#[cfg(windows)]
 #[test]
 fn selection_backgrounds_split_from_adjacent_solid_runs() {
     let mut fonts = FontManager::new();

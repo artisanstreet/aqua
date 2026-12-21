@@ -187,6 +187,7 @@ pub struct FontEntry {
     descent: f32,
     cap_height: f32,
     max_width: f32,
+    pub(crate) vertical_reach_em: f32,
     space: f32,
     color: bool,
     emoji: bool,
@@ -305,6 +306,9 @@ impl FontEntry {
             descent: -metrics.descent / units_per_em,
             cap_height: cap_height / units_per_em,
             max_width: metrics.max_width.unwrap_or(0.0) / units_per_em,
+            vertical_reach_em: metrics.bounds.map_or(2.0, |bounds| {
+                (bounds.y_min.abs().max(bounds.y_max.abs()) / units_per_em).max(2.0)
+            }),
             space,
             color,
             emoji,

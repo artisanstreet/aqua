@@ -164,6 +164,7 @@ pub(crate) struct RunFace {
     pub ascent_em: f32,
     pub descent_em: f32,
     pub max_width_em: f32,
+    pub vertical_reach_em: f32,
 }
 
 impl From<&FontEntry> for RunFace {
@@ -178,6 +179,7 @@ impl From<&FontEntry> for RunFace {
             ascent_em: entry.ascent_em(),
             descent_em: entry.descent_em(),
             max_width_em: entry.max_width_em(),
+            vertical_reach_em: entry.vertical_reach_em,
         }
     }
 }

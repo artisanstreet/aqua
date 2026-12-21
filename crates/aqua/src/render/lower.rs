@@ -2886,13 +2886,16 @@ impl Lowering {
         let shared = {
             let guard = self.runs.lock();
             guard.resolve(RunId(run_id)).and_then(|handle| {
-                handle
-                    .layout
-                    .laid_out_shared()
-                    .map(|laid| (laid, handle.layout.scale()))
+                handle.layout.laid_out_shared().map(|laid| {
+                    (
+                        laid,
+                        handle.layout.scale(),
+                        handle.layout.vertical_overhang(),
+                    )
+                })
             })
         };
-        let Some((laid, run_scale)) = shared else {
+        let Some((laid, run_scale, overhang)) = shared else {
             walk.report.pending += 1;
             return;
         };
@@ -2921,7 +2924,8 @@ impl Lowering {
             (about_pen(linear), about_pen(inverse))
         });
         if walk.cull.is_some() && raster_transform.is_none() {
-            let pad = TEXT_OVERHANG_PAD * scene_scale + TEXT_OVERHANG_RATIO * laid.size.1 * s;
+            let pad = TEXT_OVERHANG_PAD * scene_scale
+                + (TEXT_OVERHANG_RATIO * laid.size.1).max(overhang) * s;
             let ink = Rect {
                 x: base_x,
                 y: base_y,
@@ -2935,6 +2939,34 @@ impl Lowering {
                     }
                 }
                 return;
+            }
+        }
+        let lines = if laid.lines.len() > 1
+            && raster_transform.is_none()
+            && self.begun.is_none()
+            && self.transition.is_none()
+            && walk.placement.is_none()
+            && walk.layer.is_none()
+            && !walk.open.contains(&Scope::Blur)
+        {
+            let mut region = walk.seen();
+            if let Some(cull) = walk.cull {
+                region = region.intersect(cull);
+            }
+            let pad = CULL_EDGE_PAD + TEXT_OVERHANG_PAD * scene_scale + overhang * s;
+            let first = laid
+                .lines
+                .partition_point(|line| base_y + (line.y_top + line.height) * s + pad <= region.y);
+            let count = laid.lines[first..]
+                .partition_point(|line| base_y + line.y_top * s - pad < region.bottom());
+            &laid.lines[first..first + count]
+        } else {
+            &laid.lines[..]
+        };
+        let complete = lines.len() == laid.lines.len();
+        if !complete {
+            for recording in &mut walk.recordings {
+                recording.tainted = true;
             }
         }
         let mapped = self.text.has_map();
@@ -2974,7 +3006,7 @@ impl Lowering {
         let signature = self
             .text
             .cache_signature()
-            .filter(|_| !moving && phase == 0.0)
+            .filter(|_| complete && !moving && phase == 0.0)
             .map(|text| {
                 [
                     (base_x - base_x.floor()).to_bits(),
@@ -3028,7 +3060,7 @@ impl Lowering {
         let skipped_before = walk.report.unsupported();
         let mut pages: Vec<PageId> = Vec::new();
         let fonts_revision = self.fonts.revision();
-        for line in &laid.lines {
+        for line in lines {
             let mut active = None;
             let mut line_ink = None;
             for glyph in &line.glyphs {

@@ -152,6 +152,7 @@ impl Fallback {
                         ascent_em: metrics.ascent / size_px,
                         descent_em: metrics.descent / size_px,
                         max_width_em: metrics.width / size_px,
+                        vertical_reach_em: 2.0,
                     }),
                     size_px,
                     line_height,
@@ -168,6 +169,10 @@ impl Fallback {
                 .expect("invariant: browser runs have font metrics");
             face.ascent_em = face.ascent_em.max(metrics.ascent / size_px);
             face.descent_em = face.descent_em.max(metrics.descent / size_px);
+            face.vertical_reach_em = face
+                .vertical_reach_em
+                .max(face.ascent_em)
+                .max(face.descent_em);
             face.max_width_em = face.max_width_em.max(metrics.width / size_px);
             let first = run.glyphs.len();
             let tab = text == "\t";

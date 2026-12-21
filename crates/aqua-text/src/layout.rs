@@ -145,6 +145,7 @@ pub struct TextLayout {
     reshapes: u64,
     last_key: Option<InputKey>,
     cached: Option<Arc<LaidOut>>,
+    vertical_overhang: f32,
     fonts_rev_seen: u64,
     display_text: String,
     para_starts: Vec<usize>,
@@ -198,6 +199,7 @@ struct FinishedSlice {
     y_offset: f32,
     height: f32,
     max_width: f32,
+    vertical_overhang: f32,
 }
 
 struct PlacedParagraph {
@@ -270,7 +272,8 @@ fn finish_paragraph_into(
     needs_background_metrics: bool,
     lines_out: &mut Vec<LaidLine>,
     first_baseline_y: &mut Option<f32>,
-) -> (f32, f32) {
+) -> (f32, f32, f32) {
+    let mut vertical_overhang = 0.0f32;
     let mut max_w = 0.0f32;
     let mut total_h = 0.0f32;
     for line in pending {
@@ -300,6 +303,11 @@ fn finish_paragraph_into(
             let (src_start, src_end) =
                 display_range_to_source(cluster_map, cluster.start(), cluster.end());
             let (color_srgb, color_hsla, source_color_hsla) = colors.at(src_start);
+            let ink = entry.vertical_reach_em * run.size_px;
+            let pen = local_baseline_y - local_y_top - glyph.y_offset;
+            vertical_overhang = vertical_overhang
+                .max(ink - pen)
+                .max(pen + ink - line.height);
             glyphs.push(LaidGlyph {
                 display_byte_start: cluster.start(),
                 display_byte_end: cluster.end(),
@@ -347,7 +355,7 @@ fn finish_paragraph_into(
             glyphs,
         });
     }
-    (total_h, max_w)
+    (total_h, max_w, vertical_overhang)
 }
 
 fn color_signature(colors: &SpanColors, start: usize, end: usize) -> u64 {
@@ -510,6 +518,7 @@ impl TextLayout {
             reshapes: 0,
             last_key: None,
             cached: None,
+            vertical_overhang: 0.0,
             fonts_rev_seen: 0,
             display_text: String::new(),
             para_starts: vec![0],
@@ -614,6 +623,10 @@ impl TextLayout {
 
     pub fn laid_out(&self) -> Option<&LaidOut> {
         self.cached.as_deref()
+    }
+
+    pub fn vertical_overhang(&self) -> f32 {
+        self.vertical_overhang
     }
 
     pub fn laid_out_shared(&self) -> Option<Arc<LaidOut>> {
@@ -777,7 +790,8 @@ impl TextLayout {
         {
             return Arc::clone(cached);
         }
-        if let Some(hit) = cache.map.get(&key) {
+        if let Some((hit, overhang)) = cache.map.get(&key) {
+            self.vertical_overhang = *overhang;
             cache.hits += 1;
             let laid = Arc::clone(hit);
             self.display_text = display;
@@ -801,7 +815,7 @@ impl TextLayout {
             source_len,
             fonts_rev,
         );
-        cache.insert(key, Arc::clone(&laid));
+        cache.insert(key, Arc::clone(&laid), self.vertical_overhang);
         laid
     }
 
@@ -981,6 +995,7 @@ impl TextLayout {
             && self.wrap != WrapMode::None
             && width_px.is_some();
         let store_finished = retain_placed && cacheable && !pixel_wrap_active;
+        let mut vertical_overhang = 0.0f32;
         let previous_cached = self.cached.as_deref();
         for (paragraph_index, entry) in placed_paragraphs.iter_mut().enumerate() {
             let key = finish_key(&entry.paragraph);
@@ -992,11 +1007,11 @@ impl TextLayout {
                 .and_then(|slice| {
                     previous_cached
                         .and_then(|laid| laid.lines.get(slice.line_range.clone()))
-                        .map(|lines| (slice.y_offset, slice.height, slice.max_width, lines))
+                        .map(|lines| (slice, lines))
                 });
-            let (para_h, para_w) = match reused_slice {
-                Some((old_y_offset, height, max_width, cached_lines)) => {
-                    let dy = total_h - old_y_offset;
+            let (para_h, para_w, overhang) = match reused_slice {
+                Some((slice, cached_lines)) => {
+                    let dy = total_h - slice.y_offset;
                     for cached_line in cached_lines {
                         let mut line = cached_line.clone();
                         line.paragraph = paragraph_index;
@@ -1007,7 +1022,7 @@ impl TextLayout {
                         first_baseline_y.get_or_insert(line.baseline_y);
                         lines_out.push(line);
                     }
-                    (height, max_width)
+                    (slice.height, slice.max_width, slice.vertical_overhang)
                 }
                 None => finish_paragraph_into(
                     &entry.paragraph,
@@ -1029,7 +1044,9 @@ impl TextLayout {
                 y_offset: total_h,
                 height: para_h,
                 max_width: para_w,
+                vertical_overhang: overhang,
             });
+            vertical_overhang = vertical_overhang.max(overhang);
             max_w = max_w.max(para_w);
             total_h += para_h;
         }
@@ -1069,6 +1086,7 @@ impl TextLayout {
             lines,
             first_baseline_y,
         });
+        self.vertical_overhang = vertical_overhang;
         self.display_text = display;
         self.display_len = self.display_text.len();
         self.source_len = source_len;
@@ -1732,7 +1750,7 @@ pub fn measure_text(
 }
 
 pub struct SharedLayoutCache {
-    map: HashMap<InputKey, Arc<LaidOut>>,
+    map: HashMap<InputKey, (Arc<LaidOut>, f32)>,
     order: VecDeque<InputKey>,
     capacity: usize,
     pub hits: u64,
@@ -1769,7 +1787,7 @@ impl SharedLayoutCache {
         self.order.clear();
     }
 
-    fn insert(&mut self, key: InputKey, laid: Arc<LaidOut>) {
+    fn insert(&mut self, key: InputKey, laid: Arc<LaidOut>, vertical_overhang: f32) {
         if self.map.contains_key(&key) {
             return;
         }
@@ -1782,7 +1800,7 @@ impl SharedLayoutCache {
             }
         }
         self.order.push_back(key.clone());
-        self.map.insert(key, laid);
+        self.map.insert(key, (laid, vertical_overhang));
     }
 }
 

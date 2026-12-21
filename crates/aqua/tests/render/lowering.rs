@@ -1026,6 +1026,96 @@ fn leaves_outside_the_active_clip_are_not_lowered() {
 }
 
 #[test]
+fn scrolling_a_long_paragraph_only_resolves_nearby_glyphs_and_reveals_the_same_ink() {
+    use aqua_graph::PaintCommand;
+    let fonts = SharedFonts::new();
+    let runs = SharedRuns::new();
+    let mut app = UiApp::new(fonts.clone(), runs.clone());
+    let message = (0..240)
+        .map(|index| format!("Ålesund {index:04} • arrivée\n"))
+        .collect::<String>();
+    app.mount(move |_| {
+        Text::new(message.clone())
+            .font_size(16.0)
+            .wrap(true)
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(360.0, 9000.0, 1.0);
+    app.build_frame().unwrap();
+    let text = app
+        .scene()
+        .ordered()
+        .find_map(|(_, item)| matches!(item, DisplayItem::Text { .. }).then(|| item.clone()))
+        .unwrap();
+    let visible = |commands: &[PaintCommand], clip: Rect, offset: f32| {
+        let mut bounds = Vec::new();
+        for command in commands {
+            if let PaintCommand::Glyphs(run) = command {
+                bounds.extend(
+                    run.glyphs
+                        .iter()
+                        .map(|glyph| glyph.bounds.translate(0.0, offset))
+                        .filter(|rect| !rect.intersect(clip).is_empty()),
+                );
+            }
+        }
+        bounds.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+        bounds
+    };
+    let mut lowering = Lowering::new(fonts, runs);
+    let view = Size::new(360.0, 9000.0);
+    let (complete, _, all) = lowering.commands(
+        &scene_of(vec![text.clone()]),
+        view,
+        1.0,
+        aqua_protocol::Instant::ZERO,
+    );
+    let mut lowering_clipped = |scroll: f32, clip: Rect| {
+        let scene = scene_of(vec![
+            DisplayItem::PushClip {
+                bounds: clip,
+                radius: 0.0,
+            },
+            DisplayItem::PushTransform(Transform2D::translate(0.0, -scroll)),
+            text.clone(),
+            DisplayItem::PopTransform,
+            DisplayItem::PopClip,
+        ]);
+        let (partial, _, report) = lowering.commands(
+            &scene,
+            Size::new(360.0, 180.0),
+            1.0,
+            aqua_protocol::Instant::ZERO,
+        );
+        let expected = visible(&complete, clip, -scroll);
+        assert!(!expected.is_empty());
+        assert_eq!(visible(&partial, clip, 0.0), expected);
+        assert!(
+            report.glyphs * 4 < all.glyphs,
+            "{} of {} glyphs were resolved at {scroll}",
+            report.glyphs,
+            all.glyphs
+        );
+    };
+    for (scroll, clip) in [
+        (0.0, rect(0.0, 0.0, 330.0, 64.0)),
+        (1400.0, rect(10.0, 65.0, 305.0, 82.0)),
+        (2514.0, rect(0.0, 15.0, 300.0, 126.0)),
+        (0.0, rect(0.0, 0.0, 330.0, 155.0)),
+    ] {
+        lowering_clipped(scroll, clip);
+    }
+    let (restored, _, _) = lowering.commands(
+        &scene_of(vec![text]),
+        view,
+        1.0,
+        aqua_protocol::Instant::ZERO,
+    );
+    assert_eq!(restored, complete);
+}
+
+#[test]
 fn stable_outline_text_reuses_commands_and_moving_text_keeps_its_position() {
     let fonts = SharedFonts::new();
     let runs = SharedRuns::new();

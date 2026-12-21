@@ -104,3 +104,20 @@ pub fn allowed_input_sources(window: Window) -> Option<Vec<String>> {
         .allowedInputSourceLocales()
         .map(|locales| locales.iter().map(|locale| locale.to_string()).collect())
 }
+
+pub fn input_assistance(window: Window) -> [isize; 8] {
+    let view = view(window);
+    let view: &AnyObject = &view;
+    unsafe {
+        [
+            msg_send![view, autocorrectionType],
+            msg_send![view, spellCheckingType],
+            msg_send![view, grammarCheckingType],
+            msg_send![view, smartQuotesType],
+            msg_send![view, smartDashesType],
+            msg_send![view, textReplacementType],
+            msg_send![view, textCompletionType],
+            msg_send![view, inlinePredictionType],
+        ]
+    }
+}

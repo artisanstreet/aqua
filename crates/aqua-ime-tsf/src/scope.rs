@@ -8,19 +8,43 @@ use windows::Win32::System::Variant::{
     VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4, VT_UNKNOWN,
 };
 use windows::Win32::UI::TextServices::{
-    ITfInputScope, ITfInputScope_Impl, InputScope, IS_DEFAULT, IS_PASSWORD,
+    ITfInputScope, ITfInputScope_Impl, InputScope, IS_DEFAULT, IS_DIGITS,
+    IS_EMAIL_SMTPEMAILADDRESS, IS_LOGINNAME, IS_PASSWORD, IS_TELEPHONE_FULLTELEPHONENUMBER,
+    IS_TEXT, IS_URL, TS_SD_TKBAUTOCORRECTENABLE, TS_SD_TKBPREDICTIONENABLE, TS_SS_NOHIDDENTEXT,
+    TS_SS_TKBAUTOCORRECTENABLE, TS_SS_TKBPREDICTIONENABLE, TS_STATUS,
 };
 
 pub(crate) fn scopes(traits: ImeTraits) -> Vec<InputScope> {
+    vec![match traits.purpose {
+        TextPurpose::Plain => IS_DEFAULT,
+        TextPurpose::Prose => IS_TEXT,
+        TextPurpose::Email => IS_EMAIL_SMTPEMAILADDRESS,
+        TextPurpose::Username => IS_LOGINNAME,
+        TextPurpose::Phone => IS_TELEPHONE_FULLTELEPHONENUMBER,
+        TextPurpose::OneTimeCode => IS_DIGITS,
+        TextPurpose::Password => IS_PASSWORD,
+        TextPurpose::Url => IS_URL,
+    }]
+}
+
+pub(crate) fn status(traits: ImeTraits) -> TS_STATUS {
     match traits.purpose {
-        TextPurpose::Password => vec![IS_PASSWORD],
+        TextPurpose::Prose => TS_STATUS {
+            dwDynamicFlags: TS_SD_TKBAUTOCORRECTENABLE | TS_SD_TKBPREDICTIONENABLE,
+            dwStaticFlags: TS_SS_NOHIDDENTEXT
+                | TS_SS_TKBAUTOCORRECTENABLE
+                | TS_SS_TKBPREDICTIONENABLE,
+        },
         TextPurpose::Plain
-        | TextPurpose::Prose
         | TextPurpose::Email
         | TextPurpose::Username
         | TextPurpose::Phone
         | TextPurpose::OneTimeCode
-        | TextPurpose::Url => vec![IS_DEFAULT],
+        | TextPurpose::Password
+        | TextPurpose::Url => TS_STATUS {
+            dwDynamicFlags: 0,
+            dwStaticFlags: TS_SS_NOHIDDENTEXT,
+        },
     }
 }
 

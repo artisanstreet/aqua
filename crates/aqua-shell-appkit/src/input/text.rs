@@ -2,13 +2,15 @@ use crate::looping::emit;
 use crate::state::SharedClient;
 use crate::text_input::{Insertion, Utf16Range};
 use crate::view::AquaView;
-use aqua_core::InputEvent;
+use aqua_core::{InputEvent, TextPurpose};
 use aqua_protocol::WindowId;
 use aqua_shell::ShellEvent;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass};
-use objc2_app_kit::{NSAllRomanInputSourcesLocaleIdentifier, NSTextInputContext};
+use objc2_app_kit::{
+    NSAllRomanInputSourcesLocaleIdentifier, NSTextInputContext, NSTextInputTraitType,
+};
 use objc2_foundation::{
     NSArray, NSAttributedString, NSNotFound, NSPoint, NSRange, NSRangePointer, NSRect, NSSize,
     NSString, NSUInteger,
@@ -281,4 +283,20 @@ pub(crate) fn character_index(view: &AquaView, point: NSPoint) -> NSUInteger {
     client(view)
         .and_then(|client| client.borrow().character_index((point.x, point.y)))
         .unwrap_or(NSNotFound as NSUInteger)
+}
+
+pub(crate) fn assistance(view: &AquaView) -> NSTextInputTraitType {
+    let purpose = client(view).map(|client| client.borrow().traits().purpose);
+    match purpose {
+        Some(
+            TextPurpose::Plain
+            | TextPurpose::Email
+            | TextPurpose::Username
+            | TextPurpose::Phone
+            | TextPurpose::OneTimeCode
+            | TextPurpose::Password
+            | TextPurpose::Url,
+        ) => NSTextInputTraitType::No,
+        Some(TextPurpose::Prose) | None => NSTextInputTraitType::Default,
+    }
 }

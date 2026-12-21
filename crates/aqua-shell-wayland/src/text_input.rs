@@ -42,17 +42,20 @@ fn content_type(traits: ImeTraits) -> (ContentHint, ContentPurpose) {
         false => ContentHint::None,
     };
     let (hint, purpose) = match traits.purpose {
+        TextPurpose::Plain => (ContentHint::None, ContentPurpose::Normal),
+        TextPurpose::Prose => (
+            ContentHint::Completion | ContentHint::Spellcheck | ContentHint::AutoCapitalization,
+            ContentPurpose::Normal,
+        ),
+        TextPurpose::Email => (ContentHint::Latin, ContentPurpose::Email),
+        TextPurpose::Username => (ContentHint::Latin, ContentPurpose::Normal),
+        TextPurpose::Phone => (ContentHint::None, ContentPurpose::Phone),
+        TextPurpose::OneTimeCode => (ContentHint::None, ContentPurpose::Digits),
         TextPurpose::Password => (
             ContentHint::HiddenText | ContentHint::SensitiveData,
             ContentPurpose::Password,
         ),
-        TextPurpose::Plain
-        | TextPurpose::Prose
-        | TextPurpose::Email
-        | TextPurpose::Username
-        | TextPurpose::Phone
-        | TextPurpose::OneTimeCode
-        | TextPurpose::Url => (ContentHint::None, ContentPurpose::Normal),
+        TextPurpose::Url => (ContentHint::Latin, ContentPurpose::Url),
     };
     (hint | lines, purpose)
 }

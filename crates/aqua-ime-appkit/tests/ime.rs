@@ -23,7 +23,7 @@ mod cases {
     use std::rc::Rc;
     use std::time::Duration;
 
-    pub const ALL: [Case; 8] = [
+    pub const ALL: [Case; 9] = [
         case(
             "marked_text_shows_as_a_composition_and_commits_once",
             commits_once,
@@ -46,6 +46,10 @@ mod cases {
         case(
             "kotoeri_types_roman_letters_into_a_password_field",
             password_kotoeri,
+        ),
+        case(
+            "only_prose_fields_take_autocorrection_and_predictions",
+            assistance,
         ),
     ];
 
@@ -494,5 +498,26 @@ mod cases {
         let events = drained(&ime);
         assert_eq!(last_marked(&events), None, "{events:#?}");
         assert_eq!(typed(&log), "ka");
+    }
+
+    fn assistance() {
+        if !support::appkit() {
+            return;
+        }
+        let (window, ime) = field("assistance", "ab", (2, 2));
+        let plain = text_input::input_assistance(window);
+        let mut prose = document("ab", (2, 2));
+        prose.traits.purpose = aqua_core::TextPurpose::Prose;
+        ime.borrow_mut()
+            .command(ImeCommand::Update(prose))
+            .expect("updating is never refused");
+        let assisted = text_input::input_assistance(window);
+        ime.borrow_mut()
+            .command(ImeCommand::Disable)
+            .expect("disabling is never refused");
+        let detached = text_input::input_assistance(window);
+        assert_eq!(plain, [1; 8], "a plain field turns every assistance off");
+        assert_eq!(assisted, [0; 8], "a prose field follows the user's settings");
+        assert_eq!(detached, [0; 8], "without a field AppKit decides");
     }
 }

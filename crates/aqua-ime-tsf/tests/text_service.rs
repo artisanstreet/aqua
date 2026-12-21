@@ -14,8 +14,9 @@ use windows::Win32::UI::TextServices::{
     ITfCompositionSink_Impl, ITfContext, ITfContextComposition, ITfEditSession,
     ITfEditSession_Impl, ITfInputScope, ITfRange, ITfTextInputProcessor,
     ITfTextInputProcessor_Impl, ITfThreadMgr, InputScope, GUID_COMPARTMENT_KEYBOARD_DISABLED,
-    GUID_PROP_INPUTSCOPE, IS_PASSWORD, TF_AE_NONE, TF_ANCHOR_END, TF_ANCHOR_START,
-    TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION, TF_SELECTIONSTYLE,
+    GUID_PROP_INPUTSCOPE, IS_EMAIL_SMTPEMAILADDRESS, IS_PASSWORD, IS_TEXT, TF_AE_NONE,
+    TF_ANCHOR_END, TF_ANCHOR_START, TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC,
+    TF_SELECTION, TF_SELECTIONSTYLE, TF_SS_TKBAUTOCORRECTENABLE, TF_SS_TKBPREDICTIONENABLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DestroyWindow, ShowWindow, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE,
@@ -256,6 +257,18 @@ impl Rig {
         })
     }
 
+    fn touch_keyboard_assists(&self) -> bool {
+        let document = unsafe { self.thread_mgr.GetFocus() }.expect("focused document");
+        let context = unsafe { document.GetTop() }.expect("context");
+        let status = unsafe { context.GetStatus() }.expect("status");
+        let both = TF_SS_TKBAUTOCORRECTENABLE | TF_SS_TKBPREDICTIONENABLE;
+        match status.dwStaticFlags & both {
+            0 => false,
+            flags if flags == both => true,
+            flags => panic!("autocorrect and prediction go together, got {flags:#x}"),
+        }
+    }
+
     fn events(&mut self) -> Vec<ImeEvent> {
         let mut out = Vec::new();
         self.ime.drain(&mut out);
@@ -405,4 +418,28 @@ fn disabling_mid_composition_ends_the_service_composition_silently() {
     rig.ime.command(ImeCommand::Disable).unwrap();
     assert_eq!(rig.service.terminated.get(), 1);
     assert_eq!(rig.events(), Vec::new());
+}
+
+#[test]
+fn fields_declare_their_purpose_and_only_prose_asks_the_touch_keyboard_for_help() {
+    let traits = |purpose| ImeTraits {
+        purpose,
+        multiline: false,
+    };
+    let email = Rig::with("me@", (3, 3), traits(aqua_core::TextPurpose::Email));
+    assert_eq!(email.input_scopes(), vec![IS_EMAIL_SMTPEMAILADDRESS]);
+    assert!(!email.touch_keyboard_assists());
+    drop(email);
+    let mut prose = Rig::with("Dear", (4, 4), traits(aqua_core::TextPurpose::Prose));
+    assert_eq!(prose.input_scopes(), vec![IS_TEXT]);
+    assert!(prose.touch_keyboard_assists());
+    prose
+        .ime
+        .command(ImeCommand::Update(document(
+            "Dear",
+            (4, 4),
+            traits(aqua_core::TextPurpose::Plain),
+        )))
+        .unwrap();
+    assert!(!prose.touch_keyboard_assists());
 }

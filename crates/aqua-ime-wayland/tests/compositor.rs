@@ -517,3 +517,54 @@ fn a_hidden_then_shown_window_composes_again() {
     assert_eq!(rig.editor.field.text, "ok");
     drop(rig.compositor);
 }
+
+#[test]
+fn a_field_tells_the_input_method_what_it_is_for() {
+    let field = Field {
+        text: "me@".into(),
+        caret: 3,
+        traits: ImeTraits {
+            purpose: TextPurpose::Email,
+            multiline: false,
+        },
+        ..Field::default()
+    };
+    let Some(rig) = rig_with("com.aqua.test.ime.purpose", None, field) else {
+        return;
+    };
+    let email = Rc::new(RefCell::new(None));
+    let first = email.clone();
+    let rig = drive(rig, move |rig, observed| {
+        let seen = *first.borrow();
+        match (seen, observed.content) {
+            (None, Some(content)) if observed.active => {
+                *first.borrow_mut() = Some(content);
+                rig.editor.field.traits = ImeTraits {
+                    purpose: TextPurpose::Prose,
+                    multiline: true,
+                };
+                rig.editor
+                    .ime
+                    .command(ImeCommand::Update(rig.editor.field.document()))
+                    .unwrap();
+            }
+            (Some(_), Some((_, ContentPurpose::Normal))) => return Flow::Done,
+            _ => {}
+        }
+        Flow::Wait
+    });
+    assert_eq!(
+        *email.borrow(),
+        Some((ContentHint::Latin, ContentPurpose::Email))
+    );
+    assert_eq!(
+        rig.method.observed().content,
+        Some((
+            ContentHint::Completion
+                | ContentHint::Spellcheck
+                | ContentHint::AutoCapitalization
+                | ContentHint::Multiline,
+            ContentPurpose::Normal
+        ))
+    );
+}

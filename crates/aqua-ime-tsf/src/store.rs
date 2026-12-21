@@ -16,10 +16,10 @@ use windows::Win32::UI::TextServices::{
     ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfRange, ITfRangeACP,
     GUID_PROP_INPUTSCOPE, GXFPF_NEAREST, GXFPF_ROUND_NEAREST, TEXT_STORE_LOCK_FLAGS,
     TEXT_STORE_TEXT_CHANGE_FLAGS, TS_AE_END, TS_AE_START, TS_AS_ATTR_CHANGE, TS_AS_LAYOUT_CHANGE,
-    TS_AS_SEL_CHANGE, TS_AS_TEXT_CHANGE, TS_ATTRVAL, TS_E_INVALIDPOINT, TS_E_INVALIDPOS,
-    TS_E_NOLAYOUT, TS_E_NOLOCK, TS_E_NOSELECTION, TS_E_READONLY, TS_E_SYNCHRONOUS,
+    TS_AS_SEL_CHANGE, TS_AS_STATUS_CHANGE, TS_AS_TEXT_CHANGE, TS_ATTRVAL, TS_E_INVALIDPOINT,
+    TS_E_INVALIDPOS, TS_E_NOLAYOUT, TS_E_NOLOCK, TS_E_NOSELECTION, TS_E_READONLY, TS_E_SYNCHRONOUS,
     TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO, TS_SELECTIONSTYLE,
-    TS_SELECTION_ACP, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_S_ASYNC, TS_TEXTCHANGE,
+    TS_SELECTION_ACP, TS_STATUS, TS_S_ASYNC, TS_TEXTCHANGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -104,6 +104,10 @@ impl Shared {
         if notify.traits && mask & TS_AS_ATTR_CHANGE != 0 {
             let end = self.model.borrow().total_len() as i32;
             let _ = unsafe { sink.OnAttrsChange(0, end, &[GUID_PROP_INPUTSCOPE]) };
+        }
+        if notify.traits && mask & TS_AS_STATUS_CHANGE != 0 {
+            let status = crate::scope::status(self.model.borrow().traits());
+            let _ = unsafe { sink.OnStatusChange(status.dwDynamicFlags) };
         }
     }
 
@@ -256,10 +260,7 @@ impl ITextStoreACP_Impl for Store_Impl {
     }
 
     fn GetStatus(&self) -> Result<TS_STATUS> {
-        Ok(TS_STATUS {
-            dwDynamicFlags: 0,
-            dwStaticFlags: TS_SS_NOHIDDENTEXT,
-        })
+        Ok(crate::scope::status(self.shared.model.borrow().traits()))
     }
 
     fn QueryInsert(

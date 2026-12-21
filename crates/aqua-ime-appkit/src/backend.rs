@@ -52,6 +52,14 @@ impl Client {
 }
 
 impl TextInputClient for Client {
+    fn traits(&self) -> aqua_protocol::ImeTraits {
+        self.session
+            .borrow()
+            .document()
+            .map(|document| document.traits)
+            .unwrap_or_default()
+    }
+
     fn key_pressed(&mut self) {
         self.push(Session::key_pressed);
     }

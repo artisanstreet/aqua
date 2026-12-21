@@ -365,6 +365,7 @@ fn press<A: Application>(state: &mut State<A>, letter: char) {
     };
     state.input(InputEvent::KeyDown(key));
     state.input(InputEvent::KeyUp(key));
+    state.show_editor();
 }
 
 #[derive(Clone, Copy)]

@@ -18,8 +18,8 @@ mod macos {
     use aqua_a11y_ax::{AxAdapter, Connection};
     use aqua_core::{NodeId, Point, RawId, Rect, Role, SemanticNode};
     use aqua_protocol::{
-        A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yText, A11yTextRun,
-        AccessTreeUpdate, Instant,
+        A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yRunContent, A11yText,
+        A11yTextRun, AccessTreeUpdate, Instant,
     };
     use aqua_shell_appkit::testing::cases::{case, Case};
     use aqua_shell_appkit::testing::{self as shell, Facility};
@@ -167,16 +167,19 @@ mod macos {
             let advance = (8.0 * scale) as f32;
             field.text = Some(A11yText {
                 runs: vec![A11yTextRun {
-                    text: self.text.clone(),
-                    byte_start: 0,
                     bounds: field_bounds,
-                    character_lengths: vec![1; self.text.len()],
-                    word_starts: vec![0],
-                    character_positions: (0..self.text.len())
-                        .map(|index| index as f32 * advance)
-                        .collect(),
-                    character_widths: vec![advance; self.text.len()],
-                    rtl: false,
+                    content: A11yRunContent {
+                        text: self.text.clone(),
+                        byte_start: 0,
+                        character_lengths: vec![1; self.text.len()],
+                        word_starts: vec![0],
+                        character_positions: (0..self.text.len())
+                            .map(|index| index as f32 * advance)
+                            .collect(),
+                        character_widths: vec![advance; self.text.len()],
+                        rtl: false,
+                    }
+                    .into(),
                 }],
                 selection: Some((self.caret, self.caret)),
                 selection_enabled: true,

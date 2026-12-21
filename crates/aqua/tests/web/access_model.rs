@@ -1,5 +1,5 @@
 use aqua_core::{NodeId, Point, RawId, Rect, Role, ScrollSemantics, SemanticNode};
-use aqua_protocol::{A11yNode, A11yText, A11yTextRun};
+use aqua_protocol::{A11yNode, A11yRunContent, A11yText, A11yTextRun};
 
 #[path = "../../src/web/access_model.rs"]
 #[allow(dead_code)]
@@ -61,14 +61,17 @@ fn moving_a_text_leaves_its_mirrored_runs_untouched() {
         let mut paragraph = node(2, Role::Text, rect(10.0, top, 200.0, 20.0));
         paragraph.text = Some(A11yText {
             runs: vec![A11yTextRun {
-                text: "Hello".to_owned(),
-                byte_start: 0,
                 bounds: rect(12.5, top + 1.1, 40.0, 18.0),
-                character_lengths: vec![1; 5],
-                word_starts: vec![0],
-                character_positions: vec![0.0; 5],
-                character_widths: vec![8.0; 5],
-                rtl: false,
+                content: A11yRunContent {
+                    text: "Hello".to_owned(),
+                    byte_start: 0,
+                    character_lengths: vec![1; 5],
+                    word_starts: vec![0],
+                    character_positions: vec![0.0; 5],
+                    character_widths: vec![8.0; 5],
+                    rtl: false,
+                }
+                .into(),
             }],
             selection: None,
             selection_enabled: false,

@@ -1,7 +1,9 @@
 use accesskit::{Action, ActionData, NodeId as AkNodeId, TextPosition, TextSelection, TreeId};
 use aqua_a11y::{pack_node_id, A11yBridge, A11yTree, BridgeActivationHandler, Connection};
 use aqua_core::{NodeId, RawId, Rect, Role, SemanticNode};
-use aqua_protocol::{A11yActionData, A11yNode, A11yText, A11yTextRun, AccessTreeUpdate};
+use aqua_protocol::{
+    A11yActionData, A11yNode, A11yRunContent, A11yText, A11yTextRun, AccessTreeUpdate,
+};
 
 fn owner(generation: u32) -> NodeId {
     NodeId::from_raw(RawId {
@@ -27,19 +29,22 @@ fn text_node(generation: u32) -> A11yNode {
             links: vec![],
             selection: Some((1, 14)),
             runs: vec![A11yTextRun {
-                text: "a👩‍💻é".into(),
-                byte_start: 0,
                 bounds: Rect {
                     x: 10.0,
                     y: 20.0,
                     w: 60.0,
                     h: 20.0,
                 },
-                word_starts: vec![0],
-                character_lengths: vec![1, 11, 2],
-                character_positions: vec![0.0, 10.0, 40.0],
-                character_widths: vec![10.0, 30.0, 20.0],
-                rtl: false,
+                content: A11yRunContent {
+                    text: "a👩‍💻é".into(),
+                    byte_start: 0,
+                    word_starts: vec![0],
+                    character_lengths: vec![1, 11, 2],
+                    character_positions: vec![0.0, 10.0, 40.0],
+                    character_widths: vec![10.0, 30.0, 20.0],
+                    rtl: false,
+                }
+                .into(),
             }],
         }),
     }
@@ -555,19 +560,22 @@ fn numbered_text_node(index: u32, text: &str, y: f32) -> A11yNode {
             links: vec![],
             selection: Some((0, len)),
             runs: vec![A11yTextRun {
-                text: text.into(),
-                byte_start: 0,
                 bounds: Rect {
                     x: 10.0,
                     y,
                     w: 180.0,
                     h: 20.0,
                 },
-                word_starts: vec![0],
-                character_lengths: vec![1; len],
-                character_positions: (0..len).map(|i| i as f32 * 8.0).collect(),
-                character_widths: vec![8.0; len],
-                rtl: false,
+                content: A11yRunContent {
+                    text: text.into(),
+                    byte_start: 0,
+                    word_starts: vec![0],
+                    character_lengths: vec![1; len],
+                    character_positions: (0..len).map(|i| i as f32 * 8.0).collect(),
+                    character_widths: vec![8.0; len],
+                    rtl: false,
+                }
+                .into(),
             }],
         }),
     }
@@ -597,10 +605,11 @@ fn single_node_text_edit_publishes_only_edited_owner_and_run() {
     edited.semantic.label = "edited".into();
     let edited_text = edited.text.as_mut().unwrap();
     edited_text.selection = Some((0, 6));
-    edited_text.runs[0].text = "edited".into();
-    edited_text.runs[0].character_lengths = vec![1; 6];
-    edited_text.runs[0].character_positions = (0..6).map(|i| i as f32 * 8.0).collect();
-    edited_text.runs[0].character_widths = vec![8.0; 6];
+    let run = std::sync::Arc::make_mut(&mut edited_text.runs[0].content);
+    run.text = "edited".into();
+    run.character_lengths = vec![1; 6];
+    run.character_positions = (0..6).map(|i| i as f32 * 8.0).collect();
+    run.character_widths = vec![8.0; 6];
 
     let diff = bridge.snapshot(&update).unwrap();
     let published_ids: Vec<_> = diff.nodes.iter().map(|(id, _)| *id).collect();
@@ -881,10 +890,11 @@ fn large_tree_build_and_incremental_snapshot_scale_and_match_full_build() {
     edited.semantic.label = "updated-row".into();
     let edited_text = edited.text.as_mut().unwrap();
     edited_text.selection = Some((0, 11));
-    edited_text.runs[0].text = "updated-row".into();
-    edited_text.runs[0].character_lengths = vec![1; 11];
-    edited_text.runs[0].character_positions = (0..11).map(|i| i as f32 * 8.0).collect();
-    edited_text.runs[0].character_widths = vec![8.0; 11];
+    let run = std::sync::Arc::make_mut(&mut edited_text.runs[0].content);
+    run.text = "updated-row".into();
+    run.character_lengths = vec![1; 11];
+    run.character_positions = (0..11).map(|i| i as f32 * 8.0).collect();
+    run.character_widths = vec![8.0; 11];
 
     let incremental = bridge.snapshot(&update).unwrap();
     assert_eq!(incremental.nodes.len(), 2);

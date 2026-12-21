@@ -54,7 +54,7 @@ fn constrained_text_keeps_full_accessibility_and_source_geometry() {
         .iter()
         .filter_map(|node| node.text.as_ref())
         .flat_map(|text| text.runs.iter())
-        .map(|run| run.text.as_str())
+        .map(|run| run.content.text.as_str())
         .collect::<String>();
     assert_eq!(accessible, source);
 }

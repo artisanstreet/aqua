@@ -123,7 +123,7 @@ pub(crate) fn inline_content(
         .iter()
         .flat_map(|text| text.runs.iter())
         .map(|run| InlineContent::Run {
-            text: run.text.clone(),
+            text: run.content.text.clone(),
             area: Area::within(run.bounds, origin),
         });
     let links = spec.links.iter().map(|link| InlineContent::Link {
@@ -296,7 +296,7 @@ pub(crate) fn classify_scroll_key(key: &Key, modifiers: Modifiers) -> Option<A11
 mod tests {
     use super::*;
     use aqua_core::{Point, RawId, Rect};
-    use aqua_protocol::{A11yText, A11yTextRun};
+    use aqua_protocol::{A11yRunContent, A11yText, A11yTextRun};
 
     fn id(index: u32) -> NodeId {
         NodeId::from_raw(RawId {
@@ -319,19 +319,22 @@ mod tests {
         let char_lengths: Vec<u8> = text.chars().map(|ch| ch.len_utf8() as u8).collect();
         let count = char_lengths.len();
         A11yTextRun {
-            text: text.to_owned(),
-            byte_start: 0,
             bounds: Rect {
                 x: 0.0,
                 y: 0.0,
                 w: 80.0,
                 h: 20.0,
             },
-            character_lengths: char_lengths,
-            word_starts: vec![0],
-            character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
-            character_widths: vec![8.0; count],
-            rtl: false,
+            content: A11yRunContent {
+                text: text.to_owned(),
+                byte_start: 0,
+                character_lengths: char_lengths,
+                word_starts: vec![0],
+                character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
+                character_widths: vec![8.0; count],
+                rtl: false,
+            }
+            .into(),
         }
     }
 

@@ -41,22 +41,26 @@ fn accessible_multiline_text_exposes_shaped_graphemes_and_byte_selections() {
     assert_eq!(
         text.runs
             .iter()
-            .map(|run| run.text.as_str())
+            .map(|run| run.content.text.as_str())
             .collect::<String>(),
         "é👩‍💻\nאב suffix"
     );
     assert!(text.runs.len() >= 2);
-    assert_eq!(text.runs[0].character_lengths, vec![2, 11, 1]);
-    assert!(text.runs.iter().any(|run| run.rtl));
+    assert_eq!(text.runs[0].content.character_lengths, vec![2, 11, 1]);
+    assert!(text.runs.iter().any(|run| run.content.rtl));
     for run in &text.runs {
         assert_eq!(
-            run.character_lengths
+            run.content
+                .character_lengths
                 .iter()
                 .map(|length| usize::from(*length))
                 .sum::<usize>(),
-            run.text.len()
+            run.content.text.len()
         );
-        assert_eq!(run.character_positions.len(), run.character_lengths.len());
+        assert_eq!(
+            run.content.character_positions.len(),
+            run.content.character_lengths.len()
+        );
         assert!(run.bounds.h > 20.0);
     }
     support::access(
@@ -189,21 +193,26 @@ fn accessibility_does_not_truncate_oversized_graphemes() {
     assert_eq!(
         text.runs
             .iter()
-            .map(|run| run.text.as_str())
+            .map(|run| run.content.text.as_str())
             .collect::<String>(),
         source
     );
     for run in &text.runs {
-        assert!(run.character_lengths.iter().all(|length| *length > 0));
+        assert!(run
+            .content
+            .character_lengths
+            .iter()
+            .all(|length| *length > 0));
         assert_eq!(
-            run.character_lengths
+            run.content
+                .character_lengths
                 .iter()
                 .map(|length| usize::from(*length))
                 .sum::<usize>(),
-            run.text.len()
+            run.content.text.len()
         );
-        let mut offset = run.byte_start;
-        for length in &run.character_lengths {
+        let mut offset = run.content.byte_start;
+        for length in &run.content.character_lengths {
             offset += usize::from(*length);
             assert!(source.is_char_boundary(offset));
         }
@@ -302,7 +311,7 @@ fn accessible_empty_editor_keeps_placeholder_out_of_text_ranges() {
             .unwrap()
             .runs
             .iter()
-            .map(|run| run.text.as_str())
+            .map(|run| run.content.text.as_str())
             .collect::<String>()
     };
     assert_eq!(value(&runtime), "");
@@ -356,10 +365,20 @@ fn transformed_accessibility_bounds_and_character_geometry_follow_visual_positio
         assert!((b.bounds.x - (a.bounds.x * 2.0 + 45.0)).abs() < 0.01);
         assert!((b.bounds.y - (a.bounds.y * 2.0 + 15.0)).abs() < 0.01);
         assert!((b.bounds.h - a.bounds.h * 2.0).abs() < 0.01);
-        for (a, b) in a.character_positions.iter().zip(&b.character_positions) {
+        for (a, b) in a
+            .content
+            .character_positions
+            .iter()
+            .zip(&b.content.character_positions)
+        {
             assert!((b - a * 2.0).abs() < 0.01);
         }
-        for (a, b) in a.character_widths.iter().zip(&b.character_widths) {
+        for (a, b) in a
+            .content
+            .character_widths
+            .iter()
+            .zip(&b.content.character_widths)
+        {
             assert!((b - a * 2.0).abs() < 0.01);
         }
     }
@@ -375,6 +394,73 @@ fn transformed_accessibility_bounds_and_character_geometry_follow_visual_positio
             .unwrap()
             .apply(Point::ZERO),
         Point::new(30.0, 10.0)
+    );
+}
+
+#[test]
+fn scrolling_a_long_document_reuses_its_character_data_and_moves_every_line() {
+    use aqua_core::Transform2D;
+    use aqua_ui::style::{px, Style};
+
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime.set_viewport(600.0, 200.0, 1.0);
+    let source = "Schedule 👩‍💻 · 旅 · אב · Ålesund\n".repeat(256);
+    runtime
+        .mount(|_| {
+            Text::new(source.clone())
+                .multiline(true)
+                .style(Style::new().width(px(500.0)))
+                .build()
+        })
+        .unwrap();
+    runtime.build_frame().unwrap();
+    let node = field(&runtime);
+    let snapshot = |runtime: &Runtime| {
+        runtime
+            .a11y_nodes()
+            .unwrap()
+            .2
+            .into_iter()
+            .find(|item| item.semantic.node == node)
+            .unwrap()
+            .text
+            .unwrap()
+    };
+    let before = snapshot(&runtime);
+    let mut paint = runtime.tree().paint(node).unwrap();
+    paint.transform = Some(Transform2D::translate(0.0, -115.5));
+    runtime.tree_mut().set_paint(node, paint);
+    runtime.build_frame().unwrap();
+    let moved = snapshot(&runtime);
+    assert!(before.runs.len() >= 256);
+    assert_eq!(before.runs.len(), moved.runs.len());
+    assert_eq!(
+        moved
+            .runs
+            .iter()
+            .map(|run| run.content.text.as_str())
+            .collect::<String>(),
+        source
+    );
+    for (a, b) in before.runs.iter().zip(&moved.runs) {
+        assert_eq!(a.bounds.translate(0.0, -115.5), b.bounds);
+        assert!(
+            std::sync::Arc::ptr_eq(&a.content, &b.content),
+            "moving a paragraph copied character geometry starting at byte {}",
+            a.content.byte_start
+        );
+    }
+    runtime.tree_mut().set_text(node, "Updated departure time");
+    runtime.build_frame().unwrap();
+    let edited = snapshot(&runtime);
+    assert_eq!(edited.runs[0].content.text, "Updated departure time");
+    assert_eq!(
+        before
+            .runs
+            .iter()
+            .map(|run| run.content.text.as_str())
+            .collect::<String>(),
+        source
     );
 }
 
@@ -417,7 +503,7 @@ fn cached_accessible_text_tracks_edits_reflow_and_scale() {
         edited
             .runs
             .iter()
-            .map(|run| run.text.as_str())
+            .map(|run| run.content.text.as_str())
             .collect::<String>(),
         "changed é👩‍💻 אב words"
     );
@@ -918,8 +1004,11 @@ mod links {
         assert_eq!(original.runs.len(), shifted.runs.len());
         for (start, end) in original.runs.iter().zip(&shifted.runs) {
             assert_eq!(start.bounds.translate(32.5, -12.25), end.bounds);
-            assert_eq!(start.character_positions, end.character_positions);
-            assert_eq!(start.character_widths, end.character_widths);
+            assert_eq!(
+                start.content.character_positions,
+                end.content.character_positions
+            );
+            assert_eq!(start.content.character_widths, end.content.character_widths);
         }
         let mut paint = runtime.tree().paint(node).unwrap();
         paint.transform = None;

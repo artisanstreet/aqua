@@ -506,7 +506,8 @@ impl A11yTree {
         let owner = item.semantic.node;
         let origin = space_origin(item);
         let mut run_ids = Vec::with_capacity(text.runs.len());
-        for (index, run) in text.runs.iter().enumerate() {
+        for (index, placement) in text.runs.iter().enumerate() {
+            let run = &placement.content;
             let id = self.text_id(owner, index);
             let mut bytes = run.byte_start;
             let mut offsets = Vec::with_capacity(run.character_lengths.len() + 1);
@@ -527,7 +528,7 @@ impl A11yTree {
             } else {
                 TextDirection::LeftToRight
             });
-            let bounds = run.bounds.translate(-origin.x, -origin.y);
+            let bounds = placement.bounds.translate(-origin.x, -origin.y);
             node.set_bounds(accesskit::Rect {
                 x0: f64::from(bounds.x),
                 y0: f64::from(bounds.y),

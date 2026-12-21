@@ -1186,7 +1186,7 @@ fn spoken(node: &A11yNode) -> String {
     node.text
         .iter()
         .flat_map(|text| text.runs.iter())
-        .map(|run| run.text.as_str())
+        .map(|run| run.content.text.as_str())
         .collect::<Vec<_>>()
         .join(" ")
 }

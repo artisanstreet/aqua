@@ -19,7 +19,8 @@ mod linux {
     use aqua_core::{NodeId, Point, RawId, Rect, Role, SemanticNode};
     use aqua_portal::testing::{find_binary, scratch_dir, unavailable, PrivateBus};
     use aqua_protocol::{
-        A11yAction, A11yActionData, A11yNode, A11yText, A11yTextRun, AccessTreeUpdate,
+        A11yAction, A11yActionData, A11yNode, A11yRunContent, A11yText, A11yTextRun,
+        AccessTreeUpdate,
     };
     use futures_lite::{future, StreamExt};
     use zbus::message::Message;
@@ -416,14 +417,17 @@ mod linux {
         field.semantic.focusable = true;
         field.text = Some(A11yText {
             runs: vec![A11yTextRun {
-                text: text.to_owned(),
-                byte_start: 0,
                 bounds: bounds(30.0),
-                character_lengths: vec![1; text.len()],
-                word_starts: vec![0, 6],
-                character_positions: (0..text.len()).map(|index| index as f32 * 8.0).collect(),
-                character_widths: vec![8.0; text.len()],
-                rtl: false,
+                content: A11yRunContent {
+                    text: text.to_owned(),
+                    byte_start: 0,
+                    character_lengths: vec![1; text.len()],
+                    word_starts: vec![0, 6],
+                    character_positions: (0..text.len()).map(|index| index as f32 * 8.0).collect(),
+                    character_widths: vec![8.0; text.len()],
+                    rtl: false,
+                }
+                .into(),
             }],
             selection: Some((caret, caret)),
             selection_enabled: true,

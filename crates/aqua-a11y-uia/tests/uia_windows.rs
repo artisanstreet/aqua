@@ -13,7 +13,7 @@ use aqua_a11y_uia::{
 use aqua_core::NumericRangeSemantics;
 use aqua_core::{NodeId, RawId, Rect, Role, SemanticNode};
 use aqua_protocol::{
-    A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yText, A11yTextRun,
+    A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yRunContent, A11yText, A11yTextRun,
     AccessTreeUpdate,
 };
 use windows::core::{w, Interface, BSTR};
@@ -103,19 +103,22 @@ fn tree(version: usize) -> AccessTreeUpdate {
         links: vec![],
         selection: Some((0, 0)),
         runs: vec![A11yTextRun {
-            text: "héllo".into(),
-            byte_start: 0,
             bounds: Rect {
                 x: 10.0,
                 y: 130.0,
                 w: 100.0,
                 h: 24.0,
             },
-            word_starts: vec![0],
-            character_lengths: vec![1, 2, 1, 1, 1],
-            character_positions: vec![0.0, 10.0, 20.0, 30.0, 40.0],
-            character_widths: vec![10.0; 5],
-            rtl: false,
+            content: A11yRunContent {
+                text: "héllo".into(),
+                byte_start: 0,
+                word_starts: vec![0],
+                character_lengths: vec![1, 2, 1, 1, 1],
+                character_positions: vec![0.0, 10.0, 20.0, 30.0, 40.0],
+                character_widths: vec![10.0; 5],
+                rtl: false,
+            }
+            .into(),
         }],
     });
     let mut slider = item(5, Role::Slider, "Volume", vec![]);

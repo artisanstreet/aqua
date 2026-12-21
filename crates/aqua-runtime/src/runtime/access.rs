@@ -1,5 +1,5 @@
 use super::*;
-use aqua_protocol::{A11yLink, A11yText, A11yTextRun};
+use aqua_protocol::{A11yLink, A11yRunContent, A11yText, A11yTextRun};
 use unicode_segmentation::UnicodeSegmentation;
 
 struct AccessLink {
@@ -26,10 +26,14 @@ impl AccessRuns {
         selection_enabled: bool,
         focused_link: Option<usize>,
     ) -> A11yText {
-        let mut runs = self.runs.clone();
-        for run in &mut runs {
-            run.bounds = run.bounds.translate(origin.x, origin.y);
-        }
+        let runs = self
+            .runs
+            .iter()
+            .map(|run| A11yTextRun {
+                bounds: run.bounds.translate(origin.x, origin.y),
+                content: run.content.clone(),
+            })
+            .collect();
         let links = self
             .links
             .iter()
@@ -149,7 +153,7 @@ impl Runtime {
             word_starts.insert(next);
             word = next;
         }
-        let mut runs = Vec::<A11yTextRun>::new();
+        let mut runs = Vec::<(Rect, A11yRunContent)>::new();
         let mut caret = geometry.caret(0)?;
         for (offset, unit) in units {
             let next = geometry.caret(offset + unit.len())?;
@@ -159,59 +163,60 @@ impl Runtime {
             let right = rect.map_or(caret.x, |rect| rect.x + rect.w);
             let bounds = local_rect(left, caret.y_top, right, caret.y_top + caret.height);
             let top = bounds.y;
-            let new_run = runs.last().is_none_or(|run| {
+            let new_run = runs.last().is_none_or(|(rect, run)| {
                 run.character_lengths.len() >= 255
                     || run.rtl != rtl
-                    || (run.bounds.y - top).abs() > 0.01
+                    || (rect.y - top).abs() > 0.01
                     || run.text.ends_with('\n')
             });
             if new_run {
-                runs.push(A11yTextRun {
-                    text: String::new(),
-                    byte_start: offset,
+                runs.push((
                     bounds,
-                    word_starts: Vec::new(),
-                    character_lengths: Vec::new(),
-                    character_positions: Vec::new(),
-                    character_widths: Vec::new(),
-                    rtl,
-                });
+                    A11yRunContent {
+                        byte_start: offset,
+                        rtl,
+                        ..Default::default()
+                    },
+                ));
             }
-            let run = runs.last_mut()?;
+            let (rect, run) = runs
+                .last_mut()
+                .expect("invariant: a grapheme starts or extends a run");
             if word_starts.contains(&offset) {
                 run.word_starts.push(run.character_lengths.len() as u8);
             }
             run.text.push_str(unit);
             run.character_lengths.push(unit.len() as u8);
-            run.bounds = run.bounds.union(bounds);
+            *rect = rect.union(bounds);
             run.character_positions.push(bounds.x);
             run.character_widths.push(bounds.w);
             caret = next;
         }
         if runs.is_empty() {
-            runs.push(A11yTextRun {
-                text: String::new(),
-                byte_start: 0,
-                bounds: local_rect(caret.x, caret.y_top, caret.x, caret.y_top + caret.height),
-                word_starts: Vec::new(),
-                character_lengths: Vec::new(),
-                character_positions: Vec::new(),
-                character_widths: Vec::new(),
-                rtl: false,
-            });
+            runs.push((
+                local_rect(caret.x, caret.y_top, caret.x, caret.y_top + caret.height),
+                A11yRunContent::default(),
+            ));
         }
-        for run in &mut runs {
-            for (position, width) in run
-                .character_positions
-                .iter_mut()
-                .zip(&run.character_widths)
-            {
-                *position = match run.rtl {
-                    true => run.bounds.right() - *position - width,
-                    false => *position - run.bounds.x,
-                };
-            }
-        }
+        let runs = runs
+            .into_iter()
+            .map(|(bounds, mut content)| {
+                for (position, width) in content
+                    .character_positions
+                    .iter_mut()
+                    .zip(&content.character_widths)
+                {
+                    *position = match content.rtl {
+                        true => bounds.right() - *position - width,
+                        false => *position - bounds.x,
+                    };
+                }
+                A11yTextRun {
+                    bounds,
+                    content: content.into(),
+                }
+            })
+            .collect();
         let cached = AccessRuns {
             revision: handle.revision,
             source,

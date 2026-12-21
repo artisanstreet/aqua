@@ -9,7 +9,9 @@ use aqua_core::{
     CollectionSemantics, LiveRegion, NodeId, NumericRangeSemantics, Point, RawId, Rect, Role,
     ScrollSemantics, SemanticNode,
 };
-use aqua_protocol::{A11yAction, A11yActionData, A11yLink, A11yNode, A11yText, A11yTextRun};
+use aqua_protocol::{
+    A11yAction, A11yActionData, A11yLink, A11yNode, A11yRunContent, A11yText, A11yTextRun,
+};
 
 fn id(index: u32, generation: u32) -> NodeId {
     NodeId::from_raw(RawId { index, generation })
@@ -39,19 +41,22 @@ fn sample_run(text: &str) -> A11yTextRun {
     let char_lengths: Vec<u8> = text.chars().map(|ch| ch.len_utf8() as u8).collect();
     let count = char_lengths.len();
     A11yTextRun {
-        text: text.to_owned(),
-        byte_start: 0,
         bounds: Rect {
             x: 10.0,
             y: 20.0,
             w: 80.0,
             h: 20.0,
         },
-        character_lengths: char_lengths,
-        word_starts: vec![0],
-        character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
-        character_widths: vec![8.0; count],
-        rtl: false,
+        content: A11yRunContent {
+            text: text.to_owned(),
+            byte_start: 0,
+            character_lengths: char_lengths,
+            word_starts: vec![0],
+            character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
+            character_widths: vec![8.0; count],
+            rtl: false,
+        }
+        .into(),
     }
 }
 

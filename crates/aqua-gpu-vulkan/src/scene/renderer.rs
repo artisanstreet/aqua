@@ -575,6 +575,52 @@ impl SceneRenderer {
         self.scratch.bytes.len() as u64 + INSTANCE_ALIGNMENT + side_data + draws * self.uniform_slot
     }
 
+    pub fn opaque_alpha_bytes(&self) -> u64 {
+        self.uniform_slot + INSTANCE_ALIGNMENT + 20
+    }
+
+    pub fn force_opaque_alpha(
+        &mut self,
+        frame: &mut Frame<'_>,
+        target: ImageRef<'_>,
+        repaint: Option<vk::Rect2D>,
+    ) -> Result<(), Error> {
+        let extent = target.extent;
+        let pipeline =
+            self.pipelines
+                .get(Kind::OpaqueAlpha, target.format, &self.shared.layouts)?;
+        let bounds = [0.0, 0.0, extent.width as f32, extent.height as f32];
+        let geometry = frame
+            .stream
+            .push(INSTANCE_ALIGNMENT, bytemuck::bytes_of(&bounds));
+        let color = frame.stream.push(4, &[0, 0, 0, 255]);
+        let standard = constants(extent, 1.0, [0.0; 4], [0.0; 4], extent, None);
+        let draw = Draw {
+            pipeline,
+            bindings: Bindings::Builtin {
+                uniform: self.shared.uniform(frame, &standard).offset,
+                sources: [self.shared.dummy.as_ref().view; 2],
+            },
+            vertices: Vertices::Two(geometry, color),
+            instances: 1,
+        };
+        let mut group = RenderGroup::new(
+            TextureRef::Surface,
+            target,
+            repaint,
+            GroupLoad::Load,
+            "opaque_alpha",
+        );
+        group.append(
+            Vec::new(),
+            Step {
+                scissor: confine(full(extent), repaint),
+                draws: vec![draw],
+            },
+        );
+        self.shared.render_group(frame, &group).map(drop)
+    }
+
     pub fn record(
         &mut self,
         frame: &mut Frame<'_>,

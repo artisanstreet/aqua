@@ -430,29 +430,26 @@ pub fn container_style(desc: &CollectionDescriptor) -> (LayoutStyle, Paint) {
     // The same viewport defaults apply on mount AND refresh. Otherwise a
     // refreshed Auto root expands to its spacer total and defeats clipping.
     if desc.virtualized {
-        if layout.height == Length::Auto {
-            layout.height = Length::Pct(100.0);
+        if layout.height == crate::style::Extent::Length(Length::Auto) {
+            layout.height = crate::style::Extent::Length(Length::Pct(100.0));
         }
-        if layout.width == Length::Auto {
-            layout.width = Length::Pct(100.0);
+        if layout.width == crate::style::Extent::Length(Length::Auto) {
+            layout.width = crate::style::Extent::Length(Length::Pct(100.0));
         }
     }
     (layout, paint)
 }
 
-/// Authored inter-row gap for the body stack, resolved from the descriptor
-/// styles in order (explicit `row_gap` wins, else `gap`). The driver folds
-/// this gap into every row stride and forces the internal body stack's Taffy
-/// gap to zero, so spacer math is exact: spacers are ordinary siblings and
-/// would otherwise inherit a phantom extra gap and drift deep in the list.
-/// Visually identical to a full layout with the authored gap — verified by
-/// the gap+margin deep-scroll tests.
-#[must_use]
-pub fn body_gap(desc: &CollectionDescriptor) -> f32 {
+pub fn body_gap(desc: &CollectionDescriptor) -> Result<f32, CollectionError> {
     let (layout, _) = container_style(desc);
-    match layout.row_gap.unwrap_or(layout.gap).fixed() {
-        Some(g) if g.is_finite() && g >= 0.0 => g,
-        _ => 0.0,
+    match layout.row_gap.unwrap_or(layout.gap) {
+        crate::style::Spacing::Px(gap) if gap.is_finite() && gap >= 0.0 => Ok(gap),
+        crate::style::Spacing::Px(gap) => Err(CollectionError::Validation(format!(
+            "collection row gap must be finite and non-negative, got {gap}"
+        ))),
+        crate::style::Spacing::Pct(pct) => Err(CollectionError::Validation(format!(
+            "collection row gap must be px: {pct}% has no referent in a virtualized body"
+        ))),
     }
 }
 /// Shell shape for a descriptor (agreed contract with the View driver owner,
@@ -530,7 +527,7 @@ pub fn lower_header_specs(
 /// bindings — pure geometry.
 pub fn spacer_spec(height: f32) -> NodeSpec {
     let style = LayoutStyle {
-        height: Length::Px(height.max(0.0)),
+        height: crate::style::Extent::Length(Length::Px(height.max(0.0))),
         flex_shrink: 0.0,
         flex_grow: 0.0,
         ..Default::default()
@@ -619,7 +616,7 @@ impl CollectionState {
         validate_snapshot(desc.source.as_ref())?;
         let len = desc.source.len();
         let est = desc.estimated_row_height;
-        let gap = body_gap(&desc);
+        let gap = body_gap(&desc)?;
         let sparse = desc.source.stable_indexed();
         if sparse && (!desc.virtualized || desc.initial_height.is_some()) {
             return Err(CollectionError::Validation(
@@ -726,7 +723,7 @@ impl CollectionState {
             self.desc = desc;
             self.uniform_measured = false;
             self.reported_viewport = None;
-            self.gap = body_gap(&self.desc);
+            self.gap = body_gap(&self.desc)?;
             self.scroll_y = (self.offset_of(anchor_index.min(new_len.saturating_sub(1))) + offset)
                 .clamp(0.0, (self.total_height() - self.viewport_h).max(0.0));
             self.rebuild_index();
@@ -750,7 +747,7 @@ impl CollectionState {
             }
         }
         let est = desc.estimated_row_height;
-        let gap = body_gap(&desc);
+        let gap = body_gap(&desc)?;
         let mut heights = Vec::with_capacity(new_len);
         let mut margins = Vec::with_capacity(new_len);
         for i in 0..new_len {
@@ -1180,16 +1177,14 @@ impl CollectionState {
         (self.offset_of(e) - self.offset_of(s) - self.gap).max(0.0)
     }
 
-    /// Re-resolve the authored gap from fresh descriptor styles (style-only
-    /// refresh): rebuilds stride sums in one `O(n)` pass — same order as a
-    /// structural refresh, never per scroll.
-    pub fn restyle_gap(&mut self) {
-        let gap = body_gap(&self.desc);
+    pub fn restyle_gap(&mut self) -> Result<(), CollectionError> {
+        let gap = body_gap(&self.desc)?;
         if gap != self.gap {
             self.gap = gap;
             self.sums = Self::build_sums(&self.heights, &self.margins, gap);
             self.dirty_heights = true;
         }
+        Ok(())
     }
 
     /// Last realized window.
@@ -1375,14 +1370,9 @@ impl CollectionState {
         self.anchor
     }
 
-    /// Style-only refresh: swap the descriptor's style list (same source
-    /// snapshot, e.g. theme change) and re-resolve the authored gap. One
-    /// `O(n)` stride rebuild, never per scroll. The column plan, window,
-    /// scroll, anchor, pin, and measured heights/margins are preserved.
-    /// For a new source snapshot use [`CollectionState::refresh`].
-    pub fn update_styles(&mut self, styles: Vec<Style>) {
+    pub fn update_styles(&mut self, styles: Vec<Style>) -> Result<(), CollectionError> {
         self.desc.styles = styles;
-        self.restyle_gap();
+        self.restyle_gap()
     }
 
     /// Pinned row key hash, if any (focused/editing row).

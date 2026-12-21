@@ -112,8 +112,8 @@ fn empty_leaf_layout_applies_explicit_dimensions_constraints_and_padding() {
     use aqua_ui::tree::BoxContent;
     let mut tree = UiTree::new();
     let style = LayoutStyle {
-        width: Length::Px(200.0),
-        height: Length::Px(100.0),
+        width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+        height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
         max_width: Length::Px(150.0),
         padding: Insets::uniform(10.0).into(),
         ..LayoutStyle::default()
@@ -570,7 +570,7 @@ fn a_canvas_respecified_in_place_keeps_one_registered_painter() {
         let mut spec = NodeSpec::new(
             NodeKind::Canvas(CanvasContent { painter: None }),
             LayoutStyle {
-                width: aqua_ui::style::Length::Px(width),
+                width: aqua_ui::style::Extent::Length(aqua_ui::style::Length::Px(width)),
                 ..LayoutStyle::default()
             },
         );
@@ -605,8 +605,8 @@ fn committed_bounds_do_not_survive_cache_reset_or_slot_reuse() {
         NodeSpec::new(
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
-                width: Length::Px(width),
-                height: Length::Px(50.0),
+                width: aqua_ui::style::Extent::Length(Length::Px(width)),
+                height: aqua_ui::style::Extent::Length(Length::Px(50.0)),
                 ..Default::default()
             },
         )

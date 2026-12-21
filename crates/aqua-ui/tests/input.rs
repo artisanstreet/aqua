@@ -17,16 +17,16 @@ fn fixture() -> (UiTree, NodeId, NodeId) {
         NodeSpec::new(
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
-                width: Length::Px(300.0),
-                height: Length::Px(300.0),
+                width: aqua_ui::style::Extent::Length(Length::Px(300.0)),
+                height: aqua_ui::style::Extent::Length(Length::Px(300.0)),
                 ..Default::default()
             },
         )
         .child(NodeSpec::new(
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
-                width: Length::Px(100.0),
-                height: Length::Px(100.0),
+                width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+                height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
                 ..Default::default()
             },
         )),
@@ -657,8 +657,8 @@ fn nested_scroll_chains_at_edges_and_portals_keep_wheel_inside_their_scope() {
     use aqua_ui::style::Axis;
     use aqua_ui::tree::ScrollContent;
     let style = |height| LayoutStyle {
-        width: Length::Px(100.0),
-        height: Length::Px(height),
+        width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+        height: aqua_ui::style::Extent::Length(Length::Px(height)),
         axis: Axis::Column,
         flex_shrink: 0.0,
         ..Default::default()
@@ -736,8 +736,8 @@ fn activation_fires_for_a_button_inside_a_scrolled_container() {
     use aqua_ui::style::Axis;
     use aqua_ui::tree::ScrollContent;
     let sized = |width, height| LayoutStyle {
-        width: Length::Px(width),
-        height: Length::Px(height),
+        width: aqua_ui::style::Extent::Length(Length::Px(width)),
+        height: aqua_ui::style::Extent::Length(Length::Px(height)),
         axis: Axis::Column,
         flex_shrink: 0.0,
         ..Default::default()

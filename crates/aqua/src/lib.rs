@@ -151,8 +151,8 @@ pub mod style {
     pub use aqua_text::FontWeight;
     pub use aqua_ui::collection::fr;
     pub use aqua_ui::style::{
-        auto, pct, px, Align, Axis, Border, Justify, Length, Paint, Shadow, ShadowLayer, Style,
-        Typography,
+        auto, fit_content, max_content, min_content, pct, px, Align, Axis, Border, Extent, Justify,
+        Length, Paint, Shadow, ShadowLayer, Style, Typography,
     };
     pub use aqua_ui::{
         AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent,

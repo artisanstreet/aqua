@@ -1,6 +1,6 @@
 use aqua_style::{
-    Axis, Edges, GridFlow, GridLine, GridPlacement, GridTrack, LayoutStyle, Length, Limit,
-    MaxTrack, MinTrack, Offset, Repeat, Spacing, Track,
+    AutoRepeat, Axis, Edges, Extent, GridFlow, GridLine, GridPlacement, GridTemplate, GridTrack,
+    LayoutStyle, Length, Limit, MaxTrack, MinTrack, Offset, Spacing, Track,
 };
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{
@@ -38,9 +38,15 @@ pub fn dimension(value: Length) -> Dimension {
         Length::Px(v) => Dimension::length(v),
         Length::Pct(p) => Dimension::percent(p / 100.0),
         Length::Auto => Dimension::AUTO,
-        Length::MinContent => Dimension::min_content(),
-        Length::MaxContent => Dimension::max_content(),
-        Length::FitContent => Dimension::fit_content(),
+    }
+}
+
+pub fn extent(value: Extent) -> Dimension {
+    match value {
+        Extent::Length(length) => dimension(length),
+        Extent::MinContent => Dimension::min_content(),
+        Extent::MaxContent => Dimension::max_content(),
+        Extent::FitContent => Dimension::fit_content(),
     }
 }
 
@@ -48,9 +54,7 @@ fn bound(value: Length) -> LengthPercentageAuto {
     match value {
         Length::Px(v) => LengthPercentageAuto::length(v),
         Length::Pct(p) => LengthPercentageAuto::percent(p / 100.0),
-        Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent => {
-            LengthPercentageAuto::AUTO
-        }
+        Length::Auto => LengthPercentageAuto::AUTO,
     }
 }
 
@@ -78,26 +82,55 @@ pub fn track(value: Track) -> TrackSizingFunction {
     TrackSizingFunction { min, max }
 }
 
-fn template(value: &GridTrack) -> GridTemplateComponent<String> {
+fn repetition(
+    count: RepetitionCount,
+    tracks: impl Iterator<Item = Track>,
+) -> GridTemplateComponent<String> {
+    GridTemplateComponent::Repeat(GridTemplateRepetition {
+        count,
+        tracks: tracks.map(track).collect(),
+        line_names: Vec::new(),
+    })
+}
+
+fn grid_track(value: &GridTrack) -> GridTemplateComponent<String> {
     match value {
         GridTrack::Single(single) => GridTemplateComponent::Single(track(*single)),
-        GridTrack::Repeat(count, tracks) => GridTemplateComponent::Repeat(GridTemplateRepetition {
-            count: match count {
-                Repeat::Count(n) => RepetitionCount::Count(*n),
-                Repeat::AutoFill => RepetitionCount::AutoFill,
-                Repeat::AutoFit => RepetitionCount::AutoFit,
-            },
-            tracks: tracks.iter().map(|t| track(*t)).collect(),
-            line_names: Vec::new(),
-        }),
+        GridTrack::Repeat(count, tracks) => {
+            repetition(RepetitionCount::Count(count.get()), tracks.iter().copied())
+        }
+    }
+}
+
+fn template(value: &GridTemplate) -> Vec<GridTemplateComponent<String>> {
+    match value {
+        GridTemplate::Explicit(tracks) => tracks.iter().map(grid_track).collect(),
+        GridTemplate::Auto(auto) => {
+            let single = |fixed: &aqua_style::FixedTrack| {
+                GridTemplateComponent::Single(track(fixed.track()))
+            };
+            let count = match auto.repeat {
+                AutoRepeat::Fill => RepetitionCount::AutoFill,
+                AutoRepeat::Fit => RepetitionCount::AutoFit,
+            };
+            auto.before
+                .iter()
+                .map(single)
+                .chain(core::iter::once(repetition(
+                    count,
+                    auto.tracks.iter().map(|fixed| fixed.track()),
+                )))
+                .chain(auto.after.iter().map(single))
+                .collect()
+        }
     }
 }
 
 fn grid_line(value: GridLine) -> taffy::style::GridPlacement<String> {
     match value {
         GridLine::Auto => taffy::style::GridPlacement::Auto,
-        GridLine::Line(index) => taffy::style::GridPlacement::Line(index.into()),
-        GridLine::Span(tracks) => taffy::style::GridPlacement::Span(tracks),
+        GridLine::Line(index) => taffy::style::GridPlacement::Line(index.get().into()),
+        GridLine::Span(tracks) => taffy::style::GridPlacement::Span(tracks.get()),
     }
 }
 
@@ -116,12 +149,7 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
     } else {
         Display::Flex
     };
-    let templates = |tracks: &Option<Vec<GridTrack>>| {
-        tracks
-            .as_ref()
-            .map(|tracks| tracks.iter().map(template).collect())
-            .unwrap_or_default()
-    };
+    let templates = |tracks: &Option<GridTemplate>| tracks.as_ref().map_or_else(Vec::new, template);
     let grid_style = (is_grid || !s.grid_column.is_auto() || !s.grid_row.is_auto()).then(|| {
         Box::new(taffy::style::GridStyle {
             grid_template_columns: templates(&s.grid_columns),
@@ -142,8 +170,8 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
     taffy::Style {
         display,
         size: taffy::geometry::Size {
-            width: dimension(s.width),
-            height: dimension(s.height),
+            width: extent(s.width),
+            height: extent(s.height),
         },
         min_size: taffy::geometry::Size {
             width: bound(s.min_width),

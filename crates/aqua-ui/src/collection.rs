@@ -321,9 +321,7 @@ fn check_column<T>(col: &Column<T>) -> Result<(), CollectionError> {
     }
     let track_ok = match col.width {
         ColumnWidth::Fixed(Length::Px(v) | Length::Pct(v)) => v.is_finite() && v >= 0.0,
-        ColumnWidth::Fixed(
-            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent,
-        ) => false,
+        ColumnWidth::Fixed(Length::Auto) => false,
         ColumnWidth::Flex(w) => w.is_finite() && w >= 0.0,
     };
     if !track_ok {
@@ -467,26 +465,21 @@ fn check_row_chrome_match(header: &RowChrome, body: &RowChrome) -> Result<(), Co
     Ok(())
 }
 
-/// Sanitized shared chrome for layout math (infallible): row styles win when
-/// present, else header styles. Returns `(pad_l, pad_r, gap)` with insane
-/// inputs sanitized to zero; validation is the loud gate, this is the
-/// defensive fallback.
-fn table_chrome(row_styles: &[Style], header_styles: &[Style]) -> (f32, f32, f32) {
-    let src = if row_styles.is_empty() {
-        header_styles
+fn table_chrome(
+    row_styles: &[Style],
+    header_styles: &[Style],
+) -> Result<(f32, f32, f32), CollectionError> {
+    let chrome = if row_styles.is_empty() {
+        row_chrome("header_styles", header_styles)?
     } else {
-        row_styles
+        row_chrome("row_styles", row_styles)?
     };
-    let resolved = Style::compose(src).resolve_layout();
-    let sane = |v: crate::style::Spacing| match v.fixed() {
-        Some(v) if v.is_finite() && v >= 0.0 => v,
-        _ => 0.0,
-    };
-    (
-        sane(resolved.padding.left),
-        sane(resolved.padding.right),
-        sane(resolved.column_gap.unwrap_or(resolved.gap)),
-    )
+    Ok((chrome.pad_l, chrome.pad_r, chrome.gap))
+}
+
+fn validated_table_chrome(row_styles: &[Style], header_styles: &[Style]) -> (f32, f32, f32) {
+    table_chrome(row_styles, header_styles)
+        .expect("invariant: table row and header chrome is checked by validate before layout")
 }
 
 /// Common inset reserved up front: `padL + padR + gap * (cols - 1)`.
@@ -520,7 +513,7 @@ fn check_cell_styles(styles: &[Style]) -> Result<(), CollectionError> {
                 .into(),
         ));
     }
-    if resolved.width != Length::Auto
+    if resolved.width != crate::style::Extent::Length(Length::Auto)
         || resolved.min_width != Length::Auto
         || resolved.max_width != Length::Auto
         || resolved.flex_grow != 0.0
@@ -1274,15 +1267,10 @@ impl<T> Table<T> {
         self.columns.len()
     }
 
-    /// Shared width plan for `available_width` (same math the source uses for
-    /// header, rows, and horizontal scroll): the common inset
-    /// (`padL + padR + gap * (cols - 1)`) is reserved up front and tracks
-    /// allocate against the remainder. Pure sizing: visits no cells.
-    #[must_use]
-    pub fn column_widths(&self, available_width: f32) -> Vec<f32> {
-        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles);
+    pub fn column_widths(&self, available_width: f32) -> Result<Vec<f32>, CollectionError> {
+        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles)?;
         let inset = chrome_inset(pad_l, pad_r, gap, self.columns.len());
-        plan_widths(&self.track_specs(), available_width, inset)
+        Ok(plan_widths(&self.track_specs(), available_width, inset))
     }
 
     /// Fail loudly on missing columns/factories/keys, duplicate keys/column
@@ -1390,7 +1378,7 @@ impl<T> TableSource<T> {
         {
             return widths.clone();
         }
-        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles);
+        let (pad_l, pad_r, gap) = validated_table_chrome(&self.row_styles, &self.header_styles);
         let inset = chrome_inset(pad_l, pad_r, gap, self.columns.len());
         let widths = plan_widths(&self.track_specs(), available, inset);
         *self.plan_cache.borrow_mut() = Some((bits, widths.clone()));
@@ -1399,7 +1387,7 @@ impl<T> TableSource<T> {
 
     /// Common inset for the current style lists (see [`table_chrome`]).
     fn inset(&self) -> f32 {
-        let (pad_l, pad_r, gap) = table_chrome(&self.row_styles, &self.header_styles);
+        let (pad_l, pad_r, gap) = validated_table_chrome(&self.row_styles, &self.header_styles);
         chrome_inset(pad_l, pad_r, gap, self.columns.len())
     }
 

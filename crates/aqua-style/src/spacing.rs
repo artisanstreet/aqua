@@ -16,9 +16,7 @@ impl Spacing {
         match value {
             Length::Px(v) => Self::Px(v),
             Length::Pct(p) => Self::Pct(p),
-            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent => {
-                Self::ZERO
-            }
+            Length::Auto => Self::ZERO,
         }
     }
 
@@ -72,9 +70,7 @@ impl Offset {
         match value {
             Length::Px(v) => Self::Px(v),
             Length::Pct(p) => Self::Pct(p),
-            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent => {
-                Self::Auto
-            }
+            Length::Auto => Self::Auto,
         }
     }
 
@@ -114,9 +110,7 @@ impl Radius {
         match value {
             Length::Px(v) => Self::Px(v),
             Length::Pct(p) => Self::Pct(p),
-            Length::Auto | Length::MinContent | Length::MaxContent | Length::FitContent => {
-                Self::Full
-            }
+            Length::Auto => Self::Full,
         }
     }
 

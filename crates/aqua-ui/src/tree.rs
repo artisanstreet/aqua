@@ -2654,7 +2654,12 @@ impl UiTree {
     pub fn padding(&self, id: NodeId) -> Option<aqua_core::Insets> {
         let record = self.get(id)?;
         record.style.padding.fixed().or_else(|| {
-            let layout = self.taffy.layout(*self.tmap.get(&id.raw())?).ok()?;
+            let layout = self
+                .taffy
+                .layout(*self.tmap.get(&id.raw())?)
+                .unwrap_or_else(|error| {
+                    panic!("invariant: missing layout for padding on {id:?}: {error}")
+                });
             let scale = self.layout_pixel_scale.unwrap_or(1.0);
             Some(aqua_core::Insets {
                 left: layout.padding.left / scale,
@@ -2986,8 +2991,8 @@ impl UiTree {
             right: crate::style::Offset::Auto,
             bottom: crate::style::Offset::Auto,
         });
-        style.width = crate::style::Length::Px(rect.w);
-        style.height = crate::style::Length::Px(rect.h);
+        style.width = crate::style::Extent::Length(crate::style::Length::Px(rect.w));
+        style.height = crate::style::Extent::Length(crate::style::Length::Px(rect.h));
         style.flex_grow = 0.0;
         style.flex_shrink = 0.0;
         self.set_style(node, style);
@@ -4371,7 +4376,7 @@ impl UiTree {
             if let Some(&node) = self.tmap.get(&id.raw()) {
                 let _ = self.taffy.mark_dirty(node);
             }
-            let fixed = |length| matches!(length, crate::style::Length::Px(px) if px.is_finite() && px >= 0.0);
+            let fixed = |extent| matches!(extent, crate::style::Extent::Length(crate::style::Length::Px(px)) if px.is_finite() && px >= 0.0);
             let contained = id != changed
                 && rec.style.absolute.is_some()
                 && fixed(rec.style.width)
@@ -4407,12 +4412,12 @@ impl UiTree {
             return false;
         };
         let mut style = record.style.clone();
-        style.width = crate::style::Length::Px(size.w);
-        style.min_width = style.width;
-        style.max_width = style.width;
-        style.height = crate::style::Length::Px(size.h);
-        style.min_height = style.height;
-        style.max_height = style.height;
+        style.width = crate::style::Extent::Length(crate::style::Length::Px(size.w));
+        style.min_width = crate::style::Length::Px(size.w);
+        style.max_width = crate::style::Length::Px(size.w);
+        style.height = crate::style::Extent::Length(crate::style::Length::Px(size.h));
+        style.min_height = crate::style::Length::Px(size.h);
+        style.max_height = crate::style::Length::Px(size.h);
         style.flex_grow = 0.0;
         style.flex_shrink = 0.0;
         self.set_style(id, style);
@@ -6438,8 +6443,8 @@ mod tests {
             let mut spec = NodeSpec::new(
                 kind,
                 LayoutStyle {
-                    width: Length::Px(100.0),
-                    height: Length::Px(40.0),
+                    width: crate::style::Extent::Length(Length::Px(100.0)),
+                    height: crate::style::Extent::Length(Length::Px(40.0)),
                     ..Default::default()
                 },
             );
@@ -6477,8 +6482,8 @@ mod tests {
             NodeSpec::new(
                 NodeKind::text(TextContent::editable("draft", false)),
                 LayoutStyle {
-                    width: Length::Px(100.0),
-                    height: Length::Px(40.0),
+                    width: crate::style::Extent::Length(Length::Px(100.0)),
+                    height: crate::style::Extent::Length(Length::Px(40.0)),
                     ..Default::default()
                 },
             )
@@ -6551,8 +6556,8 @@ mod tests {
     fn column(children: Vec<NodeSpec>) -> NodeSpec {
         let style = LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(200.0),
-            height: Length::Px(200.0),
+            width: crate::style::Extent::Length(Length::Px(200.0)),
+            height: crate::style::Extent::Length(Length::Px(200.0)),
             ..Default::default()
         };
         let mut root = NodeSpec::new(NodeKind::Box(BoxContent::default()), style);
@@ -6564,14 +6569,14 @@ mod tests {
         let mut tree = UiTree::new();
         let root_style = LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(200.0),
-            height: Length::Px(200.0),
+            width: crate::style::Extent::Length(Length::Px(200.0)),
+            height: crate::style::Extent::Length(Length::Px(200.0)),
             ..Default::default()
         };
         let root = tree.insert(None, NodeKind::Box(BoxContent::default()), root_style);
         let child_style = LayoutStyle {
-            width: Length::Px(50.0),
-            height: Length::Px(30.0),
+            width: crate::style::Extent::Length(Length::Px(50.0)),
+            height: crate::style::Extent::Length(Length::Px(30.0)),
             ..Default::default()
         };
         let child = tree.insert(
@@ -6702,8 +6707,8 @@ mod tests {
     fn scroll_emits_clip_ops() {
         let mut tree = UiTree::new();
         let rs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let root = tree.insert(
@@ -6714,8 +6719,8 @@ mod tests {
             rs,
         );
         let cs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(400.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(400.0)),
             ..Default::default()
         };
         tree.insert(Some(root), NodeKind::Box(BoxContent::default()), cs);
@@ -6730,8 +6735,8 @@ mod tests {
     fn scroll_clamps_to_content() {
         let mut tree = UiTree::new();
         let rs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let root = tree.insert(
@@ -6742,8 +6747,8 @@ mod tests {
             rs,
         );
         let cs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(400.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(400.0)),
             ..Default::default()
         };
         tree.insert(Some(root), NodeKind::Box(BoxContent::default()), cs);
@@ -7166,8 +7171,8 @@ mod tests {
                         offset: Point::new(0.0, 120.0),
                     }),
                     LayoutStyle {
-                        width: Length::Px(200.0),
-                        height: Length::Px(200.0),
+                        width: crate::style::Extent::Length(Length::Px(200.0)),
+                        height: crate::style::Extent::Length(Length::Px(200.0)),
                         ..Default::default()
                     },
                 )
@@ -7191,8 +7196,8 @@ mod tests {
                 offset: Point::ZERO,
             }),
             LayoutStyle {
-                width: Length::Px(200.0),
-                height: Length::Px(200.0),
+                width: crate::style::Extent::Length(Length::Px(200.0)),
+                height: crate::style::Extent::Length(Length::Px(200.0)),
                 ..Default::default()
             },
         );
@@ -7295,7 +7300,7 @@ mod tests {
             None,
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
-                width: Length::Px(320.0),
+                width: crate::style::Extent::Length(Length::Px(320.0)),
                 ..Default::default()
             },
         );

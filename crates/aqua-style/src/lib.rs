@@ -7,8 +7,8 @@ pub mod spacing;
 pub mod timeline;
 
 pub use grid::{
-    fr, minmax, repeat, GridFlow, GridLine, GridPlacement, GridTrack, Limit, MaxTrack, MinTrack,
-    Repeat, Track,
+    auto_fill, auto_fit, fr, minmax, repeat, AutoRepeat, AutoTemplate, FixedTrack, GridFlow,
+    GridLine, GridPlacement, GridTemplate, GridTrack, Limit, MaxTrack, MinTrack, NonEmpty, Track,
 };
 pub use paint::PaintValue;
 pub use spacing::{Edges, Offset, Radius, Spacing};
@@ -22,9 +22,26 @@ pub enum Length {
     Px(f32),
     Pct(f32),
     Auto,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Extent {
+    Length(Length),
     MinContent,
     MaxContent,
     FitContent,
+}
+
+impl Extent {
+    pub const AUTO: Self = Self::Length(Length::Auto);
+
+    #[must_use]
+    pub const fn length(self) -> Option<Length> {
+        match self {
+            Self::Length(length) => Some(length),
+            Self::MinContent | Self::MaxContent | Self::FitContent => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -78,8 +95,8 @@ impl From<Justify> for JustifyContent {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutStyle {
-    pub width: Length,
-    pub height: Length,
+    pub width: Extent,
+    pub height: Extent,
     pub min_width: Length,
     pub min_height: Length,
     pub max_width: Length,
@@ -100,8 +117,8 @@ pub struct LayoutStyle {
     pub row_gap: Option<Spacing>,
     pub padding: Edges<Spacing>,
     pub margin: Edges<Offset>,
-    pub grid_columns: Option<Vec<GridTrack>>,
-    pub grid_rows: Option<Vec<GridTrack>>,
+    pub grid_columns: Option<GridTemplate>,
+    pub grid_rows: Option<GridTemplate>,
     pub grid_auto_columns: Vec<Track>,
     pub grid_auto_rows: Vec<Track>,
     pub grid_flow: GridFlow,
@@ -113,8 +130,8 @@ pub struct LayoutStyle {
 impl Default for LayoutStyle {
     fn default() -> Self {
         Self {
-            width: Length::Auto,
-            height: Length::Auto,
+            width: Extent::AUTO,
+            height: Extent::AUTO,
             min_width: Length::Auto,
             min_height: Length::Auto,
             max_width: Length::Auto,
@@ -276,18 +293,18 @@ pub const fn auto() -> Length {
 }
 
 #[must_use]
-pub const fn min_content() -> Length {
-    Length::MinContent
+pub const fn min_content() -> Extent {
+    Extent::MinContent
 }
 
 #[must_use]
-pub const fn max_content() -> Length {
-    Length::MaxContent
+pub const fn max_content() -> Extent {
+    Extent::MaxContent
 }
 
 #[must_use]
-pub const fn fit_content() -> Length {
-    Length::FitContent
+pub const fn fit_content() -> Extent {
+    Extent::FitContent
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -338,8 +355,8 @@ impl Default for Typography {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Style {
     quad_pulse: Option<Option<aqua_core::scene::QuadPulse>>,
-    width: Option<Length>,
-    height: Option<Length>,
+    width: Option<Extent>,
+    height: Option<Extent>,
     min_width: Option<Length>,
     min_height: Option<Length>,
     max_width: Option<Length>,
@@ -360,8 +377,8 @@ pub struct Style {
     row_gap: Option<Option<Spacing>>,
     padding: Option<Edges<Spacing>>,
     margin: Option<Edges<Offset>>,
-    grid_columns: Option<Option<Vec<GridTrack>>>,
-    grid_rows: Option<Option<Vec<GridTrack>>>,
+    grid_columns: Option<Option<GridTemplate>>,
+    grid_rows: Option<Option<GridTemplate>>,
     grid_auto_columns: Option<Vec<Track>>,
     grid_auto_rows: Option<Vec<Track>>,
     grid_flow: Option<GridFlow>,
@@ -529,12 +546,24 @@ impl Style {
 
     #[must_use]
     pub const fn width(mut self, w: Length) -> Self {
+        self.width = Some(Extent::Length(w));
+        self
+    }
+
+    #[must_use]
+    pub const fn width_extent(mut self, w: Extent) -> Self {
         self.width = Some(w);
         self
     }
 
     #[must_use]
     pub const fn height(mut self, h: Length) -> Self {
+        self.height = Some(Extent::Length(h));
+        self
+    }
+
+    #[must_use]
+    pub const fn height_extent(mut self, h: Extent) -> Self {
         self.height = Some(h);
         self
     }
@@ -739,13 +768,19 @@ impl Style {
 
     #[must_use]
     pub fn grid_columns<T: Into<GridTrack>>(mut self, tracks: impl IntoIterator<Item = T>) -> Self {
-        self.grid_columns = Some(Some(tracks.into_iter().map(Into::into).collect()));
+        self.grid_columns = Some(Some(GridTemplate::explicit(tracks)));
         self
     }
 
     #[must_use]
     pub fn grid_columns_slice<T: Into<GridTrack> + Clone>(mut self, tracks: &[T]) -> Self {
-        self.grid_columns = Some(Some(tracks.iter().cloned().map(Into::into).collect()));
+        self.grid_columns = Some(Some(GridTemplate::explicit(tracks.iter().cloned())));
+        self
+    }
+
+    #[must_use]
+    pub fn grid_columns_template(mut self, template: impl Into<GridTemplate>) -> Self {
+        self.grid_columns = Some(Some(template.into()));
         self
     }
 
@@ -757,13 +792,19 @@ impl Style {
 
     #[must_use]
     pub fn grid_rows<T: Into<GridTrack>>(mut self, tracks: impl IntoIterator<Item = T>) -> Self {
-        self.grid_rows = Some(Some(tracks.into_iter().map(Into::into).collect()));
+        self.grid_rows = Some(Some(GridTemplate::explicit(tracks)));
         self
     }
 
     #[must_use]
     pub fn grid_rows_slice<T: Into<GridTrack> + Clone>(mut self, tracks: &[T]) -> Self {
-        self.grid_rows = Some(Some(tracks.iter().cloned().map(Into::into).collect()));
+        self.grid_rows = Some(Some(GridTemplate::explicit(tracks.iter().cloned())));
+        self
+    }
+
+    #[must_use]
+    pub fn grid_rows_template(mut self, template: impl Into<GridTemplate>) -> Self {
+        self.grid_rows = Some(Some(template.into()));
         self
     }
 
@@ -1498,6 +1539,12 @@ impl Style {
     }
 }
 
+impl<T: Into<Length>> From<T> for Extent {
+    fn from(value: T) -> Self {
+        Self::Length(value.into())
+    }
+}
+
 impl From<i32> for Length {
     fn from(v: i32) -> Self {
         Length::Px(v as f32)
@@ -1575,7 +1622,7 @@ mod tests {
         assert!(Style::new().is_empty());
         assert_eq!(Style::new(), Style::default());
         let mut layout = LayoutStyle {
-            width: Length::Px(33.0),
+            width: Extent::Length(Length::Px(33.0)),
             ..Default::default()
         };
         let mut paint = Paint {
@@ -1583,7 +1630,7 @@ mod tests {
             ..Default::default()
         };
         Style::new().apply_to(&mut layout, &mut paint);
-        assert_eq!(layout.width, Length::Px(33.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(33.0)));
         assert_eq!(paint.radius, Radius::Px(7.0));
     }
 
@@ -1611,8 +1658,8 @@ mod tests {
             .clip(true);
         assert!(!S.is_empty());
         let layout = S.resolve_layout();
-        assert_eq!(layout.width, Length::Px(120.0));
-        assert_eq!(layout.height, Length::Px(80.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(120.0)));
+        assert_eq!(layout.height, Extent::Length(Length::Px(80.0)));
         assert_eq!(layout.padding.fixed(), Some(Insets::uniform(8.0)));
         let paint = S.resolve_paint();
         assert_eq!(paint.radius, Radius::Px(6.0));
@@ -1635,8 +1682,8 @@ mod tests {
             .font_size(14.0)
             .text_wrap(true);
         let layout = s.resolve_layout();
-        assert_eq!(layout.width, Length::Px(120.0));
-        assert_eq!(layout.height, Length::Pct(50.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(120.0)));
+        assert_eq!(layout.height, Extent::Length(Length::Pct(50.0)));
         assert_eq!(layout.padding.fixed(), Some(Insets::uniform(8.0)));
         let paint = s.resolve_paint();
         assert_eq!(paint.radius, Radius::Px(6.0));
@@ -1659,7 +1706,7 @@ mod tests {
         let over = Style::new().gap(16.0).text_color(Oklch::BLACK);
         let composed = Style::compose(&[base, over]);
         let layout = composed.resolve_layout();
-        assert_eq!(layout.width, Length::Px(100.0));
+        assert_eq!(layout.width, Extent::Length(Length::Px(100.0)));
         assert_eq!(layout.gap, Spacing::Px(16.0));
         assert_eq!(composed.resolve_paint().fill, Some(Oklch::WHITE));
         assert_eq!(composed.text_color_opt(), Some(Oklch::BLACK));
@@ -1725,10 +1772,10 @@ mod tests {
         let layout = s.resolve_layout();
         assert_eq!(
             layout.grid_columns,
-            Some(vec![
+            Some(GridTemplate::Explicit(vec![
                 GridTrack::Single(Track::px(40.0)),
                 GridTrack::Single(Track::AUTO)
-            ])
+            ]))
         );
     }
 

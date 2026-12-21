@@ -78,11 +78,11 @@ fn typography_defaults_match_textcontent_label() {
 fn widths_accept_px_pct_and_auto_lengths() {
     use aqua_ui::style::Length;
     let a = Style::new().width(px(10.0)).resolve_layout();
-    assert_eq!(a.width, Length::Px(10.0));
+    assert_eq!(a.width, aqua_ui::style::Extent::Length(Length::Px(10.0)));
     let b = Style::new().width(pct(50.0)).resolve_layout();
-    assert_eq!(b.width, Length::Pct(50.0));
+    assert_eq!(b.width, aqua_ui::style::Extent::Length(Length::Pct(50.0)));
     let c = Style::new().width(auto()).resolve_layout();
-    assert_eq!(c.width, Length::Auto);
+    assert_eq!(c.width, aqua_ui::style::Extent::Length(Length::Auto));
     // Bare numbers are NOT accepted: exact Length keeps units unambiguous
     // (element builders keep their own Into-based ergonomics).
 }
@@ -94,7 +94,10 @@ fn merge_with_builder_form_chains() {
         .with(&Style::new().height(px(60.0)))
         .with(&Style::new().clip(true));
     let layout = s.resolve_layout();
-    assert_eq!(layout.height, aqua_ui::style::Length::Px(60.0));
+    assert_eq!(
+        layout.height,
+        aqua_ui::style::Extent::Length(aqua_ui::style::Length::Px(60.0))
+    );
     assert!(s.resolve_paint().clip);
 }
 

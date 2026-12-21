@@ -1,6 +1,7 @@
 use crate::access::AccessHooks;
 use crate::looping::emit;
 use crate::model::drop::DropTarget;
+use crate::model::fullscreen::Fullscreen;
 use crate::model::presence::{Change, Presence};
 use crate::text_input::TextInputClient;
 use crate::view::AquaView;
@@ -40,6 +41,7 @@ pub(crate) struct Reported {
     pub physical: Option<(u32, u32)>,
     pub position: Option<(i32, i32)>,
     pub maximized: bool,
+    pub fullscreen: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -63,6 +65,7 @@ pub(crate) struct WindowState {
     pub cursor: CursorIcon,
     pub pointer: Pointer,
     pub raw_mouse: bool,
+    pub fullscreen: Fullscreen,
     pub redraw_pending: bool,
     pub geometry: Arc<Mutex<LayerGeometry>>,
     pub drop: DropTarget,

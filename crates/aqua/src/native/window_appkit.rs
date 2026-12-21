@@ -2,6 +2,7 @@ use aqua_a11y_ax::{AxAdapter, Connection};
 use aqua_core::{ClickSettings, CursorIcon, Rect};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
+use aqua_protocol::window::WindowError;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowRequest};
 use aqua_shell_appkit::{Unsupported, Window};
 use aqua_transport::Inspector;
@@ -58,6 +59,31 @@ impl NativeWindow for AppKitWindow {
     fn set_min_logical_size(&self, size: Option<aqua_protocol::LogicalSize>) {
         self.window
             .set_min_logical_size(size.map(|size| (size.width, size.height)));
+    }
+
+    fn set_max_logical_size(
+        &self,
+        size: Option<aqua_protocol::LogicalSize>,
+    ) -> Result<(), WindowError> {
+        self.window
+            .set_max_logical_size(size.map(|size| (size.width, size.height)));
+        Ok(())
+    }
+
+    fn set_closable(&self, closable: bool) -> Result<(), WindowError> {
+        self.window.set_closable(closable);
+        Ok(())
+    }
+
+    fn set_fullscreen(&self, fullscreen: bool) -> Result<(), WindowError> {
+        self.window
+            .set_fullscreen(fullscreen)
+            .map_err(|unsupported| WindowError::Unsupported(unsupported.reason()))
+    }
+
+    fn set_always_on_top(&self, on_top: bool) -> Result<(), WindowError> {
+        self.window.set_topmost(on_top);
+        Ok(())
     }
 
     fn set_visible(&self, visible: bool) {

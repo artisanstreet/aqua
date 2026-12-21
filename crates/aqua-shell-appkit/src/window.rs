@@ -1,6 +1,7 @@
 use crate::access::AccessHooks;
 use crate::looping::{emit, Waker};
 use crate::model::drop::DropTarget;
+use crate::model::fullscreen::{self, Fullscreen, Step};
 use crate::model::presence::{Change, Occlusion};
 use crate::output::{monitor_of, primary_height, refresh_of, Monitor};
 use crate::state::{self, Pointer, Reported, Spec, WindowState};
@@ -12,6 +13,7 @@ use aqua_core::{ClickSettings, CursorIcon};
 use aqua_protocol::{DragRegions, MaterialCapability, WindowId, WindowMaterial};
 use aqua_shell::{Chrome, ShellError, ShellEvent, WindowKind, WindowOptions};
 use aqua_shell_apple::lease::{self, LayerGeometry, LayerLease};
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::runtime::ProtocolObject;
@@ -51,7 +53,10 @@ fn marker() -> MainThreadMarker {
 }
 
 fn style_of(options: &WindowOptions) -> NSWindowStyleMask {
-    let mut style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
+    let mut style = NSWindowStyleMask::Titled;
+    if options.closable {
+        style |= NSWindowStyleMask::Closable;
+    }
     if options.minimizable {
         style |= NSWindowStyleMask::Miniaturizable;
     }
@@ -192,8 +197,74 @@ pub(crate) fn report_position(id: WindowId) {
     }
 }
 
+fn fullscreen_now(native: &AquaWindow) -> bool {
+    native.styleMask().contains(NSWindowStyleMask::FullScreen)
+}
+
 fn maximized_now(native: &AquaWindow) -> bool {
-    native.styleMask().contains(NSWindowStyleMask::FullScreen) || native.isZoomed()
+    !fullscreen_now(native) && native.isZoomed()
+}
+
+fn follow_up(id: WindowId, generation: u64, delay: Duration) {
+    let when = DispatchTime::try_from(delay)
+        .expect("invariant: full screen delays fit in a dispatch time");
+    DispatchQueue::main()
+        .after(when, move || {
+            advance_fullscreen(id, |state, fullscreen| {
+                state.expired(generation, fullscreen)
+            });
+        })
+        .expect("invariant: the main queue accepts delayed work");
+}
+
+fn advance_fullscreen(id: WindowId, change: impl FnOnce(Fullscreen, bool) -> (Fullscreen, Step)) {
+    let Some(native) = state::native(id) else {
+        return;
+    };
+    let fullscreen = fullscreen_now(&native);
+    let step = state::window(id, |window| {
+        let (next, step) = change(window.fullscreen, fullscreen);
+        window.fullscreen = next;
+        step
+    })
+    .unwrap_or(Step::Wait);
+    match step {
+        Step::Wait => {}
+        Step::Toggle { generation } => {
+            native.toggleFullScreen(None);
+            follow_up(id, generation, fullscreen::START_LIMIT);
+        }
+        Step::Report => {
+            report_maximized(id);
+            crate::looping::callback_done();
+        }
+        Step::GiveUp { wanted } => {
+            eprintln!(
+                "aqua: window {id:?} stayed {} after {} full screen requests AppKit did not start",
+                match wanted {
+                    true => "windowed",
+                    false => "in full screen",
+                },
+                fullscreen::TRIES
+            );
+            report_maximized(id);
+            crate::looping::callback_done();
+        }
+    }
+}
+
+pub(crate) fn fullscreen_moving(id: WindowId, target: bool) {
+    let generation = state::window(id, |window| {
+        window.fullscreen = window.fullscreen.started(target);
+        window.fullscreen.generation()
+    });
+    if let Some(generation) = generation {
+        follow_up(id, generation, fullscreen::FINISH_LIMIT);
+    }
+}
+
+pub(crate) fn fullscreen_settled(id: WindowId) {
+    advance_fullscreen(id, Fullscreen::finished);
 }
 
 pub(crate) fn report_maximized(id: WindowId) {
@@ -201,12 +272,26 @@ pub(crate) fn report_maximized(id: WindowId) {
         return;
     };
     let maximized = maximized_now(&native);
-    let changed = state::window(id, |window| {
-        let changed = window.reported.maximized != maximized;
+    let changes = state::window(id, |window| {
+        let fullscreen = match window.fullscreen.moving() {
+            true => window.reported.fullscreen,
+            false => fullscreen_now(&native),
+        };
+        let changes = (
+            window.reported.maximized != maximized,
+            window.reported.fullscreen != fullscreen,
+        );
         window.reported.maximized = maximized;
-        changed
+        window.reported.fullscreen = fullscreen;
+        (changes, fullscreen)
     });
-    if changed == Some(true) {
+    let Some(((maximized_changed, fullscreen_changed), fullscreen)) = changes else {
+        return;
+    };
+    if fullscreen_changed {
+        emit(id, ShellEvent::Fullscreen(fullscreen));
+    }
+    if maximized_changed {
         emit(id, ShellEvent::Maximized(maximized));
     }
 }
@@ -235,6 +320,9 @@ impl Window {
         }
         if let Some((min_width, min_height)) = options.min_logical_size {
             native.setContentMinSize(NSSize::new(min_width, min_height));
+        }
+        if let Some((max_width, max_height)) = options.max_logical_size {
+            native.setContentMaxSize(NSSize::new(max_width, max_height));
         }
         if options.topmost {
             native.setLevel(FLOATING_LEVEL);
@@ -283,6 +371,7 @@ impl Window {
                 cursor: CursorIcon::Default,
                 pointer: Pointer::default(),
                 raw_mouse: false,
+                fullscreen: Fullscreen::default(),
                 redraw_pending: true,
                 geometry,
                 drop: DropTarget::Disabled,
@@ -482,6 +571,33 @@ impl Window {
         }
     }
 
+    pub fn set_max_logical_size(self, size: Option<(f64, f64)>) {
+        if let Some(native) = state::native(self.id) {
+            let unbounded = f64::from(f32::MAX);
+            let (width, height) = size.unwrap_or((unbounded, unbounded));
+            native.setContentMaxSize(NSSize::new(width, height));
+        }
+    }
+
+    pub fn set_closable(self, closable: bool) {
+        let Some(native) = state::native(self.id) else {
+            return;
+        };
+        let mut style = native.styleMask();
+        style.set(NSWindowStyleMask::Closable, closable);
+        native.setStyleMask(style);
+        crate::chrome::configure_buttons(self.id);
+    }
+
+    pub fn is_closable(self) -> bool {
+        state::native(self.id)
+            .is_some_and(|native| native.styleMask().contains(NSWindowStyleMask::Closable))
+    }
+
+    pub fn is_topmost(self) -> bool {
+        state::native(self.id).is_some_and(|native| native.level() == FLOATING_LEVEL)
+    }
+
     pub fn set_logical_size(self, width: f64, height: f64) -> Result<(), Unsupported> {
         let Some(native) = state::native(self.id) else {
             return Ok(());
@@ -527,12 +643,21 @@ impl Window {
         }
     }
 
-    pub fn set_fullscreen(self, fullscreen: bool) {
-        if let Some(native) = state::native(self.id)
-            && native.styleMask().contains(NSWindowStyleMask::FullScreen) != fullscreen
-        {
-            native.toggleFullScreen(None);
+    pub fn set_fullscreen(self, fullscreen: bool) -> Result<(), Unsupported> {
+        let Some(native) = state::native(self.id) else {
+            return Ok(());
+        };
+        if fullscreen_now(&native) != fullscreen && !native.isVisible() {
+            return Err(Unsupported::HiddenFullscreen);
         }
+        let behavior = native.collectionBehavior();
+        let joins = NSWindowCollectionBehavior::FullScreenPrimary
+            | NSWindowCollectionBehavior::FullScreenAuxiliary;
+        if fullscreen && !behavior.intersects(joins) {
+            native.setCollectionBehavior(behavior | NSWindowCollectionBehavior::FullScreenPrimary);
+        }
+        advance_fullscreen(self.id, |state, now| state.request(fullscreen, now));
+        Ok(())
     }
 
     pub fn is_maximized(self) -> bool {
@@ -540,8 +665,7 @@ impl Window {
     }
 
     pub fn is_fullscreen(self) -> bool {
-        state::native(self.id)
-            .is_some_and(|native| native.styleMask().contains(NSWindowStyleMask::FullScreen))
+        state::native(self.id).is_some_and(|native| fullscreen_now(&native))
     }
 
     pub fn is_foreground(self) -> bool {

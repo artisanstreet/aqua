@@ -227,10 +227,10 @@ impl NotificationCenter {
         let answered = RcBlock::new(move |granted: Bool, error: *mut NSError| {
             settle.settle(answer_of(granted.as_bool(), unsafe { error.as_ref() }));
         });
-        center.requestAuthorizationWithOptions_completionHandler(
-            UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
-            &answered,
-        );
+        let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
+        #[cfg(target_os = "ios")]
+        let options = options | UNAuthorizationOptions::Badge;
+        center.requestAuthorizationWithOptions_completionHandler(options, &answered);
         Ok(Self {
             center,
             _delegate: delegate,

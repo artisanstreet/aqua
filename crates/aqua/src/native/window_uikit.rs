@@ -1,13 +1,35 @@
+use std::sync::Mutex;
+
 use aqua_a11y_uikit::{Connection, UiAccessAdapter};
 use aqua_core::{ClickSettings, CursorIcon, Rect};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
+use aqua_protocol::window::WindowError;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowRequest};
 use aqua_shell_uikit::{Unsupported, Window};
 use aqua_transport::Inspector;
 
 use crate::native_window::NativeWindow;
 use crate::runtime::AccessSink;
+
+type BadgeFailure = (aqua_protocol::WindowId, Option<TaskbarBadge>, BadgeError);
+
+static BADGE_FAILURES: Mutex<Vec<BadgeFailure>> = Mutex::new(Vec::new());
+
+pub(super) fn badge_failures() -> impl Iterator<Item = (WindowRequest, WindowError)> {
+    let failures = std::mem::take(
+        &mut *BADGE_FAILURES
+            .lock()
+            .expect("invariant: the iOS badge queue is healthy"),
+    );
+    failures.into_iter().map(|(id, badge, error)| {
+        let error = match error {
+            BadgeError::Unsupported => WindowError::Unsupported("taskbar badges"),
+            BadgeError::Native(message) => WindowError::Native(message),
+        };
+        (WindowRequest::SetBadge(id, badge), error)
+    })
+}
 
 pub struct UiKitWindow {
     pub window: Window,
@@ -106,7 +128,15 @@ impl NativeWindow for UiKitWindow {
     }
 
     fn set_badge(&self, badge: Option<TaskbarBadge>) -> Result<(), BadgeError> {
-        aqua_shell_uikit::badge::set_badge(badge)
+        let id = self.window.id();
+        let waker = aqua_shell_uikit::Waker::installed();
+        aqua_shell_uikit::badge::set_badge_reporting(badge, move |error| {
+            BADGE_FAILURES
+                .lock()
+                .expect("invariant: the iOS badge queue is healthy")
+                .push((id, badge, error));
+            waker.wake();
+        })
     }
 
     fn destroy(&self) {

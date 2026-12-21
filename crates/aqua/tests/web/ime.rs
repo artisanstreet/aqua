@@ -159,3 +159,58 @@ fn the_field_is_left_alone_while_composing_and_follows_the_app_afterwards() {
     session.selected(field("from app", 0, 4));
     assert_eq!(events(&mut session), vec![select(0, 4)]);
 }
+
+#[test]
+fn the_composition_update_previews_text_once_even_before_the_browser_mutates_the_field() {
+    let mut session = opened(document(20, "ab", 21, 21));
+    session.compose(field("ab", 1, 1), "");
+    session.preedit("字".to_owned());
+    assert_eq!(
+        events(&mut session),
+        vec![
+            ImeEvent::Composition(Composition::Start),
+            update("字", (3, 3))
+        ]
+    );
+    session.before_edit(field("ab", 1, 1));
+    session.changed(field("a字b", 2, 2));
+    assert!(events(&mut session).is_empty());
+    session.end_composition(field("a字b", 2, 2), Some("漢字".to_owned()));
+    session.changed(field("a漢字b", 3, 3));
+    assert_eq!(events(&mut session), vec![commit("漢字")]);
+}
+
+#[test]
+fn cancelling_a_composition_on_a_selection_does_not_commit_the_restored_text() {
+    let mut session = opened(document(0, "note", 0, 4));
+    session.compose(field("note", 0, 4), "note");
+    session.preedit("notes".into());
+    events(&mut session);
+    session.end_composition(field("note", 0, 4), Some(String::new()));
+    assert_eq!(
+        events(&mut session),
+        vec![ImeEvent::Composition(Composition::Cancel), select(0, 4)]
+    );
+}
+
+#[test]
+fn beforeinput_synchronizes_the_replacement_selection_without_a_selectionchange_event() {
+    let mut session = opened(document(30, "say teh", 37, 37));
+    session.before_edit(field("say teh", 4, 7));
+    session.changed(field("say new", 7, 7));
+    assert_eq!(events(&mut session), vec![select(34, 37), commit("new")]);
+}
+
+#[test]
+fn the_browser_finishing_an_edit_already_applied_on_keydown_does_not_repeat_it() {
+    let before = field("notes", 5, 5);
+    for (value, caret) in [("notes\n", 6), ("note", 4)] {
+        let mut session = opened(document(0, "notes", 5, 5));
+        session
+            .command(ImeCommand::Update(document(0, value, caret, caret)))
+            .unwrap();
+        session.before_edit(before.clone());
+        session.changed(field(value, caret, caret));
+        assert!(events(&mut session).is_empty());
+    }
+}

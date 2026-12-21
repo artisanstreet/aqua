@@ -239,7 +239,10 @@ fn typed(key: &str) -> Option<String> {
 }
 
 pub(crate) fn classify(browser: &BrowserKey<'_>, platform: KeyboardPlatform) -> KeyIntent {
-    if browser.composing || browser.key == "Process" || browser.key_code == IME_PROCESS_KEY_CODE {
+    if browser.key == "Process"
+        || browser.key_code == IME_PROCESS_KEY_CODE
+        || (browser.composing && !browser.held.chords())
+    {
         return KeyIntent::Composing;
     }
     if is_modifier_key(browser.key) {

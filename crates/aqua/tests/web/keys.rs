@@ -251,3 +251,35 @@ fn leaving_the_page_releases_every_held_key_and_modifier() {
     );
     assert_eq!(keyboard.release_all(), (None, Vec::new()));
 }
+
+#[test]
+fn explicit_shortcuts_still_reach_the_app_while_the_ime_owns_text_input() {
+    let mut keyboard = Keyboard::default();
+    let mut save = BrowserKey {
+        composing: true,
+        ..key(
+            "s",
+            "KeyS",
+            HeldModifiers {
+                control: true,
+                ..HeldModifiers::default()
+            },
+        )
+    };
+    assert_eq!(
+        down(&mut keyboard, &save, KeyboardPlatform::Other),
+        KeyDelivery::Down {
+            event: KeyEvent {
+                key: Key::Char('s'),
+                modifiers: Modifiers::CONTROL,
+                repeat: false
+            },
+            text: None
+        }
+    );
+    save.key_code = 229;
+    assert_eq!(
+        down(&mut keyboard, &save, KeyboardPlatform::Other),
+        KeyDelivery::Composing
+    );
+}

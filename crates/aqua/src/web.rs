@@ -439,7 +439,7 @@ impl<A: Application> State<A> {
         })
     }
 
-    fn edit(&mut self, change: impl FnOnce(&mut EditSession, FieldState)) {
+    fn read_edit(&mut self, change: impl FnOnce(&mut EditSession, FieldState)) {
         let Some(editor) = &self.editor else {
             return;
         };
@@ -448,6 +448,10 @@ impl<A: Application> State<A> {
             Err(error) => web_sys::console::warn_1(&error),
         }
         self.aqua.drain_ime(&mut self.app, self.id);
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut EditSession, FieldState)) {
+        self.read_edit(change);
         self.show_editor();
     }
 
@@ -507,6 +511,7 @@ impl<A: Application> State<A> {
         let entered = text.is_some_and(|text| self.input(InputEvent::TextInput { text }));
         if handled || entered {
             event.prevent_default();
+            self.show_editor();
             if matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' ')) {
                 self.mirror.suppress_next_click();
             }
@@ -975,8 +980,31 @@ fn input_listeners<A: Application + 'static>(
         state,
         |state, event: CompositionEvent| {
             if state.edits_natively(&event) {
-                let data = event.data().unwrap_or_default();
-                state.edit(|session, field| session.compose(field, &data));
+                let data = event.data();
+                state.edit(|session, field| session.compose(field, data.as_deref().unwrap_or("")));
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "compositionupdate",
+        state,
+        |state, event: CompositionEvent| {
+            if state.edits_natively(&event)
+                && let Some(marked) = event.data()
+            {
+                state.session.borrow_mut().preedit(marked);
+                state.aqua.drain_ime(&mut state.app, state.id);
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "beforeinput",
+        state,
+        |state, event: Event| {
+            if state.edits_natively(&event) {
+                state.read_edit(EditSession::before_edit);
             }
         },
     )?);
@@ -996,7 +1024,7 @@ fn input_listeners<A: Application + 'static>(
         state,
         |state, event: CompositionEvent| {
             if state.edits_natively(&event) {
-                state.edit(EditSession::finish);
+                state.edit(|session, field| session.end_composition(field, event.data()));
             }
         },
     )?);

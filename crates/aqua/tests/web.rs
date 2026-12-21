@@ -1,3 +1,5 @@
+#[path = "../src/web/text_scale.rs"]
+mod text_scale;
 #[path = "../src/web/viewport.rs"]
 mod viewport;
 
@@ -21,5 +23,21 @@ fn a_screen_reader_targets_the_same_button_on_retina_and_software_canvases() {
             assert!((physical_x * sx - x).abs() < 1.0);
             assert!((physical_y * sy - y).abs() < 1.0);
         }
+    }
+}
+
+#[test]
+fn the_root_font_size_sets_the_text_scale_in_both_directions() {
+    for (css, percent) in [
+        ("16px", 100),
+        ("12px", 75),
+        ("24px", 150),
+        (" 14.4px ", 90),
+        ("2px", 50),
+        ("96px", 225),
+        ("medium", 100),
+        ("-3px", 100),
+    ] {
+        assert_eq!(text_scale::from_root_font(css).percent(), percent, "{css}");
     }
 }

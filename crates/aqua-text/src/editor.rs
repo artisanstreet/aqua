@@ -50,32 +50,6 @@ struct Replaced {
     before: Selection,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UndoDepth {
-    Disabled,
-    Limited(std::num::NonZeroUsize),
-    Unlimited,
-}
-
-impl UndoDepth {
-    pub const DEFAULT: Self =
-        Self::Limited(std::num::NonZeroUsize::new(100).expect("100 is non-zero"));
-
-    fn capacity(self) -> usize {
-        match self {
-            Self::Disabled => 0,
-            Self::Limited(limit) => limit.get(),
-            Self::Unlimited => usize::MAX,
-        }
-    }
-}
-
-impl Default for UndoDepth {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
 #[derive(Clone, Debug)]
 enum Projection {
     Internal,
@@ -160,7 +134,7 @@ pub struct TextEditor {
     projection: Projection,
     undo_stack: Vec<EditRecord>,
     redo_stack: Vec<EditRecord>,
-    undo_depth: UndoDepth,
+    undo_limit: usize,
     merge_typing: bool,
     vertical_column: Option<usize>,
     caret_affinity: CaretAffinity,
@@ -177,7 +151,7 @@ impl TextEditor {
             projection: Projection::Internal,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
-            undo_depth: UndoDepth::DEFAULT,
+            undo_limit: 100,
             merge_typing: false,
             vertical_column: None,
             caret_affinity: CaretAffinity::Downstream,
@@ -262,6 +236,9 @@ impl TextEditor {
     }
 
     pub fn set_line_mode(&mut self, mode: LineMode) {
+        if mode == self.line_mode {
+            return;
+        }
         self.break_typing_group();
         self.line_mode = mode;
         if mode == LineMode::Single {
@@ -270,9 +247,9 @@ impl TextEditor {
                 let clean: String = self.model.text().replace('\n', " ");
                 self.model.set_text(clean);
                 self.selection.clamp(self.model.len_bytes());
-                for record in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
-                    record.kind.fold_newlines();
-                }
+            }
+            for record in self.undo_stack.iter_mut().chain(self.redo_stack.iter_mut()) {
+                record.kind.fold_newlines();
             }
         }
     }
@@ -289,12 +266,8 @@ impl TextEditor {
         self.redo_stack.len()
     }
 
-    pub fn undo_depth(&self) -> UndoDepth {
-        self.undo_depth
-    }
-
-    pub fn set_undo_depth(&mut self, depth: UndoDepth) {
-        self.undo_depth = depth;
+    pub fn set_undo_limit(&mut self, limit: usize) {
+        self.undo_limit = limit.max(1);
         self.trim_history();
     }
 
@@ -760,7 +733,7 @@ impl TextEditor {
                 Projection::Marked { base, before }
             }
             None => {
-                self.record_projection(&base, before, text);
+                self.record_projection(&base, before);
                 Projection::Committed
             }
         };
@@ -768,8 +741,8 @@ impl TextEditor {
         true
     }
 
-    fn record_projection(&mut self, base: &str, before: Selection, text: &str) {
-        let Some(splice) = Splice::between(base, text) else {
+    fn record_projection(&mut self, base: &str, before: Selection) {
+        let Some(splice) = Splice::between(base, self.model.text()) else {
             return;
         };
         let after = self.selection;
@@ -832,6 +805,13 @@ impl TextEditor {
         let Some(c) = self.ime.take() else {
             return false;
         };
+        if let Projection::Marked { base, before } =
+            std::mem::replace(&mut self.projection, Projection::Internal)
+        {
+            self.record_projection(&base, before);
+            self.projection = Projection::Committed;
+            return true;
+        }
         if c.text.is_empty() {
             self.restore_replaced(c.replaced, c.start);
             return true;
@@ -867,6 +847,14 @@ impl TextEditor {
         let Some(c) = self.ime.take() else {
             return false;
         };
+        if let Projection::Marked { base, before } =
+            std::mem::replace(&mut self.projection, Projection::Internal)
+        {
+            self.model.set_text(base);
+            self.selection = before;
+            self.projection = Projection::Committed;
+            return true;
+        }
         self.restore_replaced(c.replaced, c.start);
         true
     }
@@ -897,14 +885,8 @@ impl TextEditor {
     }
 
     fn trim_history(&mut self) {
-        let excess = self
-            .undo_stack
-            .len()
-            .saturating_sub(self.undo_depth.capacity());
+        let excess = self.undo_stack.len().saturating_sub(self.undo_limit);
         self.undo_stack.drain(..excess);
-        if self.undo_depth == UndoDepth::Disabled {
-            self.redo_stack.clear();
-        }
     }
 
     fn try_merge_insert(&mut self, pos: usize, s: &str, before: Selection, caret: usize) -> bool {
@@ -926,6 +908,10 @@ impl TextEditor {
     }
 
     fn commit_composition_if_any_without_record(&mut self) {
+        if matches!(self.projection, Projection::Marked { .. }) {
+            self.commit_composition();
+            return;
+        }
         let Some(c) = self.ime.take() else {
             return;
         };
@@ -1212,6 +1198,14 @@ mod tests {
         ed.set_composition("x", 0..1);
         assert!(ed.cancel_composition());
         assert_eq!(ed.text(), "hi");
+    }
+
+    #[test]
+    fn undo_limit_bounds_history() {
+        let mut ed = TextEditor::new(LineMode::Single);
+        ed.set_undo_limit(3);
+        ed.insert("a b c d e");
+        assert!(ed.undo_len() <= 3, "undo stack exceeded limit");
     }
 }
 

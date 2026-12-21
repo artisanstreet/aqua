@@ -22,7 +22,7 @@ pub mod style;
 pub mod svg;
 
 pub use aqua_graph::tone;
-pub use editor::{TextEditor, UndoDepth};
+pub use editor::TextEditor;
 pub use font::{FontEntry, FontId, FontManager, PrewarmJob, PrewarmedEntry, SharedFonts};
 pub use layout::{
     measure_text, CaretAffinity, CaretPosition, CaretRect, DecorationKind, LaidGlyph, LaidLine,

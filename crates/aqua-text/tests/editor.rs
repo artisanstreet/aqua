@@ -69,6 +69,45 @@ fn external_projections_record_typing_and_finished_compositions() {
 }
 
 #[test]
+fn a_projected_composition_can_be_cancelled_or_committed_without_inserting_it_twice() {
+    let mut editor = TextEditor::with_text("hi", LineMode::Multi);
+    editor.set_caret(2);
+    let marked = |editor: &mut TextEditor| {
+        assert!(editor.set_external_projection("hi字", Selection::caret_at(5), Some(2..5)));
+    };
+    marked(&mut editor);
+    assert!(editor.cancel_composition());
+    assert_eq!(editor.text(), "hi");
+    assert_eq!(editor.selection(), Selection::caret_at(2));
+    assert!(!editor.can_undo());
+    marked(&mut editor);
+    assert!(editor.commit_composition());
+    assert_eq!(editor.text(), "hi字");
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "hi");
+    assert_eq!(editor.selection(), Selection::caret_at(2));
+    assert!(editor.redo());
+    assert_eq!(editor.text(), "hi字");
+}
+
+#[test]
+fn switching_to_single_line_folds_line_breaks_present_only_in_history() {
+    let mut editor = TextEditor::with_text("a\nb", LineMode::Multi);
+    editor.set_caret(1);
+    assert!(editor.delete_forward());
+    editor.insert("\n");
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "ab");
+    editor.set_line_mode(LineMode::Single);
+    assert!(editor.undo());
+    assert_eq!(editor.text(), "a b");
+    assert!(editor.redo());
+    assert_eq!(editor.text(), "ab");
+    assert!(editor.redo());
+    assert_eq!(editor.text(), "a b");
+}
+
+#[test]
 fn folding_to_a_single_line_keeps_history_without_restoring_newlines() {
     let mut editor = TextEditor::new(LineMode::Multi);
     editor.insert("a\nb");
@@ -82,31 +121,4 @@ fn folding_to_a_single_line_keeps_history_without_restoring_newlines() {
     assert_eq!(editor.text(), "");
     assert!(editor.redo());
     assert_eq!(editor.text(), "a b");
-}
-
-#[test]
-fn undo_depth_bounds_disables_or_lifts_the_history_limit() {
-    use aqua_text::UndoDepth;
-    let type_words = |editor: &mut TextEditor, count: usize| {
-        for _ in 0..count {
-            editor.insert("w ");
-        }
-    };
-    let mut limited = TextEditor::new(LineMode::Single);
-    limited.set_undo_depth(UndoDepth::Limited(std::num::NonZeroUsize::new(2).unwrap()));
-    type_words(&mut limited, 5);
-    assert_eq!(limited.undo_len(), 2);
-    while limited.undo() {}
-    assert_eq!(limited.text(), "w w w ");
-    let mut disabled = TextEditor::new(LineMode::Single);
-    disabled.set_undo_depth(UndoDepth::Disabled);
-    type_words(&mut disabled, 3);
-    assert!(!disabled.undo());
-    let mut unlimited = TextEditor::new(LineMode::Single);
-    unlimited.set_undo_depth(UndoDepth::Unlimited);
-    type_words(&mut unlimited, 150);
-    assert_eq!(unlimited.undo_len(), 150);
-    let mut default = TextEditor::new(LineMode::Single);
-    type_words(&mut default, 150);
-    assert_eq!(default.undo_len(), 100);
 }

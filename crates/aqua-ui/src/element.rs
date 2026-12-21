@@ -734,7 +734,6 @@ pub struct Text {
     wrap: bool,
     selectable: bool,
     password: bool,
-    undo_depth: aqua_text::UndoDepth,
     purpose: aqua_core::TextPurpose,
     placeholder: String,
     overflow: Option<aqua_text::overflow::OverflowMode>,
@@ -773,7 +772,6 @@ impl Default for Text {
             wrap: false,
             selectable: false,
             password: false,
-            undo_depth: aqua_text::UndoDepth::DEFAULT,
             purpose: aqua_core::TextPurpose::Plain,
             placeholder: String::new(),
             overflow: None,
@@ -1022,12 +1020,6 @@ impl Text {
     /// Password masking (bullets for measure/display).
     pub fn password(mut self, password: bool) -> Self {
         self.password = password;
-        self
-    }
-
-    #[must_use]
-    pub fn undo_depth(mut self, depth: aqua_text::UndoDepth) -> Self {
-        self.undo_depth = depth;
         self
     }
 
@@ -3315,7 +3307,6 @@ impl Element {
         let end = fresh.text().len();
         match &mut fresh.backing {
             TextBacking::Editable(ed) => {
-                ed.set_undo_depth(t.undo_depth);
                 ed.set_caret(caret.unwrap_or(end));
             }
             TextBacking::Static(_) => {
@@ -3900,9 +3891,6 @@ fn text_content(t: &Text, eff: &Typography) -> TextContent {
     tc.placeholder_color = t.placeholder_color;
     tc.hsla_placeholder_color = t.hsla_placeholder_color;
     tc.hsl_placeholder_color = t.hsl_placeholder_color;
-    if let TextBacking::Editable(editor) = &mut tc.backing {
-        editor.set_undo_depth(t.undo_depth);
-    }
     if t.external_text_input
         && let (Some((selection, marked)), TextBacking::Editable(editor)) =
             (&t.initial_external_selection, &mut tc.backing)

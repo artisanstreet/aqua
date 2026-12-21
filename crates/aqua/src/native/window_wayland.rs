@@ -323,6 +323,10 @@ impl AccessSink for AtspiSink {
         self.adapter.epoch()
     }
 
+    fn missed_change(&mut self) {
+        self.adapter.missed_change();
+    }
+
     fn apply(&mut self, update: &AccessTreeUpdate) {
         let started = std::time::Instant::now();
         let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Build);
@@ -346,5 +350,9 @@ impl AccessSink for AtspiSink {
 
     fn window_focus(&mut self, focused: bool) {
         self.adapter.focus(focused);
+    }
+
+    fn window_title(&mut self, title: &str) {
+        self.adapter.set_window_name(title);
     }
 }

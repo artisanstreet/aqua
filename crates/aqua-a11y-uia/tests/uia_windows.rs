@@ -25,8 +25,8 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTogglePattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
     TextPatternRangeEndpoint_Start, TextUnit_Character, ToggleState_Off, ToggleState_On,
     TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
-    UIA_RangeValuePatternId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    UIA_LevelPropertyId, UIA_RangeValuePatternId, UIA_TextControlTypeId, UIA_TextPatternId,
+    UIA_TogglePatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
@@ -124,6 +124,8 @@ fn tree(version: usize) -> AccessTreeUpdate {
     });
     let mut locked = item(6, Role::Button, "Locked", vec![]);
     locked.semantic.disabled = true;
+    let mut heading = item(7, Role::Heading(2), "Section", vec![]);
+    heading.semantic.level = Some(2);
     AccessTreeUpdate {
         root: id(0),
         focus: id(1),
@@ -132,7 +134,7 @@ fn tree(version: usize) -> AccessTreeUpdate {
                 0,
                 Role::Group,
                 "Aqua test",
-                vec![id(1), id(2), id(3), id(4), id(5), id(6)],
+                vec![id(1), id(2), id(3), id(4), id(5), id(6), id(7)],
             ),
             item(1, Role::Button, run_label, vec![]),
             item(2, Role::Text, "Status ready", vec![]),
@@ -140,6 +142,7 @@ fn tree(version: usize) -> AccessTreeUpdate {
             field,
             slider,
             locked,
+            heading,
         ],
     }
 }
@@ -473,7 +476,10 @@ fn uia_exposes_hierarchy_focusability_and_enabled_state() {
         "Status ready"
     );
     let last = unsafe { walker.GetLastChildElement(&parent) }.unwrap();
-    assert_eq!(unsafe { last.CurrentName() }.unwrap().to_string(), "Locked");
+    assert_eq!(
+        unsafe { last.CurrentName() }.unwrap().to_string(),
+        "Section"
+    );
     let children = unsafe {
         parent.FindAll(
             windows::Win32::UI::Accessibility::TreeScope_Children,
@@ -481,7 +487,7 @@ fn uia_exposes_hierarchy_focusability_and_enabled_state() {
         )
     }
     .unwrap();
-    assert_eq!(unsafe { children.Length() }.unwrap(), 6);
+    assert_eq!(unsafe { children.Length() }.unwrap(), 7);
 
     assert!(unsafe { button.CurrentIsEnabled() }.unwrap().as_bool());
     assert!(!unsafe { locked.CurrentIsEnabled() }.unwrap().as_bool());
@@ -502,6 +508,16 @@ fn uia_exposes_hierarchy_focusability_and_enabled_state() {
             .any(|action| action.node == id(4) && action.action == A11yAction::Focus)
             .then_some(())
     });
+    stop(host);
+}
+
+#[test]
+fn uia_reports_the_heading_level_the_app_declared() {
+    let host = spawn_host();
+    let client = automation();
+    let heading = element_named(&client, &host, "Section");
+    let level = unsafe { heading.GetCurrentPropertyValue(UIA_LevelPropertyId) }.unwrap();
+    assert_eq!(i32::try_from(&level).unwrap(), 2);
     stop(host);
 }
 

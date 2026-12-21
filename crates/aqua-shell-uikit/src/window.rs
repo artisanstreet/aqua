@@ -324,6 +324,7 @@ impl Window {
                 text_view.begin();
             }
             false => {
+                text_view.finish();
                 if text_view.isFirstResponder() {
                     view.becomeFirstResponder();
                 }

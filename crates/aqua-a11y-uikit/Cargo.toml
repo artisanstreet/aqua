@@ -12,3 +12,4 @@ aqua-a11y = { path = "../aqua-a11y" }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-shell-uikit = { path = "../aqua-shell-uikit" }
 objc2-foundation-legacy = { package = "objc2-foundation", version = "0.2", features = ["NSGeometry"] }
+objc2-legacy = { package = "objc2", version = "0.5" }

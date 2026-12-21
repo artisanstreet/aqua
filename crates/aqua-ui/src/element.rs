@@ -2626,6 +2626,14 @@ impl Element {
         self
     }
 
+    pub fn on_accessibility_context_menu(mut self, handler: impl Fn() + 'static) -> Self {
+        self.bindings.push(ElementBinding::OnAction {
+            kind: ActionKind::ShowContextMenu,
+            callback: std::boxed::Box::new(move |_| handler()),
+        });
+        self
+    }
+
     pub fn on_accessibility_activate(mut self, handler: impl Fn() + 'static) -> Self {
         self.bindings.push(ElementBinding::OnAction {
             kind: ActionKind::AccessibilityActivate,

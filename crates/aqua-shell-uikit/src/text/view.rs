@@ -1,4 +1,6 @@
 use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::ptr::NonNull;
 
 use aqua_core::{EditMenu, InputEvent, NamedKey, Point, TextPurpose};
 use aqua_protocol::{ImeTraits, WindowId};
@@ -27,6 +29,7 @@ use objc2_ui_kit::{
 use super::client::{Deletion, Insertion, TextInputClient, Utf16Range, ViewRect};
 use super::hidden::{HiddenCaret, HiddenHighlight};
 use super::position::{offset_of, range_of, selection_rects, AquaTextPosition, AquaTextRange};
+use crate::state::SharedAccess;
 use crate::input::keyboard::{self, Typing};
 
 type Delegate = ProtocolObject<dyn UITextInputDelegate>;
@@ -57,7 +60,7 @@ pub(crate) struct Ivars {
     touched: Cell<Option<Touched>>,
     window: WindowId,
     delegate: RefCell<Option<Weak<AnyObject>>>,
-    tokenizer: RefCell<Option<Retained<UITextInputStringTokenizer>>>,
+    tokenizer: RefCell<Option<Retained<ProtocolObject<dyn UITextInputTokenizer>>>>,
     editing: Cell<bool>,
 }
 
@@ -108,6 +111,22 @@ define_class!(
                     filled == Some(true) && selected == Some(false)
                 }
                 _ => false,
+            }
+        }
+
+        #[unsafe(method(accessibilityElementDidBecomeFocused))]
+        fn accessibility_focused(&self) {
+            let focused: bool = unsafe { msg_send![self, accessibilityElementIsFocused] };
+            if let (true, Some(access)) = (focused, self.access()) {
+                access.editing_focused();
+            }
+        }
+
+        #[unsafe(method_id(accessibilityValue))]
+        fn accessibility_value(&self) -> Option<Retained<NSString>> {
+            match self.traits().purpose {
+                TextPurpose::Password => Some(NSString::from_str(&"\u{2022}".repeat(self.length()))),
+                _ => unsafe { msg_send![super(self), accessibilityValue] },
             }
         }
     }
@@ -226,13 +245,13 @@ define_class!(
     unsafe impl UITextInput for AquaTextView {
         #[unsafe(method_id(textInRange:))]
         fn text_in_range(&self, range: Option<&UITextRange>) -> Option<Retained<NSString>> {
-            range_of(range)
+            self.range_of(range)
                 .and_then(|range| self.ask(|client| NSString::from_str(&client.text(range))))
         }
 
         #[unsafe(method(replaceRange:withText:))]
         fn replace(&self, range: Option<&UITextRange>, text: &NSString) {
-            self.insert_text(&text.to_string(), range_of(range));
+            self.insert_text(&text.to_string(), self.range_of(range));
             callback_done();
         }
 
@@ -244,7 +263,7 @@ define_class!(
 
         #[unsafe(method(setSelectedTextRange:))]
         fn set_selected_text_range(&self, range: Option<&UITextRange>) {
-            if let Some(range) = range_of(range) {
+            if let Some(range) = self.range_of(range) {
                 self.edit(|client| client.select(range));
                 callback_done();
             }
@@ -308,8 +327,8 @@ define_class!(
             from: Option<&UITextPosition>,
             to: Option<&UITextPosition>,
         ) -> Option<Retained<UITextRange>> {
-            offset_of(from)
-                .zip(offset_of(to))
+            self.offset_of(from)
+                .zip(self.offset_of(to))
                 .map(|(from, to)| self.range(Utf16Range::between(from, to)))
         }
 
@@ -319,7 +338,7 @@ define_class!(
             from: Option<&UITextPosition>,
             offset: NSInteger,
         ) -> Option<Retained<UITextPosition>> {
-            offset_of(from)
+            self.offset_of(from)
                 .and_then(|from| from.checked_add_signed(offset))
                 .filter(|offset| *offset <= self.length())
                 .map(|offset| self.position(offset))
@@ -332,7 +351,7 @@ define_class!(
             direction: UITextLayoutDirection,
             offset: NSInteger,
         ) -> Option<Retained<UITextPosition>> {
-            let target = offset_of(from).and_then(|from| match direction {
+            let target = self.offset_of(from).and_then(|from| match direction {
                 UITextLayoutDirection::Left => from.checked_add_signed(-offset),
                 UITextLayoutDirection::Right => from.checked_add_signed(offset),
                 UITextLayoutDirection::Up => {
@@ -350,12 +369,12 @@ define_class!(
 
         #[unsafe(method(comparePosition:toPosition:))]
         fn compare(&self, a: Option<&UITextPosition>, b: Option<&UITextPosition>) -> NSComparisonResult {
-            offset_of(a).cmp(&offset_of(b)).into()
+            self.offset_of(a).cmp(&self.offset_of(b)).into()
         }
 
         #[unsafe(method(offsetFromPosition:toPosition:))]
         fn offset(&self, from: Option<&UITextPosition>, to: Option<&UITextPosition>) -> NSInteger {
-            match (offset_of(from), offset_of(to)) {
+            match (self.offset_of(from), self.offset_of(to)) {
                 (Some(from), Some(to)) => to.cast_signed() - from.cast_signed(),
                 (None, _) | (_, None) => 0,
             }
@@ -377,21 +396,25 @@ define_class!(
 
         #[unsafe(method_id(tokenizer))]
         fn tokenizer(&self) -> Retained<ProtocolObject<dyn UITextInputTokenizer>> {
-            let tokenizer = self
-                .ivars()
+            self.ivars()
                 .tokenizer
                 .borrow_mut()
-                .get_or_insert_with(|| {
-                    let mtm = MainThreadMarker::from(self);
-                    unsafe {
-                        UITextInputStringTokenizer::initWithTextInput(
-                            UITextInputStringTokenizer::alloc(mtm),
-                            self,
-                        )
+                .get_or_insert_with(|| match self.access() {
+                    Some(access) => unsafe {
+                        Retained::from_raw(access.tokenizer(self.pointer()).as_ptr().cast())
+                    }
+                    .expect("invariant: the accessibility adapter makes a tokenizer"),
+                    None => {
+                        let mtm = MainThreadMarker::from(self);
+                        ProtocolObject::from_retained(unsafe {
+                            UITextInputStringTokenizer::initWithTextInput(
+                                UITextInputStringTokenizer::alloc(mtm),
+                                self,
+                            )
+                        })
                     }
                 })
-                .clone();
-            ProtocolObject::from_retained(tokenizer)
+                .clone()
         }
 
         #[unsafe(method_id(positionWithinRange:farthestInDirection:))]
@@ -400,7 +423,7 @@ define_class!(
             range: Option<&UITextRange>,
             direction: UITextLayoutDirection,
         ) -> Option<Retained<UITextPosition>> {
-            range_of(range).map(|range| {
+            self.range_of(range).map(|range| {
                 self.position(match direction {
                     UITextLayoutDirection::Left | UITextLayoutDirection::Up => range.start,
                     _ => range.end(),
@@ -414,7 +437,7 @@ define_class!(
             position: Option<&UITextPosition>,
             direction: UITextLayoutDirection,
         ) -> Option<Retained<UITextRange>> {
-            offset_of(position).map(|at| {
+            self.offset_of(position).map(|at| {
                 self.range(match direction {
                     UITextLayoutDirection::Left | UITextLayoutDirection::Up => {
                         Utf16Range::between(0, at)
@@ -438,7 +461,7 @@ define_class!(
 
         #[unsafe(method(firstRectForRange:))]
         fn first_rect(&self, range: Option<&UITextRange>) -> CGRect {
-            let first = range_of(range).and_then(|range| {
+            let first = self.range_of(range).and_then(|range| {
                 self.ask(|client| {
                     client
                         .line_rects(range)
@@ -452,14 +475,14 @@ define_class!(
 
         #[unsafe(method(caretRectForPosition:))]
         fn caret_rect(&self, position: Option<&UITextPosition>) -> CGRect {
-            let caret = offset_of(position)
+            let caret = self.offset_of(position)
                 .and_then(|offset| self.ask(|client| client.caret_rect(offset)));
             self.local(caret.flatten().unwrap_or_default())
         }
 
         #[unsafe(method_id(selectionRectsForRange:))]
         fn selection_rects(&self, range: Option<&UITextRange>) -> Retained<NSArray<UITextSelectionRect>> {
-            let rects = range_of(range)
+            let rects = self.range_of(range)
                 .and_then(|range| self.ask(|client| client.line_rects(range)))
                 .unwrap_or_default()
                 .into_iter()
@@ -482,7 +505,7 @@ define_class!(
             range: Option<&UITextRange>,
         ) -> Option<Retained<UITextPosition>> {
             let at = self.in_window(point);
-            range_of(range)
+            self.range_of(range)
                 .zip(self.ask(|client| client.closest_offset(at)))
                 .map(|(range, offset)| self.position(offset.clamp(range.start, range.end())))
         }
@@ -589,12 +612,52 @@ impl AquaTextView {
         self.ask(|client| client.document_len()).unwrap_or(0)
     }
 
+    fn access(&self) -> Option<SharedAccess> {
+        crate::state::window(self.ivars().window, |window| window.access.clone()).flatten()
+    }
+
     fn position(&self, offset: usize) -> Retained<UITextPosition> {
-        AquaTextPosition::new(MainThreadMarker::from(self), offset)
+        match self.access() {
+            Some(access) => unsafe {
+                Retained::from_raw(access.text_position(offset).as_ptr().cast())
+            }
+            .expect("invariant: the accessibility adapter makes a text position"),
+            None => AquaTextPosition::new(MainThreadMarker::from(self), offset),
+        }
     }
 
     fn range(&self, range: Utf16Range) -> Retained<UITextRange> {
-        AquaTextRange::new(MainThreadMarker::from(self), range)
+        match self.access() {
+            Some(access) => unsafe {
+                Retained::from_raw(access.text_range(range.start, range.end()).as_ptr().cast())
+            }
+            .expect("invariant: the accessibility adapter makes a text range"),
+            None => AquaTextRange::new(MainThreadMarker::from(self), range),
+        }
+    }
+
+    fn offset_of(&self, position: Option<&UITextPosition>) -> Option<usize> {
+        let position = position?;
+        let offset = offset_of(position).or_else(|| {
+            self.access().and_then(|access| unsafe {
+                access.text_offset(NonNull::from(position).cast())
+            })
+        });
+        Some(offset.expect("invariant: UIKit hands back only the positions this view made"))
+    }
+
+    fn range_of(&self, range: Option<&UITextRange>) -> Option<Utf16Range> {
+        let range = range?;
+        let span = range_of(range).or_else(|| {
+            self.access()
+                .and_then(|access| unsafe { access.text_span(NonNull::from(range).cast()) })
+                .map(|(start, end)| Utf16Range::between(start, end))
+        });
+        Some(span.expect("invariant: UIKit hands back only the ranges this view made"))
+    }
+
+    fn pointer(&self) -> NonNull<c_void> {
+        NonNull::from(self).cast()
     }
 
     fn local(&self, rect: ViewRect) -> CGRect {
@@ -682,6 +745,15 @@ impl AquaTextView {
         self.place();
         self.becomeFirstResponder();
         self.conceal_native_caret();
+        if let Some(access) = self.access() {
+            unsafe { access.editing(Some(self.pointer())) };
+        }
+    }
+
+    pub(crate) fn finish(&self) {
+        if let Some(access) = self.access() {
+            unsafe { access.editing(None) };
+        }
     }
 
     fn conceal_native_caret(&self) {

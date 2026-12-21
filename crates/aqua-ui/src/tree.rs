@@ -843,6 +843,7 @@ pub enum ActionKind {
     /// Enter in a single-line editable field.
     Submit,
     AccessibilityRequest,
+    ShowContextMenu,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2430,9 +2431,17 @@ impl UiTree {
                     .filter(|_| self.focused == Some(id))
                     .filter(|active| *active != id),
             };
+            let role = match (rec.semantics.role, &rec.kind) {
+                (Role::TextField, NodeKind::Text(text))
+                    if text.is_editable() && text.multiline() =>
+                {
+                    Role::TextArea
+                }
+                (role, _) => role,
+            };
             out.push(SemanticNode {
                 node: id,
-                role: rec.semantics.role,
+                role,
                 label,
                 description: rec.description.clone(),
                 focused: self.focused == Some(id),
@@ -2474,6 +2483,7 @@ impl UiTree {
                     .copied()
                     .filter(|target| visible_set.contains(target))
                     .collect(),
+                context_menu: self.has_action(id, ActionKind::ShowContextMenu),
             });
         }
         out

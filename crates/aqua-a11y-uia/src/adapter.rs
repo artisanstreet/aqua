@@ -125,6 +125,14 @@ impl UiaAdapter {
         self.bridge.connection()
     }
 
+    pub fn missed_change(&self) {
+        self.bridge.missed_change();
+    }
+
+    pub fn epoch(&self) -> u64 {
+        self.bridge.epoch()
+    }
+
     pub fn apply(&mut self, update: &AccessTreeUpdate) {
         let Some(snapshot) = self.bridge.snapshot(update) else {
             return;

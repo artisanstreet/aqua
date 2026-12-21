@@ -632,11 +632,10 @@ fn parity_with_accesskit_tree_across_all_roles_states_and_inline_links() {
                 .map(|v| if v { "true" } else { "false" })
         );
 
-        // Level parity
         assert_eq!(
             spec.attribute("aria-level")
                 .and_then(|s| s.parse::<usize>().ok()),
-            ak_node.level()
+            ak_node.level().map(|level| level + 1)
         );
 
         // Numeric range parity

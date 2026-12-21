@@ -46,9 +46,11 @@ pub trait AccessSink {
     fn connection_epoch(&self) -> u64 {
         0
     }
+    fn missed_change(&mut self) {}
     fn apply(&mut self, update: &AccessTreeUpdate);
     fn drain_actions(&mut self) -> Vec<A11yActionRequest>;
     fn window_focus(&mut self, _focused: bool) {}
+    fn window_title(&mut self, _title: &str) {}
 }
 
 pub trait ImeSink {
@@ -1160,6 +1162,9 @@ impl Aqua {
                 }
                 if let Some(record) = self.windows.get_mut(&id) {
                     record.observed.title = title.clone();
+                    if let Some(sink) = record.access.as_mut() {
+                        sink.window_title(title);
+                    }
                 }
             }
             WindowRequest::SetInnerSize(_, size) => {
@@ -2110,6 +2115,7 @@ impl Aqua {
             .as_ref()
             .is_some_and(|sink| sink.needs_snapshot());
         if record.link.is_none() || (hidden && !wants_tree) {
+            self.note_missed_access(app, id);
             return;
         }
         if let Some(flusher) = self.flushers.get_mut(&id) {
@@ -2237,6 +2243,20 @@ impl Aqua {
         };
     }
 
+    fn note_missed_access(&mut self, app: &impl Application, id: AquaWindowId) {
+        let Some(record) = self.windows.get_mut(&id) else {
+            return;
+        };
+        let current = app
+            .a11y_revision_for(id)
+            .map(|revision| (revision, record.access_epoch));
+        if let Some(sink) = record.access.as_mut()
+            && (current.is_none() || current != record.access_published)
+        {
+            sink.missed_change();
+        }
+    }
+
     fn sync_access(&mut self, app: &impl Application, id: AquaWindowId) {
         let needed = self
             .windows
@@ -2244,6 +2264,7 @@ impl Aqua {
             .and_then(|record| record.access.as_ref())
             .is_some_and(|sink| sink.needs_snapshot());
         if !needed {
+            self.note_missed_access(app, id);
             return;
         }
         let Some(record) = self.windows.get(&id) else {

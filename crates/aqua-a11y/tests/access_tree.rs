@@ -110,11 +110,10 @@ fn bridge_stays_dormant_until_a_client_activates_then_wakes_for_every_inbound_ev
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
     let mut activation = BridgeActivationHandler::new(bridge.clone());
-    assert!(activation.request_initial_tree().is_none());
+    let snapshot = activation.request_initial_tree().unwrap();
     assert_eq!(bridge.connection(), Connection::Connected);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
-
-    let snapshot = bridge.snapshot(&update).unwrap();
+    assert!(bridge.snapshot(&update).is_none());
     bridge.native_action(&selection_request(
         owner(0),
         snapshot.nodes[0].1.children()[0],
@@ -131,6 +130,62 @@ fn bridge_stays_dormant_until_a_client_activates_then_wakes_for_every_inbound_ev
         }
     ));
     assert!(bridge.drain_actions().is_empty());
+}
+
+#[test]
+fn a_first_client_waits_for_the_runtime_and_gets_the_whole_tree_on_the_next_snapshot() {
+    use accesskit::ActivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let update = AccessTreeUpdate {
+        root: owner(0),
+        focus: owner(0),
+        nodes: vec![text_node(0)],
+    };
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    assert!(activation.request_initial_tree().is_none());
+    assert_eq!(bridge.connection(), Connection::Connected);
+    let full = bridge.snapshot(&update).unwrap();
+    assert_eq!(
+        full.tree.map(|tree| tree.root),
+        Some(pack_node_id(owner(0)))
+    );
+    assert!(full.nodes.len() > 1);
+}
+
+#[test]
+fn a_returning_client_gets_the_last_tree_at_once_unless_it_changed_while_away() {
+    use accesskit::{ActivationHandler, DeactivationHandler};
+    use aqua_a11y::BridgeDeactivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    let mut deactivation = BridgeDeactivationHandler::new(bridge.clone());
+    let mut update = AccessTreeUpdate {
+        root: owner(0),
+        focus: owner(0),
+        nodes: vec![text_node(0)],
+    };
+    assert!(activation.request_initial_tree().is_none());
+    let full = bridge.snapshot(&update).unwrap();
+    deactivation.deactivate_accessibility();
+
+    let initial = activation.request_initial_tree().unwrap();
+    assert_eq!(initial.nodes, full.nodes);
+    assert_eq!(initial.focus, full.focus);
+    assert!(bridge.snapshot(&update).is_none());
+
+    deactivation.deactivate_accessibility();
+    bridge.missed_change();
+    assert!(activation.request_initial_tree().is_none());
+    update.nodes[0].semantic.label = "Renamed while away".to_owned();
+    let current = bridge.snapshot(&update).unwrap();
+    let root = current
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == pack_node_id(owner(0)))
+        .unwrap();
+    assert_eq!(root.1.label(), Some("Renamed while away"));
 }
 
 #[test]
@@ -856,7 +911,7 @@ fn checkbox_heading_and_listbox_semantics_map_to_accesskit() {
     assert_eq!(node(ids[2]).role(), AkRole::CheckBox);
     assert_eq!(node(ids[2]).toggled(), Some(Toggled::False));
     assert_eq!(node(ids[3]).role(), AkRole::Heading);
-    assert_eq!(node(ids[3]).level(), Some(2));
+    assert_eq!(node(ids[3]).level(), Some(1));
     assert_eq!(node(ids[4]).role(), AkRole::ListBox);
     assert_eq!(node(ids[4]).active_descendant(), Some(pack_node_id(ids[5])));
     assert_eq!(node(ids[5]).role(), AkRole::ListBoxOption);
@@ -910,4 +965,88 @@ fn described_by_forwards_to_accesskit_on_open_and_clears_on_close() {
         .map(|(_, node)| node)
         .expect("trigger node in closed AccessKit update");
     assert!(ak_trigger.described_by().is_empty());
+}
+
+#[test]
+fn the_editing_focus_is_the_focused_text_field() {
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut root = plain(1, Role::Group);
+    let field = plain(2, Role::TextField);
+    let mut button = plain(3, Role::Button);
+    button.semantic.focusable = true;
+    root.children = vec![field.semantic.node, button.semantic.node];
+    let mut update = AccessTreeUpdate {
+        root: root.semantic.node,
+        focus: field.semantic.node,
+        nodes: vec![root, field, button],
+    };
+    assert_eq!(bridge.snapshot(&update), None);
+    assert_eq!(bridge.editing_focus(), None);
+
+    bridge.connect();
+    bridge.snapshot(&update).unwrap();
+    assert_eq!(
+        bridge.editing_focus(),
+        Some(pack_node_id(update.nodes[1].semantic.node))
+    );
+
+    update.focus = update.nodes[2].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert_eq!(bridge.editing_focus(), None);
+
+    for role in [Role::PasswordField, Role::TextArea] {
+        update.nodes[1].semantic.role = role;
+        update.focus = update.nodes[1].semantic.node;
+        bridge.snapshot(&update).unwrap();
+        assert_eq!(
+            bridge.editing_focus(),
+            Some(pack_node_id(update.nodes[1].semantic.node))
+        );
+        update.focus = update.nodes[2].semantic.node;
+        bridge.snapshot(&update).unwrap();
+    }
+}
+
+#[test]
+fn escape_can_dismiss_a_modal_only_while_focus_is_inside_it_and_a_client_is_mirrored() {
+    use accesskit::DeactivationHandler;
+    use aqua_a11y::BridgeDeactivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut root = plain(1, Role::Group);
+    let mut dialog = plain(2, Role::Dialog);
+    let mut name = plain(3, Role::TextField);
+    let outside = plain(4, Role::Button);
+    name.semantic.focusable = true;
+    dialog.children = vec![name.semantic.node];
+    root.children = vec![dialog.semantic.node, outside.semantic.node];
+    dialog.semantic.modal = true;
+    let mut update = AccessTreeUpdate {
+        root: root.semantic.node,
+        focus: name.semantic.node,
+        nodes: vec![root, dialog, name, outside],
+    };
+    assert_eq!(bridge.snapshot(&update), None);
+    assert!(!bridge.focus_in_modal());
+
+    bridge.connect();
+    bridge.snapshot(&update).unwrap();
+    assert!(bridge.focus_in_modal());
+
+    update.focus = update.nodes[3].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert!(!bridge.focus_in_modal());
+
+    update.focus = update.nodes[1].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert!(bridge.focus_in_modal());
+
+    update.nodes[1].semantic.modal = false;
+    bridge.snapshot(&update).unwrap();
+    assert!(!bridge.focus_in_modal());
+
+    update.nodes[1].semantic.modal = true;
+    bridge.snapshot(&update).unwrap();
+    BridgeDeactivationHandler::new(bridge.clone()).deactivate_accessibility();
+    assert!(!bridge.focus_in_modal());
 }

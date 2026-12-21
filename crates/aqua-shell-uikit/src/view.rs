@@ -1,6 +1,6 @@
 use std::cell::{Cell, OnceCell, RefCell};
 
-use aqua_core::{EditMenu, Point};
+use aqua_core::{EditMenu, NamedKey, Point};
 use aqua_protocol::WindowId;
 use aqua_shell_apple::looping::callback_done;
 use objc2::rc::Retained;
@@ -160,6 +160,16 @@ define_class!(
             self.access().and_then(|access| unsafe {
                 Retained::retain(access.hit_test((point.x, point.y)).cast::<AnyObject>())
             })
+        }
+
+        #[unsafe(method(accessibilityPerformEscape))]
+        fn accessibility_escape(&self) -> bool {
+            let dismissible = self.access().is_some_and(|access| access.dismissible());
+            if dismissible {
+                keyboard::tap(self.id(), NamedKey::Escape);
+                callback_done();
+            }
+            dismissible
         }
 
         #[unsafe(method(canPerformAction:withSender:))]

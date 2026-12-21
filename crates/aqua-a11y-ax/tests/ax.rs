@@ -35,6 +35,10 @@ mod macos {
     const ROOT: u32 = 0;
     const SAVE: u32 = 1;
     const MESSAGE: u32 = 3;
+    const FOLDER: u32 = 4;
+    const DISCLOSURE: (f64, f64, f64, f64) = (20.0, 160.0, 200.0, 24.0);
+    const HEADING: u32 = 5;
+    const TITLE_LINE: (f64, f64, f64, f64) = (20.0, 200.0, 200.0, 24.0);
 
     pub fn main() {
         match std::env::var_os(APP) {
@@ -43,7 +47,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 5] = [
+    const ALL: [Case; 9] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -60,6 +64,22 @@ mod macos {
         case(
             "element_frames_lie_inside_the_window_on_screen_and_hit_test_back",
             framing,
+        ),
+        case(
+            "a_title_change_renames_the_root_while_the_tree_is_unchanged",
+            retitling,
+        ),
+        case(
+            "a_disclosure_reports_ax_expanded_and_posts_row_expansion",
+            disclosing,
+        ),
+        case(
+            "a_context_menu_is_offered_as_ax_show_menu_and_arrives_as_show_context_menu",
+            showing_menus,
+        ),
+        case(
+            "a_heading_is_an_ax_heading_whose_value_is_its_level",
+            heading_levels,
         ),
     ];
 
@@ -105,6 +125,7 @@ mod macos {
         text: String,
         caret: usize,
         focus: u32,
+        expanded: bool,
     }
 
     impl Model {
@@ -114,6 +135,7 @@ mod macos {
                 text: "hello world".into(),
                 caret: 5,
                 focus: ROOT,
+                expanded: false,
             }
         }
 
@@ -141,6 +163,23 @@ mod macos {
             });
             let mut save = node(SAVE, Role::Button, "Save", physical(scale, BUTTON), vec![]);
             save.semantic.focusable = true;
+            save.semantic.context_menu = true;
+            let mut folder = node(
+                FOLDER,
+                Role::TreeItem,
+                "Folder",
+                physical(scale, DISCLOSURE),
+                vec![],
+            );
+            folder.semantic.expanded = Some(self.expanded);
+            let mut heading = node(
+                HEADING,
+                Role::Heading(2),
+                "Inbox",
+                physical(scale, TITLE_LINE),
+                vec![],
+            );
+            heading.semantic.level = Some(2);
             AccessTreeUpdate {
                 root: id(ROOT),
                 focus: id(self.focus),
@@ -150,11 +189,13 @@ mod macos {
                         Role::Group,
                         "",
                         physical(scale, (0.0, 0.0, SIZE.0, SIZE.1)),
-                        vec![id(SAVE), id(2), id(MESSAGE)],
+                        vec![id(SAVE), id(2), id(MESSAGE), id(FOLDER), id(HEADING)],
                     ),
                     save,
                     node(2, Role::Text, &self.status, physical(scale, STATUS), vec![]),
                     field,
+                    folder,
+                    heading,
                 ],
             }
         }
@@ -162,6 +203,9 @@ mod macos {
         fn act(&mut self, request: &A11yActionRequest) {
             match (&request.action, &request.data) {
                 (A11yAction::Press, _) if request.node == id(SAVE) => self.status = "Saved".into(),
+                (A11yAction::ShowContextMenu, _) if request.node == id(SAVE) => {
+                    self.status = "Menu".into()
+                }
                 (A11yAction::SetValue, A11yActionData::Value(text))
                     if request.node == id(MESSAGE) =>
                 {
@@ -197,11 +241,20 @@ mod macos {
                 ["focus", node] => {
                     self.model.focus = node.parse().expect("focus takes a node index");
                 }
+                ["expand", expanded] => {
+                    self.model.expanded = expanded.parse().expect("expand takes a flag");
+                }
                 ["probe"] => report(&format!(
                     "probe epoch={} wakes={}",
                     self.adapter.epoch(),
                     self.wakes()
                 )),
+                ["title", title @ ..] => {
+                    let title = title.join(" ");
+                    self.window.set_title(&title);
+                    self.adapter.set_window_title(&title);
+                    report(&format!("titled {title}"));
+                }
                 ["quit"] => quit(),
                 other => panic!("the probe app got an unknown command {other:?}"),
             }
@@ -474,7 +527,16 @@ mod macos {
             .iter()
             .map(|child| child.role().unwrap_or_default())
             .collect();
-        assert_eq!(roles, ["AXButton", "AXStaticText", "AXTextField"]);
+        assert_eq!(
+            roles,
+            [
+                "AXButton",
+                "AXStaticText",
+                "AXTextField",
+                "AXRow",
+                "AXHeading"
+            ]
+        );
         assert_eq!(
             root.parent().and_then(|parent| parent.title()).as_deref(),
             Some(TITLE),
@@ -532,6 +594,18 @@ mod macos {
         assert_eq!(changed, field);
         assert_eq!(field.value().as_deref(), Some("hello there"));
         assert_eq!(field.selected_range(), Some((11, 11)));
+    }
+
+    fn retitling() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        assert_eq!(root.title().as_deref(), Some(TITLE));
+        session.send("title aqua ax edited");
+        session.expect("titled aqua ax edited");
+        assert_eq!(root.title().as_deref(), Some("aqua ax edited"));
+        assert_eq!(session.wakes(), "probe epoch=1 wakes=1");
     }
 
     fn focusing() {
@@ -609,5 +683,64 @@ mod macos {
             .element_at(button.center())
             .expect("hit testing the button's centre finds an element");
         assert_eq!(hit, save, "hit testing returns the button");
+    }
+
+    fn disclosing() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        let folder = child(&root, "AXRow", "Folder");
+        assert_eq!(folder.flag("AXExpanded"), Some(false));
+        assert_eq!(folder.flag("AXDisclosing"), Some(false));
+        let observer = Observer::new(session.child.id()).expect("an AX observer is created");
+        observer
+            .watch(&session.app, "AXRowExpanded")
+            .expect("the app's row expansions can be observed");
+        session.send("expand true");
+        session.expect("applied status=Idle text=hello world focus=0");
+        let expanded = observer
+            .wait("AXRowExpanded", WAIT)
+            .expect("expanding the folder posts AXRowExpanded");
+        assert_eq!(expanded, folder);
+        assert_eq!(folder.flag("AXExpanded"), Some(true));
+        assert_eq!(folder.flag("AXDisclosing"), Some(true));
+        let save = child(&root, "AXButton", "Save");
+        assert_eq!(save.flag("AXExpanded"), None);
+    }
+
+    fn showing_menus() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        let save = child(&root, "AXButton", "Save");
+        assert!(
+            save.actions().contains(&"AXShowMenu".to_owned()),
+            "{:?}",
+            save.actions()
+        );
+        let folder = child(&root, "AXRow", "Folder");
+        assert!(!folder.actions().contains(&"AXShowMenu".to_owned()));
+        save.perform("AXShowMenu")
+            .expect("AXShowMenu on the button succeeds");
+        assert_eq!(
+            session.expect("action"),
+            "action ShowContextMenu node=1 data=None wakes=2"
+        );
+        session.expect("applied status=Menu");
+    }
+
+    fn heading_levels() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        let heading = root
+            .children()
+            .into_iter()
+            .find(|child| child.role().as_deref() == Some("AXHeading"))
+            .unwrap_or_else(|| panic!("the tree has an AXHeading: {:?}", root.descendants()));
+        assert_eq!(heading.number("AXValue"), Some(2.0));
     }
 }

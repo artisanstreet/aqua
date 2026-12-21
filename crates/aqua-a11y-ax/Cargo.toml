@@ -14,7 +14,7 @@ aqua-protocol = { path = "../aqua-protocol" }
 aqua-a11y = { path = "../aqua-a11y" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-accesskit_macos = "0.27.2"
+accesskit_macos = { version = "0.27.2", path = "../../vendor/accesskit_macos" }
 aqua-shell-appkit = { path = "../aqua-shell-appkit" }
 thiserror = { version = "2", optional = true }
 objc2-application-services = { version = "0.3.2", default-features = false, optional = true, features = [

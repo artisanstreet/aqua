@@ -164,6 +164,7 @@ pub const fn dom_tag_with_options(role: &Role, options: DomProjectionOptions) ->
             Role::Checkbox
             | Role::RadioButton
             | Role::TextField
+            | Role::TextArea
             | Role::PasswordField
             | Role::Slider => "input",
             Role::Image
@@ -211,6 +212,7 @@ pub const fn dom_tag_with_options(role: &Role, options: DomProjectionOptions) ->
             | Role::Switch
             | Role::RadioButton
             | Role::TextField
+            | Role::TextArea
             | Role::ListBox
             | Role::RadioGroup
             | Role::Tree
@@ -235,7 +237,7 @@ const fn native_input_type(role: &Role) -> Option<&'static str> {
     match role {
         Role::Checkbox => Some("checkbox"),
         Role::RadioButton => Some("radio"),
-        Role::TextField => Some("text"),
+        Role::TextField | Role::TextArea => Some("text"),
         Role::PasswordField => Some("password"),
         Role::Slider => Some("range"),
         _ => None,
@@ -289,6 +291,7 @@ const fn aria_role(
             | Role::Checkbox
             | Role::RadioButton
             | Role::TextField
+            | Role::TextArea
             | Role::PasswordField
             | Role::Slider => None,
             Role::Link => {
@@ -329,7 +332,7 @@ const fn aria_role(
             Role::Image if decorative_image => None,
             Role::Image => Some("img"),
             Role::Link => Some("link"),
-            Role::TextField => Some("textbox"),
+            Role::TextField | Role::TextArea => Some("textbox"),
             Role::ComboBox => Some("combobox"),
             Role::Option => Some("option"),
             Role::Separator => Some("separator"),
@@ -531,7 +534,7 @@ pub fn project_dom_node_with_options(
     let input_value = if tag == "input" {
         match semantic.role {
             Role::Slider => clamped_value,
-            Role::TextField | Role::PasswordField => {
+            Role::TextField | Role::TextArea | Role::PasswordField => {
                 Some(semantic.value_text.clone().unwrap_or_default())
             }
             _ => None,

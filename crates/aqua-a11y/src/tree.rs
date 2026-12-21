@@ -36,6 +36,7 @@ pub fn map_role(role: &CoreRole) -> AkRole {
         CoreRole::Switch => AkRole::Switch,
         CoreRole::RadioButton => AkRole::RadioButton,
         CoreRole::TextField => AkRole::TextInput,
+        CoreRole::TextArea => AkRole::MultilineTextInput,
         CoreRole::Heading(_) => AkRole::Heading,
         CoreRole::List => AkRole::List,
         CoreRole::ListBox => AkRole::ListBox,
@@ -115,7 +116,7 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
                 node.add_action(Action::Increment);
                 node.add_action(Action::Decrement);
             }
-            CoreRole::TextField | CoreRole::PasswordField => {
+            CoreRole::TextField | CoreRole::TextArea | CoreRole::PasswordField => {
                 node.add_action(Action::Focus);
                 node.add_action(Action::SetValue);
                 node.add_action(Action::ReplaceSelectedText);
@@ -131,6 +132,9 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
         if item.semantic.expanded.is_some() {
             node.add_action(Action::Expand);
             node.add_action(Action::Collapse);
+        }
+        if item.semantic.context_menu {
+            node.add_action(Action::ShowContextMenu);
         }
     }
     if let Some(scroll) = item.semantic.scroll {
@@ -193,7 +197,7 @@ fn build_base_node(item: &A11yNode, parent_origin: Point, items: &[A11yNode]) ->
     } else if item.semantic.selected {
         node.set_selected(true);
     }
-    if let Some(level) = item.semantic.level {
+    if let Some(level) = item.semantic.level.and_then(|level| level.checked_sub(1)) {
         node.set_level(level);
     }
     if let Some(expanded) = item.semantic.expanded {
@@ -303,6 +307,13 @@ pub struct A11yTree {
 }
 
 const LINK_SLOT: usize = 1 << 31;
+const SYNTHETIC_INDEX: u32 = u32::MAX;
+const FRAME_SERIAL: u32 = u32::MAX;
+pub(crate) const FRAME_NODE: AkNodeId = synthetic_id(FRAME_SERIAL);
+
+const fn synthetic_id(serial: u32) -> AkNodeId {
+    AkNodeId((((SYNTHETIC_INDEX as u64) << 32) | serial as u64) as accesskit::NodeIdContent)
+}
 
 struct RunAddress {
     owner: NodeId,
@@ -598,11 +609,12 @@ impl A11yTree {
     fn text_id(&mut self, owner: NodeId, slot: usize) -> AkNodeId {
         *self.ids.entry((owner, slot)).or_insert_with(|| {
             let serial = self.next_run;
-            self.next_run = self
-                .next_run
-                .checked_add(1)
-                .expect("accessibility text identity exhausted");
-            AkNodeId(((u64::from(u32::MAX) << 32) | u64::from(serial)) as accesskit::NodeIdContent)
+            assert!(
+                serial < FRAME_SERIAL,
+                "invariant: text run serials stay below the window frame serial {FRAME_SERIAL}"
+            );
+            self.next_run = serial + 1;
+            synthetic_id(serial)
         })
     }
 
@@ -632,7 +644,7 @@ impl A11yTree {
         }
         match self.runs.get(&request.target_node) {
             Some(run) => translated.node = run.owner,
-            None if request.target_node.0 >> 32 == u64::from(u32::MAX) => return None,
+            None if request.target_node.0 >> 32 == u64::from(SYNTHETIC_INDEX) => return None,
             None => {}
         }
         if let Some(ActionData::SetTextSelection(selection)) = &request.data {

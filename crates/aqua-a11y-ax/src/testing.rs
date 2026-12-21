@@ -7,8 +7,8 @@ use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXObserver, AXUIElement, AXValue, AXValueType,
 };
 use objc2_core_foundation::{
-    kCFRunLoopDefaultMode, CFArray, CFBoolean, CFRange, CFRetained, CFRunLoop, CFString, CFType,
-    CGPoint, CGSize,
+    kCFRunLoopDefaultMode, CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFRunLoop, CFString,
+    CFType, CGPoint, CGSize,
 };
 
 const FLAG: &str = "AQUA_REQUIRE_AX";
@@ -109,6 +109,11 @@ impl Element {
     pub fn flag(&self, name: &str) -> Option<bool> {
         let value = self.attribute(name).ok()?;
         value.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool)
+    }
+
+    pub fn number(&self, name: &str) -> Option<f64> {
+        let value = self.attribute(name).ok()?;
+        value.downcast_ref::<CFNumber>()?.as_f64()
     }
 
     pub fn element(&self, name: &str) -> Option<Element> {

@@ -69,6 +69,7 @@ pub(crate) fn range_of(range: &UITextRange) -> Option<Utf16Range> {
 
 pub(crate) struct SelectionSpan {
     rect: CGRect,
+    direction: NSWritingDirection,
     starts: bool,
     ends: bool,
 }
@@ -88,7 +89,7 @@ define_class!(
 
         #[unsafe(method(writingDirection))]
         fn writing_direction(&self) -> NSWritingDirection {
-            NSWritingDirection::LeftToRight
+            self.ivars().direction
         }
 
         #[unsafe(method(containsStart))]
@@ -110,15 +111,16 @@ define_class!(
 
 pub(crate) fn selection_rects(
     mtm: MainThreadMarker,
-    rects: Vec<CGRect>,
+    rects: Vec<(CGRect, NSWritingDirection)>,
 ) -> Vec<Retained<UITextSelectionRect>> {
     let last = rects.len().saturating_sub(1);
     rects
         .into_iter()
         .enumerate()
-        .map(|(index, rect)| {
+        .map(|(index, (rect, direction))| {
             let this = AquaTextSelectionRect::alloc(mtm).set_ivars(SelectionSpan {
                 rect,
+                direction,
                 starts: index == 0,
                 ends: index == last,
             });

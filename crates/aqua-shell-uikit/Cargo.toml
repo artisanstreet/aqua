@@ -11,6 +11,8 @@ aqua-core = { path = "../aqua-core" }
 aqua-protocol = { path = "../aqua-protocol" }
 aqua-shell = { path = "../aqua-shell" }
 thiserror = "2"
+unicode-bidi = "0.3"
+unicode-segmentation = "1.12"
 
 [target.'cfg(target_os = "ios")'.dependencies]
 aqua-shell-apple = { path = "../aqua-shell-apple" }

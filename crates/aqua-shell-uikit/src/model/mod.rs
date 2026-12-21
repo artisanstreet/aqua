@@ -4,6 +4,7 @@ pub mod drag_out;
 pub mod drop;
 pub mod held;
 pub mod keys;
+pub mod navigation;
 pub mod pen;
 pub mod repeat;
 pub mod scenes;

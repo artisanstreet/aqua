@@ -605,6 +605,8 @@ dependencies = [
  "objc2-uniform-type-identifiers 0.3.2",
  "objc2-user-notifications 0.3.2",
  "thiserror 2.0.21",
+ "unicode-bidi",
+ "unicode-segmentation",
  "url",
 ]
 

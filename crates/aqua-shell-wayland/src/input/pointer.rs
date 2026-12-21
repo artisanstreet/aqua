@@ -1,3 +1,4 @@
+use super::scroll::{Axes, Contact};
 use crate::chrome::{self, Hit};
 use crate::looping::emit;
 use crate::state::Shell;
@@ -6,9 +7,9 @@ use aqua_core::{
     ScrollDelta, ScrollPhase,
 };
 use aqua_protocol::{CaptionControl, WindowId};
-use aqua_shell::input::{button, PointerButtonSource, WHEEL_NOTCH};
+use aqua_shell::input::{button, PointerButtonSource};
 use aqua_shell::ShellEvent;
-use wayland_client::protocol::wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer};
+use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
 
@@ -55,14 +56,6 @@ struct CaptionClick {
     at: (f64, f64),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Axes {
-    source: Option<AxisSource>,
-    value: [f64; 2],
-    value120: [i32; 2],
-    discrete: [i32; 2],
-}
-
 pub(crate) struct Pointer {
     pub proxy: WlPointer,
     pub shape: Option<WpCursorShapeDeviceV1>,
@@ -74,6 +67,7 @@ pub(crate) struct Pointer {
     hover: Option<CaptionControl>,
     last_caption: Option<CaptionClick>,
     axes: Axes,
+    scroll: Contact,
 }
 
 impl Pointer {
@@ -89,6 +83,7 @@ impl Pointer {
             hover: None,
             last_caption: None,
             axes: Axes::default(),
+            scroll: Contact::default(),
         }
     }
 
@@ -98,6 +93,7 @@ impl Pointer {
             self.buttons = 0;
             self.press = ChromePress::None;
             self.hover = None;
+            self.scroll = Contact::default();
         }
     }
 
@@ -218,6 +214,8 @@ fn leave(shell: &mut Shell) {
     let Some(focus) = pointer.focus.take() else {
         return;
     };
+    pointer.axes = Axes::default();
+    emit_scrolls(focus, pointer.scroll.cancel());
     if std::mem::take(&mut pointer.buttons) != 0 {
         emit(
             focus.window,
@@ -439,62 +437,30 @@ fn pressed(shell: &mut Shell, serial: u32, time: u32, code: u32, down: bool) {
     }
 }
 
-fn axis_index(axis: Axis) -> usize {
-    match axis {
-        Axis::HorizontalScroll => 0,
-        _ => 1,
+fn emit_scrolls(focus: Focus, scrolls: impl IntoIterator<Item = (ScrollDelta, ScrollPhase)>) {
+    if focus.part != Part::Content {
+        return;
     }
-}
-
-fn clamp_i16(value: i32) -> i16 {
-    i16::try_from(value.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0)
-}
-
-fn scroll_delta(axes: Axes) -> Option<ScrollDelta> {
-    let notches = |index: usize| match (axes.value120[index], axes.discrete[index]) {
-        (0, 0) => None,
-        (0, discrete) => Some(discrete.saturating_mul(120)),
-        (value120, _) => Some(value120),
-    };
-    let wheel = axes
-        .source
-        .is_none_or(|source| source == AxisSource::Wheel || source == AxisSource::WheelTilt);
-    let lines =
-        |value: Option<i32>| value.map_or(0.0, |value| f32::from(clamp_i16(value)) / WHEEL_NOTCH);
-    let delta = match (wheel, notches(0), notches(1)) {
-        (true, horizontal, vertical) if horizontal.is_some() || vertical.is_some() => {
-            ScrollDelta::Lines {
-                x: lines(horizontal),
-                y: lines(vertical),
-            }
-        }
-        _ => ScrollDelta::Pixels {
-            x: axes.value[0] as f32,
-            y: axes.value[1] as f32,
-        },
-    };
-    (!delta.is_zero()).then_some(delta)
+    for (delta, phase) in scrolls {
+        emit(
+            focus.window,
+            ShellEvent::Input(InputEvent::Scroll {
+                at: Point::new(focus.at.0 as f32, focus.at.1 as f32),
+                delta,
+                phase,
+            }),
+        );
+    }
 }
 
 fn frame(shell: &mut Shell) {
     let Some(pointer) = shell.seat.pointer.as_mut() else {
         return;
     };
-    let axes = std::mem::take(&mut pointer.axes);
-    let (Some(focus), Some(delta)) = (
-        pointer.focus.filter(|focus| focus.part == Part::Content),
-        scroll_delta(axes),
-    ) else {
-        return;
-    };
-    emit(
-        focus.window,
-        ShellEvent::Input(InputEvent::Scroll {
-            at: Point::new(focus.at.0 as f32, focus.at.1 as f32),
-            delta,
-            phase: ScrollPhase::NotReported,
-        }),
-    );
+    let scrolls = pointer.scroll.frame(std::mem::take(&mut pointer.axes));
+    if let Some(focus) = pointer.focus {
+        emit_scrolls(focus, scrolls);
+    }
 }
 
 fn axes(shell: &mut Shell) -> Option<&mut Axes> {
@@ -554,14 +520,22 @@ impl Dispatch<WlPointer, ()> for Shell {
                 ..
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.value[axis_index(axis)] += value;
+                    axes.moved(axis, value);
                 }
             }
             wl_pointer::Event::AxisSource {
                 axis_source: WEnum::Value(source),
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.source = Some(source);
+                    axes.source(source);
+                }
+            }
+            wl_pointer::Event::AxisStop {
+                axis: WEnum::Value(axis),
+                ..
+            } => {
+                if let Some(axes) = axes(state) {
+                    axes.stopped(axis);
                 }
             }
             wl_pointer::Event::AxisDiscrete {
@@ -569,7 +543,7 @@ impl Dispatch<WlPointer, ()> for Shell {
                 discrete,
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.discrete[axis_index(axis)] += discrete;
+                    axes.discrete(axis, discrete);
                 }
             }
             wl_pointer::Event::AxisValue120 {
@@ -577,7 +551,7 @@ impl Dispatch<WlPointer, ()> for Shell {
                 value120,
             } => {
                 if let Some(axes) = axes(state) {
-                    axes.value120[axis_index(axis)] += value120;
+                    axes.value120(axis, value120);
                 }
             }
             wl_pointer::Event::Frame => frame(state),

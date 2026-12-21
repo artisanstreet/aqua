@@ -2,6 +2,7 @@ mod keyboard;
 mod keys;
 mod pointer;
 mod repeat;
+mod scroll;
 mod touch;
 
 use crate::state::Shell;

@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 
 use aqua_core::Rect;
-use aqua_gpu_webgpu::{damage_bounds, Retained};
 use aqua_graph::{Extent, FramePlan, PassKind, TextureRef};
 use aqua_protocol::TextureRegion;
 
@@ -11,7 +10,7 @@ pub(super) fn prepare<'a>(
 ) -> (Cow<'a, FramePlan>, TextureRegion) {
     let full = plan.extent.bounds();
     let visible = damage
-        .and_then(|rects| damage_bounds(rects, Retained::Current, plan.extent))
+        .and_then(|rects| plan.extent.damage_bounds(rects))
         .unwrap_or(full);
     let region = TextureRegion {
         x: visible.x as u32,

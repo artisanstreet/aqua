@@ -29,9 +29,7 @@ use web_time::Instant;
 use crate::frame::{Encoder, Gpu};
 use crate::image::{copy, size, Image};
 use crate::link::{Acquired, Events, Link, Operation, Replacement, Shared};
-use crate::surface::{Paint, Repaint, Surface, Unpresented};
-
-pub use crate::surface::{bounds as damage_bounds, Retained};
+use crate::surface::{Paint, Repaint, Retained, Surface, Unpresented};
 
 pub use crate::link::DeviceEvent;
 pub use crate::submissions::{SubmissionWaker, Submissions};

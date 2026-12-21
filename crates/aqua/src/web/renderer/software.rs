@@ -9,7 +9,7 @@ use aqua_gpu_ref::{
     raster::{to_straight_rgba8, to_straight_rgba8_region},
     RefBackend,
 };
-use aqua_gpu_webgpu::{damage_bounds, Retained, Submissions};
+use aqua_gpu_webgpu::Submissions;
 use aqua_graph::{Extent, FramePlan, PassKind};
 use aqua_protocol::{
     FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError, PresentHint, PresentTimes,
@@ -203,7 +203,7 @@ impl Page {
 
 impl Software {
     pub(super) fn bounds(&self, damage: &[Rect]) -> Option<Rect> {
-        damage_bounds(damage, Retained::Current, self.page.canvas.extent())
+        self.page.canvas.extent().damage_bounds(damage)
     }
 }
 

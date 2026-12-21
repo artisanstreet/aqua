@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use harfrust::{BufferFlags, Shaper, UnicodeBuffer};
 use icu_properties::{
@@ -317,4 +318,80 @@ pub fn recover(rgba: &[u8], ink: u8, frame: CanvasFrame) -> NativeGlyph {
             pixels.iter().map(|pixel| coverage(pixel[1])).collect(),
         )),
     }
+}
+
+const COMPOUND: u32 = char::MAX as u32 + 1;
+const PAGE_SIZE: u32 = u16::MAX as u32;
+
+#[derive(Default)]
+pub struct Graphemes {
+    compound: Vec<Arc<str>>,
+    indices: HashMap<Arc<str>, u32>,
+}
+
+impl Graphemes {
+    pub fn glyph(&mut self, text: &str) -> (u16, u16) {
+        let mut chars = text.chars();
+        let first = chars.next().expect("invariant: a grapheme is not empty");
+        let index = if chars.next().is_none() {
+            u32::from(first)
+        } else if let Some(index) = self.indices.get(text) {
+            *index
+        } else {
+            let text = Arc::<str>::from(text);
+            let index = COMPOUND + self.compound.len() as u32;
+            self.compound.push(Arc::clone(&text));
+            self.indices.insert(text, index);
+            index
+        };
+        ((index / PAGE_SIZE) as u16, (index % PAGE_SIZE) as u16 + 1)
+    }
+
+    pub fn text(&self, page: u16, glyph_id: u16) -> Option<Cow<'_, str>> {
+        let index = u32::from(page) * PAGE_SIZE + u32::from(glyph_id.checked_sub(1)?);
+        if index < COMPOUND {
+            Some(Cow::Owned(char::from_u32(index)?.to_string()))
+        } else {
+            Some(Cow::Borrowed(
+                self.compound.get((index - COMPOUND) as usize)?,
+            ))
+        }
+    }
+}
+
+pub fn presents_as_emoji(text: &str) -> bool {
+    !text.contains('\u{fe0e}')
+        && (text.contains('\u{fe0f}')
+            || text
+                .chars()
+                .any(|ch| CodePointSetData::new::<EmojiPresentation>().contains(ch)))
+}
+
+pub enum BrowserGlyph {
+    Mask(NativeBitmap),
+    Color(NativeBitmap),
+}
+
+pub fn transparent(mut rgba: Vec<u8>, frame: CanvasFrame) -> BrowserGlyph {
+    let bitmap = |data| NativeBitmap {
+        left: frame.left,
+        top: frame.top,
+        width: frame.width,
+        height: frame.height,
+        data,
+    };
+    let pixels = rgba.as_chunks_mut::<4>().0;
+    if pixels
+        .iter()
+        .all(|pixel| pixel[3] == 0 || pixel[..3] == [255; 3])
+    {
+        return BrowserGlyph::Mask(bitmap(pixels.iter().map(|pixel| pixel[3]).collect()));
+    }
+    for pixel in pixels {
+        let alpha = u16::from(pixel[3]);
+        for channel in &mut pixel[..3] {
+            *channel = ((u16::from(*channel) * alpha + 127) / 255) as u8;
+        }
+    }
+    BrowserGlyph::Color(bitmap(rgba))
 }

@@ -571,6 +571,8 @@ enum SystemFonts {
 }
 
 pub struct FontManager {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub(crate) browser: crate::shape::browser::Fallback,
     database: FontDatabase,
     system_fonts: SystemFonts,
     revision: u64,
@@ -603,6 +605,8 @@ impl FontManager {
 
     fn with_database(database: FontDatabase, system_fonts: SystemFonts) -> Self {
         Self {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            browser: crate::shape::browser::Fallback::new(),
             database,
             system_fonts,
             revision: 0,
@@ -1186,7 +1190,10 @@ impl FontManager {
         let Some(primary) = self.primary(style) else {
             return vec![(0..text.len(), None, false)];
         };
-        if text.is_ascii() {
+        if text.is_ascii()
+            && (!cfg!(all(target_arch = "wasm32", target_os = "unknown"))
+                || text.chars().all(|ch| ch == '\t' || primary.covers(ch)))
+        {
             return vec![(0..text.len(), Some(primary), false)];
         }
         let candidates = self.fallback_candidates(style);
@@ -1220,6 +1227,18 @@ impl FontManager {
                 }
             };
             let end = index + grapheme.len();
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            if grapheme != "\t"
+                && (!grapheme.chars().all(|ch| entry.covers(ch))
+                    || (!entry.has_color()
+                        && aqua_fonts_system::raster::canvas::presents_as_emoji(grapheme)))
+            {
+                match runs.last_mut() {
+                    Some((range, None, _)) => range.end = end,
+                    _ => runs.push((index..end, None, true)),
+                }
+                continue;
+            }
             match runs.last_mut() {
                 Some((range, existing, flag))
                     if existing.as_ref().is_some_and(|e| Arc::ptr_eq(e, &entry))
@@ -1293,7 +1312,7 @@ fn emoji_slot(primary: &FontEntry, candidates: &[Arc<FontEntry>], grapheme: &str
     }
 }
 
-fn generic_of(family: &FontFamily) -> Generic {
+pub(crate) fn generic_of(family: &FontFamily) -> Generic {
     match family {
         FontFamily::Named(_) | FontFamily::SansSerif => Generic::SansSerif,
         FontFamily::Serif => Generic::Serif,
@@ -1303,7 +1322,7 @@ fn generic_of(family: &FontFamily) -> Generic {
     }
 }
 
-fn query_stretch(stretch: FontStretch) -> Stretch {
+pub(crate) fn query_stretch(stretch: FontStretch) -> Stretch {
     match stretch {
         FontStretch::Condensed => Stretch::CONDENSED,
         FontStretch::Normal => Stretch::NORMAL,
@@ -1421,16 +1440,12 @@ mod tests {
         assert_eq!(cache.get(&99), Some(&7));
         assert!(cache.len() <= 8);
 
-        // Verify hot key promotion survives generation rotation while cold keys evict.
         let mut hot_cache = GenerationalCache::new(8);
         for n in 0..4u32 {
             hot_cache.insert(n, n * 10);
         }
-        // Trigger first rotation: 0..4 move to `previous`, 4 enters `current`.
         hot_cache.insert(4, 40);
-        // Touch hot key `0` so it promotes from `previous` to `current`.
         assert_eq!(hot_cache.get(&0), Some(&0));
-        // Fill `current` and trigger another rotation, dropping cold keys 1..4.
         for n in 5..9u32 {
             hot_cache.insert(n, n * 10);
             assert!(hot_cache.len() <= 8);
@@ -1440,7 +1455,6 @@ mod tests {
         assert_eq!(hot_cache.get(&2), None);
         assert_eq!(hot_cache.get(&3), None);
 
-        // Edge cases: limit 0, 1, and odd limit 7.
         let mut zero = GenerationalCache::new(0);
         zero.insert(1u32, 2u32);
         assert_eq!(zero.len(), 0);

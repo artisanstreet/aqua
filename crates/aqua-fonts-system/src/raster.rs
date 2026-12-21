@@ -997,8 +997,6 @@ mod platform {
 
         #[test]
         fn decodes_negative_pitch_bottom_up() {
-            // 2 rows, width 3, pitch -4 (1 byte padding per row).
-            // FreeType stores the bottom row at buffer[0..4] and top row at buffer[4..8].
             let buf = [10, 20, 30, 99, 1, 2, 3, 88];
             let bmp = make_bitmap(2, 3, -4, FT_PIXEL_MODE_GRAY, &buf);
             let Some(NativeGlyph::Gray(decoded)) =
@@ -1043,6 +1041,9 @@ mod platform;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 #[path = "raster/browser.rs"]
 mod platform;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use platform::{BrowserFont, BrowserMetrics};
 
 #[cfg(not(any(
     windows,

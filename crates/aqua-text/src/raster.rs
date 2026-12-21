@@ -434,6 +434,10 @@ impl Rasterizer {
     }
 
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if let Some((family, page)) = key.font_id.browser_face() {
+            return fonts.browser.rasterize(family, page, key);
+        }
         let entry = fonts.entry_with(
             key.font_id,
             key.weight,

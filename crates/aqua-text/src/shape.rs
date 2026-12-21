@@ -1,3 +1,6 @@
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) mod browser;
+
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -151,8 +154,36 @@ pub(crate) struct RunGlyph {
     pub y_offset: f32,
 }
 
+pub(crate) struct RunFace {
+    pub id: crate::font::FontId,
+    pub weight: u16,
+    pub stretch: crate::style::FontStretch,
+    pub fake_italic: bool,
+    pub optical_size: crate::optical::OpticalSize,
+    pub is_emoji: bool,
+    pub ascent_em: f32,
+    pub descent_em: f32,
+    pub max_width_em: f32,
+}
+
+impl From<&FontEntry> for RunFace {
+    fn from(entry: &FontEntry) -> Self {
+        Self {
+            id: entry.id(),
+            weight: entry.weight(),
+            stretch: entry.stretch(),
+            fake_italic: entry.fake_italic(),
+            optical_size: entry.optical_size(),
+            is_emoji: entry.is_emoji(),
+            ascent_em: entry.ascent_em(),
+            descent_em: entry.descent_em(),
+            max_width_em: entry.max_width_em(),
+        }
+    }
+}
+
 pub(crate) struct ShapedRun {
-    pub entry: Option<Arc<FontEntry>>,
+    pub entry: Option<RunFace>,
     pub size_px: f32,
     pub line_height: f32,
     pub cap_height: f32,
@@ -394,6 +425,10 @@ pub(crate) fn shape_paragraph(
     let mut clusters: Vec<Cluster> = Vec::new();
     for piece in pieces {
         let Some(entry) = piece.entry.clone() else {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            fonts
+                .browser
+                .shape(&piece, context, display, &mut runs, &mut clusters);
             continue;
         };
         let span = &context.spans[piece.span];
@@ -488,7 +523,7 @@ pub(crate) fn shape_paragraph(
         .cap_height_em()
             * size_px;
         runs.push(ShapedRun {
-            entry: Some(entry),
+            entry: Some(RunFace::from(entry.as_ref())),
             size_px,
             line_height,
             cap_height,
@@ -510,14 +545,13 @@ pub(crate) fn shape_paragraph(
         .spans
         .get(empty_span)
         .and_then(|span| {
-            fonts.primary(&span.style).map(|entry| {
-                let size = (span.style.size_px * context.scale).max(1.0);
-                (
-                    entry.ascent_em() * size,
-                    entry.descent_em() * size,
-                    entry.cap_height_em() * size,
-                )
-            })
+            let size = (span.style.size_px * context.scale).max(1.0);
+            let metrics = fonts
+                .primary(&span.style)
+                .map(|entry| (entry.ascent_em() * size, entry.descent_em() * size, entry.cap_height_em() * size));
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            let metrics = metrics.or_else(|| fonts.browser.empty_metrics(&span.style, size));
+            metrics
         })
         .unwrap_or((0.0, 0.0, 0.0));
     clusters.shrink_to_fit();
@@ -692,7 +726,6 @@ mod tests {
         let s24 = styled(24.0, true);
         let s30 = styled(30.0, false);
 
-        // Multi-span paragraphs and multi-paragraph span
         assert_shaping_matches_reference(
             &mut fonts,
             &[
@@ -703,7 +736,6 @@ mod tests {
             ],
         );
 
-        // Empty paragraphs and trailing newlines (LF, CR, CRLF)
         for spans in [
             vec![StyledSpan::new("\n", s18.clone())],
             vec![
@@ -728,7 +760,6 @@ mod tests {
             assert_shaping_matches_reference(&mut fonts, &spans);
         }
 
-        // Zero-length spans (leading, interior, boundary, trailing, all-empty, empty doc)
         for spans in [
             vec![],
             vec![StyledSpan::new("", s18.clone())],
@@ -745,7 +776,6 @@ mod tests {
             assert_shaping_matches_reference(&mut fonts, &spans);
         }
 
-        // CRLF breaks including a span boundary splitting \r\n
         assert_shaping_matches_reference(
             &mut fonts,
             &[

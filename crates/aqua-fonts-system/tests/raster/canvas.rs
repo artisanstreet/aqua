@@ -1,5 +1,6 @@
 use aqua_fonts_system::raster::canvas::{
-    ink_band, ink_grey, paper_for, recover, standalone, CanvasFrame, CanvasTexts,
+    ink_band, ink_grey, paper_for, presents_as_emoji, recover, standalone, transparent,
+    BrowserGlyph, CanvasFrame, CanvasTexts, Graphemes,
 };
 use aqua_fonts_system::raster::{Ink, NativeBitmap, NativeGlyph};
 use skrifa::raw::TableProvider;
@@ -182,4 +183,41 @@ fn canvas_pixels_turn_back_into_the_coverage_drawn_in_the_ink() {
             data: vec![255, 0],
         })
     );
+}
+
+#[test]
+fn browser_fallback_preserves_full_graphemes_across_unicode_planes() {
+    let mut glyphs = Graphemes::default();
+    let samples = [
+        "a",
+        "界",
+        "\u{ffff}",
+        "\u{10000}",
+        "👨‍👩‍👧‍👦",
+        "👍🏿",
+        "e\u{301}",
+        "\u{10ffff}",
+    ];
+    let codes = samples.map(|text| glyphs.glyph(text));
+    for (text, (page, glyph)) in samples.iter().zip(codes) {
+        assert_ne!(glyph, 0);
+        assert_eq!(glyphs.glyph(text), (page, glyph));
+        assert_eq!(glyphs.text(page, glyph).as_deref(), Some(*text));
+    }
+    assert!(presents_as_emoji("👋🏽"));
+    assert!(presents_as_emoji("❤️"));
+    assert!(!presents_as_emoji("☕︎"));
+}
+
+#[test]
+fn fallback_preserves_color_emoji_and_tints_plain_text() {
+    let BrowserGlyph::Mask(mask) = transparent(vec![255, 255, 255, 180, 0, 0, 0, 0], FRAME) else {
+        panic!("plain text must take its color from the style");
+    };
+    assert_eq!(mask.data, [180, 0]);
+    let BrowserGlyph::Color(color) = transparent(vec![255, 128, 4, 128, 50, 80, 90, 255], FRAME)
+    else {
+        panic!("a color glyph must keep its own colors");
+    };
+    assert_eq!(color.data, [128, 64, 2, 128, 50, 80, 90, 255]);
 }

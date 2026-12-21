@@ -23,7 +23,44 @@ pub mod segment;
 pub mod testing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ID(u32);
+pub struct ID(FaceKey);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum FaceKey {
+    Registered(u32),
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    Browser {
+        family: Generic,
+        page: u16,
+    },
+}
+
+impl ID {
+    fn registered(index: u32) -> Self {
+        Self(FaceKey::Registered(index))
+    }
+
+    fn record(self) -> Option<usize> {
+        match self.0 {
+            FaceKey::Registered(index) => Some(index as usize),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            FaceKey::Browser { .. } => None,
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn browser(family: Generic, page: u16) -> Self {
+        Self(FaceKey::Browser { family, page })
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn browser_face(self) -> Option<(Generic, u16)> {
+        match self.0 {
+            FaceKey::Registered(_) => None,
+            FaceKey::Browser { family, page } => Some((family, page)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Style {
@@ -35,7 +72,7 @@ pub enum Style {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Weight(pub u16);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Generic {
     SansSerif,
     Serif,
@@ -262,7 +299,7 @@ fn describe(font: &FontRef, index: u32, source: Source) -> Option<FaceInfo> {
         SkrifaStyle::Oblique(_) => Style::Oblique,
     };
     Some(FaceInfo {
-        id: ID(0),
+        id: ID::registered(0),
         source,
         index,
         families,
@@ -498,7 +535,7 @@ impl FontDatabase {
         };
         for (_, mut info) in faces {
             let record_index = self.records.len();
-            info.id = ID(record_index as u32);
+            info.id = ID::registered(record_index as u32);
             if let Source::File(path) = &info.source {
                 self.path_records
                     .entry(path.clone())
@@ -562,7 +599,7 @@ impl FontDatabase {
     }
 
     pub fn face(&self, id: ID) -> Option<&FaceInfo> {
-        self.records.get(id.0 as usize).map(|record| &record.info)
+        self.records.get(id.record()?).map(|record| &record.info)
     }
 
     pub fn query(&self, query: &Query) -> Option<ID> {
@@ -619,8 +656,9 @@ impl FontDatabase {
     }
 
     pub fn face_bytes(&mut self, id: ID) -> Option<FaceBytes> {
-        let index = self.records.get(id.0 as usize)?.info.index;
-        let data = match &self.records[id.0 as usize].data {
+        let record = id.record()?;
+        let index = self.records.get(record)?.info.index;
+        let data = match &self.records[record].data {
             RecordData::Loaded(data) => Arc::clone(data),
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             RecordData::LazyFile(path) => {
@@ -635,7 +673,7 @@ impl FontDatabase {
                         }
                     }
                 } else {
-                    self.records[id.0 as usize].data = RecordData::Loaded(Arc::clone(&shared));
+                    self.records[record].data = RecordData::Loaded(Arc::clone(&shared));
                 }
                 shared
             }
@@ -713,18 +751,16 @@ mod tests {
             Some(&[2usize][..])
         );
 
-        let face0 = db.face_bytes(ID(0)).expect("face 0 bytes");
+        let face0 = db.face_bytes(ID::registered(0)).expect("face 0 bytes");
         assert_eq!(face0.index(), 0);
 
-        // Both faces from the collection share the exact same Arc mapping,
-        // while the unrelated file record remains lazily unloaded.
         match (&db.records[0].data, &db.records[1].data) {
             (RecordData::Loaded(a), RecordData::Loaded(b)) => assert!(Arc::ptr_eq(a, b)),
             _ => panic!("expected both collection faces to be loaded"),
         }
         assert!(matches!(db.records[2].data, RecordData::LazyFile(_)));
 
-        let face1 = db.face_bytes(ID(1)).expect("face 1 bytes");
+        let face1 = db.face_bytes(ID::registered(1)).expect("face 1 bytes");
         assert_eq!(face1.index(), 1);
         assert_eq!(face0.bytes().as_ptr(), face1.bytes().as_ptr());
 

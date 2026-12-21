@@ -576,7 +576,11 @@ impl Runtime {
                 return None;
             }
             if let TextBacking::Editable(editor) = &text.backing {
-                return editor.selected_text().map(str::to_owned);
+                let selected = editor.selected_text()?;
+                return Some(match &text.native_text_model {
+                    Some(model) => model.clipboard_text(selected),
+                    None => selected.to_owned(),
+                });
             }
         }
         if self.interaction.source_document.selection().is_some() {

@@ -201,6 +201,9 @@ pub trait NativeTextModel {
     fn paint_revision(&self) -> Option<u64>;
     fn matches_text(&self, text: &str) -> bool;
     fn selected_bytes(&self) -> Option<std::ops::Range<usize>>;
+    fn clipboard_text(&self, selected: &str) -> String {
+        selected.to_owned()
+    }
     fn replace_utf16(&self, text: &str, selected: Option<std::ops::Range<usize>>);
     fn replace_all(&self, text: &str);
 }

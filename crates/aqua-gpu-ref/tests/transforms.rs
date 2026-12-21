@@ -266,3 +266,33 @@ fn a_glyph_run_filtered_through_an_effect_and_colour_matrix_turns_as_a_unit() {
         );
     }
 }
+
+#[test]
+fn a_vector_glyph_keeps_the_partial_ink_at_both_edges_of_a_narrow_clip() {
+    let glyph = slug_glyph(
+        slug_assets().ring,
+        [10.0, 100.0],
+        64.0,
+        Linear2::IDENTITY,
+        Oklch::from_hex("#ffffff").unwrap(),
+    );
+    let original = render_slug(glyph);
+    let strip = render_slug(SlugInstance {
+        clip: Some(rect(15.75, 62.5, 4.5, 10.75)),
+        ..glyph
+    });
+    assert!(original.at(15, 68)[3] > 0.99);
+    assert!(original.at(20, 68)[3] > 0.99);
+    for y in 0..128 {
+        for x in 0..128 {
+            let horizontal = (x as f32 + 1.0 - 15.75).min(20.25 - x as f32);
+            let vertical = (y as f32 + 1.0 - 62.5).min(73.25 - y as f32);
+            let mask = horizontal.min(vertical).clamp(0.0, 1.0);
+            assert_eq!(
+                strip.at(x, y),
+                original.at(x, y).map(|value| value * mask),
+                "pixel ({x}, {y})"
+            );
+        }
+    }
+}

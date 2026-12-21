@@ -188,6 +188,25 @@ fn pixel_span(low: f32, high: f32, limit: usize) -> std::ops::Range<usize> {
     start.min(end)..end
 }
 
+fn clipped_spans(
+    bounds: Rect,
+    clip: Rect,
+    width: usize,
+    height: usize,
+) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+    let xs = pixel_span(
+        bounds.x.max(clip.x - 1.0),
+        bounds.right().min(clip.right() + 1.0),
+        width,
+    );
+    let ys = pixel_span(
+        bounds.y.max(clip.y - 1.0),
+        bounds.bottom().min(clip.bottom() + 1.0),
+        height,
+    );
+    (xs, ys)
+}
+
 pub fn draw_glyphs(
     layer: &mut Layer,
     atlas: &RefTexture,
@@ -215,8 +234,9 @@ pub(crate) fn draw_mask_glyphs(
             glyph.texels.w / glyph.bounds.w.max(1.0e-4),
             glyph.texels.h / glyph.bounds.h.max(1.0e-4),
         );
-        for y in pixel_span(glyph.bounds.y, glyph.bounds.bottom(), height) {
-            for x in pixel_span(glyph.bounds.x, glyph.bounds.right(), width) {
+        let (xs, ys) = clipped_spans(glyph.bounds, clip, width, height);
+        for y in ys {
+            for x in xs.clone() {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let local_x = ((px - glyph.bounds.x) * scale.0)
                     .floor()
@@ -416,10 +436,14 @@ pub(crate) fn draw_ink_slug(
         let pixels_per_em = glyph.pixels_per_em();
         let margin = 1.0 / pixels_per_em.max(1.0e-4);
         let [x0, y0, x1, y1] = glyph.em_bounds;
-        let covered = glyph.covered();
-        for y in pixel_span(covered.y, covered.bottom(), layer.height) {
-            for x in pixel_span(covered.x, covered.right(), layer.width) {
+        let (xs, ys) = clipped_spans(glyph.covered(), clip, layer.width, layer.height);
+        for y in ys {
+            for x in xs.clone() {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let mask = clip_cover(clip, px, py);
+                if mask == 0.0 {
+                    continue;
+                }
                 let em = inverse.apply([px - glyph.origin[0], py - glyph.origin[1]]);
                 if em[0] < x0 - margin
                     || em[0] > x1 + margin
@@ -449,7 +473,7 @@ pub(crate) fn draw_ink_slug(
                         (std::array::from_fn(|i| sampled[i] * color[i]), coverage)
                     }
                 };
-                let weight = cover * clip_cover(clip, px, py);
+                let weight = cover * mask;
                 let source = sampled.map(|channel| channel * weight);
                 let index = y * layer.width + x;
                 layer.pixels[index] = over(source, layer.pixels[index]);

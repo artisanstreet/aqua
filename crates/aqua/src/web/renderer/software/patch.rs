@@ -48,9 +48,17 @@ pub(super) fn prepare<'a>(
                     }
                 }
             }
-            PassKind::Glyphs { .. }
-            | PassKind::Slug { .. }
-            | PassKind::SrgbaSolids { .. }
+            PassKind::Glyphs { instances, .. } => {
+                for glyph in instances {
+                    restrict(&mut glyph.clip);
+                }
+            }
+            PassKind::Slug { instances, .. } => {
+                for glyph in instances {
+                    restrict(&mut glyph.clip);
+                }
+            }
+            PassKind::SrgbaSolids { .. }
             | PassKind::Solids { .. }
             | PassKind::Fullscreen { .. }
             | PassKind::Filter { .. }

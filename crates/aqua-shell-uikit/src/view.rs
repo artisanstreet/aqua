@@ -523,7 +523,8 @@ impl AquaView {
                 )
             };
             scroll.setAllowedScrollTypesMask(kind);
-            self.attach_trackpad_gesture(&scroll);
+            scroll.setAllowedTouchTypes(&NSArray::new());
+            self.attach_gesture(&scroll);
         }
         let pinch = unsafe {
             UIPinchGestureRecognizer::initWithTarget_action(
@@ -532,7 +533,7 @@ impl AquaView {
                 Some(sel!(pinched:)),
             )
         };
-        self.attach_trackpad_gesture(&pinch);
+        self.attach_gesture(&pinch);
         let rotation = unsafe {
             UIRotationGestureRecognizer::initWithTarget_action(
                 UIRotationGestureRecognizer::alloc(mtm),
@@ -540,11 +541,10 @@ impl AquaView {
                 Some(sel!(rotated:)),
             )
         };
-        self.attach_trackpad_gesture(&rotation);
+        self.attach_gesture(&rotation);
     }
 
-    fn attach_trackpad_gesture(&self, recognizer: &UIGestureRecognizer) {
-        recognizer.setAllowedTouchTypes(&NSArray::new());
+    fn attach_gesture(&self, recognizer: &UIGestureRecognizer) {
         recognizer.setDelegate(Some(ProtocolObject::from_ref(self)));
         self.addGestureRecognizer(recognizer);
     }

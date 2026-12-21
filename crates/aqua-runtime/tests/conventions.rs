@@ -258,3 +258,26 @@ fn control_letters_keep_their_pc_meaning_under_pc_conventions() {
     }
     assert_eq!(field.text(), "first line");
 }
+
+#[test]
+fn control_shift_motions_extend_the_selection_under_mac_conventions() {
+    let mut field = Field::new(EditingConventions::Mac, "first line\nfirst row", 3);
+    let extend = |field: &mut Field, key: char| {
+        field.press(
+            Key::Char(key.to_ascii_uppercase()),
+            CONTROL.union(Modifiers::SHIFT),
+        )
+    };
+    assert!(extend(&mut field, 'e'));
+    assert_eq!(field.selection(), (3, 10));
+    assert!(extend(&mut field, 'b'));
+    assert_eq!(field.selection(), (3, 9));
+    assert!(extend(&mut field, 'n'));
+    assert_eq!(field.selection(), (3, 19));
+    assert!(extend(&mut field, 'a'));
+    assert_eq!(field.selection(), (3, 11));
+    for key in ['k', 'y', 't', 'o', 'd', 'h'] {
+        assert!(!extend(&mut field, key));
+    }
+    assert_eq!(field.text(), "first line\nfirst row");
+}

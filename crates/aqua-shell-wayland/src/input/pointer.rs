@@ -62,6 +62,7 @@ pub(crate) struct Pointer {
     pub themed: Option<crate::cursor::Themed>,
     pub focus: Option<Focus>,
     pub applied: Option<CursorIcon>,
+    pub gestures: Option<super::gesture::Gestures>,
     buttons: u8,
     press: ChromePress,
     hover: Option<CaptionControl>,
@@ -78,6 +79,7 @@ impl Pointer {
             themed: None,
             focus: None,
             applied: None,
+            gestures: None,
             buttons: 0,
             press: ChromePress::None,
             hover: None,
@@ -88,6 +90,9 @@ impl Pointer {
     }
 
     pub(crate) fn forget(&mut self, window: WindowId) {
+        if let Some(gestures) = self.gestures.as_mut() {
+            gestures.forget(window);
+        }
         if self.focus.is_some_and(|focus| focus.window == window) {
             self.focus = None;
             self.buttons = 0;
@@ -110,6 +115,7 @@ impl Pointer {
 
 impl Drop for Pointer {
     fn drop(&mut self) {
+        self.gestures = None;
         if let Some(shape) = self.shape.take() {
             shape.destroy();
         }

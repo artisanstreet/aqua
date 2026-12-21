@@ -9,6 +9,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::{self, WpPresentation};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
@@ -32,6 +33,7 @@ pub(crate) struct Globals {
     pub viewporter: Option<WpViewporter>,
     pub fractional: Option<WpFractionalScaleManagerV1>,
     pub cursor_shape: Option<WpCursorShapeManagerV1>,
+    pub gestures: Option<ZwpPointerGesturesV1>,
     pub activation: Option<XdgActivationV1>,
     pub exporter: Option<crate::external::Exporter>,
     pub xdg_output: Option<ZxdgOutputManagerV1>,
@@ -55,6 +57,7 @@ impl Globals {
             viewporter: None,
             fractional: None,
             cursor_shape: None,
+            gestures: None,
             activation: None,
             exporter: None,
             xdg_output: None,
@@ -119,6 +122,10 @@ impl Shell {
             }
             "wp_cursor_shape_manager_v1" => {
                 globals.cursor_shape = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_pointer_gestures_v1" => {
+                globals.gestures = Some(registry.bind(name, 1, qh, ()));
+                crate::input::attach_gestures(self, qh);
             }
             "xdg_activation_v1" => globals.activation = Some(registry.bind(name, 1, qh, ())),
             "zxdg_exporter_v2" => {

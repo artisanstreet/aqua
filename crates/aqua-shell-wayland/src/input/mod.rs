@@ -1,3 +1,4 @@
+mod gesture;
 mod keyboard;
 mod keys;
 mod pointer;
@@ -52,6 +53,10 @@ impl Seat {
     }
 }
 
+pub(crate) fn attach_gestures(shell: &mut Shell, qh: &QueueHandle<Shell>) {
+    gesture::attach(shell, qh);
+}
+
 pub(crate) fn fire_repeats(shell: &mut Shell, now: Instant) {
     if let Some(keyboard) = shell.seat.keyboard.as_mut() {
         keyboard.fire_repeats(now);
@@ -93,6 +98,7 @@ impl Dispatch<WlSeat, ()> for Shell {
                     .as_ref()
                     .map(|manager| manager.get_pointer(&proxy, qh, ()));
                 state.seat.pointer = Some(Pointer::new(proxy, shape));
+                gesture::attach(state, qh);
             }
             (false, true) => state.seat.pointer = None,
             _ => {}

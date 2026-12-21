@@ -1,7 +1,8 @@
 use crate::globals::Globals;
 use crate::state::{self, Shell};
 use crate::window::Window;
-use aqua_protocol::WindowId;
+use aqua_core::TextPurpose;
+use aqua_protocol::{ImeTraits, WindowId};
 use aqua_shell::ShellError;
 use std::collections::HashMap;
 use std::marker::PhantomData;
@@ -32,6 +33,31 @@ pub struct TextInputState {
     pub surrounding: Option<Surrounding>,
     pub cursor: Option<CursorRect>,
     pub changed_by_input_method: bool,
+    pub traits: ImeTraits,
+}
+
+fn content_type(traits: ImeTraits) -> (ContentHint, ContentPurpose) {
+    let lines = match traits.multiline {
+        true => ContentHint::Multiline,
+        false => ContentHint::None,
+    };
+    let (hint, purpose) = match traits.purpose {
+        TextPurpose::Plain => (ContentHint::None, ContentPurpose::Normal),
+        TextPurpose::Prose => (
+            ContentHint::Completion | ContentHint::Spellcheck | ContentHint::AutoCapitalization,
+            ContentPurpose::Normal,
+        ),
+        TextPurpose::Email => (ContentHint::Latin, ContentPurpose::Email),
+        TextPurpose::Username => (ContentHint::Latin, ContentPurpose::Normal),
+        TextPurpose::Phone => (ContentHint::None, ContentPurpose::Phone),
+        TextPurpose::OneTimeCode => (ContentHint::None, ContentPurpose::Digits),
+        TextPurpose::Password => (
+            ContentHint::HiddenText | ContentHint::SensitiveData,
+            ContentPurpose::Password,
+        ),
+        TextPurpose::Url => (ContentHint::Latin, ContentPurpose::Url),
+    };
+    (hint | lines, purpose)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,12 +153,13 @@ impl Transport {
         if let Some(cursor) = state.cursor {
             proxy.set_cursor_rectangle(cursor.x, cursor.y, cursor.width, cursor.height);
         }
+        let (hint, purpose) = content_type(state.traits);
+        proxy.set_content_type(hint, purpose);
     }
 
     fn enable(&mut self, window: WindowId, state: &TextInputState) -> Option<u32> {
         let proxy = self.focused_proxy(window)?;
         proxy.enable();
-        proxy.set_content_type(ContentHint::None, ContentPurpose::Normal);
         Self::send_state(proxy, state);
         Some(self.commit())
     }

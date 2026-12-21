@@ -12,7 +12,7 @@ mod overlays;
 mod paint;
 mod render_motion;
 mod wheel;
-pub use machine::GpuState;
+pub use machine::{GpuState, ImeRequestError};
 pub use overlays::{PopupError, PopupFocus, PopupOptions};
 
 use crate::emitter::emit_scene_diff;

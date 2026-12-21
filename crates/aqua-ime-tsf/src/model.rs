@@ -1,5 +1,6 @@
 use aqua_core::ImeEvent as Composition;
-use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
+use aqua_core::Rect;
+use aqua_protocol::{ImeBounds, ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Utf16Range};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,11 +21,12 @@ pub struct Notify {
     pub text: Option<TextChange>,
     pub selection: bool,
     pub layout: bool,
+    pub traits: bool,
 }
 
 impl Notify {
     pub fn is_empty(&self) -> bool {
-        self.text.is_none() && !self.selection && !self.layout
+        self.text.is_none() && !self.selection && !self.layout && !self.traits
     }
 }
 
@@ -53,6 +55,7 @@ pub struct Model {
     replaced: Range<u32>,
     area: Area,
     geometry: ImeGeometry,
+    traits: ImeTraits,
     events: Vec<ImeEvent>,
     last_marked: Option<(Vec<u16>, Selection)>,
     app_selection: Range<u32>,
@@ -95,6 +98,7 @@ impl Model {
                 h: 0.0,
             },
             geometry: ImeGeometry::UNAVAILABLE,
+            traits: document.traits,
             events: Vec::new(),
             last_marked: None,
             app_selection: 0..0,
@@ -117,6 +121,7 @@ impl Model {
         };
         self.area = area_of(document);
         self.geometry = document.geometry.clone();
+        self.traits = document.traits;
         self.app_selection = self.selection.start..self.selection.end;
         self.last_edit = None;
     }
@@ -127,6 +132,35 @@ impl Model {
 
     pub fn geometry(&self) -> &ImeGeometry {
         &self.geometry
+    }
+
+    pub fn extent(&self, range: Utf16Range) -> Option<ImeBounds> {
+        let area = Rect {
+            x: self.area.x,
+            y: self.area.y,
+            w: self.area.w,
+            h: self.area.h,
+        };
+        let placed = [area.x, area.y, area.w, area.h]
+            .iter()
+            .all(|value| value.is_finite())
+            && (area.w > 0.0 || area.h > 0.0);
+        self.geometry
+            .range_bounds(range)
+            .or_else(|| {
+                self.geometry
+                    .range_bounds(Utf16Range::new(range.start, range.start))
+            })
+            .or_else(|| {
+                placed.then_some(ImeBounds {
+                    rect: area,
+                    clipped: false,
+                })
+            })
+    }
+
+    pub fn traits(&self) -> ImeTraits {
+        self.traits
     }
 
     pub fn total_len(&self) -> u32 {
@@ -382,6 +416,18 @@ impl Model {
         }
     }
 
+    pub fn event_mark(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn abandon_composition(&mut self, mark: usize) {
+        self.events.truncate(mark);
+        self.composition = None;
+        self.last_marked = None;
+        self.replaced = 0..0;
+        self.last_edit = None;
+    }
+
     pub fn discard_composition(&mut self) -> Option<TextChange> {
         let range = self.composition.take()?;
         self.last_marked = None;
@@ -410,13 +456,16 @@ impl Model {
     pub fn apply_document(&mut self, document: &ImeDocument) -> Notify {
         let area = area_of(document);
         let layout = area != self.area || document.geometry != self.geometry;
+        let traits = document.traits != self.traits;
         if self.composition.is_some() {
             self.area = area;
             self.geometry = document.geometry.clone();
+            self.traits = document.traits;
             return Notify {
                 text: None,
                 selection: false,
                 layout,
+                traits,
             };
         }
         let old_units = std::mem::take(&mut self.view);
@@ -428,6 +477,7 @@ impl Model {
             text,
             selection: old_selection != self.selection,
             layout,
+            traits,
         }
     }
 }

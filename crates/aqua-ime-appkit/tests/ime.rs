@@ -23,7 +23,7 @@ mod cases {
     use std::rc::Rc;
     use std::time::Duration;
 
-    pub const ALL: [Case; 6] = [
+    pub const ALL: [Case; 9] = [
         case(
             "marked_text_shows_as_a_composition_and_commits_once",
             commits_once,
@@ -39,6 +39,18 @@ mod cases {
             first_rect,
         ),
         case("kotoeri_composes_through_posted_keys", kotoeri),
+        case(
+            "a_password_field_holds_secure_input_and_roman_sources_only_while_key",
+            password_secure,
+        ),
+        case(
+            "kotoeri_types_roman_letters_into_a_password_field",
+            password_kotoeri,
+        ),
+        case(
+            "only_prose_fields_take_autocorrection_and_predictions",
+            assistance,
+        ),
     ];
 
     const LIMIT: Duration = Duration::from_secs(30);
@@ -79,10 +91,24 @@ mod cases {
     }
 
     fn field(title: &str, text: &str, selection: (u32, u32)) -> (Window, Shared) {
+        open(title, document(text, selection))
+    }
+
+    fn password(title: &str, text: &str) -> (Window, Shared) {
+        let caret = text.encode_utf16().count() as u32;
+        let mut document = document(text, (caret, caret));
+        document.traits = aqua_protocol::ImeTraits {
+            purpose: aqua_core::TextPurpose::Password,
+            multiline: false,
+        };
+        open(title, document)
+    }
+
+    fn open(title: &str, document: ImeDocument) -> (Window, Shared) {
         let window = Window::create(&support::options(title, (320.0, 240.0))).expect("window");
         let ime = Rc::new(RefCell::new(AppKitIme::new(window)));
         ime.borrow_mut()
-            .command(ImeCommand::Enable(document(text, selection)))
+            .command(ImeCommand::Enable(document))
             .expect("enabling is never refused");
         (window, ime)
     }
@@ -390,5 +416,108 @@ mod cases {
             vec![last_marked],
             "Return commits the marked text exactly once"
         );
+    }
+
+    fn password_secure() {
+        if !support::appkit() {
+            return;
+        }
+        let elsewhere = text_input::secure_event_input();
+        let (window, ime) = password("password", "\u{2022}\u{2022}");
+        let key = Rc::new(RefCell::new(None));
+        let resigned = Rc::new(RefCell::new(None));
+        let (reading_key, reading_resigned) = (key.clone(), resigned.clone());
+        let blurring = ime.clone();
+        script(
+            LIMIT,
+            vec![
+                activate(),
+                stage(
+                    "read while key, then hide",
+                    move || {
+                        *reading_key.borrow_mut() = Some((
+                            text_input::secure_event_input(),
+                            text_input::allowed_input_sources(window).map(|sources| sources.len()),
+                        ));
+                        window.hide();
+                    },
+                    move |cx| cx.saw_on(window.id(), |event| *event == ShellEvent::Focused(false)),
+                ),
+                stage(
+                    "read after resigning key, then blur",
+                    move || {
+                        let hidden = text_input::secure_event_input();
+                        blurring
+                            .borrow_mut()
+                            .command(ImeCommand::Disable)
+                            .expect("disabling is never refused");
+                        *reading_resigned.borrow_mut() = Some((
+                            hidden,
+                            text_input::allowed_input_sources(window).map(|sources| sources.len()),
+                        ));
+                    },
+                    |_| true,
+                ),
+            ],
+        );
+        assert_eq!(key.take(), Some((true, Some(1))), "while the field is key");
+        assert_eq!(
+            resigned.take(),
+            Some((elsewhere, None)),
+            "after the window resigns key and the field blurs"
+        );
+    }
+
+    fn password_kotoeri() {
+        if !support::input_method() {
+            return;
+        }
+        let selected = input_source::select(KOTOERI_HIRAGANA).unwrap_or_else(|error| {
+            panic!("AQUA_REQUIRE_MAC_IME needs Kotoeri selectable: {error}")
+        });
+        let (_window, ime) = password("kotoeri password", "");
+        let log = script(
+            LIMIT,
+            vec![
+                activate(),
+                stage(
+                    "type k a",
+                    || {
+                        post::tap(KEY_K, Modifiers::NONE);
+                        post::tap(KEY_A, Modifiers::NONE);
+                    },
+                    |cx| {
+                        cx.saw(|event| {
+                            matches!(event, ShellEvent::Input(InputEvent::TextInput { text }) if text == "a")
+                        })
+                    },
+                ),
+            ],
+        );
+        drop(selected);
+        let events = drained(&ime);
+        assert_eq!(last_marked(&events), None, "{events:#?}");
+        assert_eq!(typed(&log), "ka");
+    }
+
+    fn assistance() {
+        if !support::appkit() {
+            return;
+        }
+        let (window, ime) = field("assistance", "ab", (2, 2));
+        let plain = text_input::input_assistance(window);
+        let mut prose = document("ab", (2, 2));
+        prose.traits.purpose = aqua_core::TextPurpose::Prose;
+        ime.borrow_mut()
+            .command(ImeCommand::Update(prose))
+            .expect("updating is never refused");
+        let assisted = text_input::input_assistance(window);
+        ime.borrow_mut()
+            .command(ImeCommand::Disable)
+            .expect("disabling is never refused");
+        let detached = text_input::input_assistance(window);
+        assert_eq!(plain, [1; 8], "a plain field turns every assistance off");
+        assert_eq!(assisted, [0; 8], "a prose field follows the user's settings");
+        assert_eq!(detached, [0; 8], "without a field AppKit decides");
     }
 }

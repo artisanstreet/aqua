@@ -7,7 +7,7 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSResponder,
-    NSTextInputClient, NSView,
+    NSTextInputClient, NSTextInputTraitType, NSTextInputTraits, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObject,
@@ -295,6 +295,48 @@ define_class!(
         #[unsafe(method(characterIndexForPoint:))]
         fn character_index(&self, point: NSPoint) -> NSUInteger {
             text::character_index(self, point)
+        }
+    }
+
+    unsafe impl NSTextInputTraits for AquaView {
+        #[unsafe(method(autocorrectionType))]
+        fn autocorrection_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(spellCheckingType))]
+        fn spell_checking_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(grammarCheckingType))]
+        fn grammar_checking_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(smartQuotesType))]
+        fn smart_quotes_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(smartDashesType))]
+        fn smart_dashes_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(textReplacementType))]
+        fn text_replacement_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(textCompletionType))]
+        fn text_completion_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(inlinePredictionType))]
+        fn inline_prediction_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
         }
     }
 

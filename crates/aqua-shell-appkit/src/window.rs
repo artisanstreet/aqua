@@ -749,6 +749,7 @@ impl Window {
         window.native.setDelegate(None);
         window.native.orderOut(None);
         window.native.close();
+        crate::input::text::hold_secure_input(self.id, false);
         crate::cursor::reset();
         emit(self.id, ShellEvent::Destroyed);
         if remaining == 0 {
@@ -809,6 +810,14 @@ impl Window {
         if let Some(context) = view.and_then(|view| view.inputContext()) {
             context.discardMarkedText();
         }
+    }
+
+    pub fn set_secure_input(self, secure: bool) {
+        let view = state::window(self.id, |window| window.view.clone());
+        if let Some(context) = view.and_then(|view| view.inputContext()) {
+            crate::input::text::restrict_input_sources(&context, secure);
+        }
+        crate::input::text::hold_secure_input(self.id, secure);
     }
 
     pub fn invalidate_character_coordinates(self) {

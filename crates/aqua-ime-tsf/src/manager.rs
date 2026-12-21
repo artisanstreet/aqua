@@ -1,7 +1,8 @@
 use crate::model::Model;
 use crate::session::Session;
 use crate::store::{Shared, Store};
-use aqua_protocol::{ImeBackend, ImeCommand, ImeDocument, ImeEvent};
+use aqua_core::TextPurpose;
+use aqua_protocol::{ImeBackend, ImeCommand, ImeDocument, ImeEvent, ImeTraits};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,9 +12,10 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, ITextStoreACP, ITfContext, ITfContextOwnerCompositionServices,
-    ITfDocumentMgr, ITfFnReconversion, ITfThreadMgr, GUID_SYSTEM_FUNCTIONPROVIDER,
-    TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION,
+    CLSID_TF_ThreadMgr, ITextStoreACP, ITfCompartmentMgr, ITfContext,
+    ITfContextOwnerCompositionServices, ITfDocumentMgr, ITfFnReconversion, ITfThreadMgr,
+    GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_SYSTEM_FUNCTIONPROVIDER, TF_DEFAULT_SELECTION,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,7 +147,7 @@ impl Active {
     }
 
     fn unfocus(&mut self, hwnd: HWND) -> Result<(), TsfError> {
-        self.terminate();
+        self.abandon();
         crate::keystroke::leave_focus();
         self.enabled = false;
         unsafe {
@@ -157,10 +159,34 @@ impl Active {
         Ok(())
     }
 
+    fn gate_keyboard(&self, traits: ImeTraits) -> Result<(), TsfError> {
+        let disabled = traits.purpose == TextPurpose::Password;
+        let compartment = self
+            .context
+            .cast::<ITfCompartmentMgr>()
+            .and_then(|manager| unsafe {
+                manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)
+            })
+            .map_err(win32("GetCompartment(KeyboardDisabled)"))?;
+        unsafe {
+            compartment.SetValue(
+                self.client_id,
+                &crate::scope::int_variant(i32::from(disabled)),
+            )
+        }
+        .map_err(win32("ITfCompartment::SetValue(KeyboardDisabled)"))
+    }
+
     fn terminate(&self) {
         if let Ok(services) = self.context.cast::<ITfContextOwnerCompositionServices>() {
             let _ = unsafe { services.TerminateComposition(None) };
         }
+    }
+
+    fn abandon(&self) {
+        let mark = self.shared.model.borrow().event_mark();
+        self.terminate();
+        self.shared.model.borrow_mut().abandon_composition(mark);
     }
 
     fn cancel(&self) {
@@ -170,6 +196,7 @@ impl Active {
                 text: Some(change),
                 selection: true,
                 layout: false,
+                traits: false,
             });
         }
         self.terminate();
@@ -229,10 +256,11 @@ impl ImeBackend for TsfIme {
             ImeCommand::Enable(document) => {
                 let active = self.activate(&document)?;
                 if active.enabled {
-                    active.cancel();
+                    active.abandon();
                 }
                 let notify = active.shared.model.borrow_mut().apply_document(&document);
                 active.shared.notify(notify);
+                active.gate_keyboard(document.traits)?;
                 if !active.enabled {
                     active.focus(hwnd)?;
                 }
@@ -242,7 +270,10 @@ impl ImeBackend for TsfIme {
                 Some(active) => {
                     let notify = active.shared.model.borrow_mut().apply_document(&document);
                     active.shared.notify(notify);
-                    Ok(())
+                    match notify.traits {
+                        true => active.gate_keyboard(document.traits),
+                        false => Ok(()),
+                    }
                 }
                 None => Ok(()),
             },

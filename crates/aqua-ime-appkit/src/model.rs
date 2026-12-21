@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Point, Rect};
+use aqua_core::{ImeEvent as Composition, Point, Rect, TextPurpose};
 use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
 
 fn utf16_len(text: &str) -> u32 {
@@ -48,6 +48,7 @@ pub enum Effect {
     Remove,
     Discard,
     Invalidate,
+    Secure(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,7 +255,23 @@ impl Session {
         }
     }
 
+    fn secure(&self) -> bool {
+        self.document()
+            .is_some_and(|document| document.traits.purpose == TextPurpose::Password)
+    }
+
     pub fn command(&mut self, command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
+        let secure = self.secure();
+        let mut effects = self.transition(command)?;
+        match (secure, self.secure()) {
+            (false, true) => effects.push(Effect::Secure(true)),
+            (true, false) => effects.insert(0, Effect::Secure(false)),
+            (false, false) | (true, true) => {}
+        }
+        Ok(effects)
+    }
+
+    fn transition(&mut self, command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
         let phase = std::mem::replace(&mut self.phase, Phase::Off);
         let (phase, effects) = match (command, phase) {
             (ImeCommand::Reconvert, phase) => {
@@ -269,19 +286,14 @@ impl Session {
                 vec![Effect::Install, Effect::Invalidate],
             ),
             (ImeCommand::Enable(document), Phase::Active(active)) => {
-                let mut effects = Vec::new();
-                if active.marked().is_some() {
-                    self.events.push(ImeEvent::Composition(Composition::Cancel));
-                    effects.push(Effect::Discard);
-                }
-                effects.push(Effect::Invalidate);
-                (
-                    Phase::Active(Active {
-                        document,
-                        input: Input::Idle,
-                    }),
-                    effects,
-                )
+                let (input, effects) = match active.input {
+                    Input::Composing(marked) => (
+                        Input::Ended { echo: marked.text },
+                        vec![Effect::Discard, Effect::Invalidate],
+                    ),
+                    Input::Idle | Input::Ended { .. } => (Input::Idle, vec![Effect::Invalidate]),
+                };
+                (Phase::Active(Active { document, input }), effects)
             }
             (ImeCommand::Update(_), Phase::Off) => (Phase::Off, Vec::new()),
             (ImeCommand::Update(document), Phase::Active(mut active)) => {
@@ -298,12 +310,7 @@ impl Session {
             }
             (ImeCommand::Disable, Phase::Off) => (Phase::Off, Vec::new()),
             (ImeCommand::Disable, Phase::Active(active)) => match active.input {
-                Input::Composing(marked) => {
-                    self.events.push(ImeEvent::Composition(Composition::Commit {
-                        text: marked.text,
-                    }));
-                    (Phase::Off, vec![Effect::Discard, Effect::Remove])
-                }
+                Input::Composing(_) => (Phase::Off, vec![Effect::Discard, Effect::Remove]),
                 Input::Idle | Input::Ended { .. } => (Phase::Off, vec![Effect::Remove]),
             },
             (ImeCommand::CommitComposition, Phase::Active(mut active)) => {

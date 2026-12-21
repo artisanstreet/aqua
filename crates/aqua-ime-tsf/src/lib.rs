@@ -6,6 +6,8 @@ pub mod double;
 #[cfg(windows)]
 mod manager;
 #[cfg(windows)]
+mod scope;
+#[cfg(windows)]
 mod session;
 #[cfg(windows)]
 mod store;

@@ -24,6 +24,14 @@ struct ImeProbe {
     caret: usize,
     composing: bool,
     area: Option<Rect>,
+    layout: Option<LayoutKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutKey {
+    run: aqua_text::RunId,
+    revision: u64,
+    scroll_bits: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,6 +40,32 @@ enum ImeState {
     Off,
     On(ImeProbe),
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CompositionEnd {
+    #[default]
+    Unreported,
+    Reported,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ImeRequestError {
+    NoTextInput,
+    NoComposition,
+}
+
+impl std::fmt::Display for ImeRequestError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ImeRequestError::NoTextInput => {
+                write!(f, "no focused text field holds the input method")
+            }
+            ImeRequestError::NoComposition => write!(f, "the focused text field is not composing"),
+        }
+    }
+}
+
+impl std::error::Error for ImeRequestError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AccessKey {
@@ -80,6 +114,8 @@ pub(super) struct Bridge {
     viewport: Option<(Size, f32)>,
     ime: ImeState,
     ime_area: Option<Rect>,
+    ime_requests: Vec<ImeCommand>,
+    composition_end: CompositionEnd,
     access: AccessState,
     pastes: HashSet<RequestId>,
     primary_pastes: HashMap<RequestId, PrimaryPaste>,
@@ -108,6 +144,8 @@ impl Bridge {
             viewport: None,
             ime: ImeState::Off,
             ime_area: None,
+            ime_requests: Vec::new(),
+            composition_end: CompositionEnd::Unreported,
             access: AccessState::Detached,
             pastes: HashSet::new(),
             primary_pastes: HashMap::new(),
@@ -128,6 +166,10 @@ impl Bridge {
         self.next_request += 1;
         id
     }
+}
+
+fn utf16_len(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
 }
 
 fn pointer_position(event: &CoreInputEvent) -> Option<Point> {
@@ -433,7 +475,10 @@ impl Runtime {
 
     fn ime_event(&mut self, event: ImeEvent, out: &mut RuntimeOutput) {
         let routed = match event {
-            ImeEvent::Composition(composition) => CoreInputEvent::Ime(composition),
+            ImeEvent::Composition(composition) => {
+                self.bridge.composition_end = CompositionEnd::Reported;
+                CoreInputEvent::Ime(composition)
+            }
             ImeEvent::Replace { range, text } => CoreInputEvent::ImeReplace {
                 start: range.start,
                 end: range.end,
@@ -562,6 +607,11 @@ impl Runtime {
             caret: selection.caret,
             composing: editor.is_composing(),
             area: self.ime_anchor(),
+            layout: self.text_runs.get(&node).map(|entry| LayoutKey {
+                run: entry.run,
+                revision: entry.registry_rev,
+                scroll_bits: entry.scroll_x.to_bits(),
+            }),
         })
     }
 
@@ -617,7 +667,12 @@ impl Runtime {
         let Some(handle) = guard.resolve(entry.run) else {
             return empty;
         };
-        let source = text.text();
+        let source = match &text.backing {
+            TextBacking::Editable(editor) => editor.display_text(),
+            TextBacking::Static(model) => model.text().to_owned(),
+        };
+        let preedit = utf16_len(&source).saturating_sub(utf16_len(text.text()));
+        let window = window.start..window.end.saturating_add(preedit);
         let placeholder = text.is_placeholder();
         let padding = record.style.padding;
         let place = |x: f32, y: f32| {
@@ -633,10 +688,8 @@ impl Runtime {
                 true => counted,
                 false => (0, 0),
             };
-            let added = source
-                .get(from..byte)
-                .map_or(0, |slice| slice.encode_utf16().count());
-            counted = (byte, base + u32::try_from(added).unwrap_or(u32::MAX));
+            let added = source.get(from..byte).map_or(0, utf16_len);
+            counted = (byte, base.saturating_add(added));
             counted.1
         };
         let lines = handle
@@ -669,7 +722,59 @@ impl Runtime {
         }
     }
 
+    pub fn commit_composition(&mut self) -> Result<(), ImeRequestError> {
+        self.request_composing(ImeCommand::CommitComposition)
+    }
+
+    pub fn cancel_composition(&mut self) -> Result<(), ImeRequestError> {
+        self.request_composing(ImeCommand::CancelComposition)
+    }
+
+    pub fn reconvert_selection(&mut self) -> Result<(), ImeRequestError> {
+        match self.bridge.ime {
+            ImeState::On(_) => {
+                self.bridge.ime_requests.push(ImeCommand::Reconvert);
+                Ok(())
+            }
+            ImeState::Off => Err(ImeRequestError::NoTextInput),
+        }
+    }
+
+    fn request_composing(&mut self, command: ImeCommand) -> Result<(), ImeRequestError> {
+        match self.bridge.ime {
+            ImeState::On(probe) if probe.composing => {
+                self.bridge.ime_requests.push(command);
+                Ok(())
+            }
+            ImeState::On(_) => Err(ImeRequestError::NoComposition),
+            ImeState::Off => Err(ImeRequestError::NoTextInput),
+        }
+    }
+
+    fn settle_composition(&mut self, probe: Option<ImeProbe>, out: &mut RuntimeOutput) {
+        let ended = std::mem::take(&mut self.bridge.composition_end);
+        let ImeState::On(previous) = self.bridge.ime else {
+            return;
+        };
+        match probe {
+            Some(probe) if probe.node == previous.node => {
+                if previous.composing && !probe.composing && ended == CompositionEnd::Unreported {
+                    out.ime.push(ImeCommand::CancelComposition);
+                }
+            }
+            Some(_) | None => {
+                self.bridge.ime_requests.clear();
+                if aqua_ui::events::commit_composition(&mut self.tree, previous.node) {
+                    let reason = self.input_redraw(true);
+                    self.request_frame(out, reason);
+                }
+            }
+        }
+    }
+
     fn sync_ime(&mut self, out: &mut RuntimeOutput) {
+        let probe = self.ime_probe();
+        self.settle_composition(probe, out);
         let probe = self.ime_probe();
         let state = self.bridge.ime;
         let command = match (state, probe) {
@@ -694,6 +799,7 @@ impl Runtime {
             }
         };
         out.ime.extend(command);
+        out.ime.append(&mut self.bridge.ime_requests);
         let area = probe.and_then(|probe| probe.area);
         if area.is_some() && area != self.bridge.ime_area {
             out.ime_area = area;

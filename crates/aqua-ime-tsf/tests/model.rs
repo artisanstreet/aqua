@@ -1,6 +1,6 @@
 use aqua_core::{ImeEvent as Composition, Rect};
 use aqua_ime_tsf::model::{Model, Selection};
-use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
+use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, ImeLine, ImeStop, Utf16Range};
 
 fn document(text: &str, selection: (u32, u32)) -> ImeDocument {
     ImeDocument {
@@ -240,4 +240,68 @@ fn composition_wrapped_around_a_remote_replacement_selects_the_replaced_range_fi
         }))
     );
     assert_eq!(events.len(), 4);
+}
+
+#[test]
+fn text_extents_fall_back_to_the_line_start_then_to_the_caret_area() {
+    let mut laid_out = document("abcd", (4, 4));
+    laid_out.geometry = ImeGeometry {
+        clip: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 40.0,
+        },
+        lines: vec![ImeLine {
+            top: 4.0,
+            bottom: 20.0,
+            stops: (0..=2)
+                .map(|offset| ImeStop {
+                    offset,
+                    x: 8.0 * offset as f32,
+                })
+                .collect(),
+        }],
+    };
+    let model = Model::new(&laid_out);
+    let inside = model.extent(Utf16Range::new(0, 2)).expect("laid out");
+    assert_eq!(
+        inside.rect,
+        Rect {
+            x: 0.0,
+            y: 4.0,
+            w: 16.0,
+            h: 16.0
+        }
+    );
+    let tail = model.extent(Utf16Range::new(2, 4)).expect("line start");
+    assert_eq!(
+        tail.rect,
+        Rect {
+            x: 16.0,
+            y: 4.0,
+            w: 0.0,
+            h: 16.0
+        }
+    );
+    let unlaid = Model::new(&document("abcd", (4, 4)));
+    let area = unlaid.extent(Utf16Range::new(4, 4)).expect("caret area");
+    assert_eq!(
+        area.rect,
+        Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 2.0,
+            h: 16.0
+        }
+    );
+    assert!(!area.clipped);
+    let mut nowhere = document("abcd", (4, 4));
+    nowhere.area = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.0,
+    };
+    assert_eq!(Model::new(&nowhere).extent(Utf16Range::new(4, 4)), None);
 }

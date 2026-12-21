@@ -1,5 +1,5 @@
-use aqua_core::{ImeEvent as Composition, Rect};
-use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, Utf16Range};
+use aqua_core::{ImeEvent as Composition, Rect, TextPurpose};
+use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeTraits, Utf16Range};
 
 pub const SURROUNDING_LIMIT: usize = 4000;
 
@@ -140,9 +140,14 @@ pub fn caret_box(document: &ImeDocument) -> Option<CaretBox> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outgoing {
-    pub surrounding: Excerpt,
+    pub surrounding: Option<Excerpt>,
     pub caret: Option<CaretBox>,
     pub changed_by_input_method: bool,
+    pub traits: ImeTraits,
+}
+
+fn concealed(document: &ImeDocument) -> bool {
+    document.traits.purpose == TextPurpose::Password
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -241,9 +246,10 @@ impl Session {
 
     fn outgoing(&self, document: &ImeDocument) -> Outgoing {
         Outgoing {
-            surrounding: Excerpt::of(document),
+            surrounding: (!concealed(document)).then(|| Excerpt::of(document)),
             caret: caret_box(document),
             changed_by_input_method: self.changed_by_input_method,
+            traits: document.traits,
         }
     }
 
@@ -287,10 +293,8 @@ impl Session {
         match (command, &mut self.phase) {
             (ImeCommand::Reconvert, _) => return Err(Refusal::Reconversion),
             (ImeCommand::Enable(document), Phase::Active(active)) => {
-                if active.composing.take().is_some() {
-                    self.events.push(ImeEvent::Composition(Composition::Cancel));
-                }
-                self.reset(document, Guard::Open, link);
+                let guard = active.composing.take().map_or(Guard::Open, Guard::Echo);
+                self.reset(document, guard, link);
             }
             (ImeCommand::Enable(document), _) => match self.focused {
                 true => self.activate(document, Guard::Open, link),
@@ -304,7 +308,8 @@ impl Session {
                 };
                 active.document = document;
                 let unchanged = active.sent.surrounding == state.surrounding
-                    && active.sent.caret == state.caret;
+                    && active.sent.caret == state.caret
+                    && active.sent.traits == state.traits;
                 if !unchanged {
                     link.update(&state);
                     active.sent = state;
@@ -312,11 +317,7 @@ impl Session {
                 }
             }
             (ImeCommand::Update(_), Phase::Off) => {}
-            (ImeCommand::Disable, Phase::Active(active)) => {
-                if let Some(preedit) = active.composing.take() {
-                    self.events
-                        .push(ImeEvent::Composition(Composition::Commit { text: preedit }));
-                }
+            (ImeCommand::Disable, Phase::Active(_)) => {
                 link.disable();
                 self.phase = Phase::Off;
             }
@@ -403,7 +404,8 @@ impl Session {
             replaced(&mut active.document, target, &text);
             self.changed_by_input_method = true;
         }
-        match (batch.preedit, active.composing.is_some()) {
+        let preedit = batch.preedit.filter(|_| !concealed(&active.document));
+        match (preedit, active.composing.is_some()) {
             (Some((marked, cursor)), composing) => {
                 if !composing {
                     events.push(ImeEvent::Composition(Composition::Start));

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{mpsc, Arc, OnceLock};
 
-use aqua_reactive::Stored;
+use aqua_reactive::{ReadSignal, Stored};
 use aqua_shell::notifications::{
     Notification, NotificationError, NotificationResponse, ResponseHandler,
 };
@@ -12,6 +12,7 @@ use crate::mailbox::SendError;
 
 type Wake = crate::mailbox::Sender<()>;
 type Callback = Rc<dyn Fn(NotificationResponse)>;
+pub(super) type Failures = Rc<dyn Fn(NotificationError)>;
 
 pub(super) struct Responses {
     arrived: Receiver<NotificationResponse>,
@@ -59,6 +60,7 @@ fn rouse(wake: &OnceLock<Wake>) {
 pub struct NotificationService {
     pub(super) center: Stored<system::Center>,
     pub(super) responses: Stored<Rc<RefCell<Responses>>>,
+    pub(super) failure: ReadSignal<Option<NotificationError>>,
 }
 
 impl NotificationService {
@@ -77,6 +79,10 @@ impl NotificationService {
         let responses = self.responses.get();
         responses.borrow_mut().callback = Some(Rc::new(callback));
         rouse(&responses.borrow().wake);
+    }
+
+    pub fn failure(self) -> ReadSignal<Option<NotificationError>> {
+        self.failure
     }
 
     pub(super) fn bind(self, wake: Wake) {
@@ -105,6 +111,7 @@ pub(super) mod system {
     #[cfg(windows)]
     use aqua_shell_win32::notifications::NotificationCenter;
 
+    use super::Failures;
     #[cfg(target_vendor = "apple")]
     use crate::native::platform::shell::notifications::NotificationCenter;
     use crate::ResolvedConfig;
@@ -115,7 +122,7 @@ pub(super) mod system {
     }
 
     impl Center {
-        pub(in crate::services) fn new(config: &ResolvedConfig) -> Self {
+        pub(in crate::services) fn new(config: &ResolvedConfig, _failures: Failures) -> Self {
             Self::Idle(
                 config
                     .runtime
@@ -153,16 +160,58 @@ pub(super) mod system {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(super) mod system {
+    use std::rc::Rc;
+
+    use aqua_shell::notifications::{Notification, NotificationError, ResponseHandler};
+
+    use super::Failures;
+    use crate::web::notifications as page;
+    use crate::ResolvedConfig;
+
+    pub(in crate::services) struct Center {
+        failures: Failures,
+    }
+
+    impl Center {
+        pub(in crate::services) fn new(_config: &ResolvedConfig, failures: Failures) -> Self {
+            Self { failures }
+        }
+
+        pub(super) fn enable(
+            &mut self,
+            _handler: ResponseHandler,
+        ) -> Result<(), NotificationError> {
+            page::enable(Rc::clone(&self.failures))
+        }
+
+        pub(super) fn send(
+            &mut self,
+            handler: ResponseHandler,
+            notification: Notification,
+        ) -> Result<(), NotificationError> {
+            page::send(notification, handler, Rc::clone(&self.failures))
+        }
+    }
+}
+
+#[cfg(not(any(
+    windows,
+    target_os = "linux",
+    target_vendor = "apple",
+    all(target_arch = "wasm32", target_os = "unknown")
+)))]
 pub(super) mod system {
     use aqua_shell::notifications::{Notification, NotificationError, ResponseHandler};
 
+    use super::Failures;
     use crate::ResolvedConfig;
 
     pub(in crate::services) struct Center;
 
     impl Center {
-        pub(in crate::services) fn new(_config: &ResolvedConfig) -> Self {
+        pub(in crate::services) fn new(_config: &ResolvedConfig, _failures: Failures) -> Self {
             Self
         }
 

@@ -418,8 +418,13 @@ pub(crate) fn install(
         scope.signal(prefs.reduce_transparency.is_on());
     let (text_scale, set_text_scale) = scope.signal(prefs.text_scale);
     let (clipboard_failure, set_clipboard_failure) = scope.signal(None);
+    let (notification_failure, set_notification_failure) = scope.signal(None);
     let requests = Rc::new(RefCell::new(Requests::default()));
     let settle = Settle(Rc::downgrade(&requests));
+    let notification_failures = {
+        let settle = settle.clone();
+        Rc::new(move |failure| settle.settle(move || set_notification_failure.set(Some(failure))))
+    };
     let requests = scope.stored(requests);
     let platform = Platform {
         preferences: Preferences {
@@ -441,8 +446,12 @@ pub(crate) fn install(
         set_reduce_transparency,
         set_text_scale,
         notifications: NotificationService {
-            center: scope.stored(notifications::system::Center::new(config)),
+            center: scope.stored(notifications::system::Center::new(
+                config,
+                notification_failures,
+            )),
             responses: scope.stored(Rc::new(RefCell::new(notifications::Responses::new()))),
+            failure: notification_failure,
         },
         requests,
         clipboard: ClipboardService {

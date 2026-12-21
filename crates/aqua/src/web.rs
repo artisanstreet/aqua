@@ -21,6 +21,7 @@ mod access;
 pub(crate) mod clipboard;
 pub(crate) mod dialogs;
 pub(crate) mod drops;
+pub(crate) mod notifications;
 mod picker;
 mod prefs;
 mod renderer;

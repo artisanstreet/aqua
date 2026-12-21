@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use aqua_core::id::RawId;
 use aqua_core::{DisplayItem, NodeId, Oklch, Rect, Size};
 use aqua_gpu_ref::RefBackend;
-use aqua_graph::FramePlan;
+use aqua_graph::{Extent, FramePlan};
 use aqua_motion::{AppMotion, Binding, Easing, MotionKind, MotionValue, Property};
 use aqua_protocol::{
     Feedback, FrameInputs, GpuBackend, GpuCapabilities, GpuError, GpuReadback, Instant,
@@ -59,6 +59,8 @@ struct Probe {
     inner: RefBackend,
     log: Log,
     fail_next_execute: bool,
+    fail_next_resize: Option<GpuError>,
+    recoveries: Vec<Result<RecoveryReport, GpuError>>,
     defer_next_slot: bool,
     hints: Vec<PresentHint>,
     wait_hints: Vec<PresentHint>,
@@ -70,6 +72,8 @@ impl Probe {
             inner: RefBackend::new(),
             log,
             fail_next_execute: false,
+            fail_next_resize: None,
+            recoveries: Vec::new(),
             defer_next_slot: false,
             hints: Vec::new(),
             wait_hints: Vec::new(),
@@ -113,7 +117,23 @@ impl GpuBackend for Probe {
 
     fn recover(&mut self) -> Result<RecoveryReport, GpuError> {
         self.log.push("recover");
-        self.inner.recover()
+        match self.recoveries.is_empty() {
+            true => self.inner.recover(),
+            false => self.recoveries.remove(0),
+        }
+    }
+
+    fn resize_surface(&mut self, surface: SurfaceId, extent: Extent) -> Result<(), GpuError> {
+        self.log.push("resize");
+        match self.fail_next_resize.take() {
+            Some(error) => Err(error),
+            None => self.inner.resize_surface(surface, extent),
+        }
+    }
+
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
+        self.log.push("destroy");
+        self.inner.destroy_surface(surface)
     }
 
     fn wait_for_frame_slot_with_hint(
@@ -365,9 +385,90 @@ fn device_failure_reports_loss_then_recovers_and_repaints() {
     );
     assert_eq!(
         log.take(),
-        vec!["recover", "create", "wait", "execute", "present"]
+        vec!["recover", "destroy", "create", "wait", "execute", "present"]
     );
     assert_eq!(pixel(&mut host, 4, 4)[1], 255);
+}
+
+#[test]
+fn recovery_that_rebuilds_the_surface_keeps_presenting_to_it() {
+    let log = Log::default();
+    let mut host = host(&log, SharedClock::default());
+    let mut side = RenderSide::new();
+    setup(&mut side, vec![(node(0), rect_item(0.0, color("#00ff00")))]);
+    assert_eq!(host.execute(&mut side, 1), [Feedback::Presented(1)]);
+    let surface = host.surface();
+    host.backend_mut().fail_next_execute = true;
+    host.backend_mut().recoveries.push(Ok(RecoveryReport {
+        rebuilt_surfaces: 1,
+    }));
+    assert_eq!(host.execute(&mut side, 2), [Feedback::DeviceLost]);
+    log.take();
+    assert_eq!(
+        host.execute(&mut side, 3),
+        [Feedback::DeviceRecovered, Feedback::Presented(3)]
+    );
+    assert_eq!(log.take(), ["recover", "wait", "execute", "present"]);
+    assert_eq!(host.surface(), surface);
+}
+
+#[test]
+fn a_recovery_that_is_not_ready_yet_reports_the_frame_lost_and_retries() {
+    let log = Log::default();
+    let mut host = host(&log, SharedClock::default());
+    let mut side = RenderSide::new();
+    setup(&mut side, vec![(node(0), rect_item(0.0, color("#00ff00")))]);
+    host.backend_mut().fail_next_execute = true;
+    assert_eq!(host.execute(&mut side, 1), [Feedback::DeviceLost]);
+    host.backend_mut()
+        .recoveries
+        .push(Err(GpuError::DeviceFailure("replacement pending".into())));
+    log.take();
+    assert_eq!(host.execute(&mut side, 2), [Feedback::DeviceLost]);
+    assert_eq!(log.take(), ["recover"]);
+    assert!(host
+        .last_error()
+        .is_some_and(|error| error.contains("replacement pending")));
+    assert_eq!(
+        host.execute(&mut side, 3),
+        [Feedback::DeviceRecovered, Feedback::Presented(3)]
+    );
+    assert_eq!(pixel(&mut host, 4, 4)[1], 255);
+}
+
+#[test]
+fn a_failed_resize_keeps_the_surface_and_retries_the_resize() {
+    let log = Log::default();
+    let mut host = host(&log, SharedClock::default());
+    let mut side = RenderSide::new();
+    setup(&mut side, vec![(node(0), rect_item(0.0, color("#00ff00")))]);
+    assert_eq!(host.execute(&mut side, 1), [Feedback::Presented(1)]);
+    let surface = host.surface();
+    side.step(input(
+        vec![RenderCommand::Viewport {
+            size: Size::new(40.0, 16.0),
+            scale: 1.0,
+        }],
+        0.01,
+    ));
+    host.backend_mut().fail_next_resize = Some(GpuError::ExtentMismatch {
+        plan: Extent::new(40, 16),
+        surface: Extent::new(32, 16),
+    });
+    log.take();
+    assert!(host.execute(&mut side, 2).is_empty());
+    assert_eq!(log.take(), ["resize"]);
+    assert_eq!(host.surface(), surface);
+    assert_eq!(host.execute(&mut side, 2), [Feedback::Presented(2)]);
+    assert_eq!(log.take(), ["resize", "wait", "execute", "present"]);
+    assert_eq!(host.surface(), surface);
+    assert_eq!(
+        host.backend_mut()
+            .read_surface(surface.unwrap())
+            .unwrap()
+            .extent,
+        Extent::new(40, 16)
+    );
 }
 
 #[test]

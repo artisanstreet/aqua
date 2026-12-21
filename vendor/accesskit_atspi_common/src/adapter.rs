@@ -471,10 +471,8 @@ impl Adapter {
 
         for (id, interfaces) in objects_to_add {
             self.register_interfaces(id, interfaces);
-            if id == root_id {
-                self.window_created(adapter_index, id);
-            }
         }
+        self.window_created(adapter_index, root_id);
     }
 
     pub fn platform_node(&self, id: FullNodeId) -> PlatformNode {
@@ -574,7 +572,12 @@ impl Adapter {
     }
 
     fn window_destroyed(&self, window: FullNodeId) {
-        self.emit_root_object_event(ObjectEvent::ChildRemoved(window));
+        let index = self
+            .context
+            .read_app_context()
+            .adapter_index(self.id)
+            .expect("invariant: a window stays registered until its removal has been announced");
+        self.emit_root_object_event(ObjectEvent::ChildRemoved(index, window));
     }
 
     pub fn id(&self) -> usize {

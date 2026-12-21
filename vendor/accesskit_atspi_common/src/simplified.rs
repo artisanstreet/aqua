@@ -730,12 +730,12 @@ impl Event {
                             data: Some(EventData::Accessible(child)),
                         }
                     }
-                    ObjectEvent::ChildRemoved(child) => {
+                    ObjectEvent::ChildRemoved(index, child) => {
                         let child = Accessible::Node(adapter.platform_node(child));
                         Self {
                             kind: "object:children-changed:remove".into(),
                             source,
-                            detail1: -1,
+                            detail1: index as i32,
                             detail2: 0,
                             data: Some(EventData::Accessible(child)),
                         }

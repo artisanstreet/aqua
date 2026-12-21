@@ -90,7 +90,7 @@ fn refresh_of(monitor: HMONITOR, device: &[u16; 32]) -> Option<std::time::Durati
 fn style_for(options: &WindowOptions) -> WINDOW_STYLE {
     let mut style = match options.kind {
         WindowKind::Normal => WS_OVERLAPPEDWINDOW,
-        WindowKind::Panel => WS_POPUP,
+        WindowKind::Panel | WindowKind::Popup => WS_POPUP,
     };
     if options.kind == WindowKind::Normal {
         if !options.resizable {
@@ -108,7 +108,7 @@ fn style_for(options: &WindowOptions) -> WINDOW_STYLE {
 
 fn ex_style_for(options: &WindowOptions) -> WINDOW_EX_STYLE {
     let panel = match options.kind {
-        WindowKind::Panel => WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        WindowKind::Panel | WindowKind::Popup => WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         WindowKind::Normal => WINDOW_EX_STYLE(0),
     };
     let topmost = if options.topmost {

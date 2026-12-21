@@ -63,6 +63,7 @@ pub enum Chrome {
 pub enum WindowKind {
     Normal,
     Panel,
+    Popup,
 }
 
 #[derive(Debug, Clone)]

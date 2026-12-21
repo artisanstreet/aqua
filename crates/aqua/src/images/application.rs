@@ -249,8 +249,13 @@ impl ImageState {
             w: viewport.w,
             h: viewport.h,
         };
+        let shown = rt
+            .host()
+            .detached_popups(rt.tree())
+            .into_iter()
+            .fold(viewport, |shown, popup| shown.union(popup.bounds));
         let mut transforms = vec![aqua_core::Transform2D::IDENTITY];
-        let mut clips = vec![viewport];
+        let mut clips = vec![shown];
         let mut opacities = vec![1.0f32];
         for (_, item) in rt.scene().ordered() {
             let transform = *transforms.last().unwrap();
@@ -803,6 +808,34 @@ impl Application for ManagedUiApp {
         Vec<aqua_protocol::A11yNode>,
     )> {
         self.ui.a11y_nodes_for(id)
+    }
+    fn set_popup_surface(
+        &mut self,
+        id: AquaWindowId,
+        surface: aqua_ui::overlay::PopupSurface,
+    ) -> bool {
+        self.ui.set_popup_surface(id, surface)
+    }
+    fn detached_popups(&self, id: AquaWindowId) -> Vec<aqua_runtime::DetachedPopup> {
+        self.ui.detached_popups(id)
+    }
+    fn dismiss_detached_popups(&mut self, id: AquaWindowId) -> bool {
+        self.ui.dismiss_detached_popups(id)
+    }
+    fn scene_item(&self, id: AquaWindowId, node: NodeId) -> Option<DisplayItem> {
+        self.ui.scene_item(id, node)
+    }
+    fn reload_images(&mut self, id: AquaWindowId, layers: &[u64]) {
+        let key = self.key_of(id);
+        if let Some(state) = self.states.get_mut(&key) {
+            layers
+                .iter()
+                .filter_map(|layer| aqua_core::scene::decode_layer(*layer))
+                .filter(|(kind, _)| *kind == aqua_core::scene::LayerKind::Media)
+                .for_each(|(_, raw)| {
+                    state.resident.remove(&ImageId::from_raw(raw));
+                });
+        }
     }
     fn step_input(&mut self, id: AquaWindowId, input: aqua_protocol::RuntimeInput) {
         self.ui.step_input(id, input);

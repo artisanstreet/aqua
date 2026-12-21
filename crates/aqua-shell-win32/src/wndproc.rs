@@ -456,7 +456,10 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
     }
     let hooked = hooks::window_message(&RawMessage {
-        hwnd: raw,
+        hwnd: match msg {
+            WM_GETOBJECT => crate::popup::accessibility_provider(raw),
+            _ => raw,
+        },
         message: msg,
         wparam: wparam.0,
         lparam: lparam.0,
@@ -485,7 +488,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             state::with(|s| s.queue.push_back(Queued::Wake));
             Some(LRESULT(0))
         }
-        WM_MOUSEACTIVATE => state::window(raw, |w| w.kind == WindowKind::Panel)
+        WM_MOUSEACTIVATE => state::window(raw, |w| w.kind != WindowKind::Normal)
             .unwrap_or(false)
             .then_some(LRESULT(MA_NOACTIVATE_RESULT)),
         WM_GETMINMAXINFO => min_track(hwnd, raw).map(|(width, height)| {
@@ -585,6 +588,9 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
                 },
             );
             None
+        }
+        WM_DPICHANGED if state::window(raw, |w| w.kind == WindowKind::Popup).unwrap_or(false) => {
+            Some(LRESULT(0))
         }
         WM_DPICHANGED => {
             let dpi = (wparam.0 & 0xFFFF) as u32;

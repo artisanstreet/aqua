@@ -51,6 +51,9 @@ fn marker() -> MainThreadMarker {
 }
 
 fn style_of(options: &WindowOptions) -> NSWindowStyleMask {
+    if options.kind == WindowKind::Popup {
+        return NSWindowStyleMask::Borderless;
+    }
     let mut style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
     if options.minimizable {
         style |= NSWindowStyleMask::Miniaturizable;
@@ -223,6 +226,10 @@ impl Window {
         );
         let native = AquaWindow::new(mtm, frame, style_of(options));
         native.setTitle(&NSString::from_str(&options.title));
+        if options.kind == WindowKind::Popup {
+            native.setHasShadow(false);
+            native.setMovable(false);
+        }
         native.setAcceptsMouseMovedEvents(true);
         native.setTabbingMode(NSWindowTabbingMode::Disallowed);
         native.setMovableByWindowBackground(false);
@@ -604,7 +611,14 @@ impl Window {
                 format!("window {:?} was destroyed", self.id),
             ));
         };
-        native.makeKeyAndOrderFront(None);
+        if self
+            .spec()
+            .is_some_and(|spec| spec.kind == WindowKind::Popup)
+        {
+            native.orderFront(None);
+        } else {
+            native.makeKeyAndOrderFront(None);
+        }
         state::change_presence(self.id, Change::Shown(occlusion_of(&native)));
         crate::chrome::place_buttons(self.id);
         Ok(())
@@ -622,6 +636,9 @@ impl Window {
             return;
         };
         window.native.setDelegate(None);
+        if let Some(owner) = window.native.parentWindow() {
+            owner.removeChildWindow(&window.native);
+        }
         window.native.orderOut(None);
         window.native.close();
         crate::cursor::reset();

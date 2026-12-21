@@ -41,6 +41,7 @@ host_module!(mem_probe);
 host_module!(native);
 host_module!(native_window);
 host_module!(paste);
+host_module!(popup);
 host_module!(profile);
 host_module!(render);
 host_module!(runtime);

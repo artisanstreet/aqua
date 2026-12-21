@@ -43,6 +43,8 @@ mod looping;
 #[cfg(target_os = "macos")]
 mod output;
 #[cfg(target_os = "macos")]
+mod popup;
+#[cfg(target_os = "macos")]
 mod state;
 #[cfg(target_os = "macos")]
 mod text_input;

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 mod access;
+mod detached;
 mod incremental;
 mod interaction;
 mod keyed_focus;
@@ -12,6 +13,7 @@ mod overlays;
 mod paint;
 mod render_motion;
 mod wheel;
+pub use detached::DetachedPopup;
 pub use machine::GpuState;
 pub use overlays::{PopupError, PopupFocus, PopupOptions};
 

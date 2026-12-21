@@ -1,9 +1,10 @@
 use crate::looping::emit;
-use crate::state::{Shell, WindowState};
+use crate::state::{self, Shell, WindowState};
 use crate::toplevel::{Handshake, Role};
 use crate::unsupported::Unsupported;
+use crate::window::Window;
 use aqua_protocol::WindowId;
-use aqua_shell::ShellEvent;
+use aqua_shell::{PopupPlacement, ShellError, ShellEvent, WindowOptions};
 use wayland_client::{delegate_noop, Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
 use wayland_protocols::xdg::shell::client::xdg_positioner::{
@@ -156,3 +157,56 @@ impl Dispatch<XdgPopup, WindowId> for Shell {
 }
 
 delegate_noop!(Shell: XdgPositioner);
+
+impl Window {
+    pub fn open_popup(self, placement: &PopupPlacement) -> Result<Window, ShellError> {
+        let mapped = state::window(self.id(), |window| window.role.xdg_surface().is_some());
+        if mapped != Some(true) {
+            return Err(ShellError::Wayland(
+                "xdg_surface.get_popup",
+                format!("owner {} is not mapped", self.id().raw()),
+            ));
+        }
+        let frame = placement.frame;
+        Window::create(&WindowOptions {
+            position: Some((frame.x.round() as i32, frame.y.round() as i32)),
+            owner: Some(self.id()),
+            ..WindowOptions::popup(placement)
+        })
+    }
+
+    pub fn place_popup(self, owner: Window, placement: &PopupPlacement) -> Result<(), ShellError> {
+        let frame = placement.frame;
+        let at = (frame.x.round() as i32, frame.y.round() as i32);
+        let size = (
+            frame.w.round().max(1.0) as i32,
+            frame.h.round().max(1.0) as i32,
+        );
+        state::with(|shell| {
+            let id = self.id();
+            let window = shell
+                .windows
+                .get_mut(&id)
+                .expect("invariant: the host owns the open popup");
+            assert_eq!(
+                window.spec.owner,
+                Some(owner.id()),
+                "invariant: a popup cannot change owners"
+            );
+            if window.spec.popup_at == Some(at) && window.logical == size {
+                return Ok(());
+            }
+            window.spec.popup_at = Some(at);
+            window.logical = size;
+            window.restore = size;
+            reposition(shell, id).map_err(|error| {
+                ShellError::Wayland(
+                    "xdg_popup.reposition",
+                    format!("popup {} of owner {}: {error}", id.raw(), owner.id().raw()),
+                )
+            })?;
+            crate::toplevel::announce(shell, id);
+            Ok(())
+        })
+    }
+}

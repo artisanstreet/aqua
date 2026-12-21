@@ -20,12 +20,12 @@ define_class!(
     impl AquaWindow {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            true
+            self.styleMask().contains(NSWindowStyleMask::Titled)
         }
 
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main(&self) -> bool {
-            true
+            self.styleMask().contains(NSWindowStyleMask::Titled)
         }
     }
 );

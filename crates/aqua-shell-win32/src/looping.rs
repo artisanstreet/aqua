@@ -300,12 +300,16 @@ pub fn run<H: Handler>(handler: H) -> Result<(), ShellError> {
         if quit {
             break;
         }
+        crate::touchpad::pump(now());
         turn();
         wake_trace::flush_if_due();
         crate::null_trace::flush_if_due();
         let current = now();
         let (handler_wake, waitables) = state::with(|s| (s.wake_at, s.waitables.clone()));
-        let wake_at = [handler_wake, watch_deadline()].into_iter().flatten().min();
+        let wake_at = [handler_wake, watch_deadline(), crate::touchpad::deadline()]
+            .into_iter()
+            .flatten()
+            .min();
         if waitables.is_empty()
             && !redraw_pending()
             && let Some(message_timer) = MessageTimer::arm(current, wake_at)

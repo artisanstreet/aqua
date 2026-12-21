@@ -576,6 +576,9 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP => pointer_contact(hwnd, raw, wparam),
         WM_POINTERCAPTURECHANGED => pointer_gone(raw, wparam, true),
         WM_POINTERLEAVE => pointer_gone(raw, wparam, false),
+        DM_POINTERHITTEST => {
+            crate::touchpad::follow(raw, (wparam.0 & 0xFFFF) as u32).then_some(LRESULT(0))
+        }
         WM_ERASEBKGND => Some(LRESULT(1)),
         WM_PAINT => {
             unsafe {
@@ -785,6 +788,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         WM_ENDSESSION => Some(LRESULT(0)),
         WM_DESTROY => {
             crate::drop_target::revoke(hwnd);
+            crate::touchpad::close(raw);
             crate::looping::wake_delivered();
             state::emit(raw, ShellEvent::Destroyed);
             let empty = state::with(|s| {
@@ -801,6 +805,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             track(hwnd, raw, false);
             set_hover(raw, None);
             if entered {
+                crate::touchpad::prepare(hwnd);
                 state::emit(raw, ShellEvent::PointerEntered);
             }
             sync_modifiers(raw);

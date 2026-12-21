@@ -26,6 +26,7 @@ windows = { version = "0.62.2", features = [
   "Win32_Globalization",
   "Win32_System_WinRT",
   "Win32_Graphics_DirectComposition",
+  "Win32_Graphics_DirectManipulation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Gdi",

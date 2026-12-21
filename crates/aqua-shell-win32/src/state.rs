@@ -39,6 +39,7 @@ pub(crate) struct WindowState {
     pub covered: bool,
     pub text: crate::input::Utf16Assembler,
     pub touch_buttons: HashMap<u32, u8>,
+    pub touchpad: crate::touchpad::Touchpad,
     pub composition: Option<crate::composition::Composition>,
 }
 

@@ -207,6 +207,7 @@ impl Window {
                         covered: false,
                         text: Default::default(),
                         touch_buttons: Default::default(),
+                        touchpad: crate::touchpad::Touchpad::Untried,
                         composition: None,
                     },
                 )

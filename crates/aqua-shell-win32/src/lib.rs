@@ -3,6 +3,7 @@ pub mod dialog_protocol;
 pub mod hooks;
 pub mod icon;
 pub mod input;
+pub mod manipulation;
 pub mod notifications;
 pub mod occlusion;
 pub mod open;
@@ -50,6 +51,8 @@ pub mod prefs;
 mod state;
 #[cfg(windows)]
 pub mod taskbar;
+#[cfg(windows)]
+mod touchpad;
 #[cfg(windows)]
 mod window;
 #[cfg(windows)]

@@ -28,10 +28,10 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
-    pub(super) fn new(app_id: Option<AppId>) -> Desktop {
+    pub(super) fn new(app_id: Option<AppId>, initial: SystemPrefs) -> Desktop {
         Desktop {
             badge: Badge::new(app_id),
-            seen: (prefs::query(), prefs::click_settings(), prefs::text()),
+            seen: (initial, prefs::click_settings(), prefs::text()),
         }
     }
 
@@ -104,6 +104,11 @@ impl<A: Application + 'static> Host<A> {
         observed: &ObservedWindowState,
         options: &WindowOptions,
     ) {
+        self.aqua
+            .windows
+            .get_mut(&id)
+            .expect("invariant: a Wayland window is registered before attachment")
+            .frame_theme = options.theme;
         prefs::follow_changes(window.waker());
         let inbox = self.aqua.inbox();
         let wake: WakeFn = Arc::new(move || {

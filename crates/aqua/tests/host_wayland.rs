@@ -28,13 +28,13 @@ mod wayland {
     use aqua::platform::{ClipboardImage, DroppedContent};
     use aqua::runtime::{AppCtx, Application};
     use aqua::{px, AppId, Aqua, Context, IntoView};
-    use aqua_core::InputEvent;
+    use aqua_core::{InputEvent, PointerButton};
     use aqua_fonts_system::testing::{FixtureFont, FontconfigFixture};
     use aqua_fonts_system::Generic;
     use aqua_portal::testing::{find_binary, scratch_dir, unavailable, PrivateBus};
     use aqua_protocol::{
         AquaWindowId, DialogKind, DialogOutcome, DialogSpec, Instant as AquaInstant,
-        ObservedWindowState, RequestId, WindowEvent,
+        ObservedWindowState, RequestId, ThemePreference, WindowEvent, WindowRequest,
     };
     use aqua_shell_wayland::testing::{
         capture, Compositor, DataControl, Edit, Importer, InputMethod, Rect, Selection,
@@ -82,13 +82,21 @@ mod wayland {
 
     pub fn main() {
         match std::env::var(CHILD).as_deref() {
-            Ok("recorder") => recorder(),
+            Ok("recorder") => recorder(ThemePreference::Unknown),
+            Ok("frame") => {
+                client_frame();
+                child(Titlebar::Native);
+            }
+            Ok("dark_frame") => {
+                client_frame();
+                recorder(ThemePreference::Dark);
+            }
             Ok("services") => services(),
             Ok("links") => links(),
             Ok("drag") => drag(DragContent::text("Review the ").unwrap()),
             Ok("drag_image") => drag(DragContent::image(dragged_image(), "drop.png")),
             Ok("hover") => hover(),
-            Ok(_) => child(),
+            Ok(_) => child(Titlebar::Hidden),
             Err(_) => parent(),
         }
     }
@@ -118,7 +126,12 @@ mod wayland {
             .build()
     }
 
-    fn child() {
+    fn client_frame() {
+        let display = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY").unwrap());
+        Compositor::attach_to(display, vec!["zxdg_decoration_manager_v1".into()]).unwrap();
+    }
+
+    fn child(titlebar: Titlebar) {
         let app_id = AppId::new(APP_ID).expect("the test app id is valid");
         let result = aqua::App::new()
             .config(
@@ -126,7 +139,7 @@ mod wayland {
                     aqua::Window::new()
                         .title(TITLE)
                         .size(px(480.0), px(320.0))
-                        .titlebar(Titlebar::Hidden),
+                        .titlebar(titlebar),
                 ),
             )
             .run_with_context(app);
@@ -166,7 +179,15 @@ mod wayland {
             let _ = out.flush();
         }
 
-        fn on_input(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &InputEvent) {}
+        fn on_input(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &InputEvent) {
+            let preference = match event {
+                InputEvent::PointerDown(_, PointerButton::Primary) => ThemePreference::Light,
+                InputEvent::PointerDown(_, PointerButton::Secondary) => ThemePreference::Unknown,
+                _ => return,
+            };
+            ctx.request_window(WindowRequest::SetAppearance(id, preference))
+                .unwrap();
+        }
 
         fn build_scene(
             &mut self,
@@ -177,12 +198,13 @@ mod wayland {
         }
     }
 
-    fn recorder() {
+    fn recorder(theme: ThemePreference) {
         let mut config = AquaConfig {
             app_id: Some(AppId::new(RECORDER_ID).expect("the recorder app id is valid")),
             ..AquaConfig::default()
         };
         config.window.title = "aqua host wayland recorder".into();
+        config.window.theme = theme;
         let result = Aqua::new(config).and_then(|aqua| aqua.run(Recorder));
         if let Err(error) = result {
             eprintln!("host_wayland: the recorder failed: {error}");
@@ -957,7 +979,7 @@ mod wayland {
         );
     }
 
-    fn system_theme_resize_and_scale_changes_reach_a_running_app(desktop: &Desktop) {
+    fn light_desktop(desktop: &Desktop) -> portal::Service {
         let (settings, _) = portal::desktop(
             &desktop.bus,
             portal::Desktop {
@@ -969,13 +991,10 @@ mod wayland {
                 ..portal::Desktop::default()
             },
         );
-        let recorder = format!("[app_id=\"^{RECORDER_ID}$\"]");
-        desktop
-            .compositor
-            .command(&format!("for_window {recorder} floating enable"))
-            .expect("sway accepts the floating rule");
-        let (mut app, lines) = desktop.spawn_recorder();
-        desktop.mapped(RECORDER_ID, 1);
+        settings
+    }
+
+    fn switch_theme(settings: &portal::Service, value: u32) {
         settings.emit(
             portal::PORTAL_PATH,
             "org.freedesktop.portal.Settings",
@@ -983,9 +1002,71 @@ mod wayland {
             &(
                 APPEARANCE,
                 "color-scheme",
-                portal::Setting::Unsigned(1).value(),
+                portal::Setting::Unsigned(value).value(),
             ),
         );
+    }
+
+    fn titlebar_follows_live_desktop_changes_and_respects_window_overrides(desktop: &Desktop) {
+        let settings = light_desktop(desktop);
+        let bar = |rect: Rect| {
+            let frame = capture(&desktop.compositor, false).unwrap();
+            frame
+                .bgra_at((rect.x + 40) as u32, (rect.y + 19) as u32)
+                .unwrap()[0]
+        };
+        let light = |rect| within("a light title bar", || (bar(rect) > 200).then_some(()));
+        let dark = |rect| within("a dark title bar", || (bar(rect) < 80).then_some(()));
+        let mut system = desktop.spawn_test_app(&[(CHILD, "frame")]);
+        let rect = desktop.mapped(APP_ID, 1)[0].1;
+        desktop.rendered(rect);
+        light(rect);
+        switch_theme(&settings, 1);
+        dark(rect);
+        switch_theme(&settings, 2);
+        light(rect);
+        desktop.kill(&format!("[app_id=\"^{APP_ID}$\"]"));
+        assert!(system.exit().success());
+
+        let pointer = VirtualPointer::new(&desktop.compositor).unwrap();
+        let (mut pinned, lines) = desktop.spawn_reporting("dark_frame", "the themed recorder");
+        let rect = desktop.mapped(RECORDER_ID, 1)[0].1;
+        desktop.rendered(rect);
+        dark(rect);
+        switch_theme(&settings, 1);
+        lines.expect("the dark desktop", |line| line == "theme Dark");
+        switch_theme(&settings, 2);
+        lines.expect("the light desktop", |line| line == "theme Light");
+        assert!(bar(rect) < 80, "a window opened dark stays dark");
+
+        pointer
+            .move_to((rect.x + 100) as u32, (rect.y + 100) as u32)
+            .unwrap();
+        pointer.press(VirtualPointer::LEFT).unwrap();
+        pointer.release(VirtualPointer::LEFT).unwrap();
+        light(rect);
+        switch_theme(&settings, 1);
+        lines.expect("the next dark desktop", |line| line == "theme Dark");
+        assert!(bar(rect) > 200, "a window switched to light stays light");
+        pointer.press(VirtualPointer::RIGHT).unwrap();
+        pointer.release(VirtualPointer::RIGHT).unwrap();
+        dark(rect);
+        switch_theme(&settings, 2);
+        light(rect);
+        desktop.kill(&format!("[app_id=\"^{RECORDER_ID}$\"]"));
+        assert!(pinned.exit().success());
+    }
+
+    fn system_theme_resize_and_scale_changes_reach_a_running_app(desktop: &Desktop) {
+        let settings = light_desktop(desktop);
+        let recorder = format!("[app_id=\"^{RECORDER_ID}$\"]");
+        desktop
+            .compositor
+            .command(&format!("for_window {recorder} floating enable"))
+            .expect("sway accepts the floating rule");
+        let (mut app, lines) = desktop.spawn_recorder();
+        desktop.mapped(RECORDER_ID, 1);
+        switch_theme(&settings, 1);
         lines.expect("the dark system theme", |line| line == "theme Dark");
         desktop
             .compositor
@@ -1338,10 +1419,10 @@ mod wayland {
         );
     }
 
-    fn button_pixels(desktop: &Desktop, window: Rect) -> Vec<[u8; 4]> {
+    fn button_interior(desktop: &Desktop, window: Rect) -> Vec<[u8; 4]> {
         let shot = capture(&desktop.compositor, false).expect("sway captures the output");
-        (window.y..window.y + 40)
-            .flat_map(|y| (window.x..window.x + 160).map(move |x| (x, y)))
+        (window.y + 4..window.y + 36)
+            .flat_map(|y| (window.x + 20..window.x + 140).map(move |x| (x, y)))
             .map(|(x, y)| {
                 shot.bgra_at(x as u32, y as u32)
                     .expect("the button lies inside the output")
@@ -1368,16 +1449,13 @@ mod wayland {
             ("XDG_DATA_DIRS", elsewhere.as_ref()),
         ]);
         let (_, rect) = desktop.mapped(APP_ID, 1)[0];
-        let inked = within("the Press label to paint the fixture font", || {
-            let pixels = button_pixels(desktop, rect);
+        let (inked, area) = within("the Press label to paint the fixture font", || {
+            let pixels = button_interior(desktop, rect);
             let ground = pixels[0];
             let inked = pixels.iter().filter(|pixel| **pixel != ground).count();
-            (inked > 150).then_some(inked)
+            (inked > 150).then_some((inked, pixels.len()))
         });
-        assert!(
-            inked < 160 * 40 / 2,
-            "only the label is inked: {inked} pixels"
-        );
+        assert!(inked < area / 2, "only the label is inked: {inked} pixels");
         desktop.kill(&format!("[app_id=\"^{APP_ID}$\"]"));
         assert!(
             app.exit().success(),
@@ -1429,6 +1507,10 @@ mod wayland {
             return;
         };
         let cases: &[Case] = &[
+            (
+                "titlebar_follows_live_desktop_changes_and_respects_window_overrides",
+                titlebar_follows_live_desktop_changes_and_respects_window_overrides,
+            ),
             (
                 "image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer",
                 image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer,

@@ -232,10 +232,11 @@ impl Compositor {
     }
 
     pub fn attach(&self) -> Result<(), ShellError> {
-        state::connect(Endpoint::Socket {
-            path: self.display.clone(),
-            hidden: self.hidden_globals.clone(),
-        })
+        Self::attach_to(self.display.clone(), self.hidden_globals.clone())
+    }
+
+    pub fn attach_to(path: PathBuf, hidden: Vec<String>) -> Result<(), ShellError> {
+        state::connect(Endpoint::Socket { path, hidden })
     }
 
     pub fn command(&self, command: &str) -> Result<serde_json::Value, IpcError> {

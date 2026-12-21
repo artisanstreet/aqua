@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 mod support;
 
@@ -80,7 +80,12 @@ fn a_saved_cache_loads_every_used_pipeline_before_the_first_frame() {
         "late after a warm start: {:?}",
         warm.late_pipelines()
     );
-    if shader_validation() {
+    if cfg!(target_abi = "sim") {
+        let stats = warm.pipeline_stats();
+        assert_eq!(stats.loaded, 0);
+        assert!(stats.compiled > 0);
+        assert_eq!(warm.pipeline_cache(), cache);
+    } else if shader_validation() {
         eprintln!(
             "SKIP-SHADER-VALIDATION: Metal instruments every pipeline and reads none from an archive"
         );

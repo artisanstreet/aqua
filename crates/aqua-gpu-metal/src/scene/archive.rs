@@ -157,6 +157,13 @@ fn write(
 
 impl Archive {
     pub fn new(device: &Device, saved: Option<&[u8]>) -> Self {
+        if cfg!(target_abi = "sim") {
+            return Self {
+                source: Source::Nothing,
+                output: Output::Refused,
+                rewritten: false,
+            };
+        }
         let Some(bytes) = saved.filter(|bytes| !bytes.is_empty()) else {
             return Self {
                 source: Source::Nothing,

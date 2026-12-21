@@ -1,15 +1,17 @@
 use aqua_media::hash::FastMap;
 
 use aqua_core::geometry::Rect;
-use aqua_core::Oklch;
+use aqua_core::{Oklch, Srgba8};
 use aqua_graph::{GlyphInstance, ImageInstance};
 use aqua_media::atlas::{ColorGlyphBitmap, GlyphBitmap, GlyphKey, GlyphRaster, PageId, Slot};
 use aqua_media::residency::{GlyphSlot, Residency, ResidencyError};
 use aqua_media::upload::{glyph_instance, image_instance};
 
-use crate::font::{FontId, FontManager, SharedFonts};
+use crate::font::{FontId, FontManager, GenerationalCache, SharedFonts};
 use crate::layout::LaidOut;
-use crate::raster::{place_glyph, quantize_size, GlyphImage, RasterKey, Rasterizer, SIZE_STEPS};
+use crate::raster::{
+    place_glyph, ForegroundUse, GlyphImage, Palette, RasterKey, Rasterizer, SIZE_STEPS,
+};
 use crate::style::FontStretch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -19,6 +21,7 @@ struct FaceKey {
     stretch: FontStretch,
     synthetic_italic: bool,
     optical: crate::optical::OpticalSize,
+    palette: Palette,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,26 +38,16 @@ pub struct TextDraw {
     pub blank: usize,
 }
 
-#[derive(Default)]
 pub struct GlyphResolver {
-    interned: FastMap<FaceKey, u64>,
-    faces: Vec<FaceKey>,
+    interned: FastMap<FaceKey, u32>,
+    foreground_uses: GenerationalCache<(FontId, u16), ForegroundUse>,
     rasterizer: Rasterizer,
 }
 
-fn raster_of(faces: &[FaceKey], key: &GlyphKey) -> Option<RasterKey> {
-    let face = faces.get(usize::try_from(key.font).ok()?)?;
-    Some(RasterKey {
-        font_id: face.font_id,
-        weight: face.weight,
-        stretch: face.stretch,
-        synthetic_italic: face.synthetic_italic,
-        optical: face.optical,
-        glyph_id: u16::try_from(key.glyph).ok()?,
-        size_bits: quantize_size(key.size_sixty_fourths as f32 / SIZE_STEPS).to_bits(),
-        subpixel: key.subpixel,
-        ink: crate::raster::Ink::from_variant(key.variant),
-    })
+impl Default for GlyphResolver {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn into_raster(image: GlyphImage) -> GlyphRaster {
@@ -96,14 +89,17 @@ impl GlyphResolver {
         self.rasterizer.refresh_window(hwnd)
     }
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            interned: FastMap::default(),
+            foreground_uses: GenerationalCache::new(8192),
+            rasterizer: Rasterizer::new(),
+        }
     }
 
     pub fn native() -> Self {
         Self {
-            interned: FastMap::default(),
-            faces: Vec::new(),
             rasterizer: Rasterizer::native(),
+            ..Self::new()
         }
     }
 
@@ -126,14 +122,13 @@ impl GlyphResolver {
             stretch: key.stretch,
             synthetic_italic: key.synthetic_italic,
             optical: key.optical,
+            palette: key.palette,
         };
-        let faces = &mut self.faces;
-        let font = *self.interned.entry(face).or_insert_with(|| {
-            faces.push(face);
-            faces.len() as u64 - 1
-        });
+        let next = u32::try_from(self.interned.len()).expect("invariant: face ids fit in 32 bits");
+        let id = *self.interned.entry(face).or_insert(next);
+        let foreground = u32::from_le_bytes(key.foreground.0);
         GlyphKey {
-            font,
+            font: u64::from(id) | (u64::from(foreground) << 32),
             glyph: u32::from(key.glyph_id),
             size_sixty_fourths: (key.size_px() * SIZE_STEPS).round() as u32,
             subpixel: key.subpixel,
@@ -147,7 +142,8 @@ impl GlyphResolver {
         fonts: &mut FontManager,
         key: &RasterKey,
     ) -> Result<GlyphSlot, ResidencyError> {
-        self.resolve_with(residency, key, |rasterizer, raster| {
+        let key = self.settle_foreground(key, || key.foreground, || fonts.foreground_use(key));
+        self.resolve_with(residency, &key, |rasterizer, raster| {
             rasterizer.rasterize(fonts, raster)
         })
     }
@@ -158,9 +154,42 @@ impl GlyphResolver {
         fonts: &SharedFonts,
         key: &RasterKey,
     ) -> Result<GlyphSlot, ResidencyError> {
-        self.resolve_with(residency, key, |rasterizer, raster| {
+        self.resolve_shared_with(residency, fonts, key, || key.foreground)
+    }
+
+    pub fn resolve_shared_with(
+        &mut self,
+        residency: &mut Residency,
+        fonts: &SharedFonts,
+        key: &RasterKey,
+        foreground: impl FnOnce() -> Srgba8,
+    ) -> Result<GlyphSlot, ResidencyError> {
+        let key = self.settle_foreground(key, foreground, || fonts.lock().foreground_use(key));
+        self.resolve_with(residency, &key, |rasterizer, raster| {
             rasterizer.rasterize(&mut fonts.lock(), raster)
         })
+    }
+
+    fn settle_foreground(
+        &mut self,
+        key: &RasterKey,
+        foreground: impl FnOnce() -> Srgba8,
+        survey: impl FnOnce() -> ForegroundUse,
+    ) -> RasterKey {
+        let glyph = (key.font_id, key.glyph_id);
+        let used = self
+            .foreground_uses
+            .get(&glyph)
+            .copied()
+            .unwrap_or_else(|| {
+                let used = survey();
+                self.foreground_uses.insert(glyph, used);
+                used
+            });
+        RasterKey {
+            foreground: used.settle(foreground),
+            ..*key
+        }
     }
 
     fn resolve_with(
@@ -170,11 +199,13 @@ impl GlyphResolver {
         mut rasterize: impl FnMut(&mut Rasterizer, &RasterKey) -> Option<GlyphImage>,
     ) -> Result<GlyphSlot, ResidencyError> {
         let glyph = self.key(key);
-        let faces = &self.faces;
-        let rasterizer = &mut self.rasterizer;
         let mut source = |requested: &GlyphKey| {
-            raster_of(faces, requested)
-                .and_then(|raster| rasterize(rasterizer, &raster))
+            let raster = RasterKey {
+                size_bits: (requested.size_sixty_fourths as f32 / SIZE_STEPS).to_bits(),
+                subpixel: requested.subpixel,
+                ..*key
+            };
+            rasterize(&mut self.rasterizer, &raster)
                 .filter(|image| !image.bitmap().is_empty())
                 .map(into_raster)
         };
@@ -189,10 +220,13 @@ impl GlyphResolver {
         origin: [f32; 2],
         style: RunStyle,
     ) -> Result<TextDraw, ResidencyError> {
+        let foreground = Srgba8(style.color.to_srgb8());
         let mut draw = TextDraw::default();
         for line in &laid.lines {
             for glyph in &line.glyphs {
-                let placement = place_glyph(glyph, origin[0], origin[1] + line.baseline_y, true);
+                let mut placement =
+                    place_glyph(glyph, origin[0], origin[1] + line.baseline_y, true);
+                placement.key.foreground = foreground;
                 let pen = [placement.x, placement.y];
                 match self.resolve(residency, fonts, &placement.key)? {
                     GlyphSlot::Mask(Slot::Resident(resident))

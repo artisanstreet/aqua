@@ -28,3 +28,7 @@ aqua-fonts-system = { path = "../aqua-fonts-system", features = ["testing"] }
 [[test]]
 name = "system_fonts"
 harness = false
+
+[[test]]
+name = "color_layers"
+path = "tests/raster/color_layers.rs"

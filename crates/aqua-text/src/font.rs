@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fallback::{Coverage, FallbackIndex};
 use crate::optical::{self, OpticalSize};
+use crate::raster::{ForegroundUse, RasterKey};
 use crate::shape_cache::{ShapeCache, ShapeCacheStats};
 use crate::style::{FontFamily, FontSlant, FontStretch, TextStyle};
 
@@ -960,6 +961,19 @@ impl FontManager {
     pub fn entry(&mut self, id: ID, style: &TextStyle) -> Option<Arc<FontEntry>> {
         let optical = self.optical_size(id, style.size_px);
         self.entry_for(id, style.weight.0, style.stretch, style.slant, optical)
+    }
+
+    pub(crate) fn foreground_use(&mut self, key: &RasterKey) -> ForegroundUse {
+        self.entry_with(
+            key.font_id,
+            key.weight,
+            key.stretch,
+            key.synthetic_italic,
+            key.optical,
+        )
+        .filter(|entry| entry.has_color())
+        .and_then(|entry| entry.with_font(|font| ForegroundUse::of(font, &entry, key.glyph_id)))
+        .unwrap_or(ForegroundUse::Ignored)
     }
 
     pub fn primary(&mut self, style: &TextStyle) -> Option<Arc<FontEntry>> {

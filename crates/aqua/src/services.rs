@@ -8,16 +8,6 @@ use aqua_core::{Reading, Srgba8};
 use aqua_protocol::prefs::SystemColors;
 use aqua_protocol::{DialogKind, DialogOutcome, DialogSpec, RequestId, WindowMaterial};
 use aqua_reactive::{ReadSignal, Scope as ReactiveScope, Stored, WriteSignal};
-#[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-use aqua_shell::notifications::AppIdentity;
-use aqua_shell::notifications::{Notification, NotificationError};
-
-#[cfg(target_vendor = "apple")]
-use crate::native::platform::shell::notifications::NotificationCenter;
-#[cfg(target_os = "linux")]
-use aqua_portal::notifications::NotificationCenter;
-#[cfg(windows)]
-use aqua_shell_win32::notifications::NotificationCenter;
 
 use crate::native::platform::shell;
 use crate::{Appearance, ResolvedConfig};
@@ -25,9 +15,11 @@ use crate::{Appearance, ResolvedConfig};
 mod clipboard;
 mod dialogs;
 mod drops;
+mod notifications;
 
 pub use dialogs::{PickedFile, PickedFolder, SaveOutcome};
 pub use drops::{DropService, Dropped};
+pub use notifications::NotificationService;
 
 pub use clipboard::{ClipboardContents, ClipboardFailure, ClipboardOperation, ClipboardService};
 
@@ -227,50 +219,10 @@ pub struct Platform {
     set_reduce_motion: WriteSignal<bool>,
     set_reduce_transparency: WriteSignal<bool>,
     set_text_scale: WriteSignal<aqua_protocol::prefs::TextScale>,
-    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-    notifications: Stored<Notifications>,
+    notifications: NotificationService,
     requests: Stored<Rc<RefCell<Requests>>>,
     clipboard: ClipboardService,
     drops: DropService,
-}
-
-#[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-pub struct Notifications {
-    identity: Result<AppIdentity, NotificationError>,
-    center: Option<NotificationCenter>,
-}
-
-#[derive(Clone, Copy)]
-#[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-pub struct NotificationService(Stored<Notifications>);
-
-#[derive(Clone, Copy)]
-#[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
-pub struct NotificationService;
-
-impl NotificationService {
-    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-    pub fn send(self, notification: Notification) -> Result<(), NotificationError> {
-        self.0.update(|state| {
-            if state.center.is_none() {
-                let identity = state.identity.clone()?;
-                state.center = Some(NotificationCenter::new(
-                    identity,
-                    std::sync::Arc::new(|_| {}),
-                )?);
-            }
-            state
-                .center
-                .as_mut()
-                .expect("invariant: the notification center was initialized")
-                .show(notification)
-        })
-    }
-
-    #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
-    pub fn send(self, _notification: Notification) -> Result<(), NotificationError> {
-        Err(NotificationError::Unsupported)
-    }
 }
 
 pub struct FileDialog(DialogSpec);
@@ -372,13 +324,8 @@ impl Platform {
     pub fn clipboard(self) -> ClipboardService {
         self.clipboard
     }
-    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
     pub fn notifications(self) -> NotificationService {
-        NotificationService(self.notifications)
-    }
-    #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
-    pub fn notifications(self) -> NotificationService {
-        NotificationService
+        self.notifications
     }
     pub fn drops(self) -> DropService {
         self.drops
@@ -396,6 +343,7 @@ impl Platform {
         target?.execute()
     }
     pub(crate) fn bind(self, sender: crate::mailbox::Sender<()>) {
+        self.notifications.bind(sender.clone());
         self.requests.get().borrow_mut().wake = Some(sender);
     }
     pub(crate) fn dispatch(self, ctx: &mut crate::AppCtx, id: aqua_protocol::AquaWindowId) {
@@ -413,6 +361,7 @@ impl Platform {
                 None => break,
             }
         }
+        self.notifications.dispatch();
     }
     pub(crate) fn finish(self, id: RequestId, outcome: &DialogOutcome) -> bool {
         let callback = self.requests.get().borrow_mut().active.remove(&id);
@@ -472,13 +421,6 @@ pub(crate) fn install(
     let requests = Rc::new(RefCell::new(Requests::default()));
     let settle = Settle(Rc::downgrade(&requests));
     let requests = scope.stored(requests);
-    #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-    let identity = config
-        .runtime
-        .app_id
-        .as_ref()
-        .ok_or(NotificationError::InvalidIdentity)
-        .and_then(|id| AppIdentity::new(id.as_str(), &config.runtime.window.title));
     let platform = Platform {
         preferences: Preferences {
             appearance,
@@ -498,11 +440,10 @@ pub(crate) fn install(
         set_reduce_motion,
         set_reduce_transparency,
         set_text_scale,
-        #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
-        notifications: scope.stored(Notifications {
-            identity,
-            center: None,
-        }),
+        notifications: NotificationService {
+            center: scope.stored(notifications::system::Center::new(config)),
+            responses: scope.stored(Rc::new(RefCell::new(notifications::Responses::new()))),
+        },
         requests,
         clipboard: ClipboardService {
             settle: scope.stored(settle.clone()),

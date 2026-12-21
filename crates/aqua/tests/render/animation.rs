@@ -524,3 +524,49 @@ fn a_pulse_may_cross_zero_opacity_and_keep_running() {
     assert!(trough.pulsing);
     assert!(alpha_at(&mut lowering, &scene, 1.6) > 0.99);
 }
+
+#[test]
+fn a_rotated_pulse_checks_the_clip_and_viewport_in_screen_coordinates() {
+    let breathing = |x, y, outer_clip, inner_clip| {
+        let mut items = Vec::new();
+        if outer_clip {
+            items.push(clip_far());
+        }
+        items.push(DisplayItem::PushTransform(aqua_core::Transform2D {
+            a: 0.0,
+            b: 1.0,
+            c: -1.0,
+            d: 0.0,
+            tx: x,
+            ty: 0.0,
+        }));
+        if inner_clip {
+            items.push(DisplayItem::PushClip {
+                bounds: Rect {
+                    x: 8.0,
+                    y: y - 2.0,
+                    w: 24.0,
+                    h: 24.0,
+                },
+                radius: 3.0,
+            });
+        }
+        items.extend([
+            pulse(1600, 0.4),
+            quad_at(10.0, y),
+            DisplayItem::PopQuadPulse,
+        ]);
+        if inner_clip {
+            items.push(DisplayItem::PopClip);
+        }
+        items.push(DisplayItem::PopTransform);
+        if outer_clip {
+            items.push(DisplayItem::PopClip);
+        }
+        report_of(&scene_of(items)).pulsing
+    };
+    assert!(breathing(80.0, 10.0, false, false));
+    assert!(breathing(500.0, 420.0, false, true));
+    assert!(!breathing(500.0, 10.0, false, false));
+    assert!(!breathing(80.0, 10.0, true, false));
+}

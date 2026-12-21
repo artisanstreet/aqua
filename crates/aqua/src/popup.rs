@@ -119,7 +119,7 @@ impl Popups {
                 ExternalUpdate::ReducedMotion(_) => {}
                 #[cfg(windows)]
                 ExternalUpdate::MonitorChanged => {}
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "macos"))]
                 ExternalUpdate::DesktopText(_) => {}
             }
             popup.link.external(update.clone());

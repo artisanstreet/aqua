@@ -136,16 +136,38 @@ define_class!(
             callback_done();
         }
 
+        #[unsafe(method(windowWillEnterFullScreen:))]
+        fn will_enter_full_screen(&self, _notification: &NSNotification) {
+            crate::window::fullscreen_moving(self.id(), true);
+        }
+
+        #[unsafe(method(windowWillExitFullScreen:))]
+        fn will_exit_full_screen(&self, _notification: &NSNotification) {
+            crate::window::fullscreen_moving(self.id(), false);
+        }
+
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn did_enter_full_screen(&self, _notification: &NSNotification) {
-            crate::window::report_maximized(self.id());
+            crate::window::fullscreen_settled(self.id());
+            callback_done();
+        }
+
+        #[unsafe(method(windowDidFailToEnterFullScreen:))]
+        fn did_fail_to_enter_full_screen(&self, _window: &NSWindow) {
+            crate::window::fullscreen_settled(self.id());
             callback_done();
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
         fn did_exit_full_screen(&self, _notification: &NSNotification) {
-            crate::window::report_maximized(self.id());
+            crate::window::fullscreen_settled(self.id());
             crate::chrome::place_buttons(self.id());
+            callback_done();
+        }
+
+        #[unsafe(method(windowDidFailToExitFullScreen:))]
+        fn did_fail_to_exit_full_screen(&self, _window: &NSWindow) {
+            crate::window::fullscreen_settled(self.id());
             callback_done();
         }
 

@@ -1,6 +1,7 @@
 mod activity;
 mod chrome;
 mod drop;
+mod fullscreen;
 mod gesture;
 mod keys;
 mod pen;

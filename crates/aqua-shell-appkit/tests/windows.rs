@@ -52,6 +52,18 @@ mod cases {
             "links_opened_before_and_after_the_first_window_all_arrive_in_order",
             links,
         ),
+        case(
+            "asking_for_full_screen_reports_fullscreen_rather_than_maximized",
+            fullscreen,
+        ),
+        case(
+            "an_always_on_top_window_stays_above_a_window_brought_forward",
+            always_on_top,
+        ),
+        case(
+            "a_window_that_cannot_close_ignores_its_close_button",
+            not_closable,
+        ),
     ];
 
     const LIMIT: Duration = Duration::from_secs(20);
@@ -393,5 +405,109 @@ mod cases {
                 "aqua-test://last"
             ]
         );
+    }
+
+    fn fullscreen() {
+        if !support::appkit() {
+            return;
+        }
+        let hidden = Window::create(&aqua_shell_appkit::WindowOptions {
+            visible: false,
+            ..support::options("hidden", (200.0, 200.0))
+        })
+        .expect("window");
+        assert_eq!(
+            hidden.set_fullscreen(true),
+            Err(aqua_shell_appkit::Unsupported::HiddenFullscreen)
+        );
+        let window = Window::create(&support::options("full", (320.0, 240.0))).expect("window");
+        let log = script(
+            LIMIT,
+            vec![
+                stage("activate", testing::activate, |cx| cx.focused()),
+                stage(
+                    "enter",
+                    move || {
+                        window
+                            .set_fullscreen(true)
+                            .expect("a shown window goes full screen")
+                    },
+                    |cx| cx.saw(|event| *event == ShellEvent::Fullscreen(true)),
+                ),
+                stage(
+                    "leave",
+                    move || window.set_fullscreen(false).expect("it leaves full screen"),
+                    |cx| cx.saw(|event| *event == ShellEvent::Fullscreen(false)),
+                ),
+            ],
+        );
+        assert!(
+            !events_of(&log, window.id()).contains(&ShellEvent::Maximized(true)),
+            "full screen is not reported as maximized"
+        );
+    }
+
+    fn always_on_top() {
+        if !support::appkit() {
+            return;
+        }
+        let pinned = Window::create(&support::options("pinned", (320.0, 240.0))).expect("window");
+        let other = Window::create(&support::options("other", (420.0, 300.0))).expect("window");
+        let numbers = [pinned, other].map(|window| testing::window_number(window).expect("number"));
+        let order = move || {
+            testing::screen::front_to_back(std::process::id())
+                .into_iter()
+                .filter(|number| numbers.contains(number))
+                .collect::<Vec<_>>()
+        };
+        script(
+            LIMIT,
+            vec![
+                stage("activate", testing::activate, |cx| cx.focused()),
+                stage(
+                    "pin and raise the other",
+                    move || {
+                        pinned.set_topmost(true);
+                        let _ = other.activate();
+                    },
+                    move |_| order() == numbers,
+                ),
+            ],
+        );
+        assert!(pinned.is_topmost());
+    }
+
+    fn not_closable() {
+        if !support::appkit() {
+            return;
+        }
+        let window = Window::create(&support::options("stuck", (320.0, 240.0))).expect("window");
+        window.set_closable(false);
+        let log = script(
+            LIMIT,
+            vec![
+                stage(
+                    "shown",
+                    || {},
+                    |cx| cx.saw(|event| *event == ShellEvent::Covered(false)),
+                ),
+                stage(
+                    "click close",
+                    move || testing::click_caption_button(window, Caption::Close),
+                    |_| true,
+                ),
+                stage("restore", move || window.set_closable(true), |_| true),
+                stage(
+                    "click close again",
+                    move || testing::click_caption_button(window, Caption::Close),
+                    |cx| cx.saw(|event| *event == ShellEvent::CloseRequested),
+                ),
+            ],
+        );
+        let asked = events_of(&log, window.id())
+            .iter()
+            .filter(|event| **event == ShellEvent::CloseRequested)
+            .count();
+        assert_eq!(asked, 1, "only the closable window asked to close");
     }
 }

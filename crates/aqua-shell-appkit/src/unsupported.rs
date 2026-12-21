@@ -4,6 +4,7 @@ pub enum Unsupported {
     FullscreenSize,
     Minimize,
     Maximize,
+    HiddenFullscreen,
 }
 
 impl Unsupported {
@@ -15,6 +16,7 @@ impl Unsupported {
             Unsupported::FullscreenSize => "size of a full-screen window",
             Unsupported::Minimize => "minimizing a window that is not minimizable",
             Unsupported::Maximize => "zooming a window that is not maximizable",
+            Unsupported::HiddenFullscreen => "full screen for a window that is not shown",
         }
     }
 }

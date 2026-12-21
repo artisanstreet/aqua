@@ -8,6 +8,18 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
 }
 
 #[test]
+fn damage_covers_fractional_pixels_and_stays_inside_the_canvas() {
+    let extent = Extent::new(800, 600);
+    let changes = [rect(-2.75, 16.5, 4.25, 9.5), rect(31.5, 596.75, 2.75, 8.0)];
+    assert_eq!(
+        extent.damage_bounds(&changes),
+        Some(rect(0.0, 16.0, 35.0, 584.0))
+    );
+    assert_eq!(extent.damage_bounds(&[rect(800.0, 5.5, 7.0, 1.0)]), None);
+    assert_eq!(extent.damage_bounds(&[]), None);
+}
+
+#[test]
 fn repaint_closes_over_chained_backdrop_sources() {
     let extent = Extent {
         width: 800,

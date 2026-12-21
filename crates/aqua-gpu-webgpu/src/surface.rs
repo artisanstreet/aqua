@@ -48,7 +48,7 @@ impl Repaint {
             (Paint::Damaged(damage), Retained::Current) => {
                 match damage.iter().copied().reduce(Rect::union) {
                     None => Self::Nothing,
-                    Some(bounds) => match snap(plan.repaint_bounds(bounds), plan.extent) {
+                    Some(bounds) => match plan.extent.pixel_region(plan.repaint_bounds(bounds)) {
                         Some(region) if region == full(plan.extent) => Self::Everything,
                         Some(region) => Self::Region(region),
                         None => Self::Nothing,
@@ -67,30 +67,12 @@ impl Repaint {
 }
 
 pub fn bounds(damage: &[Rect], retained: Retained, extent: Extent) -> Option<Rect> {
-    let region = match retained {
-        Retained::Stale => Some(full(extent)),
-        Retained::Current => damage
-            .iter()
-            .copied()
-            .reduce(Rect::union)
-            .and_then(|bounds| snap(bounds, extent)),
-    };
-    region.map(|[x, y, width, height]| Rect {
-        x: x as f32,
-        y: y as f32,
-        w: width as f32,
-        h: height as f32,
-    })
+    match retained {
+        Retained::Stale => Some(extent.bounds()),
+        Retained::Current => extent.damage_bounds(damage),
+    }
 }
 
 fn full(extent: Extent) -> [u32; 4] {
     [0, 0, extent.width, extent.height]
-}
-
-fn snap(bounds: Rect, extent: Extent) -> Option<[u32; 4]> {
-    let left = (bounds.x.floor().max(0.0) as u32).min(extent.width);
-    let top = (bounds.y.floor().max(0.0) as u32).min(extent.height);
-    let right = (bounds.right().ceil().max(0.0) as u32).min(extent.width);
-    let bottom = (bounds.bottom().ceil().max(0.0) as u32).min(extent.height);
-    (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
 }

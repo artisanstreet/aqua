@@ -33,6 +33,25 @@ impl Extent {
         }
     }
 
+    pub fn pixel_region(self, bounds: Rect) -> Option<[u32; 4]> {
+        let left = (bounds.x.floor().max(0.0) as u32).min(self.width);
+        let top = (bounds.y.floor().max(0.0) as u32).min(self.height);
+        let right = (bounds.right().ceil().max(0.0) as u32).min(self.width);
+        let bottom = (bounds.bottom().ceil().max(0.0) as u32).min(self.height);
+        (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
+    }
+
+    pub fn damage_bounds(self, damage: &[Rect]) -> Option<Rect> {
+        let bounds = damage.iter().copied().reduce(Rect::union)?;
+        let [x, y, width, height] = self.pixel_region(bounds)?;
+        Some(Rect {
+            x: x as f32,
+            y: y as f32,
+            w: width as f32,
+            h: height as f32,
+        })
+    }
+
     pub fn half(self) -> Extent {
         Extent {
             width: self.width.div_ceil(2).max(1),

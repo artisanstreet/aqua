@@ -103,6 +103,11 @@ impl GlyphResolver {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn take_native_error(&mut self) -> Option<crate::raster::NativeRasterError> {
+        self.rasterizer.take_native_error()
+    }
+
     pub fn blend(&self) -> Option<crate::raster::TextBlend> {
         self.rasterizer.blend()
     }

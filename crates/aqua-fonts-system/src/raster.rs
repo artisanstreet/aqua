@@ -422,7 +422,7 @@ mod platform {
     use std::collections::HashMap;
     use std::ffi::{c_char, c_int, c_long, c_uchar, c_uint, c_ulong, c_void};
 
-    use libloading::{Library, Symbol};
+    use libloading::Library;
 
     use super::{
         DesktopText, Hinting, Ink, LcdFilter, NativeBitmap, NativeGlyph, NativeRasterRequest,
@@ -433,6 +433,7 @@ mod platform {
     type FtLibrary = *mut c_void;
     type FtFace = *mut c_void;
 
+    const FT_FACE_FLAG_MULTIPLE_MASTERS: c_long = 1 << 8;
     const FT_LOAD_DEFAULT: i32 = 0;
     const FT_LOAD_NO_HINTING: i32 = 1 << 1;
     const FT_LOAD_TARGET_LIGHT: i32 = 1 << 16;
@@ -620,72 +621,85 @@ mod platform {
         set_lcd_filter: unsafe extern "C" fn(FtLibrary, c_int) -> FtError,
     }
 
+    const LIBRARY: &str = "libfreetype.so.6";
+
+    #[derive(Debug, thiserror::Error)]
+    pub enum NativeRasterError {
+        #[error("{LIBRARY} could not be loaded: {0}")]
+        Library(#[source] libloading::Error),
+        #[error("{LIBRARY} has no {symbol}: {source}")]
+        Symbol {
+            symbol: &'static str,
+            #[source]
+            source: libloading::Error,
+        },
+        #[error("FT_Init_FreeType failed with code {code}")]
+        Initialize { code: FtError },
+        #[error("could not resolve the desktop font settings: {0}")]
+        Settings(#[source] crate::FontconfigError),
+        #[error("FT_Library_SetLcdFilter failed for {filter:?} with code {code}")]
+        Filter { filter: LcdFilter, code: FtError },
+        #[error("FT_New_Memory_Face failed for face {index} with code {code}")]
+        Face { index: u32, code: FtError },
+        #[error("FT_Get_MM_Var failed for face {index} with code {code}")]
+        Axes { index: u32, code: FtError },
+        #[error("FT_Set_Var_Design_Coordinates failed for face {index} with code {code}")]
+        Variations { index: u32, code: FtError },
+        #[error("FT_Set_Char_Size failed for face {index} at {size_px}px with code {code}")]
+        Size {
+            index: u32,
+            size_px: f32,
+            code: FtError,
+        },
+        #[error("FT_Load_Glyph failed for face {index}, glyph {glyph} with code {code}")]
+        LoadGlyph {
+            index: u32,
+            glyph: u16,
+            code: FtError,
+        },
+        #[error("FT_Render_Glyph failed for face {index}, glyph {glyph} with code {code}")]
+        RenderGlyph {
+            index: u32,
+            glyph: u16,
+            code: FtError,
+        },
+    }
+
+    fn symbol<T: Copy>(lib: &Library, name: &'static str) -> Result<T, NativeRasterError> {
+        unsafe { lib.get::<T>(name.as_bytes()) }
+            .map(|symbol| *symbol)
+            .map_err(|source| NativeRasterError::Symbol {
+                symbol: name,
+                source,
+            })
+    }
+
     impl FtApi {
-        fn load() -> Option<Self> {
-            unsafe {
-                let lib = Library::new("libfreetype.so.6").ok()?;
-                let init: Symbol<unsafe extern "C" fn(*mut FtLibrary) -> FtError> =
-                    lib.get(b"FT_Init_FreeType\0").ok()?;
-                let done: Symbol<unsafe extern "C" fn(FtLibrary) -> FtError> =
-                    lib.get(b"FT_Done_FreeType\0").ok()?;
-                let new_memory_face: Symbol<
-                    unsafe extern "C" fn(
-                        FtLibrary,
-                        *const u8,
-                        c_long,
-                        c_long,
-                        *mut FtFace,
-                    ) -> FtError,
-                > = lib.get(b"FT_New_Memory_Face\0").ok()?;
-                let done_face: Symbol<unsafe extern "C" fn(FtFace) -> FtError> =
-                    lib.get(b"FT_Done_Face\0").ok()?;
-                let set_char_size: Symbol<
-                    unsafe extern "C" fn(FtFace, c_long, c_long, c_uint, c_uint) -> FtError,
-                > = lib.get(b"FT_Set_Char_Size\0").ok()?;
-                let load_glyph: Symbol<unsafe extern "C" fn(FtFace, c_uint, i32) -> FtError> =
-                    lib.get(b"FT_Load_Glyph\0").ok()?;
-                let render_glyph: Symbol<
-                    unsafe extern "C" fn(*mut FtGlyphSlotRec, u32) -> FtError,
-                > = lib.get(b"FT_Render_Glyph\0").ok()?;
-                let (
-                    init,
-                    done,
-                    new_memory_face,
-                    done_face,
-                    set_char_size,
-                    load_glyph,
-                    render_glyph,
-                ) = (
-                    *init,
-                    *done,
-                    *new_memory_face,
-                    *done_face,
-                    *set_char_size,
-                    *load_glyph,
-                    *render_glyph,
-                );
-                let set_transform = *lib.get(b"FT_Set_Transform\0").ok()?;
-                let get_mm_var = *lib.get(b"FT_Get_MM_Var\0").ok()?;
-                let done_mm_var = *lib.get(b"FT_Done_MM_Var\0").ok()?;
-                let set_var_design_coordinates =
-                    *lib.get(b"FT_Set_Var_Design_Coordinates\0").ok()?;
-                let set_lcd_filter = *lib.get(b"FT_Library_SetLcdFilter\0").ok()?;
-                Some(Self {
-                    set_lcd_filter,
-                    set_transform,
-                    get_mm_var,
-                    done_mm_var,
-                    set_var_design_coordinates,
-                    _lib: lib,
-                    init,
-                    done,
-                    new_memory_face,
-                    done_face,
-                    set_char_size,
-                    load_glyph,
-                    render_glyph,
-                })
-            }
+        fn load() -> Result<Self, NativeRasterError> {
+            let lib = unsafe { Library::new(LIBRARY) }.map_err(NativeRasterError::Library)?;
+            Ok(Self {
+                init: symbol(&lib, "FT_Init_FreeType")?,
+                done: symbol(&lib, "FT_Done_FreeType")?,
+                new_memory_face: symbol(&lib, "FT_New_Memory_Face")?,
+                done_face: symbol(&lib, "FT_Done_Face")?,
+                set_char_size: symbol(&lib, "FT_Set_Char_Size")?,
+                set_transform: symbol(&lib, "FT_Set_Transform")?,
+                load_glyph: symbol(&lib, "FT_Load_Glyph")?,
+                render_glyph: symbol(&lib, "FT_Render_Glyph")?,
+                get_mm_var: symbol(&lib, "FT_Get_MM_Var")?,
+                done_mm_var: symbol(&lib, "FT_Done_MM_Var")?,
+                set_var_design_coordinates: symbol(&lib, "FT_Set_Var_Design_Coordinates")?,
+                set_lcd_filter: symbol(&lib, "FT_Library_SetLcdFilter")?,
+                _lib: lib,
+            })
+        }
+
+        fn release(&self, face: FtFace, index: u32) {
+            assert_eq!(
+                unsafe { (self.done_face)(face) },
+                0,
+                "invariant: FreeType owns face {index} until it is released"
+            );
         }
     }
 
@@ -704,15 +718,15 @@ mod platform {
         if bmp.buffer.is_null() || bmp.rows == 0 || bmp.width == 0 {
             return None;
         }
-        let rows = usize::try_from(bmp.rows).ok()?;
-        let width = usize::try_from(bmp.width).ok()?;
+        let rows = bmp.rows as usize;
+        let width = bmp.width as usize;
         let row_bytes = match bmp.pixel_mode {
             FT_PIXEL_MODE_MONO => width.div_ceil(8),
             FT_PIXEL_MODE_GRAY => width,
             FT_PIXEL_MODE_LCD if bmp.width.is_multiple_of(3) => width,
             _ => return None,
         };
-        let abs_pitch = usize::try_from(bmp.pitch.unsigned_abs()).ok()?;
+        let abs_pitch = bmp.pitch.unsigned_abs() as usize;
         if row_bytes == 0 || row_bytes > abs_pitch {
             return None;
         }
@@ -770,16 +784,20 @@ mod platform {
     }
 
     impl Impl {
-        pub fn new() -> Option<Self> {
+        pub fn new() -> Result<(Self, Option<NativeRasterError>), NativeRasterError> {
             let api = FtApi::load()?;
             let mut library: FtLibrary = std::ptr::null_mut();
-            if unsafe { (api.init)(&mut library) } != 0 || library.is_null() {
-                return None;
+            let code = unsafe { (api.init)(&mut library) };
+            if code != 0 || library.is_null() {
+                return Err(NativeRasterError::Initialize { code });
             }
-            let configured = crate::fontconfig::text_settings().unwrap_or_else(|error| {
-                eprintln!("aqua: text settings fall back to defaults: {error}");
-                TextSettings::default()
-            });
+            let (configured, error) = match crate::fontconfig::text_settings() {
+                Ok(settings) => (settings, None),
+                Err(error) => (
+                    TextSettings::default(),
+                    Some(NativeRasterError::Settings(error)),
+                ),
+            };
             let rasterizer = Self {
                 api,
                 library,
@@ -787,8 +805,11 @@ mod platform {
                 configured,
                 settings: configured,
             };
-            rasterizer.apply_lcd_filter();
-            Some(rasterizer)
+            let filter = configured.lcd_filter;
+            match unsafe { (rasterizer.api.set_lcd_filter)(library, lcd_filter(filter)) } {
+                0 | FT_ERR_UNIMPLEMENTED_FEATURE => Ok((rasterizer, error)),
+                code => Err(NativeRasterError::Filter { filter, code }),
+            }
         }
 
         pub fn blend(&self) -> TextBlend {
@@ -799,62 +820,74 @@ mod platform {
             let settings = self.configured.on_desktop(desktop);
             let changed = settings != self.settings;
             self.settings = settings;
-            self.apply_lcd_filter();
             changed
-        }
-
-        fn apply_lcd_filter(&self) {
-            let filter = lcd_filter(self.settings.lcd_filter);
-            match unsafe { (self.api.set_lcd_filter)(self.library, filter) } {
-                0 | FT_ERR_UNIMPLEMENTED_FEATURE => {}
-                error => eprintln!("aqua: FreeType refused LCD filter {filter}: error {error}"),
-            }
         }
 
         pub fn ink(&self, _luminance: f32) -> Ink {
             Ink::Any
         }
 
-        fn face(&mut self, bytes: &crate::FaceBytes) -> Option<FtFace> {
+        fn face(&mut self, bytes: &crate::FaceBytes) -> Result<&LoadedFace, NativeRasterError> {
+            use std::collections::hash_map::Entry;
+
             let data = bytes.bytes();
-            let face_index = bytes.index();
-            let key = (data.as_ptr() as usize, face_index);
-            if let Some(loaded) = self.faces.get(&key) {
-                return Some(loaded.face);
-            }
+            let index = bytes.index();
+            let key = (data.as_ptr() as usize, index);
+            let entry = match self.faces.entry(key) {
+                Entry::Occupied(entry) => return Ok(entry.into_mut()),
+                Entry::Vacant(entry) => entry,
+            };
             let mut face: FtFace = std::ptr::null_mut();
-            let err = unsafe {
+            let code = unsafe {
                 (self.api.new_memory_face)(
                     self.library,
                     data.as_ptr(),
                     data.len() as c_long,
-                    face_index as c_long,
+                    index as c_long,
                     &mut face,
                 )
             };
-            if err != 0 || face.is_null() {
-                return None;
+            if code != 0 || face.is_null() {
+                return Err(NativeRasterError::Face { index, code });
             }
-            let axes = self.axes(face);
-            self.faces.insert(
-                key,
-                LoadedFace {
-                    face,
-                    axes,
-                    _owner: bytes.clone(),
-                },
-            );
-            Some(face)
+            let axes = match Self::axes(&self.api, self.library, face, index) {
+                Ok(axes) => axes,
+                Err(error) => {
+                    self.api.release(face, index);
+                    return Err(error);
+                }
+            };
+            Ok(entry.insert(LoadedFace {
+                face,
+                axes,
+                _owner: bytes.clone(),
+            }))
         }
 
-        fn axes(&self, face: FtFace) -> Vec<([u8; 4], c_long)> {
-            let mut master: *mut FtMmVar = std::ptr::null_mut();
-            if unsafe { (self.api.get_mm_var)(face, &mut master) } != 0 || master.is_null() {
-                return Vec::new();
+        fn axes(
+            api: &FtApi,
+            library: FtLibrary,
+            face: FtFace,
+            index: u32,
+        ) -> Result<Vec<([u8; 4], c_long)>, NativeRasterError> {
+            let flags = unsafe { (*(face as *const FtFaceRecPrefix)).face_flags };
+            if flags & FT_FACE_FLAG_MULTIPLE_MASTERS == 0 {
+                return Ok(Vec::new());
             }
-            let axes = unsafe {
-                let record = &*master;
-                std::slice::from_raw_parts(record.axis, record.num_axis as usize)
+            let mut master: *mut FtMmVar = std::ptr::null_mut();
+            let code = unsafe { (api.get_mm_var)(face, &mut master) };
+            if code != 0 || master.is_null() {
+                return Err(NativeRasterError::Axes { index, code });
+            }
+            let record = unsafe { &*master };
+            let axes = if record.num_axis == 0 {
+                Vec::new()
+            } else {
+                assert!(
+                    !record.axis.is_null(),
+                    "invariant: face {index} has a descriptor for each FreeType axis"
+                );
+                unsafe { std::slice::from_raw_parts(record.axis, record.num_axis as usize) }
                     .iter()
                     .map(|axis| {
                         let tag = u32::try_from(axis.tag)
@@ -863,17 +896,23 @@ mod platform {
                     })
                     .collect()
             };
-            unsafe {
-                (self.api.done_mm_var)(self.library, master);
-            }
-            axes
+            assert_eq!(
+                unsafe { (api.done_mm_var)(library, master) },
+                0,
+                "invariant: the FreeType library owns the axis descriptors of face {index}"
+            );
+            Ok(axes)
         }
 
-        fn vary(&self, bytes: &crate::FaceBytes, variations: &[Variation]) -> Option<()> {
-            let key = (bytes.bytes().as_ptr() as usize, bytes.index());
-            let loaded = self.faces.get(&key)?;
+        fn varied_face(
+            &mut self,
+            bytes: &crate::FaceBytes,
+            variations: &[Variation],
+        ) -> Result<FtFace, NativeRasterError> {
+            let loaded = self.face(bytes)?;
+            let face = loaded.face;
             if loaded.axes.is_empty() {
-                return Some(());
+                return Ok(face);
             }
             let coords: Vec<c_long> = loaded
                 .axes
@@ -887,21 +926,32 @@ mod platform {
                         })
                 })
                 .collect();
-            let count = c_uint::try_from(coords.len()).ok()?;
-            match unsafe {
-                (self.api.set_var_design_coordinates)(loaded.face, count, coords.as_ptr())
-            } {
-                0 => Some(()),
-                _ => None,
+            let count = c_uint::try_from(coords.len())
+                .expect("invariant: the axis count came from a FreeType unsigned integer");
+            match unsafe { (self.api.set_var_design_coordinates)(face, count, coords.as_ptr()) } {
+                0 => Ok(face),
+                code => Err(NativeRasterError::Variations {
+                    index: bytes.index(),
+                    code,
+                }),
             }
         }
 
-        pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
-            let face = self.face(req.face)?;
-            self.vary(req.face, req.variations)?;
+        pub fn rasterize(
+            &mut self,
+            req: &NativeRasterRequest<'_>,
+        ) -> Result<Option<NativeGlyph>, NativeRasterError> {
+            let face = self.varied_face(req.face, req.variations)?;
+            let index = req.face.index();
+            let glyph = req.glyph_id;
             let size_26_6 = (req.size_px * 64.0).round() as c_long;
-            if unsafe { (self.api.set_char_size)(face, 0, size_26_6, 72, 72) } != 0 {
-                return None;
+            let code = unsafe { (self.api.set_char_size)(face, 0, size_26_6, 72, 72) };
+            if code != 0 {
+                return Err(NativeRasterError::Size {
+                    index,
+                    size_px: req.size_px,
+                    code,
+                });
             }
             let offset = FtVector {
                 x: (req.subpixel_x * 64.0).round() as c_long,
@@ -911,17 +961,20 @@ mod platform {
                 (self.api.set_transform)(face, std::ptr::null(), &offset);
             }
             let mode = mode(self.settings, req.prefer_subpixel);
-            if unsafe { (self.api.load_glyph)(face, c_uint::from(req.glyph_id), mode.load) } != 0 {
-                return None;
+            let code = unsafe { (self.api.load_glyph)(face, c_uint::from(glyph), mode.load) };
+            if code != 0 {
+                return Err(NativeRasterError::LoadGlyph { index, glyph, code });
             }
             let slot = unsafe { (*(face as *const FtFaceRecPrefix)).glyph };
-            if slot.is_null() {
-                return None;
+            assert!(
+                !slot.is_null(),
+                "invariant: successful FT_Load_Glyph on face {index} has a slot for glyph {glyph}"
+            );
+            let code = unsafe { (self.api.render_glyph)(slot, mode.render) };
+            if code != 0 {
+                return Err(NativeRasterError::RenderGlyph { index, glyph, code });
             }
-            if unsafe { (self.api.render_glyph)(slot, mode.render) } != 0 {
-                return None;
-            }
-            unsafe {
+            Ok(unsafe {
                 let slot_ref = &*slot;
                 decode_bitmap(
                     &slot_ref.bitmap,
@@ -929,25 +982,22 @@ mod platform {
                     slot_ref.bitmap_top,
                     mode.channels,
                 )
-            }
+            })
         }
     }
 
     impl Drop for Impl {
         fn drop(&mut self) {
-            for (_, loaded) in self.faces.drain() {
-                unsafe {
-                    let _ = (self.api.done_face)(loaded.face);
-                }
+            for ((_, index), loaded) in self.faces.drain() {
+                self.api.release(loaded.face, index);
             }
-            unsafe {
-                let _ = (self.api.done)(self.library);
-            }
+            assert_eq!(
+                unsafe { (self.api.done)(self.library) },
+                0,
+                "invariant: each initialized FreeType library is released exactly once"
+            );
         }
     }
-
-    #[allow(dead_code)]
-    const _UNUSED: c_ulong = 0;
 
     #[cfg(test)]
     mod tests {
@@ -1079,8 +1129,13 @@ mod platform {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub use platform::NativeRasterError;
+
 pub struct NativeRasterizer {
     inner: Option<platform::Impl>,
+    #[cfg(target_os = "linux")]
+    error: Option<NativeRasterError>,
 }
 
 impl Default for NativeRasterizer {
@@ -1096,10 +1151,30 @@ impl NativeRasterizer {
             .as_mut()
             .is_some_and(|inner| inner.refresh_window(hwnd))
     }
+    #[cfg(not(target_os = "linux"))]
     pub fn new() -> Self {
         Self {
             inner: platform::Impl::new(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn new() -> Self {
+        match platform::Impl::new() {
+            Ok((inner, error)) => Self {
+                inner: Some(inner),
+                error,
+            },
+            Err(error) => Self {
+                inner: None,
+                error: Some(error),
+            },
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_error(&mut self) -> Option<NativeRasterError> {
+        self.error.take()
     }
 
     pub fn blend(&self) -> TextBlend {
@@ -1121,7 +1196,19 @@ impl NativeRasterizer {
             .is_some_and(|inner| inner.follow_desktop(desktop))
     }
 
+    #[cfg(not(target_os = "linux"))]
     pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
         self.inner.as_mut()?.rasterize(req)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
+        match self.inner.as_mut()?.rasterize(req) {
+            Ok(glyph) => glyph,
+            Err(error) => {
+                self.error = Some(error);
+                None
+            }
+        }
     }
 }

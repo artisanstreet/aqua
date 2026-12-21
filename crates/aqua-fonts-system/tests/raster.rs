@@ -529,3 +529,38 @@ fn embedded_gray2_and_gray4_bitmaps_do_not_read_past_pitch() {
     assert_eq!(bmp.data.len(), 64 * 4);
     assert!(bmp.data.iter().all(|&b| b == 0xFF));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn failed_glyph_loads_report_the_face_and_glyph_without_poisoning_the_face() {
+    use aqua_fonts_system::raster::NativeRasterError;
+
+    let mut rasterizer = NativeRasterizer::new();
+    let face = face();
+    let font = FontRef::new(face.bytes()).unwrap();
+    let request = NativeRasterRequest {
+        face: &face,
+        glyph_id: u16::MAX,
+        size_px: SIZE,
+        subpixel_x: 0.0,
+        prefer_subpixel: false,
+        ink: Ink::Any,
+        variations: &[],
+    };
+    assert!(rasterizer.rasterize(&request).is_none());
+    assert!(matches!(
+        rasterizer.take_error(),
+        Some(NativeRasterError::LoadGlyph { index, glyph: u16::MAX, code })
+            if index == face.index() && code != 0
+    ));
+    let valid = |ch: char| NativeRasterRequest {
+        glyph_id: font.charmap().map(ch).unwrap().to_u32().try_into().unwrap(),
+        ..request
+    };
+    assert!(matches!(
+        rasterizer.rasterize(&valid('H')),
+        Some(NativeGlyph::Gray(bitmap)) if bitmap.data.iter().any(|coverage| *coverage > 0)
+    ));
+    assert!(rasterizer.rasterize(&valid(' ')).is_none());
+    assert!(rasterizer.take_error().is_none());
+}

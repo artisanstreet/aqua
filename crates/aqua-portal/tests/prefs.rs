@@ -361,6 +361,26 @@ fn an_override_changes_only_its_own_preference_and_keeps_the_desktop_values() {
 }
 
 #[test]
+fn a_larger_kde_general_font_scales_text() {
+    let Some(larger) = preferences(vec![(
+        KDE,
+        "font",
+        Setting::Text("Noto Sans,13,-1,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+    )]) else {
+        return;
+    };
+    assert_eq!(larger.system().text_scale, TextScale::from_percent(130));
+    let Some(pixel_sized) = preferences(vec![(
+        KDE,
+        "font",
+        Setting::Text("Noto Sans,-1,16,5,400,0,0,0,0,0,0,0,0,0,0,1"),
+    )]) else {
+        return;
+    };
+    assert_eq!(pixel_sized.system().text_scale, TextScale::NORMAL);
+}
+
+#[test]
 fn the_accent_colour_follows_the_portal_and_falls_back_to_kde() {
     let blue = Srgba8::new(61, 174, 233, 255);
     let Some(portal) = preferences(vec![

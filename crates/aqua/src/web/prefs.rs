@@ -63,8 +63,7 @@ pub(crate) fn text_scale_from_root_font_px(css_value: &str) -> TextScale {
     if !px.is_finite() || px <= 0.0 {
         return TextScale::NORMAL;
     }
-    let percent = ((px / 16.0) * 100.0).round().clamp(100.0, 225.0) as u32;
-    TextScale::from_percent(percent)
+    TextScale::from_percent(((px / 16.0) * 100.0).round() as u32)
 }
 
 fn query_text_scale(browser: &Window) -> TextScale {

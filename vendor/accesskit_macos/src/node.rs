@@ -14,6 +14,7 @@ use accesskit::{
     Action, ActionData, ActionRequest, Orientation, Role, TextAlign, TextSelection, Toggled,
 };
 use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree};
+use accesskit_navigation::{Table, container, dimensions, position};
 use objc2::{
     ClassType, DeclaredClass, declare_class, msg_send_id,
     mutability::InteriorMutable,
@@ -1111,6 +1112,10 @@ declare_class!(
         #[method_id(accessibilityRows)]
         fn rows(&self) -> Option<Id<NSArray<PlatformNode>>> {
             self.resolve_with_context(|node, _, context| {
+                if let Some(table) = Table::read(*node) {
+                    return Some(NSArray::from_vec(table.rows.values()
+                        .map(|row| context.get_or_create_platform_node(row.id)).collect()));
+                }
                 let wrapper = NodeWrapper(node);
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
@@ -1127,6 +1132,10 @@ declare_class!(
         #[method_id(accessibilitySelectedRows)]
         fn selected_rows(&self) -> Option<Id<NSArray<PlatformNode>>> {
             self.resolve_with_context(|node, _, context| {
+                if let Some(table) = Table::read(*node) {
+                    return Some(NSArray::from_vec(table.rows.values().filter(|row| row.selected)
+                        .map(|row| context.get_or_create_platform_node(row.id)).collect()));
+                }
                 let wrapper = NodeWrapper(node);
                 if !wrapper.is_container_with_selectable_children() {
                     return None;
@@ -1139,6 +1148,64 @@ declare_class!(
                 Some(NSArray::from_vec(platform_nodes))
             })
             .flatten()
+        }
+
+        #[method(accessibilityRowCount)]
+        fn row_count(&self) -> NSInteger {
+            self.resolve(|node| dimensions(*node).map_or(0, |(rows, _)| rows as NSInteger))
+                .unwrap_or(0)
+        }
+
+        #[method(accessibilityColumnCount)]
+        fn column_count(&self) -> NSInteger {
+            self.resolve(|node| dimensions(*node).map_or(0, |(_, columns)| columns as NSInteger))
+                .unwrap_or(0)
+        }
+
+        #[method(accessibilityIndex)]
+        fn table_index(&self) -> NSInteger {
+            self.resolve(|node| node.data().row_index().map_or(-1, |index| index as NSInteger))
+                .unwrap_or(-1)
+        }
+
+        #[method_id(accessibilityCellForColumn:row:)]
+        fn cell_at(&self, column: NSInteger, row: NSInteger) -> Option<Id<PlatformNode>> {
+            self.resolve_with_context(|node, _, context| {
+                if row < 0 || column < 0 {
+                    return None;
+                }
+                let cell = Table::read(*node)?.cell_at(row as usize, column as usize)?;
+                Some(context.get_or_create_platform_node(cell.id))
+            }).flatten()
+        }
+
+        #[method_id(accessibilityVisibleCells)]
+        fn visible_cells(&self) -> Option<Id<NSArray<PlatformNode>>> {
+            self.resolve_with_context(|node, _, context| {
+                let table = Table::read(*node)?;
+                Some(NSArray::from_vec(table.cells.iter()
+                    .map(|cell| context.get_or_create_platform_node(cell.id)).collect()))
+            }).flatten()
+        }
+
+        #[method(accessibilityRowIndexRange)]
+        fn row_range(&self) -> NSRange {
+            self.cell_range(true)
+        }
+
+        #[method(accessibilityColumnIndexRange)]
+        fn column_range(&self) -> NSRange {
+            self.cell_range(false)
+        }
+
+        #[method_id(accessibilityColumnHeaderUIElements)]
+        fn column_headers(&self) -> Option<Id<NSArray<PlatformNode>>> {
+            self.headers(false)
+        }
+
+        #[method_id(accessibilityRowHeaderUIElements)]
+        fn row_headers(&self) -> Option<Id<NSArray<PlatformNode>>> {
+            self.headers(true)
         }
 
         #[method(accessibilityPerformPick)]
@@ -1310,7 +1377,27 @@ declare_class!(
                     || selector == sel!(accessibilitySelectedRows)
                 {
                     let wrapper = NodeWrapper(node);
-                    return wrapper.is_container_with_selectable_children()
+                    return dimensions(*node).is_some() || wrapper.is_container_with_selectable_children()
+                }
+                if selector == sel!(accessibilityIndex) {
+                    return node.role() == Role::Row && node.data().row_index().is_some() && container(*node).is_some();
+                }
+                if selector == sel!(accessibilityRowCount)
+                    || selector == sel!(accessibilityColumnCount)
+                    || selector == sel!(accessibilityVisibleCells)
+                    || selector == sel!(accessibilityCellForColumn:row:)
+                {
+                    return dimensions(*node).is_some();
+                }
+                if selector == sel!(accessibilityColumnHeaderUIElements)
+                    || selector == sel!(accessibilityRowHeaderUIElements)
+                {
+                    return dimensions(*node).is_some() || position(*node).is_some();
+                }
+                if selector == sel!(accessibilityColumnIndexRange)
+                    || selector == sel!(accessibilityRowIndexRange)
+                {
+                    return position(*node).is_some();
                 }
                 if selector == sel!(setAccessibilitySelected:)
                     || selector == sel!(accessibilityPerformPick)
@@ -1399,6 +1486,53 @@ impl PlatformNode {
         F: FnOnce(&NodeRef) -> T,
     {
         self.resolve_with_context(|node, _, _| f(node))
+    }
+
+    fn cell_range(&self, rows: bool) -> NSRange {
+        self.resolve(|node| {
+            let (row, column) = position(*node)?;
+            let (height, width) = dimensions(container(*node)?)?;
+            let data = node.data();
+            Some(if rows {
+                NSRange::new(row, data.row_span().unwrap_or(1).clamp(1, height - row))
+            } else {
+                NSRange::new(
+                    column,
+                    data.column_span().unwrap_or(1).clamp(1, width - column),
+                )
+            })
+        })
+        .flatten()
+        .unwrap_or_else(|| NSRange::new(0, 0))
+    }
+
+    fn headers(&self, rows: bool) -> Option<Id<NSArray<PlatformNode>>> {
+        self.resolve_with_context(|node, _, context| {
+            let (table, range) = match Table::read(*node) {
+                Some(table) => (table, 0..usize::MAX),
+                None => {
+                    let table = Table::read(container(*node)?)?;
+                    let cell = table.cell(node.id())?;
+                    let range = match rows {
+                        true => cell.row..cell.row + cell.row_span,
+                        false => cell.column..cell.column + cell.column_span,
+                    };
+                    (table, range)
+                }
+            };
+            let headers = if rows {
+                table.row_headers
+            } else {
+                table.column_headers
+            };
+            Some(NSArray::from_vec(
+                headers
+                    .range(range)
+                    .map(|(_, header)| context.get_or_create_platform_node(header.id))
+                    .collect(),
+            ))
+        })
+        .flatten()
     }
 
     fn children_internal(&self) -> Option<Id<NSArray<PlatformNode>>> {

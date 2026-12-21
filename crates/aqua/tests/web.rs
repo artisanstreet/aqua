@@ -87,7 +87,7 @@ mod access_model;
 #[path = "web/ime.rs"]
 mod ime;
 
-#[path = "web/insets.rs"]
-mod insets;
 #[path = "web/notifications/active.rs"]
 mod active;
+#[path = "web/insets.rs"]
+mod insets;

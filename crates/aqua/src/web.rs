@@ -53,8 +53,8 @@ pub fn install_diagnostics() {
 }
 
 use access::{DomMirror, MirrorHandle};
-pub use fonts::{request_local_fonts, FontAccessFailure, LocalFontError};
 use canvas_box::{CanvasBox, Placement, PlacementWatch};
+pub use fonts::{request_local_fonts, FontAccessFailure, LocalFontError};
 use ime::{keyboard_hints, EditSession, FieldState, Refused};
 use insets::{css_pixels, view_insets, Edges, Page, Typing};
 use keys::{

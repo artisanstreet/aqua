@@ -73,10 +73,15 @@ fn scroll(view: &AquaView, at: Point, dx: f64, dy: f64, phase: ScrollPhase) {
     }
     emit(
         view.id(),
-        ShellEvent::Input(InputEvent::Scroll { at, delta, phase, source: match phase {
+        ShellEvent::Input(InputEvent::Scroll {
+            at,
+            delta,
+            phase,
+            source: match phase {
                 ScrollPhase::NotReported => ScrollSource::Wheel,
                 ScrollPhase::Contact(_) | ScrollPhase::Momentum(_) => ScrollSource::Fingers,
-            } }),
+            },
+        }),
     );
 }
 

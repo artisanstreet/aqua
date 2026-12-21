@@ -191,23 +191,23 @@ pub mod input {
 
 pub mod platform {
     pub use crate::desktop::{DesktopFailure, DesktopRequest};
-    #[cfg(target_os = "macos")]
-    pub use crate::native::platform::shell::menu;
-    #[cfg(target_os = "macos")]
-    pub use crate::native::platform::shell::drag_out;
-    #[cfg(target_os = "linux")]
-    pub use crate::native::platform::shell::{drag_out, instance};
     #[cfg(target_os = "linux")]
     pub use crate::native::platform::shell::capability::{
         text_input_capability, TextInputCapability,
     };
+    #[cfg(target_os = "macos")]
+    pub use crate::native::platform::shell::drag_out;
+    #[cfg(target_os = "macos")]
+    pub use crate::native::platform::shell::menu;
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     #[cfg(target_os = "ios")]
     pub use crate::native::platform::shell::{device, drag_out, passkeys, web_sign_in};
+    #[cfg(target_os = "linux")]
+    pub use crate::native::platform::shell::{drag_out, instance};
     pub use crate::services::{
         Capability, CapabilityError, ClipboardContents, ClipboardFailure, ClipboardOperation,
-        ClipboardService, DialogService, DropService, Dropped, FileDialog, FileDialogError, NotificationService,
-        PickedFile, PickedFolder, Platform, Preferences, SaveOutcome,
+        ClipboardService, DialogService, DropService, Dropped, FileDialog, FileDialogError,
+        NotificationService, PickedFile, PickedFolder, Platform, Preferences, SaveOutcome,
     };
     pub use aqua_protocol::prefs::{
         PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,
@@ -217,7 +217,9 @@ pub mod platform {
         AppIdentity, Notification, NotificationAction, NotificationError, NotificationResponse,
     };
     pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
-    pub use aqua_shell::services::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, DroppedContent};
+    pub use aqua_shell::services::{
+        Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, DroppedContent,
+    };
     pub use aqua_shell::{AppId, AppIdError};
     #[cfg(windows)]
     pub use aqua_shell_win32::{drag_out, instance};

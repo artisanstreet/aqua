@@ -53,8 +53,8 @@ impl Preview {
         reopen: impl Fn() -> std::io::Result<R> + Send + Sync + 'static,
     ) -> Result<Self, MediaError> {
         Self::read(Source::Reader(Arc::new(move || {
-            let reader = reopen()
-                .map_err(|error| MediaError::Decode(format!("open animation: {error}")))?;
+            let reader =
+                reopen().map_err(|error| MediaError::Decode(format!("open animation: {error}")))?;
             reader_frames(std::io::BufReader::new(reader), format, FRAME_BYTES)
         })))
     }

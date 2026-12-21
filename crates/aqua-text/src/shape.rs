@@ -546,9 +546,13 @@ pub(crate) fn shape_paragraph(
         .get(empty_span)
         .and_then(|span| {
             let size = (span.style.size_px * context.scale).max(1.0);
-            let metrics = fonts
-                .primary(&span.style)
-                .map(|entry| (entry.ascent_em() * size, entry.descent_em() * size, entry.cap_height_em() * size));
+            let metrics = fonts.primary(&span.style).map(|entry| {
+                (
+                    entry.ascent_em() * size,
+                    entry.descent_em() * size,
+                    entry.cap_height_em() * size,
+                )
+            });
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
             let metrics = metrics.or_else(|| fonts.browser.empty_metrics(&span.style, size));
             metrics

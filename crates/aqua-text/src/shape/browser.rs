@@ -94,7 +94,11 @@ impl Fallback {
         Some((key, metrics))
     }
 
-    pub(super) fn empty_metrics(&mut self, style: &TextStyle, size: f32) -> Option<(f32, f32, f32)> {
+    pub(super) fn empty_metrics(
+        &mut self,
+        style: &TextStyle,
+        size: f32,
+    ) -> Option<(f32, f32, f32)> {
         let (_, metrics) = self.measure(style, size, " ")?;
         Some((metrics.ascent, metrics.descent, metrics.ascent))
     }

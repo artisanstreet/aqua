@@ -1,5 +1,5 @@
-use aqua_core::{PreeditClause, PreeditUnderline};
 use aqua_core::EditingConventions;
+use aqua_core::{PreeditClause, PreeditUnderline};
 use aqua_text::{LineMode, Selection, TextEditor};
 
 #[test]

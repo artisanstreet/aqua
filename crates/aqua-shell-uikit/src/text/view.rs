@@ -30,9 +30,9 @@ use objc2_ui_kit::{
 use super::client::{Deletion, Insertion, TextInputClient, Utf16Range, ViewRect};
 use super::hidden::{HiddenCaret, HiddenHighlight};
 use super::position::{offset_of, range_of, selection_rects, AquaTextPosition, AquaTextRange};
-use crate::state::SharedAccess;
 use crate::input::keyboard::{self, Typing};
 use crate::model::navigation::{Direction, Directions, Navigation};
+use crate::state::SharedAccess;
 
 type Delegate = ProtocolObject<dyn UITextInputDelegate>;
 
@@ -712,10 +712,10 @@ impl AquaTextView {
 
     fn position(&self, offset: usize) -> Retained<UITextPosition> {
         match self.access() {
-            Some(access) => unsafe {
-                Retained::from_raw(access.text_position(offset).as_ptr().cast())
+            Some(access) => {
+                unsafe { Retained::from_raw(access.text_position(offset).as_ptr().cast()) }
+                    .expect("invariant: the accessibility adapter makes a text position")
             }
-            .expect("invariant: the accessibility adapter makes a text position"),
             None => AquaTextPosition::new(MainThreadMarker::from(self), offset),
         }
     }
@@ -733,9 +733,8 @@ impl AquaTextView {
     fn offset_of(&self, position: Option<&UITextPosition>) -> Option<usize> {
         let position = position?;
         let offset = offset_of(position).or_else(|| {
-            self.access().and_then(|access| unsafe {
-                access.text_offset(NonNull::from(position).cast())
-            })
+            self.access()
+                .and_then(|access| unsafe { access.text_offset(NonNull::from(position).cast()) })
         });
         Some(offset.expect("invariant: UIKit hands back only the positions this view made"))
     }

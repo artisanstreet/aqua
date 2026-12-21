@@ -34,8 +34,9 @@ pub use editing::{
 };
 pub use event::{
     ContactSize, EditMenu, Gesture, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
-    Phase, PointerButton, PointerDetail, PointerEvent, PointerKind, PreeditClause, PreeditUnderline, Pressure, Reading, ScrollDelta,
-    ScrollPhase, ScrollSource, TangentialPressure, TextExit, TextPurpose, Tilt, TouchTarget, Twist,
+    Phase, PointerButton, PointerDetail, PointerEvent, PointerKind, PreeditClause,
+    PreeditUnderline, Pressure, Reading, ScrollDelta, ScrollPhase, ScrollSource,
+    TangentialPressure, TextExit, TextPurpose, Tilt, TouchTarget, Twist,
 };
 pub use geometry::{CornerRadii, Insets, Point, Rect, Size, Transform2D};
 pub use id::{ImageId, NodeId, RawId, ViewportId};

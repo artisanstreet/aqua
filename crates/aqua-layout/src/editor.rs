@@ -95,6 +95,7 @@ pub fn to_taffy(style: &LayoutStyle, scale_factor: f32) -> taffy::Style {
     scaled.min_height = length(style.min_height, scale_factor);
     scaled.max_width = length(style.max_width, scale_factor);
     scaled.max_height = length(style.max_height, scale_factor);
+    scaled.flex_basis = length(style.flex_basis, scale_factor);
     scaled.gap = round_to_device_pixel(style.gap, scale_factor);
     scaled.column_gap = style
         .column_gap

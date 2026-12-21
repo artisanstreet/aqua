@@ -78,25 +78,26 @@ fn scheme() -> ColorScheme {
     }
 }
 
-pub fn query() -> SystemPrefs {
-    let overridden = SystemPrefs::fallback().with_overrides(|name| std::env::var(name).ok());
-    match overridden.source {
-        PreferenceSource::EnvOverride => SystemPrefs {
-            theme: scheme(),
-            ..overridden
-        },
-        _ => SystemPrefs {
-            reduce_motion: reduce_motion(),
-            reduce_transparency: reduce_transparency(),
-            high_contrast: high_contrast(),
-            forced_colors: aqua_protocol::prefs::ForcedColors::Unknown,
-            accent: aqua_core::Reading::NotReported,
-            text_scale: dword(HKEY_CURRENT_USER, ACCESSIBILITY, "TextScaleFactor")
-                .map_or(TextScale::NORMAL, TextScale::from_percent),
-            theme: scheme(),
-            source: PreferenceSource::WindowsSystem,
-        },
+pub fn system() -> SystemPrefs {
+    SystemPrefs {
+        reduce_motion: reduce_motion(),
+        reduce_transparency: reduce_transparency(),
+        high_contrast: high_contrast(),
+        forced_colors: aqua_protocol::prefs::ForcedColors::Unknown,
+        accent: aqua_core::Reading::NotReported,
+        text_scale: dword(HKEY_CURRENT_USER, ACCESSIBILITY, "TextScaleFactor")
+            .map_or(TextScale::NORMAL, TextScale::from_percent),
+        theme: scheme(),
+        source: PreferenceSource::WindowsSystem,
     }
+}
+
+pub fn query_with(lookup: impl Fn(&str) -> Option<String>) -> SystemPrefs {
+    system().with_overrides(lookup)
+}
+
+pub fn query() -> SystemPrefs {
+    query_with(|name| std::env::var(name).ok())
 }
 
 fn wide(text: &str) -> Vec<u16> {

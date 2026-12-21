@@ -322,7 +322,11 @@ impl Preferences {
     }
 
     pub fn query(&self) -> SystemPrefs {
-        desktop::with_environment(self.system(), |name| std::env::var(name).ok())
+        self.query_with(|name| std::env::var(name).ok())
+    }
+
+    pub fn query_with(&self, lookup: impl Fn(&str) -> Option<String>) -> SystemPrefs {
+        self.system().with_overrides(lookup)
     }
 
     pub fn system(&self) -> SystemPrefs {

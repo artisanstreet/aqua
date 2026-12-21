@@ -325,3 +325,35 @@ fn a_desktop_without_text_settings_leaves_them_to_fontconfig() {
     };
     assert_eq!(text, DesktopText::default());
 }
+
+fn preferences(settings: Vec<(&'static str, &'static str, Setting)>) -> Option<Preferences> {
+    let bus = support::bus()?;
+    let (portal, _) = desktop(
+        &bus,
+        Desktop {
+            settings: Some(settings),
+            ..Desktop::default()
+        },
+    );
+    let preferences = started_and_settled(&bus, quiet());
+    drop(portal);
+    Some(preferences)
+}
+
+#[test]
+fn an_override_changes_only_its_own_preference_and_keeps_the_desktop_values() {
+    let Some(preferences) = preferences(vec![
+        (APPEARANCE, "color-scheme", Setting::Unsigned(1)),
+        (APPEARANCE, "contrast", Setting::Unsigned(1)),
+        (GNOME, "text-scaling-factor", Setting::Float(1.5)),
+    ]) else {
+        return;
+    };
+    let overridden =
+        preferences.query_with(|name| (name == "AQUA_PREF_REDUCED_MOTION").then(|| "1".to_owned()));
+    assert_eq!(overridden.reduce_motion, PrefState::On);
+    assert_eq!(overridden.source, PreferenceSource::EnvOverride);
+    assert_eq!(overridden.theme, ColorScheme::Dark);
+    assert_eq!(overridden.high_contrast, PrefState::On);
+    assert_eq!(overridden.text_scale, TextScale::from_percent(150));
+}

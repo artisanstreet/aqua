@@ -291,17 +291,3 @@ fn click_settings(interval: Duration) -> ClickSettings {
     )
     .unwrap_or_else(|| panic!("aqua: {interval:?} is not a valid double-click interval"))
 }
-
-pub(crate) fn with_environment(
-    system: SystemPrefs,
-    lookup: impl Fn(&str) -> Option<String>,
-) -> SystemPrefs {
-    let overridden = SystemPrefs::fallback().with_overrides(lookup);
-    match overridden.source {
-        PreferenceSource::EnvOverride => SystemPrefs {
-            theme: system.theme,
-            ..overridden
-        },
-        _ => system,
-    }
-}

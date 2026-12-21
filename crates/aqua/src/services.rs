@@ -23,6 +23,9 @@ use crate::native::platform::shell;
 use crate::{Appearance, ResolvedConfig};
 
 mod clipboard;
+mod dialogs;
+
+pub use dialogs::{PickedFile, PickedFolder, SaveOutcome};
 
 pub use clipboard::{ClipboardContents, ClipboardFailure, ClipboardOperation, ClipboardService};
 
@@ -281,6 +284,10 @@ impl FileDialog {
         self.0.title = title.into();
         self
     }
+    pub fn single(mut self) -> Self {
+        self.0.kind = DialogKind::OpenFile { multiple: false };
+        self
+    }
     pub fn filter(mut self, filter: aqua_shell::picker::FileFilter) -> Self {
         self.0.filters.push(aqua_protocol::shell::DialogFilter {
             label: filter.name,
@@ -294,6 +301,12 @@ impl FileDialog {
 pub enum FileDialogError {
     #[error("native file dialog failed: {0}")]
     Native(String),
+    #[error("file dialog unsupported: {0}")]
+    Unsupported(&'static str),
+    #[error("could not read {name}: {reason}")]
+    Read { name: String, reason: String },
+    #[error("could not save {name}: {reason}")]
+    Save { name: String, reason: String },
 }
 
 type Selection = Box<dyn FnOnce(Result<Vec<PathBuf>, FileDialogError>)>;
@@ -341,10 +354,11 @@ impl DialogService {
         dialog: FileDialog,
         callback: impl FnOnce(Result<Vec<PathBuf>, FileDialogError>) + 'static,
     ) {
-        let requests = self.0.get();
-        let mut state = requests.borrow_mut();
-        state.queued.push_back((dialog.0, Box::new(callback)));
-        state.wake();
+        dialogs::pick_paths(self, dialog.0, Box::new(callback));
+    }
+
+    fn settle(self) -> Settle {
+        Settle(Rc::downgrade(&self.0.get()))
     }
 }
 

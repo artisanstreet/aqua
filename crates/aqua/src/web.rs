@@ -19,9 +19,11 @@ use crate::{Application, Aqua};
 
 mod access;
 pub(crate) mod clipboard;
+pub(crate) mod dialogs;
+mod picker;
 mod prefs;
 mod renderer;
-mod transfer;
+pub(crate) mod transfer;
 mod viewport;
 mod window;
 
@@ -97,6 +99,7 @@ impl<A: Application> State<A> {
             native_windows.is_empty(),
             "invariant: the browser has no native window loop"
         );
+        dialogs::refuse_path_dialogs(self);
         let now = self.aqua.clock();
         self.aqua.advance_touches(&mut self.app, now);
         self.aqua.draw_ready(&mut self.app, now);

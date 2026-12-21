@@ -1,3 +1,5 @@
+#[path = "../src/web/picker.rs"]
+mod picker;
 #[path = "../src/web/viewport.rs"]
 mod viewport;
 
@@ -22,4 +24,21 @@ fn a_screen_reader_targets_the_same_button_on_retina_and_software_canvases() {
             assert!((physical_y * sy - y).abs() < 1.0);
         }
     }
+}
+
+#[test]
+fn file_filters_become_the_extensions_the_browser_offers() {
+    assert_eq!(
+        picker::accepted(["PNG", ".jpg", " gif ", "png", ""]),
+        [".png", ".jpg", ".gif"]
+    );
+    assert!(picker::accepted(["txt", "*"]).is_empty());
+}
+
+#[test]
+fn files_of_a_picked_folder_are_named_relative_to_it() {
+    assert_eq!(
+        picker::split_root("photos/2026/summer/a b.png"),
+        ("photos", "2026/summer/a b.png")
+    );
 }

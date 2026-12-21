@@ -186,7 +186,7 @@ pub mod platform {
     pub use crate::services::{
         Capability, CapabilityError, ClipboardContents, ClipboardFailure, ClipboardOperation,
         ClipboardService, DialogService, FileDialog, FileDialogError, NotificationService,
-        Platform, Preferences,
+        PickedFile, PickedFolder, Platform, Preferences, SaveOutcome,
     };
     pub use aqua_protocol::prefs::{
         PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,

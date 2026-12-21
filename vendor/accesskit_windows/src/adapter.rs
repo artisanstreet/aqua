@@ -294,6 +294,28 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
         }
         let platform_node = self.context.get_or_create_platform_node(new_node.id());
         let element: IRawElementProviderSimple = platform_node.into_interface();
+        if old_node
+            .filtered_children(filter)
+            .map(|child| child.id())
+            .ne(new_node.filtered_children(filter).map(|child| child.id()))
+        {
+            let mut previous: HashSet<_> = old_node
+                .filtered_children(filter)
+                .map(|child| child.id())
+                .collect();
+            let reordered = new_node
+                .filtered_children(filter)
+                .all(|child| previous.remove(&child.id()))
+                && previous.is_empty();
+            self.queue.push(QueuedEvent::StructureChanged {
+                element: element.clone(),
+                change: if reordered {
+                    StructureChangeType_ChildrenReordered
+                } else {
+                    StructureChangeType_ChildrenInvalidated
+                },
+            });
+        }
         let mut old_buffer = StringBuffer::acquire();
         let mut old_wrapper = NodeWrapper {
             node: old_node,
@@ -367,8 +389,6 @@ impl TreeChangeHandler for AdapterChangeHandler<'_> {
             self.handle_selection_state_change(node, false);
         }
     }
-
-    // TODO: handle other events (#20)
 }
 
 const PLACEHOLDER_ROOT_ID: NodeId = NodeId(0);
@@ -621,21 +641,22 @@ impl From<WmGetObjectResult> for LRESULT {
 pub struct QueuedEvents(Vec<QueuedEvent>);
 
 impl QueuedEvents {
-    /// Raise all queued events synchronously.
-    ///
-    /// The window may receive `WM_GETOBJECT` messages during this call.
-    /// This means that any locks required by the `WM_GETOBJECT` handler
-    /// must not be held when this method is called.
-    ///
-    /// This method should be called on the thread that owns the window.
-    /// It's not clear whether this is a strict requirement of UIA itself,
-    /// but based on the known behavior of UIA, MSAA, and some ATs,
-    /// it's strongly recommended.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     pub fn raise(self) {
         for event in self.0 {
             match event {
+                QueuedEvent::StructureChanged { element, change } => {
+                    unsafe {
+                        UiaRaiseStructureChangedEvent(&element, change, std::ptr::null_mut(), 0)
+                    }
+                    .expect("invariant: a UIA provider can report a child structure change");
+                }
                 QueuedEvent::Simple { element, event_id } => {
-                    unsafe { UiaRaiseAutomationEvent(&element, event_id) }.unwrap();
+                    unsafe { UiaRaiseAutomationEvent(&element, event_id) }
+                        .expect("invariant: a UIA provider can raise an automation event");
                 }
                 QueuedEvent::PropertyChanged {
                     element,
@@ -651,7 +672,7 @@ impl QueuedEvents {
                             &new_value,
                         )
                     }
-                    .unwrap();
+                    .expect("invariant: a UIA provider can report a property change");
                 }
             }
         }

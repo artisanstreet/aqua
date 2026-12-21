@@ -347,6 +347,55 @@ fn uia_provider_reports_a_fixed_axis_and_rejects_partial_scroll_requests() {
     }
 }
 
+#[test]
+fn uia_provider_alerts_readers_when_existing_children_move_or_disappear() {
+    use windows::Win32::UI::Accessibility::{
+        IRawElementProviderFragment, NavigateDirection_FirstChild, UIA_NamePropertyId,
+    };
+    let mut nodes = vec![
+        item(0, Role::Group, "Actions", vec![id(1), id(2)]),
+        item(1, Role::Button, "First", vec![]),
+        item(2, Role::Button, "Last", vec![]),
+    ];
+    let (mut adapter, bridge, root) = provider(nodes.clone());
+    let first_name = || unsafe {
+        let first = root
+            .cast::<IRawElementProviderFragment>()
+            .unwrap()
+            .Navigate(NavigateDirection_FirstChild)
+            .unwrap();
+        let name = first
+            .cast::<IRawElementProviderSimple>()
+            .unwrap()
+            .GetPropertyValue(UIA_NamePropertyId)
+            .unwrap();
+        BSTR::try_from(&name).unwrap().to_string()
+    };
+    let mut apply = |nodes: &[A11yNode]| {
+        let snapshot = bridge
+            .snapshot(&AccessTreeUpdate {
+                root: id(0),
+                focus: id(0),
+                nodes: nodes.to_vec(),
+            })
+            .unwrap();
+        let events = adapter.update_if_active(|| snapshot).unwrap();
+        assert!(
+            !events.is_empty(),
+            "changing child order alone must refresh the client's cached tree"
+        );
+        events.raise();
+    };
+    assert_eq!(first_name(), "First");
+    nodes[0].children.reverse();
+    apply(&nodes);
+    assert_eq!(first_name(), "Last");
+    nodes[0].children.remove(0);
+    nodes.pop();
+    apply(&nodes);
+    assert_eq!(first_name(), "First");
+}
+
 struct Host {
     hwnd: isize,
     initial: Connection,

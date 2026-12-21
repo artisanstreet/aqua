@@ -333,6 +333,10 @@ pub(crate) fn safe_array_from_com_slice(slice: &[IUnknown]) -> *mut SAFEARRAY {
 }
 
 pub(crate) enum QueuedEvent {
+    StructureChanged {
+        element: IRawElementProviderSimple,
+        change: StructureChangeType,
+    },
     Simple {
         element: IRawElementProviderSimple,
         event_id: UIA_EVENT_ID,

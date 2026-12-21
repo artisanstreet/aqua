@@ -27,7 +27,22 @@ pub(crate) struct HeldModifiers {
     pub(crate) alt_graph: bool,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum TextDelivery {
+    KeyOnly,
+    NativeField,
+    Insert(String),
+}
+
 impl HeldModifiers {
+    pub(crate) fn text_delivery(self, text: Option<String>, native_field: bool) -> TextDelivery {
+        match text {
+            None => TextDelivery::KeyOnly,
+            Some(_) if native_field && !self.alt_graph => TextDelivery::NativeField,
+            Some(text) => TextDelivery::Insert(text),
+        }
+    }
+
     pub(crate) fn modifiers(self) -> Modifiers {
         let (control, alt) = match self.alt_graph {
             true => (false, false),

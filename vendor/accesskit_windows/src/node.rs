@@ -438,10 +438,10 @@ impl NodeWrapper<'_> {
     }
 
     fn aria_properties(&mut self) -> Option<WideString<'_>> {
+        let level = self.level();
         let mut result = WideString::new(self.string_buffer);
         let mut properties = AriaProperties::new(&mut result);
 
-        // TODO: Atomic, and busy flags should include false when explicitly set to that
         if self.node.is_live_atomic() {
             properties.write_bool_property("atomic", true).unwrap();
         }
@@ -500,8 +500,10 @@ impl NodeWrapper<'_> {
                 .unwrap();
         }
 
-        if let Some(level) = self.node.level() {
-            properties.write_usize_property("level", level).unwrap();
+        if let Some(level) = level {
+            properties
+                .write_usize_property("level", level as usize)
+                .expect("invariant: the UIA property buffer accepts a heading level");
         }
 
         if self.node.is_multiline() {

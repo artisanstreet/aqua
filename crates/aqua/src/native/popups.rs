@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use aqua_core::{InputEvent, Point, PointerEvent, Rect};
+use aqua_core::{InputEvent, Point, Rect};
 use aqua_protocol::{AquaWindowId, FrameReason};
-use aqua_shell::{PopupPlacement, ShellError, ShellEvent};
+use aqua_shell::{FileDrag, PopupPlacement, ShellError, ShellEvent};
 use aqua_ui::overlay::{OverlayId, PopupSurface};
 
 use super::looping::Host;
@@ -21,26 +21,12 @@ pub(super) struct NativePopups {
     open: HashMap<AquaWindowId, NativePopup>,
 }
 
-fn onto_owner(event: InputEvent, origin: Point) -> InputEvent {
-    let moved = |point: Point| Point::new(point.x + origin.x, point.y + origin.y);
-    let pointer = |pointer: PointerEvent| PointerEvent {
-        position: moved(pointer.position),
-        ..pointer
-    };
+fn onto_owner(event: &mut InputEvent, origin: Point) {
     match event {
-        InputEvent::PointerMove(at) => InputEvent::PointerMove(pointer(at)),
-        InputEvent::PointerDown(at, button) => InputEvent::PointerDown(pointer(at), button),
-        InputEvent::PointerUp(at, button) => InputEvent::PointerUp(pointer(at), button),
-        InputEvent::Scroll { at, delta, phase } => InputEvent::Scroll {
-            at: moved(at),
-            delta,
-            phase,
-        },
-        InputEvent::Gesture { at, phase, gesture } => InputEvent::Gesture {
-            at: moved(at),
-            phase,
-            gesture,
-        },
+        InputEvent::PointerMove(pointer)
+        | InputEvent::PointerDown(pointer, _)
+        | InputEvent::PointerUp(pointer, _) => translate(&mut pointer.position, origin),
+        InputEvent::Scroll { at, .. } | InputEvent::Gesture { at, .. } => translate(at, origin),
         InputEvent::PointerCancel { .. }
         | InputEvent::PointerLeft
         | InputEvent::KeyDown(_)
@@ -50,8 +36,13 @@ fn onto_owner(event: InputEvent, origin: Point) -> InputEvent {
         | InputEvent::Ime(_)
         | InputEvent::ImeReplace { .. }
         | InputEvent::ImeSelect { .. }
-        | InputEvent::Focused(_) => event,
+        | InputEvent::Focused(_) => {}
     }
+}
+
+fn translate(point: &mut Point, origin: Point) {
+    point.x += origin.x;
+    point.y += origin.y;
 }
 
 impl<A: Application + 'static> Host<A> {
@@ -72,19 +63,32 @@ impl<A: Application + 'static> Host<A> {
         self.aqua.set_popup_surface(&mut self.app, id, surface);
     }
 
-    pub(super) fn popup_event(&mut self, id: AquaWindowId, event: &ShellEvent) -> bool {
+    pub(super) fn popup_event(
+        &mut self,
+        id: AquaWindowId,
+        mut event: ShellEvent,
+    ) -> Option<(AquaWindowId, ShellEvent)> {
         let Some(popup) = self.popups.open.get(&id) else {
-            return false;
+            return Some((id, event));
         };
         let owner = popup.owner;
         let origin = popup.placement.frame.origin();
-        match event {
+        match &mut event {
             ShellEvent::Input(input) => {
-                let input = onto_owner(input.clone(), origin);
-                aqua_shell::Handler::window_event(self, owner, ShellEvent::Input(input));
+                onto_owner(input, origin);
+                return Some((owner, event));
             }
-            ShellEvent::PointerLeft => {
-                aqua_shell::Handler::window_event(self, owner, ShellEvent::PointerLeft);
+            ShellEvent::ContentDropped { position, .. }
+            | ShellEvent::FileDrag(
+                FileDrag::Enter { position, .. }
+                | FileDrag::Over { position }
+                | FileDrag::Drop { position, .. },
+            ) => {
+                translate(position, origin);
+                return Some((owner, event));
+            }
+            ShellEvent::PointerLeft | ShellEvent::FileDrag(FileDrag::Leave) => {
+                return Some((owner, event));
             }
             ShellEvent::CloseRequested => self.dismiss_popups(owner),
             ShellEvent::Destroyed => {
@@ -109,13 +113,12 @@ impl<A: Application + 'static> Host<A> {
             | ShellEvent::Covered(_)
             | ShellEvent::Maximized(_)
             | ShellEvent::Fullscreen(_)
-            | ShellEvent::FileDrag(_)
             | ShellEvent::PointerEntered
             | ShellEvent::CaptionHover(_)
             | ShellEvent::RawMouse { .. }
             | ShellEvent::PreferencesChanged => {}
         }
-        true
+        None
     }
 
     pub(super) fn dismiss_popups(&mut self, owner: AquaWindowId) {

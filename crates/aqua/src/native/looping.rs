@@ -520,9 +520,9 @@ impl<A: Application + 'static> Handler for Host<A> {
             return;
         }
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        if self.popup_event(id, &event) {
+        let Some((id, event)) = self.popup_event(id, event) else {
             return;
-        }
+        };
         if !self.aqua.windows.contains_key(&id) {
             return;
         }

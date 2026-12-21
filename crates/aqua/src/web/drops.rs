@@ -8,7 +8,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Event, EventTarget};
 
 use super::transfer::{describe, BrowserFile, DragEvent, Transfer};
-use super::{clipboard, point, uri_list, Listener, State};
+use super::{clipboard, uri_list, Listener, State};
 use crate::runtime::ExternalFileDrag;
 use crate::Application;
 
@@ -61,7 +61,9 @@ struct Hover {
 }
 
 fn hover<A: Application>(state: &State<A>, event: &DragEvent, transfer: &Transfer) -> Hover {
-    let outer = point(&state.canvas, event.client_x(), event.client_y());
+    let outer = state
+        .canvas_box
+        .point(f64::from(event.client_x()), f64::from(event.client_y()));
     let at = state.aqua.zoom_of(state.id).inward_point(outer);
     let kinds: Vec<String> = transfer
         .types()
@@ -176,7 +178,9 @@ pub(super) fn listeners<A: Application + 'static>(
             Landing::Field => {
                 click(
                     state,
-                    point(&state.canvas, event.client_x(), event.client_y()),
+                    state
+                        .canvas_box
+                        .point(f64::from(event.client_x()), f64::from(event.client_y())),
                 );
                 clipboard::insert_drop(state, &weak, content);
             }

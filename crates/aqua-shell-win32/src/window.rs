@@ -131,12 +131,21 @@ fn outer_size(
     ex: WINDOW_EX_STYLE,
     dpi: u32,
 ) -> Result<(i32, i32), ShellError> {
+    let (mut width, mut height) = options.logical_size;
+    if let Some((max_width, max_height)) = options.max_logical_size {
+        width = width.min(max_width);
+        height = height.min(max_height);
+    }
+    if let Some((min_width, min_height)) = options.min_logical_size {
+        width = width.max(min_width);
+        height = height.max(min_height);
+    }
     let scale = f64::from(dpi) / 96.0;
     let mut rect = RECT {
         left: 0,
         top: 0,
-        right: (options.logical_size.0 * scale).round() as i32,
-        bottom: (options.logical_size.1 * scale).round() as i32,
+        right: (width * scale).round() as i32,
+        bottom: (height * scale).round() as i32,
     };
     if options.kind == WindowKind::Normal && options.chrome == Chrome::Native {
         unsafe { AdjustWindowRectExForDpi(&mut rect, style, false, ex, dpi) }

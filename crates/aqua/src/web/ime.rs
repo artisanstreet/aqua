@@ -18,6 +18,13 @@ pub(crate) struct Refused(pub(crate) &'static str);
 struct Composing {
     before: Vec<u16>,
     replaced: Utf16Range,
+    displayed: Option<Preedit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Preedit {
+    marked: String,
+    cursor: (usize, usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -165,17 +172,29 @@ impl Composing {
         &value[start..end]
     }
 
-    fn update(&self, field: &FieldState) -> ImeEvent {
+    fn display(&mut self, next: Preedit) -> Option<ImeEvent> {
+        if self.displayed.as_ref() == Some(&next) {
+            return None;
+        }
+        let event = ImeEvent::Composition(Composition::Update {
+            clauses: Vec::new(),
+            marked: next.marked.clone(),
+            cursor: Some(next.cursor),
+        });
+        self.displayed = Some(next);
+        Some(event)
+    }
+
+    fn update(&mut self, field: &FieldState) -> Option<ImeEvent> {
         let value = units(&field.value);
         let marked = self.marked(&value);
         let byte = |at: u32| {
             let within = at.saturating_sub(self.replaced.start) as usize;
             decoded(&marked[..within.min(marked.len())]).len()
         };
-        ImeEvent::Composition(Composition::Update {
-            clauses: Vec::new(),
+        self.display(Preedit {
             marked: decoded(marked),
-            cursor: Some((byte(field.selection.start), byte(field.selection.end))),
+            cursor: (byte(field.selection.start), byte(field.selection.end)),
         })
     }
 }
@@ -278,15 +297,34 @@ impl EditSession {
         active.input = Input::Composing(Composing {
             before: units(&active.known.value),
             replaced,
+            displayed: None,
         });
         self.events.extend(events);
+    }
+
+    pub(crate) fn preedit(&mut self, marked: String) {
+        if let Some(Active {
+            input: Input::Composing(composing),
+            ..
+        }) = &mut self.active
+        {
+            let cursor = (marked.len(), marked.len());
+            self.events
+                .extend(composing.display(Preedit { marked, cursor }));
+        }
+    }
+
+    pub(crate) fn before_edit(&mut self, field: FieldState) {
+        if !self.is_composing() {
+            self.selected(field);
+        }
     }
 
     pub(crate) fn changed(&mut self, field: FieldState) {
         let Some(active) = self.active.as_mut() else {
             return;
         };
-        match &active.input {
+        match &mut active.input {
             Input::Idle => {
                 let events = active.edit(field);
                 self.events.extend(events);
@@ -294,23 +332,32 @@ impl EditSession {
             Input::Composing(composing) => {
                 let update = composing.update(&field);
                 active.known = field;
-                self.events.push(update);
+                self.events.extend(update);
             }
         }
     }
 
     pub(crate) fn finish(&mut self, field: FieldState) {
+        self.end_composition(field, None);
+    }
+
+    pub(crate) fn end_composition(&mut self, field: FieldState, committed: Option<String>) {
         let Some(active) = self.active.as_mut() else {
             return;
         };
         let Input::Composing(composing) = std::mem::replace(&mut active.input, Input::Idle) else {
             return;
         };
-        let value = units(&field.value);
-        let text = decoded(composing.marked(&value));
-        let caret = composing.replaced.start + offset(units(&text).len());
+        let text = committed.unwrap_or_else(|| decoded(composing.marked(&units(&field.value))));
+        let start = composing.replaced.start as usize;
+        let end = composing.replaced.end as usize;
+        let mut value = composing.before;
+        if !text.is_empty() {
+            value.splice(start..end, text.encode_utf16());
+        }
+        let caret = composing.replaced.start + offset(text.encode_utf16().count());
         active.known = FieldState {
-            value: field.value,
+            value: decoded(&value),
             selection: Utf16Range::new(caret, caret),
             reversed: false,
         };
@@ -319,8 +366,10 @@ impl EditSession {
             false => Composition::Commit { text },
         };
         self.events.push(ImeEvent::Composition(outcome));
-        self.events
-            .extend(active.select(field.selection, field.reversed));
+        if active.known.value == field.value {
+            self.events
+                .extend(active.select(field.selection, field.reversed));
+        }
     }
 
     pub(crate) fn selected(&mut self, field: FieldState) {
@@ -331,14 +380,14 @@ impl EditSession {
         else {
             return;
         };
-        match &active.input {
+        match &mut active.input {
             Input::Idle => self
                 .events
                 .extend(active.select(field.selection, field.reversed)),
             Input::Composing(composing) if active.known.selection != field.selection => {
                 let update = composing.update(&field);
                 active.known = field;
-                self.events.push(update);
+                self.events.extend(update);
             }
             Input::Composing(_) => {}
         }

@@ -57,7 +57,7 @@ pub enum Blending {
 pub struct WebGpu {
     shared: Shared,
     events: Events,
-    device: wgpu::Device,
+    device: link::OwnedDevice,
     queue: wgpu::Queue,
     capabilities: GpuCapabilities,
     canvas: wgpu::Surface<'static>,

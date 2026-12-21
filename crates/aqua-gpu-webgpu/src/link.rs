@@ -5,9 +5,25 @@ use aqua_protocol::{GpuError, SurfaceId};
 
 use crate::{Blending, Submissions};
 
+pub struct OwnedDevice(wgpu::Device);
+
+impl std::ops::Deref for OwnedDevice {
+    type Target = wgpu::Device;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for OwnedDevice {
+    fn drop(&mut self) {
+        self.0.destroy();
+    }
+}
+
 pub struct Acquired {
     pub adapter: wgpu::Adapter,
-    pub device: wgpu::Device,
+    pub device: OwnedDevice,
     pub queue: wgpu::Queue,
 }
 
@@ -34,7 +50,7 @@ pub async fn acquire(instance: &wgpu::Instance, blending: Blending) -> Result<Ac
         .map_err(|error| GpuError::DeviceFailure(format!("request a WebGPU device: {error}")))?;
     Ok(Acquired {
         adapter,
-        device,
+        device: OwnedDevice(device),
         queue,
     })
 }
@@ -219,6 +235,7 @@ impl Shared {
 
     pub fn retire(&self) {
         self.lock().generation += 1;
+        drop(self.take());
     }
 
     pub fn reacquire(&self) {

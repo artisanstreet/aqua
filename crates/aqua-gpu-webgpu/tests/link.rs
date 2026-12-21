@@ -6,7 +6,7 @@ use aqua_gpu_ref::RefBackend;
 use aqua_gpu_webgpu::{DeviceEvent, WebGpu};
 use aqua_graph::PassKind;
 use aqua_protocol::{FrameInputs, GpuBackend, GpuError, PresentHint, SurfaceId, SurfaceTarget};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{prelude::wasm_bindgen, JsCast, JsValue};
 use wasm_bindgen_test::{wasm_bindgen_test, wasm_bindgen_test_configure};
 use web_sys::HtmlCanvasElement;
 
@@ -139,4 +139,39 @@ async fn a_validation_error_fails_the_next_call_until_recovery_rebuilds() {
     let report = gpu.recover().expect("rebuild on the same device");
     assert_eq!(report.rebuilt_surfaces, 1);
     assert_renders(&mut gpu, surface, &case("solid_rect")).await;
+}
+
+#[wasm_bindgen(inline_js = r#"
+export function retirement(canvas) {
+    return canvas.getContext('webgpu').getConfiguration().device.lost
+}
+export async function released(retirement) {
+    let reason
+    retirement.then(info => { reason = info.reason })
+    for (let frame = 0; frame < 60 && !reason; frame++) {
+        await new Promise(requestAnimationFrame)
+    }
+    return reason === 'destroyed'
+}
+"#)]
+extern "C" {
+    fn retirement(canvas: &HtmlCanvasElement) -> JsValue;
+    async fn released(retirement: JsValue) -> bool;
+}
+
+#[wasm_bindgen_test]
+async fn closing_a_view_releases_its_device_while_the_page_keeps_the_canvas() {
+    let target = canvas();
+    for _ in 0..5 {
+        let mut gpu = WebGpu::new(target.clone()).await.expect("browser WebGPU");
+        gpu.attach_canvas(aqua_graph::Extent::new(48, 32))
+            .expect("attach the canvas");
+        let retired = retirement(&target);
+        drop(gpu);
+        assert!(
+            released(retired).await,
+            "the closed view still owns a WebGPU device"
+        );
+    }
+    target.remove();
 }

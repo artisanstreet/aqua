@@ -175,7 +175,16 @@ pub const ADAPTER_PORT_IMPLS: &[(&str, &str)] = &[
 ];
 
 pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
-    ("aqua-gpu-webgpu", &["WebGpu"]),
+    (
+        "aqua-gpu-webgpu",
+        &[
+            "DeviceEvent",
+            "SubmissionWaker",
+            "Submissions",
+            "Blending",
+            "WebGpu",
+        ],
+    ),
     (
         "aqua-avif",
         &[
@@ -255,6 +264,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell",
         &[
+            "PopupPlacement",
             "fallback",
             "icon",
             "input",
@@ -329,6 +339,8 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-wayland",
         &[
+            "TitleMask",
+            "TitleRaster",
             "capability",
             "drag_out",
             "picker",
@@ -374,6 +386,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-appkit",
         &[
+            "menu",
             "capability",
             "dialogs",
             "dock",
@@ -420,6 +433,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-apple",
         &[
+            "marked",
             "lease",
             "looping",
             "notifications",
@@ -433,6 +447,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-uikit",
         &[
+            "Unsupported",
             "badge",
             "capability",
             "dialogs",
@@ -496,10 +511,26 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
         &["model", "WaylandIme", "WaylandImeError"],
     ),
     ("aqua-ime-appkit", &["model", "AppKitIme", "AppKitImeError"]),
-    ("aqua-ime-uikit", &["UiKitIme", "UiKitImeError"]),
+    ("aqua-ime-uikit", &["document", "UiKitIme", "UiKitImeError"]),
     (
         "aqua-a11y",
         &[
+            "dom_action_for_click",
+            "dom_inline_child_count",
+            "dom_node_id",
+            "dom_node_key",
+            "dom_tag",
+            "dom_tag_with_options",
+            "parse_dom_node_key",
+            "project_dom_node",
+            "project_dom_node_with_options",
+            "DomElementSpec",
+            "DomLinkSpec",
+            "DomProjectionOptions",
+            "DOM_LINK_ATTRIBUTE",
+            "DOM_NODE_ATTRIBUTE",
+            "MANAGED_ATTRIBUTES",
+            "Frame",
             "accesskit",
             "A11yBridge",
             "BridgeActionHandler",
@@ -549,7 +580,14 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     ),
     (
         "aqua-a11y-uikit",
-        &["UiAccessAdapter", "Connection", "WakeFn"],
+        &[
+            "LinkChange",
+            "LinkEvent",
+            "TextLink",
+            "UiAccessAdapter",
+            "Connection",
+            "WakeFn",
+        ],
     ),
     (
         "aqua-portal",
@@ -569,6 +607,13 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-fonts-system",
         &[
+            "FontPreloadError",
+            "FontconfigError",
+            "DirectWriteError",
+            "normalize_locale",
+            "system_locale",
+            "segment",
+            "has_color_tables",
             "ID",
             "Style",
             "Weight",

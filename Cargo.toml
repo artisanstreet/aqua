@@ -7,6 +7,7 @@ exclude = [
   "vendor/accesskit_navigation",
   "vendor/accesskit_atspi_common",
   "vendor/accesskit_unix",
+  "vendor/accesskit_windows",
 ]
 
 [workspace.package]

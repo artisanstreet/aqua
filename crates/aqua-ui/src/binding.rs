@@ -2303,6 +2303,9 @@ fn apply_bindings(
         match binding {
             ElementBinding::Install(binding) => binding.mount(tree, id, scope, typography),
             ElementBinding::Popup { options, content } => {
+                if let Some(record) = tree.get_mut(id) {
+                    record.opens_menu = options.kind == crate::overlay::OverlayKind::Menu;
+                }
                 let sink = sink.clone();
                 tree.set_bound_action_callback(
                     id,

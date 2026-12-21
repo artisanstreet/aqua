@@ -250,6 +250,9 @@ pub enum ControlRequest {
         index: usize,
     },
     FocusCollectionRow(crate::navigation::RowFocus),
+    CloseSubmenu {
+        item: NodeId,
+    },
 }
 
 const RESIZE_DRAG_THRESHOLD: f32 = 3.0;
@@ -288,6 +291,7 @@ impl ControlRouter {
             | ControlRequest::TooltipPortalEnter { owner }
             | ControlRequest::TooltipPortalLeave { owner } => *owner != node,
             ControlRequest::FocusCollectionRow(focus) => focus.container != node,
+            ControlRequest::CloseSubmenu { item } => *item != node,
         });
     }
 }

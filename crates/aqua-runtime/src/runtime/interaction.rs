@@ -292,6 +292,26 @@ impl Runtime {
         }
     }
 
+    pub(super) fn close_submenu(&mut self, item: NodeId) {
+        let service = self.host.service();
+        let nested = self.overlay_for_node(item).and_then(|submenu| {
+            let trigger = service.owner_of(submenu)?;
+            navigation::in_menu(&self.tree, trigger).then_some((submenu, trigger))
+        });
+        let Some((submenu, trigger)) = nested else {
+            return;
+        };
+        self.host.close_popup(
+            &mut self.tree,
+            submenu,
+            aqua_ui::overlay::CloseReason::Requested,
+        );
+        self.sync_bound_popups();
+        if self.tree.set_focused(Some(trigger)) {
+            self.tree.scroll_into_view(trigger);
+        }
+    }
+
     pub fn drag_snapshot(&self) -> Option<aqua_ui::input::DragSnapshot> {
         self.tree.drag_snapshot()
     }

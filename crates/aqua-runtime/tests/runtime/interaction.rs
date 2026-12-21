@@ -1,8 +1,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId};
-use aqua_runtime::Runtime;
+use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Role};
+use aqua_runtime::{PopupOptions, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::collection::List;
 use aqua_ui::element::{ui, Element};
@@ -145,4 +145,87 @@ fn tab_into_an_unmounted_row_never_focuses_the_control_after_the_list() {
     tab(&mut runtime, false);
     assert_eq!(focused_row(&runtime), Some(last + 1));
     assert_eq!(after_focused.get(), 0);
+}
+
+fn press(runtime: &mut Runtime, key: NamedKey) {
+    runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
+        key: Key::Named(key),
+        modifiers: Modifiers::NONE,
+        repeat: false,
+    }));
+    runtime.build_frame().unwrap();
+}
+
+#[test]
+fn arrows_and_end_reach_rows_a_virtualized_list_has_not_mounted() {
+    let mut runtime = virtual_rows();
+    let last = last_mounted(&runtime);
+    let node = row(&runtime, last).unwrap();
+    runtime.tree_mut().set_focused(Some(node));
+    press(&mut runtime, NamedKey::Down);
+    assert_eq!(focused_row(&runtime), Some(last + 1));
+    press(&mut runtime, NamedKey::End);
+    assert_eq!(focused_row(&runtime), Some(199));
+    press(&mut runtime, NamedKey::Up);
+    assert_eq!(focused_row(&runtime), Some(198));
+    press(&mut runtime, NamedKey::Home);
+    assert_eq!(focused_row(&runtime), Some(0));
+}
+
+fn menu_item(label: &str) -> Element {
+    ui::Container::new()
+        .style(
+            Style::new()
+                .width(px(120.0))
+                .height(px(24.0))
+                .flex_shrink(0.0),
+        )
+        .build()
+        .focusable(true)
+        .role(Role::MenuItem)
+        .aria_label(label)
+        .debug_selector(label)
+}
+
+#[test]
+fn right_opens_a_submenu_and_left_closes_it_back_to_its_item() {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            ui::Container::new()
+                .style(Style::new().axis(Axis::Column).width(px(120.0)))
+                .child(menu_item("open"))
+                .child(menu_item("recent").popup(PopupOptions::menu(), || {
+                    ui::Container::new()
+                        .style(
+                            Style::new()
+                                .axis(Axis::Column)
+                                .width(px(120.0))
+                                .height(px(48.0)),
+                        )
+                        .child(menu_item("first.txt"))
+                        .child(menu_item("second.txt"))
+                        .build()
+                }))
+                .build()
+                .role(Role::Menu)
+        })
+        .unwrap();
+    runtime.set_viewport(400.0, 300.0, 1.0);
+    runtime.build_frame().unwrap();
+    let recent = runtime.find_debug_selector("recent").unwrap();
+    runtime.tree_mut().set_focused(Some(recent));
+    press(&mut runtime, NamedKey::Right);
+    let first = runtime.find_debug_selector("first.txt").unwrap();
+    assert_eq!(runtime.tree().focused(), Some(first));
+    press(&mut runtime, NamedKey::Down);
+    assert_eq!(
+        runtime.tree().focused(),
+        runtime.find_debug_selector("second.txt")
+    );
+    press(&mut runtime, NamedKey::Left);
+    assert_eq!(runtime.tree().focused(), Some(recent));
+    assert!(runtime.find_debug_selector("first.txt").is_none());
+    press(&mut runtime, NamedKey::Left);
+    assert_eq!(runtime.tree().focused(), Some(recent));
 }

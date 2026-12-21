@@ -584,6 +584,9 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
                 .map(|r| matches!(r.kind, NodeKind::Text(ref t) if t.is_editable()))
                 .unwrap_or(false);
             if !is_editable {
+                if crate::navigation::navigate(tree, event) {
+                    return true;
+                }
                 if tree
                     .get(id)
                     .is_some_and(|record| record.keyboard_release_activation)

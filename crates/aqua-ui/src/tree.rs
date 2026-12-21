@@ -1146,6 +1146,7 @@ pub struct NodeRecord {
     pub description: Option<String>,
     pub debug_selector: Option<String>,
     pub(crate) tooltip: Option<crate::popup::Tooltip>,
+    pub(crate) opens_menu: bool,
     pub semantics: NodeSemantics,
 }
 
@@ -1495,6 +1496,7 @@ pub struct UiTree {
     pub(crate) control_theme: crate::theme::ControlTheme,
     pub(crate) control_skins: HashMap<NodeId, crate::theme::Skin>,
     pub(crate) control_router: crate::controls::ControlRouter,
+    pub(crate) type_ahead: crate::navigation::TypeAhead,
     pub(crate) input: crate::input::InputRouter,
     nodes: Arena<NodeRecord>,
     root: Option<NodeId>,
@@ -1651,6 +1653,7 @@ impl UiTree {
             control_theme: crate::theme::ControlTheme::default(),
             control_skins: HashMap::default(),
             control_router: crate::controls::ControlRouter::default(),
+            type_ahead: crate::navigation::TypeAhead::Idle,
             input: crate::input::InputRouter::default(),
             nodes: Arena::new(),
             root: None,
@@ -1971,6 +1974,7 @@ impl UiTree {
         }
         if let Some(record) = self.nodes.get_mut(id.raw()) {
             record.tooltip = None;
+            record.opens_menu = false;
         }
     }
 
@@ -3573,6 +3577,7 @@ impl UiTree {
             description: None,
             debug_selector: None,
             tooltip: None,
+            opens_menu: false,
             hit_test_excluded: false,
             key,
             semantics: NodeSemantics::default(),

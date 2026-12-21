@@ -1,5 +1,5 @@
 use aqua_core::Point;
-use aqua_shell_uikit::model::drop::{Gathering, Offered};
+use aqua_shell_uikit::model::drop::{file_index, Gathering, Representation::*};
 use aqua_shell_uikit::FileDrag;
 
 const AT: Point = Point { x: 4.0, y: 8.0 };
@@ -40,21 +40,17 @@ fn a_drop_that_delivers_nothing_ends_the_drag() {
 
 #[test]
 fn dragged_text_and_links_are_not_files() {
-    let text = Offered {
-        named: false,
-        media: false,
-        link: false,
-    };
-    assert!(!text.is_file());
-    assert!(!Offered {
-        named: true,
-        link: true,
-        ..text
-    }
-    .is_file());
-    assert!(Offered {
-        media: true,
-        ..text
-    }
-    .is_file());
+    assert_eq!(file_index(&[Data], false), None);
+    assert_eq!(file_index(&[Link, Data], true), None);
+    assert_eq!(file_index(&[Media], false), Some(0));
+    assert_eq!(file_index(&[Folder], false), Some(0));
+}
+
+#[test]
+fn an_unnamed_file_is_loaded_from_its_contents_before_its_url() {
+    assert_eq!(file_index(&[FileUrl, Data, Link], false), Some(1));
+    assert_eq!(file_index(&[FileUrl, Media], false), Some(1));
+    assert_eq!(file_index(&[FileUrl], false), Some(0));
+    assert_eq!(file_index(&[Link], true), None);
+    assert_eq!(file_index(&[], true), None);
 }

@@ -14,13 +14,11 @@ use objc2_uniform_type_identifiers::{
     UTTypeURL,
 };
 
-use crate::model::drop::{Gathering, Offered};
+use crate::model::drop::{file_index, Gathering, Representation};
 use crate::view::AquaView;
 
 #[derive(Debug, thiserror::Error)]
 enum DropError {
-    #[error("the dropped item offers no file representation")]
-    NoRepresentation,
     #[error("loading the dropped file failed: {0}")]
     Load(String),
     #[error("the dropped item arrived without a file")]
@@ -33,38 +31,47 @@ enum DropError {
 
 type Session = ProtocolObject<dyn UIDropSession>;
 
-fn kinds(provider: &NSItemProvider) -> Vec<(Retained<NSString>, Retained<UTType>)> {
-    provider
+struct File {
+    provider: Retained<NSItemProvider>,
+    identifier: Retained<NSString>,
+}
+
+fn classify(kind: &UTType) -> Option<Representation> {
+    unsafe {
+        [
+            (UTTypeFileURL, Representation::FileUrl),
+            (UTTypeURL, Representation::Link),
+            (UTTypeImage, Representation::Media),
+            (UTTypeAudiovisualContent, Representation::Media),
+            (UTTypeFolder, Representation::Folder),
+            (UTTypeData, Representation::Data),
+        ]
+    }
+    .into_iter()
+    .find_map(|(parent, representation)| kind.conformsToType(parent).then_some(representation))
+}
+
+fn offered(provider: Retained<NSItemProvider>) -> Option<File> {
+    let (names, kinds): (Vec<_>, Vec<_>) = provider
         .registeredTypeIdentifiers()
         .iter()
-        .filter_map(|name| UTType::typeWithIdentifier(&name).map(|kind| (name, kind)))
-        .collect()
+        .filter_map(|name| {
+            let kind = UTType::typeWithIdentifier(&name)?;
+            Some((name, classify(&kind)?))
+        })
+        .unzip();
+    let index = file_index(&kinds, provider.suggestedName().is_some())?;
+    Some(File {
+        provider,
+        identifier: names[index].clone(),
+    })
 }
 
-fn offered(provider: &NSItemProvider) -> Offered {
-    let kinds = kinds(provider);
-    let any = |wanted: &UTType| kinds.iter().any(|(_, kind)| kind.conformsToType(wanted));
-    let (image, audiovisual, url, file_url) = unsafe {
-        (
-            UTTypeImage,
-            UTTypeAudiovisualContent,
-            UTTypeURL,
-            UTTypeFileURL,
-        )
-    };
-    Offered {
-        named: provider.suggestedName().is_some(),
-        media: any(image) || any(audiovisual),
-        link: any(url) && !any(file_url),
-    }
-}
-
-fn files(session: &Session) -> Vec<Retained<NSItemProvider>> {
+fn files(session: &Session) -> Vec<File> {
     session
         .items()
         .iter()
-        .map(|item| item.itemProvider())
-        .filter(|provider| offered(provider).is_file())
+        .filter_map(|item| offered(item.itemProvider()))
         .collect()
 }
 
@@ -135,20 +142,15 @@ pub(crate) fn dropped(view: &AquaView, session: &Session) {
     }
 }
 
-fn load(provider: &NSItemProvider, done: impl Fn(Result<PathBuf, DropError>) + 'static) {
-    let (data, folder) = unsafe { (UTTypeData, UTTypeFolder) };
-    let representation = kinds(provider)
-        .into_iter()
-        .find(|(_, kind)| kind.conformsToType(data) || kind.conformsToType(folder));
-    let Some((name, _)) = representation else {
-        done(Err(DropError::NoRepresentation));
-        return;
-    };
+fn load(file: &File, done: impl Fn(Result<PathBuf, DropError>) + Send + Sync + 'static) {
     let loaded = RcBlock::new(move |url: *mut NSURL, error: *mut NSError| {
         let (url, error) = unsafe { (url.as_ref(), error.as_ref()) };
         done(keep(url, error));
     });
-    unsafe { provider.loadFileRepresentationForTypeIdentifier_completionHandler(&name, &loaded) };
+    unsafe {
+        file.provider
+            .loadFileRepresentationForTypeIdentifier_completionHandler(&file.identifier, &loaded)
+    };
 }
 
 fn keep(url: Option<&NSURL>, error: Option<&NSError>) -> Result<PathBuf, DropError> {

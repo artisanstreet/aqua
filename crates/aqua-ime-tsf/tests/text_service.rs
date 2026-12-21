@@ -413,6 +413,10 @@ fn making_the_focused_field_private_terminates_the_service_before_changing_its_s
     assert_eq!(rig.keyboard_disabled(), 1);
     assert_eq!(rig.input_scopes(), vec![IS_PASSWORD]);
     rig.ime.command(ImeCommand::CommitComposition).unwrap();
+    assert_eq!(
+        rig.ime.command(ImeCommand::Reconvert),
+        Err(aqua_ime_tsf::TsfError::NotReconvertible)
+    );
     assert!(rig.events().is_empty());
 }
 

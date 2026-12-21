@@ -2132,11 +2132,22 @@ impl Runtime {
         self.key_tree_items(items)
     }
 
+    fn clips_text(&self, node: NodeId, item: &DisplayItem) -> bool {
+        matches!(item, DisplayItem::Text { .. })
+            && self.tree.get(node).is_some_and(|record| {
+                matches!(&record.kind, NodeKind::Text(text) if text.is_editable() || text.overflow.is_some())
+            })
+    }
+
     fn key_tree_items(
         &mut self,
         items: Vec<(NodeId, DisplayItem)>,
     ) -> Vec<(SceneKey, DisplayItem)> {
-        let mut out = Vec::with_capacity(items.len());
+        let text_clips = items
+            .iter()
+            .filter(|(node, item)| self.clips_text(*node, item))
+            .count();
+        let mut out = Vec::with_capacity(items.len() + 2 * text_clips);
         let mut counts = vec![0u32; items.len()];
         let mut overflow = HashMap::<NodeId, u32>::new();
         for (node, item) in items {
@@ -2192,11 +2203,7 @@ impl Runtime {
                 }
                 other => other,
             };
-            let clip_text = matches!(item, DisplayItem::Text { .. }) && self
-                .tree
-                .get(node)
-                .is_some_and(|rec| matches!(&rec.kind, NodeKind::Text(t) if t.is_editable() || t.overflow.is_some()));
-            let clip = if clip_text {
+            let clip = if self.clips_text(node, &item) {
                 self.text_rect(node)
             } else {
                 None

@@ -227,10 +227,21 @@ impl Runtime {
             .popup_wraps()
             .filter(|(_, property, _)| slot_of(*property).is_some())
             .collect();
-        if wraps.is_empty() && !items.iter().any(|(_, item)| opens_clip(item)) {
+        let scroll_node = |key: SceneKey| {
+            matches!(key, SceneKey::Tree { .. })
+                && self
+                    .tree
+                    .get(key.node())
+                    .is_some_and(|record| matches!(record.kind, NodeKind::Scroll(_)))
+        };
+        let scroll_clips = items
+            .iter()
+            .filter(|(key, item)| opens_clip(item) && scroll_node(*key))
+            .count();
+        if wraps.is_empty() && scroll_clips == 0 {
             return items;
         }
-        let mut out = Vec::with_capacity(items.len() + 2 * wraps.len());
+        let mut out = Vec::with_capacity(items.len() + 2 * (wraps.len() + scroll_clips));
         let mut scrolls_open: HashSet<NodeId> = HashSet::new();
         let mut scrolls_done: HashSet<NodeId> = HashSet::new();
         let mut portal: Option<NodeId> = None;
@@ -266,12 +277,7 @@ impl Runtime {
                     }
                 }
             }
-            let is_scroll = matches!(key, SceneKey::Tree { .. })
-                && self
-                    .tree
-                    .get(node)
-                    .is_some_and(|record| matches!(record.kind, NodeKind::Scroll(_)));
-            match (is_scroll, &item) {
+            match (scroll_node(key), &item) {
                 (true, item)
                     if opens_clip(item)
                         && !scrolls_done.contains(&node)

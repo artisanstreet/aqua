@@ -350,3 +350,66 @@ fn streaming_allocations_do_not_scale_with_transcript_length() {
 
 const IDLE_FRAME_ALLOCATION_BUDGET: u64 = 0;
 const STREAMING_SCALING_LIMIT: u64 = 100;
+
+#[test]
+fn clipping_a_title_in_a_scrolling_view_does_not_copy_the_entire_scene_on_resize() {
+    use aqua_core::DisplayItem;
+    use aqua_text::overflow::OverflowMode;
+    use aqua_ui::element::ui::Scroll;
+
+    let resized = |clipped: bool| {
+        let mut runtime = fresh_runtime();
+        runtime
+            .mount(move |_| {
+                let title = UiText::new("A long title for an overflowing conversation");
+                let title = if clipped {
+                    title.overflow(OverflowMode::EndEllipsis)
+                } else {
+                    title
+                };
+                let rows = Container::new()
+                    .style(Style::new().axis(Axis::Column).width(px(620.0)))
+                    .child(title.style(Style::new().width(px(110.0))).build())
+                    .children((0..480).map(|_| {
+                        Container::new()
+                            .fill(background())
+                            .style(Style::new().width(px(610.0)).height(px(1.0)))
+                            .build()
+                    }))
+                    .build();
+                if clipped {
+                    Scroll::new()
+                        .style(Style::new().width(px(640.0)).height(px(600.0)))
+                        .child(rows)
+                        .build()
+                } else {
+                    rows
+                }
+            })
+            .unwrap();
+        runtime.build_frame().unwrap();
+        let cost = measure(|| {
+            runtime.set_viewport(1280.0, 810.0, 1.0);
+            runtime.build_frame().unwrap();
+        });
+        let scene = runtime.scene();
+        let rows = scene
+            .ordered()
+            .filter(|(_, item)| matches!(item, DisplayItem::Rect { .. }))
+            .count();
+        assert_eq!(rows, 480);
+        let clips = scene
+            .ordered()
+            .filter(|(_, item)| matches!(item, DisplayItem::PopClip))
+            .count();
+        assert_eq!(clips, if clipped { 2 } else { 0 });
+        cost.bytes
+    };
+    let plain = resized(false);
+    let clipped = resized(true);
+    eprintln!("resize allocated {plain} bytes without clips and {clipped} bytes with clips");
+    assert!(
+        clipped < plain + 128 * 1024,
+        "resizing used {plain} bytes without clipping and {clipped} with clipping"
+    );
+}

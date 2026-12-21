@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use aqua_core::ClickSettings;
+use aqua_core::{ClickSettings, Reading, Srgba8};
 use aqua_protocol::prefs::{PrefState, PreferenceSource, SystemPrefs, TextScale};
 use aqua_protocol::shell::ColorScheme;
 use objc2::rc::Retained;
@@ -13,7 +13,7 @@ use objc2_ui_kit::{
     UIAccessibilityDarkerSystemColorsStatusDidChangeNotification,
     UIAccessibilityIsReduceMotionEnabled, UIAccessibilityIsReduceTransparencyEnabled,
     UIAccessibilityReduceMotionStatusDidChangeNotification,
-    UIAccessibilityReduceTransparencyStatusDidChangeNotification,
+    UIAccessibilityReduceTransparencyStatusDidChangeNotification, UIColor,
     UIContentSizeCategoryDidChangeNotification, UIFont, UIFontTextStyleBody, UITraitCollection,
     UIUserInterfaceStyle,
 };
@@ -47,13 +47,40 @@ fn text_scale() -> TextScale {
     TextScale::from_percent((body / BODY_POINTS * 100.0).round() as u32)
 }
 
+fn accent() -> Reading<Srgba8> {
+    let tint = crate::state::front()
+        .and_then(|id| crate::state::window(id, |window| window.native.clone()))
+        .flatten()
+        .and_then(|window| window.tintColor())
+        .unwrap_or_else(|| {
+            if objc2::available!(ios = 15.0) {
+                UIColor::tintColor()
+            } else {
+                UIColor::systemBlueColor()
+            }
+        });
+    let traits = crate::state::scene().map_or_else(
+        || unsafe { UITraitCollection::currentTraitCollection() },
+        |connected| connected.scene.traitCollection(),
+    );
+    let tint = tint.resolvedColorWithTraitCollection(&traits);
+    let [mut red, mut green, mut blue, mut alpha] = [0.0; 4];
+    match unsafe { tint.getRed_green_blue_alpha(&mut red, &mut green, &mut blue, &mut alpha) } {
+        true => Reading::Reported(Srgba8(
+            [red, green, blue, alpha]
+                .map(|component| (component.clamp(0.0, 1.0) * 255.0).round() as u8),
+        )),
+        false => Reading::NotReported,
+    }
+}
+
 fn system() -> SystemPrefs {
     SystemPrefs {
         reduce_motion: state(UIAccessibilityIsReduceMotionEnabled()),
         reduce_transparency: state(UIAccessibilityIsReduceTransparencyEnabled()),
         high_contrast: state(UIAccessibilityDarkerSystemColorsEnabled()),
         forced_colors: aqua_protocol::prefs::ForcedColors::Unknown,
-        accent: aqua_core::Reading::NotReported,
+        accent: accent(),
         text_scale: text_scale(),
         theme: theme(),
         source: PreferenceSource::UIKit,

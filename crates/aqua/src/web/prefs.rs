@@ -1,3 +1,5 @@
+mod color;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -83,42 +85,6 @@ fn query_text_scale(browser: &Window) -> TextScale {
     text_scale_from_root_font_px(&value)
 }
 
-fn channel(text: &str) -> Option<u8> {
-    let value = text.trim().parse::<f64>().ok()?;
-    value
-        .is_finite()
-        .then(|| value.round().clamp(0.0, 255.0) as u8)
-}
-
-fn opacity(text: Option<&str>) -> Option<u8> {
-    match text {
-        None => Some(255),
-        Some(text) => {
-            let value = text.trim().parse::<f64>().ok()?;
-            value
-                .is_finite()
-                .then(|| (value.clamp(0.0, 1.0) * 255.0).round() as u8)
-        }
-    }
-}
-
-pub(crate) fn computed_color(css_value: &str) -> Option<Srgba8> {
-    let trimmed = css_value.trim();
-    let inner = trimmed
-        .strip_prefix("rgba(")
-        .or_else(|| trimmed.strip_prefix("rgb("))?
-        .strip_suffix(')')?;
-    let mut parts = inner.split(',');
-    let red = channel(parts.next()?)?;
-    let green = channel(parts.next()?)?;
-    let blue = channel(parts.next()?)?;
-    let alpha = opacity(parts.next())?;
-    parts
-        .next()
-        .is_none()
-        .then_some(Srgba8::new(red, green, blue, alpha))
-}
-
 struct Probe {
     browser: Window,
     element: HtmlElement,
@@ -138,20 +104,19 @@ impl Probe {
 
     fn resolve(&self, keyword: &str) -> Reading<Srgba8> {
         let style = self.element.style();
-        let assigned = style.set_property("color", keyword).is_ok()
-            && style
-                .get_property_value("color")
-                .is_ok_and(|value| !value.is_empty());
-        let computed = assigned
-            .then(|| {
-                self.browser
-                    .get_computed_style(&self.element)
-                    .ok()
-                    .flatten()
-            })
-            .flatten()
-            .and_then(|computed| computed.get_property_value("color").ok());
-        computed.as_deref().and_then(computed_color).into()
+        if style.set_property("color", keyword).is_err() {
+            return Reading::NotReported;
+        }
+        let Ok(declared) = style.get_property_value("color") else {
+            return Reading::NotReported;
+        };
+        let Ok(Some(computed)) = self.browser.get_computed_style(&self.element) else {
+            return Reading::NotReported;
+        };
+        match computed.get_property_value("color") {
+            Ok(value) => color::computed_color(keyword, &declared, &value).into(),
+            Err(_) => Reading::NotReported,
+        }
     }
 
     fn palette(&self) -> Reading<SystemColors> {

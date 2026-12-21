@@ -390,3 +390,15 @@ fn the_accent_colour_follows_the_portal_and_falls_back_to_kde() {
     };
     assert_eq!(kde.system().accent, Reading::Reported(blue));
 }
+
+#[test]
+fn kde_accent_colours_reject_trailing_channels_instead_of_publishing_a_partial_colour() {
+    let Some(kde) = preferences(vec![(
+        KDE,
+        "AccentColor",
+        Setting::Text("61,174,233,255,12"),
+    )]) else {
+        return;
+    };
+    assert_eq!(kde.system().accent, Reading::NotReported);
+}

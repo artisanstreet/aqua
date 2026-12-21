@@ -1,3 +1,6 @@
+#[path = "web/prefs.rs"]
+mod prefs;
+
 #[path = "../src/web/viewport.rs"]
 mod viewport;
 

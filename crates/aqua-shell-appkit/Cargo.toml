@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "Aqua AppKit shell: explicit-time run loop, NSWindow/NSView windows, backing scale, screens, occlusion, keyboard, mouse and scroll input, cursors, overlay chrome with traffic lights, layer leases, pasteboard, file drops, NSTextInputClient routing, workspace, preferences, file panels, dock badge, user notifications, memory pressure"
 
 [features]
-testing = []
+testing = ["objc2-core-graphics/libc"]
 
 [dependencies]
 aqua-core = { path = "../aqua-core" }

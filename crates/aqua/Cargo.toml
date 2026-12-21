@@ -35,7 +35,7 @@ aqua-gpu-webgpu = { path = "../aqua-gpu-webgpu" }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AddEventListenerOptions", "CanvasRenderingContext2d", "Clipboard", "console", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "HtmlCanvasElement", "HtmlCollection", "HtmlElement", "HtmlInputElement", "ImageData", "InputEvent", "KeyboardEvent", "Location", "MediaQueryList", "MediaQueryListEvent", "MouseEvent", "Navigator", "Node", "Performance", "PointerEvent", "TextMetrics", "UrlSearchParams", "WheelEvent", "Window"] }
+web-sys = { version = "0.3", features = ["AddEventListenerOptions", "CanvasRenderingContext2d", "Clipboard", "CompositionEvent", "console", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "HtmlCanvasElement", "HtmlCollection", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageData", "InputEvent", "KeyboardEvent", "Location", "MediaQueryList", "MediaQueryListEvent", "MouseEvent", "Navigator", "Node", "NodeList", "Performance", "PointerEvent", "ResizeObserver", "TextMetrics", "UrlSearchParams", "VisualViewport", "WheelEvent", "Window"] }
 
 [target.'cfg(windows)'.dependencies]
 aqua-shell-win32 = { path = "../aqua-shell-win32" }

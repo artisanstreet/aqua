@@ -53,3 +53,18 @@ fn the_root_font_size_sets_the_text_scale_in_both_directions() {
         assert_eq!(text_scale::from_root_font(css).percent(), percent, "{css}");
     }
 }
+
+#[path = "web/keys.rs"]
+mod keys;
+
+#[path = "web/pointer.rs"]
+mod pointer;
+
+#[path = "web/access_model.rs"]
+mod access_model;
+
+#[path = "web/ime.rs"]
+mod ime;
+
+#[path = "web/insets.rs"]
+mod insets;

@@ -3,10 +3,10 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aqua_a11y::{
-    dom_action_for_click, dom_node_key, parse_dom_node_key, DOM_LINK_ATTRIBUTE,
+    dom_action_for_click, dom_node_key, parse_dom_node_key, DomElementSpec, DOM_LINK_ATTRIBUTE,
     DOM_NODE_ATTRIBUTE as NODE_ATTRIBUTE,
 };
-use aqua_core::{Key, Modifiers, NodeId, NumericRangeSemantics, Rect};
+use aqua_core::{Key, Modifiers, NodeId, NumericRangeSemantics};
 use aqua_graph::Extent;
 use aqua_protocol::{
     A11yAction, A11yActionData, A11yActionRequest, A11yNode, AccessTreeUpdate, LogicalSize,
@@ -14,21 +14,23 @@ use aqua_protocol::{
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
     AddEventListenerOptions, CanvasRenderingContext2d, Document, Element, Event, FocusOptions,
-    HtmlCanvasElement, HtmlElement, HtmlInputElement, InputEvent, MouseEvent,
+    HtmlCanvasElement, HtmlElement, HtmlInputElement, MouseEvent,
 };
 
+use super::canvas_box::{CanvasBox, Placement};
+use super::ime::FieldState;
+use super::text_control::TextControl;
 use super::viewport::client_scale;
 use crate::runtime::AccessSink;
 use crate::web_access_model::{
-    classify_click_action, classify_numeric_action, classify_scroll_key,
-    classify_text_input_action, compute_modal_domain, is_interactive_node, is_void_tag,
-    project_web_node, tag_for_role, LiveAnnouncementTracker,
+    child_origin, classify_click_action, classify_numeric_action, classify_scroll_key,
+    compute_modal_domain, inline_content, is_interactive_node, is_void_tag, project_web_node,
+    tag_for_role, Area, InlineContent, LiveAnnouncementTracker, Origin, TextLines,
 };
-
-const REFRESH_SECONDS: f64 = 0.25;
 
 const SCROLL_ATTRIBUTE: &str = "data-aqua-scroll";
 const SPACER_ATTRIBUTE: &str = "data-aqua-spacer";
+const TABBABLE: &str = "[tabindex=\"0\"]";
 
 pub(super) struct DomMirror {
     shared: Rc<RefCell<Mirror>>,
@@ -98,6 +100,44 @@ impl AnnouncerChannel {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct LayerPlacement {
+    canvas: Placement,
+    pixels: Extent,
+}
+
+impl LayerPlacement {
+    fn density(self) -> (f64, f64) {
+        (
+            f64::from(self.pixels.width.max(1)) / self.canvas.width.max(1.0),
+            f64::from(self.pixels.height.max(1)) / self.canvas.height.max(1.0),
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Context {
+    parent: Option<NodeId>,
+    origin: Origin,
+    in_modal_domain: bool,
+    density: (f64, f64),
+}
+
+struct Applied {
+    node: A11yNode,
+    context: Context,
+    spec: DomElementSpec,
+    style: String,
+    inline: Vec<InlineContent>,
+}
+
+struct Visit {
+    node: NodeId,
+    parent: Option<NodeId>,
+    origin: Origin,
+    parent_is_new: bool,
+}
+
 struct Mirror {
     document: Document,
     host: HtmlElement,
@@ -107,7 +147,12 @@ struct Mirror {
     assertive_announcer: AnnouncerChannel,
     measure: CanvasRenderingContext2d,
     elements: HashMap<NodeId, Element>,
-    applied: HashMap<NodeId, (A11yNode, bool, Origin, (f64, f64))>,
+    applied: HashMap<NodeId, Applied>,
+    touched: Rc<RefCell<HashSet<NodeId>>>,
+    editing: Rc<Cell<Option<NodeId>>>,
+    multiline: HashSet<NodeId>,
+    canvas_box: Rc<CanvasBox>,
+    placed: Option<LayerPlacement>,
     cached_numeric: Rc<RefCell<HashMap<NodeId, NumericRangeSemantics>>>,
     cached_text: Rc<RefCell<HashMap<NodeId, String>>>,
     cached_scroll: Rc<RefCell<HashMap<NodeId, (f64, f64)>>>,
@@ -116,15 +161,14 @@ struct Mirror {
     syncing_scroll: Rc<Cell<bool>>,
     focus: Option<NodeId>,
     has_modal: bool,
-    applied_at: f64,
-    deferred: bool,
-    force_apply: bool,
-    pending_update: Option<AccessTreeUpdate>,
     _listeners: Vec<Closure<dyn FnMut(Event)>>,
 }
 
 impl DomMirror {
-    pub(super) fn install(canvas: &HtmlCanvasElement) -> Result<(Self, MirrorHandle), JsValue> {
+    pub(super) fn install(
+        canvas: &HtmlCanvasElement,
+        canvas_box: Rc<CanvasBox>,
+    ) -> Result<(Self, MirrorHandle), JsValue> {
         let document = canvas
             .owner_document()
             .ok_or_else(|| JsValue::from_str("the canvas has no document"))?;
@@ -142,7 +186,7 @@ impl DomMirror {
         layer.set_attribute("data-aqua-mirror", "")?;
         layer.set_attribute(
             "style",
-            "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;color:transparent;-webkit-text-fill-color:transparent;contain:strict;z-index:1",
+            "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;color:transparent;-webkit-text-fill-color:transparent;contain:strict;z-index:1",
         )?;
 
         let polite_announcer = AnnouncerChannel::new(&document, "polite", "status", "polite")?;
@@ -170,10 +214,11 @@ impl DomMirror {
         let syncing_focus = Rc::new(Cell::new(false));
         let syncing_scroll = Rc::new(Cell::new(false));
         let suppress_click = Rc::new(Cell::new(false));
+        let touched: Rc<RefCell<HashSet<NodeId>>> = Rc::new(RefCell::new(HashSet::new()));
+        let editing = Rc::new(Cell::new(None));
 
         let mut listeners: Vec<Closure<dyn FnMut(Event)>> = Vec::with_capacity(6);
 
-        // 1. focusin -> A11yAction::Focus (+ ScrollIntoView when inside a ScrollRegion)
         let on_focusin = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
             let syncing_focus = Rc::clone(&syncing_focus);
@@ -211,14 +256,15 @@ impl DomMirror {
         layer.add_event_listener_with_callback("focusin", on_focusin.as_ref().unchecked_ref())?;
         listeners.push(on_focusin);
 
-        // 2. click -> A11yAction::Press / Expand / Collapse (suppressed when pointer/key already handled)
         let on_click = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
             let suppress_click = Rc::clone(&suppress_click);
+            let touched = Rc::clone(&touched);
             move |event: Event| {
                 let Some((element, node)) = resolve_node(&event) else {
                     return;
                 };
+                touched.borrow_mut().insert(node);
                 event.prevent_default();
                 if suppress_click.replace(false) {
                     return;
@@ -245,97 +291,53 @@ impl DomMirror {
         layer.add_event_listener_with_callback("click", on_click.as_ref().unchecked_ref())?;
         listeners.push(on_click);
 
-        // 3. input -> SetValue, ReplaceSelectedText, Increment, Decrement
-        let on_input = Closure::<dyn FnMut(Event)>::new({
+        for event_name in ["input", "change"] {
             let actions = Rc::clone(&actions);
             let cached_numeric = Rc::clone(&cached_numeric);
             let cached_text = Rc::clone(&cached_text);
-            move |event: Event| {
+            let touched = Rc::clone(&touched);
+            let editing = Rc::clone(&editing);
+            let on_value = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
                 let Some((element, node)) = resolve_node(&event) else {
                     return;
                 };
-                if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
-                    let kind = input.type_();
-                    if kind == "range" {
-                        if let Ok(next) = input.value().parse::<f64>() {
-                            let previous = cached_numeric.borrow().get(&node).copied();
-                            if let Some((action, data)) = classify_numeric_action(previous, next) {
-                                if let Some(entry) = cached_numeric.borrow_mut().get_mut(&node) {
-                                    entry.value = next;
-                                }
-                                actions
-                                    .borrow_mut()
-                                    .push(A11yActionRequest { node, action, data });
-                            }
-                        }
-                    } else if matches!(kind.as_str(), "text" | "password") {
-                        let input_event = event.dyn_ref::<InputEvent>();
-                        let input_type = input_event.map(InputEvent::input_type);
-                        let data = input_event.and_then(InputEvent::data);
-                        let value = input.value();
-                        let (action, action_data) = classify_text_input_action(
-                            input_type.as_deref(),
-                            data.as_deref(),
-                            &value,
-                        );
-                        cached_text.borrow_mut().insert(node, value);
+                if editing.get() == Some(node) {
+                    return;
+                }
+                touched.borrow_mut().insert(node);
+                if let Some(control) = TextControl::of(&element) {
+                    let value = control.value();
+                    let known = cached_text.borrow_mut().insert(node, value.clone());
+                    if known.as_ref() != Some(&value) {
                         actions.borrow_mut().push(A11yActionRequest {
                             node,
-                            action,
-                            data: action_data,
+                            action: A11yAction::SetValue,
+                            data: A11yActionData::Value(value),
                         });
                     }
-                }
-            }
-        });
-        layer.add_event_listener_with_callback("input", on_input.as_ref().unchecked_ref())?;
-        listeners.push(on_input);
-
-        // 4. change -> SetValue, Increment, Decrement (deduplicated against input)
-        let on_change = Closure::<dyn FnMut(Event)>::new({
-            let actions = Rc::clone(&actions);
-            let cached_numeric = Rc::clone(&cached_numeric);
-            let cached_text = Rc::clone(&cached_text);
-            move |event: Event| {
-                let Some((element, node)) = resolve_node(&event) else {
                     return;
-                };
-                if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
-                    let kind = input.type_();
-                    if kind == "range" {
-                        if let Ok(next) = input.value().parse::<f64>() {
-                            let previous = cached_numeric.borrow().get(&node).copied();
-                            if let Some((action, data)) = classify_numeric_action(previous, next) {
-                                if let Some(entry) = cached_numeric.borrow_mut().get_mut(&node) {
-                                    entry.value = next;
-                                }
-                                actions
-                                    .borrow_mut()
-                                    .push(A11yActionRequest { node, action, data });
-                            }
-                        }
-                    } else if matches!(kind.as_str(), "text" | "password") {
-                        let value = input.value();
-                        let unchanged = cached_text
-                            .borrow()
-                            .get(&node)
-                            .is_some_and(|prev| prev == &value);
-                        if !unchanged {
-                            cached_text.borrow_mut().insert(node, value.clone());
-                            actions.borrow_mut().push(A11yActionRequest {
-                                node,
-                                action: A11yAction::SetValue,
-                                data: A11yActionData::Value(value),
-                            });
-                        }
-                    }
                 }
-            }
-        });
-        layer.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref())?;
-        listeners.push(on_change);
+                let next = element
+                    .dyn_ref::<HtmlInputElement>()
+                    .filter(|input| input.type_() == "range")
+                    .and_then(|input| input.value().parse::<f64>().ok());
+                let previous = cached_numeric.borrow().get(&node).copied();
+                if let Some(next) = next
+                    && let Some((action, data)) = classify_numeric_action(previous, next)
+                {
+                    if let Some(entry) = cached_numeric.borrow_mut().get_mut(&node) {
+                        entry.value = next;
+                    }
+                    actions
+                        .borrow_mut()
+                        .push(A11yActionRequest { node, action, data });
+                }
+            });
+            layer
+                .add_event_listener_with_callback(event_name, on_value.as_ref().unchecked_ref())?;
+            listeners.push(on_value);
+        }
 
-        // 5. contextmenu -> A11yAction::ShowContextMenu
         let on_contextmenu = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
             move |event: Event| {
@@ -361,11 +363,11 @@ impl DomMirror {
         )?;
         listeners.push(on_contextmenu);
 
-        // 6. scroll (capture phase because scroll does not bubble) -> SetScrollOffset
         let on_scroll = Closure::<dyn FnMut(Event)>::new({
             let actions = Rc::clone(&actions);
             let cached_scroll = Rc::clone(&cached_scroll);
             let syncing_scroll = Rc::clone(&syncing_scroll);
+            let touched = Rc::clone(&touched);
             move |event: Event| {
                 if syncing_scroll.get() {
                     return;
@@ -395,6 +397,7 @@ impl DomMirror {
                     return;
                 }
                 cached_scroll.borrow_mut().insert(node, (x, y));
+                touched.borrow_mut().insert(node);
                 actions.borrow_mut().push(A11yActionRequest {
                     node,
                     action: A11yAction::SetScrollOffset,
@@ -421,6 +424,11 @@ impl DomMirror {
             measure,
             elements: HashMap::new(),
             applied: HashMap::new(),
+            touched,
+            editing,
+            multiline: HashSet::new(),
+            canvas_box,
+            placed: None,
             cached_numeric,
             cached_text,
             cached_scroll,
@@ -429,10 +437,6 @@ impl DomMirror {
             syncing_scroll,
             focus: None,
             has_modal: false,
-            applied_at: f64::NEG_INFINITY,
-            deferred: false,
-            force_apply: false,
-            pending_update: None,
             _listeners: listeners,
         }));
         Ok((
@@ -447,36 +451,11 @@ impl DomMirror {
             },
         ))
     }
-
-    fn apply_now(&self, update: &AccessTreeUpdate) {
-        let focus_target = {
-            let mut mirror = self.shared.borrow_mut();
-            let target = match mirror.apply(update) {
-                Ok(target) => target,
-                Err(error) => {
-                    web_sys::console::warn_1(&error);
-                    None
-                }
-            };
-            mirror.applied_at = now_seconds();
-            mirror.deferred = false;
-            mirror.force_apply = false;
-            mirror.pending_update = None;
-            target
-        };
-        if let Some(element) = focus_target {
-            focus_without_scroll(&element, &self.syncing_focus);
-        }
-    }
 }
 
 impl MirrorHandle {
     pub(super) fn host(&self) -> HtmlElement {
         self.shared.borrow().host.clone()
-    }
-
-    pub(super) fn has_active_modal(&self) -> bool {
-        self.shared.borrow().has_modal
     }
 
     pub(super) fn is_syncing_focus(&self) -> bool {
@@ -491,38 +470,87 @@ impl MirrorHandle {
         self.suppress_click.set(false);
     }
 
-    pub(super) fn wants_refresh(&self) -> bool {
+    pub(super) fn focused_control(&self) -> Option<(NodeId, TextControl)> {
         let mirror = self.shared.borrow();
-        mirror.deferred && now_seconds() - mirror.applied_at >= REFRESH_SECONDS
+        let id = mirror.focus?;
+        let control = mirror.elements.get(&id).and_then(TextControl::of)?;
+        Some((id, control))
     }
 
-    pub(super) fn flush_deferred(&self) {
-        let pending = {
-            let mut mirror = self.shared.borrow_mut();
-            if mirror.deferred && now_seconds() - mirror.applied_at >= REFRESH_SECONDS {
-                mirror.pending_update.take()
-            } else {
-                None
-            }
-        };
-        if let Some(update) = pending {
-            let focus_target = {
-                let mut mirror = self.shared.borrow_mut();
-                let target = match mirror.apply(&update) {
-                    Ok(target) => target,
-                    Err(error) => {
-                        web_sys::console::warn_1(&error);
-                        None
-                    }
-                };
-                mirror.applied_at = now_seconds();
-                mirror.deferred = false;
-                target
-            };
-            if let Some(element) = focus_target {
-                focus_without_scroll(&element, &self.syncing_focus);
+    pub(super) fn edit(&self, node: NodeId, lines: TextLines) -> Option<TextControl> {
+        let mut mirror = self.shared.borrow_mut();
+        mirror.editing.set(Some(node));
+        if lines == TextLines::Multiple {
+            self.syncing_focus.set(true);
+            let swapped = mirror.make_multiline(node);
+            self.syncing_focus.set(false);
+            match swapped {
+                Ok(Some(area)) => focus_without_scroll(&area, &self.syncing_focus),
+                Ok(None) => {}
+                Err(error) => web_sys::console::warn_1(&error),
             }
         }
+        mirror.elements.get(&node).and_then(TextControl::of)
+    }
+
+    pub(super) fn stop_editing(&self) {
+        let mirror = self.shared.borrow();
+        if let Some(node) = mirror.editing.take() {
+            mirror.touched.borrow_mut().insert(node);
+        }
+    }
+
+    pub(super) fn show_field(&self, control: &TextControl, field: &FieldState) {
+        let mirror = self.shared.borrow();
+        if let Some(node) = mirror.editing.get() {
+            mirror
+                .cached_text
+                .borrow_mut()
+                .insert(node, field.value.clone());
+        }
+        if let Err(error) = control.show(field) {
+            web_sys::console::warn_1(&error);
+        }
+    }
+
+    pub(super) fn focus_control_at(&self, x: f32, y: f32) {
+        let control = {
+            let mirror = self.shared.borrow();
+            mirror
+                .document
+                .element_from_point(x, y)
+                .filter(|element| mirror.layer.contains(Some(element.as_ref())))
+                .filter(|element| mirror.document.active_element().as_ref() != Some(element))
+                .filter(|element| TextControl::of(element).is_some())
+        };
+        if let Some(element) = control {
+            focus_without_scroll(element.unchecked_ref(), &self.syncing_focus);
+        }
+    }
+
+    pub(super) fn place_layer(&self) {
+        if let Err(error) = self.shared.borrow_mut().place_layer() {
+            web_sys::console::warn_1(&error);
+        }
+    }
+
+    pub(super) fn tab_leaves_app(&self, backwards: bool) -> bool {
+        let mirror = self.shared.borrow();
+        if mirror.has_modal {
+            return false;
+        }
+        let Some(active) = mirror.document.active_element() else {
+            return false;
+        };
+        let tabbable = mirror
+            .layer
+            .query_selector_all(TABBABLE)
+            .expect("invariant: the tabbable selector is valid");
+        let edge = match backwards {
+            true => tabbable.item(0),
+            false => tabbable.item(tabbable.length().saturating_sub(1)),
+        };
+        edge.is_some_and(|edge| active.is_same_node(Some(&edge)))
     }
 
     pub(super) fn dispatch_scroll_key(&self, key: &Key, modifiers: Modifiers) -> bool {
@@ -577,70 +605,47 @@ impl AccessSink for DomMirror {
     }
 
     fn apply(&mut self, update: &AccessTreeUpdate) {
-        let should_apply_now = {
-            let mut mirror = self.shared.borrow_mut();
-            let focus_changed = mirror.focus != Some(update.focus);
-            let modal_active = update.nodes.iter().any(|node| node.semantic.modal);
-            let modal_changed = mirror.has_modal != modal_active;
-            let live_changed = update.nodes.iter().any(|node| {
-                node.semantic.live.is_some_and(|politeness| {
-                    mirror.live_announcer.has_pending_announcement(
-                        node.semantic.node,
-                        politeness,
-                        &spoken(node),
-                    )
-                })
-            });
-            let due = now_seconds() - mirror.applied_at >= REFRESH_SECONDS;
-            if focus_changed
-                || modal_changed
-                || live_changed
-                || mirror.force_apply
-                || due
-                || mirror.applied.is_empty()
-            {
-                true
-            } else {
-                mirror.deferred = true;
-                mirror.pending_update = Some(update.clone());
-                false
-            }
-        };
-        if should_apply_now {
-            self.apply_now(update);
+        let applied = self.shared.borrow_mut().apply(update);
+        match applied {
+            Ok(Some(element)) => focus_without_scroll(&element, &self.syncing_focus),
+            Ok(None) => {}
+            Err(error) => web_sys::console::warn_1(&error),
         }
     }
 
     fn drain_actions(&mut self) -> Vec<A11yActionRequest> {
-        let mut mirror = self.shared.borrow_mut();
-        let drained = std::mem::take(&mut *mirror.actions.borrow_mut());
-        if !drained.is_empty() {
-            mirror.force_apply = true;
-        }
-        drained
+        self.shared.borrow().actions.take()
     }
 }
 
 impl Mirror {
-    fn apply(&mut self, update: &AccessTreeUpdate) -> Result<Option<HtmlElement>, JsValue> {
-        let canvas = self.canvas.get_bounding_client_rect();
+    fn place_layer(&mut self) -> Result<LayerPlacement, JsValue> {
+        let placement = LayerPlacement {
+            canvas: self.canvas_box.placement(),
+            pixels: Extent::new(self.canvas.width(), self.canvas.height()),
+        };
+        if self.placed == Some(placement) {
+            return Ok(placement);
+        }
+        let LayerPlacement { canvas, pixels } = placement;
+        let (x, y) = client_scale(LogicalSize::new(canvas.width, canvas.height), pixels);
         let style = self.layer.style();
-        style.set_property("left", &px(canvas.left()))?;
-        style.set_property("top", &px(canvas.top()))?;
-        let pixels = Extent::new(self.canvas.width(), self.canvas.height());
-        let display = LogicalSize::new(canvas.width(), canvas.height());
-        let (x, y) = client_scale(display, pixels);
+        style.set_property("left", &px(canvas.left))?;
+        style.set_property("top", &px(canvas.top))?;
         style.set_property("width", &px(f64::from(pixels.width)))?;
         style.set_property("height", &px(f64::from(pixels.height)))?;
         style.set_property("transform-origin", "0 0")?;
         style.set_property("transform", &format!("scale({x}, {y})"))?;
+        self.placed = Some(placement);
+        Ok(placement)
+    }
 
-        let scale_x = f64::from(pixels.width.max(1)) / display.width.max(1.0);
-        let scale_y = f64::from(pixels.height.max(1)) / display.height.max(1.0);
-
+    fn apply(&mut self, update: &AccessTreeUpdate) -> Result<Option<HtmlElement>, JsValue> {
+        let density = self.place_layer()?.density();
         let (has_modal, outside_modal) = compute_modal_domain(update);
         self.has_modal = has_modal;
         self.live_announcer.begin_frame();
+        let touched = self.touched.take();
 
         let nodes: HashMap<NodeId, &A11yNode> = update
             .nodes
@@ -648,49 +653,87 @@ impl Mirror {
             .map(|node| (node.semantic.node, node))
             .collect();
         let mut live = HashSet::with_capacity(nodes.len());
-        let mut stack = vec![(update.root, None::<NodeId>, Origin::default())];
-        while let Some((id, parent, origin)) = stack.pop() {
-            let Some(node) = nodes.get(&id) else { continue };
-            live.insert(id);
-            let element = self.element(id, node)?;
-            let container: &Element = match parent.and_then(|parent| self.elements.get(&parent)) {
-                Some(parent) => parent,
-                None => self.layer.as_ref(),
+        let mut unordered = HashSet::new();
+        let mut scrolled = Vec::new();
+        let mut stack = vec![Visit {
+            node: update.root,
+            parent: None,
+            origin: Origin::default(),
+            parent_is_new: false,
+        }];
+        while let Some(visit) = stack.pop() {
+            let id = visit.node;
+            let Some(node) = nodes.get(&id).copied() else {
+                continue;
             };
-            if element.parent_element().as_ref() != Some(container) {
-                container.append_child(&element)?;
+            if !live.insert(id) {
+                continue;
             }
-            let own = node.bounds.map_or(origin, |bounds| Origin {
-                x: bounds.x,
-                y: bounds.y,
-            });
-            let in_modal_domain = !outside_modal.contains(&id);
-            let changed =
-                self.applied
+            let context = Context {
+                parent: visit.parent,
+                origin: visit.origin,
+                in_modal_domain: !outside_modal.contains(&id),
+                density,
+            };
+            let mut is_new = false;
+            let unchanged = !visit.parent_is_new
+                && !touched.contains(&id)
+                && self
+                    .applied
                     .get(&id)
-                    .is_none_or(|(prev, prev_domain, old_origin, scale)| {
-                        prev != *node
-                            || *prev_domain != in_modal_domain
-                            || *old_origin != origin
-                            || *scale != (scale_x, scale_y)
-                    });
-            if changed || is_void_tag(tag_for_role(&node.semantic.role)) {
-                self.paint(&element, node, origin, in_modal_domain, (scale_x, scale_y))?;
-                self.applied.insert(
-                    id,
-                    ((*node).clone(), in_modal_domain, origin, (scale_x, scale_y)),
-                );
+                    .is_some_and(|applied| applied.context == context && applied.node == *node);
+            if !unchanged {
+                let (element, created) = self.element(id, node)?;
+                is_new = created;
+                let previous = self.applied.remove(&id);
+                let rehomed = visit.parent_is_new
+                    || previous
+                        .as_ref()
+                        .is_none_or(|previous| previous.context.parent != visit.parent);
+                if rehomed {
+                    let container: &Element =
+                        match visit.parent.and_then(|parent| self.elements.get(&parent)) {
+                            Some(parent) => parent,
+                            None => self.layer.as_ref(),
+                        };
+                    container.append_child(&element)?;
+                    unordered.extend(visit.parent);
+                }
+                let applied = self.paint(&element, node, context, previous.as_ref())?;
+                let children_moved = previous.as_ref().is_none_or(|previous| {
+                    previous.node.children != node.children
+                        || previous.inline.len() != applied.inline.len()
+                });
+                if children_moved {
+                    unordered.insert(id);
+                }
+                let scroll_moved = previous
+                    .as_ref()
+                    .is_none_or(|previous| previous.node.scroll != node.scroll)
+                    || previous
+                        .as_ref()
+                        .is_none_or(|previous| previous.inline != applied.inline)
+                    || touched.contains(&id);
+                if node.semantic.scroll.is_some() && scroll_moved {
+                    scrolled.push((id, element));
+                }
+                self.applied.insert(id, applied);
             }
-            if let Some(politeness) = node.semantic.live {
-                self.live_announcer.observe(id, politeness, spoken(node));
-            } else {
-                self.live_announcer.remove(id);
+            match node.semantic.live {
+                Some(politeness) => self.live_announcer.observe(id, politeness, spoken(node)),
+                None => self.live_announcer.remove(id),
             }
-            for child in node.children.iter().rev() {
-                stack.push((*child, Some(id), own));
-            }
+            let origin = child_origin(node, visit.origin);
+            stack.extend(node.children.iter().rev().map(|child| Visit {
+                node: *child,
+                parent: Some(id),
+                origin,
+                parent_is_new: is_new,
+            }));
         }
-        self.order(update.root, &nodes)?;
+        for id in unordered {
+            self.order(id, &nodes)?;
+        }
         let stale: Vec<NodeId> = self
             .elements
             .keys()
@@ -702,10 +745,21 @@ impl Mirror {
                 element.remove();
             }
             self.applied.remove(&id);
+            self.multiline.remove(&id);
             self.cached_numeric.borrow_mut().remove(&id);
             self.cached_text.borrow_mut().remove(&id);
             self.cached_scroll.borrow_mut().remove(&id);
             self.live_announcer.remove(id);
+        }
+        for (id, element) in scrolled {
+            let offset = nodes[&id].scroll;
+            self.cached_scroll
+                .borrow_mut()
+                .insert(id, (f64::from(offset.x), f64::from(offset.y)));
+            self.syncing_scroll.set(true);
+            element.set_scroll_left(offset.x.round() as i32);
+            element.set_scroll_top(offset.y.round() as i32);
+            self.syncing_scroll.set(false);
         }
 
         let flush = self.live_announcer.flush();
@@ -742,7 +796,6 @@ impl Mirror {
         let Some(active) = self.document.active_element() else {
             return false;
         };
-        // If focus is inside our host (e.g. on canvas or a stale element) and doesn't match Aqua's focused node, sync it.
         self.host.contains(Some(active.as_ref())) && &active != element
     }
 
@@ -763,254 +816,267 @@ impl Mirror {
         element.clone().dyn_into::<HtmlElement>().ok()
     }
 
-    fn order(&self, root: NodeId, nodes: &HashMap<NodeId, &A11yNode>) -> Result<(), JsValue> {
-        let mut stack = vec![root];
-        while let Some(id) = stack.pop() {
-            let (Some(node), Some(element)) = (nodes.get(&id), self.elements.get(&id)) else {
-                continue;
-            };
-            let first = prefix_children(node);
-            for (index, child) in node.children.iter().enumerate() {
-                let Some(child_element) = self.elements.get(child) else {
-                    continue;
-                };
-                let position = (first + index) as u32;
-                if element.children().item(position).as_ref() != Some(child_element) {
-                    let before = element.children().item(position);
-                    element.insert_before(child_element, before.as_ref().map(AsRef::as_ref))?;
-                }
-                stack.push(*child);
+    fn order(&self, id: NodeId, nodes: &HashMap<NodeId, &A11yNode>) -> Result<(), JsValue> {
+        let (Some(node), Some(element), Some(applied)) = (
+            nodes.get(&id),
+            self.elements.get(&id),
+            self.applied.get(&id),
+        ) else {
+            return Ok(());
+        };
+        let mounted = node
+            .children
+            .iter()
+            .filter_map(|child| self.elements.get(child));
+        let siblings = element.children();
+        for (index, child) in mounted.enumerate() {
+            let current = siblings.item((applied.inline.len() + index) as u32);
+            if current.as_ref() != Some(child) {
+                element.insert_before(child, current.as_ref().map(AsRef::as_ref))?;
             }
         }
         Ok(())
     }
 
-    fn element(&mut self, id: NodeId, node: &A11yNode) -> Result<Element, JsValue> {
-        let tag = tag_for_role(&node.semantic.role);
+    fn element(&mut self, id: NodeId, node: &A11yNode) -> Result<(Element, bool), JsValue> {
+        let tag = tag_for_role(&node.semantic.role, self.lines(node));
         if let Some(existing) = self.elements.get(&id)
+            && self.applied.contains_key(&id)
             && existing.tag_name().eq_ignore_ascii_case(tag)
         {
-            return Ok(existing.clone());
+            return Ok((existing.clone(), false));
         }
         let element = self.document.create_element(tag)?;
         element.set_attribute(NODE_ATTRIBUTE, &dom_node_key(id))?;
         if let Some(previous) = self.elements.insert(id, element.clone()) {
-            previous.replace_with_with_node_1(&element)?;
+            previous.remove();
             self.applied.remove(&id);
         }
-        Ok(element)
+        Ok((element, true))
     }
 
     fn paint(
         &self,
         element: &Element,
         node: &A11yNode,
-        origin: Origin,
-        in_modal_domain: bool,
-        scale: (f64, f64),
-    ) -> Result<(), JsValue> {
+        context: Context,
+        previous: Option<&Applied>,
+    ) -> Result<Applied, JsValue> {
         let semantic = &node.semantic;
-        let tag = tag_for_role(&semantic.role);
-        let interactive = is_interactive_node(semantic) && in_modal_domain;
-        let pointer_events = if interactive { "auto" } else { "none" };
-        let overflow = if semantic.scroll.is_some() {
-            "auto"
-        } else {
-            "visible"
-        };
-        let transparent_control = if interactive {
-            "opacity:0;background:transparent;color:transparent;-webkit-text-fill-color:transparent;appearance:none;-webkit-appearance:none;outline:none;scrollbar-width:none;"
-        } else {
-            ""
-        };
-        let style = match node.bounds {
-            Some(bounds) => format!(
-                "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0;box-sizing:border-box;overflow:{overflow};pointer-events:{pointer_events};{transparent_control}",
-                bounds.x - origin.x,
-                bounds.y - origin.y,
-                bounds.w.max(0.0),
-                bounds.h.max(0.0),
-            ),
-            None => format!(
-                "position:absolute;left:0;top:0;margin:0;padding:0;border:0;pointer-events:{pointer_events};{transparent_control}"
-            ),
-        };
-        element.set_attribute("style", &style)?;
-
-        let spec = project_web_node(node, in_modal_domain);
-        for (name, value) in spec.attribute_updates() {
+        let style = element_style(node, context);
+        if previous.is_none_or(|previous| previous.style != style) {
+            element.set_attribute("style", &style)?;
+        }
+        let spec = project_web_node(node, context.in_modal_domain, self.lines(node));
+        for (name, value) in spec.changes_from(previous.map(|previous| &previous.spec)) {
             match value {
                 Some(value) => element.set_attribute(name, value)?,
                 None => element.remove_attribute(name)?,
             }
         }
-
-        if semantic.scroll.is_some() {
-            element.set_attribute(SCROLL_ATTRIBUTE, "true")?;
-        } else {
-            element.remove_attribute(SCROLL_ATTRIBUTE)?;
+        let scrolls = semantic.scroll.is_some();
+        let scrolled = previous.is_some_and(|previous| previous.node.semantic.scroll.is_some());
+        match (scrolled, scrolls) {
+            (false, true) => element.set_attribute(SCROLL_ATTRIBUTE, "true")?,
+            (true, false) => element.remove_attribute(SCROLL_ATTRIBUTE)?,
+            (true, true) | (false, false) => {}
         }
+        self.sync_control(element, node, &spec);
+        let inline = match is_void_tag(spec.tag) {
+            true => Vec::new(),
+            false => inline_content(
+                node,
+                &spec,
+                context.origin,
+                context.in_modal_domain,
+                context.density,
+            ),
+        };
+        let painted = previous.map_or(&[][..], |previous| &previous.inline);
+        if painted != inline {
+            self.paint_inline(element, painted.len(), &inline)?;
+        }
+        Ok(Applied {
+            node: node.clone(),
+            context,
+            spec,
+            style,
+            inline,
+        })
+    }
 
-        // Sync native form control properties & action deduplication caches.
-        if let Ok(input) = element.clone().dyn_into::<HtmlInputElement>() {
-            if let Some(checked) = spec.input_checked {
-                input.set_checked(checked);
-            }
-            if let Some(value) = spec.input_value.as_deref() {
-                if input.value() != value {
-                    input.set_value(value);
+    fn lines(&self, node: &A11yNode) -> TextLines {
+        let wraps = node
+            .semantic
+            .value_text
+            .as_ref()
+            .is_some_and(|value| value.contains('\n'));
+        match wraps || self.multiline.contains(&node.semantic.node) {
+            true => TextLines::Multiple,
+            false => TextLines::Single,
+        }
+    }
+
+    fn make_multiline(&mut self, id: NodeId) -> Result<Option<HtmlElement>, JsValue> {
+        if !self.multiline.insert(id) {
+            return Ok(None);
+        }
+        let Some(previous) = self
+            .elements
+            .get(&id)
+            .filter(|element| element.dyn_ref::<HtmlInputElement>().is_some())
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let Some(applied) = self.applied.remove(&id) else {
+            return Ok(None);
+        };
+        let was_active = self.document.active_element().as_ref() == Some(&previous);
+        let area = self.document.create_element("textarea")?;
+        area.set_attribute(NODE_ATTRIBUTE, &dom_node_key(id))?;
+        let painted = self.paint(&area, &applied.node, applied.context, None)?;
+        previous.replace_with_with_node_1(&area)?;
+        self.elements.insert(id, area.clone());
+        self.applied.insert(id, painted);
+        Ok(was_active.then(|| area.unchecked_into()))
+    }
+
+    fn sync_control(&self, element: &Element, node: &A11yNode, spec: &DomElementSpec) {
+        let id = node.semantic.node;
+        if let (Some(checked), Some(input)) =
+            (spec.input_checked, element.dyn_ref::<HtmlInputElement>())
+        {
+            input.set_checked(checked);
+        }
+        let Some(value) = spec.input_value.as_deref() else {
+            return;
+        };
+        if let Some(control) = TextControl::of(element) {
+            if self.editing.get() != Some(id) {
+                if control.value() != value {
+                    control.set_value(value);
                 }
-                match spec.attribute("type") {
-                    Some("range") => {
-                        if let Some(range) = semantic.numeric_range {
-                            let clamped = NumericRangeSemantics {
-                                value: range.value.clamp(range.min, range.max),
-                                ..range
-                            };
-                            self.cached_numeric
-                                .borrow_mut()
-                                .insert(semantic.node, clamped);
-                        }
-                    }
-                    Some("text" | "password") => {
-                        self.cached_text
-                            .borrow_mut()
-                            .insert(semantic.node, value.to_owned());
-                    }
-                    _ => {}
-                }
+                self.cached_text.borrow_mut().insert(id, value.to_owned());
             }
+            return;
         }
-        if is_void_tag(tag) {
-            return Ok(());
+        if let Some(input) = element.dyn_ref::<HtmlInputElement>()
+            && input.value() != value
+        {
+            input.set_value(value);
         }
-
-        while element.children().length() > 0 {
-            let Some(first) = element.first_element_child() else {
-                break;
+        if let Some(range) = node.semantic.numeric_range {
+            let clamped = NumericRangeSemantics {
+                value: range.value.clamp(range.min, range.max),
+                ..range
             };
-            if first.has_attribute(NODE_ATTRIBUTE) {
-                break;
-            }
-            first.remove();
+            self.cached_numeric.borrow_mut().insert(id, clamped);
         }
+    }
 
+    fn paint_inline(
+        &self,
+        element: &Element,
+        painted: usize,
+        inline: &[InlineContent],
+    ) -> Result<(), JsValue> {
+        for _ in 0..painted {
+            element
+                .first_element_child()
+                .expect("invariant: painted inline content precedes the mirrored children")
+                .remove();
+        }
         let anchor = element.first_element_child();
-
-        // Insert a transparent spacer for scrollable regions so native scrollTop/scrollLeft don't clamp to 0.
-        if let Some(scroll) = semantic.scroll {
-            let bounds = node.bounds.unwrap_or(Rect {
-                x: 0.0,
-                y: 0.0,
-                w: 0.0,
-                h: 0.0,
-            });
-            let total_w = f64::from(bounds.w.max(0.0)) + scroll.x_max.max(0.0) * scale.0;
-            let total_h = f64::from(bounds.h.max(0.0)) + scroll.y_max.max(0.0) * scale.1;
-            let spacer = self.document.create_element("div")?;
-            spacer.set_attribute(SPACER_ATTRIBUTE, "")?;
-            spacer.set_attribute("aria-hidden", "true")?;
-            spacer.set_attribute(
-                "style",
-                &format!(
-                    "position:absolute;left:0;top:0;width:{total_w}px;height:{total_h}px;pointer-events:none;visibility:hidden"
-                ),
-            )?;
-            element.insert_before(&spacer, anchor.as_ref().map(AsRef::as_ref))?;
-            let sx = f64::from(node.scroll.x);
-            let sy = f64::from(node.scroll.y);
-            self.cached_scroll
-                .borrow_mut()
-                .insert(semantic.node, (sx, sy));
-            self.syncing_scroll.set(true);
-            element.set_scroll_left(sx.round() as i32);
-            element.set_scroll_top(sy.round() as i32);
-            self.syncing_scroll.set(false);
-        }
-
-        let runs = runs_of(node);
-        if runs == 0 && spec.links.is_empty() {
-            return Ok(());
-        }
-        let own = node.bounds.unwrap_or(Rect {
-            x: origin.x,
-            y: origin.y,
-            w: 0.0,
-            h: 0.0,
-        });
-        for run in node.text.iter().flat_map(|text| text.runs.iter()) {
-            let span = self.document.create_element("span")?;
-            span.set_text_content(Some(&run.text));
-            span.set_attribute("style", &self.run_style(&run.text, run.bounds, own))?;
-            element.insert_before(&span, anchor.as_ref().map(AsRef::as_ref))?;
-        }
-        for link in &spec.links {
-            let anchor_element = self.document.create_element(link.tag)?;
-            if in_modal_domain && !semantic.disabled {
-                anchor_element.set_attribute("href", "#")?;
-                anchor_element.set_attribute("tabindex", "-1")?;
-            }
-            for (name, value) in &link.attributes {
-                anchor_element.set_attribute(name, value)?;
-            }
-            anchor_element.set_attribute(
-                "style",
-                &format!(
-                    "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0",
-                    link.bounds.x - own.x,
-                    link.bounds.y - own.y,
-                    link.bounds.w.max(0.0),
-                    link.bounds.h.max(0.0),
-                ),
-            )?;
-            element.insert_before(&anchor_element, anchor.as_ref().map(AsRef::as_ref))?;
+        for content in inline {
+            let child = match content {
+                InlineContent::Spacer { width, height } => {
+                    let spacer = self.document.create_element("div")?;
+                    spacer.set_attribute(SPACER_ATTRIBUTE, "")?;
+                    spacer.set_attribute("aria-hidden", "true")?;
+                    spacer.set_attribute(
+                        "style",
+                        &format!(
+                            "position:absolute;left:0;top:0;width:{width}px;height:{height}px;pointer-events:none;visibility:hidden"
+                        ),
+                    )?;
+                    spacer
+                }
+                InlineContent::Run { text, area } => {
+                    let span = self.document.create_element("span")?;
+                    span.set_text_content(Some(text));
+                    span.set_attribute("style", &self.run_style(text, *area))?;
+                    span
+                }
+                InlineContent::Link {
+                    tag,
+                    attributes,
+                    area,
+                    reachable,
+                } => {
+                    let link = self.document.create_element(tag)?;
+                    if *reachable {
+                        link.set_attribute("href", "#")?;
+                        link.set_attribute("tabindex", "-1")?;
+                    }
+                    for (name, value) in attributes {
+                        link.set_attribute(name, value)?;
+                    }
+                    link.set_attribute(
+                        "style",
+                        &format!(
+                            "position:absolute;left:{}px;top:{}px;width:{}px;height:{}px;margin:0;padding:0;border:0;cursor:inherit",
+                            area.x, area.y, area.w, area.h,
+                        ),
+                    )?;
+                    link
+                }
+            };
+            element.insert_before(&child, anchor.as_ref().map(AsRef::as_ref))?;
         }
         Ok(())
     }
 
-    fn run_style(&self, text: &str, bounds: Rect, own: Rect) -> String {
-        let size = (bounds.h * 0.8).max(1.0);
+    fn run_style(&self, text: &str, area: Area) -> String {
+        let size = (area.h * 0.8).max(1.0);
         self.measure.set_font(&format!("{size}px sans-serif"));
         let natural = self
             .measure
             .measure_text(text)
             .map_or(0.0, |metrics| metrics.width() as f32);
-        let scale = if natural > 0.0 {
-            bounds.w / natural
-        } else {
-            1.0
-        };
+        let scale = if natural > 0.0 { area.w / natural } else { 1.0 };
+        let Area { x, y, h, .. } = area;
         format!(
-            "position:absolute;left:{}px;top:{}px;height:{}px;line-height:{}px;font:{size}px sans-serif;white-space:pre;pointer-events:none;transform-origin:0 0;transform:scaleX({scale})",
-            bounds.x - own.x,
-            bounds.y - own.y,
-            bounds.h,
-            bounds.h,
+            "position:absolute;left:{x}px;top:{y}px;height:{h}px;font:{size}px sans-serif;line-height:{h}px;white-space:pre;pointer-events:none;transform-origin:0 0;transform:scaleX({scale})"
         )
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Origin {
-    x: f32,
-    y: f32,
-}
-
-fn runs_of(node: &A11yNode) -> usize {
-    let tag = tag_for_role(&node.semantic.role);
-    if is_void_tag(tag) {
-        return 0;
+fn element_style(node: &A11yNode, context: Context) -> String {
+    let semantic = &node.semantic;
+    let interactive = is_interactive_node(semantic) && context.in_modal_domain;
+    let pointer_events = if interactive { "auto" } else { "none" };
+    let overflow = if semantic.scroll.is_some() {
+        "auto"
+    } else {
+        "visible"
+    };
+    let transparent_control = if interactive {
+        "opacity:0;background:transparent;color:transparent;-webkit-text-fill-color:transparent;appearance:none;-webkit-appearance:none;outline:none;resize:none;font-size:16px;scrollbar-width:none;"
+    } else {
+        ""
+    };
+    match node.bounds {
+        Some(bounds) => {
+            let Area { x, y, w, h } = Area::within(bounds, context.origin);
+            format!(
+                "position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:0;padding:0;border:0;box-sizing:border-box;overflow:{overflow};cursor:inherit;pointer-events:{pointer_events};{transparent_control}"
+            )
+        }
+        None => format!(
+            "position:absolute;left:0;top:0;margin:0;padding:0;border:0;cursor:inherit;pointer-events:{pointer_events};{transparent_control}"
+        ),
     }
-    node.text.as_ref().map_or(0, |text| text.runs.len())
-}
-
-fn prefix_children(node: &A11yNode) -> usize {
-    let tag = tag_for_role(&node.semantic.role);
-    if is_void_tag(tag) {
-        return 0;
-    }
-    let spacer = usize::from(node.semantic.scroll.is_some());
-    spacer + runs_of(node) + node.text.as_ref().map_or(0, |text| text.links.len())
 }
 
 fn spoken(node: &A11yNode) -> String {
@@ -1054,10 +1120,4 @@ fn focus_without_scroll(element: &HtmlElement, syncing_focus: &Cell<bool>) {
 
 fn px(value: f64) -> String {
     format!("{value}px")
-}
-
-fn now_seconds() -> f64 {
-    web_sys::window()
-        .and_then(|browser| browser.performance())
-        .map_or(0.0, |performance| performance.now() / 1000.0)
 }

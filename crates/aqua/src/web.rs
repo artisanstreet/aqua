@@ -3,17 +3,21 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerDetail,
-    PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
+    Gesture, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Phase, PointerEvent, PointerKind,
+    ScrollPhase,
 };
-use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
+use aqua_protocol::{
+    AquaWindowId, ImeBackend, ImeCommand, ImeEvent, LogicalSize, ObservedWindowState, ViewInsets,
+    WindowEvent,
+};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
-    AddEventListenerOptions, Event, EventTarget, FocusEvent, FocusOptions, HtmlCanvasElement,
-    KeyboardEvent, WheelEvent, Window,
+    AddEventListenerOptions, CompositionEvent, Element, Event, EventTarget, FocusEvent,
+    FocusOptions, HtmlCanvasElement, HtmlElement, KeyboardEvent, WheelEvent, Window,
 };
 
 use crate::render::lower::Lowering;
+use crate::web_access_model::TextLines;
 use crate::zoom::NativeChrome;
 use crate::{Application, Aqua};
 
@@ -30,6 +34,12 @@ mod uri_list;
 pub(crate) mod console;
 pub mod switches;
 mod text_scale;
+mod canvas_box;
+mod ime;
+mod insets;
+mod keys;
+mod pointer;
+mod text_control;
 mod viewport;
 mod window;
 
@@ -38,7 +48,16 @@ pub fn install_diagnostics() {
 }
 
 use access::{DomMirror, MirrorHandle};
+use canvas_box::{CanvasBox, Placement, PlacementWatch};
+use ime::{keyboard_hints, EditSession, FieldState, Refused};
+use insets::{css_pixels, view_insets, Edges, Page, Typing};
+use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
+use pointer::{
+    click_settings, pointer_button, pointer_detail, pointer_kind, wheel_delta, BrowserPointer,
+    WheelAction, WheelGestures, WheelUnit,
+};
 use renderer::Renderer;
+use text_control::TextControl;
 use viewport::{Density, Viewport};
 
 pub struct BrowserApp<A: Application> {
@@ -59,6 +78,80 @@ struct State<A> {
     callback: Option<Animation>,
     pending: Option<i32>,
     mirror: MirrorHandle,
+    keyboard: Keyboard,
+    platform: KeyboardPlatform,
+    canvas_box: Rc<CanvasBox>,
+    pressed_pointers: Vec<i32>,
+    wheel_gestures: WheelGestures,
+    click_kind: PointerKind,
+    _placement_watch: PlacementWatch,
+    session: Rc<RefCell<EditSession>>,
+    editor: Option<Editor>,
+    safe_area: SafeAreaProbe,
+    insets: ViewInsets,
+}
+
+struct SafeAreaProbe {
+    element: HtmlElement,
+    placement: Option<Placement>,
+}
+
+impl SafeAreaProbe {
+    fn install(host: &HtmlElement) -> Result<Self, JsValue> {
+        let document = host
+            .owner_document()
+            .expect("invariant: the mirror host belongs to a document");
+        let element: HtmlElement = document.create_element("div")?.unchecked_into();
+        element.set_attribute("aria-hidden", "true")?;
+        element.set_attribute(
+            "style",
+            "position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)",
+        )?;
+        host.append_child(&element)?;
+        Ok(Self {
+            element,
+            placement: None,
+        })
+    }
+
+    fn measure(&self, browser: &Window) -> Result<Edges, JsValue> {
+        let style = browser
+            .get_computed_style(&self.element)?
+            .ok_or_else(|| JsValue::from_str("the safe area probe has no computed style"))?;
+        let edge = |name: &str| {
+            let value = style.get_property_value(name)?;
+            css_pixels(&value).ok_or_else(|| {
+                JsValue::from_str(&format!("{name} is not a pixel length: {value:?}"))
+            })
+        };
+        Ok(Edges {
+            top: edge("padding-top")?,
+            right: edge("padding-right")?,
+            bottom: edge("padding-bottom")?,
+            left: edge("padding-left")?,
+        })
+    }
+}
+
+struct Editor {
+    opened: u64,
+    control: TextControl,
+}
+
+struct WebIme {
+    session: Rc<RefCell<EditSession>>,
+}
+
+impl ImeBackend for WebIme {
+    type Error = Refused;
+
+    fn command(&mut self, command: ImeCommand) -> Result<(), Refused> {
+        self.session.borrow_mut().command(command)
+    }
+
+    fn drain(&mut self, out: &mut Vec<ImeEvent>) {
+        self.session.borrow_mut().drain(out);
+    }
 }
 
 impl Viewport {
@@ -99,10 +192,9 @@ impl<A: Application> State<A> {
         self.mirror.clear_click_suppression();
         self.aqua.pump_inbox(&mut self.app);
         self.aqua.drain_access_actions(&mut self.app, self.id);
-        self.mirror.flush_deferred();
-        if self.mirror.wants_refresh() {
-            self.aqua
-                .request_window_frame(self.id, aqua_protocol::FrameReason::INPUT);
+        self.mirror.place_layer();
+        if self.safe_area.placement != Some(self.canvas_box.placement()) {
+            self.sync_insets();
         }
         self.aqua.drain_text(&mut self.app);
         let native_windows = self.aqua.dispatch_window_requests(&mut self.app);
@@ -116,6 +208,7 @@ impl<A: Application> State<A> {
         self.aqua.draw_ready(&mut self.app, now);
         self.aqua.render_browser_frame();
         self.aqua.pump_inbox(&mut self.app);
+        self.bind_editor();
     }
 
     fn schedule(&mut self) -> Result<(), JsValue> {
@@ -132,6 +225,311 @@ impl<A: Application> State<A> {
 
     fn input(&mut self, input: InputEvent) -> bool {
         self.aqua.dispatch_input(&mut self.app, self.id, &input)
+    }
+
+    fn pointer_event(&self, event: &web_sys::PointerEvent, kind: PointerKind) -> PointerEvent {
+        PointerEvent {
+            contact: contact_of(event, kind),
+            kind,
+            position: self
+                .canvas_box
+                .point(f64::from(event.client_x()), f64::from(event.client_y())),
+            buttons: u8::try_from(event.buttons()).unwrap_or(u8::MAX),
+            detail: pointer_detail(browser_pointer(event, kind)),
+        }
+    }
+
+    fn pointer_move(&mut self, event: &web_sys::PointerEvent) {
+        let pointer = self.pointer_event(event, pointer_kind(&event.pointer_type()));
+        self.input(InputEvent::PointerMove(pointer));
+    }
+
+    fn pointer_press(&mut self, event: &web_sys::PointerEvent, phase: PointerPhase) -> bool {
+        self.sync_modifiers(mouse_modifiers(event));
+        self.end_pinch();
+        let kind = pointer_kind(&event.pointer_type());
+        let pointer = self.pointer_event(event, kind);
+        let id = event.pointer_id();
+        let button = pointer_button(event.button());
+        match (phase, button) {
+            (PointerPhase::Down, Some(button)) => {
+                if self.session.borrow().is_composing() {
+                    self.edit(EditSession::finish);
+                }
+                if !self.pressed_pointers.contains(&id) {
+                    self.pressed_pointers.push(id);
+                }
+                if let Err(error) = self.canvas.set_pointer_capture(id) {
+                    web_sys::console::error_1(&error);
+                }
+                if self.click_kind != kind {
+                    self.click_kind = kind;
+                    self.app.on_click_settings(click_settings(kind));
+                }
+                self.input(InputEvent::PointerDown(pointer, button))
+            }
+            (PointerPhase::Up, Some(button)) => {
+                self.release_press(id);
+                self.input(InputEvent::PointerUp(pointer, button))
+            }
+            (PointerPhase::Cancel, _) => {
+                self.release_press(id);
+                self.input(InputEvent::PointerCancel {
+                    contact: pointer.contact,
+                })
+            }
+            (PointerPhase::Down | PointerPhase::Up, None) => {
+                web_sys::console::warn_2(
+                    &JsValue::from_str("aqua: pointer button out of range"),
+                    &JsValue::from(event.button()),
+                );
+                false
+            }
+        }
+    }
+
+    fn release_press(&mut self, id: i32) -> bool {
+        let before = self.pressed_pointers.len();
+        self.pressed_pointers.retain(|pressed| *pressed != id);
+        self.pressed_pointers.len() != before
+    }
+
+    fn end_pinch(&mut self) {
+        if let Some(at) = self.wheel_gestures.end() {
+            self.input(InputEvent::Gesture {
+                at,
+                phase: Phase::Ended,
+                gesture: Gesture::Magnify { ratio: 1.0 },
+            });
+        }
+    }
+
+    fn wheel(&mut self, event: &WheelEvent) -> bool {
+        self.sync_modifiers(mouse_modifiers(event));
+        let at = self
+            .canvas_box
+            .point(f64::from(event.client_x()), f64::from(event.client_y()));
+        let placement = self.canvas_box.placement();
+        let delta = wheel_delta(
+            WheelUnit::of(event.delta_mode()),
+            event.delta_x(),
+            event.delta_y(),
+            (placement.width as f32, placement.height as f32),
+        );
+        let outcome = self
+            .wheel_gestures
+            .wheel(delta, event.ctrl_key(), at, event.time_stamp());
+        if let Some(ended) = outcome.ended {
+            self.input(InputEvent::Gesture {
+                at: ended,
+                phase: Phase::Ended,
+                gesture: Gesture::Magnify { ratio: 1.0 },
+            });
+        }
+        match outcome.action {
+            WheelAction::Scroll(delta) => self.input(InputEvent::Scroll {
+                source: aqua_core::ScrollSource::Wheel,
+                at,
+                delta,
+                phase: ScrollPhase::NotReported,
+            }),
+            WheelAction::Magnify { phase, ratio } => self.input(InputEvent::Gesture {
+                at,
+                phase,
+                gesture: Gesture::Magnify { ratio },
+            }),
+        }
+    }
+
+    fn measured_insets(&self) -> Result<ViewInsets, JsValue> {
+        let placement = self.canvas_box.placement();
+        let root = self
+            .canvas
+            .owner_document()
+            .and_then(|document| document.document_element())
+            .ok_or_else(|| JsValue::from_str("the canvas is not in a document"))?;
+        let (width, height) = (
+            f64::from(root.client_width()),
+            f64::from(root.client_height()),
+        );
+        let (visible_bottom, zoom) = self
+            .browser
+            .visual_viewport()
+            .map_or((height, 1.0), |visual| {
+                (visual.offset_top() + visual.height(), visual.scale())
+            });
+        let typing = match self.session.borrow().opened() {
+            Some(_) => Typing::Active,
+            None => Typing::Inactive,
+        };
+        let page = Page {
+            canvas: Edges {
+                top: placement.top,
+                right: placement.left + placement.width,
+                bottom: placement.top + placement.height,
+                left: placement.left,
+            },
+            width,
+            height,
+            safe_area: self.safe_area.measure(&self.browser)?,
+            visible_bottom,
+            zoom,
+        };
+        Ok(view_insets(page, typing))
+    }
+
+    fn sync_insets(&mut self) {
+        self.safe_area.placement = Some(self.canvas_box.placement());
+        match self.measured_insets() {
+            Ok(insets) if insets != self.insets => {
+                self.insets = insets;
+                self.aqua.dispatch_window_event(
+                    &mut self.app,
+                    self.id,
+                    &WindowEvent::InsetsChanged(self.id, insets),
+                );
+            }
+            Ok(_) => {}
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+    }
+
+    fn bind_editor(&mut self) {
+        let opened = self.session.borrow().opened();
+        let Some((opened, traits)) = opened else {
+            if self.editor.take().is_some() {
+                self.mirror.stop_editing();
+                self.sync_insets();
+            }
+            return;
+        };
+        if self
+            .editor
+            .as_ref()
+            .is_none_or(|editor| editor.opened != opened)
+        {
+            self.mirror.stop_editing();
+            self.editor = self.mirror.focused_control().and_then(|(node, _)| {
+                let lines = match traits.multiline {
+                    true => TextLines::Multiple,
+                    false => TextLines::Single,
+                };
+                self.mirror
+                    .edit(node, lines)
+                    .map(|control| Editor { opened, control })
+            });
+            if let Some(editor) = &self.editor {
+                for (name, value) in keyboard_hints(traits) {
+                    if let Err(error) = editor.control.element().set_attribute(name, value) {
+                        web_sys::console::warn_1(&error);
+                    }
+                }
+            }
+            self.sync_insets();
+        }
+        self.show_editor();
+    }
+
+    fn show_editor(&self) {
+        let current = self.session.borrow().opened().map(|(opened, _)| opened);
+        let Some(editor) = self
+            .editor
+            .as_ref()
+            .filter(|editor| current == Some(editor.opened))
+        else {
+            return;
+        };
+        if let Some(field) = self.session.borrow_mut().settle() {
+            self.mirror.show_field(&editor.control, &field);
+        }
+    }
+
+    fn edits_natively(&self, event: &Event) -> bool {
+        let current = self.session.borrow().opened().map(|(opened, _)| opened);
+        self.editor.as_ref().is_some_and(|editor| {
+            current == Some(editor.opened)
+                && event
+                    .target()
+                    .and_then(|target| target.dyn_into::<Element>().ok())
+                    .is_some_and(|target| target == *editor.control.element())
+        })
+    }
+
+    fn edit(&mut self, change: impl FnOnce(&mut EditSession, FieldState)) {
+        let Some(editor) = &self.editor else {
+            return;
+        };
+        match editor.control.field() {
+            Ok(field) => change(&mut self.session.borrow_mut(), field),
+            Err(error) => web_sys::console::warn_1(&error),
+        }
+        self.aqua.drain_ime(&mut self.app, self.id);
+        self.show_editor();
+    }
+
+    fn selection_changed(&mut self) {
+        let focused = self
+            .browser
+            .document()
+            .and_then(|document| document.active_element());
+        let edited = self
+            .editor
+            .as_ref()
+            .is_some_and(|editor| focused.as_ref() == Some(editor.control.element()));
+        if edited && self.pressed_pointers.is_empty() {
+            self.edit(EditSession::selected);
+        }
+    }
+
+    fn focus_tapped_field(&self, event: &web_sys::MouseEvent) {
+        if self.session.borrow().opened().is_some() {
+            self.mirror
+                .focus_control_at(event.client_x() as f32, event.client_y() as f32);
+        }
+    }
+
+    fn sync_modifiers(&mut self, held: Modifiers) {
+        if let Some(changed) = self.keyboard.modifiers_changed(held) {
+            self.input(InputEvent::ModifiersChanged(changed));
+        }
+    }
+
+    fn release_keys(&mut self) {
+        let (modifiers, released) = self.keyboard.release_all();
+        for key in released {
+            self.input(InputEvent::KeyUp(key));
+        }
+        if let Some(modifiers) = modifiers {
+            self.input(InputEvent::ModifiersChanged(modifiers));
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyboardEvent, key: KeyEvent, text: Option<String>) {
+        let tab = matches!(key.key, Key::Named(NamedKey::Tab))
+            && !key.modifiers.contains(Modifiers::CONTROL)
+            && !key.modifiers.contains(Modifiers::ALT)
+            && !key.modifiers.contains(Modifiers::LOGO);
+        if tab
+            && self
+                .mirror
+                .tab_leaves_app(key.modifiers.contains(Modifiers::SHIFT))
+        {
+            return;
+        }
+        let handled = self.input(InputEvent::KeyDown(key));
+        if text.is_some() && self.edits_natively(event) {
+            return;
+        }
+        let entered = text.is_some_and(|text| self.input(InputEvent::TextInput { text }));
+        if handled || entered {
+            event.prevent_default();
+            if matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' ')) {
+                self.mirror.suppress_next_click();
+            }
+        } else if self.mirror.dispatch_scroll_key(&key.key, key.modifiers) {
+            event.prevent_default();
+            self.aqua.drain_access_actions(&mut self.app, self.id);
+        }
     }
 }
 
@@ -164,8 +562,19 @@ impl<A: Application + 'static> BrowserApp<A> {
                 max_size: None,
             },
         );
-        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        let platform = keyboard_platform(&browser);
+        let canvas_box = CanvasBox::new(canvas.clone());
+        let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
+        let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
+        let safe_area = SafeAreaProbe::install(&mirror_handle.host())?;
+        let session = Rc::new(RefCell::new(EditSession::default()));
+        aqua.attach_ime(
+            id,
+            Box::new(WebIme {
+                session: Rc::clone(&session),
+            }),
+        );
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
         let state = Rc::new(RefCell::new(State {
@@ -178,6 +587,17 @@ impl<A: Application + 'static> BrowserApp<A> {
             callback: None,
             pending: None,
             mirror: mirror_handle,
+            keyboard: Keyboard::default(),
+            platform,
+            canvas_box,
+            pressed_pointers: Vec::new(),
+            wheel_gestures: WheelGestures::default(),
+            click_kind: PointerKind::Mouse,
+            _placement_watch: placement_watch,
+            session,
+            editor: None,
+            safe_area,
+            insets: ViewInsets::NONE,
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(clipboard::listeners(&state)?);
@@ -274,8 +694,19 @@ impl PreparedCanvas {
                 max_size: None,
             },
         );
-        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        let platform = keyboard_platform(&browser);
+        let canvas_box = CanvasBox::new(canvas.clone());
+        let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
+        let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
+        let safe_area = SafeAreaProbe::install(&mirror_handle.host())?;
+        let session = Rc::new(RefCell::new(EditSession::default()));
+        aqua.attach_ime(
+            id,
+            Box::new(WebIme {
+                session: Rc::clone(&session),
+            }),
+        );
         let initial_prefs = prefs::query(&browser);
         aqua.set_preferences(initial_prefs.clone());
         let reduced_motion = aqua.motion_reduced();
@@ -317,6 +748,17 @@ impl PreparedCanvas {
             callback: None,
             pending: None,
             mirror: mirror_handle,
+            keyboard: Keyboard::default(),
+            platform,
+            canvas_box,
+            pressed_pointers: Vec::new(),
+            wheel_gestures: WheelGestures::default(),
+            click_kind: PointerKind::Mouse,
+            _placement_watch: placement_watch,
+            session,
+            editor: None,
+            safe_area,
+            insets: ViewInsets::NONE,
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
@@ -355,10 +797,26 @@ struct Listener {
     handler: Closure<dyn FnMut(Event)>,
 }
 
+#[derive(Clone, Copy)]
+enum Blocking {
+    Cancelable,
+    Passive,
+}
+
 impl Listener {
     fn install<A: Application + 'static, E: JsCast + 'static>(
         target: &EventTarget,
         event: &'static str,
+        state: &Rc<RefCell<State<A>>>,
+        receive: impl FnMut(&mut State<A>, E) + 'static,
+    ) -> Result<Self, JsValue> {
+        Self::install_with(target, event, Blocking::Cancelable, state, receive)
+    }
+
+    fn install_with<A: Application + 'static, E: JsCast + 'static>(
+        target: &EventTarget,
+        event: &'static str,
+        blocking: Blocking,
         state: &Rc<RefCell<State<A>>>,
         mut receive: impl FnMut(&mut State<A>, E) + 'static,
     ) -> Result<Self, JsValue> {
@@ -371,7 +829,7 @@ impl Listener {
             }
         });
         let options = AddEventListenerOptions::new();
-        options.set_passive(false);
+        options.set_passive(matches!(blocking, Blocking::Passive));
         target.add_event_listener_with_callback_and_add_event_listener_options(
             event,
             handler.as_ref().unchecked_ref(),
@@ -402,10 +860,14 @@ fn input_listeners<A: Application + 'static>(
     let host = state.borrow().mirror.host();
     let target = host.clone().unchecked_into::<EventTarget>();
     let mut listeners = Vec::new();
+    let canvas = state.borrow().canvas.clone();
+    let style = canvas.style();
+    for (property, value) in UNMANAGED_GESTURES {
+        style.set_property(property, value)?;
+    }
     for (name, phase) in [
         ("pointerdown", PointerPhase::Down),
         ("pointerup", PointerPhase::Up),
-        ("pointermove", PointerPhase::Move),
         ("pointercancel", PointerPhase::Cancel),
     ] {
         let host_for_pointer = host.clone();
@@ -414,13 +876,8 @@ fn input_listeners<A: Application + 'static>(
             name,
             state,
             move |state, event: web_sys::PointerEvent| {
-                let (input, is_down) = pointer(&state.canvas, &event, phase);
-                if is_down && let Err(error) = state.canvas.set_pointer_capture(event.pointer_id())
-                {
-                    web_sys::console::error_1(&error);
-                }
-                let handled = state.input(input);
-                if is_down {
+                let handled = state.pointer_press(&event, phase);
+                if matches!(phase, PointerPhase::Down) {
                     let active_in_host = state
                         .browser
                         .document()
@@ -433,8 +890,11 @@ fn input_listeners<A: Application + 'static>(
                             web_sys::console::error_1(&error);
                         }
                     }
-                } else if matches!(phase, PointerPhase::Up) && handled {
-                    state.mirror.suppress_next_click();
+                } else if matches!(phase, PointerPhase::Up) {
+                    state.focus_tapped_field(&event);
+                    if handled {
+                        state.mirror.suppress_next_click();
+                    }
                 }
                 if handled {
                     event.prevent_default();
@@ -442,9 +902,36 @@ fn input_listeners<A: Application + 'static>(
             },
         )?);
     }
-    listeners.push(Listener::install(
+    listeners.push(Listener::install_with(
+        &target,
+        "pointermove",
+        Blocking::Passive,
+        state,
+        |state, event: web_sys::PointerEvent| {
+            state.sync_modifiers(mouse_modifiers(&event));
+            let samples = coalesced(&event);
+            match samples.is_empty() {
+                true => state.pointer_move(&event),
+                false => samples.iter().for_each(|sample| state.pointer_move(sample)),
+            }
+        },
+    )?);
+    listeners.push(Listener::install_with(
+        &target,
+        "lostpointercapture",
+        Blocking::Passive,
+        state,
+        |state, event: web_sys::PointerEvent| {
+            if state.release_press(event.pointer_id()) {
+                let contact = contact_of(&event, pointer_kind(&event.pointer_type()));
+                state.input(InputEvent::PointerCancel { contact });
+            }
+        },
+    )?);
+    listeners.push(Listener::install_with(
         &target,
         "pointerleave",
+        Blocking::Passive,
         state,
         |state, _: web_sys::PointerEvent| {
             state.input(InputEvent::PointerLeft);
@@ -455,72 +942,124 @@ fn input_listeners<A: Application + 'static>(
         "wheel",
         state,
         |state, event: WheelEvent| {
-            let at = point(&state.canvas, event.client_x(), event.client_y());
-            let (x, y) = (event.delta_x(), event.delta_y());
-            let delta = match event.delta_mode() {
-                WheelEvent::DOM_DELTA_LINE => ScrollDelta::Lines {
-                    x: x as f32,
-                    y: y as f32,
-                },
-                WheelEvent::DOM_DELTA_PAGE => ScrollDelta::Pixels {
-                    x: (x * state.viewport.logical.height) as f32,
-                    y: (y * state.viewport.logical.height) as f32,
-                },
-                _ => ScrollDelta::Pixels {
-                    x: x as f32,
-                    y: y as f32,
-                },
-            };
-            if state.input(InputEvent::Scroll {
-                at,
-                delta,
-                phase: ScrollPhase::NotReported,
-                source: aqua_core::ScrollSource::Wheel,
-            }) {
+            if state.wheel(&event) {
                 event.prevent_default();
             }
         },
     )?);
-    for (name, down) in [("keydown", true), ("keyup", false)] {
+    for (name, direction) in [("keydown", KeyDirection::Down), ("keyup", KeyDirection::Up)] {
         listeners.push(Listener::install(
             &target,
             name,
             state,
             move |state, event: KeyboardEvent| {
-                if event.is_composing() {
-                    return;
-                }
-                let (key, text) = keyboard(&event);
-                if clipboard::belongs_to_browser(&key) {
-                    return;
-                }
-                if matches!(key.key, Key::Named(NamedKey::Tab))
-                    && !key.modifiers.contains(Modifiers::CONTROL)
-                    && !key.modifiers.contains(Modifiers::ALT)
-                    && !key.modifiers.contains(Modifiers::LOGO)
-                    && !state.mirror.has_active_modal()
-                {
-                    return;
-                }
-                let handled = state.input(if down {
-                    InputEvent::KeyDown(key)
-                } else {
-                    InputEvent::KeyUp(key)
-                });
-                let entered =
-                    down && text.is_some_and(|text| state.input(InputEvent::TextInput { text }));
-                if handled || entered {
-                    event.prevent_default();
-                    if matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' ')) {
-                        state.mirror.suppress_next_click();
+                let (key, code) = (event.key(), event.code());
+                let held = held_modifiers(&event);
+                let browser = BrowserKey {
+                    key: &key,
+                    code: &code,
+                    held,
+                    repeat: event.repeat(),
+                    composing: event.is_composing(),
+                    key_code: event.key_code(),
+                };
+                state.sync_modifiers(held.modifiers());
+                let platform = state.platform;
+                match state.keyboard.deliver(direction, &browser, platform) {
+                    KeyDelivery::Down { event: key, .. } | KeyDelivery::Up(key) if clipboard::belongs_to_browser(&key) => {}
+                    KeyDelivery::Down { event: key, text } => state.key_down(&event, key, text),
+                    KeyDelivery::Up(key) => {
+                        if state.input(InputEvent::KeyUp(key)) {
+                            event.prevent_default();
+                        }
                     }
-                } else if down && state.mirror.dispatch_scroll_key(&key.key, key.modifiers) {
-                    event.prevent_default();
-                    state.aqua.drain_access_actions(&mut state.app, state.id);
+                    KeyDelivery::Dead
+                    | KeyDelivery::Composing
+                    | KeyDelivery::Modifier
+                    | KeyDelivery::Unpaired => {}
                 }
             },
         )?);
     }
+    listeners.push(Listener::install(
+        &target,
+        "mousedown",
+        state,
+        |_, event: web_sys::MouseEvent| {
+            let field = event
+                .target()
+                .and_then(|target| target.dyn_into::<Element>().ok())
+                .and_then(|element| TextControl::of(&element));
+            if field.is_some() {
+                event.prevent_default();
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "click",
+        state,
+        |state, event: web_sys::MouseEvent| state.focus_tapped_field(&event),
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "compositionstart",
+        state,
+        |state, event: CompositionEvent| {
+            if state.edits_natively(&event) {
+                let data = event.data().unwrap_or_default();
+                state.edit(|session, field| session.compose(field, &data));
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "input",
+        state,
+        |state, event: Event| {
+            if state.edits_natively(&event) {
+                state.edit(EditSession::changed);
+            }
+        },
+    )?);
+    listeners.push(Listener::install(
+        &target,
+        "compositionend",
+        state,
+        |state, event: CompositionEvent| {
+            if state.edits_natively(&event) {
+                state.edit(EditSession::finish);
+            }
+        },
+    )?);
+    let browser = state.borrow().browser.clone();
+    let mut viewports: Vec<(EventTarget, &'static str)> =
+        vec![(browser.clone().unchecked_into(), "resize")];
+    if let Some(visual) = browser.visual_viewport() {
+        viewports.push((visual.clone().unchecked_into(), "resize"));
+        viewports.push((visual.unchecked_into(), "scroll"));
+    }
+    for (viewport, event) in viewports {
+        listeners.push(Listener::install_with(
+            &viewport,
+            event,
+            Blocking::Passive,
+            state,
+            |state, _: Event| state.sync_insets(),
+        )?);
+    }
+    state.borrow_mut().sync_insets();
+    let document: EventTarget = host
+        .owner_document()
+        .expect("invariant: the mirror host belongs to a document")
+        .unchecked_into();
+    listeners.push(Listener::install_with(
+        &document,
+        "selectionchange",
+        Blocking::Passive,
+        state,
+        |state, _: Event| state.selection_changed(),
+    )?);
     listeners.push(Listener::install(
         &target,
         "contextmenu",
@@ -549,6 +1088,9 @@ fn input_listeners<A: Application + 'static>(
                     .and_then(|target| target.dyn_into::<web_sys::Node>().ok())
                     .is_some_and(|node| host_for_focus.contains(Some(&node)));
                 if !related_inside {
+                    if !focused {
+                        state.release_keys();
+                    }
                     state.aqua.dispatch_window_event(
                         &mut state.app,
                         state.id,
@@ -565,100 +1107,77 @@ fn input_listeners<A: Application + 'static>(
 enum PointerPhase {
     Down,
     Up,
-    Move,
     Cancel,
 }
 
-fn point(canvas: &HtmlCanvasElement, x: i32, y: i32) -> Point {
-    let rect = canvas.get_bounding_client_rect();
-    Point::new(
-        (f64::from(x) - rect.left()) as f32,
-        (f64::from(y) - rect.top()) as f32,
-    )
-}
+const UNMANAGED_GESTURES: [(&str, &str); 5] = [
+    ("touch-action", "none"),
+    ("user-select", "none"),
+    ("-webkit-user-select", "none"),
+    ("-webkit-touch-callout", "none"),
+    ("-webkit-tap-highlight-color", "transparent"),
+];
 
-fn pointer(
-    canvas: &HtmlCanvasElement,
-    event: &web_sys::PointerEvent,
-    phase: PointerPhase,
-) -> (InputEvent, bool) {
-    let kind = match event.pointer_type().as_str() {
-        "touch" => PointerKind::Touch,
-        "pen" => PointerKind::Pen,
-        _ => PointerKind::Mouse,
-    };
-    let contact = match kind {
+fn contact_of(event: &web_sys::PointerEvent, kind: PointerKind) -> u64 {
+    match kind {
         PointerKind::Mouse => 0,
-        _ => event.pointer_id() as u64,
-    };
-    let pointer = PointerEvent {
-        contact,
-        kind,
-        position: point(canvas, event.client_x(), event.client_y()),
-        buttons: event.buttons() as u8,
-        detail: PointerDetail::NOT_REPORTED,
-    };
-    let button = match event.button() {
-        0 => PointerButton::Primary,
-        1 => PointerButton::Middle,
-        2 => PointerButton::Secondary,
-        other => PointerButton::Extra(other as u8),
-    };
-    match phase {
-        PointerPhase::Down => (InputEvent::PointerDown(pointer, button), true),
-        PointerPhase::Up => (InputEvent::PointerUp(pointer, button), false),
-        PointerPhase::Move => (InputEvent::PointerMove(pointer), false),
-        PointerPhase::Cancel => (InputEvent::PointerCancel { contact }, false),
+        PointerKind::Touch | PointerKind::Pen => u64::from(event.pointer_id().unsigned_abs()),
     }
 }
 
-fn keyboard(event: &KeyboardEvent) -> (KeyEvent, Option<String>) {
-    let modifiers = [
-        (event.shift_key(), Modifiers::SHIFT),
-        (event.ctrl_key(), Modifiers::CONTROL),
-        (event.alt_key(), Modifiers::ALT),
-        (event.meta_key(), Modifiers::LOGO),
-    ]
-    .into_iter()
-    .filter_map(|(active, flag)| active.then_some(flag))
-    .fold(Modifiers::NONE, Modifiers::union);
-    let label = event.key();
-    let named = match label.as_str() {
-        "Enter" => NamedKey::Enter,
-        "Tab" => NamedKey::Tab,
-        "Backspace" => NamedKey::Backspace,
-        "Delete" => NamedKey::Delete,
-        "Insert" => NamedKey::Insert,
-        "Escape" => NamedKey::Escape,
-        "ArrowLeft" => NamedKey::Left,
-        "ArrowRight" => NamedKey::Right,
-        "ArrowUp" => NamedKey::Up,
-        "ArrowDown" => NamedKey::Down,
-        "Home" => NamedKey::Home,
-        "End" => NamedKey::End,
-        "PageUp" => NamedKey::PageUp,
-        "PageDown" => NamedKey::PageDown,
-        "ContextMenu" => NamedKey::ContextMenu,
-        other => other
-            .strip_prefix('F')
-            .and_then(|number| number.parse::<u8>().ok())
-            .filter(|number| (1..=24).contains(number))
-            .map_or(NamedKey::Unidentified, NamedKey::Function),
-    };
-    let mut chars = label.chars();
-    let printable = chars
-        .next()
-        .filter(|first| !first.is_control() && chars.next().is_none());
-    let key = printable.map_or(Key::Named(named), Key::Char);
-    let text = printable
-        .filter(|_| !event.meta_key() && !event.ctrl_key() && !event.alt_key())
-        .map(|_| label);
-    (
-        KeyEvent {
-            key,
-            modifiers,
-            repeat: event.repeat(),
-        },
-        text,
-    )
+fn coalesced(event: &web_sys::PointerEvent) -> Vec<web_sys::PointerEvent> {
+    let supported = web_sys::js_sys::Reflect::has(event, &JsValue::from_str("getCoalescedEvents"))
+        .expect("invariant: a pointer event is an object");
+    match supported {
+        true => event
+            .get_coalesced_events()
+            .iter()
+            .filter_map(|sample| sample.dyn_into().ok())
+            .collect(),
+        false => Vec::new(),
+    }
+}
+
+fn browser_pointer(event: &web_sys::PointerEvent, kind: PointerKind) -> BrowserPointer {
+    BrowserPointer {
+        kind,
+        pressure: event.pressure(),
+        tangential_pressure: event.tangential_pressure(),
+        tilt_x: event.tilt_x(),
+        tilt_y: event.tilt_y(),
+        twist: event.twist(),
+        width: event.width(),
+        height: event.height(),
+    }
+}
+
+fn mouse_modifiers(event: &web_sys::MouseEvent) -> Modifiers {
+    HeldModifiers {
+        shift: event.shift_key(),
+        control: event.ctrl_key(),
+        alt: event.alt_key(),
+        meta: event.meta_key(),
+        alt_graph: event.get_modifier_state("AltGraph"),
+    }
+    .modifiers()
+}
+
+fn held_modifiers(event: &KeyboardEvent) -> HeldModifiers {
+    HeldModifiers {
+        shift: event.shift_key(),
+        control: event.ctrl_key(),
+        alt: event.alt_key(),
+        meta: event.meta_key(),
+        alt_graph: event.get_modifier_state("AltGraph"),
+    }
+}
+
+fn keyboard_platform(browser: &Window) -> KeyboardPlatform {
+    match browser.navigator().platform() {
+        Ok(platform) => KeyboardPlatform::of(&platform),
+        Err(error) => {
+            web_sys::console::warn_2(&JsValue::from_str("aqua: navigator.platform"), &error);
+            KeyboardPlatform::Other
+        }
+    }
 }

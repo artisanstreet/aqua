@@ -867,3 +867,22 @@ fn web_mirror_options_project_native_controls_modal_tabindex_and_suppress_aria_l
         }
     }
 }
+
+#[test]
+fn updating_an_element_touches_only_the_attributes_that_changed() {
+    let mut control = node(9, Role::Button);
+    control.semantic.focusable = true;
+    control.semantic.label = "Save".to_owned();
+    control.semantic.expanded = Some(false);
+    let options = DomProjectionOptions::web_mirror(true);
+    let before = project_dom_node_with_options(&control, options);
+    control.semantic.label = "Saved".to_owned();
+    control.semantic.expanded = None;
+    let after = project_dom_node_with_options(&control, options);
+    assert_eq!(
+        after.changes_from(Some(&before)).collect::<Vec<_>>(),
+        vec![("aria-label", Some("Saved")), ("aria-expanded", None)]
+    );
+    assert_eq!(after.changes_from(Some(&after)).count(), 0);
+    assert_eq!(after.changes_from(None).count(), after.attributes.len());
+}

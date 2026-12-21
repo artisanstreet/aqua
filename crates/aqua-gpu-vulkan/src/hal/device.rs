@@ -7,7 +7,9 @@ use ash::vk;
 use super::budget::{estimate, BudgetSource, MemoryBudget};
 use super::error::{Checked, Error};
 use super::instance::{Instance, Purpose, SurfaceLoaders, Validation};
-use super::selection::{choose_excluding, Adapter, AdapterPreference, Candidate, Fitness};
+use super::selection::{
+    choose_excluding, Adapter, AdapterId, AdapterPreference, Candidate, Fitness, LostAdapter,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Descriptors {
@@ -41,6 +43,7 @@ pub enum Binding {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeviceInfo {
+    pub adapter_id: AdapterId,
     pub name: String,
     pub kind: Adapter,
     pub api_version: u32,
@@ -122,6 +125,7 @@ fn has_extension(extensions: &[vk::ExtensionProperties], name: &CStr) -> bool {
 }
 
 struct Probe {
+    id: AdapterId,
     physical: vk::PhysicalDevice,
     properties: vk::PhysicalDeviceProperties,
     family: Option<u32>,
@@ -173,12 +177,16 @@ fn core_fitness(instance: &ash::Instance, probe: &Probe) -> Fitness {
 }
 
 fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Probe, Error> {
-    let properties = unsafe { instance.get_physical_device_properties(physical) };
+    let mut id = vk::PhysicalDeviceIDProperties::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut id);
+    unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
+    let properties = properties.properties;
     let extensions = unsafe { instance.enumerate_device_extension_properties(physical) }
         .checked("vkEnumerateDeviceExtensionProperties")?;
     let family = graphics_family(instance, physical);
     let core = unsafe { instance.get_physical_device_features(physical) };
     Ok(Probe {
+        id: AdapterId(id.device_uuid),
         without_format: core.shader_storage_image_write_without_format == vk::TRUE
             && core.shader_storage_image_read_without_format == vk::TRUE,
         physical,
@@ -203,7 +211,7 @@ fn select(
     instance: &ash::Instance,
     preference: &AdapterPreference,
     purpose: Purpose,
-    excluded: &[String],
+    excluded: &[LostAdapter],
 ) -> Result<Probe, Error> {
     let devices =
         unsafe { instance.enumerate_physical_devices() }.checked("vkEnumeratePhysicalDevices")?;
@@ -214,6 +222,7 @@ fn select(
     let candidates: Vec<Candidate> = probes
         .iter()
         .map(|probe| Candidate {
+            id: probe.id,
             name: device_name(&probe.properties),
             kind: kind(probe.properties.device_type),
             fitness: fitness(instance, probe, purpose),
@@ -226,7 +235,7 @@ fn select(
             found: candidates
                 .iter()
                 .map(|candidate| match &candidate.fitness {
-                    Fitness::Usable if excluded.contains(&candidate.name) => {
+                    Fitness::Usable if excluded.iter().any(|lost| lost.id == candidate.id) => {
                         format!("{} (lost repeatedly)", candidate.name)
                     }
                     Fitness::Usable => format!("{} ({:?})", candidate.name, candidate.kind),
@@ -249,7 +258,7 @@ impl Device {
 
     pub fn create_presenting_excluding(
         options: &DeviceOptions,
-        excluded: &[String],
+        excluded: &[LostAdapter],
     ) -> Result<Arc<Self>, Error> {
         Self::create_for(options, Purpose::Present, excluded)
     }
@@ -257,7 +266,7 @@ impl Device {
     fn create_for(
         options: &DeviceOptions,
         purpose: Purpose,
-        excluded: &[String],
+        excluded: &[LostAdapter],
     ) -> Result<Arc<Self>, Error> {
         let instance = Instance::new(options.validation, purpose)?;
         let chosen = select(&instance.raw, &options.preference, purpose, excluded)?;
@@ -306,6 +315,7 @@ impl Device {
         };
         let limits = chosen.properties.limits;
         let info = DeviceInfo {
+            adapter_id: chosen.id,
             name: device_name(&chosen.properties),
             kind: kind(chosen.properties.device_type),
             api_version: chosen.properties.api_version,

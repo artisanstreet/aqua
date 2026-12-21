@@ -53,8 +53,18 @@ pub enum Fitness {
     Lacks(&'static str),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdapterId(pub [u8; 16]);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LostAdapter {
+    pub id: AdapterId,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
+    pub id: AdapterId,
     pub name: String,
     pub kind: Adapter,
     pub fitness: Fitness,
@@ -79,13 +89,13 @@ pub fn choose(preference: &AdapterPreference, candidates: &[Candidate]) -> Optio
 pub fn choose_excluding(
     preference: &AdapterPreference,
     candidates: &[Candidate],
-    excluded: &[String],
+    excluded: &[LostAdapter],
 ) -> Option<usize> {
     candidates
         .iter()
         .enumerate()
         .filter(|(_, candidate)| candidate.fitness == Fitness::Usable)
-        .filter(|(_, candidate)| !excluded.contains(&candidate.name))
+        .filter(|(_, candidate)| !excluded.iter().any(|lost| lost.id == candidate.id))
         .filter(|(_, candidate)| wanted(preference, candidate))
         .min_by_key(|(index, candidate)| (candidate.kind.rank(), *index))
         .map(|(index, _)| index)

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 #[cfg(windows)]
 const DROPFILES_BYTES: u32 = 20;
 const DIB_HEADER_BYTES: u32 = 40;
-const MAX_FILE_NAME: usize = 200;
+const MAX_STEM_UNITS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DragContentError {
@@ -101,22 +101,42 @@ impl DragImage {
     }
 }
 
+fn reserved_device(stem: &str) -> bool {
+    let base = stem.split_once('.').map_or(stem, |(base, _)| base);
+    let base = base.trim_end_matches(' ').to_ascii_uppercase();
+    let port = base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"));
+    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || matches!(
+            port,
+            Some("1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        )
+}
+
 fn safe_file_name(name: &str) -> String {
-    let cleaned: String = name
+    let name = name.trim_end_matches([' ', '.']);
+    let stem = match name.rsplit_once('.') {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case("png") => stem,
+        _ => name,
+    };
+    let mut units = 0;
+    let cleaned: String = stem
+        .trim_start_matches([' ', '.'])
         .chars()
         .map(|c| match c {
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             c if c.is_control() => '_',
             c => c,
         })
-        .take(MAX_FILE_NAME)
+        .take_while(|c| {
+            units += c.len_utf16();
+            units <= MAX_STEM_UNITS
+        })
         .collect();
-    let stem = cleaned
-        .strip_suffix(".png")
-        .unwrap_or(&cleaned)
-        .trim_matches([' ', '.']);
-    match stem {
+    match cleaned.trim_end_matches([' ', '.']) {
         "" => String::from("image.png"),
+        stem if reserved_device(stem) => format!("_{stem}.png"),
         stem => format!("{stem}.png"),
     }
 }

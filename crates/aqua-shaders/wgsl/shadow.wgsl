@@ -55,10 +55,12 @@ struct ShadowOut {
 fn vs_shadow(i: ShadowIn) -> ShadowOut {
     var o: ShadowOut;
     let corner = vec2<f32>(f32(i.vertex & 1u), f32(i.vertex >> 1u));
-    let reach = max(i.shape.z, 0.0) + 3.0 * max(i.shape.y, 0.0) + 1.0;
-    let lo = max(i.bounds.xy + i.offset.xy - reach, i.clip.xy - 1.0);
+    let inset = i.offset.z > 1.5;
+    let origin = i.bounds.xy + select(i.offset.xy, vec2<f32>(0.0), inset);
+    let reach = select(max(i.shape.z, 0.0) + 3.0 * max(i.shape.y, 0.0) + 1.0, 0.0, inset);
+    let lo = max(origin - reach, i.clip.xy - 1.0);
     let hi = max(
-        min(i.bounds.xy + i.bounds.zw + i.offset.xy + reach, i.clip.xy + i.clip.zw + 1.0),
+        min(origin + i.bounds.zw + reach, i.clip.xy + i.clip.zw + 1.0),
         lo,
     );
     o.position = to_clip(mix(lo, hi, corner));
@@ -114,9 +116,11 @@ fn ps_shadow(i: ShadowOut) -> @location(0) vec4<f32> {
     let size = max(i.bounds.zw + 2.0 * spread, vec2<f32>(0.0));
     let center = i.bounds.xy + i.bounds.zw * 0.5 + i.offset.xy;
     let rect = vec4<f32>(center - size * 0.5, size);
-    let radius = max(i.shape.x + spread, 0.0);
+    let radius = min(max(i.shape.x + spread, 0.0), min(size.x, size.y) * 0.5);
     var alpha = shadow_alpha(p, rect, radius, i.shape.y);
-    if i.offset.z > 0.5 {
+    if i.offset.z > 1.5 {
+        alpha = clamp(1.0 - alpha, 0.0, 1.0);
+    } else if i.offset.z > 0.5 {
         let element_radius = min(max(i.shape.x, 0.0), min(i.bounds.z, i.bounds.w) * 0.5);
         alpha *= clamp(0.5 + box_distance(p, i.bounds, element_radius), 0.0, 1.0);
     }

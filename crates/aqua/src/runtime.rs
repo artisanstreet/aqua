@@ -415,6 +415,14 @@ pub trait Application {
     fn leave_text(&mut self, _id: AquaWindowId, _exit: aqua_core::TextExit) -> bool {
         false
     }
+    fn on_content_dropped(
+        &mut self,
+        _ctx: &mut AppCtx,
+        _id: AquaWindowId,
+        _content: aqua_shell::services::DroppedContent,
+        _at: aqua_core::Point,
+    ) {
+    }
     fn on_files_dropped(
         &mut self,
         _ctx: &mut AppCtx,

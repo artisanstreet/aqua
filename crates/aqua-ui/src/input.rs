@@ -1375,6 +1375,20 @@ pub fn route_clipboard(
     route(tree, target, RoutedInput::ClipboardPaste(content), &allowed)
 }
 
+pub fn route_dropped_content(
+    tree: &mut UiTree,
+    content: ClipboardPaste,
+    at: Point,
+    allowed: impl Fn(&UiTree, NodeId) -> bool,
+) -> RoutedOutcome {
+    match hit_test(tree, at) {
+        Some(target) if !tree.is_disabled(target) && allowed(tree, target) => {
+            route(tree, target, RoutedInput::ClipboardPaste(content), &allowed)
+        }
+        _ => RoutedOutcome::default(),
+    }
+}
+
 pub fn route_files(
     tree: &mut UiTree,
     paths: Vec<std::path::PathBuf>,

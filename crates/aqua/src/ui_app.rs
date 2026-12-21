@@ -510,6 +510,39 @@ impl Application for UiApp {
         }
     }
 
+    fn on_content_dropped(
+        &mut self,
+        ctx: &mut AppCtx,
+        id: AquaWindowId,
+        content: aqua_shell::services::DroppedContent,
+        at: aqua_core::Point,
+    ) {
+        use aqua_shell::services::DroppedContent;
+        use aqua_ui::input::{ClipboardPaste, PasteImage};
+
+        let paste = match content {
+            DroppedContent::Text(text) => ClipboardPaste {
+                text: Some(text.into()),
+                ..ClipboardPaste::default()
+            },
+            DroppedContent::Image(image) => ClipboardPaste {
+                image: Some(
+                    PasteImage::new(image.width(), image.height(), image.into_rgba().into())
+                        .expect(
+                            "invariant: the clipboard image already has validated RGBA dimensions",
+                        ),
+                ),
+                ..ClipboardPaste::default()
+            },
+        };
+        if self
+            .claim(id)
+            .is_some_and(|slot| slot.runtime.drop_content_at(paste, at))
+        {
+            ctx.request_frame(id, aqua_protocol::FrameReason::INPUT);
+        }
+    }
+
     fn on_files_dropped(
         &mut self,
         ctx: &mut AppCtx,

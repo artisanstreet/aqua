@@ -23,7 +23,9 @@ mod wayland {
     use std::time::{Duration, Instant};
 
     use aqua::config::{AquaConfig, Titlebar};
+    use aqua::platform::drag_out::{self, DragContent, DragOutcome};
     use aqua::platform::instance::{self, Claim};
+    use aqua::platform::{ClipboardImage, DroppedContent};
     use aqua::runtime::{AppCtx, Application};
     use aqua::{px, AppId, Aqua, Context, IntoView};
     use aqua_core::InputEvent;
@@ -49,6 +51,7 @@ mod wayland {
     const RECORDER_ID: &str = "org.aqua.HostWayland.Recorder";
     const SERVICES_ID: &str = "org.aqua.HostWayland.Services";
     const LINKS_ID: &str = "org.aqua.HostWayland.Links";
+    const DRAG_ID: &str = "org.aqua.HostWayland.Drag";
     const HOVER_ID: &str = "org.aqua.HostWayland.Hover";
     const OPENED_URL: &str = "https://example.com/aqua?from=host-wayland";
     const CHOSEN: &str = "/tmp/aqua-host-wayland-chosen.txt";
@@ -82,6 +85,8 @@ mod wayland {
             Ok("recorder") => recorder(),
             Ok("services") => services(),
             Ok("links") => links(),
+            Ok("drag") => drag(DragContent::text("Review the ").unwrap()),
+            Ok("drag_image") => drag(DragContent::image(dragged_image(), "drop.png")),
             Ok("hover") => hover(),
             Ok(_) => child(),
             Err(_) => parent(),
@@ -133,7 +138,22 @@ mod wayland {
 
     struct Recorder;
 
+    fn dragged_image() -> ClipboardImage {
+        ClipboardImage::new(2, 1, vec![10, 20, 30, 127, 60, 70, 80, 0]).unwrap()
+    }
+
     impl Application for Recorder {
+        fn on_content_dropped(
+            &mut self,
+            _ctx: &mut AppCtx,
+            _id: AquaWindowId,
+            content: DroppedContent,
+            at: aqua_core::Point,
+        ) {
+            assert_eq!(content, DroppedContent::Image(dragged_image()));
+            report(&format!("image {} {}", at.x, at.y));
+        }
+
         fn on_window_event(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, event: &WindowEvent) {
             let line = match event {
                 WindowEvent::ThemeChanged(_, scheme) => format!("theme {scheme:?}"),
@@ -234,6 +254,44 @@ mod wayland {
                 Aqua::new(config).unwrap().run(app).unwrap();
             }
         }
+    }
+
+    struct Drag(DragContent);
+
+    impl Application for Drag {
+        fn on_window_event(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &WindowEvent) {}
+
+        fn on_input(&mut self, _ctx: &mut AppCtx, id: AquaWindowId, event: &InputEvent) {
+            match event {
+                InputEvent::PointerMove(..) => report("hover"),
+                InputEvent::PointerDown(..) => drag_out::start(
+                    id,
+                    self.0.clone(),
+                    Box::new(|done| match done.unwrap() {
+                        DragOutcome::Copied => report("copied"),
+                        DragOutcome::Cancelled => report("cancelled"),
+                    }),
+                ),
+                InputEvent::PointerCancel { .. } => report("dragging"),
+                _ => {}
+            }
+        }
+
+        fn build_scene(
+            &mut self,
+            _window: &ObservedWindowState,
+            _now: AquaInstant,
+        ) -> Option<AquaInstant> {
+            None
+        }
+    }
+
+    fn drag(content: DragContent) {
+        let config = AquaConfig {
+            app_id: Some(AppId::new(DRAG_ID).unwrap()),
+            ..AquaConfig::default()
+        };
+        Aqua::new(config).unwrap().run(Drag(content)).unwrap();
     }
 
     #[derive(Default)]
@@ -1041,6 +1099,75 @@ mod wayland {
         );
     }
 
+    fn press_drag_source(desktop: &Desktop, pointer: &VirtualPointer, lines: &Lines) {
+        let from = desktop.mapped(DRAG_ID, 1)[0].1;
+        pointer
+            .move_to((from.x + 100) as u32, (from.y + 100) as u32)
+            .unwrap();
+        lines.expect("the pointer over the source", |line| line == "hover");
+        pointer.press(VirtualPointer::LEFT).unwrap();
+        lines.expect("the compositor taking over the drag", |line| {
+            line == "dragging"
+        });
+    }
+
+    fn image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer(
+        desktop: &Desktop,
+    ) {
+        let pointer = VirtualPointer::new(&desktop.compositor).unwrap();
+        let (mut target, received) = desktop.spawn_recorder();
+        desktop.mapped(RECORDER_ID, 1);
+        let (mut source, sent) = desktop.spawn_reporting("drag_image", "the image source");
+        press_drag_source(desktop, &pointer, &sent);
+        let to = desktop.mapped(RECORDER_ID, 1)[0].1;
+        pointer
+            .move_to((to.x + 70) as u32, (to.y + 90) as u32)
+            .unwrap();
+        capture(&desktop.compositor, false).unwrap();
+        pointer.release(VirtualPointer::LEFT).unwrap();
+        received.expect("the image and its position", |line| line == "image 70 90");
+        sent.expect("the destination finishing the copy", |line| {
+            line == "copied"
+        });
+        desktop.kill(&format!("[app_id=\"^{DRAG_ID}$\"]"));
+        desktop.kill(&format!("[app_id=\"^{RECORDER_ID}$\"]"));
+        assert!(source.exit().success());
+        assert!(target.exit().success());
+    }
+
+    fn text_dragged_between_processes_lands_at_the_drop_point_without_changing_the_clipboard(
+        desktop: &Desktop,
+    ) {
+        let pointer = VirtualPointer::new(&desktop.compositor).unwrap();
+        let peer = Clipboard(DataControl::connect(&desktop.compositor).unwrap());
+        let port = free_port().to_string();
+        let mut target = desktop.spawn_test_app(&[("AQUA_INSPECTOR", port.as_str())]);
+        let inspector = Inspector(port.parse().unwrap());
+        inspector.await_value("the original editable text", "draft");
+        let (mut source, lines) = desktop.spawn_reporting("drag", "the drag source");
+        press_drag_source(desktop, &pointer, &lines);
+        let to = desktop.mapped(APP_ID, 1)[0].1;
+        desktop.rendered(to);
+        let clipboard = peer.text(Selection::Clipboard);
+        pointer
+            .move_to((to.x + 90) as u32, (to.y + 56) as u32)
+            .unwrap();
+        pointer
+            .move_to((to.x + 1) as u32, (to.y + 56) as u32)
+            .unwrap();
+        inspector.await_value("hover leaving the text unchanged", "draft");
+        pointer.release(VirtualPointer::LEFT).unwrap();
+        lines.expect("the destination finishing the copy", |line| {
+            line == "copied"
+        });
+        inspector.await_value("the text inserted at the pointer", "Review the draft");
+        assert_eq!(peer.text(Selection::Clipboard), clipboard);
+        desktop.kill(&format!("[app_id=\"^{DRAG_ID}$\"]"));
+        desktop.kill(&format!("[app_id=\"^{APP_ID}$\"]"));
+        assert!(source.exit().success());
+        assert!(target.exit().success());
+    }
+
     fn links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window(
         desktop: &Desktop,
     ) {
@@ -1302,6 +1429,14 @@ mod wayland {
             return;
         };
         let cases: &[Case] = &[
+            (
+                "image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer",
+                image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer,
+            ),
+            (
+                "text_dragged_between_processes_lands_at_the_drop_point_without_changing_the_clipboard",
+                text_dragged_between_processes_lands_at_the_drop_point_without_changing_the_clipboard,
+            ),
             (
                 "links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window",
                 links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window,

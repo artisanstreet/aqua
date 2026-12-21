@@ -545,6 +545,8 @@ impl Window {
             shell.seat.forget(self.id);
             shell.text_input.forget(self.id);
             shell.external.forget(self.id);
+            crate::drag_out::forget(shell, self.id);
+            shell.drag.forget(self.id);
             crate::popup::dismiss_owned(shell, self.id);
             shell.windows.remove(&self.id).map(|_| shell.windows.len())
         })

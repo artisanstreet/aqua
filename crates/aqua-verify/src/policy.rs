@@ -330,6 +330,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
         "aqua-shell-wayland",
         &[
             "capability",
+            "drag_out",
             "picker",
             "regions",
             "services",

@@ -938,6 +938,15 @@ impl Application for ManagedUiApp {
     fn on_input(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &InputEvent) {
         self.ui.on_input(ctx, id, event);
     }
+    fn on_content_dropped(
+        &mut self,
+        ctx: &mut AppCtx,
+        id: AquaWindowId,
+        content: aqua_shell::services::DroppedContent,
+        at: aqua_core::Point,
+    ) {
+        self.ui.on_content_dropped(ctx, id, content, at);
+    }
     fn on_files_dropped(
         &mut self,
         ctx: &mut AppCtx,

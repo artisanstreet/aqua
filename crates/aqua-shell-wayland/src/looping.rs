@@ -19,6 +19,10 @@ use std::time::Duration;
 pub(crate) enum Queued {
     Window(WindowId, ShellEvent),
     Waitable(usize),
+    DragEnded(
+        crate::drag_out::DragHandler,
+        Result<crate::drag_out::DragOutcome, crate::drag_out::DragError>,
+    ),
     Wake,
 }
 
@@ -104,6 +108,13 @@ pub(crate) fn wake_turn() {
 
 pub(crate) fn emit(id: WindowId, event: ShellEvent) {
     LOOP.with_borrow_mut(|state| state.queue.push_back(Queued::Window(id, event)));
+}
+
+pub(crate) fn drag_ended(
+    handler: crate::drag_out::DragHandler,
+    result: Result<crate::drag_out::DragOutcome, crate::drag_out::DragError>,
+) {
+    LOOP.with_borrow_mut(|state| state.queue.push_back(Queued::DragEnded(handler, result)));
 }
 
 pub fn open_url(window: WindowId, url: String) {
@@ -219,6 +230,7 @@ fn work_pending() -> bool {
 fn turn(handler: &mut dyn Handler) {
     let current = now();
     state::try_with(|shell| {
+        shell.drag.deliver();
         crate::input::fire_repeats(shell, current);
         crate::occlusion::step(shell, current);
     });
@@ -230,6 +242,7 @@ fn turn(handler: &mut dyn Handler) {
                 wake_trace::timed("window", || handler.window_event(id, event))
             }
             Queued::Waitable(index) => wake_trace::timed("waitable", || handler.waitable(index)),
+            Queued::DragEnded(done, result) => done(result),
             Queued::Wake => wake_trace::timed("woken", || handler.woken()),
         }
     }

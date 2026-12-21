@@ -14,6 +14,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 struct Contact {
     window: WindowId,
     at: (f64, f64),
+    grab: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -58,8 +59,23 @@ impl Touch {
         self.armed = self.armed.filter(|armed| armed.window != window);
     }
 
-    fn down(&mut self, window: WindowId, id: i32, at: (f64, f64)) {
-        let contact = Contact { window, at };
+    pub(crate) fn take_grab(&mut self, window: WindowId) -> Option<u32> {
+        let mut contacts = self
+            .contacts
+            .values_mut()
+            .filter(|contact| contact.window == window);
+        match (contacts.next(), contacts.next()) {
+            (Some(contact), None) => contact.grab.take(),
+            _ => None,
+        }
+    }
+
+    fn down(&mut self, window: WindowId, id: i32, serial: u32, at: (f64, f64)) {
+        let contact = Contact {
+            window,
+            at,
+            grab: Some(serial),
+        };
         self.contacts.insert(id, contact);
         emit(
             window,
@@ -158,7 +174,7 @@ impl Dispatch<WlTouch, ()> for Shell {
                     surface.data::<Decoration>().copied(),
                 ) {
                     (Some(window), _) => {
-                        touch.down(window, id, (x, y));
+                        touch.down(window, id, serial, (x, y));
                         state.seat.interacted = Some(window);
                     }
                     (None, Some(Decoration(window))) => {

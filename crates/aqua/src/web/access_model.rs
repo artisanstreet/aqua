@@ -4,7 +4,7 @@ use aqua_a11y::{
     dom_tag_with_options, project_dom_node_with_options, DomElementSpec, DomProjectionOptions,
 };
 use aqua_core::{
-    Key, LiveRegion, Modifiers, NamedKey, NodeId, NumericRangeSemantics, Role, SemanticNode,
+    Key, LiveRegion, Modifiers, NamedKey, NodeId, NumericRangeSemantics, Rect, Role, SemanticNode,
 };
 use aqua_protocol::{A11yAction, A11yActionData, A11yNode, A11yScroll, AccessTreeUpdate};
 
@@ -18,6 +18,106 @@ pub(crate) fn project_web_node(node: &A11yNode, in_modal_domain: bool) -> DomEle
 
 pub(crate) fn is_void_tag(tag: &str) -> bool {
     tag.eq_ignore_ascii_case("input")
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Origin {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Area {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+}
+
+const SUBPIXELS: f32 = 64.0;
+
+fn snapped(value: f32) -> f32 {
+    (value * SUBPIXELS).round() / SUBPIXELS
+}
+
+impl Area {
+    pub(crate) fn within(bounds: Rect, origin: Origin) -> Self {
+        Self {
+            x: snapped(bounds.x - origin.x),
+            y: snapped(bounds.y - origin.y),
+            w: snapped(bounds.w.max(0.0)),
+            h: snapped(bounds.h.max(0.0)),
+        }
+    }
+}
+
+pub(crate) fn child_origin(node: &A11yNode, inherited: Origin) -> Origin {
+    let corner = node.bounds.map_or(inherited, |bounds| Origin {
+        x: bounds.x,
+        y: bounds.y,
+    });
+    match node.semantic.scroll {
+        Some(_) => Origin {
+            x: corner.x - node.scroll.x,
+            y: corner.y - node.scroll.y,
+        },
+        None => corner,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum InlineContent {
+    Spacer {
+        width: f64,
+        height: f64,
+    },
+    Run {
+        text: String,
+        area: Area,
+    },
+    Link {
+        tag: &'static str,
+        attributes: Vec<(&'static str, String)>,
+        area: Area,
+        reachable: bool,
+    },
+}
+
+pub(crate) fn inline_content(
+    node: &A11yNode,
+    spec: &DomElementSpec,
+    inherited: Origin,
+    in_modal_domain: bool,
+    density: (f64, f64),
+) -> Vec<InlineContent> {
+    let origin = child_origin(node, inherited);
+    let extent = |bounds: f32, max: f64, density: f64| {
+        f64::from(snapped(bounds.max(0.0))) + max.max(0.0) * density
+    };
+    let spacer = node.semantic.scroll.map(|scroll| {
+        let (width, height) = node
+            .bounds
+            .map_or((0.0, 0.0), |bounds| (bounds.w, bounds.h));
+        InlineContent::Spacer {
+            width: extent(width, scroll.x_max, density.0),
+            height: extent(height, scroll.y_max, density.1),
+        }
+    });
+    let runs = node
+        .text
+        .iter()
+        .flat_map(|text| text.runs.iter())
+        .map(|run| InlineContent::Run {
+            text: run.text.clone(),
+            area: Area::within(run.bounds, origin),
+        });
+    let links = spec.links.iter().map(|link| InlineContent::Link {
+        tag: link.tag,
+        attributes: link.attributes.clone(),
+        area: Area::within(link.bounds, origin),
+        reachable: in_modal_domain && !node.semantic.disabled,
+    });
+    spacer.into_iter().chain(runs).chain(links).collect()
 }
 
 pub(crate) const fn is_interactive_role(role: &Role) -> bool {
@@ -43,11 +143,6 @@ pub(crate) fn is_interactive_node(semantic: &SemanticNode) -> bool {
     semantic.focusable || is_interactive_role(&semantic.role) || semantic.scroll.is_some()
 }
 
-/// Detects whether an `AccessTreeUpdate` has an active modal scope and returns
-/// `(has_active_modal, outside_modal_ancestors)`.
-///
-/// `UiTree::emit_semantics` already gates out siblings outside the modal scope,
-/// leaving only the modal node's strict ancestor chain outside the modal domain.
 pub(crate) fn compute_modal_domain(update: &AccessTreeUpdate) -> (bool, HashSet<NodeId>) {
     let Some(modal_id) = update
         .nodes
@@ -91,21 +186,6 @@ impl LiveAnnouncementTracker {
     pub(crate) fn begin_frame(&mut self) {
         self.pending_polite.clear();
         self.pending_assertive.clear();
-    }
-
-    pub(crate) fn has_pending_announcement(
-        &self,
-        id: NodeId,
-        politeness: LiveRegion,
-        message: &str,
-    ) -> bool {
-        !message.is_empty()
-            && self
-                .last_announced
-                .get(&id)
-                .is_none_or(|(prev_politeness, prev_msg)| {
-                    *prev_politeness != politeness || prev_msg != message
-                })
     }
 
     pub(crate) fn observe(&mut self, id: NodeId, politeness: LiveRegion, message: String) {
@@ -392,7 +472,6 @@ mod tests {
         assert_eq!(spec.attribute("tabindex"), Some("0"));
         assert_eq!(spec.input_value.as_deref(), Some("100"));
 
-        // Invalid range is rejected cleanly
         slider.numeric_range = Some(NumericRangeSemantics {
             min: 100.0,
             max: 0.0,
@@ -428,7 +507,6 @@ mod tests {
     #[test]
     fn unified_web_projection_preserves_headings_switch_radio_decorative_images_and_suppresses_live(
     ) {
-        // Label-only heading emits aria-label; heading with runs omits it
         let mut heading = SemanticNode::new(id(20), Role::Heading(2));
         heading.label = "Overview".to_owned();
         let heading_node = make_node(heading);
@@ -448,7 +526,6 @@ mod tests {
             None
         );
 
-        // Switch and RadioButton fall back to semantic.selected for aria-checked and input_checked
         let mut switch = SemanticNode::new(id(21), Role::Switch);
         switch.selected = true;
         let switch_spec = project_web_node(&make_node(switch), true);
@@ -466,20 +543,17 @@ mod tests {
         assert_eq!(radio_spec.attribute("aria-checked"), Some("true"));
         assert_eq!(radio_spec.input_checked, Some(true));
 
-        // Decorative image is aria-hidden without role="img"
         let decorative = SemanticNode::new(id(23), Role::Image);
         let decorative_spec = project_web_node(&make_node(decorative), true);
         assert_eq!(decorative_spec.attribute("role"), None);
         assert_eq!(decorative_spec.attribute("aria-hidden"), Some("true"));
 
-        // Labeled image keeps role="img" without aria-hidden
         let mut labeled_img = SemanticNode::new(id(24), Role::Image);
         labeled_img.label = "Diagram".to_owned();
         let labeled_spec = project_web_node(&make_node(labeled_img), true);
         assert_eq!(labeled_spec.attribute("role"), Some("img"));
         assert_eq!(labeled_spec.attribute("aria-hidden"), None);
 
-        // Mirrored nodes suppress aria-live so centralized announcers avoid duplicates
         let mut status = SemanticNode::new(id(25), Role::Text);
         status.live = Some(LiveRegion::Polite);
         let status_spec = project_web_node(&make_node(status), true);
@@ -496,9 +570,7 @@ mod tests {
         let status_b = id(2);
         let alert_a = id(3);
 
-        // Two polite updates + one assertive update in the same frame all flush without dropping
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
         tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
         tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
         tracker.observe(alert_a, LiveRegion::Assertive, "Disk full".to_owned());
@@ -511,21 +583,17 @@ mod tests {
             }
         );
 
-        // Unchanged messages on the next frame do not re-announce
         tracker.begin_frame();
-        assert!(!tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
         tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
         tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
         tracker.observe(alert_a, LiveRegion::Assertive, "Disk full".to_owned());
         assert_eq!(tracker.flush(), LiveAnnouncementFlush::default());
 
-        // Clearing via empty message allows the same text to re-announce later
         tracker.begin_frame();
         tracker.observe(status_a, LiveRegion::Polite, String::new());
         assert_eq!(tracker.flush(), LiveAnnouncementFlush::default());
 
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
         tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
         assert_eq!(
             tracker.flush(),
@@ -535,9 +603,7 @@ mod tests {
             }
         );
 
-        // Escalating politeness re-announces on the assertive channel
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Assertive, "Saved"));
         tracker.observe(status_a, LiveRegion::Assertive, "Saved".to_owned());
         assert_eq!(
             tracker.flush(),
@@ -547,10 +613,8 @@ mod tests {
             }
         );
 
-        // Removing a stale node allows it to re-announce if re-mounted later
         tracker.remove(status_b);
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_b, LiveRegion::Polite, "3 items synced"));
         tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
         assert_eq!(
             tracker.flush(),

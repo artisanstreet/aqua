@@ -101,11 +101,7 @@ impl<A: Application> State<A> {
         self.mirror.clear_click_suppression();
         self.aqua.pump_inbox(&mut self.app);
         self.aqua.drain_access_actions(&mut self.app, self.id);
-        self.mirror.flush_deferred();
-        if self.mirror.wants_refresh() {
-            self.aqua
-                .request_window_frame(self.id, aqua_protocol::FrameReason::INPUT);
-        }
+        self.mirror.place_layer();
         self.aqua.drain_text(&mut self.app);
         let native_windows = self.aqua.dispatch_window_requests(&mut self.app);
         debug_assert!(
@@ -319,7 +315,7 @@ impl<A: Application + 'static> BrowserApp<A> {
         let platform = keyboard_platform(&browser);
         let canvas_box = CanvasBox::new(canvas.clone());
         let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
-        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
@@ -431,7 +427,7 @@ impl PreparedCanvas {
         let platform = keyboard_platform(&browser);
         let canvas_box = CanvasBox::new(canvas.clone());
         let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
-        let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
+        let (mirror, mirror_handle) = DomMirror::install(&canvas, Rc::clone(&canvas_box))?;
         aqua.attach_access(id, Box::new(mirror));
         let initial_prefs = prefs::query(&browser);
         aqua.set_preferences(initial_prefs.clone());

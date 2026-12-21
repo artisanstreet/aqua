@@ -92,6 +92,15 @@ impl DomElementSpec {
             .copied()
             .map(|name| (name, self.attribute(name)))
     }
+
+    pub fn changes_from<'a>(
+        &'a self,
+        previous: Option<&'a Self>,
+    ) -> impl Iterator<Item = (&'static str, Option<&'a str>)> {
+        self.attribute_updates().filter(move |(name, value)| {
+            previous.and_then(|previous| previous.attribute(name)) != *value
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

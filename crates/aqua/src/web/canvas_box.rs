@@ -4,7 +4,7 @@ use std::rc::Rc;
 use aqua_core::Point;
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
 use web_sys::{
-    AddEventListenerOptions, Event, EventTarget, HtmlCanvasElement, ResizeObserver, Window,
+    AddEventListenerOptions, Event, EventTarget, HtmlCanvasElement, Node, ResizeObserver, Window,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -90,8 +90,15 @@ impl PlacementWatch {
             .into_iter()
             .map(|(target, event)| {
                 let watched = Rc::clone(canvas_box);
-                let handler: Closure<dyn FnMut(Event)> =
-                    Closure::new(move |_: Event| watched.invalidate());
+                let handler: Closure<dyn FnMut(Event)> = Closure::new(move |event: Event| {
+                    let elsewhere = event
+                        .target()
+                        .and_then(|target| target.dyn_into::<Node>().ok())
+                        .is_some_and(|scrolled| !scrolled.contains(Some(watched.canvas.as_ref())));
+                    if !elsewhere {
+                        watched.invalidate();
+                    }
+                });
                 target
                     .add_event_listener_with_callback_and_add_event_listener_options(
                         event,

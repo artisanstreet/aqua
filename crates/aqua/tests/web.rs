@@ -29,3 +29,6 @@ mod keys;
 
 #[path = "web/pointer.rs"]
 mod pointer;
+
+#[path = "web/access_model.rs"]
+mod access_model;

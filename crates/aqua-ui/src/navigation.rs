@@ -196,8 +196,20 @@ impl Kind {
         }
     }
 
-    const fn types_ahead(self) -> bool {
-        matches!(self, Self::ListBox | Self::Menu | Self::Tree)
+    const fn types_ahead(self, role: Role) -> bool {
+        match self {
+            Self::ListBox | Self::Menu | Self::Tree => true,
+            Self::List | Self::Grid => matches!(
+                role,
+                Role::List
+                    | Role::ListItem
+                    | Role::Table
+                    | Role::Row
+                    | Role::Cell
+                    | Role::Group
+                    | Role::Text
+            ),
+        }
     }
 
     const fn roves(self) -> bool {
@@ -242,6 +254,7 @@ enum Command {
 
 fn command(
     kind: Kind,
+    focused: Role,
     composite: Composite,
     key: &KeyEvent,
     conventions: EditingConventions,
@@ -282,7 +295,7 @@ fn command(
         (Composite::Grid, Some(NamedKey::End)) if platform_jump => Some(Command::Move(Step::Last)),
         _ if !plain => match key.key {
             Key::Char(character)
-                if kind.types_ahead()
+                if kind.types_ahead(focused)
                     && !shortcut
                     && !key.modifiers.contains(Modifiers::ALT)
                     && !character.is_control() =>
@@ -307,7 +320,7 @@ fn command(
         (_, Some(NamedKey::Home)) => Some(Command::Move(Step::First)),
         (_, Some(NamedKey::End)) => Some(Command::Move(Step::Last)),
         (_, None) => match key.key {
-            Key::Char(character) if kind.types_ahead() && !character.is_control() => {
+            Key::Char(character) if kind.types_ahead(focused) && !character.is_control() => {
                 Some(Command::Type(character))
             }
             _ => None,
@@ -730,7 +743,12 @@ pub(crate) fn navigate(tree: &mut UiTree, key: &KeyEvent) -> bool {
     };
     let members = items(tree, owner);
     let composite = composite(tree, kind, &members);
-    let Some(command) = command(kind, composite, key, tree.editing_conventions()) else {
+    let role = tree
+        .get(focused)
+        .expect("invariant: focused node exists")
+        .semantics
+        .role;
+    let Some(command) = command(kind, role, composite, key, tree.editing_conventions()) else {
         return false;
     };
     let from = Some(focused).filter(|focused| *focused != owner);

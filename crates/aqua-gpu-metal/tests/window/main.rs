@@ -19,6 +19,8 @@ mod resize;
 #[cfg(target_os = "macos")]
 mod scale;
 #[cfg(target_os = "macos")]
+mod startup;
+#[cfg(target_os = "macos")]
 mod support;
 #[cfg(target_os = "macos")]
 mod teardown;
@@ -34,7 +36,7 @@ fn main() {
 mod cases {
     use super::support::{case, Case};
 
-    pub const ALL: [Case; 17] = [
+    pub const ALL: [Case; 18] = [
         case(
             "the_presented_drawable_equals_the_offscreen_render",
             super::present::drawable_equals_offscreen,
@@ -58,6 +60,10 @@ mod cases {
         case(
             "compositor_layers_follow_the_scene_and_redraw_only_new_content",
             super::overlay::lifted_layers_follow_the_scene,
+        ),
+        case(
+            "an_early_started_backend_warms_the_rest_after_its_first_frame",
+            super::startup::early_start_warms_the_rest_after_the_first_frame,
         ),
         case(
             "the_screen_shows_what_was_presented",

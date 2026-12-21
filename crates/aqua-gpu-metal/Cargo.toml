@@ -45,11 +45,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = [
   "NSArray",
   "NSObject",
   "NSDictionary",
+  "NSURL",
   "NSValue",
 ] }
 objc2-metal = { version = "0.3.2", default-features = false, features = [
   "std",
   "MTLAllocation",
+  "MTLBinaryArchive",
   "MTLBlitCommandEncoder",
   "MTLBuffer",
   "MTLCommandBuffer",

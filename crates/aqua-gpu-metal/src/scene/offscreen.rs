@@ -14,7 +14,7 @@ use super::custom::compiler::{RuntimeCompiler, ShaderCompiler};
 use super::formats::SurfaceFormat;
 use super::frames::Frames;
 use super::persistent::{staging_bytes, PersistentStats, PersistentTextures};
-use super::pipeline::{Kind, PipelineStats};
+use super::pipeline::{Kind, PipelineStats, Warmup};
 use super::renderer::{SceneOptions, SceneRenderer, SceneStats};
 use super::Error;
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Trim, Visibility};
@@ -116,7 +116,7 @@ impl Gpu {
     ) -> Result<Self, Error> {
         let device = Device::create(&options.device)?;
         let mut renderer = SceneRenderer::new(&device, cache, options.scene, compiler.clone())?;
-        renderer.warm(options.format.metal(), &[])?;
+        renderer.warm(options.format.metal(), &[], Warmup::Hinted)?;
         Ok(Self {
             textures: PersistentTextures::new(&device),
             frames: Frames::new(&device),
@@ -229,7 +229,9 @@ impl OffscreenBackend {
         self.gpu.renderer.close_startup();
     }
 
-    pub fn pipeline_cache(&self) -> Vec<u8> {
+    pub fn pipeline_cache(&mut self) -> Vec<u8> {
+        self.gpu.renderer.refresh_archive();
+        self.gpu.renderer.finish_archive();
         self.gpu.renderer.pipeline_cache()
     }
 

@@ -175,13 +175,13 @@ fn window_options() -> WindowOptions {
     options
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_vendor = "apple"))]
 pub fn prewarm() {
     startup_mark("prewarm_start");
     WindowBackend::begin_early(window_options(), persist::load_pipeline_cache);
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 pub fn prewarm() {
     startup_mark("prewarm_start");
 }
@@ -198,7 +198,17 @@ fn open_backend() -> Result<WindowBackend, String> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(target_vendor = "apple")]
+fn open_backend() -> Result<WindowBackend, String> {
+    WindowBackend::take_early()
+        .unwrap_or_else(|| {
+            let cache = persist::load_pipeline_cache();
+            WindowBackend::with_pipeline_cache(window_options(), cache.as_deref())
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "linux")]
 fn open_backend() -> Result<WindowBackend, String> {
     let cache = persist::load_pipeline_cache();
     WindowBackend::with_pipeline_cache(window_options(), cache.as_deref())
@@ -373,7 +383,10 @@ impl WindowHandle {
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let pipelines = PipelineCounts {
             compiled: backend.pipeline_stats().compiled,
+            #[cfg(target_os = "linux")]
             loaded: 0,
+            #[cfg(target_vendor = "apple")]
+            loaded: backend.pipeline_stats().loaded,
         };
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let resident = backend.persistent_stats().resident_bytes;
@@ -510,12 +523,12 @@ impl WindowHandle {
         self.hub.backend.borrow_mut().finish_startup();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_vendor = "apple"))]
     fn startup_pending(&self) -> bool {
         self.hub.backend.borrow().startup_pending()
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(target_os = "linux")]
     fn startup_pending(&self) -> bool {
         false
     }
@@ -525,11 +538,18 @@ impl WindowHandle {
         self.hub.backend.borrow_mut().startup_step();
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(target_vendor = "apple")]
+    fn startup_step(&self) {
+        if let Err(error) = self.hub.backend.borrow_mut().startup_step() {
+            eprintln!("aqua: warming a pipeline after startup failed: {error}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn startup_step(&self) {}
 
     fn pipeline_cache(&self) -> Option<Vec<u8>> {
-        self.hub.backend.borrow().pipeline_cache()
+        self.hub.backend.borrow_mut().pipeline_cache()
     }
 
     #[cfg(windows)]

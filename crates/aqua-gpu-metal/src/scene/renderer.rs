@@ -20,7 +20,7 @@ use super::custom::{parameters, Custom, CUSTOM_INPUTS};
 use super::frames::Frame;
 use super::map::{slot, Slot, INSTANCES, SECOND_INSTANCES};
 use super::persistent::PersistentTextures;
-use super::pipeline::{ComputePipeline, Kind, PipelineStats, Pipelines, RenderPipeline};
+use super::pipeline::{ComputePipeline, Kind, PipelineStats, Pipelines, RenderPipeline, Warmup};
 use super::transients::Transients;
 use super::Error;
 use crate::hal::budget::Trim;
@@ -394,8 +394,21 @@ impl SceneRenderer {
         })
     }
 
-    pub fn warm(&mut self, format: MTLPixelFormat, required: &[Kind]) -> Result<(), Error> {
-        self.pipelines.warm(format, required)
+    pub fn warm(
+        &mut self,
+        format: MTLPixelFormat,
+        required: &[Kind],
+        warmup: Warmup,
+    ) -> Result<(), Error> {
+        self.pipelines.warm(format, required, warmup)
+    }
+
+    pub fn deferred_pipelines(&self, format: MTLPixelFormat) -> Vec<Kind> {
+        self.pipelines.deferred(format)
+    }
+
+    pub fn warm_one(&mut self, kind: Kind, format: MTLPixelFormat) -> Result<(), Error> {
+        self.pipelines.warm_one(kind, format)
     }
 
     pub fn custom_passes(&self) -> bool {
@@ -421,6 +434,14 @@ impl SceneRenderer {
 
     pub fn pipeline_stats(&self) -> PipelineStats {
         self.pipelines.stats()
+    }
+
+    pub fn refresh_archive(&mut self) {
+        self.pipelines.refresh_archive();
+    }
+
+    pub fn finish_archive(&mut self) {
+        self.pipelines.finish_archive();
     }
 
     pub fn pipeline_cache(&self) -> Vec<u8> {

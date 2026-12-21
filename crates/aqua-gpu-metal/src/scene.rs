@@ -1,3 +1,4 @@
+mod archive;
 mod custom;
 pub mod dxc;
 mod formats;
@@ -24,6 +25,7 @@ pub(crate) use offscreen::capabilities;
 pub use offscreen::{OffscreenBackend, OffscreenOptions, HEAP_ALIGNMENT};
 pub use persistent::PersistentStats;
 pub(crate) use persistent::{staging_bytes, PersistentTextures};
+pub(crate) use pipeline::Warmup;
 pub use pipeline::{Kind as PipelineKind, PipelineStats};
 pub(crate) use renderer::SceneRenderer;
 pub use renderer::{SceneOptions, SceneStats};

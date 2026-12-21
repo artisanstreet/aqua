@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,7 +24,7 @@ use crate::ledger::Kind as LedgerKind;
 use crate::scene::{
     capabilities, staging_bytes, Error as SceneError, Frames, PersistentStats, PersistentTextures,
     PipelineKind, PipelineStats, RuntimeCompiler, SceneOptions, SceneRenderer, ShaderCompiler,
-    SurfaceFormat,
+    SurfaceFormat, Warmup,
 };
 use crate::window::damage::{damage_bounds, repaint_region, PixelRect};
 
@@ -197,7 +197,26 @@ struct Gpu {
     frames: Frames,
 }
 
+enum Startup {
+    BeforeFirstFrame,
+    Warming(VecDeque<PipelineKind>),
+}
+
+struct Handoff(Result<WindowBackend, GpuError>);
+
+unsafe impl Send for Handoff {}
+
+type Early = std::thread::JoinHandle<Handoff>;
+
+fn early() -> std::sync::MutexGuard<'static, Option<Early>> {
+    static EARLY: std::sync::Mutex<Option<Early>> = std::sync::Mutex::new(None);
+    EARLY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 pub struct WindowBackend {
+    startup: Startup,
     surfaces: HashMap<SurfaceId, WindowSurface>,
     gpu: Gpu,
     options: WindowOptions,
@@ -236,12 +255,14 @@ impl Gpu {
         options: &WindowOptions,
         cache: Option<&[u8]>,
         compiler: &RuntimeCompiler,
+        warmup: Warmup,
     ) -> Result<Self, GpuError> {
         let device = Device::create(&options.device).map_err(device_error)?;
         let mut renderer = SceneRenderer::new(&device, cache, options.scene, compiler.clone())?;
         renderer.warm(
             super::layer::FORMAT,
             &[PipelineKind::Copy, PipelineKind::Clear],
+            warmup,
         )?;
         Ok(Self {
             textures: PersistentTextures::new(&device),
@@ -309,9 +330,43 @@ impl WindowBackend {
         options: WindowOptions,
         cache: Option<&[u8]>,
     ) -> Result<Self, GpuError> {
+        Self::start(options, cache, Warmup::Hinted)
+    }
+
+    pub fn begin_early(
+        options: WindowOptions,
+        cache: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
+    ) {
+        let mut slot = early();
+        if slot.is_none() {
+            *slot = Some(std::thread::spawn(move || {
+                objc2::rc::autoreleasepool(|_| {
+                    Handoff(Self::start(options, cache().as_deref(), Warmup::FirstFrame))
+                })
+            }));
+        }
+    }
+
+    pub fn take_early() -> Option<Result<Self, GpuError>> {
+        let started = early().take()?;
+        let Handoff(outcome) = started
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        Some(outcome)
+    }
+
+    fn start(
+        options: WindowOptions,
+        cache: Option<&[u8]>,
+        warmup: Warmup,
+    ) -> Result<Self, GpuError> {
         let compiler = RuntimeCompiler::load(&options.compiler);
-        let gpu = Gpu::new(&options, cache, &compiler)?;
+        let gpu = Gpu::new(&options, cache, &compiler, warmup)?;
         Ok(Self {
+            startup: match warmup {
+                Warmup::FirstFrame => Startup::BeforeFirstFrame,
+                Warmup::Hinted => Startup::Warming(VecDeque::new()),
+            },
             capabilities: describe(&gpu.device, gpu.renderer.custom_passes()),
             surfaces: HashMap::new(),
             gpu,
@@ -406,6 +461,31 @@ impl WindowBackend {
 
     pub fn finish_startup(&mut self) {
         self.gpu.renderer.close_startup();
+        if matches!(self.startup, Startup::BeforeFirstFrame) {
+            let deferred = self.gpu.renderer.deferred_pipelines(super::layer::FORMAT);
+            self.startup = Startup::Warming(deferred.into());
+        }
+    }
+
+    pub fn startup_pending(&self) -> bool {
+        matches!(&self.startup, Startup::Warming(kinds) if !kinds.is_empty())
+    }
+
+    pub fn startup_step(&mut self) -> Result<(), GpuError> {
+        let Startup::Warming(kinds) = &mut self.startup else {
+            return Ok(());
+        };
+        let Some(kind) = kinds.pop_front() else {
+            return Ok(());
+        };
+        if let Err(error) = self.gpu.renderer.warm_one(kind, super::layer::FORMAT) {
+            kinds.clear();
+            return Err(error.into());
+        }
+        if kinds.is_empty() {
+            self.gpu.renderer.refresh_archive();
+        }
+        Ok(())
     }
 
     pub fn generation(&self) -> u32 {
@@ -468,7 +548,8 @@ impl WindowBackend {
             .collect()
     }
 
-    pub fn pipeline_cache(&self) -> Option<Vec<u8>> {
+    pub fn pipeline_cache(&mut self) -> Option<Vec<u8>> {
+        self.gpu.renderer.refresh_archive();
         Some(self.gpu.renderer.pipeline_cache())
     }
 
@@ -769,8 +850,8 @@ impl WindowBackend {
     }
 
     fn recover_device(&mut self) -> Result<RecoveryReport, GpuError> {
-        let cache = self.pipeline_cache();
-        let gpu = Gpu::new(&self.options, cache.as_deref(), &self.compiler)?;
+        let cache = self.gpu.renderer.pipeline_cache();
+        let gpu = Gpu::new(&self.options, Some(&cache), &self.compiler, Warmup::Hinted)?;
         self.pending.clear();
         self.surfaces.values_mut().for_each(|entry| {
             entry.settle();

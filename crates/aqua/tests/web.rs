@@ -67,3 +67,6 @@ fn folder_pickers_do_not_expose_unrooted_or_outside_files() {
         assert_eq!(picker::split_root(path), None);
     }
 }
+
+#[path = "web/notifications/active.rs"]
+mod active;

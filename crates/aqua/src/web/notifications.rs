@@ -1,5 +1,6 @@
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+mod active;
+
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use aqua_shell::notifications::{
@@ -12,10 +13,13 @@ use web_sys::js_sys::{Object, Promise, Reflect};
 use web_sys::{Event, EventTarget};
 
 use super::transfer::describe;
+use super::Listener;
+use active::{Active, Delivery};
 
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(extends = EventTarget, js_name = Notification)]
+    #[derive(Clone)]
     type Shown;
 
     #[wasm_bindgen(constructor, catch, js_class = "Notification")]
@@ -39,30 +43,27 @@ enum Permission {
     Undecided,
 }
 
-struct Live {
-    generation: u64,
-    _shown: Shown,
-    _listeners: Vec<Closure<dyn FnMut(Event)>>,
-}
-
 thread_local! {
-    static LIVE: RefCell<HashMap<String, Live>> = RefCell::default();
-    static GENERATION: Cell<u64> = const { Cell::new(0) };
+    static LIVE: RefCell<Active<[Listener; 3]>> = RefCell::new(Active::new());
 }
 
-fn permission(value: &str) -> Permission {
+fn permission(value: &str) -> Result<Permission, NotificationError> {
     match value {
-        "granted" => Permission::Granted,
-        "denied" => Permission::Denied,
-        _ => Permission::Undecided,
+        "granted" => Ok(Permission::Granted),
+        "denied" => Ok(Permission::Denied),
+        "default" => Ok(Permission::Undecided),
+        _ => Err(NotificationError::Native(
+            "unrecognized browser notification permission".into(),
+        )),
     }
 }
 
 fn current_permission() -> Result<Permission, NotificationError> {
     let browser = web_sys::window().ok_or(NotificationError::Unsupported)?;
-    match Reflect::has(&browser, &"Notification".into()) {
-        Ok(true) => Ok(permission(&Shown::permission())),
-        Ok(false) | Err(_) => Err(NotificationError::Unsupported),
+    match Reflect::get(&browser, &"Notification".into()) {
+        Ok(api) if api.is_function() => permission(&Shown::permission()),
+        Ok(_) => Err(NotificationError::Unsupported),
+        Err(error) => Err(native(&error)),
     }
 }
 
@@ -81,9 +82,13 @@ fn ask(
     let asked = Shown::request_permission().map_err(|error| native(&error))?;
     spawn_local(async move {
         let answered = match JsFuture::from(asked).await {
-            Ok(answer) => match permission(&answer.as_string().unwrap_or_default()) {
-                Permission::Granted => granted(),
-                Permission::Denied | Permission::Undecided => Err(denied()),
+            Ok(answer) => match answer.as_string().as_deref().map(permission) {
+                Some(Ok(Permission::Granted)) => granted(),
+                Some(Ok(Permission::Denied | Permission::Undecided)) => Err(denied()),
+                Some(Err(error)) => Err(error),
+                None => Err(NotificationError::Native(
+                    "missing browser notification permission".into(),
+                )),
             },
             Err(error) => Err(native(&error)),
         };
@@ -121,15 +126,27 @@ pub(crate) fn send(
     }
 }
 
-fn forget(tag: &str, generation: u64) {
-    LIVE.with_borrow_mut(|live| {
-        if live
-            .get(tag)
-            .is_some_and(|entry| entry.generation == generation)
-        {
-            live.remove(tag);
-        }
+fn finish(delivery: &Delivery) {
+    let delivery = delivery.clone();
+    spawn_local(async move {
+        LIVE.with_borrow_mut(|live| live.finish(&delivery));
     });
+}
+
+fn listen(
+    shown: &Shown,
+    event: &'static str,
+    receive: impl FnMut(Event) + 'static,
+) -> Result<Listener, NotificationError> {
+    let handler = Closure::wrap(Box::new(receive) as Box<dyn FnMut(Event)>);
+    shown
+        .add_event_listener_with_callback(event, handler.as_ref().unchecked_ref())
+        .map_err(|error| native(&error))?;
+    Ok(Listener {
+        target: shown.clone().into(),
+        event,
+        handler,
+    })
 }
 
 fn show(
@@ -146,53 +163,38 @@ fn show(
         Reflect::set(&options, &key.into(), &value).map_err(|error| native(&error))?;
     }
     let shown = Shown::new(&notification.title, &options).map_err(|error| native(&error))?;
-    let generation = GENERATION.get() + 1;
-    GENERATION.set(generation);
-
-    let tag = notification.tag.clone();
-    let clicked: Closure<dyn FnMut(Event)> = Closure::new({
-        let shown = shown.clone().unchecked_into::<Shown>();
-        let tag = tag.clone();
-        move |event: Event| {
-            event.prevent_default();
-            if let Some(browser) = web_sys::window()
-                && let Err(error) = browser.focus()
-            {
-                web_sys::console::warn_1(&error);
-            }
-            respond(NotificationResponse {
-                tag: tag.clone(),
-                action_id: None,
-            });
-            shown.close();
-        }
-    });
-    let closed: Closure<dyn FnMut(Event)> = Closure::new({
-        let tag = tag.clone();
-        move |_| {
-            let tag = tag.clone();
-            spawn_local(async move { forget(&tag, generation) });
-        }
-    });
-    let failed: Closure<dyn FnMut(Event)> = Closure::new(move |_| {
-        failures(NotificationError::Native(
-            "the browser could not show the notification".into(),
-        ));
-    });
-    for (name, listener) in [("click", &clicked), ("close", &closed), ("error", &failed)] {
-        shown
-            .add_event_listener_with_callback(name, listener.as_ref().unchecked_ref())
-            .map_err(|error| native(&error))?;
-    }
     LIVE.with_borrow_mut(|live| {
-        live.insert(
-            tag,
-            Live {
-                generation,
-                _shown: shown,
-                _listeners: vec![clicked, closed, failed],
-            },
-        )
-    });
-    Ok(())
+        live.replace(&notification.tag, |delivery| {
+            let clicked = listen(&shown, "click", {
+                let shown = shown.clone();
+                let tag = notification.tag.clone();
+                let delivery = delivery.clone();
+                move |event| {
+                    event.prevent_default();
+                    if let Some(browser) = web_sys::window()
+                        && let Err(error) = browser.focus()
+                    {
+                        web_sys::console::warn_1(&error);
+                    }
+                    respond(NotificationResponse {
+                        tag: tag.clone(),
+                        action_id: None,
+                    });
+                    shown.close();
+                    finish(&delivery);
+                }
+            })?;
+            let closed = listen(&shown, "close", {
+                let delivery = delivery.clone();
+                move |_| finish(&delivery)
+            })?;
+            let failed = listen(&shown, "error", move |_| {
+                finish(&delivery);
+                failures(NotificationError::Native(
+                    "the browser could not show the notification".into(),
+                ));
+            })?;
+            Ok([clicked, closed, failed])
+        })
+    })
 }

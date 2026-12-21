@@ -47,7 +47,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 10] = [
+    const ALL: [Case; 11] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -84,6 +84,10 @@ mod macos {
         case(
             "voiceover_finds_virtual_rows_cells_and_column_headers",
             table,
+        ),
+        case(
+            "voiceover_gets_layout_and_table_size_notifications",
+            changing_layout,
         ),
     ];
 
@@ -130,7 +134,7 @@ mod macos {
         caret: usize,
         focus: u32,
         expanded: bool,
-        table: bool,
+        table_rows: Option<usize>,
     }
 
     impl Model {
@@ -141,7 +145,7 @@ mod macos {
                 caret: 5,
                 focus: ROOT,
                 expanded: false,
-                table: false,
+                table_rows: None,
             }
         }
 
@@ -204,7 +208,7 @@ mod macos {
                     heading,
                 ],
             };
-            if self.table {
+            if let Some(rows) = self.table_rows {
                 let frame = physical(scale, (232.0, 154.0, 100.0, 66.0));
                 update.nodes[0].children.push(id(6));
                 update.nodes[0].semantic.children.push(id(6));
@@ -217,7 +221,7 @@ mod macos {
                     let mut item = node(index, role, label, frame, children);
                     item.semantic.selected = role == Role::Row;
                     item.semantic.collection = Some(aqua_core::CollectionSemantics {
-                        row_count: Some(42),
+                        row_count: Some(rows),
                         column_count: Some(2),
                         row_index,
                         column_index,
@@ -273,7 +277,9 @@ mod macos {
                 ["expand", expanded] => {
                     self.model.expanded = expanded.parse().expect("expand takes a flag");
                 }
-                ["table"] => self.model.table = true,
+                ["table", count] => {
+                    self.model.table_rows = Some(count.parse().expect("table takes a row count"));
+                }
                 ["probe"] => report(&format!(
                     "probe epoch={} wakes={}",
                     self.adapter.epoch(),
@@ -766,7 +772,7 @@ mod macos {
             return;
         };
         let root = session.connect();
-        session.send("table");
+        session.send("table 42");
         session.expect("applied");
         let table = child(&root, "AXTable", "People");
         assert_eq!(table.number("AXRowCount"), Some(42.0));
@@ -780,6 +786,31 @@ mod macos {
         assert_eq!(cell.range("AXColumnIndexRange"), Some((1, 2)));
         let header = child(&table, "AXCell", "Name");
         assert_eq!(cell.elements("AXColumnHeaderUIElements"), [header]);
+    }
+
+    fn changing_layout() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        let observer = Observer::new(session.child.id()).expect("an AX observer is created");
+        observer
+            .watch(&root, "AXLayoutChanged")
+            .expect("root layout changes can be observed");
+        session.send("table 42");
+        session.expect("applied");
+        assert_eq!(observer.wait("AXLayoutChanged", WAIT), Some(root.clone()));
+        let table = child(&root, "AXTable", "People");
+        observer
+            .watch(&table, "AXRowCountChanged")
+            .expect("table size changes can be observed");
+        session.send("table 45");
+        session.expect("applied");
+        assert_eq!(
+            observer.wait("AXRowCountChanged", WAIT),
+            Some(table.clone())
+        );
+        assert_eq!(table.number("AXRowCount"), Some(45.0));
     }
 
     fn heading_levels() {

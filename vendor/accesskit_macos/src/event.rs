@@ -261,6 +261,24 @@ impl TreeChangeHandler for EventGenerator {
         let node_id = new_node.id();
         let old_wrapper = NodeWrapper(old_node);
         let new_wrapper = NodeWrapper(new_node);
+        if old_node
+            .filtered_children(filter)
+            .map(|child| child.id())
+            .ne(new_node.filtered_children(filter).map(|child| child.id()))
+        {
+            self.events.push(QueuedEvent::Generic {
+                node_id,
+                notification: unsafe { NSAccessibilityLayoutChangedNotification },
+            });
+        }
+        if accesskit_navigation::dimensions(*new_node).is_some()
+            && new_node.data().row_count() != old_node.data().row_count()
+        {
+            self.events.push(QueuedEvent::Generic {
+                node_id,
+                notification: unsafe { NSAccessibilityRowCountChangedNotification },
+            });
+        }
         if old_wrapper.title() != new_wrapper.title() {
             self.events.push(QueuedEvent::Generic {
                 node_id,

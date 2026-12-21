@@ -4,11 +4,13 @@ use std::time::Duration;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
-    MTLCommandEncoder, MTLLoadAction, MTLOrigin, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLSize, MTLStoreAction,
+    MTLBlitCommandEncoder, MTLBlitPassDescriptor, MTLBuffer, MTLClearColor, MTLCommandBuffer,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLComputeCommandEncoder, MTLComputePassDescriptor,
+    MTLLoadAction, MTLOrigin, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLSize,
+    MTLStoreAction,
 };
 
+use super::timing::{PassTiming, Probe};
 use crate::hal::{Buffer, Device, Error, InFlight, View};
 use crate::ledger::Kind;
 
@@ -21,29 +23,68 @@ const READBACK_LABEL: &str = "aqua readback";
 struct Slot {
     ring: Option<Buffer>,
     in_flight: Option<InFlight>,
+    probe: Option<Probe>,
+}
+
+impl Slot {
+    fn collect(&self, times: &mut Times) {
+        if let Some(probe) = &self.probe {
+            times.passes = probe.collect();
+        }
+    }
+}
+
+struct Times {
+    latest: Option<Duration>,
+    passes: PassTiming,
 }
 
 pub struct Frames {
     device: Arc<Device>,
     slots: [Slot; SLOTS],
     next: usize,
-    latest: Option<Duration>,
+    times: Times,
     readback: Option<Buffer>,
 }
 
 impl Frames {
-    pub fn new(device: &Arc<Device>) -> Self {
+    pub fn new(device: &Arc<Device>, timestamps: bool) -> Self {
+        let mut slots: [Slot; SLOTS] = Default::default();
+        let opened = match timestamps {
+            false => Ok(PassTiming::Off),
+            true => slots
+                .iter_mut()
+                .try_for_each(|slot| {
+                    slot.probe = Some(Probe::open(device)?);
+                    Ok(())
+                })
+                .map(|()| PassTiming::Measured {
+                    passes: Vec::new(),
+                    unmeasured: 0,
+                }),
+        };
+        let passes = opened.unwrap_or_else(|reason: String| {
+            slots.iter_mut().for_each(|slot| slot.probe = None);
+            PassTiming::Unsupported(reason)
+        });
         Self {
             device: Arc::clone(device),
-            slots: Default::default(),
+            slots,
             next: 0,
-            latest: None,
+            times: Times {
+                latest: None,
+                passes,
+            },
             readback: None,
         }
     }
 
+    pub fn pass_timing(&self) -> &PassTiming {
+        &self.times.passes
+    }
+
     pub fn gpu_time(&self) -> Option<Duration> {
-        self.latest
+        self.times.latest
     }
 
     pub fn ring_bytes(&self) -> u64 {
@@ -55,20 +96,23 @@ impl Frames {
     }
 
     pub fn reap_completed(&mut self) {
-        for slot in &mut self.slots {
+        for age in 0..SLOTS {
+            let slot = &mut self.slots[(self.next + age) % SLOTS];
             let done = slot.in_flight.as_ref().is_some_and(|InFlight(command)| {
                 matches!(
                     command.status(),
                     MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
                 )
             });
-            if done && let Some(InFlight(command)) = slot.in_flight.take() {
-                if command.status() == MTLCommandBufferStatus::Completed {
-                    let seconds = command.GPUEndTime() - command.GPUStartTime();
-                    if seconds > 0.0 {
-                        self.latest = Some(Duration::from_secs_f64(seconds));
-                    }
+            if done
+                && let Some(InFlight(command)) = slot.in_flight.take()
+                && command.status() == MTLCommandBufferStatus::Completed
+            {
+                let seconds = command.GPUEndTime() - command.GPUStartTime();
+                if seconds > 0.0 {
+                    self.times.latest = Some(Duration::from_secs_f64(seconds));
                 }
+                slot.collect(&mut self.times);
             }
         }
     }
@@ -79,15 +123,12 @@ impl Frames {
         self.readback = None;
     }
 
-    fn settle(
-        device: &Device,
-        slot: &mut Slot,
-        latest: &mut Option<Duration>,
-    ) -> Result<(), Error> {
+    fn settle(device: &Device, slot: &mut Slot, times: &mut Times) -> Result<(), Error> {
         match slot.in_flight.take() {
             None => Ok(()),
             Some(InFlight(command)) => {
-                *latest = device.settle(FRAME_LABEL, &command)?;
+                times.latest = device.settle(FRAME_LABEL, &command)?;
+                slot.collect(times);
                 Ok(())
             }
         }
@@ -105,7 +146,7 @@ impl Frames {
     }
 
     pub fn settle_slot(&mut self, index: usize) -> Result<(), Error> {
-        Self::settle(&self.device, &mut self.slots[index], &mut self.latest)
+        Self::settle(&self.device, &mut self.slots[index], &mut self.times)
     }
 
     pub fn begin(&mut self, ring_bytes: u64) -> Result<Frame<'_>, Error> {
@@ -115,7 +156,7 @@ impl Frames {
         self.next = (self.next + 1) % SLOTS;
         let device = &self.device;
         let slot = &mut self.slots[index];
-        Self::settle(device, slot, &mut self.latest)?;
+        Self::settle(device, slot, &mut self.times)?;
         if slot
             .ring
             .as_ref()
@@ -127,6 +168,9 @@ impl Frames {
                 "frame_ring",
                 Kind::DynamicBuffer,
             )?);
+        }
+        if let Some(probe) = &mut slot.probe {
+            probe.restart();
         }
         let command = device.command_buffer(FRAME_LABEL)?;
         Ok(Frame {
@@ -193,10 +237,6 @@ pub struct Frame<'a> {
 }
 
 impl Frame<'_> {
-    pub fn command(&self) -> &ProtocolObject<dyn MTLCommandBuffer> {
-        &self.command
-    }
-
     pub fn ring(&self) -> &ProtocolObject<dyn MTLBuffer> {
         self.slot
             .ring
@@ -242,7 +282,8 @@ impl Frame<'_> {
     }
 
     pub fn render_pass(
-        &self,
+        &mut self,
+        label: &'static str,
         out: View<'_>,
         clear: Option<[f32; 4]>,
     ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>, Error> {
@@ -262,6 +303,9 @@ impl Frame<'_> {
             }
             None => attachment.setLoadAction(MTLLoadAction::Load),
         }
+        if let Some(probe) = &mut self.slot.probe {
+            probe.render(label, &descriptor);
+        }
         self.command
             .renderCommandEncoderWithDescriptor(&descriptor)
             .ok_or(Error::Unavailable {
@@ -269,15 +313,60 @@ impl Frame<'_> {
             })
     }
 
-    pub fn clear(&self, out: View<'_>) -> Result<(), Error> {
-        self.render_pass(out, Some([0.0; 4]))?.endEncoding();
+    pub fn overwrite_pass(
+        &mut self,
+        label: &'static str,
+        out: View<'_>,
+    ) -> Result<Retained<ProtocolObject<dyn MTLRenderCommandEncoder>>, Error> {
+        let descriptor = MTLRenderPassDescriptor::new();
+        let attachment = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
+        attachment.setTexture(Some(out.raw));
+        attachment.setStoreAction(MTLStoreAction::Store);
+        attachment.setLoadAction(MTLLoadAction::DontCare);
+        if let Some(probe) = &mut self.slot.probe {
+            probe.render(label, &descriptor);
+        }
+        self.command
+            .renderCommandEncoderWithDescriptor(&descriptor)
+            .ok_or(Error::Unavailable {
+                call: "renderCommandEncoderWithDescriptor",
+            })
+    }
+
+    pub fn clear(&mut self, out: View<'_>) -> Result<(), Error> {
+        self.render_pass("clear", out, Some([0.0; 4]))?
+            .endEncoding();
         Ok(())
     }
 
-    pub fn blit(&self) -> Result<Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>, Error> {
-        self.command.blitCommandEncoder().ok_or(Error::Unavailable {
-            call: "blitCommandEncoder",
-        })
+    pub fn blit(
+        &mut self,
+        label: &'static str,
+    ) -> Result<Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>, Error> {
+        let descriptor = MTLBlitPassDescriptor::blitPassDescriptor();
+        if let Some(probe) = &mut self.slot.probe {
+            probe.blit(label, &descriptor);
+        }
+        self.command
+            .blitCommandEncoderWithDescriptor(&descriptor)
+            .ok_or(Error::Unavailable {
+                call: "blitCommandEncoderWithDescriptor",
+            })
+    }
+
+    pub fn compute(
+        &mut self,
+        label: &'static str,
+    ) -> Result<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>, Error> {
+        let descriptor = MTLComputePassDescriptor::computePassDescriptor();
+        if let Some(probe) = &mut self.slot.probe {
+            probe.compute(label, &descriptor);
+        }
+        self.command
+            .computeCommandEncoderWithDescriptor(&descriptor)
+            .ok_or(Error::Unavailable {
+                call: "computeCommandEncoderWithDescriptor",
+            })
     }
 
     pub fn finish(self) -> (usize, Retained<ProtocolObject<dyn MTLCommandBuffer>>) {

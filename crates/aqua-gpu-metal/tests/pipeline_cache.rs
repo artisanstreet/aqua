@@ -27,6 +27,10 @@ fn open(cache: Option<Vec<u8>>) -> Option<OffscreenBackend> {
     })
 }
 
+fn shader_validation() -> bool {
+    std::env::var_os("MTL_SHADER_VALIDATION").is_some_and(|value| value == "1")
+}
+
 fn render_all(backend: &mut OffscreenBackend, cases: &[Case]) -> Vec<SurfacePixels> {
     cases
         .iter()
@@ -44,7 +48,7 @@ fn render_all(backend: &mut OffscreenBackend, cases: &[Case]) -> Vec<SurfacePixe
 }
 
 #[test]
-fn a_saved_pipeline_hint_builds_every_used_pipeline_before_the_first_frame() {
+fn a_saved_cache_loads_every_used_pipeline_before_the_first_frame() {
     let cases = chosen();
     assert_eq!(cases.len(), CASES.len());
     let Some(mut cold) = open(None) else {
@@ -55,17 +59,44 @@ fn a_saved_pipeline_hint_builds_every_used_pipeline_before_the_first_frame() {
         !cold.late_pipelines().is_empty(),
         "a cold start builds some pipelines late"
     );
+    assert_eq!(
+        cold.pipeline_stats().loaded,
+        0,
+        "a cold start loads nothing"
+    );
     let cache = cold.pipeline_cache();
+    assert_eq!(
+        cold.pipeline_cache(),
+        cache,
+        "an unchanged cache serializes to the same bytes"
+    );
     assert!(cache.starts_with(b"AQH1"), "the cache is the AQH1 hint");
     drop(cold);
 
-    let mut warm = open(Some(cache)).expect("the device opened once already");
+    let mut warm = open(Some(cache.clone())).expect("the device opened once already");
     assert_eq!(render_all(&mut warm, &cases), expected);
     assert!(
         warm.late_pipelines().is_empty(),
         "late after a warm start: {:?}",
         warm.late_pipelines()
     );
+    if shader_validation() {
+        eprintln!(
+            "SKIP-SHADER-VALIDATION: Metal instruments every pipeline and reads none from an archive"
+        );
+    } else {
+        let stats = warm.pipeline_stats();
+        assert_eq!(
+            (stats.loaded > 0, stats.compiled),
+            (true, 0),
+            "a warm start takes every pipeline from the archive: {stats:?}"
+        );
+        assert_eq!(
+            warm.pipeline_cache(),
+            cache,
+            "a warm start that compiled nothing keeps the saved cache"
+        );
+    }
     support::assert_clean(&warm);
 }
 

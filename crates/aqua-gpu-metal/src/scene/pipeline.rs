@@ -5,11 +5,13 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBlendFactor, MTLBlendOperation, MTLColorWriteMask, MTLComputePipelineState, MTLDevice,
-    MTLPixelFormat, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLVertexDescriptor,
-    MTLVertexFormat, MTLVertexStepFunction,
+    MTLBlendFactor, MTLBlendOperation, MTLColorWriteMask, MTLComputePipelineDescriptor,
+    MTLComputePipelineState, MTLDevice, MTLPipelineOption, MTLPixelFormat,
+    MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLVertexDescriptor, MTLVertexFormat,
+    MTLVertexStepFunction,
 };
 
+use super::archive::{Archive, Contents};
 use super::map::{INSTANCES, SECOND_INSTANCES};
 use super::Error;
 use crate::hal::{describe, Device, Error as DeviceError};
@@ -32,10 +34,11 @@ pub enum Kind {
     ColorMatrix,
     Solid,
     Srgba,
+    Clear,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Quad,
         Kind::Shadow,
         Kind::GlyphSubpixel,
@@ -50,9 +53,11 @@ impl Kind {
         Kind::ColorMatrix,
         Kind::Solid,
         Kind::Srgba,
+        Kind::Clear,
     ];
 }
 
+const BOX_BLUR: &str = "cs_row_box_blur";
 const FIRST_FRAME: [Kind; 2] = [Kind::Quad, Kind::Glyph];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +99,10 @@ fn shaders(kind: Kind) -> Shaders {
     match kind {
         Kind::Srgba => instanced("vs_srgba", "ps_solid", Layout::Srgba),
         Kind::Solid => instanced("vs_solid", "ps_solid", Layout::Solid),
+        Kind::Clear => Shaders {
+            blend: Blending::Opaque,
+            ..instanced("vs_solid", "ps_solid", Layout::Solid)
+        },
         Kind::Quad => instanced("vs_quad", "ps_quad", floats(10, QUAD_STRIDE)),
         Kind::Shadow => instanced("vs_shadow", "ps_shadow", floats(5, SHADOW_STRIDE)),
         Kind::GlyphSubpixel => Shaders {
@@ -214,11 +223,11 @@ fn blend_factors(blending: Blending) -> (MTLBlendFactor, MTLBlendFactor) {
 pub type RenderPipeline = Retained<ProtocolObject<dyn MTLRenderPipelineState>>;
 pub type ComputePipeline = Retained<ProtocolObject<dyn MTLComputePipelineState>>;
 
-fn render_pipeline(
+fn render_descriptor(
     device: &Device,
     kind: Kind,
     format: MTLPixelFormat,
-) -> Result<RenderPipeline, Error> {
+) -> Result<Retained<MTLRenderPipelineDescriptor>, Error> {
     let shaders = shaders(kind);
     let descriptor = MTLRenderPipelineDescriptor::new();
     descriptor.setLabel(Some(&NSString::from_str(&label(kind))));
@@ -238,20 +247,26 @@ fn render_pipeline(
     attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
     attachment.setDestinationAlphaBlendFactor(destination_alpha);
     attachment.setAlphaBlendOperation(MTLBlendOperation::Add);
-    device
-        .raw
-        .newRenderPipelineStateWithDescriptor_error(&descriptor)
-        .map_err(|error| {
-            Error::Device(DeviceError::Pipeline {
-                pipeline: format!("{kind:?} for pixel format {}", format.0),
-                reason: describe(&error),
-            })
-        })
+    Ok(descriptor)
+}
+
+fn compute_descriptor(device: &Device) -> Result<Retained<MTLComputePipelineDescriptor>, Error> {
+    let descriptor = MTLComputePipelineDescriptor::new();
+    descriptor.setLabel(Some(&NSString::from_str(BOX_BLUR)));
+    descriptor.setComputeFunction(Some(&*device.function(BOX_BLUR)?));
+    Ok(descriptor)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Warmup {
+    FirstFrame,
+    Hinted,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PipelineStats {
     pub compiled: u32,
+    pub loaded: u32,
     pub late: u32,
 }
 
@@ -263,6 +278,7 @@ struct Usage {
 
 pub struct Pipelines {
     device: Arc<Device>,
+    archive: Archive,
     built: BTreeMap<(Kind, usize), RenderPipeline>,
     compute: Option<ComputePipeline>,
     usage: BTreeMap<Kind, Usage>,
@@ -288,8 +304,9 @@ fn is_own_label(name: &str) -> bool {
 
 impl Pipelines {
     pub fn new(device: &Arc<Device>, cache: Option<&[u8]>) -> Self {
-        let (hint, _library) = super::hint::decode(cache);
+        let (hint, library) = super::hint::decode(cache);
         Self {
+            archive: Archive::new(device, library),
             device: Arc::clone(device),
             built: BTreeMap::new(),
             compute: None,
@@ -303,7 +320,21 @@ impl Pipelines {
     }
 
     fn build(&mut self, kind: Kind, format: MTLPixelFormat) -> Result<RenderPipeline, Error> {
-        let pipeline = render_pipeline(&self.device, kind, format)?;
+        let descriptor = render_descriptor(&self.device, kind, format)?;
+        if let Some(pipeline) = self.archive.find_render(&self.device, &descriptor) {
+            self.stats.loaded += 1;
+            return Ok(pipeline);
+        }
+        let pipeline = self
+            .device
+            .raw
+            .newRenderPipelineStateWithDescriptor_error(&descriptor)
+            .map_err(|error| {
+                Error::Device(DeviceError::Pipeline {
+                    pipeline: format!("{kind:?} for pixel format {}", format.0),
+                    reason: describe(&error),
+                })
+            })?;
         self.stats.compiled += 1;
         Ok(pipeline)
     }
@@ -332,28 +363,48 @@ impl Pipelines {
         if let Some(pipeline) = &self.compute {
             return Ok(pipeline.clone());
         }
-        let function = self.device.function("cs_row_box_blur")?;
-        let pipeline = self
-            .device
-            .raw
-            .newComputePipelineStateWithFunction_error(&function)
-            .map_err(|error| {
-                Error::Device(DeviceError::Pipeline {
-                    pipeline: "cs_row_box_blur".to_owned(),
-                    reason: describe(&error),
-                })
-            })?;
-        self.stats.compiled += 1;
+        let descriptor = compute_descriptor(&self.device)?;
+        let pipeline = match self.archive.find_compute(&self.device, &descriptor) {
+            Some(pipeline) => {
+                self.stats.loaded += 1;
+                pipeline
+            }
+            None => {
+                let pipeline = self
+                    .device
+                    .raw
+                    .newComputePipelineStateWithDescriptor_options_reflection_error(
+                        &descriptor,
+                        MTLPipelineOption::empty(),
+                        None,
+                    )
+                    .map_err(|error| {
+                        Error::Device(DeviceError::Pipeline {
+                            pipeline: BOX_BLUR.to_owned(),
+                            reason: describe(&error),
+                        })
+                    })?;
+                self.stats.compiled += 1;
+                pipeline
+            }
+        };
         self.compute = Some(pipeline.clone());
         Ok(pipeline)
     }
 
-    pub fn warm(&mut self, format: MTLPixelFormat) -> Result<(), Error> {
+    pub fn warm(
+        &mut self,
+        format: MTLPixelFormat,
+        required: &[Kind],
+        warmup: Warmup,
+    ) -> Result<(), Error> {
         let wanted: Vec<Kind> = Kind::ALL
             .into_iter()
-            .filter(|kind| match &self.hint {
-                None => FIRST_FRAME.contains(kind),
-                Some(hint) => {
+            .filter(|kind| match (&self.hint, warmup) {
+                _ if required.contains(kind) => true,
+                (None, _) => FIRST_FRAME.contains(kind),
+                (Some(hint), Warmup::FirstFrame) => hint.contains(&first_frame_label(*kind)),
+                (Some(hint), Warmup::Hinted) => {
                     hint.contains(&label(*kind)) || hint.contains(&first_frame_label(*kind))
                 }
             })
@@ -364,6 +415,26 @@ impl Pipelines {
             self.built.insert((kind, format.0), pipeline);
         }
         self.warmed = true;
+        Ok(())
+    }
+
+    pub fn deferred(&self, format: MTLPixelFormat) -> Vec<Kind> {
+        Kind::ALL
+            .into_iter()
+            .filter(|kind| !self.built.contains_key(&(*kind, format.0)))
+            .filter(|kind| {
+                self.hint
+                    .as_ref()
+                    .is_none_or(|hint| hint.contains(&label(*kind)))
+            })
+            .collect()
+    }
+
+    pub fn warm_one(&mut self, kind: Kind, format: MTLPixelFormat) -> Result<(), Error> {
+        if !self.built.contains_key(&(kind, format.0)) {
+            let pipeline = self.build(kind, format)?;
+            self.built.insert((kind, format.0), pipeline);
+        }
         Ok(())
     }
 
@@ -404,7 +475,36 @@ impl Pipelines {
             .collect()
     }
 
+    pub fn refresh_archive(&mut self) {
+        self.archive.collect();
+        if !self.archive.outdated() {
+            return;
+        }
+        let contents = Contents {
+            render: self
+                .built
+                .keys()
+                .map(|(kind, format)| {
+                    render_descriptor(&self.device, *kind, MTLPixelFormat(*format))
+                        .unwrap_or_else(|error| {
+                            panic!("invariant: the functions of a built {kind:?} pipeline are loaded: {error}")
+                        })
+                })
+                .collect(),
+            compute: self.compute.as_ref().map(|_| {
+                compute_descriptor(&self.device).unwrap_or_else(|error| {
+                    panic!("invariant: the function of a built {BOX_BLUR} pipeline is loaded: {error}")
+                })
+            }),
+        };
+        self.archive.rewrite(&self.device, contents);
+    }
+
+    pub fn finish_archive(&mut self) {
+        self.archive.finish();
+    }
+
     pub fn serialize(&self) -> Vec<u8> {
-        super::hint::encode(&self.used_labels(), &[])
+        super::hint::encode(&self.used_labels(), self.archive.bytes())
     }
 }

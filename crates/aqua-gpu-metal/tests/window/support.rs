@@ -110,6 +110,31 @@ impl SurfacePacer for LeasePacer {
 
 type Job = Box<dyn FnOnce(&mut WindowBackend) + Send>;
 
+fn lease_surface(
+    backend: &mut WindowBackend,
+    lease: LayerLease,
+    extent: Extent,
+    alpha: Alpha,
+) -> SurfaceId {
+    let target = LayerTarget {
+        window: lease.window(),
+        layer: lease.layer(),
+        extent,
+    };
+    backend
+        .create_layer_surface(target, alpha, Box::new(LeasePacer(lease)))
+        .expect("the layer becomes a surface")
+}
+
+pub fn surface_on(backend: &mut WindowBackend, window: Window, alpha: Alpha) -> SurfaceId {
+    let lease = window.layer_lease().expect("a live window has a lease");
+    lease_surface(backend, lease, extent_of(window), alpha)
+}
+
+pub fn usable() -> bool {
+    offscreen::open(SurfaceFormat::Bgra8Unorm).is_some()
+}
+
 pub struct RenderThread {
     jobs: Option<Sender<Job>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -159,16 +184,7 @@ impl RenderThread {
     pub fn attach(&self, window: Window, alpha: Alpha) -> SurfaceId {
         let lease = window.layer_lease().expect("a live window has a lease");
         let extent = extent_of(window);
-        self.run(move |backend| {
-            let target = LayerTarget {
-                window: lease.window(),
-                layer: lease.layer(),
-                extent,
-            };
-            backend
-                .create_layer_surface(target, alpha, Box::new(LeasePacer(lease)))
-                .expect("the layer becomes a surface")
-        })
+        self.run(move |backend| lease_surface(backend, lease, extent, alpha))
     }
 
     pub fn frame(&self, surface: SurfaceId, plan: FramePlan) -> Duration {

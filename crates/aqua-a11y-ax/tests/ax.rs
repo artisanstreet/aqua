@@ -47,7 +47,7 @@ mod macos {
         }
     }
 
-    const ALL: [Case; 9] = [
+    const ALL: [Case; 10] = [
         case(
             "the_tree_appears_only_after_an_assistive_query",
             appears_on_query,
@@ -80,6 +80,10 @@ mod macos {
         case(
             "a_heading_is_an_ax_heading_whose_value_is_its_level",
             heading_levels,
+        ),
+        case(
+            "voiceover_finds_virtual_rows_cells_and_column_headers",
+            table,
         ),
     ];
 
@@ -126,6 +130,7 @@ mod macos {
         caret: usize,
         focus: u32,
         expanded: bool,
+        table: bool,
     }
 
     impl Model {
@@ -136,6 +141,7 @@ mod macos {
                 caret: 5,
                 focus: ROOT,
                 expanded: false,
+                table: false,
             }
         }
 
@@ -180,7 +186,7 @@ mod macos {
                 vec![],
             );
             heading.semantic.level = Some(2);
-            AccessTreeUpdate {
+            let mut update = AccessTreeUpdate {
                 root: id(ROOT),
                 focus: id(self.focus),
                 nodes: vec![
@@ -197,7 +203,30 @@ mod macos {
                     folder,
                     heading,
                 ],
+            };
+            if self.table {
+                let frame = physical(scale, (232.0, 154.0, 100.0, 66.0));
+                update.nodes[0].children.push(id(6));
+                update.nodes[0].semantic.children.push(id(6));
+                for (index, role, label, children, row_index, column_index) in [
+                    (6, Role::Table, "People", vec![id(7), id(8)], None, None),
+                    (7, Role::ColumnHeader, "Name", vec![], None, Some(1)),
+                    (8, Role::Row, "Person", vec![id(9)], Some(7), None),
+                    (9, Role::Cell, "Ada", vec![], Some(7), Some(1)),
+                ] {
+                    let mut item = node(index, role, label, frame, children);
+                    item.semantic.selected = role == Role::Row;
+                    item.semantic.collection = Some(aqua_core::CollectionSemantics {
+                        row_count: Some(42),
+                        column_count: Some(2),
+                        row_index,
+                        column_index,
+                        ..Default::default()
+                    });
+                    update.nodes.push(item);
+                }
             }
+            update
         }
 
         fn act(&mut self, request: &A11yActionRequest) {
@@ -244,6 +273,7 @@ mod macos {
                 ["expand", expanded] => {
                     self.model.expanded = expanded.parse().expect("expand takes a flag");
                 }
+                ["table"] => self.model.table = true,
                 ["probe"] => report(&format!(
                     "probe epoch={} wakes={}",
                     self.adapter.epoch(),
@@ -729,6 +759,27 @@ mod macos {
             "action ShowContextMenu node=1 data=None wakes=2"
         );
         session.expect("applied status=Menu");
+    }
+
+    fn table() {
+        let Some(mut session) = Session::start() else {
+            return;
+        };
+        let root = session.connect();
+        session.send("table");
+        session.expect("applied");
+        let table = child(&root, "AXTable", "People");
+        assert_eq!(table.number("AXRowCount"), Some(42.0));
+        assert_eq!(table.number("AXColumnCount"), Some(2.0));
+        let row = child(&table, "AXRow", "Person");
+        assert_eq!(row.number("AXIndex"), Some(7.0));
+        assert_eq!(table.elements("AXRows"), std::slice::from_ref(&row));
+        assert_eq!(table.elements("AXSelectedRows"), std::slice::from_ref(&row));
+        let cell = child(&row, "AXCell", "Ada");
+        assert_eq!(cell.range("AXRowIndexRange"), Some((7, 8)));
+        assert_eq!(cell.range("AXColumnIndexRange"), Some((1, 2)));
+        let header = child(&table, "AXCell", "Name");
+        assert_eq!(cell.elements("AXColumnHeaderUIElements"), [header]);
     }
 
     fn heading_levels() {

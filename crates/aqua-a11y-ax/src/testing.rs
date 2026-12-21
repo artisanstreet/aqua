@@ -183,17 +183,25 @@ impl Element {
     }
 
     pub fn selected_range(&self) -> Option<(usize, usize)> {
+        self.range("AXSelectedTextRange")
+    }
+
+    pub fn range(&self, name: &str) -> Option<(usize, usize)> {
         let range: CFRange = self.structure(
-            "AXSelectedTextRange",
+            name,
             AXValueType::CFRange,
             CFRange {
                 location: 0,
                 length: 0,
             },
         )?;
-        let start = usize::try_from(range.location).ok()?;
-        let length = usize::try_from(range.length).ok()?;
-        Some((start, start + length))
+        match (
+            usize::try_from(range.location),
+            usize::try_from(range.length),
+        ) {
+            (Ok(start), Ok(length)) => Some((start, start.checked_add(length)?)),
+            _ => None,
+        }
     }
 
     pub fn actions(&self) -> Vec<String> {

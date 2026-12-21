@@ -356,7 +356,8 @@ fn resizing_inside_the_slack_after_acquiring_an_image_presents_every_step() {
     let app = "com.aqua.test.vulkan.acquired";
     let window = support::window(&compositor, app, (320.0, 200.0), (20, 20));
     let surface = gpu.attach(window, Alpha::Opaque);
-    render_at(&gpu, surface, extent_of(window));
+    let initial = support::solid(extent_of(window), srgb(70, 110, 160));
+    gpu.run(move |backend| frame(backend, surface, &initial, PresentHint::Immediate, None));
     const STEPS: u32 = 12;
     let (before, after, builds) = gpu.run(move |backend| {
         let before = (backend.stats(), backend.swapchain_builds(surface));

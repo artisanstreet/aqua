@@ -425,6 +425,25 @@ fn uia_provider_routes_context_menus_only_to_enabled_handlers() {
     }
 }
 
+#[test]
+fn uia_provider_exposes_the_same_heading_depth_in_level_and_aria_properties() {
+    use windows::Win32::UI::Accessibility::UIA_AriaPropertiesPropertyId;
+    for depth in [1, 2, 6] {
+        let mut heading = item(1, Role::Heading(depth), "Inbox", vec![]);
+        heading.semantic.level = Some(depth.into());
+        let (_adapter, _bridge, root) = provider(vec![heading]);
+        let level = unsafe { root.GetPropertyValue(UIA_LevelPropertyId) }.unwrap();
+        let aria = unsafe { root.GetPropertyValue(UIA_AriaPropertiesPropertyId) }.unwrap();
+        let level = unsafe { &level.Anonymous.Anonymous };
+        assert_eq!(level.vt, windows::Win32::System::Variant::VT_I4);
+        assert_eq!(unsafe { level.Anonymous.lVal }, i32::from(depth));
+        assert_eq!(
+            BSTR::try_from(&aria).unwrap().to_string(),
+            format!("level={depth}")
+        );
+    }
+}
+
 struct Host {
     hwnd: isize,
     initial: Connection,

@@ -173,6 +173,7 @@ impl Composing {
             decoded(&marked[..within.min(marked.len())]).len()
         };
         ImeEvent::Composition(Composition::Update {
+            clauses: Vec::new(),
             marked: decoded(marked),
             cursor: Some((byte(field.selection.start), byte(field.selection.end))),
         })

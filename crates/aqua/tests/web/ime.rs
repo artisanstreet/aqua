@@ -48,6 +48,7 @@ fn commit(text: &str) -> ImeEvent {
 
 fn update(marked: &str, cursor: (usize, usize)) -> ImeEvent {
     ImeEvent::Composition(Composition::Update {
+        clauses: Vec::new(),
         marked: marked.to_owned(),
         cursor: Some(cursor),
     })

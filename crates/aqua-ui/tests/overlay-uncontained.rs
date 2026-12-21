@@ -34,8 +34,8 @@ fn measured_popup_accepts_content_sized_root_and_keeps_legacy_fixed_requirement(
     let owner = tree.mount_spec(NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(300.0),
-            height: Length::Px(200.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(300.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(200.0)),
             ..LayoutStyle::default()
         },
     ));
@@ -51,8 +51,8 @@ fn measured_popup_accepts_content_sized_root_and_keeps_legacy_fixed_requirement(
             NodeSpec::new(
                 NodeKind::Box(BoxContent::default()),
                 LayoutStyle {
-                    width: Length::Px(90.0),
-                    height: Length::Px(40.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(90.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(40.0)),
                     ..LayoutStyle::default()
                 },
             ),

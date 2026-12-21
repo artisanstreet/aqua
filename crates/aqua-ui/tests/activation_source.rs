@@ -16,8 +16,8 @@ fn activation_preserves_pointer_and_keyboard_sources() {
     let node = tree.mount_spec(NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         },
     ));
@@ -75,8 +75,8 @@ fn touch_taps_count_only_completed_stationary_gestures() {
     let node = tree.mount_spec(NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         },
     ));

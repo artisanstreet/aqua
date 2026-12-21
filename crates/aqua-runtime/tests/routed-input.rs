@@ -314,8 +314,8 @@ fn popup_outside_dismissal_swallows_underlying_custom_pointer_actions() {
                 content: NodeSpec::new(
                     NodeKind::Box(BoxContent::default()),
                     LayoutStyle {
-                        width: Length::Px(80.0),
-                        height: Length::Px(60.0),
+                        width: aqua_ui::style::Extent::Length(Length::Px(80.0)),
+                        height: aqua_ui::style::Extent::Length(Length::Px(60.0)),
                         ..Default::default()
                     },
                 ),

@@ -112,10 +112,10 @@ fn empty_leaf_layout_applies_explicit_dimensions_constraints_and_padding() {
     use aqua_ui::tree::BoxContent;
     let mut tree = UiTree::new();
     let style = LayoutStyle {
-        width: Length::Px(200.0),
-        height: Length::Px(100.0),
+        width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+        height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
         max_width: Length::Px(150.0),
-        padding: Insets::uniform(10.0),
+        padding: Insets::uniform(10.0).into(),
         ..LayoutStyle::default()
     };
     let node = tree.mount_spec(NodeSpec::new(NodeKind::Box(BoxContent::default()), style));
@@ -123,7 +123,7 @@ fn empty_leaf_layout_applies_explicit_dimensions_constraints_and_padding() {
         .unwrap();
     assert_eq!(tree.rect(node).unwrap().size(), Size::new(150.0, 100.0));
     let style = LayoutStyle {
-        padding: Insets::uniform(10.0),
+        padding: Insets::uniform(10.0).into(),
         ..LayoutStyle::default()
     };
     tree.set_style(node, style);
@@ -570,7 +570,7 @@ fn a_canvas_respecified_in_place_keeps_one_registered_painter() {
         let mut spec = NodeSpec::new(
             NodeKind::Canvas(CanvasContent { painter: None }),
             LayoutStyle {
-                width: aqua_ui::style::Length::Px(width),
+                width: aqua_ui::style::Extent::Length(aqua_ui::style::Length::Px(width)),
                 ..LayoutStyle::default()
             },
         );
@@ -605,8 +605,8 @@ fn committed_bounds_do_not_survive_cache_reset_or_slot_reuse() {
         NodeSpec::new(
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
-                width: Length::Px(width),
-                height: Length::Px(50.0),
+                width: aqua_ui::style::Extent::Length(Length::Px(width)),
+                height: aqua_ui::style::Extent::Length(Length::Px(50.0)),
                 ..Default::default()
             },
         )
@@ -669,4 +669,86 @@ fn a_scrolled_plain_scroller_keeps_its_visible_content_still_when_content_above_
     tree.set_style(first, block(100.0));
     tree.compute_layout(viewport, &NaiveMeasurer).unwrap();
     assert_eq!(tree.scroll_offset(scroll), Some(Point::ZERO));
+}
+
+#[test]
+fn baseline_aligned_row_lines_up_text_of_different_sizes_and_padding() {
+    use aqua_ui::element::{lower_specs, ui};
+    use aqua_ui::style::{px, Align, Style};
+    let label = |text: &str, size: f32, top: f32| {
+        ui::Text::new(text)
+            .style(
+                Style::new()
+                    .font_size(size)
+                    .padding_insets(aqua_core::Insets {
+                        top,
+                        ..aqua_core::Insets::default()
+                    }),
+            )
+            .build()
+    };
+    let element = ui::Container::new()
+        .style(
+            Style::new()
+                .row()
+                .width(px(400.0))
+                .align(Align::Baseline.into()),
+        )
+        .child(label("Large", 32.0, 0.0))
+        .child(label("small", 12.0, 0.0))
+        .child(label("padded", 12.0, 30.0))
+        .build();
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(lower_specs(&element).unwrap().remove(0));
+    tree.compute_layout(Size::new(400.0, 300.0), &NaiveMeasurer)
+        .unwrap();
+    let children = tree.get(root).unwrap().children.clone();
+    let top = |index: usize| tree.rect(children[index]).unwrap().y;
+    let large_baseline = top(0) + 32.0 * 0.9;
+    assert!((top(1) + 12.0 * 0.9 - large_baseline).abs() < 0.01);
+    assert!((top(2) + 30.0 + 12.0 * 0.9 - large_baseline).abs() < 0.01);
+}
+
+#[test]
+fn percentage_padding_and_radius_resolve_against_layout_instead_of_panicking() {
+    use aqua_core::DisplayItem;
+    use aqua_ui::element::{lower_specs, ui};
+    use aqua_ui::style::{pct, px, Style};
+    let element = ui::Container::new()
+        .style(Style::new().width(px(400.0)).height(px(200.0)))
+        .child(
+            ui::Container::new()
+                .style(
+                    Style::new()
+                        .width(px(120.0))
+                        .height(px(60.0))
+                        .padding(pct(5.0))
+                        .radius(pct(50.0))
+                        .background(aqua_core::Oklch::WHITE),
+                )
+                .child(ui::Text::new("label").build())
+                .build(),
+        )
+        .build();
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(lower_specs(&element).unwrap().remove(0));
+    tree.compute_layout(Size::new(400.0, 200.0), &NaiveMeasurer)
+        .unwrap();
+    let card = tree.get(root).unwrap().children[0];
+    let label = tree.get(card).unwrap().children[0];
+    assert_eq!(
+        tree.padding(card).unwrap(),
+        aqua_core::Insets::uniform(20.0)
+    );
+    let card_rect = tree.rect(card).unwrap();
+    assert_eq!(tree.rect(label).unwrap().x, card_rect.x + 20.0);
+    let radius = tree
+        .emit_scene()
+        .into_iter()
+        .find_map(|(node, item)| match item {
+            DisplayItem::Rect { radius, .. } if node == card => Some(radius),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(radius, 30.0);
 }

@@ -110,7 +110,9 @@ host_export!(aqua_runtime::Scheduler);
 
 host_export!(aqua_ui::element::ui as ui_builders);
 host_export!(aqua_ui::style::{auto, pct, px, Axis, Style, Typography});
-host_export!(aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer});
+host_export!(aqua_ui::style::{
+    Border, Edges, Length, Offset, Paint, Radius, Shadow, ShadowLayer, Spacing
+});
 host_export!(aqua_ui::ActivationSource);
 
 pub mod ui {
@@ -160,8 +162,8 @@ pub mod style {
     pub use aqua_text::FontWeight;
     pub use aqua_ui::collection::fr;
     pub use aqua_ui::style::{
-        auto, pct, px, Align, Axis, Border, Justify, Length, Paint, Shadow, ShadowLayer, Style,
-        Typography,
+        auto, fit_content, max_content, min_content, pct, px, Align, Axis, Border, Extent, Justify,
+        Length, Paint, Shadow, ShadowLayer, Style, Typography,
     };
     pub use aqua_ui::{
         AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent,

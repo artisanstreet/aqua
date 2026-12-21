@@ -74,7 +74,7 @@ impl Rig {
         let content = self.runtime.tree().get(root).unwrap().children[0];
         let spacer = self.runtime.tree().get(content).unwrap().children[0];
         let mut style = self.runtime.tree().get(spacer).unwrap().style.clone();
-        style.height = px(height);
+        style.height = aqua_ui::style::Extent::Length(px(height));
         self.runtime.tree_mut().set_style(spacer, style);
     }
 

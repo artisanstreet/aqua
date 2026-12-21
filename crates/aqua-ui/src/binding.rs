@@ -200,6 +200,22 @@ enum BodyTag {
     Row(usize),
 }
 
+fn vertical_row_margins(index: usize, specs: &[NodeSpec]) -> Result<(f32, f32), String> {
+    let Some(spec) = specs.first() else {
+        return Ok((0.0, 0.0));
+    };
+    let fixed = |edge: &str, offset: crate::style::Offset| match offset {
+        crate::style::Offset::Px(v) if v.is_finite() => Ok(v),
+        other => Err(format!(
+            "collection row {index} {edge} margin must be finite px, got {other:?}"
+        )),
+    };
+    Ok((
+        fixed("top", spec.style.margin.top)?,
+        fixed("bottom", spec.style.margin.bottom)?,
+    ))
+}
+
 fn same_shape(prev: &CollectionDescriptor, next: &CollectionDescriptor) -> bool {
     prev.shape_epoch.is_some()
         && prev.shape_epoch == next.shape_epoch
@@ -1115,7 +1131,7 @@ impl View {
                     .get(&raw)
                     .map_or(0.0, |mount| mount.state.total_height());
                 let mut spacer = spacer_spec(height);
-                spacer.style.width = Length::Pct(100.0);
+                spacer.style.width = crate::style::Extent::Length(Length::Pct(100.0));
                 let nodes = tree.sync_children(body, vec![spacer]);
                 if let Some(mount) = self.collections.get_mut(&raw) {
                     mount.width_node = nodes.first().copied();
@@ -1362,12 +1378,14 @@ impl View {
                 && let Some(h) = m.header.as_ref()
             {
                 for node in h.nodes.iter().copied() {
-                    let cur = tree.get(node).map(|r| r.style.margin.left).unwrap_or(0.0);
-                    if cur != -body_x
+                    let cur = tree
+                        .get(node)
+                        .map_or(crate::style::Offset::ZERO, |r| r.style.margin.left);
+                    if cur != crate::style::Offset::Px(-body_x)
                         && let Some(rec) = tree.get(node)
                     {
                         let mut style = rec.style.clone();
-                        style.margin.left = -body_x;
+                        style.margin.left = crate::style::Offset::Px(-body_x);
                         tree.set_style(node, style);
                     }
                 }
@@ -1420,25 +1438,13 @@ impl View {
                         // Fresh descriptors lower fully (bind + mount below).
                         let rs = lower_specs_in(el, &typo).map_err(|e| e.to_string())?;
                         debug_assert_eq!(rs.len(), 1);
-                        row_margins.insert(
-                            idx,
-                            (
-                                rs.first().map(|s| s.style.margin.top).unwrap_or(0.0),
-                                rs.first().map(|s| s.style.margin.bottom).unwrap_or(0.0),
-                            ),
-                        );
+                        row_margins.insert(idx, vertical_row_margins(idx, &rs)?);
                         tags.push(BodyTag::Row(idx));
                         rs
                     } else if let Some(ret) = m.rows.get(&idx) {
                         let rs = lower_root_in(&ret.element, &typo).map_err(|e| e.to_string())?;
                         debug_assert_eq!(rs.len(), 1);
-                        row_margins.insert(
-                            idx,
-                            (
-                                rs.first().map(|s| s.style.margin.top).unwrap_or(0.0),
-                                rs.first().map(|s| s.style.margin.bottom).unwrap_or(0.0),
-                            ),
-                        );
+                        row_margins.insert(idx, vertical_row_margins(idx, &rs)?);
                         let mut shallow = rs.into_iter().next().unwrap();
                         if let Some(node) = ret.node
                             && let Some(live) = tree.get(node)
@@ -1476,8 +1482,9 @@ impl View {
                     };
                     if m.state.descriptor().fixed_row_height {
                         for spec in &mut rs {
-                            spec.style.height =
-                                Length::Px(m.state.descriptor().estimated_row_height);
+                            spec.style.height = crate::style::Extent::Length(Length::Px(
+                                m.state.descriptor().estimated_row_height,
+                            ));
                             spec.style.flex_shrink = 0.0;
                         }
                     }
@@ -1494,14 +1501,14 @@ impl View {
             }
             if m.probe_width > 0.0 {
                 let mut spacer = spacer_spec(0.0);
-                spacer.style.width = Length::Px(m.probe_width);
+                spacer.style.width = crate::style::Extent::Length(Length::Px(m.probe_width));
                 spacer.style.align_self = Some(taffy::style::AlignSelf::FLEX_START);
                 child_specs.push(spacer);
                 tags.push(BodyTag::Spacer);
             }
             if width_sensitive {
                 let mut spacer = spacer_spec(0.0);
-                spacer.style.width = Length::Pct(100.0);
+                spacer.style.width = crate::style::Extent::Length(Length::Pct(100.0));
                 child_specs.push(spacer);
                 tags.push(BodyTag::Width);
             }
@@ -1570,15 +1577,12 @@ impl View {
         for (idx, node) in &row_nodes {
             if let Some((_, spec_mb)) = row_margins.get(idx) {
                 let want = spec_mb + if *idx + 1 < total_n { gap_v } else { 0.0 };
-                let cur = tree
-                    .get(*node)
-                    .map(|r| r.style.margin.bottom)
-                    .unwrap_or(f32::NAN);
-                if cur != want
+                let cur = tree.get(*node).map(|r| r.style.margin.bottom);
+                if cur != Some(crate::style::Offset::Px(want))
                     && let Some(rec) = tree.get(*node)
                 {
                     let mut style = rec.style.clone();
-                    style.margin.bottom = want;
+                    style.margin.bottom = crate::style::Offset::Px(want);
                     tree.set_style(*node, style);
                 }
             }
@@ -1725,11 +1729,16 @@ fn focused_row_key(tree: &UiTree, body: NodeId) -> Option<u64> {
 fn ensure_stack_gap_zero(tree: &mut UiTree, stack: NodeId) {
     let dirty = tree
         .get(stack)
-        .map(|r| r.style.gap != 0.0 || r.style.row_gap.is_some_and(|g| g != 0.0))
+        .map(|r| {
+            r.style.gap != crate::style::Spacing::ZERO
+                || r.style
+                    .row_gap
+                    .is_some_and(|g| g != crate::style::Spacing::ZERO)
+        })
         .unwrap_or(false);
     if dirty && let Some(rec) = tree.get(stack) {
         let mut style = rec.style.clone();
-        style.gap = 0.0;
+        style.gap = crate::style::Spacing::ZERO;
         style.row_gap = None;
         tree.set_style(stack, style);
     }
@@ -2121,7 +2130,10 @@ fn bind_collection(
                 .state
                 .refresh(desc.clone())
                 .map_err(|e| MountError::Lower(LowerError::Collection(e)))?;
-            mount.state.restyle_gap();
+            mount
+                .state
+                .restyle_gap()
+                .map_err(|e| MountError::Lower(LowerError::Collection(e)))?;
             mount.carry_rows(|rows| {
                 carry_rows(
                     previous_source.as_ref(),
@@ -3411,7 +3423,7 @@ mod tests {
         assert_eq!(ids, ids2);
         let expected = crate::style::Paint {
             fill: Some(aqua_core::Oklch::WHITE),
-            radius: 6.0,
+            radius: crate::style::Radius::Px(6.0),
             ..Default::default()
         };
         assert_eq!(tree.paint(ids[0]), Some(expected.clone()));

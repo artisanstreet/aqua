@@ -1262,7 +1262,7 @@ pub struct LeafText {
 pub struct MeasureMemo {
     epoch: u64,
     max_width_bits: u32,
-    size: Size,
+    measured: crate::layout::Measured,
 }
 
 /// Per-frame dirty statistics. Proves that a local update costs work
@@ -2739,6 +2739,21 @@ impl UiTree {
         self.content.get(&id.raw()).copied()
     }
 
+    #[must_use]
+    pub fn padding(&self, id: NodeId) -> Option<aqua_core::Insets> {
+        let record = self.get(id)?;
+        record.style.padding.fixed().or_else(|| {
+            let layout = self.taffy.layout(*self.tmap.get(&id.raw())?).ok()?;
+            let scale = self.layout_pixel_scale.unwrap_or(1.0);
+            Some(aqua_core::Insets {
+                left: layout.padding.left / scale,
+                right: layout.padding.right / scale,
+                top: layout.padding.top / scale,
+                bottom: layout.padding.bottom / scale,
+            })
+        })
+    }
+
     /// Number of live nodes.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -3055,13 +3070,13 @@ impl UiTree {
             self.set_focused(Some(parent));
         }
         style.absolute = Some(crate::style::Absolute {
-            left: Some(rect.x - parent_rect.x),
-            top: Some(rect.y - parent_rect.y),
-            right: None,
-            bottom: None,
+            left: crate::style::Offset::Px(rect.x - parent_rect.x),
+            top: crate::style::Offset::Px(rect.y - parent_rect.y),
+            right: crate::style::Offset::Auto,
+            bottom: crate::style::Offset::Auto,
         });
-        style.width = crate::style::Length::Px(rect.w);
-        style.height = crate::style::Length::Px(rect.h);
+        style.width = crate::style::Extent::Length(crate::style::Length::Px(rect.w));
+        style.height = crate::style::Extent::Length(crate::style::Length::Px(rect.h));
         style.flex_grow = 0.0;
         style.flex_shrink = 0.0;
         self.set_style(node, style);
@@ -4468,7 +4483,7 @@ impl UiTree {
             if let Some(&node) = self.tmap.get(&id.raw()) {
                 let _ = self.taffy.mark_dirty(node);
             }
-            let fixed = |length| matches!(length, crate::style::Length::Px(px) if px.is_finite() && px >= 0.0);
+            let fixed = |extent| matches!(extent, crate::style::Extent::Length(crate::style::Length::Px(px)) if px.is_finite() && px >= 0.0);
             let contained = id != changed
                 && rec.style.absolute.is_some()
                 && fixed(rec.style.width)
@@ -4504,12 +4519,12 @@ impl UiTree {
             return false;
         };
         let mut style = record.style.clone();
-        style.width = crate::style::Length::Px(size.w);
-        style.min_width = style.width;
-        style.max_width = style.width;
-        style.height = crate::style::Length::Px(size.h);
-        style.min_height = style.height;
-        style.max_height = style.height;
+        style.width = crate::style::Extent::Length(crate::style::Length::Px(size.w));
+        style.min_width = crate::style::Length::Px(size.w);
+        style.max_width = crate::style::Length::Px(size.w);
+        style.height = crate::style::Extent::Length(crate::style::Length::Px(size.h));
+        style.min_height = crate::style::Length::Px(size.h);
+        style.max_height = crate::style::Length::Px(size.h);
         style.flex_grow = 0.0;
         style.flex_shrink = 0.0;
         self.set_style(id, style);
@@ -4673,6 +4688,7 @@ impl UiTree {
         id: NodeId,
         edit: impl FnOnce(&mut TextEditor) -> R,
     ) -> Option<R> {
+        let conventions = self.editing;
         let (result, content_changed) = {
             let record = self.nodes.get_mut(id.raw())?;
             let NodeKind::Text(text) = &mut record.kind else {
@@ -4681,6 +4697,7 @@ impl UiTree {
             let TextBacking::Editable(editor) = &mut text.backing else {
                 return None;
             };
+            editor.set_conventions(conventions);
             let revision = editor.revision();
             let composing = editor.is_composing();
             let result = edit(editor);
@@ -5745,9 +5762,10 @@ impl UiTree {
         if let Some(opacity) = group_opacity {
             out.push((id, DisplayItem::PushOpacity(opacity)));
         }
+        let own_radius = paint.radius.resolve(rect.size());
         let corners = paint
             .corners
-            .unwrap_or_else(|| aqua_core::geometry::CornerRadii::uniform(paint.radius));
+            .unwrap_or_else(|| aqua_core::geometry::CornerRadii::uniform(own_radius));
         for layer in paint.shadows.iter().filter(|layer| !layer.inset) {
             out.push((
                 id,
@@ -5826,7 +5844,7 @@ impl UiTree {
                     id,
                     DisplayItem::Rect {
                         bounds: rect,
-                        radius: paint.corners.map_or(paint.radius, |r| r.top_left),
+                        radius: paint.corners.map_or(own_radius, |r| r.top_left),
                         fill: paint.fill.unwrap_or(Oklch::TRANSPARENT),
                         border_width: if paint.shadows.is_empty() {
                             paint.border.map_or(0.0, |x| x.width)
@@ -6011,10 +6029,12 @@ impl UiTree {
                 out.push((
                     id,
                     DisplayItem::Text {
-                        at: [
-                            rect.x + rec.style.padding.left,
-                            rect.y + rec.style.padding.top,
-                        ],
+                        at: {
+                            let padding = self
+                                .padding(id)
+                                .expect("invariant: a painted text node has a laid-out record");
+                            [rect.x + padding.left, rect.y + padding.top]
+                        },
                         gradient: paint.text_gradient.map(|gradient| (gradient, rect)),
                         run: TextRun {
                             id: self.run_id_for(id),
@@ -6221,7 +6241,7 @@ impl UiTree {
                 id,
                 DisplayItem::Rect {
                     bounds: rect,
-                    radius: paint.corners.map_or(paint.radius, |r| r.top_left),
+                    radius: paint.corners.map_or(own_radius, |r| r.top_left),
                     fill: Oklch::TRANSPARENT,
                     border_width: border.width,
                     border_color: border.color,
@@ -6263,7 +6283,7 @@ impl UiTree {
             };
             match paint.focus_ring {
                 crate::style::FocusRing::Custom(ring) if self.is_focus_visible(id) => {
-                    emit_ring(out, rect, corners, paint.radius, ring);
+                    emit_ring(out, rect, corners, own_radius, ring);
                 }
                 crate::style::FocusRing::Auto if rec.focusable && self.is_focus_visible(id) => {
                     let ring = self.control_theme.focus_ring();
@@ -6275,10 +6295,10 @@ impl UiTree {
                             rec.children.first().and_then(|child| self.get(*child))
                         && let Some(bounds) = indicator.bounds
                     {
-                        let radius = indicator.paint().radius;
+                        let radius = indicator.paint().radius.resolve(bounds.size());
                         (bounds, radius, aqua_core::CornerRadii::uniform(radius))
                     } else {
-                        (rect, paint.radius, corners)
+                        (rect, own_radius, corners)
                     };
                     let expand = |radius: f32| radius + ring.width;
                     let outer = aqua_core::CornerRadii {
@@ -6406,19 +6426,79 @@ fn leaf_measure<'a>(
 ) -> taffy::tree::LayoutOutput
        + 'a {
     let epoch = measurer.memo_epoch();
-    move |input, _, ctx, style| {
+    move |input, _, mut ctx, style| {
+        use taffy::util::ResolveOrZero as _;
         *measured += 1;
         aqua_core::checkpoint::reach();
-        taffy::compute_leaf_layout(
+        let mut content_baseline = None;
+        let mut output = taffy::compute_leaf_layout(
             input,
             style,
             |_, _| 0.0,
-            |known, available| match scale {
-                Some(scale) => measure_leaf_encoded(known, available, ctx, measurer, scale, epoch),
-                None => measure_leaf(known, available, ctx, measurer, epoch),
+            |known, available| {
+                let measured = match scale {
+                    Some(scale) => measure_leaf_encoded(
+                        known,
+                        available,
+                        ctx.as_deref_mut(),
+                        measurer,
+                        scale,
+                        epoch,
+                    ),
+                    None => measure_leaf(known, available, ctx.as_deref_mut(), measurer, epoch),
+                };
+                content_baseline = measured.first_baseline;
+                measured.size
             },
-        )
+        );
+        let content_baseline = content_baseline.or_else(|| {
+            let inset = |edge: taffy::style::LengthPercentage| {
+                edge.resolve_or_zero(input.parent_size.width, |_, _| 0.0)
+            };
+            let width = output.size.width
+                - inset(style.padding.left)
+                - inset(style.padding.right)
+                - inset(style.border.left)
+                - inset(style.border.right);
+            let known = taffy::geometry::Size {
+                width: Some(width.max(0.0)),
+                height: None,
+            };
+            let available = taffy::geometry::Size {
+                width: AvailableSpace::Definite(width.max(0.0)),
+                height: AvailableSpace::MaxContent,
+            };
+            match scale {
+                Some(scale) => measure_leaf_encoded(
+                    known,
+                    available,
+                    ctx.as_deref_mut(),
+                    measurer,
+                    scale,
+                    epoch,
+                ),
+                None => measure_leaf(known, available, ctx.as_deref_mut(), measurer, epoch),
+            }
+            .first_baseline
+        });
+        if let Some(baseline) = content_baseline {
+            let top = style
+                .padding
+                .top
+                .resolve_or_zero(input.parent_size.width, |_, _| 0.0)
+                + style
+                    .border
+                    .top
+                    .resolve_or_zero(input.parent_size.width, |_, _| 0.0);
+            output.baselines = taffy::tree::Baselines::from_first(Some(top + baseline));
+        }
+        output
     }
+}
+
+struct LeafMeasurement {
+    size: taffy::geometry::Size<f32>,
+    first_baseline: Option<f32>,
 }
 
 fn measure_leaf_encoded(
@@ -6428,7 +6508,7 @@ fn measure_leaf_encoded(
     measurer: &dyn TextMeasurer,
     scale: f32,
     epoch: Option<u64>,
-) -> taffy::geometry::Size<f32> {
+) -> LeafMeasurement {
     let available = |value| match value {
         AvailableSpace::Definite(value) => AvailableSpace::Definite(value / scale),
         other => other,
@@ -6447,12 +6527,15 @@ fn measure_leaf_encoded(
         epoch,
     );
     let device = crate::layout::editor::snap_measured_size_to_device_pixels(
-        Size::new(logical.width, logical.height),
+        Size::new(logical.size.width, logical.size.height),
         scale,
     );
-    taffy::geometry::Size {
-        width: device.w,
-        height: device.h,
+    LeafMeasurement {
+        size: taffy::geometry::Size {
+            width: device.w,
+            height: device.h,
+        },
+        first_baseline: logical.first_baseline.map(|baseline| baseline * scale),
     }
 }
 
@@ -6462,56 +6545,63 @@ fn measure_leaf(
     ctx: Option<&mut LeafCtx>,
     measurer: &dyn TextMeasurer,
     epoch: Option<u64>,
-) -> taffy::geometry::Size<f32> {
+) -> LeafMeasurement {
     let mut size = taffy::geometry::Size {
         width: known_dimensions.width.unwrap_or(0.0),
         height: known_dimensions.height.unwrap_or(0.0),
     };
-    if let Some(LeafCtx { text: Some(leaf) }) = ctx {
-        let LeafText {
-            text,
-            font_size: _,
-            text_style,
-            spans,
-            multiline,
-            memo,
-        } = leaf.as_mut();
-        let max_width = if *multiline {
-            match available_space.width {
-                AvailableSpace::Definite(w) => Some(w),
-                AvailableSpace::MinContent => Some(0.0),
-                AvailableSpace::MaxContent => None,
-            }
-        } else {
-            None
+    let Some(LeafCtx { text: Some(leaf) }) = ctx else {
+        return LeafMeasurement {
+            size,
+            first_baseline: None,
         };
-        let max_width_bits = max_width.map_or(u32::MAX, f32::to_bits);
-        let remembered = epoch.and_then(|epoch| {
-            (*memo).filter(|memo| memo.epoch == epoch && memo.max_width_bits == max_width_bits)
-        });
-        let measured = match remembered {
-            Some(memo) => memo.size,
-            None => {
-                let measured =
-                    measurer.measure_styled(text, text_style, spans, max_width, *multiline);
-                if let Some(epoch) = epoch {
-                    *memo = Some(MeasureMemo {
-                        epoch,
-                        max_width_bits,
-                        size: measured,
-                    });
-                }
-                measured
+    };
+    let LeafText {
+        text,
+        font_size: _,
+        text_style,
+        spans,
+        multiline,
+        memo,
+    } = leaf.as_mut();
+    let max_width = if *multiline {
+        match available_space.width {
+            AvailableSpace::Definite(w) => Some(w),
+            AvailableSpace::MinContent => Some(0.0),
+            AvailableSpace::MaxContent => None,
+        }
+    } else {
+        None
+    };
+    let max_width_bits = max_width.map_or(u32::MAX, f32::to_bits);
+    let remembered = epoch.and_then(|epoch| {
+        (*memo).filter(|memo| memo.epoch == epoch && memo.max_width_bits == max_width_bits)
+    });
+    let measured = match remembered {
+        Some(memo) => memo.measured,
+        None => {
+            let measured =
+                measurer.measure_with_baseline(text, text_style, spans, max_width, *multiline);
+            if let Some(epoch) = epoch {
+                *memo = Some(MeasureMemo {
+                    epoch,
+                    max_width_bits,
+                    measured,
+                });
             }
-        };
-        if known_dimensions.width.is_none() {
-            size.width = measured.w;
+            measured
         }
-        if known_dimensions.height.is_none() {
-            size.height = measured.h;
-        }
+    };
+    if known_dimensions.width.is_none() {
+        size.width = measured.size.w;
     }
-    size
+    if known_dimensions.height.is_none() {
+        size.height = measured.size.h;
+    }
+    LeafMeasurement {
+        size,
+        first_baseline: Some(measured.first_baseline),
+    }
 }
 
 #[cfg(test)]
@@ -6534,8 +6624,8 @@ mod tests {
             let mut spec = NodeSpec::new(
                 kind,
                 LayoutStyle {
-                    width: Length::Px(100.0),
-                    height: Length::Px(40.0),
+                    width: crate::style::Extent::Length(Length::Px(100.0)),
+                    height: crate::style::Extent::Length(Length::Px(40.0)),
                     ..Default::default()
                 },
             );
@@ -6547,7 +6637,7 @@ mod tests {
                 }),
                 opacity: Some(0.5),
                 clip: true,
-                radius: 6.0,
+                radius: crate::style::Radius::Px(6.0),
                 ..Default::default()
             };
             let id = tree.mount_spec(spec);
@@ -6573,8 +6663,8 @@ mod tests {
             NodeSpec::new(
                 NodeKind::text(TextContent::editable("draft", false)),
                 LayoutStyle {
-                    width: Length::Px(100.0),
-                    height: Length::Px(40.0),
+                    width: crate::style::Extent::Length(Length::Px(100.0)),
+                    height: crate::style::Extent::Length(Length::Px(40.0)),
                     ..Default::default()
                 },
             )
@@ -6647,8 +6737,8 @@ mod tests {
     fn column(children: Vec<NodeSpec>) -> NodeSpec {
         let style = LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(200.0),
-            height: Length::Px(200.0),
+            width: crate::style::Extent::Length(Length::Px(200.0)),
+            height: crate::style::Extent::Length(Length::Px(200.0)),
             ..Default::default()
         };
         let mut root = NodeSpec::new(NodeKind::Box(BoxContent::default()), style);
@@ -6660,14 +6750,14 @@ mod tests {
         let mut tree = UiTree::new();
         let root_style = LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(200.0),
-            height: Length::Px(200.0),
+            width: crate::style::Extent::Length(Length::Px(200.0)),
+            height: crate::style::Extent::Length(Length::Px(200.0)),
             ..Default::default()
         };
         let root = tree.insert(None, NodeKind::Box(BoxContent::default()), root_style);
         let child_style = LayoutStyle {
-            width: Length::Px(50.0),
-            height: Length::Px(30.0),
+            width: crate::style::Extent::Length(Length::Px(50.0)),
+            height: crate::style::Extent::Length(Length::Px(30.0)),
             ..Default::default()
         };
         let child = tree.insert(
@@ -6798,8 +6888,8 @@ mod tests {
     fn scroll_emits_clip_ops() {
         let mut tree = UiTree::new();
         let rs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let root = tree.insert(
@@ -6810,8 +6900,8 @@ mod tests {
             rs,
         );
         let cs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(400.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(400.0)),
             ..Default::default()
         };
         tree.insert(Some(root), NodeKind::Box(BoxContent::default()), cs);
@@ -6826,8 +6916,8 @@ mod tests {
     fn scroll_clamps_to_content() {
         let mut tree = UiTree::new();
         let rs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let root = tree.insert(
@@ -6838,8 +6928,8 @@ mod tests {
             rs,
         );
         let cs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(400.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(400.0)),
             ..Default::default()
         };
         tree.insert(Some(root), NodeKind::Box(BoxContent::default()), cs);
@@ -7262,8 +7352,8 @@ mod tests {
                         offset: Point::new(0.0, 120.0),
                     }),
                     LayoutStyle {
-                        width: Length::Px(200.0),
-                        height: Length::Px(200.0),
+                        width: crate::style::Extent::Length(Length::Px(200.0)),
+                        height: crate::style::Extent::Length(Length::Px(200.0)),
                         ..Default::default()
                     },
                 )
@@ -7287,8 +7377,8 @@ mod tests {
                 offset: Point::ZERO,
             }),
             LayoutStyle {
-                width: Length::Px(200.0),
-                height: Length::Px(200.0),
+                width: crate::style::Extent::Length(Length::Px(200.0)),
+                height: crate::style::Extent::Length(Length::Px(200.0)),
                 ..Default::default()
             },
         );
@@ -7391,7 +7481,7 @@ mod tests {
             None,
             NodeKind::Box(BoxContent::default()),
             LayoutStyle {
-                width: Length::Px(320.0),
+                width: crate::style::Extent::Length(Length::Px(320.0)),
                 ..Default::default()
             },
         );

@@ -209,7 +209,7 @@ fn layout_reuse_survives_eviction_and_out_of_band_changes() {
     assert_eq!(tree.rect(ids[0]).unwrap().w, 15.0);
     assert_eq!(tree.rect(ids[1]).unwrap().w, 11.0);
     let mut changed = tree.get(ids[0]).unwrap().style.clone();
-    changed.width = aqua_ui::style::Length::Px(100.0);
+    changed.width = aqua_ui::style::Extent::Length(aqua_ui::style::Length::Px(100.0));
     tree.set_style(ids[0], changed);
     tree.compute_layout(Size::new(4000.0, 10.0), &NaiveMeasurer)
         .unwrap();
@@ -385,4 +385,42 @@ fn pixel_storm_color_report() {
             );
         }
     }
+}
+
+#[test]
+fn re_rendering_a_field_applies_its_new_undo_depth() {
+    use aqua_text::UndoDepth;
+    use aqua_ui::tree::{NodeKind, TextBacking};
+    let runtime = Runtime::new();
+    let mut tree = UiTree::new();
+    let mut view = View::new(runtime.create_scope(), tree.command_sink());
+    let field = |depth| {
+        ui::Text::input()
+            .arg("draft")
+            .editable(true)
+            .undo_depth(depth)
+            .build()
+    };
+    view.set_content(&mut tree, vec![field(UndoDepth::DEFAULT)])
+        .unwrap();
+    let editable = |tree: &UiTree| {
+        tree.traverse().into_iter().find(|id| {
+            matches!(
+                tree.get(*id).map(|record| &record.kind),
+                Some(NodeKind::Text(text)) if text.is_editable()
+            )
+        })
+    };
+    let id = editable(&tree).expect("the input mounts an editable text node");
+    view.set_content(&mut tree, vec![field(UndoDepth::Disabled)])
+        .unwrap();
+    assert_eq!(editable(&tree), Some(id));
+    let can_undo = tree.edit_text(id, |content| {
+        let TextBacking::Editable(editor) = &mut content.backing else {
+            panic!("the input stays editable")
+        };
+        editor.insert(" more");
+        editor.can_undo()
+    });
+    assert_eq!(can_undo, Some(false));
 }

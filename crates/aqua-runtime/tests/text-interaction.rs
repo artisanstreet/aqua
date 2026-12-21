@@ -442,6 +442,18 @@ fn double_click_selects_word_with_spaces_and_triple_click_selects_paragraph() {
 }
 
 #[test]
+fn double_click_selects_the_word_without_its_spaces_under_mac_conventions() {
+    let (mut runtime, nodes, fonts) = fixture(true, &["hello   world\nnext line"]);
+    runtime.set_editing_conventions(aqua_core::EditingConventions::Mac);
+    let at = position(&runtime, nodes[0], &fonts, 2);
+    down(&mut runtime, at, 1.0);
+    up(&mut runtime, at);
+    down(&mut runtime, at, 1.1);
+    up(&mut runtime, at);
+    assert_eq!(runtime.selected_text().as_deref(), Some("hello"));
+}
+
+#[test]
 fn shift_click_extends_existing_caret_and_cut_paste_are_undoable() {
     let (mut runtime, nodes, fonts) = fixture(true, &["hello world"]);
     let first = position(&runtime, nodes[0], &fonts, 0);
@@ -835,8 +847,8 @@ fn source_selection_does_not_copy_behind_a_new_modal() {
             content: NodeSpec::new(
                 NodeKind::Box(BoxContent::default()),
                 LayoutStyle {
-                    width: Length::Px(200.0),
-                    height: Length::Px(100.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
                     ..LayoutStyle::default()
                 },
             ),
@@ -954,8 +966,8 @@ fn modal_without_autofocus_blocks_background_editing_keys_and_ime() {
             content: NodeSpec::new(
                 NodeKind::Box(BoxContent::default()),
                 LayoutStyle {
-                    width: Length::Px(200.0),
-                    height: Length::Px(100.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
                     ..LayoutStyle::default()
                 },
             ),

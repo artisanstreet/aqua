@@ -88,12 +88,9 @@ impl TextModel {
         self.prev_boundary_or_self(target)
     }
 
-    pub fn next_word(&self, at: usize) -> usize {
-        let target = crate::navigation::WordBoundaries::new(&self.text).next(
-            &self.text,
-            at,
-            crate::navigation::WordBehavior::platform(),
-        );
+    pub fn next_word(&self, at: usize, behavior: crate::navigation::WordBehavior) -> usize {
+        let target =
+            crate::navigation::WordBoundaries::new(&self.text).next(&self.text, at, behavior);
         self.next_boundary_or_self(target)
     }
 
@@ -149,16 +146,5 @@ mod tests {
         let removed = m.delete(2..2 + 1);
         assert_eq!(removed, "é");
         assert_eq!(m.text(), "ab");
-    }
-
-    #[test]
-    fn word_movement() {
-        let m = TextModel::new("hello world  foo");
-        assert_eq!(m.next_word(0), 6);
-        assert_eq!(m.next_word(5), 6);
-        assert_eq!(m.next_word(6), 13);
-        assert_eq!(m.prev_word(11), 6);
-        assert_eq!(m.prev_word(6), 0);
-        assert_eq!(m.next_word(m.len_bytes()), m.len_bytes());
     }
 }

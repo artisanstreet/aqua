@@ -11,7 +11,7 @@ fn wrapping_text_in_a_row_shrinks_to_the_container_instead_of_overflowing() {
     let container = NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(120.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(120.0)),
             ..Default::default()
         },
     )

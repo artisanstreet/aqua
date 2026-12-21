@@ -14,8 +14,8 @@ fn pulse_scope_surrounds_descendant_quad_paint() {
     };
     let mut tree = UiTree::new();
     let layout = LayoutStyle {
-        width: Length::Px(20.0),
-        height: Length::Px(20.0),
+        width: aqua_ui::style::Extent::Length(Length::Px(20.0)),
+        height: aqua_ui::style::Extent::Length(Length::Px(20.0)),
         ..Default::default()
     };
     let mut parent = NodeSpec::new(

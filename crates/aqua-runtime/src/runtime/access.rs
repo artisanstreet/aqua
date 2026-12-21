@@ -32,7 +32,7 @@ impl Runtime {
             true => String::new(),
             false => text.display_text(),
         };
-        let padding = self.tree.get(node)?.style.padding;
+        let padding = self.tree.padding(node)?;
         let transform = self.tree.visual_transform(node)?;
         let origin = Point::new(padding.left - entry.scroll_x, padding.top);
         let selection = match &text.backing {
@@ -123,11 +123,7 @@ impl Runtime {
         let mut word_starts = HashSet::from([0]);
         let mut word = 0;
         while word < source.len() {
-            let next = boundaries.next(
-                &source,
-                word,
-                aqua_text::navigation::WordBehavior::platform(),
-            );
+            let next = boundaries.next_start(&source, word);
             if next <= word {
                 break;
             }

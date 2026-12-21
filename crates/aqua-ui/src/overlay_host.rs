@@ -214,10 +214,10 @@ impl OverlayHost {
 
         let mut provisional = request.content;
         provisional.style.absolute = Some(Absolute {
-            left: Some(anchor.x),
-            top: Some(anchor.y),
-            right: None,
-            bottom: None,
+            left: crate::style::Offset::Px(anchor.x),
+            top: crate::style::Offset::Px(anchor.y),
+            right: crate::style::Offset::Auto,
+            bottom: crate::style::Offset::Auto,
         });
         let popup_root = mount_detached(tree, Some(root), provisional);
 
@@ -286,10 +286,10 @@ impl OverlayHost {
         {
             let mut style = rec.style.clone();
             style.absolute = Some(Absolute {
-                left: Some(bounds.x),
-                top: Some(bounds.y),
-                right: None,
-                bottom: None,
+                left: crate::style::Offset::Px(bounds.x),
+                top: crate::style::Offset::Px(bounds.y),
+                right: crate::style::Offset::Auto,
+                bottom: crate::style::Offset::Auto,
             });
             tree.set_style(popup_root, style);
         }
@@ -400,10 +400,10 @@ impl OverlayHost {
         {
             let mut style = rec.style.clone();
             style.absolute = Some(Absolute {
-                left: Some(bounds.x),
-                top: Some(bounds.y),
-                right: None,
-                bottom: None,
+                left: crate::style::Offset::Px(bounds.x),
+                top: crate::style::Offset::Px(bounds.y),
+                right: crate::style::Offset::Auto,
+                bottom: crate::style::Offset::Auto,
             });
             tree.set_interaction_base_absolute(root, style.absolute);
             tree.set_style(root, style);
@@ -486,10 +486,10 @@ impl OverlayHost {
             {
                 let mut style = rec.style.clone();
                 style.absolute = Some(Absolute {
-                    left: Some(bounds.x),
-                    top: Some(bounds.y),
-                    right: None,
-                    bottom: None,
+                    left: crate::style::Offset::Px(bounds.x),
+                    top: crate::style::Offset::Px(bounds.y),
+                    right: crate::style::Offset::Auto,
+                    bottom: crate::style::Offset::Auto,
                 });
                 tree.set_style(root, style);
             }
@@ -1083,7 +1083,10 @@ fn mount_detached(tree: &mut UiTree, parent: Option<NodeId>, spec: NodeSpec) -> 
 
 fn fixed_size(spec: &NodeSpec) -> Option<(f32, f32)> {
     match (spec.style.width, spec.style.height) {
-        (Length::Px(w), Length::Px(h)) => Some((w, h)),
+        (
+            crate::style::Extent::Length(Length::Px(w)),
+            crate::style::Extent::Length(Length::Px(h)),
+        ) => Some((w, h)),
         _ => None,
     }
 }
@@ -1106,8 +1109,8 @@ mod tests {
 
     fn px_box(w: f32, h: f32) -> NodeSpec {
         let style = LayoutStyle {
-            width: Length::Px(w),
-            height: Length::Px(h),
+            width: crate::style::Extent::Length(Length::Px(w)),
+            height: crate::style::Extent::Length(Length::Px(h)),
             ..Default::default()
         };
         NodeSpec::new(NodeKind::Box(BoxContent::default()), style)
@@ -1145,13 +1148,13 @@ mod tests {
     fn scrolled_tree() -> (UiTree, NodeId, NodeId, NodeId) {
         let content_style = LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(300.0),
-            height: Length::Px(600.0),
+            width: crate::style::Extent::Length(Length::Px(300.0)),
+            height: crate::style::Extent::Length(Length::Px(600.0)),
             ..Default::default()
         };
         let scroller_style = LayoutStyle {
-            width: Length::Px(300.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(300.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let mut tree = UiTree::new();
@@ -1596,8 +1599,8 @@ mod tests {
             Err(HostError::UnknownOwner)
         );
         let auto_style = LayoutStyle {
-            width: Length::Auto,
-            height: Length::Px(50.0),
+            width: crate::style::Extent::Length(Length::Auto),
+            height: crate::style::Extent::Length(Length::Px(50.0)),
             ..Default::default()
         };
         let mut bad = menu_request(root, popup_content(50.0, 50.0, vec![]));

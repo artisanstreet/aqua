@@ -1,16 +1,35 @@
-use aqua_core::Insets;
-use aqua_style::{Axis, LayoutStyle, Length};
+use aqua_style::{
+    AutoRepeat, Axis, Edges, Extent, GridFlow, GridLine, GridPlacement, GridTemplate, GridTrack,
+    LayoutStyle, Length, Limit, MaxTrack, MinTrack, Offset, Spacing, Track,
+};
 use taffy::prelude::TaffyAuto as _;
 use taffy::style::{
-    AlignContent, Dimension, Display, FlexDirection, FlexWrap, LengthPercentage,
-    LengthPercentageAuto, MaxTrackSizingFunction, MinTrackSizingFunction, Position,
+    Dimension, Display, FlexDirection, FlexWrap, GridAutoFlow, GridTemplateComponent,
+    GridTemplateRepetition, LengthPercentage, LengthPercentageAuto, MaxTrackSizingFunction,
+    MinTrackSizingFunction, Position, RepetitionCount, TrackSizingFunction,
 };
 
-fn length(value: Length) -> LengthPercentage {
+fn spacing(value: Spacing) -> LengthPercentage {
     match value {
-        Length::Px(v) => LengthPercentage::length(v),
-        Length::Pct(p) => LengthPercentage::percent(p / 100.0),
-        Length::Auto => LengthPercentage::length(0.0),
+        Spacing::Px(v) => LengthPercentage::length(v),
+        Spacing::Pct(p) => LengthPercentage::percent(p / 100.0),
+    }
+}
+
+fn offset(value: Offset) -> LengthPercentageAuto {
+    match value {
+        Offset::Px(v) => LengthPercentageAuto::length(v),
+        Offset::Pct(p) => LengthPercentageAuto::percent(p / 100.0),
+        Offset::Auto => LengthPercentageAuto::AUTO,
+    }
+}
+
+fn edges<T: Copy, U>(value: Edges<T>, f: impl Fn(T) -> U) -> taffy::geometry::Rect<U> {
+    taffy::geometry::Rect {
+        left: f(value.left),
+        right: f(value.right),
+        top: f(value.top),
+        bottom: f(value.bottom),
     }
 }
 
@@ -22,7 +41,16 @@ pub fn dimension(value: Length) -> Dimension {
     }
 }
 
-fn auto_length(value: Length) -> LengthPercentageAuto {
+pub fn extent(value: Extent) -> Dimension {
+    match value {
+        Extent::Length(length) => dimension(length),
+        Extent::MinContent => Dimension::min_content(),
+        Extent::MaxContent => Dimension::max_content(),
+        Extent::FitContent => Dimension::fit_content(),
+    }
+}
+
+fn bound(value: Length) -> LengthPercentageAuto {
     match value {
         Length::Px(v) => LengthPercentageAuto::length(v),
         Length::Pct(p) => LengthPercentageAuto::percent(p / 100.0),
@@ -31,62 +59,132 @@ fn auto_length(value: Length) -> LengthPercentageAuto {
 }
 
 #[must_use]
+pub fn track(value: Track) -> TrackSizingFunction {
+    let min = match value.min {
+        MinTrack::Px(v) => MinTrackSizingFunction::length(v),
+        MinTrack::Pct(p) => MinTrackSizingFunction::percent(p / 100.0),
+        MinTrack::Auto => MinTrackSizingFunction::AUTO,
+        MinTrack::MinContent => MinTrackSizingFunction::min_content(),
+        MinTrack::MaxContent => MinTrackSizingFunction::max_content(),
+    };
+    let max = match value.max {
+        MaxTrack::Px(v) => MaxTrackSizingFunction::length(v),
+        MaxTrack::Pct(p) => MaxTrackSizingFunction::percent(p / 100.0),
+        MaxTrack::Fr(f) => MaxTrackSizingFunction::fr(f),
+        MaxTrack::Auto => MaxTrackSizingFunction::AUTO,
+        MaxTrack::MinContent => MaxTrackSizingFunction::min_content(),
+        MaxTrack::MaxContent => MaxTrackSizingFunction::max_content(),
+        MaxTrack::FitContent(Limit::Px(v)) => MaxTrackSizingFunction::fit_content_px(v),
+        MaxTrack::FitContent(Limit::Pct(p)) => {
+            MaxTrackSizingFunction::fit_content_percent(p / 100.0)
+        }
+    };
+    TrackSizingFunction { min, max }
+}
+
+fn repetition(
+    count: RepetitionCount,
+    tracks: impl Iterator<Item = Track>,
+) -> GridTemplateComponent<String> {
+    GridTemplateComponent::Repeat(GridTemplateRepetition {
+        count,
+        tracks: tracks.map(track).collect(),
+        line_names: Vec::new(),
+    })
+}
+
+fn grid_track(value: &GridTrack) -> GridTemplateComponent<String> {
+    match value {
+        GridTrack::Single(single) => GridTemplateComponent::Single(track(*single)),
+        GridTrack::Repeat(count, tracks) => {
+            repetition(RepetitionCount::Count(count.get()), tracks.iter().copied())
+        }
+    }
+}
+
+fn template(value: &GridTemplate) -> Vec<GridTemplateComponent<String>> {
+    match value {
+        GridTemplate::Explicit(tracks) => tracks.iter().map(grid_track).collect(),
+        GridTemplate::Auto(auto) => {
+            let single = |fixed: &aqua_style::FixedTrack| {
+                GridTemplateComponent::Single(track(fixed.track()))
+            };
+            let count = match auto.repeat {
+                AutoRepeat::Fill => RepetitionCount::AutoFill,
+                AutoRepeat::Fit => RepetitionCount::AutoFit,
+            };
+            auto.before
+                .iter()
+                .map(single)
+                .chain(core::iter::once(repetition(
+                    count,
+                    auto.tracks.iter().map(|fixed| fixed.track()),
+                )))
+                .chain(auto.after.iter().map(single))
+                .collect()
+        }
+    }
+}
+
+fn grid_line(value: GridLine) -> taffy::style::GridPlacement<String> {
+    match value {
+        GridLine::Auto => taffy::style::GridPlacement::Auto,
+        GridLine::Line(index) => taffy::style::GridPlacement::Line(index.get().into()),
+        GridLine::Span(tracks) => taffy::style::GridPlacement::Span(tracks.get()),
+    }
+}
+
+fn placement(value: GridPlacement) -> taffy::geometry::Line<taffy::style::GridPlacement<String>> {
+    taffy::geometry::Line {
+        start: grid_line(value.start),
+        end: grid_line(value.end),
+    }
+}
+
+#[must_use]
 pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
-    use taffy::style::{GridTemplateComponent, TrackSizingFunction};
-    let track = |t: Length| {
-        let (min, max) = match t {
-            Length::Px(v) => (
-                MinTrackSizingFunction::length(v),
-                MaxTrackSizingFunction::length(v),
-            ),
-            Length::Pct(p) => (
-                MinTrackSizingFunction::percent(p / 100.0),
-                MaxTrackSizingFunction::percent(p / 100.0),
-            ),
-            Length::Auto => (MinTrackSizingFunction::AUTO, MaxTrackSizingFunction::AUTO),
-        };
-        GridTemplateComponent::Single(TrackSizingFunction { min, max })
-    };
-    let rect = |i: Insets| taffy::geometry::Rect {
-        left: LengthPercentage::length(i.left),
-        right: LengthPercentage::length(i.right),
-        top: LengthPercentage::length(i.top),
-        bottom: LengthPercentage::length(i.bottom),
-    };
-    let display = if s.grid_columns.is_some() || s.grid_rows.is_some() {
-        taffy::style::Display::Grid
+    let is_grid = s.grid_columns.is_some() || s.grid_rows.is_some();
+    let display = if is_grid {
+        Display::Grid
     } else {
         Display::Flex
     };
-    let grid_style = (s.grid_columns.is_some() || s.grid_rows.is_some()).then(|| {
+    let templates =
+        |tracks: &Option<GridTemplate>| tracks.as_ref().map(template).unwrap_or_default();
+    let grid_style = (is_grid || !s.grid_column.is_auto() || !s.grid_row.is_auto()).then(|| {
         Box::new(taffy::style::GridStyle {
-            grid_template_columns: s
-                .grid_columns
-                .as_ref()
-                .map(|tracks| tracks.iter().map(|t| track(*t)).collect())
-                .unwrap_or_default(),
-            grid_template_rows: s
-                .grid_rows
-                .as_ref()
-                .map(|tracks| tracks.iter().map(|t| track(*t)).collect())
-                .unwrap_or_default(),
+            grid_template_columns: templates(&s.grid_columns),
+            grid_template_rows: templates(&s.grid_rows),
+            grid_auto_columns: s.grid_auto_columns.iter().map(|t| track(*t)).collect(),
+            grid_auto_rows: s.grid_auto_rows.iter().map(|t| track(*t)).collect(),
+            grid_auto_flow: match s.grid_flow {
+                GridFlow::Row => GridAutoFlow::Row,
+                GridFlow::Column => GridAutoFlow::Column,
+                GridFlow::RowDense => GridAutoFlow::RowDense,
+                GridFlow::ColumnDense => GridAutoFlow::ColumnDense,
+            },
+            grid_column: placement(s.grid_column),
+            grid_row: placement(s.grid_row),
             ..Default::default()
         })
     });
     taffy::Style {
         display,
         size: taffy::geometry::Size {
-            width: dimension(s.width),
-            height: dimension(s.height),
+            width: extent(s.width),
+            height: extent(s.height),
         },
         min_size: taffy::geometry::Size {
-            width: auto_length(s.min_width),
-            height: auto_length(s.min_height),
+            width: bound(s.min_width),
+            height: bound(s.min_height),
         },
         max_size: taffy::geometry::Size {
-            width: auto_length(s.max_width),
-            height: auto_length(s.max_height),
+            width: bound(s.max_width),
+            height: bound(s.max_height),
         },
+        aspect_ratio: s.aspect_ratio,
+        order: s.order,
+        flex_basis: dimension(s.flex_basis),
         flex_grow: s.flex_grow,
         flex_shrink: s.flex_shrink,
         flex_direction: match s.axis {
@@ -100,43 +198,24 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
         },
         align_items: s.align,
         align_self: s.align_self,
-        align_content: AlignContent::START,
+        align_content: s.align_content,
         justify_content: s.justify,
         gap: taffy::geometry::Size {
-            width: length(Length::Px(s.column_gap.unwrap_or(s.gap))),
-            height: length(Length::Px(s.row_gap.unwrap_or(s.gap))),
+            width: spacing(s.column_gap.unwrap_or(s.gap)),
+            height: spacing(s.row_gap.unwrap_or(s.gap)),
         },
-        padding: rect(s.padding),
-        margin: taffy::geometry::Rect {
-            left: LengthPercentageAuto::length(s.margin.left),
-            right: LengthPercentageAuto::length(s.margin.right),
-            top: LengthPercentageAuto::length(s.margin.top),
-            bottom: LengthPercentageAuto::length(s.margin.bottom),
-        },
+        padding: edges(s.padding, spacing),
+        margin: edges(s.margin, offset),
         grid: grid_style,
         position: if s.absolute.is_some() {
             Position::Absolute
         } else {
             Position::Relative
         },
-        inset: taffy::geometry::Rect {
-            left: s
-                .absolute
-                .and_then(|a| a.left)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-            right: s
-                .absolute
-                .and_then(|a| a.right)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-            top: s
-                .absolute
-                .and_then(|a| a.top)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-            bottom: s
-                .absolute
-                .and_then(|a| a.bottom)
-                .map_or(LengthPercentageAuto::AUTO, LengthPercentageAuto::length),
-        },
+        inset: s.absolute.map_or_else(
+            || edges(Edges::<Offset>::AUTO, offset),
+            |a| edges(a, offset),
+        ),
         ..Default::default()
     }
 }

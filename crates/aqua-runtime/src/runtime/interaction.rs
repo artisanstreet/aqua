@@ -1069,7 +1069,7 @@ impl Runtime {
         }
         self.sync_text_runs_for(Some(node));
         let transform = self.tree.visual_transform(node)?;
-        let record = self.tree.get(node)?;
+        let padding = self.tree.padding(node)?;
         let entry = self.text_runs.get(&node)?;
         let guard = self.runs.lock();
         let handle = guard.resolve(entry.run)?;
@@ -1077,7 +1077,6 @@ impl Runtime {
             byte,
             affinity: CaretAffinity::Downstream,
         })?;
-        let padding = record.style.padding;
         let start = transform.apply(Point::new(
             padding.left - entry.scroll_x + caret.x / self.scale,
             padding.top + caret.y_top / self.scale,
@@ -1101,7 +1100,7 @@ impl Runtime {
         let Some(transform) = self.tree.visual_transform(node) else {
             return Vec::new();
         };
-        let Some(record) = self.tree.get(node) else {
+        let Some(padding) = self.tree.padding(node) else {
             return Vec::new();
         };
         let Some(entry) = self.text_runs.get(&node) else {
@@ -1111,7 +1110,6 @@ impl Runtime {
         let Some(run) = guard.resolve(entry.run) else {
             return Vec::new();
         };
-        let padding = record.style.padding;
         run.layout
             .selection_rects(range)
             .into_iter()
@@ -1432,7 +1430,11 @@ impl Runtime {
         };
         let editable = text.is_editable();
         let external_text_input = text.external_text_input;
-        let initial = unit.range_at(text.text(), byte);
+        let initial = unit.range_at(
+            text.text(),
+            byte,
+            aqua_text::navigation::WordBehavior::for_conventions(self.tree.editing_conventions()),
+        );
         let shift = self.interaction.modifiers.contains(Modifiers::SHIFT);
         let anchor_byte = match &text.backing {
             TextBacking::Editable(editor) if shift => editor.selection().anchor,
@@ -1875,7 +1877,11 @@ impl Runtime {
         let Some(NodeKind::Text(text)) = self.tree.get(node).map(|record| &record.kind) else {
             return;
         };
-        let range = gesture.unit.drag_range_at(text.text(), byte);
+        let range = gesture.unit.drag_range_at(
+            text.text(),
+            byte,
+            aqua_text::navigation::WordBehavior::for_conventions(self.tree.editing_conventions()),
+        );
         let source_focus = self.source_position(TextPosition { node, byte });
         let ordering = if let (Some(focus), Some(anchor)) = (source_focus, gesture.source_anchor) {
             self.interaction
@@ -1967,7 +1973,7 @@ impl Runtime {
         }
         let node = gesture.scroll?;
         let bounds = self.tree.rect(node)?;
-        let padding = self.tree.get(node)?.style.padding;
+        let padding = self.tree.padding(node)?;
         let rect = Rect::from_edges(
             padding.left,
             padding.top,
@@ -2222,7 +2228,7 @@ impl VisualMotion {
             Motion::Paragraph => Some(Self::Paragraph),
             Motion::LineBoundary => Some(Self::LineBoundary),
             Motion::Page => Some(Self::Page),
-            Motion::Word | Motion::Document => None,
+            Motion::Word | Motion::ParagraphBoundary | Motion::Document => None,
         }
     }
 }

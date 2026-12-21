@@ -170,7 +170,7 @@ fn width_plan_fixed_fr_pct_minmax() {
             .build(),
     ]);
     // 400 - 100 fixed = 300 split 1:3.
-    assert_eq!(t.column_widths(400.0), vec![100.0, 75.0, 225.0]);
+    assert_eq!(t.column_widths(400.0).unwrap(), vec![100.0, 75.0, 225.0]);
     assert!(t.validate().is_ok());
 
     // pct tracks take their share of the available width.
@@ -186,7 +186,7 @@ fn width_plan_fixed_fr_pct_minmax() {
             .width(fr(1.0))
             .build(),
     ]);
-    assert_eq!(t.column_widths(400.0), vec![200.0, 200.0]);
+    assert_eq!(t.column_widths(400.0).unwrap(), vec![200.0, 200.0]);
 
     // min clamps force overflow (content exceeds available: scrolls).
     let t = Table::new().items(items()).key(|it: &Item| it.id).columns([
@@ -202,7 +202,7 @@ fn width_plan_fixed_fr_pct_minmax() {
             .width(fr(1.0))
             .build(),
     ]);
-    let widths = t.column_widths(400.0);
+    let widths = t.column_widths(400.0).unwrap();
     assert_eq!(widths, vec![250.0, 200.0]);
     let desc = t.descriptor();
     let layout = desc.source.layout(400.0);
@@ -218,8 +218,37 @@ fn width_plan_fixed_fr_pct_minmax() {
             .cell(|_: &Item| Text::builder().arg("").build())
             .width(px(10.0))
             .build()]);
-    assert_eq!(t.column_widths(f32::NAN), vec![10.0]);
-    assert_eq!(t.column_widths(-50.0), vec![10.0]);
+    assert_eq!(t.column_widths(f32::NAN).unwrap(), vec![10.0]);
+    assert_eq!(t.column_widths(-50.0).unwrap(), vec![10.0]);
+}
+
+#[test]
+fn percentage_table_chrome_is_rejected_instead_of_zeroed() {
+    let table = |row: Style| {
+        Table::new()
+            .items(items())
+            .key(|it: &Item| it.id)
+            .row_styles([row])
+            .columns([ColumnBuilder::new("a")
+                .header(|| Text::builder().arg("").build())
+                .cell(|_: &Item| Text::builder().arg("").build())
+                .width(fr(1.0))
+                .build()])
+    };
+    let padded = table(Style::new().padding(aqua_ui::style::pct(5.0)));
+    assert!(matches!(
+        padded.column_widths(400.0),
+        Err(CollectionError::Validation(_))
+    ));
+    assert!(matches!(
+        padded.validate(),
+        Err(CollectionError::Validation(_))
+    ));
+    let gapped = table(Style::new().gap_spacing(aqua_ui::style::Spacing::Pct(5.0)));
+    assert!(matches!(
+        gapped.column_widths(400.0),
+        Err(CollectionError::Validation(_))
+    ));
 }
 
 // ---------------------------------------------------------------------------

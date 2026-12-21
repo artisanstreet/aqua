@@ -692,6 +692,7 @@ dependencies = [
  "unicode-bidi",
  "unicode-script",
  "unicode-segmentation",
+ "wasm-bindgen-test",
  "zeno",
 ]
 

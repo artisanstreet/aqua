@@ -39,6 +39,13 @@ pub(crate) fn text_script(text: &str) -> Option<Script> {
         .find(|script| !matches!(script, Script::Common | Script::Inherited | Script::Unknown))
 }
 
+fn synthetic_advance(entry: &FontEntry, size_px: f32) -> f32 {
+    match entry.synthetic_bold() {
+        true => embolden_width(size_px),
+        false => 0.0,
+    }
+}
+
 pub(crate) fn shape_run(
     fonts: &mut FontManager,
     entry: &FontEntry,
@@ -49,7 +56,11 @@ pub(crate) fn shape_run(
         return Vec::new();
     }
     let mut buffer = fonts.take_buffer();
-    buffer.push_str(text);
+    if text.contains('\t') {
+        buffer.push_str(&text.replace('\t', " "));
+    } else {
+        buffer.push_str(text);
+    }
     buffer.set_direction(if params.rtl {
         harfrust::Direction::RightToLeft
     } else {
@@ -68,10 +79,7 @@ pub(crate) fn shape_run(
     let script = buffer.script();
     let language = buffer.language();
     let scale = params.size_px / entry.units_per_em();
-    let widening = match entry.synthetic_bold() {
-        true => embolden_width(params.size_px),
-        false => 0.0,
-    };
+    let widening = synthetic_advance(entry, params.size_px);
     let shaped = entry.with_shaper(|shaper| {
         let fast_plan = language.is_none()
             && params.features.is_empty()
@@ -270,6 +278,14 @@ pub(crate) struct ShapeContext<'a> {
     pub inline_cells: bool,
 }
 
+impl ShapeContext<'_> {
+    fn cell_width(&self, span: &StyledSpan) -> Option<f32> {
+        span.inline_cell_width()
+            .filter(|_| self.inline_cells)
+            .map(|width| width * self.scale)
+    }
+}
+
 pub(crate) fn scaled_line_height(height: f32, scale: f32, encoded: bool) -> f32 {
     let height = height * scale;
     if encoded {
@@ -444,24 +460,8 @@ pub(crate) fn shape_paragraph(
         let rtl = piece.level % 2 == 1;
         let tracking = span.style.letter_spacing_em.unwrap_or(0.0) * size_px;
         let features = style_features(&span.style, piece.fallback, tracking != 0.0);
-        let mut spacing = entry.tracking_em().mul_add(size_px, tracking);
-        if let Some(width) = span.inline_cell_width().filter(|_| context.inline_cells) {
-            let natural = shape_run(
-                fonts,
-                &entry,
-                piece_text,
-                &ShapeParams {
-                    size_px,
-                    rtl,
-                    features: &features,
-                    letter_spacing_px: 0.0,
-                },
-            );
-            let natural_width: f32 = natural.iter().map(|glyph| glyph.advance).sum();
-            spacing =
-                (width * context.scale - natural_width).max(0.0) / natural.len().max(1) as f32;
-        }
-        let shaped = shape_run(
+        let spacing = entry.tracking_em().mul_add(size_px, tracking);
+        let mut shaped = shape_run(
             fonts,
             &entry,
             piece_text,
@@ -472,6 +472,12 @@ pub(crate) fn shape_paragraph(
                 letter_spacing_px: spacing,
             },
         );
+        if let Some(width) = context.cell_width(span) {
+            let natural: f32 = shaped.iter().map(|glyph| glyph.advance).sum();
+            if let Some(last) = shaped.last_mut() {
+                last.advance += (width - natural).max(0.0);
+            }
+        }
         let mut groups: Vec<&[ShapedGlyph]> = Vec::new();
         let mut group_start = 0;
         for index in 1..=shaped.len() {
@@ -504,7 +510,8 @@ pub(crate) fn shape_paragraph(
             }));
             let tab = slice == "\t";
             let advance = if tab {
-                8.0 * entry.space_em() * size_px
+                let space = entry.space_em() * size_px + synthetic_advance(&entry, size_px);
+                8.0 * (space + spacing)
             } else {
                 group.iter().map(|glyph| glyph.advance).sum()
             };

@@ -120,24 +120,15 @@ impl Fallback {
             context.rounded_line_height,
         );
         let piece_text = &display[piece.range.clone()];
-        let measured: Vec<_> = piece_text
+        let measured = piece_text
             .grapheme_indices(true)
             .filter_map(|(offset, text)| {
                 let sample = if text == "\t" { " " } else { text };
                 self.measure(style, size_px, sample)
                     .map(|(key, metrics)| (offset, text, key, metrics))
-            })
-            .collect();
-        let spacing = match span.inline_cell_width().filter(|_| context.inline_cells) {
-            Some(width) => {
-                let natural: f32 = measured
-                    .iter()
-                    .map(|(_, _, _, metrics)| metrics.width)
-                    .sum();
-                (width * context.scale - natural).max(0.0) / measured.len().max(1) as f32
-            }
-            None => style.letter_spacing_em.unwrap_or(0.0) * size_px,
-        };
+            });
+        let spacing = style.letter_spacing_em.unwrap_or(0.0) * size_px;
+        let cell = context.cell_width(span);
         let mut previous = None;
         for (offset, text, key, metrics) in measured {
             if previous != Some(key.id) {
@@ -176,10 +167,11 @@ impl Fallback {
             face.max_width_em = face.max_width_em.max(metrics.width / size_px);
             let first = run.glyphs.len();
             let tab = text == "\t";
+            let natural = metrics.width + spacing;
             let advance = if tab {
-                8.0 * metrics.width
+                8.0 * natural
             } else {
-                metrics.width + spacing
+                cell.map_or(natural, |width| width.max(natural))
             };
             run.glyphs.push(RunGlyph {
                 glyph_id: key.glyph,

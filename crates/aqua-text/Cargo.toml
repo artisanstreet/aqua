@@ -29,6 +29,9 @@ unicode-segmentation = "1.12"
 harfrust = "0.12"
 aqua-fonts-system = { path = "../aqua-fonts-system", features = ["testing"] }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
 [[test]]
 name = "system_fonts"
 harness = false

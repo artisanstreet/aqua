@@ -4,21 +4,13 @@ use aqua_motion::{Easing, MotionKind, SpringParams};
 pub const NOTCH_PIXELS: f32 = ScrollDelta::NOTCH_PIXELS;
 pub const GLIDE_SECS: f32 = 0.25;
 
-fn notches(lines: f32) -> Option<f32> {
-    match lines == 0.0 {
-        true => Some(0.0),
-        false => (lines.is_finite() && lines.abs() >= 1.0 && lines.fract() == 0.0)
-            .then_some(lines * NOTCH_PIXELS),
-    }
-}
-
 #[must_use]
 pub fn notch_pixels(delta: ScrollDelta) -> Option<Point> {
     let ScrollDelta::Lines { x, y } = delta else {
         return None;
     };
-    let (x, y) = (notches(x)?, notches(y)?);
-    (x != 0.0 || y != 0.0).then_some(Point::new(x, y))
+    let pixels = Point::new(x * NOTCH_PIXELS, y * NOTCH_PIXELS);
+    (pixels != Point::ZERO && pixels.x.is_finite() && pixels.y.is_finite()).then_some(pixels)
 }
 
 #[must_use]

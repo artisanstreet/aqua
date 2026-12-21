@@ -157,6 +157,22 @@ fn wheel_moves_the_logical_offset_at_once_and_the_render_side_glides_alone() {
 }
 
 #[test]
+fn four_quarter_notches_glide_the_same_distance_as_a_whole_notch() {
+    let mut rig = Rig::new(scroller());
+    rig.app_frame(0.0);
+    for step in 0..4 {
+        rig.wheel(1.0 + f64::from(step) * 0.03, 0.25);
+    }
+    assert!((offset(&rig) - 77.7).abs() < 1e-3);
+    rig.render_only(1.10);
+    let shift = content_shift(&rig);
+    assert!(shift.y > 0.0 && shift.y < 77.7);
+    rig.render_only(2.0);
+    assert_eq!(content_shift(&rig), Point::ZERO);
+    assert!((offset(&rig) - 77.7).abs() < 1e-3);
+}
+
+#[test]
 fn a_second_notch_mid_glide_continues_from_the_presented_position() {
     let mut rig = Rig::new(scroller());
     rig.app_frame(0.0);

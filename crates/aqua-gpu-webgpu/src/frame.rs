@@ -3,8 +3,8 @@ use std::ops::Range;
 
 use aqua_core::{Oklch, Rect};
 use aqua_graph::{
-    Blend, Coverage, CustomShaderId, Extent, FramePlan, LoadOp, PassKind, ShaderId, TextureHandle,
-    TextureRef, TransientId,
+    Blend, Coverage, CustomShaderId, Extent, FramePlan, LayerCache, LayerFrame, LoadOp, PassKind,
+    ShaderId, TextureHandle, TextureRef, TransientId,
 };
 use aqua_protocol::GpuError;
 
@@ -23,6 +23,7 @@ pub struct Gpu<'a> {
 
 pub struct Encoder {
     pub pipelines: Pipelines,
+    pub layers: LayerCache,
     transients: Transients,
     staging: Staging,
     rings: Rings,
@@ -34,6 +35,7 @@ impl Encoder {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             pipelines: Pipelines::new(device),
+            layers: LayerCache::default(),
             transients: Transients::default(),
             staging: Staging::new(device.limits().min_uniform_buffer_offset_alignment),
             rings: Rings::new(),
@@ -45,6 +47,7 @@ impl Encoder {
     pub fn release_idle(&mut self, device: &wgpu::Device) {
         self.groups.invalidate();
         self.transients.release();
+        self.layers = LayerCache::default();
         self.staging = Staging::new(device.limits().min_uniform_buffer_offset_alignment);
         self.rings = Rings::new();
     }
@@ -67,9 +70,10 @@ impl Encoder {
         persistent: &HashMap<TextureHandle, Image>,
         plan: &FramePlan,
         repaint: Option<[u32; 4]>,
-    ) -> Result<(), GpuError> {
+    ) -> Result<LayerFrame, GpuError> {
         self.staging.reset();
-        let transient = self.transients.lease(device, &plan.textures);
+        let layers = self.layers.begin(plan);
+        let transient = self.transients.lease(device, &plan.textures, &layers);
         let textures = Textures {
             surface,
             transient: &transient,
@@ -86,11 +90,11 @@ impl Encoder {
             pending_clear: Some(plan.clear),
             repaint,
         }
-        .record(plan);
+        .record(plan, &layers);
         let ops = match recorded {
             Ok(ops) => ops,
             Err(error) => {
-                self.transients.restore(transient);
+                self.transients.restore(transient, &LayerFrame::default());
                 return Err(error);
             }
         };
@@ -99,8 +103,8 @@ impl Encoder {
         }
         submit(device, encoder, &self.rings, &mut self.groups, ops);
         self.groups.finish_frame();
-        self.transients.restore(transient);
-        Ok(())
+        self.transients.restore(transient, &layers);
+        Ok(layers)
     }
 }
 
@@ -216,8 +220,11 @@ struct Recorder<'a> {
 }
 
 impl Recorder<'_> {
-    fn record(mut self, plan: &FramePlan) -> Result<Vec<Op>, GpuError> {
+    fn record(mut self, plan: &FramePlan, layers: &LayerFrame) -> Result<Vec<Op>, GpuError> {
         for pass in &plan.passes {
+            if layers.skips(pass) {
+                continue;
+            }
             let &[target] = pass.writes.as_slice() else {
                 return Err(GpuError::Unsupported("multiple attachments in one pass"));
             };

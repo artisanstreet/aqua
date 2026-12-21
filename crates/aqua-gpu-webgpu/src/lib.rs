@@ -422,6 +422,7 @@ impl WebGpu {
     fn apply(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         for upload in batch.textures {
             let handle = upload.handle;
+            self.encoder.layers.invalidate(handle);
             match upload.op {
                 TextureOp::Create {
                     extent,
@@ -495,6 +496,7 @@ impl WebGpu {
         if canvas {
             self.unpresented = Unpresented::Nothing;
         }
+        let mut report = FrameReport::from_plan(plan, std::time::Duration::ZERO);
         if repaint != Repaint::Nothing {
             let output = canvas.then(|| self.acquire(id)).transpose()?;
             let (target, retained) = match (&output, paint) {
@@ -505,7 +507,7 @@ impl WebGpu {
                 _ => (image, Retained::Current),
             };
             let mut encoder = self.device.create_command_encoder(&Default::default());
-            self.encoder.encode(
+            let layers = self.encoder.encode(
                 Gpu {
                     device: &self.device,
                     queue: &self.queue,
@@ -527,14 +529,21 @@ impl WebGpu {
                 self.unpresented = Unpresented::InCanvas(texture);
             }
             self.queue.submit([encoder.finish()]);
+            report.passes -= layers.skipped_passes();
+            report.instances -= layers.skipped_instances();
+            self.encoder.layers.finish(layers);
             self.surfaces
                 .get_mut(&id)
                 .expect("invariant: the surface being encoded stays registered")
                 .retained = retained;
+        } else {
+            report.passes = 0;
+            report.instances = 0;
         }
         Ok(FrameReport {
+            cpu_time: started.elapsed(),
             gpu_time: self.shared.submissions.latency(),
-            ..FrameReport::from_plan(plan, started.elapsed())
+            ..report
         })
     }
 

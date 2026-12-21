@@ -6,6 +6,7 @@ pub mod curve_paint;
 pub mod fingerprint;
 pub mod graph;
 mod ink;
+mod layers;
 pub mod linear;
 pub mod paint;
 pub mod plan;
@@ -17,6 +18,7 @@ pub use blur::{blur_chain, depth_for, BlurDepth, BlurOutput, BlurRequest};
 pub use fingerprint::{Fingerprint, Hasher128};
 pub use graph::{PlanLimits, PlanStats, RenderGraph, ResourceDesc};
 pub use ink::TextInk;
+pub use layers::{LayerCache, LayerFrame};
 pub use linear::Linear2;
 pub use paint::{
     plan_paint, plan_paint_with, plan_repaint, BackdropBlur, BlurMask, Glyph, GlyphList, GlyphRun,

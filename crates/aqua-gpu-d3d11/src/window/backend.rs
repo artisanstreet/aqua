@@ -1068,6 +1068,9 @@ impl GpuBackend for WindowBackend {
 
     fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         if !batch.textures.is_empty() {
+            if let Some(gpu) = &mut self.gpu {
+                gpu.renderer.invalidate_layers(&batch);
+            }
             if self.options.mirror_textures {
                 self.mirror.apply(&batch);
             }

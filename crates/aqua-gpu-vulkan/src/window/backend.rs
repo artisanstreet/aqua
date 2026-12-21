@@ -1037,6 +1037,7 @@ impl GpuBackend for WindowBackend {
 
     fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         if !batch.textures.is_empty() {
+            self.gpu.renderer.invalidate_layers(&batch);
             self.pending.push(batch);
         }
         Ok(())

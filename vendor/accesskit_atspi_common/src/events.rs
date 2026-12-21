@@ -49,7 +49,7 @@ pub enum ObjectEvent {
     BoundsChanged(Rect),
     CaretMoved(i32),
     ChildAdded(usize, FullNodeId),
-    ChildRemoved(FullNodeId),
+    ChildRemoved(usize, FullNodeId),
     PropertyChanged(Property),
     SelectionChanged,
     StateChanged(State, bool),

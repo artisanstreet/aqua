@@ -18,7 +18,7 @@ use atspi_common::{
     Role as AtspiRole, ScrollType, State, StateSet,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
     sync::{Arc, RwLock, RwLockReadGuard, Weak},
 };
@@ -734,17 +734,42 @@ impl NodeWrapper<'_> {
     fn notify_children_changes(&self, adapter: &Adapter, old: &NodeWrapper<'_>) {
         let old_filtered_children = old.filtered_child_ids().collect::<Vec<FullNodeId>>();
         let new_filtered_children = self.filtered_child_ids().collect::<Vec<FullNodeId>>();
-        for (index, child) in new_filtered_children.iter().enumerate() {
-            if !old_filtered_children.contains(child) {
-                adapter.emit_object_event(self.id(), ObjectEvent::ChildAdded(index, *child));
+        if old_filtered_children == new_filtered_children {
+            return;
+        }
+        let retained = stable_children(&old_filtered_children, &new_filtered_children);
+        for (index, child) in old_filtered_children.into_iter().enumerate().rev() {
+            if !retained.contains(&child) {
+                adapter.emit_object_event(self.id(), ObjectEvent::ChildRemoved(index, child));
             }
         }
-        for child in old_filtered_children.into_iter() {
-            if !new_filtered_children.contains(&child) {
-                adapter.emit_object_event(self.id(), ObjectEvent::ChildRemoved(child));
+        for (index, child) in new_filtered_children.into_iter().enumerate() {
+            if !retained.contains(&child) {
+                adapter.emit_object_event(self.id(), ObjectEvent::ChildAdded(index, child));
             }
         }
     }
+}
+
+fn stable_children(old: &[FullNodeId], new: &[FullNodeId]) -> HashSet<FullNodeId> {
+    let positions: HashMap<_, _> = old.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    let mut tails: Vec<(usize, usize)> = Vec::new();
+    let mut previous = vec![None; new.len()];
+    for (index, child) in new.iter().enumerate() {
+        if let Some(&position) = positions.get(child) {
+            let length = tails.partition_point(|&(tail, _)| tail < position);
+            previous[index] = length.checked_sub(1).map(|i| tails[i].1);
+            if length == tails.len() {
+                tails.push((position, index));
+            } else {
+                tails[length] = (position, index);
+            }
+        }
+    }
+    let last = tails.last().map(|&(_, index)| index);
+    std::iter::successors(last, |&index| previous[index])
+        .map(|index| new[index])
+        .collect()
 }
 
 #[derive(Clone)]

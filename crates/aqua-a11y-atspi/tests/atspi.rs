@@ -838,6 +838,52 @@ mod linux {
         }
     }
 
+    fn an_assistive_client_can_replay_a_reordered_list_without_refetching_the_tree(
+        client: &Client,
+    ) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Order", "Initial");
+        update.nodes[0].semantic.role = Role::List;
+        attached.publish(client, &update);
+        let list = client.children(&client.window("Order")).remove(0);
+        let original = client.children(&list);
+        let replay = std::cell::RefCell::new(original.clone());
+        let mut changed = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
+        update.nodes[0].semantic.children.reverse();
+        update.nodes[0].children.reverse();
+        attached.adapter.apply(&update);
+        wait_for(
+            &mut changed,
+            "a reordered list with stable child identities",
+            |message| {
+                if signal_path(message) != list.1.as_str() {
+                    return false;
+                }
+                let (kind, index, _, data, _): (
+                    String,
+                    i32,
+                    i32,
+                    OwnedValue,
+                    HashMap<String, OwnedValue>,
+                ) = message
+                    .body()
+                    .deserialize()
+                    .expect("a children changed signal");
+                let index = usize::try_from(index).expect("the child index is provided");
+                let child: Object = data.try_into().expect("the moved child's object");
+                let mut order = replay.borrow_mut();
+                match kind.as_str() {
+                    "remove" => assert_eq!(order.remove(index), child),
+                    "add" => order.insert(index, child),
+                    action => panic!("unexpected child action {action}"),
+                }
+                order.iter().eq(original.iter().rev())
+            },
+        );
+        assert_eq!(client.children(&list), replay.into_inner());
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -896,6 +942,10 @@ mod linux {
             (
                 "navigating_virtual_table_cells_reports_logical_indexes_and_headers",
                 navigating_virtual_table_cells_reports_logical_indexes_and_headers,
+            ),
+            (
+                "an_assistive_client_can_replay_a_reordered_list_without_refetching_the_tree",
+                an_assistive_client_can_replay_a_reordered_list_without_refetching_the_tree,
             ),
         ];
         for (name, test) in tests {

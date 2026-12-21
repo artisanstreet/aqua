@@ -290,7 +290,7 @@ impl Bus {
             ObjectEvent::Announcement(_, _) => "Announcement",
             ObjectEvent::BoundsChanged(_) => "BoundsChanged",
             ObjectEvent::CaretMoved(_) => "TextCaretMoved",
-            ObjectEvent::ChildAdded(_, _) | ObjectEvent::ChildRemoved(_) => "ChildrenChanged",
+            ObjectEvent::ChildAdded(_, _) | ObjectEvent::ChildRemoved(_, _) => "ChildrenChanged",
             ObjectEvent::PropertyChanged(_) => "PropertyChange",
             ObjectEvent::SelectionChanged => "SelectionChanged",
             ObjectEvent::StateChanged(_, _) => "StateChanged",
@@ -334,14 +334,14 @@ impl Bus {
                 body.any_data = child.to_address(self.unique_name().inner()).into();
                 self.emit_event(target, interface, signal, body).await
             }
-            ObjectEvent::ChildRemoved(child) => {
+            ObjectEvent::ChildRemoved(index, child) => {
                 let child = ObjectId::Node {
                     adapter: adapter_id,
                     node: child,
                 };
                 let mut body = EventBodyBorrowed::default();
                 body.kind = "remove";
-                body.detail1 = -1;
+                body.detail1 = index as i32;
                 body.any_data = child.to_address(self.unique_name().inner()).into();
                 self.emit_event(target, interface, signal, body).await
             }

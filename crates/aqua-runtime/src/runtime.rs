@@ -266,6 +266,60 @@ impl NativeTextService {
     }
 }
 
+fn inline_ring(
+    bounds: Rect,
+    radius: f32,
+    ring: &aqua_ui::tree::TextInlineRing,
+    opacity: f32,
+) -> Option<std::sync::Arc<aqua_core::vector::VectorPath>> {
+    use aqua_core::vector::PathCommand::{Arc, Close, Line, Move};
+    let inset = ring.inset;
+    let (right, bottom) = (bounds.w - inset, bounds.h - inset);
+    if right <= inset || bottom <= inset {
+        return None;
+    }
+    let radius = (radius - inset).clamp(0.0, (right - inset).min(bottom - inset) / 2.0);
+    let arc = |x, y| Arc {
+        radii: Point::new(radius, radius),
+        rotation_radians: 0.0,
+        large: false,
+        sweep: true,
+        to: Point::new(x, y),
+    };
+    let stop = |percentage, mut color: aqua_core::Hsla| {
+        color.a *= opacity;
+        aqua_core::BackgroundStop { percentage, color }
+    };
+    Some(std::sync::Arc::new(aqua_core::vector::VectorPath {
+        commands_local: vec![
+            Move(Point::new(inset + radius, inset)),
+            Line(Point::new(right - radius, inset)),
+            arc(right, inset + radius),
+            Line(Point::new(right, bottom - radius)),
+            arc(right - radius, bottom),
+            Line(Point::new(inset + radius, bottom)),
+            arc(inset, bottom - radius),
+            Line(Point::new(inset, inset + radius)),
+            arc(inset + radius, inset),
+            Close,
+        ],
+        origin_window_logical: bounds.origin(),
+        element_transform: aqua_core::Transform2D::IDENTITY,
+        style: aqua_core::vector::PathPaint::Stroke {
+            width: 1.0,
+            cap: aqua_core::vector::LineCap::Butt,
+            join: aqua_core::vector::LineJoin::Round,
+            dash: Vec::new(),
+            dash_offset: 0.0,
+        },
+        background: aqua_core::BackgroundPaint::LinearGradient {
+            angle: 180.0,
+            color_space: aqua_core::GradientColorSpace::Srgb,
+            stops: [stop(0.0, ring.top), stop(1.0, ring.bottom)],
+        },
+    }))
+}
+
 fn shaping_source(t: &TextContent) -> (String, bool) {
     if t.is_placeholder() {
         return (t.placeholder.clone(), false);
@@ -2295,6 +2349,61 @@ impl Runtime {
                                         opacity: *opacity,
                                     },
                                 ));
+                            }
+                            aqua_ui::tree::TextInlinePaintContent::Image {
+                                image,
+                                roundness,
+                                rings,
+                            } => {
+                                let Some(line) = layout.caret_line(CaretPosition {
+                                    byte: paint.bytes.start,
+                                    affinity: CaretAffinity::Downstream,
+                                }) else {
+                                    continue;
+                                };
+                                let snapped = |at: f32| (at * self.scale).round() / self.scale;
+                                let baseline = snapped(at[1] + line.baseline_y / self.scale);
+                                let size =
+                                    baseline - snapped(baseline - line.cap_height / self.scale);
+                                if size <= 0.0 {
+                                    continue;
+                                }
+                                let x = snapped(left + (side - size) / 2.0);
+                                let bounds =
+                                    Rect::from_edges(x, baseline - size, x + size, baseline);
+                                let radius = size * roundness.clamp(0.0, 0.5);
+                                items.push((
+                                    key(0),
+                                    DisplayItem::PushRoundedClip {
+                                        bounds,
+                                        corners: aqua_core::CornerRadii::uniform(radius),
+                                    },
+                                ));
+                                items.push((
+                                    key(1),
+                                    DisplayItem::Image {
+                                        bounds,
+                                        layer: aqua_core::scene::media_layer(image.id()),
+                                        fit: aqua_core::image::ImageFit::Cover,
+                                        position: Point::new(0.5, 0.5),
+                                        source: Rect::from_edges(0.0, 0.0, 1.0, 1.0),
+                                        opacity: *opacity,
+                                        rounded_clip: 0.0,
+                                    },
+                                ));
+                                items.push((key(2), DisplayItem::PopClip));
+                                for (part, ring) in (3..).zip(rings.iter()) {
+                                    if let Some(path) = inline_ring(bounds, radius, ring, *opacity)
+                                    {
+                                        items.push((
+                                            key(part),
+                                            DisplayItem::VectorPath {
+                                                transformed_window_logical_bounds: bounds,
+                                                path,
+                                            },
+                                        ));
+                                    }
+                                }
                             }
                             aqua_ui::tree::TextInlinePaintContent::Swatch {
                                 fill,

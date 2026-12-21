@@ -220,6 +220,92 @@ fn raw_inline_glyph_tracks_shaped_slot_and_replaces_on_command() {
     assert_eq!(tint, None);
 }
 
+#[test]
+fn inline_image_stands_on_the_baseline_as_tall_as_capitals_with_its_rings() {
+    use aqua_core::{DisplayItem, Hsla, ImageId, RawId, Rect};
+    use aqua_text::{StyledSpan, TextStyle};
+    use aqua_ui::tree::{TextInlinePaint, TextInlinePaintContent, TextInlineRing};
+    let image = ImageId::from_raw(RawId {
+        index: 7,
+        generation: 0,
+    });
+    let ring = TextInlineRing {
+        inset: 0.5,
+        top: Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 1.0,
+            a: 0.5,
+        },
+        bottom: Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: 0.5,
+        },
+    };
+    let shown = |before: &str, size_px: f32| {
+        let text = format!("{before}\u{fffc} b");
+        let cell = before.len()..before.len() + '\u{fffc}'.len_utf8();
+        let style = TextStyle {
+            size_px,
+            line_height_px: size_px * 1.5,
+            ..TextStyle::default()
+        };
+        let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+        runtime
+            .mount(|_| {
+                UiText::new(text.clone())
+                    .editable(true)
+                    .external_text_input(true)
+                    .spans(vec![
+                        StyledSpan::new(before, style.clone()),
+                        StyledSpan::new("\u{fffc}", style.clone())
+                            .inline_cell(size_px)
+                            .unwrap(),
+                        StyledSpan::new(" b", style.clone()),
+                    ])
+                    .inline_paints(vec![TextInlinePaint {
+                        bytes: cell.clone(),
+                        content: TextInlinePaintContent::Image {
+                            image: image.into(),
+                            roundness: 0.25,
+                            rings: vec![ring].into(),
+                        },
+                    }])
+                    .build()
+            })
+            .unwrap();
+        runtime.set_viewport(400.0, 200.0, 1.0);
+        runtime.build_frame().unwrap();
+        let mut picture = None;
+        let mut rings = Vec::new();
+        for (_, item) in runtime.scene().ordered() {
+            match item {
+                DisplayItem::Image { bounds, layer, .. } => picture = Some((*bounds, *layer)),
+                DisplayItem::VectorPath {
+                    transformed_window_logical_bounds,
+                    ..
+                } => rings.push(*transformed_window_logical_bounds),
+                _ => {}
+            }
+        }
+        let (bounds, layer) = picture.unwrap();
+        (bounds, layer, rings)
+    };
+    let (small, layer, rings) = shown("a", 14.0);
+    let (large, _, _) = shown("a", 28.0);
+    let (far, _, _) = shown("a longer line", 14.0);
+    assert_eq!(layer, aqua_core::scene::media_layer(image));
+    assert_eq!(rings, vec![small]);
+    let square = |bounds: Rect| (bounds.w - bounds.h).abs() < 0.01;
+    assert!(square(small) && square(large));
+    assert!(small.h > 14.0 * 0.6 && small.h < 14.0 * 0.8);
+    assert!((large.h - 2.0 * small.h).abs() <= 1.0);
+    assert!(small.y + small.h > 14.0 * 1.5 / 2.0);
+    assert!(far.x > small.x + small.w);
+}
+
 fn fixture(editable: bool, texts: &[&str]) -> (Runtime, Vec<NodeId>, SharedFonts) {
     let fonts = SharedFonts::new();
     let mut runtime = Runtime::new(fonts.clone(), SharedRuns::new());

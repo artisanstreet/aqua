@@ -415,11 +415,13 @@ mod tests {
                 entry: None,
                 size_px: 16.0,
                 line_height: 20.0,
+                cap_height: 11.0,
                 glyphs,
             }],
             empty_line_height: 20.0,
             empty_ascent: 14.0,
             empty_descent: 4.0,
+            empty_cap_height: 11.0,
             breaks: std::sync::OnceLock::new(),
         }
     }

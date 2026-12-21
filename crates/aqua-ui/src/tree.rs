@@ -183,6 +183,18 @@ pub enum TextInlinePaintContent {
         edge: aqua_core::Hsla,
         centered: bool,
     },
+    Image {
+        image: aqua_core::ImageRef,
+        roundness: f32,
+        rings: std::sync::Arc<[TextInlineRing]>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextInlineRing {
+    pub inset: f32,
+    pub top: aqua_core::Hsla,
+    pub bottom: aqua_core::Hsla,
 }
 
 pub trait NativeTextModel {

@@ -273,8 +273,24 @@ fn mac_command_arrows_jump_to_the_ends_of_a_list() {
 }
 
 #[test]
-fn typing_in_a_plain_list_of_controls_is_left_to_the_app() {
+fn typing_navigates_list_items_and_grid_cells() {
     let mut rig = Rig::new(composite(Role::List, Role::ListItem, &["Apple", "Banana"]));
+    rig.focus("Apple");
+    assert!(rig.press(Key::Char('b'), Modifiers::NONE));
+    assert_eq!(rig.focused(), "Banana");
+    let mut rig = Rig::new(grid());
+    rig.focus("a0");
+    assert!(rig.press(Key::Char('c'), Modifiers::SHIFT));
+    assert_eq!(rig.focused(), "c0");
+    assert!(rig.press(Key::Char('2'), Modifiers::NONE));
+    assert_eq!(rig.focused(), "c2");
+    assert!(!rig.press(Key::Char('a'), Modifiers::CONTROL));
+    assert_eq!(rig.focused(), "c2");
+}
+
+#[test]
+fn typing_in_a_plain_list_of_controls_is_left_to_the_app() {
+    let mut rig = Rig::new(composite(Role::List, Role::Button, &["Apple", "Banana"]));
     rig.focus("Apple");
     assert!(!rig.press(Key::Char('b'), Modifiers::NONE));
     assert_eq!(rig.focused(), "Apple");

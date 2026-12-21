@@ -16,6 +16,7 @@ use objc2_ui_kit::{UIDevice, UIScreen, UITextInputDelegate};
 
 use crate::access::AccessHooks;
 use crate::controller::AquaViewController;
+use crate::model::display::RefreshRate;
 use crate::model::scenes::Command;
 use crate::state::{self, Reported, WindowState};
 use crate::text::client::TextInputClient;
@@ -72,8 +73,20 @@ fn built_in(screen: &UIScreen) -> bool {
 }
 
 fn refresh_of(screen: &UIScreen) -> Option<Duration> {
-    let rate = u32::try_from(screen.maximumFramesPerSecond()).ok()?;
-    (rate > 0).then(|| Duration::from_secs(1) / rate)
+    RefreshRate::reported(screen.maximumFramesPerSecond()).map(RefreshRate::interval)
+}
+
+pub(crate) fn pace(id: WindowId, link: &objc2_quartz_core::CADisplayLink) {
+    if objc2::available!(ios = 15.0)
+        && let Some(rate) = RefreshRate::reported(screen_of(id).maximumFramesPerSecond())
+    {
+        let range = rate.interactive();
+        link.setPreferredFrameRateRange(objc2_quartz_core::CAFrameRateRange {
+            minimum: *range.start(),
+            maximum: *range.end(),
+            preferred: *range.end(),
+        });
+    }
 }
 
 fn physical(size: CGSize, scale: f64) -> (u32, u32) {

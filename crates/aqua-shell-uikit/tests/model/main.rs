@@ -1,5 +1,6 @@
 mod coast;
 mod cursor;
+mod display;
 mod drag_out;
 mod drop;
 mod held;

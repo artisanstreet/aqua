@@ -111,6 +111,7 @@ pub(crate) fn scrolled(view: &AquaView, recognizer: &UIPanGestureRecognizer) {
 fn start_coasting(view: &AquaView, at: Point, coast: Coast) {
     scroll(view, at, 0.0, 0.0, ScrollPhase::Momentum(Phase::Began));
     let link = unsafe { CADisplayLink::displayLinkWithTarget_selector(view, sel!(coasted:)) };
+    crate::window::pace(view.id(), &link);
     unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
     view.coasting().replace(Some(Coasting {
         link,

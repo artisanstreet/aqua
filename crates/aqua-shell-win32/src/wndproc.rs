@@ -188,6 +188,18 @@ fn key(raw: isize, wparam: WPARAM, lparam: LPARAM, pressed: bool) {
     if input::is_modifier_key(vk) {
         return;
     }
+    if pressed && let Some(named) = input::named_key(vk) {
+        let end = match named {
+            aqua_core::NamedKey::Escape | aqua_core::NamedKey::Backspace => input::EndKey::Cancel,
+            _ => input::EndKey::Commit,
+        };
+        if let Some(event) = input::finish_key(raw, end) {
+            emit_input(raw, InputEvent::Ime(event));
+            if end == input::EndKey::Cancel {
+                return;
+            }
+        }
+    }
     let character = match input::named_key(vk) {
         Some(_) => None,
         None => character_for(vk, lparam, modifiers),
@@ -635,6 +647,9 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             None
         }
         WM_KILLFOCUS => {
+            if let Some(event) = input::finish_key(raw, input::EndKey::Commit) {
+                emit_input(raw, InputEvent::Ime(event));
+            }
             state::emit(raw, ShellEvent::Focused(false));
             let changed = state::window(raw, |w| {
                 std::mem::replace(&mut w.modifiers, Modifiers::NONE) != Modifiers::NONE
@@ -744,12 +759,32 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             key(raw, wparam, lparam, msg == WM_SYSKEYDOWN);
             None
         }
-        WM_SYSCHAR if wparam.0 != 0x20 => Some(LRESULT(0)),
-        WM_CHAR => {
-            let modifiers = state::window(raw, |w| w.modifiers).unwrap_or(Modifiers::NONE);
-            let text = state::window(raw, |w| w.text.push(wparam.0 as u16)).flatten();
-            if let Some(text) = text.filter(|_| !input::is_shortcut(modifiers)) {
-                emit_input(raw, InputEvent::TextInput { text });
+        WM_DEADCHAR | WM_SYSDEADCHAR => {
+            let events = state::window(raw, |w| {
+                if input::is_shortcut(w.modifiers) {
+                    Vec::new()
+                } else {
+                    w.text.dead_key(wparam.0 as u16)
+                }
+            });
+            for event in events.into_iter().flatten() {
+                emit_input(raw, event);
+            }
+            Some(LRESULT(0))
+        }
+        WM_SYSCHAR if !state::window(raw, |w| w.text.has_dead_key()).unwrap_or(false) => {
+            (wparam.0 != 0x20).then_some(LRESULT(0))
+        }
+        WM_CHAR | WM_SYSCHAR => {
+            let event = state::window(raw, |w| {
+                if input::is_shortcut(w.modifiers) {
+                    None
+                } else {
+                    w.text.character(wparam.0 as u16)
+                }
+            });
+            if let Some(event) = event.flatten() {
+                emit_input(raw, event);
             }
             Some(LRESULT(0))
         }

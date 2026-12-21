@@ -57,8 +57,9 @@ impl<A: Application + 'static> Host<A> {
             Err(error) => eprintln!("aqua: uia attach failed: {error:?}"),
         }
         super::startup_mark("ime_begin");
-        self.aqua
-            .attach_ime(id, Box::new(TsfIme::from_hwnd(id.raw() as isize)));
+        let hwnd = id.raw() as isize;
+        let ime = aqua_shell_win32::input::with_dead_keys(hwnd, TsfIme::from_hwnd(hwnd));
+        self.aqua.attach_ime(id, Box::new(ime));
         super::startup_mark("window_shown");
         window.show();
         super::startup_mark("window_visible");

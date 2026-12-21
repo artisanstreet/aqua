@@ -1,4 +1,5 @@
-use aqua_core::{Key, Modifiers, NamedKey, PointerButton};
+use aqua_core::{ImeEvent, InputEvent, Key, Modifiers, NamedKey, PointerButton};
+use aqua_protocol::ImeCommand;
 use aqua_shell_win32::input::*;
 
 #[test]
@@ -100,4 +101,78 @@ fn clipboard_window_messages_become_control_shortcuts() {
     );
     assert_eq!(clipboard_shortcut(WM_CUT).expect("cut").key, Key::Char('x'));
     assert_eq!(clipboard_shortcut(0x0100), None);
+}
+
+#[test]
+fn a_dead_key_previews_the_accent_until_windows_produces_the_character() {
+    let mut text = Utf16Assembler::default();
+    assert_eq!(
+        text.dead_key('´' as u16),
+        vec![
+            InputEvent::Ime(ImeEvent::Start),
+            InputEvent::Ime(ImeEvent::Update {
+                marked: "´".into(),
+                cursor: Some((2, 2)),
+                clauses: Vec::new(),
+            }),
+        ]
+    );
+    assert_eq!(
+        text.character('é' as u16),
+        Some(InputEvent::Ime(ImeEvent::Commit { text: "é".into() }))
+    );
+    assert_eq!(
+        text.character('!' as u16),
+        Some(InputEvent::TextInput { text: "!".into() })
+    );
+    assert!(!text.has_dead_key());
+}
+
+#[test]
+fn an_uncombined_accent_and_the_following_character_are_inserted_once_each() {
+    let mut text = Utf16Assembler::default();
+    text.dead_key('^' as u16);
+    assert_eq!(
+        text.character('^' as u16),
+        Some(InputEvent::Ime(ImeEvent::Commit { text: "^".into() }))
+    );
+    assert_eq!(text.character(0xD83D), None);
+    assert_eq!(
+        text.character(0xDE00),
+        Some(InputEvent::TextInput {
+            text: "😀".into()
+        })
+    );
+}
+
+#[test]
+fn commit_cancel_and_focus_changes_end_a_dead_key_without_consuming_later_typing() {
+    let mut text = Utf16Assembler::default();
+    text.dead_key('^' as u16);
+    assert_eq!(
+        text.command(&ImeCommand::CommitComposition),
+        KeyResponse::End(ImeEvent::Commit { text: "^".into() })
+    );
+    assert_eq!(
+        text.command(&ImeCommand::CommitComposition),
+        KeyResponse::Forward
+    );
+    text.dead_key('~' as u16);
+    assert_eq!(
+        text.command(&ImeCommand::CancelComposition),
+        KeyResponse::End(ImeEvent::Cancel)
+    );
+    text.dead_key('`' as u16);
+    assert_eq!(text.command(&ImeCommand::Disable), KeyResponse::Reset);
+    assert_eq!(
+        text.character('e' as u16),
+        Some(InputEvent::TextInput { text: "e".into() })
+    );
+    text.dead_key('^' as u16);
+    assert_eq!(text.character(0xD83D), None);
+    assert_eq!(
+        text.finish(EndKey::Commit),
+        Some(ImeEvent::Commit { text: "^".into() })
+    );
+    assert_eq!(text.character(0xDE00), None);
 }

@@ -4,6 +4,7 @@ members = ["crates/*"]
 exclude = [
   "vendor/taffy",
   "vendor/accesskit_macos",
+  "vendor/accesskit_navigation",
   "vendor/accesskit_atspi_common",
   "vendor/accesskit_unix",
 ]

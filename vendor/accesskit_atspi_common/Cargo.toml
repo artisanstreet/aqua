@@ -45,6 +45,9 @@ version = "0.25.2"
 [dependencies.accesskit_consumer]
 version = "0.39.2"
 
+[dependencies.accesskit_navigation]
+path = "../accesskit_navigation"
+
 [dependencies.atspi-common]
 version = "0.13"
 default-features = false

@@ -758,6 +758,86 @@ mod linux {
         assert_eq!(attributes.get("level").map(String::as_str), Some("2"));
     }
 
+    fn navigating_virtual_table_cells_reports_logical_indexes_and_headers(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = AccessTreeUpdate {
+            root: id(0),
+            focus: id(0),
+            nodes: vec![
+                node(0, Role::Group, "Directory", vec![id(1)]),
+                node(1, Role::Table, "People", vec![id(2), id(3), id(7)]),
+                node(2, Role::ColumnHeader, "Family name", vec![]),
+                node(3, Role::ScrollRegion, "Visible rows", vec![id(4)]),
+                node(4, Role::Row, "Person", vec![id(5), id(6)]),
+                node(5, Role::Cell, "Ada", vec![]),
+                node(6, Role::Cell, "Lovelace", vec![]),
+                node(7, Role::ScrollRegion, "Clipped rows", vec![id(8)]),
+                node(8, Role::Row, "Off screen", vec![id(9)]),
+                node(9, Role::Cell, "Unreachable", vec![]),
+            ],
+        };
+        for (index, row_index, column_index) in [
+            (1, None, None),
+            (2, None, Some(1)),
+            (4, Some(7), None),
+            (5, Some(7), Some(0)),
+            (6, Some(7), Some(1)),
+            (8, Some(33), None),
+            (9, Some(33), Some(1)),
+        ] {
+            update.nodes[index].semantic.collection = Some(aqua_core::CollectionSemantics {
+                row_count: Some(42),
+                column_count: Some(2),
+                row_index,
+                column_index,
+                ..Default::default()
+            });
+        }
+        let visible = Rect {
+            h: 110.0,
+            ..bounds(90.0)
+        };
+        update.nodes[3].bounds = Some(visible);
+        update.nodes[3].semantic.bounds = Some(visible);
+        update.nodes[4].semantic.selected = true;
+        attached.publish(client, &update);
+        let table = client.descendant(&client.window("Directory"), "People");
+        let grid = "org.a11y.atspi.Table";
+        let item = "org.a11y.atspi.TableCell";
+        assert!(client.interfaces(&table).iter().any(|i| i == grid));
+        assert_eq!(
+            i32::try_from(client.property(&table, grid, "NRows")).unwrap(),
+            42
+        );
+        assert_eq!(
+            i32::try_from(client.property(&table, grid, "NColumns")).unwrap(),
+            2
+        );
+        let cell: Object = client.call(&table, grid, "GetAccessibleAt", &(7i32, 1i32));
+        assert_eq!(client.name(&cell), "Lovelace");
+        assert!(client.interfaces(&cell).iter().any(|i| i == item));
+        let position: (i32, i32) = client.property(&cell, item, "Position").try_into().unwrap();
+        assert_eq!(position, (7, 1));
+        let parent: Object = client.property(&cell, item, "Table").try_into().unwrap();
+        assert_eq!(parent, table);
+        let index: i32 = client.call(&table, grid, "GetIndexAt", &(7i32, 1i32));
+        assert_eq!(index, 15);
+        let extents: (bool, i32, i32, i32, i32, bool) =
+            client.call(&table, grid, "GetRowColumnExtentsAtIndex", &index);
+        assert_eq!(extents, (true, 7, 1, 1, 1, true));
+        let selected: Vec<i32> = client.call(&table, grid, "GetSelectedRows", &());
+        assert_eq!(selected, [7]);
+        let header: Object = client.call(&table, grid, "GetColumnHeader", &1i32);
+        let headers: Vec<Object> = client.call(&cell, item, "GetColumnHeaderCells", &());
+        assert_eq!(client.name(&header), "Family name");
+        assert_eq!(headers, [header]);
+        for coordinate in [(-1i32, 1i32), (7, 2), (0, 1), (33, 1), (42, 1)] {
+            let missing: Object = client.call(&table, grid, "GetAccessibleAt", &coordinate);
+            assert_eq!(missing.1.as_str(), "/org/a11y/atspi/null");
+        }
+    }
+
     fn child() {
         let client = Client::connect();
         let tests: &[Case] = &[
@@ -812,6 +892,10 @@ mod linux {
             (
                 "actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes",
                 actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes,
+            ),
+            (
+                "navigating_virtual_table_cells_reports_logical_indexes_and_headers",
+                navigating_virtual_table_cells_reports_logical_indexes_and_headers,
             ),
         ];
         for (name, test) in tests {

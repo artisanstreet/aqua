@@ -1,9 +1,13 @@
-use aqua_core::{InputEvent, Point, PointerEvent, ScrollDelta};
+use aqua_core::{InputEvent, Point, PointerEvent, ScrollDelta, ScrollSource};
 use aqua_protocol::AquaWindowId;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Coalescible {
-    Scroll { at: Point, delta: ScrollDelta },
+    Scroll {
+        at: Point,
+        delta: ScrollDelta,
+        source: ScrollSource,
+    },
     Move(PointerEvent),
 }
 
@@ -22,9 +26,10 @@ pub enum Merge {
 impl Coalescible {
     pub fn classify(input: &InputEvent) -> Option<Self> {
         match input {
-            InputEvent::Scroll { at, delta } => Some(Self::Scroll {
+            InputEvent::Scroll { at, delta, source } => Some(Self::Scroll {
                 at: *at,
                 delta: *delta,
+                source: *source,
             }),
             InputEvent::PointerMove(event) => Some(Self::Move(*event)),
             _ => None,
@@ -33,7 +38,7 @@ impl Coalescible {
 
     pub fn into_input(self) -> InputEvent {
         match self {
-            Self::Scroll { at, delta } => InputEvent::Scroll { at, delta },
+            Self::Scroll { at, delta, source } => InputEvent::Scroll { at, delta, source },
             Self::Move(event) => InputEvent::PointerMove(event),
         }
     }
@@ -42,15 +47,25 @@ impl Coalescible {
 pub fn merge(held: Held, next: Held) -> Merge {
     let input = match (held.input, next.input) {
         _ if held.window != next.window => None,
-        (Coalescible::Scroll { delta: first, .. }, Coalescible::Scroll { at, delta: second }) => {
-            Some(Coalescible::Scroll {
+        (
+            Coalescible::Scroll {
+                delta: first,
+                source: from,
+                ..
+            },
+            Coalescible::Scroll {
                 at,
-                delta: ScrollDelta {
-                    x: first.x + second.x,
-                    y: first.y + second.y,
-                },
-            })
-        }
+                delta: second,
+                source,
+            },
+        ) if from == source => Some(Coalescible::Scroll {
+            at,
+            delta: ScrollDelta {
+                x: first.x + second.x,
+                y: first.y + second.y,
+            },
+            source,
+        }),
         (Coalescible::Move(first), Coalescible::Move(second))
             if first.contact == second.contact
                 && first.kind == second.kind

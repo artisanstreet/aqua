@@ -49,7 +49,7 @@ mod cases {
         inputs(log)
             .into_iter()
             .filter_map(|input| match input {
-                InputEvent::Scroll { at, delta } => Some((at.x, at.y, delta)),
+                InputEvent::Scroll { at, delta, .. } => Some((at.x, at.y, delta)),
                 _ => None,
             })
             .collect()

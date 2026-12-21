@@ -138,6 +138,7 @@ fn notch(lines: f32) -> RuntimeInput {
                 x: 0.0,
                 y: 16.0 * lines,
             },
+            source: aqua_core::ScrollSource::Wheel,
         },
     })
 }

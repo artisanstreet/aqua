@@ -50,6 +50,7 @@ impl Rig {
                 x: 0.0,
                 y: 16.0 * lines,
             },
+            source: aqua_core::ScrollSource::Wheel,
         }));
         self.app_frame(secs);
         out
@@ -656,6 +657,7 @@ fn horizontal_wheel_notches_glide_like_vertical_ones() {
     rig.runtime.step(support_input(InputEvent::Scroll {
         at: Point::new(20.0, 20.0),
         delta: ScrollDelta { x: 16.0, y: 0.0 },
+        source: aqua_core::ScrollSource::Wheel,
     }));
     rig.app_frame(1.0);
     let root = rig.runtime.tree().root().unwrap();
@@ -673,6 +675,7 @@ fn pixels(rig: &mut Rig, secs: f64, x: f32, y: f32) {
     rig.runtime.step(support_input(InputEvent::Scroll {
         at: Point::new(20.0, 20.0),
         delta: ScrollDelta { x, y },
+        source: aqua_core::ScrollSource::Wheel,
     }));
 }
 

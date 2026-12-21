@@ -44,6 +44,7 @@ impl Axis {
         let distance = off_the_wheel_grid(distance);
         InputEvent::Scroll {
             at,
+            source: aqua_core::ScrollSource::Touch,
             delta: match self {
                 Axis::Horizontal => ScrollDelta {
                     x: distance,

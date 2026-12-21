@@ -28,7 +28,7 @@ impl Application for Probe {
                 }
             }
             InputEvent::PointerMove(pointer) => self.pointer = Some(pointer.position),
-            InputEvent::Scroll { at, delta } => self.scroll = Some((*at, *delta)),
+            InputEvent::Scroll { at, delta, .. } => self.scroll = Some((*at, *delta)),
             _ => {}
         }
     }
@@ -110,6 +110,7 @@ fn zooming_a_window_shrinks_its_logical_size_and_pointer_positions_but_keeps_whe
         &InputEvent::Scroll {
             at: Point::new(250.0, 125.0),
             delta: ScrollDelta { x: 0.0, y: 16.0 },
+            source: aqua_core::ScrollSource::Wheel,
         },
     );
     assert_eq!(

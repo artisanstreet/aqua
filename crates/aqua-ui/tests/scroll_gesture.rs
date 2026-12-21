@@ -94,6 +94,7 @@ fn scroll(tree: &mut UiTree, now: f64, y: f32) {
         &InputEvent::Scroll {
             at: Point::new(50.0, 50.0),
             delta: ScrollDelta { x: 0.0, y },
+            source: aqua_core::ScrollSource::Wheel,
         },
     );
 }

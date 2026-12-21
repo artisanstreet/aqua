@@ -111,7 +111,8 @@ fn one_wheel_notch_scrolls_the_same_distance_as_on_windows() {
         scrolls,
         vec![InputEvent::Scroll {
             at: Point::new(200.0, 150.0),
-            delta: windows_notch_down
+            delta: windows_notch_down,
+            source: aqua_core::ScrollSource::Wheel,
         }]
     );
     assert_eq!(windows_notch_down.y, 16.0);

@@ -727,7 +727,14 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             sync_modifiers(raw);
             let delta = input::scroll(msg == WM_MOUSEWHEEL, input::wheel_delta(wparam.0));
             let at = logical(raw, client_point(hwnd, lparam));
-            emit_input(raw, InputEvent::Scroll { at, delta });
+            emit_input(
+                raw,
+                InputEvent::Scroll {
+                    at,
+                    delta,
+                    source: aqua_core::ScrollSource::Wheel,
+                },
+            );
             Some(LRESULT(0))
         }
         WM_KEYDOWN | WM_KEYUP => {

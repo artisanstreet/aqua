@@ -452,6 +452,7 @@ fn scroll_and_resize_move_the_virtual_window() {
             x: 0.0,
             y: -10_000_001.0
         },
+        source: aqua_core::ScrollSource::Wheel,
     }));
     frame(&mut app, 600.0, 600.0);
     frame(&mut app, 600.0, 600.0);

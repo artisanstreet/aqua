@@ -72,6 +72,7 @@ fn keyed_runtime_access_reports_real_follow_state() {
     app.handle_input(&InputEvent::Scroll {
         at: Point::new(10.0, 10.0),
         delta: ScrollDelta { x: 0.0, y: -40.0 },
+        source: aqua_core::ScrollSource::Wheel,
     });
     assert_eq!(
         app.collection_follow_state("list"),

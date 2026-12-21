@@ -34,7 +34,7 @@ pub use editing::{
 };
 pub use event::{
     EditMenu, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton,
-    PointerEvent, PointerKind, ScrollDelta, TextExit, TextPurpose, TouchTarget,
+    PointerEvent, PointerKind, ScrollDelta, ScrollSource, TextExit, TextPurpose, TouchTarget,
 };
 pub use geometry::{CornerRadii, Insets, Point, Rect, Size, Transform2D};
 pub use id::{ImageId, NodeId, RawId, ViewportId};

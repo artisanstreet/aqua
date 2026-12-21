@@ -171,6 +171,7 @@ fn run(preference: AdapterPreference, high_performance: bool) -> Option<Outcome>
             &InputEvent::Scroll {
                 at: Point::new(1000.0, 600.0),
                 delta: ScrollDelta { x: 0.0, y },
+                source: aqua_core::ScrollSource::Wheel,
             },
         );
         pump(aqua, app, id, &window);

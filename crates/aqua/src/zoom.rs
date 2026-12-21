@@ -103,9 +103,10 @@ impl Zoom {
             InputEvent::PointerUp(pointer, button) => {
                 InputEvent::PointerUp(self.pointer(pointer), *button)
             }
-            InputEvent::Scroll { at, delta } => InputEvent::Scroll {
+            InputEvent::Scroll { at, delta, source } => InputEvent::Scroll {
                 at: self.inward_point(*at),
                 delta: *delta,
+                source: *source,
             },
             InputEvent::PointerCancel { .. }
             | InputEvent::KeyDown(_)

@@ -485,7 +485,7 @@ mod demo {
                     self.main
                         .line(format!("pointer-up {button:?} buttons={}", p.buttons));
                 }
-                InputEvent::Scroll { at, delta } => {
+                InputEvent::Scroll { at, delta, .. } => {
                     self.main.scroll += delta.y.abs() * 4.0;
                     self.main.line(format!(
                         "scroll at ({:.1},{:.1}) delta=({},{})",

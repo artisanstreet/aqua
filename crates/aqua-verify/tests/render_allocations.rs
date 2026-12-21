@@ -71,6 +71,7 @@ fn gliding_rig() -> (RenderSide, f64) {
         event: InputEvent::Scroll {
             at: Point::new(20.0, 20.0),
             delta: ScrollDelta { x: 0.0, y: 48.0 },
+            source: aqua_core::ScrollSource::Wheel,
         },
     }));
     frame(&mut runtime, &mut render, 0.5);

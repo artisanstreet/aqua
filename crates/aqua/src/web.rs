@@ -421,7 +421,11 @@ fn input_listeners<A: Application + 'static>(
                 x: (event.delta_x() * scale) as f32,
                 y: (event.delta_y() * scale) as f32,
             };
-            if state.input(InputEvent::Scroll { at, delta }) {
+            if state.input(InputEvent::Scroll {
+                at,
+                delta,
+                source: aqua_core::ScrollSource::Wheel,
+            }) {
                 event.prevent_default();
             }
         },

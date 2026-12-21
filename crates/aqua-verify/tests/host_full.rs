@@ -232,6 +232,7 @@ impl Host {
         self.input(InputEvent::Scroll {
             at: Point::new(300.0, 200.0),
             delta: ScrollDelta { x: 0.0, y },
+            source: aqua_core::ScrollSource::Wheel,
         });
     }
 

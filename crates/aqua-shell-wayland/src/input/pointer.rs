@@ -3,6 +3,7 @@ use crate::looping::emit;
 use crate::state::Shell;
 use aqua_core::{
     ClickSettings, CursorIcon, InputEvent, Point, PointerEvent, PointerKind, ScrollDelta,
+    ScrollSource,
 };
 use aqua_protocol::{CaptionControl, WindowId};
 use aqua_shell::input::{button, scroll, PointerButtonSource};
@@ -394,7 +395,7 @@ fn clamp_i16(value: i32) -> i16 {
     i16::try_from(value.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0)
 }
 
-fn scroll_delta(axes: Axes) -> Option<ScrollDelta> {
+fn scroll_delta(axes: Axes) -> Option<(ScrollDelta, ScrollSource)> {
     let notches = |index: usize| match (axes.value120[index], axes.discrete[index]) {
         (0, 0) => None,
         (0, discrete) => Some(discrete.saturating_mul(120)),
@@ -403,6 +404,10 @@ fn scroll_delta(axes: Axes) -> Option<ScrollDelta> {
     let wheel = axes
         .source
         .is_none_or(|source| source == AxisSource::Wheel || source == AxisSource::WheelTilt);
+    let source = match axes.source {
+        Some(AxisSource::Finger) => ScrollSource::Fingers,
+        _ => ScrollSource::Wheel,
+    };
     let delta = match (wheel, notches(0), notches(1)) {
         (true, horizontal, vertical) if horizontal.is_some() || vertical.is_some() => ScrollDelta {
             x: horizontal.map_or(0.0, |value| scroll(false, clamp_i16(value)).x),
@@ -413,7 +418,7 @@ fn scroll_delta(axes: Axes) -> Option<ScrollDelta> {
             y: axes.value[1] as f32,
         },
     };
-    (delta.x != 0.0 || delta.y != 0.0).then_some(delta)
+    (delta.x != 0.0 || delta.y != 0.0).then_some((delta, source))
 }
 
 fn frame(shell: &mut Shell) {
@@ -421,7 +426,7 @@ fn frame(shell: &mut Shell) {
         return;
     };
     let axes = std::mem::take(&mut pointer.axes);
-    let (Some(focus), Some(delta)) = (pointer.focus, scroll_delta(axes)) else {
+    let (Some(focus), Some((delta, source))) = (pointer.focus, scroll_delta(axes)) else {
         return;
     };
     emit(
@@ -429,6 +434,7 @@ fn frame(shell: &mut Shell) {
         ShellEvent::Input(InputEvent::Scroll {
             at: Point::new(focus.at.0 as f32, focus.at.1 as f32),
             delta,
+            source,
         }),
     );
 }

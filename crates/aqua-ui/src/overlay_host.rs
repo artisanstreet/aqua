@@ -677,7 +677,7 @@ impl OverlayHost {
         match event {
             InputEvent::PointerDown(..) => events::dispatch_default(tree, event),
             InputEvent::KeyDown(key) => self.route_key(tree, key).1,
-            InputEvent::Scroll { at, delta } => self.handle_scroll(tree, *at, *delta),
+            InputEvent::Scroll { at, delta, .. } => self.handle_scroll(tree, *at, *delta),
             InputEvent::TextInput { .. }
             | InputEvent::Ime(_)
             | InputEvent::ImeReplace { .. }

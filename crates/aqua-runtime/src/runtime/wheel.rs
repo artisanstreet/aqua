@@ -11,7 +11,7 @@ fn moved_by(before: Point, after: Point) -> Point {
 
 impl Runtime {
     pub(super) fn begin_wheel(&mut self, event: &InputEvent) -> bool {
-        let InputEvent::Scroll { at, delta } = event else {
+        let InputEvent::Scroll { at, delta, .. } = event else {
             return false;
         };
         let Some(pixels) = glide::notch_pixels(*delta) else {

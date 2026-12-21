@@ -118,6 +118,13 @@ pub enum TouchTarget {
     Text,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ScrollSource {
+    Wheel,
+    Fingers,
+    Touch,
+}
+
 /// Scroll input in logical units (positive y = scroll down).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScrollDelta {
@@ -236,6 +243,7 @@ pub enum InputEvent {
         at: Point,
         /// Scroll amount.
         delta: ScrollDelta,
+        source: ScrollSource,
     },
     /// Key pressed.
     KeyDown(KeyEvent),

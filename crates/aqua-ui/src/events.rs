@@ -859,7 +859,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             tree.clear_presses();
             false
         }
-        InputEvent::Scroll { at, delta } => dispatch_scroll(tree, *at, *delta),
+        InputEvent::Scroll { at, delta, .. } => dispatch_scroll(tree, *at, *delta),
         InputEvent::KeyDown(k) => dispatch_key(tree, k),
         InputEvent::KeyUp(key) => {
             let pending = tree.pending_keyboard_activation.take();

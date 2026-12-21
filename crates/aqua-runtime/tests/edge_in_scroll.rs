@@ -107,6 +107,7 @@ impl Rig {
                 event: InputEvent::Scroll {
                     at: Point::new(20.0, 20.0),
                     delta: ScrollDelta { x: 0.0, y: 16.0 },
+                    source: aqua_core::ScrollSource::Wheel,
                 },
             }));
         self.app_frame(secs);

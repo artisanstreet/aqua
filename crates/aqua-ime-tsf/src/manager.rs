@@ -7,7 +7,7 @@ use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 use std::rc::Rc;
 use windows::core::{Error, Interface, BOOL};
-use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
+use windows::Win32::Foundation::{E_POINTER, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
@@ -91,6 +91,9 @@ fn build(hwnd: HWND, document: &ImeDocument) -> Result<Active, TsfError> {
     if init == RPC_E_CHANGED_MODE {
         return Err(TsfError::ComApartment);
     }
+    if init.is_err() {
+        return Err(TsfError::Win32("CoInitializeEx", init.0));
+    }
     let thread_mgr: ITfThreadMgr =
         unsafe { CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) }
             .map_err(win32("CoCreateInstance(ThreadMgr)"))?;
@@ -108,7 +111,7 @@ fn build(hwnd: HWND, document: &ImeDocument) -> Result<Active, TsfError> {
     let mut edit_cookie = 0u32;
     unsafe { document_mgr.CreateContext(client_id, 0, &unknown, &mut context, &mut edit_cookie) }
         .map_err(win32("CreateContext"))?;
-    let context = context.ok_or(TsfError::Win32("CreateContext", -1))?;
+    let context = context.ok_or(TsfError::Win32("CreateContext", E_POINTER.0))?;
     unsafe { document_mgr.Push(&context) }.map_err(win32("Push"))?;
     let attributes = crate::attribute::watch(&context, shared.clone())
         .map_err(win32("AdviseSink(ITfTextEditSink)"))?;
@@ -151,7 +154,7 @@ impl Active {
     }
 
     fn unfocus(&mut self, hwnd: HWND) -> Result<(), TsfError> {
-        self.abandon();
+        self.abandon(hwnd);
         crate::keystroke::leave_focus();
         self.enabled = false;
         unsafe {
@@ -181,19 +184,29 @@ impl Active {
         .map_err(win32("ITfCompartment::SetValue(KeyboardDisabled)"))
     }
 
-    fn terminate(&self) {
-        if let Ok(services) = self.context.cast::<ITfContextOwnerCompositionServices>() {
-            let _ = unsafe { services.TerminateComposition(None) };
-        }
+    fn composing(&self) -> bool {
+        self.enabled && self.shared.model.borrow().composition().is_some()
     }
 
-    fn abandon(&self) {
+    fn terminate(&self) -> Result<(), TsfError> {
+        let services = self
+            .context
+            .cast::<ITfContextOwnerCompositionServices>()
+            .map_err(win32("QueryInterface(ITfContextOwnerCompositionServices)"))?;
+        unsafe { services.TerminateComposition(None) }.map_err(win32("TerminateComposition"))
+    }
+
+    fn abandon(&self, hwnd: HWND) {
         let mark = self.shared.model.borrow().event_mark();
-        self.terminate();
+        if self.composing()
+            && let Err(error) = self.terminate()
+        {
+            eprintln!("aqua: ending the previous TSF composition for {hwnd:?}: {error}");
+        }
         self.shared.model.borrow_mut().abandon_composition(mark);
     }
 
-    fn cancel(&self) {
+    fn cancel(&self) -> Result<(), TsfError> {
         let removed = self.shared.model.borrow_mut().discard_composition();
         if let Some(change) = removed {
             self.shared.notify(crate::model::Notify {
@@ -203,7 +216,7 @@ impl Active {
                 traits: false,
             });
         }
-        self.terminate();
+        self.terminate()
     }
 
     fn reconvert(&self) -> Result<(), TsfError> {
@@ -260,7 +273,7 @@ impl ImeBackend for TsfIme {
             ImeCommand::Enable(document) => {
                 let active = self.activate(&document)?;
                 if active.enabled {
-                    active.abandon();
+                    active.abandon(hwnd);
                 }
                 let notify = active.shared.model.borrow_mut().apply_document(&document);
                 active.shared.notify(notify);
@@ -272,6 +285,9 @@ impl ImeBackend for TsfIme {
             }
             ImeCommand::Update(document) => match self.active.as_mut().filter(|a| a.enabled) {
                 Some(active) => {
+                    if document.traits.purpose == TextPurpose::Password && active.composing() {
+                        active.abandon(hwnd);
+                    }
                     let notify = active.shared.model.borrow_mut().apply_document(&document);
                     active.shared.notify(notify);
                     match notify.traits {
@@ -290,14 +306,14 @@ impl ImeBackend for TsfIme {
                 None => Err(TsfError::NotReconvertible),
             },
             ImeCommand::CommitComposition => {
-                if let Some(active) = self.active.as_ref() {
-                    active.terminate();
+                if let Some(active) = self.active.as_ref().filter(|active| active.composing()) {
+                    active.terminate()?;
                 }
                 Ok(())
             }
             ImeCommand::CancelComposition => {
-                if let Some(active) = self.active.as_ref() {
-                    active.cancel();
+                if let Some(active) = self.active.as_ref().filter(|active| active.composing()) {
+                    active.cancel()?;
                 }
                 Ok(())
             }

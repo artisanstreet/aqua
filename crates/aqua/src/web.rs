@@ -1,11 +1,13 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_core::{
     Gesture, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Phase, PointerButton, PointerEvent,
     PointerKind, ScrollPhase,
 };
+use aqua_gpu_webgpu::Submissions;
 use aqua_graph::Extent;
 use aqua_protocol::{
     AquaWindowId, ImeBackend, ImeCommand, ImeEvent, LogicalSize, ObservedWindowState, ViewInsets,
@@ -66,7 +68,7 @@ use pointer::{
     click_settings, pointer_button, pointer_detail, pointer_kind, wheel_delta, BrowserPointer,
     WheelAction, WheelGestures, WheelUnit,
 };
-use renderer::{Completion, Renderer, Wiring};
+use renderer::{Renderer, Wiring};
 use text_control::TextControl;
 use viewport::{Measurement, Viewport};
 use window::Surface;
@@ -90,7 +92,7 @@ struct State<A> {
     surface: Rc<Surface>,
     mirror: MirrorHandle,
     pacer: Rc<Pacer>,
-    completion: Completion,
+    submissions: Arc<Submissions>,
     visibility: Visibility,
     refresh: Refresh,
     last_frame: Option<f64>,
@@ -282,7 +284,7 @@ impl<A: Application> State<A> {
         let now = self.aqua.clock();
         self.aqua.advance_touches(&mut self.app, now);
         self.aqua.draw_ready(&mut self.app, now);
-        if self.completion.needs_repaint() {
+        if self.submissions.needs_repaint() {
             self.aqua.request_trim(self.id);
         }
         self.render_at = self.aqua.render_browser_frame(self.refresh.interval());
@@ -307,7 +309,7 @@ impl<A: Application> State<A> {
             }
         }
         self.service();
-        if self.visibility == Visibility::Shown && !self.completion.pending() {
+        if self.visibility == Visibility::Shown && !self.submissions.pending() {
             self.draw();
         }
     }
@@ -322,13 +324,13 @@ impl<A: Application> State<A> {
             .render_at
             .map(|at| at.saturating_duration_since(WallInstant::now()));
         let pointer = self.pointer.map(|_| Duration::ZERO);
-        let recovery = self.completion.needs_repaint().then_some(Duration::ZERO);
+        let recovery = self.submissions.needs_repaint().then_some(Duration::ZERO);
         Demand {
             frame_in: [app, render, pointer, recovery].into_iter().flatten().min(),
             inbox: !self.aqua.inbox().is_empty(),
             service_in: self.pinch_timeout(),
             visibility: self.visibility,
-            gpu: match self.completion.pending() {
+            gpu: match self.submissions.pending() {
                 true => Gpu::Busy,
                 false => Gpu::Ready,
             },
@@ -759,7 +761,7 @@ impl<A: Application + 'static> BrowserApp<A> {
             surface,
             mirror: mirror_handle,
             pacer,
-            completion: Completion::Immediate,
+            submissions: Arc::default(),
             refresh: Refresh::default(),
             last_frame: None,
             render_at: None,
@@ -962,7 +964,7 @@ impl PreparedCanvas {
             reduced_motion: aqua.motion_reduced(),
         };
         let max_extent = renderer.max_extent();
-        let completion = renderer.completion();
+        let submissions = renderer.submissions();
         let inbox = aqua.inbox();
         wiring.fonts.lock().on_browser_font_change(move || {
             inbox.post(crate::inbox::AquaUserEvent::FontsChanged(id));
@@ -986,7 +988,7 @@ impl PreparedCanvas {
             &WindowEvent::PreferencesChanged(id, initial_prefs),
         );
         aqua.inbox().set_waker(Some(pacer.waker()));
-        completion.wake_with(pacer.waker());
+        submissions.set_waker(pacer.waker());
         let state = Rc::new(RefCell::new(State {
             browser,
             canvas,
@@ -999,7 +1001,7 @@ impl PreparedCanvas {
             surface,
             mirror: mirror_handle,
             pacer: pacer.clone(),
-            completion,
+            submissions,
             visibility: Visibility::Shown,
             refresh,
             last_frame: None,

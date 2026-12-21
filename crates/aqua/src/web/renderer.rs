@@ -26,35 +26,6 @@ pub(super) enum Renderer {
     Software(Box<Page>, SurfaceId),
 }
 
-#[derive(Clone)]
-pub(super) enum Completion {
-    Immediate,
-    Tracked(Arc<Submissions>),
-}
-
-impl Completion {
-    pub(super) fn pending(&self) -> bool {
-        match self {
-            Self::Immediate => false,
-            Self::Tracked(submissions) => submissions.pending(),
-        }
-    }
-
-    pub(super) fn needs_repaint(&self) -> bool {
-        match self {
-            Self::Immediate => false,
-            Self::Tracked(submissions) => submissions.needs_repaint(),
-        }
-    }
-
-    pub(super) fn wake_with(&self, waker: aqua_gpu_webgpu::SubmissionWaker) {
-        match self {
-            Self::Immediate => {}
-            Self::Tracked(submissions) => submissions.set_waker(waker),
-        }
-    }
-}
-
 pub(super) struct Wiring {
     pub(super) fonts: SharedFonts,
     pub(super) runs: SharedRuns,
@@ -91,10 +62,10 @@ impl Renderer {
         }
     }
 
-    pub(super) fn completion(&self) -> Completion {
+    pub(super) fn submissions(&self) -> Arc<Submissions> {
         match self {
-            Self::WebGpu(gpu, _) => Completion::Tracked(gpu.submissions()),
-            Self::Software(gpu, _) => gpu.completion(),
+            Self::WebGpu(gpu, _) => gpu.submissions(),
+            Self::Software(gpu, _) => gpu.submissions(),
         }
     }
 

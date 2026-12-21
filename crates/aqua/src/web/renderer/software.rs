@@ -16,7 +16,7 @@ use wasm_bindgen::{Clamped, JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData, Url};
 use web_time::Instant;
 
-use super::{canvas_error, js_error, Completion, DamageSlot};
+use super::{canvas_error, js_error, DamageSlot};
 use worker::RasterWorker;
 
 struct Canvas {
@@ -193,8 +193,8 @@ impl Page {
         }
     }
 
-    pub(super) fn completion(&self) -> Completion {
-        Completion::Tracked(self.submissions.clone())
+    pub(super) fn submissions(&self) -> Arc<Submissions> {
+        self.submissions.clone()
     }
 }
 

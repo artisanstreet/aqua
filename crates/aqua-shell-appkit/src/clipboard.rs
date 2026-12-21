@@ -205,7 +205,9 @@ fn decode_bitmap(data: &NSData) -> Result<ClipboardImage, ClipboardError> {
     ));
     NSGraphicsContext::restoreGraphicsState_class();
     if !drawn {
-        return Err(ClipboardError::Os("failed to draw the pasteboard bitmap".into()));
+        return Err(ClipboardError::Os(
+            "failed to draw the pasteboard bitmap".into(),
+        ));
     }
     for pixel in out.chunks_exact_mut(4) {
         let alpha = u32::from(pixel[3]);

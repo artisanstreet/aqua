@@ -29,7 +29,7 @@ fn file_filters_become_the_extensions_the_browser_offers() {
 fn files_of_a_picked_folder_are_named_relative_to_it() {
     assert_eq!(
         picker::split_root("photos/2026/summer/a b.png"),
-        ("photos", "2026/summer/a b.png")
+        Some(("photos", "2026/summer/a b.png"))
     );
 }
 
@@ -39,6 +39,21 @@ fn a_dropped_link_list_keeps_its_addresses_and_loses_its_comments() {
         uri_list::urls("# Aqua\r\nhttps://a.example/x#top\r\n\r\nhttps://b.example/\r\n"),
         ["https://a.example/x#top", "https://b.example/"]
     );
+}
+
+#[test]
+fn folder_pickers_do_not_expose_unrooted_or_outside_files() {
+    for path in [
+        "",
+        "a.png",
+        "photos/",
+        "photos//a.png",
+        "/a.png",
+        "photos/../a.png",
+        "./a.png",
+    ] {
+        assert_eq!(picker::split_root(path), None);
+    }
 }
 
 #[test]

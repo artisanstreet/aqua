@@ -12,12 +12,14 @@ use objc2_quartz_core::{CADisplayLink, CAMetalLayer};
 use objc2_ui_kit::{
     UIEditMenuConfiguration, UIEditMenuInteraction, UIEditMenuInteractionDelegate, UIEvent,
     UIGestureRecognizer, UIGestureRecognizerDelegate, UIHoverGestureRecognizer, UIInteraction,
-    UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPress, UIPressesEvent, UIResponder,
-    UIResponderStandardEditActions, UIRotationGestureRecognizer, UIScrollTypeMask, UITouch,
-    UITraitCollection, UIView,
+    UIPanGestureRecognizer, UIPinchGestureRecognizer, UIPointerInteraction,
+    UIPointerInteractionDelegate, UIPointerRegion, UIPointerStyle, UIPress, UIPressesEvent,
+    UIResponder, UIResponderStandardEditActions, UIRotationGestureRecognizer, UIScrollTypeMask,
+    UITouch, UITraitCollection, UIView,
 };
 
-use crate::input::{keyboard, pointer, touch};
+use crate::input::{cursor, keyboard, pointer, touch};
+use crate::model::cursor::PointerShape;
 use crate::state::SharedAccess;
 
 const MENU_CLEARANCE: f64 = 22.0;
@@ -29,6 +31,8 @@ pub(crate) struct Ivars {
     menu_interaction: OnceCell<Retained<UIEditMenuInteraction>>,
     pressed_button: Cell<PointerButton>,
     coasting: RefCell<Option<pointer::Coasting>>,
+    pointer_shape: Cell<PointerShape>,
+    pointer_interaction: OnceCell<Retained<UIPointerInteraction>>,
 }
 
 define_class!(
@@ -243,6 +247,20 @@ define_class!(
         }
     }
 
+    unsafe impl UIPointerInteractionDelegate for AquaView {
+        #[unsafe(method_id(pointerInteraction:styleForRegion:))]
+        fn pointer_style(
+            &self,
+            _interaction: &UIPointerInteraction,
+            _region: &UIPointerRegion,
+        ) -> Option<Retained<UIPointerStyle>> {
+            Some(cursor::style(
+                self.ivars().pointer_shape.get(),
+                MainThreadMarker::from(self),
+            ))
+        }
+    }
+
     unsafe impl UIEditMenuInteractionDelegate for AquaView {
         #[unsafe(method(editMenuInteraction:targetRectForConfiguration:))]
         fn menu_target(
@@ -284,6 +302,8 @@ impl AquaView {
             menu_interaction: OnceCell::new(),
             pressed_button: Cell::new(PointerButton::Primary),
             coasting: RefCell::new(None),
+            pointer_shape: Cell::new(PointerShape::System),
+            pointer_interaction: OnceCell::new(),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -336,8 +356,24 @@ impl AquaView {
         crate::state::window(self.id(), |window| window.access.clone()).flatten()
     }
 
+    pub(crate) fn set_pointer_shape(&self, shape: PointerShape) {
+        if self.ivars().pointer_shape.replace(shape) != shape
+            && let Some(interaction) = self.ivars().pointer_interaction.get()
+        {
+            interaction.invalidate();
+        }
+    }
+
     pub(crate) fn attach_pointer_input(&self) {
         let mtm = MainThreadMarker::from(self);
+        let interaction = self.ivars().pointer_interaction.get_or_init(|| {
+            UIPointerInteraction::initWithDelegate(
+                UIPointerInteraction::alloc(mtm),
+                Some(ProtocolObject::from_ref(self)),
+            )
+        });
+        let attached: &ProtocolObject<dyn UIInteraction> = ProtocolObject::from_ref(&**interaction);
+        self.addInteraction(attached);
         let hover = unsafe {
             UIHoverGestureRecognizer::initWithTarget_action(
                 UIHoverGestureRecognizer::alloc(mtm),

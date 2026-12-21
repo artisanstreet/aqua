@@ -238,7 +238,11 @@ impl Window {
 
     pub fn set_drag_regions(self, _regions: &DragRegions) {}
 
-    pub fn set_cursor(self, _cursor: CursorIcon) {}
+    pub fn set_cursor(self, cursor: CursorIcon) {
+        if let Some(view) = state::window(self.id, |window| window.view.clone()) {
+            view.set_pointer_shape(crate::model::cursor::shape(cursor));
+        }
+    }
 
     pub fn set_material(self, material: WindowMaterial) -> MaterialCapability {
         crate::capability::material_capability(material)

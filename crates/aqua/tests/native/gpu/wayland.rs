@@ -131,7 +131,8 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
         }]
         .into(),
     });
-    let first = plan_paint(extent, Oklch::BLACK, std::slice::from_ref(&text)).unwrap();
+    let background = Oklch::from_srgb8(20, 60, 220, 1.0);
+    let first = plan_paint(extent, background, std::slice::from_ref(&text)).unwrap();
     let effect = plan_paint(
         extent,
         Oklch::BLACK,
@@ -149,17 +150,21 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
         ],
     )
     .unwrap();
-    for (plan, driver, value) in [
-        (&first, false, 255),
-        (&effect, true, 128),
-        (&first, true, 255),
+    let changed = mask.bounds().translate(center.0 - 16.0, center.1 - 16.0);
+    for (plan, damage, driver, value) in [
+        (&first, None, false, 255),
+        (&effect, Some(changed), false, 128),
+        (&effect, None, true, 128),
+        (&first, None, true, 255),
     ] {
+        *device.window.damage.borrow_mut() = damage.map(|rect| vec![rect]);
         device
             .wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)
             .unwrap();
         device.execute(plan, &FrameInputs::new(surface)).unwrap();
-        assert_eq!(device.driver().is_some(), driver);
-        if let Renderer::Direct(direct) = &device.renderer {
+        if let Renderer::Direct(direct) = &device.renderer
+            && damage.is_none()
+        {
             let pos = (width * (height / 2) + width / 2) as usize * 4;
             assert_eq!(&direct.frame.bytes()[pos..pos + 4], &[255; 4]);
         }
@@ -179,6 +184,20 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
                 )
                 .unwrap();
             if pixel[..3].iter().all(|c| c.abs_diff(value) <= 1) {
+                if damage.is_some() {
+                    let outside = image
+                        .bgra_at((rect.x + 8) as u32, (rect.y + 8) as u32)
+                        .unwrap();
+                    assert_eq!(
+                        outside[..3],
+                        [220, 60, 20],
+                        "the culled frame retains the blue outside the glyph"
+                    );
+                    assert!(
+                        !device.incremental_present(),
+                        "the renderer needs a complete frame before promotion"
+                    );
+                }
                 break;
             }
             assert!(
@@ -186,6 +205,7 @@ fn an_effect_switches_the_surface_to_vulkan_without_losing_a_resident_glyph() {
                 "expected {value}, found {pixel:?} in {rect:?} using Vulkan={driver}"
             );
         }
+        assert_eq!(device.driver().is_some(), driver);
     }
 }
 
@@ -280,7 +300,9 @@ fn the_shm_renderer_presents_only_the_damaged_region_over_the_frame_it_showed() 
     assert_eq!(device.repaint_bounds(surface, &[changed]), Some(changed));
     *damage.borrow_mut() = Some(vec![changed]);
     show(&mut device, &fill("#2860d6"));
-    until("the damaged region turns blue", &|| blue(pixel_at(30.0, 20.0)));
+    until("the damaged region turns blue", &|| {
+        blue(pixel_at(30.0, 20.0))
+    });
     for (x, y) in [(5.0, 5.0), (100.0, 60.0), (19.0, 9.0), (51.0, 31.0)] {
         assert!(
             red(pixel_at(x, y)),

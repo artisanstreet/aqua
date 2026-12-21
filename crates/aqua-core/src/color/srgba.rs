@@ -1,6 +1,6 @@
 use super::Oklch;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Srgba8(pub [u8; 4]);
 
 impl Srgba8 {

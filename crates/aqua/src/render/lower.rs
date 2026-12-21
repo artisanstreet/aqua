@@ -3118,19 +3118,23 @@ impl Lowering {
                 let pen_y = (base_y + relative_y).round() as i32;
                 let factor = opacity * self.text.range_opacity(glyph);
                 let center = x + glyph.w * s * 0.5;
-                let tinted = self.tint(
+                let foreground = self.tint(
                     glyph,
                     scene_color,
-                    factor,
+                    1.0,
                     (plain, phase, map_bounds, scene_scale, center),
                     &mut last_color,
                 );
+                let tinted = with_factor(foreground, factor);
                 let mut key = raster_key(glyph, subpixel);
                 key.size_bits = quantize_size(glyph.font_size_px * s).to_bits();
                 key.ink = self.ink(tinted);
-                let resolved = self
-                    .resolver
-                    .resolve_shared(&mut self.residency, &self.fonts, &key);
+                let resolved = self.resolver.resolve_shared_with(
+                    &mut self.residency,
+                    &self.fonts,
+                    &key,
+                    || aqua_core::Srgba8(foreground.to_srgb8()),
+                );
                 let slot = match resolved {
                     Ok(slot) => slot,
                     Err(_) => {
@@ -3195,7 +3199,7 @@ impl Lowering {
                             &placement,
                             bounds,
                             full_source(),
-                            opacity,
+                            factor,
                             0.0,
                         );
                     }

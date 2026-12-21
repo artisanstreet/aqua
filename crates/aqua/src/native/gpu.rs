@@ -657,11 +657,12 @@ impl WindowHandle {
             ]),
             Err(error) => crate::profile::note(|| format!("process memory unreadable: {error}")),
         }
-        if let Some(heap) = crate::mem_probe::process_heap() {
-            plot_all(&[
+        match crate::mem_probe::process_heap() {
+            Ok(heap) => plot_all(&[
                 ("process heap allocated", heap.allocated),
                 ("process heap committed", heap.committed),
-            ]);
+            ]),
+            Err(error) => crate::profile::note(|| format!("process heap unreadable: {error}")),
         }
     }
 

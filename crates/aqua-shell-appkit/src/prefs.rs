@@ -20,7 +20,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{
     ns_string, MainThreadMarker, NSArray, NSDictionary, NSKeyValueObservingOptions, NSNotification,
-    NSNotificationCenter, NSNumber, NSObject, NSObjectNSKeyValueObserverRegistration, NSString,
+    NSNotificationCenter, NSObject, NSObjectNSKeyValueObserverRegistration, NSString,
     NSUserDefaults,
 };
 
@@ -104,20 +104,14 @@ pub fn query() -> SystemPrefs {
     system(MainThreadMarker::new()).with_overrides(|name| std::env::var(name).ok())
 }
 
-fn smoothing(setting: Option<i64>) -> FontSmoothing {
-    match setting {
-        Some(0) => FontSmoothing::Grayscale,
-        Some(_) | None => FontSmoothing::Unknown,
-    }
-}
-
 pub fn text() -> DesktopText {
-    let setting = NSUserDefaults::standardUserDefaults()
-        .objectForKey(ns_string!("AppleFontSmoothing"))
-        .and_then(|value| value.downcast::<NSNumber>().ok())
-        .map(|number| number.as_i64());
+    let setting =
+        NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("AppleFontSmoothing"));
     DesktopText {
-        smoothing: smoothing(setting),
+        smoothing: match setting.as_deref() {
+            Some(value) if value == ns_string!("0") => FontSmoothing::Grayscale,
+            Some(_) | None => FontSmoothing::Unknown,
+        },
         hinting: FontHinting::Unknown,
     }
 }
@@ -148,7 +142,7 @@ pub fn take_changed() -> bool {
 
 struct Following {
     wake: Wake,
-    seen: SystemPrefs,
+    seen: (SystemPrefs, DesktopText),
 }
 
 thread_local! {
@@ -161,7 +155,7 @@ fn changed(mtm: MainThreadMarker) {
         let following = following
             .as_mut()
             .expect("invariant: the preference observer exists only while changes are followed");
-        let now = system(Some(mtm));
+        let now = (system(Some(mtm)), text());
         let moved = now != following.seen;
         following.seen = now;
         moved.then(|| following.wake.clone())
@@ -201,6 +195,12 @@ fn observe(mtm: MainThreadMarker) {
     let observer: Retained<Observer> = unsafe { msg_send![Observer::alloc(mtm), init] };
     let app = crate::app::shared(mtm);
     unsafe {
+        NSUserDefaults::standardUserDefaults().addObserver_forKeyPath_options_context(
+            &observer,
+            ns_string!("AppleFontSmoothing"),
+            NSKeyValueObservingOptions::New,
+            std::ptr::null_mut(),
+        );
         app.addObserver_forKeyPath_options_context(
             &observer,
             ns_string!("effectiveAppearance"),
@@ -232,7 +232,7 @@ pub fn follow_changes(wake: Wake) {
         let first = following.is_none();
         *following = Some(Following {
             wake,
-            seen: system(Some(mtm)),
+            seen: (system(Some(mtm)), text()),
         });
         first
     });

@@ -3340,9 +3340,6 @@ fn collect_oof_candidates(
     flex_lines: &mut [FlexLine],
     candidates: &mut OofCandidates,
 ) {
-    // Lines hold the items in `order`-property order, so re-sort the items that bubbled
-    // candidates by document position (`item.order`) before interleaving them with the
-    // out-of-flow children
     let mut bubbled: Vec<&mut FlexItem> = flex_lines
         .iter_mut()
         .flat_map(|line| line.items.iter_mut())

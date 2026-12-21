@@ -149,8 +149,7 @@ pub fn to_taffy(s: &LayoutStyle) -> taffy::Style {
     } else {
         Display::Flex
     };
-    let templates =
-        |tracks: &Option<GridTemplate>| tracks.as_ref().map(template).unwrap_or_default();
+    let templates = |tracks: &Option<GridTemplate>| tracks.as_ref().map_or_else(Vec::new, template);
     let grid_style = (is_grid || !s.grid_column.is_auto() || !s.grid_row.is_auto()).then(|| {
         Box::new(taffy::style::GridStyle {
             grid_template_columns: templates(&s.grid_columns),

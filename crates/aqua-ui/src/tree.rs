@@ -1472,6 +1472,7 @@ pub struct UiTree {
     timeline_clock: f64,
     timelines_reduced: bool,
     text_scale: f32,
+    pub(crate) shaping_profile: Option<crate::layout::ProfiledMeasurer>,
     pub(crate) fill_owner: Rc<()>,
     fill_changes: Vec<aqua_core::FillPatch>,
     srgba_changes: aqua_core::SrgbaFillBatch,
@@ -1651,6 +1652,7 @@ impl UiTree {
             timeline_clock: 0.0,
             timelines_reduced: false,
             text_scale: 1.0,
+            shaping_profile: None,
             paint_changes: HashSet::default(),
             paint_coverage: crate::incremental::PaintCoverage::Sparse,
             own_paint_changes: HashSet::default(),
@@ -2733,6 +2735,23 @@ impl UiTree {
         self.get(id)?.bounds
     }
 
+    pub(crate) fn text_viewport(&self, id: NodeId) -> Option<Size> {
+        let bounds = self.rect(id)?;
+        let node = self.tmap.get(&id.raw())?;
+        let padding = self
+            .taffy
+            .layout(*node)
+            .unwrap_or_else(|error| {
+                panic!("invariant: missing layout for text node {id:?}: {error}")
+            })
+            .padding;
+        let scale = self.layout_pixel_scale.unwrap_or(1.0);
+        Some(Size::new(
+            (bounds.w - (padding.left + padding.right) / scale).max(0.0),
+            (bounds.h - (padding.top + padding.bottom) / scale).max(0.0),
+        ))
+    }
+
     /// Scroll content size from the last layout.
     #[must_use]
     pub fn content_size(&self, id: NodeId) -> Option<Size> {
@@ -2743,7 +2762,12 @@ impl UiTree {
     pub fn padding(&self, id: NodeId) -> Option<aqua_core::Insets> {
         let record = self.get(id)?;
         record.style.padding.fixed().or_else(|| {
-            let layout = self.taffy.layout(*self.tmap.get(&id.raw())?).ok()?;
+            let layout = self
+                .taffy
+                .layout(*self.tmap.get(&id.raw())?)
+                .unwrap_or_else(|error| {
+                    panic!("invariant: missing layout for padding on {id:?}: {error}")
+                });
             let scale = self.layout_pixel_scale.unwrap_or(1.0);
             Some(aqua_core::Insets {
                 left: layout.padding.left / scale,
@@ -5196,6 +5220,7 @@ impl UiTree {
         viewport: Size,
         measurer: &dyn TextMeasurer,
     ) -> Result<(), String> {
+        self.shaping_profile = measurer.shaping_profile();
         let drained = self.sink.len();
         self.drain_commands();
         if self.last_viewport == Some(viewport)

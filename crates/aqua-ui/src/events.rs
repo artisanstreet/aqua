@@ -731,9 +731,15 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
                     let Some(command) = tree.editing_conventions().edit_command(event) else {
                         return false;
                     };
-                    let result = tree
-                        .edit_editor(id, |editor| apply_edit(editor, command))
-                        .flatten();
+                    let navigation = match command {
+                        EditCommand::Move {
+                            motion: Motion::Line | Motion::Page,
+                            ..
+                        } => VerticalNavigation::for_node(tree, id),
+                        _ => VerticalNavigation::Logical { page_lines: 1 },
+                    };
+                    let result =
+                        tree.edit_editor(id, |editor| apply_edit(editor, command, navigation));
                     let Some(changed) = result else {
                         return false;
                     };
@@ -759,9 +765,101 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
     }
 }
 
-fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Option<bool> {
+enum VerticalNavigation {
+    Logical {
+        page_lines: usize,
+    },
+    Visual {
+        layout: Box<aqua_text::TextLayout>,
+        page_height: f32,
+    },
+}
+
+impl VerticalNavigation {
+    fn for_node(tree: &UiTree, id: NodeId) -> Self {
+        let Some(viewport) = tree.text_viewport(id) else {
+            return Self::Logical { page_lines: 1 };
+        };
+        let Some(NodeKind::Text(text)) = tree.get(id).map(|record| &record.kind) else {
+            unreachable!("editable keyboard target {id:?} is a text node");
+        };
+        let style = text.effective_text_style_scaled(tree.text_scale());
+        let Some(profile) = &tree.shaping_profile else {
+            let line_height = style.line_height_px.max(style.size_px).max(1.0);
+            return Self::Logical {
+                page_lines: (viewport.h / line_height).floor().max(1.0) as usize,
+            };
+        };
+        let spans = text.shaping_spans_scaled(tree.text_scale());
+        let page_height = viewport.h * profile.scale;
+        if !text.password
+            && let Some(layout) = profile.take_measured_layout(
+                text.text(),
+                &style,
+                &spans,
+                Some(viewport.w),
+                text.multiline(),
+            )
+        {
+            return Self::Visual {
+                layout: Box::new(layout),
+                page_height,
+            };
+        }
+        let mut layout = Box::new(aqua_text::TextLayout::new());
+        layout.set_rounded_line_height(profile.rounded_line_height);
+        layout.set_pixel_wrap(profile.pixel_wrap);
+        if spans.is_empty() {
+            layout.set_text(text.text(), &style);
+        } else {
+            layout.set_spans(spans);
+        }
+        if text.multiline() {
+            layout.set_line_mode(aqua_text::LineMode::Multi);
+            layout.set_wrap(aqua_text::WrapMode::Word);
+            layout.set_max_width(Some(viewport.w));
+        } else {
+            layout.set_line_mode(aqua_text::LineMode::Single);
+            layout.set_wrap(aqua_text::WrapMode::None);
+        }
+        layout.set_scale(profile.scale);
+        layout.set_mask(text.password.then_some('•'));
+        layout.layout(&mut profile.fonts.lock());
+        Self::Visual {
+            layout,
+            page_height,
+        }
+    }
+
+    fn apply(self, editor: &mut aqua_text::TextEditor, page: bool, up: bool, extend: bool) {
+        match self {
+            Self::Logical { page_lines } => {
+                editor.move_lines(up, extend, if page { page_lines } else { 1 })
+            }
+            Self::Visual {
+                layout,
+                page_height,
+            } => {
+                let moved = if page {
+                    editor.move_page(&layout, up, extend, page_height)
+                } else {
+                    editor.move_visual_line(&layout, up, extend)
+                };
+                if !moved {
+                    editor.move_vertical(up, extend);
+                }
+            }
+        }
+    }
+}
+
+fn apply_edit(
+    editor: &mut aqua_text::TextEditor,
+    command: EditCommand,
+    navigation: VerticalNavigation,
+) -> bool {
     let backward = |direction: Direction| direction == Direction::Backward;
-    Some(match command {
+    match command {
         EditCommand::Move {
             motion,
             direction,
@@ -772,13 +870,13 @@ fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Optio
                 (Motion::Character, false) => editor.move_right(extend),
                 (Motion::Word, true) => editor.move_word_left(extend),
                 (Motion::Word, false) => editor.move_word_right(extend),
-                (Motion::Line, up) => editor.move_vertical(up, extend),
+                (Motion::Line, up) => navigation.apply(editor, false, up, extend),
                 (Motion::Paragraph, up) => editor.move_paragraph(!up, extend),
                 (Motion::LineBoundary, start) => editor.move_line_boundary(!start, extend),
                 (Motion::ParagraphBoundary, start) => editor.move_line_boundary(!start, extend),
                 (Motion::Document, true) => editor.move_to_start(extend),
                 (Motion::Document, false) => editor.move_to_end(extend),
-                (Motion::Page, _) => return None,
+                (Motion::Page, up) => navigation.apply(editor, true, up, extend),
             }
             false
         }
@@ -799,7 +897,7 @@ fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Optio
         EditCommand::Yank => editor.yank(),
         EditCommand::Transpose => editor.transpose(),
         EditCommand::OpenLine => editor.open_line(),
-    })
+    }
 }
 
 pub fn activatable_ancestor(tree: &UiTree, mut id: NodeId) -> Option<NodeId> {

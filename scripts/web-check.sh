@@ -12,7 +12,7 @@ if ! rustup target list --installed | grep -qx "$target"; then
   exit 1
 fi
 
-locked=$(cargo metadata --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version' | sort -u)
+locked=$(cargo metadata --locked --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version' | sort -u)
 if ! command -v "$runner" >/dev/null 2>&1; then
   echo "web-check: $runner is not on PATH; cargo install wasm-bindgen-cli --version $locked --locked" >&2
   exit 1
@@ -24,9 +24,15 @@ if [[ "$installed" != "$locked" ]]; then
 fi
 
 echo "== browser build =="
-cargo check -p aqua --features host --target "$target"
-cargo check -p aqua --features host --target "$target" --examples
-cargo check -p aqua-gpu-webgpu --target "$target"
+cargo check --locked -p aqua --features host --target "$target"
+cargo check --locked -p aqua --features host --target "$target" --examples
+cargo check --locked -p aqua-gpu-webgpu --target "$target"
 
 echo "== wasm-bindgen tests ($runner $installed) =="
-cargo test -p aqua --features host --target "$target" --test web
+results=$(mktemp)
+trap 'rm -f "$results"' EXIT
+cargo test --locked -p aqua --features host --target "$target" --test web 2>&1 | tee "$results"
+if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$results"; then
+  echo "web-check: no wasm-bindgen tests passed" >&2
+  exit 1
+fi

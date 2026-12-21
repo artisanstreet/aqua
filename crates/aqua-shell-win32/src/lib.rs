@@ -3,6 +3,7 @@ pub mod dialog_protocol;
 pub mod hooks;
 pub mod icon;
 pub mod input;
+pub mod instance;
 pub mod manipulation;
 pub mod notifications;
 pub mod occlusion;

@@ -14,6 +14,7 @@ raw-window-handle = "0.6"
 rfd = "0.18"
 arboard = "3"
 getrandom = "0.4"
+thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
 windows-core = "0.62.2"

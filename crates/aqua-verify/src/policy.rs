@@ -273,6 +273,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "hooks",
             "icon",
             "input",
+            "instance",
             "manipulation",
             "notifications",
             "occlusion",

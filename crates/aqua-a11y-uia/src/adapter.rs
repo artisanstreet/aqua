@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use accesskit_windows::{Adapter, SubclassingAdapter, HWND, LPARAM, WPARAM};
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate};
+use windows::Win32::UI::Accessibility::UiaReturnRawElementProvider;
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindowVisible, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_EXITMENULOOP, WM_EXITSIZEMOVE,
-    WM_GETOBJECT, WM_KILLFOCUS, WM_SETFOCUS,
+    IsWindowVisible, WM_DESTROY, WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_EXITMENULOOP,
+    WM_EXITSIZEMOVE, WM_GETOBJECT, WM_KILLFOCUS, WM_SETFOCUS,
 };
 
 use aqua_a11y::{A11yBridge, BridgeActionHandler, BridgeActivationHandler, Connection, WakeFn};
@@ -17,39 +18,63 @@ pub enum AttachError {
 }
 
 struct Routed {
+    hwnd: HWND,
     adapter: Adapter,
-    activation: BridgeActivationHandler,
+    bridge: Arc<A11yBridge>,
 }
+
+impl Drop for Routed {
+    fn drop(&mut self) {
+        if self.bridge.connection() == Connection::Connected {
+            unsafe {
+                UiaReturnRawElementProvider(self.hwnd, WPARAM(0), LPARAM(0), None);
+            }
+            self.bridge.deactivate();
+        }
+    }
+}
+
+type Session = RefCell<Option<Routed>>;
 
 enum Backend {
     Subclassed(SubclassingAdapter),
-    Routed(Rc<RefCell<Routed>>),
+    Routed(Rc<Session>),
 }
 
 pub struct UiaRouter {
-    routed: Weak<RefCell<Routed>>,
+    routed: Weak<Session>,
 }
 
 impl UiaRouter {
     pub fn retired(&self) -> bool {
-        self.routed.strong_count() == 0
+        self.routed
+            .upgrade()
+            .is_none_or(|session| session.borrow().is_none())
     }
 
     pub fn handle(&self, message: u32, wparam: usize, lparam: isize) -> Option<isize> {
         let routed = self.routed.upgrade()?;
         match message {
             WM_GETOBJECT => {
-                let mut state = routed.borrow_mut();
-                let state = &mut *state;
-                let result = state.adapter.handle_wm_getobject(
-                    WPARAM(wparam),
-                    LPARAM(lparam),
-                    &mut state.activation,
-                );
+                let result = {
+                    let mut state = routed.borrow_mut();
+                    let state = state.as_mut()?;
+                    let mut activation = BridgeActivationHandler::new(state.bridge.clone());
+                    state.adapter.handle_wm_getobject(
+                        WPARAM(wparam),
+                        LPARAM(lparam),
+                        &mut activation,
+                    )
+                };
                 result.map(|result| {
                     let result: accesskit_windows::LRESULT = result.into();
                     result.0
                 })
+            }
+            WM_DESTROY => {
+                let retired = routed.borrow_mut().take();
+                drop(retired);
+                None
             }
             WM_SETFOCUS | WM_EXITMENULOOP | WM_EXITSIZEMOVE => {
                 Self::focus(&routed, true);
@@ -63,11 +88,11 @@ impl UiaRouter {
         }
     }
 
-    fn focus(routed: &Rc<RefCell<Routed>>, focused: bool) {
+    fn focus(routed: &Session, focused: bool) {
         let events = routed
             .borrow_mut()
-            .adapter
-            .update_window_focus_state(focused);
+            .as_mut()
+            .and_then(|state| state.adapter.update_window_focus_state(focused));
         if let Some(events) = events {
             events.raise();
         }
@@ -105,10 +130,11 @@ impl UiaAdapter {
     pub fn attach_routed(hwnd: isize, waker: WakeFn) -> Result<(Self, UiaRouter), AttachError> {
         let hwnd = Self::checked(hwnd)?;
         let bridge = A11yBridge::new(waker);
-        let routed = Rc::new(RefCell::new(Routed {
+        let routed = Rc::new(RefCell::new(Some(Routed {
+            hwnd,
             adapter: Adapter::new(hwnd, false, BridgeActionHandler::new(bridge.clone())),
-            activation: BridgeActivationHandler::new(bridge.clone()),
-        }));
+            bridge: bridge.clone(),
+        })));
         let router = UiaRouter {
             routed: Rc::downgrade(&routed),
         };
@@ -139,7 +165,10 @@ impl UiaAdapter {
         };
         let events = match &mut self.backend {
             Backend::Subclassed(adapter) => adapter.update_if_active(|| snapshot),
-            Backend::Routed(routed) => routed.borrow_mut().adapter.update_if_active(|| snapshot),
+            Backend::Routed(routed) => routed
+                .borrow_mut()
+                .as_mut()
+                .and_then(|state| state.adapter.update_if_active(|| snapshot)),
         };
         if let Some(events) = events {
             events.raise();

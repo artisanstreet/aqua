@@ -2,7 +2,8 @@ use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::blur::reach;
 use aqua_graph::{
     plan_paint, plan_repaint, BackdropBlur, Extent, FramePlan, Glyph, GlyphRun, Gradient,
-    GradientQuad, GradientStop, Image, PaintCommand, PassKind, PlanLimits, Quad, Repaint, Shadow, ShadowCast,
+    GradientQuad, GradientStop, Image, PaintCommand, PassKind, PlanLimits, Quad, Repaint, Shadow,
+    ShadowCast,
 };
 use aqua_protocol::UploadBatch;
 

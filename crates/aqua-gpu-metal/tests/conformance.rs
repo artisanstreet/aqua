@@ -2,11 +2,12 @@
 
 mod support;
 
-use aqua_gpu_metal::scene::{
-    LoadError, OffscreenBackend, OffscreenOptions, ShaderCompiler, SurfaceFormat,
-};
-use aqua_gpu_ref::conformance::suite::UNSUPPORTED_MARKER;
-use aqua_gpu_ref::conformance::{all_cases, run_suite, Outcome, SuiteConfig, Tolerance};
+#[cfg(target_os = "macos")]
+use aqua_gpu_metal::scene::{LoadError, OffscreenOptions, ShaderCompiler};
+use aqua_gpu_metal::scene::{OffscreenBackend, SurfaceFormat};
+#[cfg(target_os = "macos")]
+use aqua_gpu_ref::conformance::{all_cases, suite::UNSUPPORTED_MARKER};
+use aqua_gpu_ref::conformance::{run_suite, Outcome, SuiteConfig, Tolerance};
 use aqua_gpu_ref::RefBackend;
 
 const EIGHT_BIT: Tolerance = Tolerance {
@@ -87,6 +88,7 @@ fn an_eight_bit_surface_matches_the_reference() {
     check(SurfaceFormat::Bgra8Unorm, EIGHT_BIT);
 }
 
+#[cfg(target_os = "macos")]
 fn shipped(format: SurfaceFormat) -> Option<OffscreenBackend> {
     let backend = support::open_with(OffscreenOptions {
         format,
@@ -103,6 +105,7 @@ fn shipped(format: SurfaceFormat) -> Option<OffscreenBackend> {
     Some(backend)
 }
 
+#[cfg(target_os = "macos")]
 fn run_shipped(mut backend: OffscreenBackend, tolerance: Tolerance) {
     let mut reference = RefBackend::new();
     let config = SuiteConfig {
@@ -139,6 +142,7 @@ fn run_shipped(mut backend: OffscreenBackend, tolerance: Tolerance) {
     support::assert_clean(&backend);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_shipped_float_surface_matches_the_reference_without_the_runtime_compiler() {
     if let Some(backend) = shipped(SurfaceFormat::Rgba16Float) {
@@ -146,6 +150,7 @@ fn a_shipped_float_surface_matches_the_reference_without_the_runtime_compiler() 
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_shipped_eight_bit_surface_matches_the_reference_without_the_runtime_compiler() {
     if let Some(backend) = shipped(SurfaceFormat::Bgra8Unorm) {

@@ -25,6 +25,7 @@ pub struct Texture {
 }
 
 pub struct Transients {
+    pub layers: aqua_graph::LayerCache,
     ceiling: Option<u64>,
     precision: Precision,
     pool: Vec<Texture>,
@@ -81,6 +82,7 @@ fn create(device: &ID3D11Device, shape: Shape) -> Result<Texture, Error> {
 impl Transients {
     pub fn new(ceiling: Option<u64>) -> Self {
         Self {
+            layers: aqua_graph::LayerCache::default(),
             ceiling,
             precision: Precision::Planned,
             pool: Vec::new(),
@@ -106,12 +108,14 @@ impl Transients {
         self.pool.clear();
         self.keys.clear();
         self.index.clear();
+        self.layers = aqua_graph::LayerCache::default();
         freed
     }
 
     fn matches(&self, plan: &FramePlan) -> bool {
         self.keys.len() == plan.textures.len()
             && self.keys.iter().copied().eq(shapes(plan, self.precision))
+            && self.layers.compatible(plan, &self.index)
     }
 
     pub fn ensure(
@@ -130,13 +134,21 @@ impl Transients {
     }
 
     fn reassign(&mut self, device: &ID3D11Device, plan: &FramePlan) -> Result<bool, Error> {
-        let assignment = assign_with(plan, self.precision);
+        let mut assignment = assign_with(plan, self.precision);
         if let Some(ceiling) = self.ceiling.filter(|ceiling| assignment.bytes() > *ceiling) {
             return Err(Error::Budget {
                 needed: assignment.bytes(),
                 ceiling,
             });
         }
+        let available = self.ceiling.unwrap_or(u64::MAX) - assignment.bytes();
+        aqua_graph::LayerCache::separate_slots(
+            plan,
+            &mut assignment.slots,
+            &mut assignment.slot_of,
+            available,
+            Shape::bytes,
+        );
         self.pool
             .iter_mut()
             .for_each(|texture| texture.claimed = false);
@@ -166,6 +178,7 @@ impl Transients {
             .zip(&assignment.slot_of)
             .map(|((id, _), slot)| (*id, slots[*slot]))
             .collect();
+        self.layers.reassign(&self.index);
         Ok(created)
     }
 

@@ -325,6 +325,7 @@ impl GpuBackend for OffscreenBackend {
 
     fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         if !batch.textures.is_empty() {
+            self.gpu.renderer.invalidate_layers(&batch);
             self.gpu.pending.push(batch);
         }
         Ok(())

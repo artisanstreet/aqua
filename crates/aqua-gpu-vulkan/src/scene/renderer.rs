@@ -454,6 +454,12 @@ impl SceneRenderer {
         self.pipelines.serialize()
     }
 
+    pub fn invalidate_layers(&mut self, batch: &aqua_protocol::UploadBatch) {
+        for upload in &batch.textures {
+            self.transients.layers.invalidate(upload.handle);
+        }
+    }
+
     pub fn transient_bytes(&self) -> u64 {
         self.transients.bytes()
     }
@@ -519,9 +525,10 @@ impl SceneRenderer {
             clear_image(frame, &self.shared.dummy);
         }
         let base = frame.stream.push(INSTANCE_ALIGNMENT, &self.scratch.bytes);
+        let layers = self.transients.layers.begin(plan);
         let mut stats = SceneStats {
-            passes: plan.passes.len() as u32,
-            instances: plan.instance_count() as u32,
+            passes: plan.passes.len() as u32 - layers.skipped_passes(),
+            instances: plan.instance_count() as u32 - layers.skipped_instances(),
             upload_bytes: self.scratch.bytes.len() as u64,
             ..SceneStats::default()
         };
@@ -543,6 +550,9 @@ impl SceneRenderer {
             base,
         };
         for (index, pass) in plan.passes.iter().enumerate() {
+            if layers.skips(pass) {
+                continue;
+            }
             let Some(&write) = pass.writes.first() else {
                 continue;
             };
@@ -905,6 +915,7 @@ impl SceneRenderer {
             aqua_protocol::probe::Metric::UploadBytes,
             stats.upload_bytes,
         );
+        self.transients.layers.finish(layers);
         Ok(stats)
     }
 }

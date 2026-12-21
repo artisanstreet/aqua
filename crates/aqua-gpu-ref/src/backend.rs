@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use web_time::Instant;
 
-use aqua_graph::{validate, Extent, FramePlan};
+use aqua_graph::{validate, Extent, FramePlan, LayerCache, TransientId};
 use aqua_protocol::{
     FeatureTier, Features, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError,
     GpuReadback, PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfacePixels,
@@ -25,6 +25,8 @@ pub struct RefBackend {
     capabilities: GpuCapabilities,
     surfaces: HashMap<SurfaceId, Surface>,
     textures: Textures,
+    layers: LayerCache,
+    retained: HashMap<TransientId, Layer>,
     kernels: Kernels,
     next_surface: u32,
 }
@@ -56,6 +58,8 @@ impl RefBackend {
             },
             surfaces: HashMap::new(),
             textures: Textures::default(),
+            layers: LayerCache::default(),
+            retained: HashMap::new(),
             kernels: Kernels::standard(),
             next_surface: 0,
         }
@@ -74,7 +78,13 @@ impl RefBackend {
         Ok(id)
     }
 
+    fn discard_layers(&mut self) {
+        self.layers = LayerCache::default();
+        self.retained.clear();
+    }
+
     pub fn kernels_mut(&mut self) -> &mut Kernels {
+        self.discard_layers();
         &mut self.kernels
     }
 
@@ -124,6 +134,7 @@ impl GpuBackend for RefBackend {
     fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         for upload in batch.textures {
             let handle = upload.handle;
+            self.layers.invalidate(handle);
             match upload.op {
                 TextureOp::Create { extent, format } => self
                     .textures
@@ -154,8 +165,14 @@ impl GpuBackend for RefBackend {
                 surface: surface.extent,
             });
         }
-        surface.pixels = Some(Frame::new(plan, &self.textures, &self.kernels).run()?);
-        Ok(FrameReport::from_plan(plan, started.elapsed()))
+        let layers = self.layers.begin(plan);
+        let frame = Frame::new(plan, &self.textures, &self.kernels);
+        surface.pixels = Some(frame.run_retained(&layers, &mut self.retained)?);
+        let mut report = FrameReport::from_plan(plan, started.elapsed());
+        report.passes -= layers.skipped_passes();
+        report.instances -= layers.skipped_instances();
+        self.layers.finish(layers);
+        Ok(report)
     }
 
     fn present(
@@ -178,6 +195,7 @@ impl GpuBackend for RefBackend {
     }
 
     fn recover(&mut self) -> Result<RecoveryReport, GpuError> {
+        self.discard_layers();
         Ok(RecoveryReport {
             rebuilt_surfaces: 0,
         })
@@ -196,8 +214,11 @@ impl GpuBackend for RefBackend {
     fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
         self.surfaces
             .remove(&surface)
-            .map(|_| ())
-            .ok_or(GpuError::UnknownSurface(surface))
+            .ok_or(GpuError::UnknownSurface(surface))?;
+        if self.surfaces.is_empty() {
+            self.discard_layers();
+        }
+        Ok(())
     }
 }
 

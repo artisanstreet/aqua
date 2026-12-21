@@ -915,10 +915,15 @@ impl WindowBackend {
             )));
         }
         if self.gpu.device.is_lost() {
-            let adapter = self.gpu.device.info().name.clone();
-            if self.losses.record(&adapter, Instant::now()) == Verdict::Exclude {
+            let info = self.gpu.device.info();
+            if self
+                .losses
+                .record(info.adapter_id, &info.name, Instant::now())
+                == Verdict::Exclude
+            {
                 eprintln!(
-                    "aqua: Vulkan adapter {adapter} was lost {REPEATED_LOSSES} times within {}s; recovering without it",
+                    "aqua: Vulkan adapter {} was lost {REPEATED_LOSSES} times within {}s; recovering without it",
+                    info.name,
                     LOSS_SPAN.as_secs()
                 );
             }
@@ -929,7 +934,7 @@ impl WindowBackend {
             Ok(device) => device,
             Err(crate::hal::Error::NoAdapter { found, .. }) if !excluded.is_empty() => {
                 self.recovery = Recovery::Exhausted {
-                    lost: excluded.to_vec(),
+                    lost: excluded.iter().map(|lost| lost.name.clone()).collect(),
                 };
                 return Err(GpuError::DeviceFailure(format!(
                     "no Vulkan adapter is left to recover on: {found}"

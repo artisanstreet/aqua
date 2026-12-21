@@ -1,4 +1,4 @@
-use aqua_core::{NodeId, Point, ScrollSource};
+use aqua_core::{NodeId, Phase, Point, ScrollPhase, ScrollSource};
 
 use crate::tree::UiTree;
 
@@ -38,7 +38,7 @@ impl ScrollPhysics {
             true => Overscroll::Elastic,
             false => Overscroll::Clamp,
         };
-        let momentum = match cfg!(any(target_os = "ios", target_os = "linux")) {
+        let momentum = match cfg!(target_os = "linux") {
             true => Momentum::Synthesized,
             false => Momentum::System,
         };
@@ -58,6 +58,19 @@ pub enum ScrollGesture {
         source: ScrollSource,
         last: f64,
         velocity: Point,
+    },
+    Contact {
+        node: NodeId,
+        last: f64,
+        velocity: Point,
+    },
+    Released {
+        node: NodeId,
+        last: f64,
+        velocity: Point,
+    },
+    Momentum {
+        node: NodeId,
     },
     Lifted {
         node: NodeId,
@@ -80,7 +93,9 @@ impl ScrollGesture {
     #[must_use]
     pub fn latched(self, now: f64) -> Option<NodeId> {
         match self {
+            Self::Contact { node, .. } | Self::Momentum { node } => Some(node),
             Self::Touching { node, last, .. }
+            | Self::Released { node, last, .. }
             | Self::Lifted { node, last }
             | Self::Coasting { node, last, .. }
                 if now - last <= LATCH_SECS && now >= last =>
@@ -109,16 +124,26 @@ impl ScrollGesture {
 
     #[must_use]
     pub fn record(self, node: NodeId, source: ScrollSource, now: f64, delta: Point) -> Self {
-        let velocity = match self {
+        let prior = match self {
             Self::Touching {
-                node: latched,
-                source: previous,
+                node,
+                source,
                 last,
                 velocity,
-            } if latched == node
-                && previous == source
-                && now > last
-                && now - last <= SAMPLE_SECS =>
+            } => Some((node, source, last, velocity)),
+            Self::Contact {
+                node,
+                last,
+                velocity,
+            } => Some((node, ScrollSource::Fingers, last, velocity)),
+            _ => None,
+        };
+        let velocity = match prior {
+            Some((latched, previous, last, velocity))
+                if latched == node
+                    && previous == source
+                    && now > last
+                    && now - last <= SAMPLE_SECS =>
             {
                 let elapsed = (now - last) as f32;
                 let sample = Point::new(delta.x / elapsed, delta.y / elapsed);
@@ -137,9 +162,56 @@ impl ScrollGesture {
         }
     }
 
+    fn phased(self, phase: ScrollPhase, now: f64, physics: ScrollPhysics) -> Self {
+        match phase {
+            ScrollPhase::NotReported => self,
+            ScrollPhase::Contact(Phase::Began | Phase::Changed) => match self {
+                Self::Touching {
+                    node,
+                    source: ScrollSource::Fingers,
+                    last,
+                    velocity,
+                } => Self::Contact {
+                    node,
+                    last,
+                    velocity,
+                },
+                other => other,
+            },
+            ScrollPhase::Contact(Phase::Ended) => match self {
+                Self::Contact {
+                    node,
+                    last,
+                    velocity,
+                }
+                | Self::Touching {
+                    node,
+                    source: ScrollSource::Fingers,
+                    last,
+                    velocity,
+                } if physics.momentum == Momentum::Synthesized && now - last <= SAMPLE_SECS => {
+                    Self::Released {
+                        node,
+                        last: now,
+                        velocity,
+                    }
+                }
+                other => other
+                    .latched(now)
+                    .map_or(Self::Idle, |node| Self::Lifted { node, last: now }),
+            },
+            ScrollPhase::Momentum(Phase::Began | Phase::Changed) => self
+                .latched(now)
+                .map_or(Self::Idle, |node| Self::Momentum { node }),
+            ScrollPhase::Contact(Phase::Cancelled)
+            | ScrollPhase::Momentum(Phase::Ended | Phase::Cancelled) => Self::Idle,
+        }
+    }
+
     #[must_use]
     pub fn lift_deadline(self, physics: ScrollPhysics) -> Option<f64> {
         match (self, physics.momentum) {
+            (Self::Released { last, .. }, Momentum::Synthesized) => Some(last),
             (
                 Self::Touching {
                     source: ScrollSource::Fingers,
@@ -157,12 +229,17 @@ impl ScrollGesture {
         let Some(deadline) = self.lift_deadline(physics) else {
             return (self, None);
         };
-        let Self::Touching {
+        let (Self::Touching {
             node,
             last,
             velocity,
             ..
-        } = self
+        }
+        | Self::Released {
+            node,
+            last,
+            velocity,
+        }) = self
         else {
             unreachable!("lift deadline exists only while fingers are touching");
         };
@@ -198,6 +275,27 @@ pub fn band(displacement: f32, excess: f32, extent: f32) -> f32 {
 }
 
 impl UiTree {
+    pub(crate) fn with_scroll_phase(
+        &mut self,
+        phase: ScrollPhase,
+        apply: impl FnOnce(&mut Self) -> bool,
+    ) -> bool {
+        if phase == ScrollPhase::Contact(Phase::Began)
+            || matches!(phase, ScrollPhase::NotReported)
+                && matches!(
+                    self.scroll_gesture,
+                    ScrollGesture::Contact { .. } | ScrollGesture::Momentum { .. }
+                )
+        {
+            self.scroll_gesture = ScrollGesture::Idle;
+        }
+        let consumed = apply(self);
+        self.scroll_gesture =
+            self.scroll_gesture
+                .phased(phase, self.control_clock(), self.scroll_physics);
+        consumed
+    }
+
     pub fn set_scroll_physics(&mut self, physics: ScrollPhysics) {
         self.scroll_physics = physics;
     }

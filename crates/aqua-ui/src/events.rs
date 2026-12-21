@@ -260,13 +260,15 @@ fn scroll_by(tree: &mut UiTree, node: NodeId, requested: Point, source: ScrollSo
     );
     let after = tree.scroll_offset(node).unwrap_or(before);
     tree.note_scroll(node, source, requested);
-    tree.queue_overscroll(
-        node,
-        Point::new(
-            requested.x - (after.x - before.x),
-            requested.y - (after.y - before.y),
-        ),
-    );
+    if source != ScrollSource::Wheel {
+        tree.queue_overscroll(
+            node,
+            Point::new(
+                requested.x - (after.x - before.x),
+                requested.y - (after.y - before.y),
+            ),
+        );
+    }
     moved
 }
 
@@ -277,6 +279,9 @@ pub fn dispatch_scroll(
     source: ScrollSource,
 ) -> bool {
     let requested = delta.logical();
+    if delta.is_zero() {
+        return tree.latched_scroller().is_some();
+    }
     if let Some(node) = tree.latched_scroller() {
         scroll_by(tree, node, requested, source);
         return true;
@@ -311,7 +316,10 @@ pub fn dispatch_scroll(
         target = tree.get(id).and_then(|r| r.parent);
     }
     match elastic {
-        Some(node) if tree.scroll_physics().overscroll == Overscroll::Elastic => {
+        Some(node)
+            if source != ScrollSource::Wheel
+                && tree.scroll_physics().overscroll == Overscroll::Elastic =>
+        {
             scroll_by(tree, node, requested, source);
             true
         }
@@ -1018,12 +1026,16 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             true
         }
         InputEvent::Focused(false) => {
+            tree.scroll_gesture = crate::scroll_gesture::ScrollGesture::Idle;
             tree.clear_presses();
             false
         }
         InputEvent::Scroll {
-            at, delta, source, ..
-        } => dispatch_scroll(tree, *at, *delta, *source),
+            at,
+            delta,
+            source,
+            phase,
+        } => tree.with_scroll_phase(*phase, |tree| dispatch_scroll(tree, *at, *delta, *source)),
         InputEvent::KeyDown(k) => dispatch_key(tree, k),
         InputEvent::KeyUp(key) => {
             let pending = tree.pending_keyboard_activation.take();

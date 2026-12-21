@@ -1,4 +1,4 @@
-use aqua_core::{InputEvent, NodeId, Point, ScrollDelta, ScrollSource, Size};
+use aqua_core::{InputEvent, NodeId, Phase, Point, ScrollDelta, ScrollPhase, ScrollSource, Size};
 use aqua_ui::binding::View;
 use aqua_ui::element::{Container, Scroll};
 use aqua_ui::layout::NaiveMeasurer;
@@ -147,16 +147,61 @@ fn nested() -> (UiTree, View, aqua_reactive::Runtime, NodeId, NodeId) {
 }
 
 fn scroll(tree: &mut UiTree, now: f64, y: f32) {
+    phased(tree, now, y, ScrollPhase::NotReported);
+}
+
+fn phased(tree: &mut UiTree, now: f64, y: f32, phase: ScrollPhase) {
     tree.advance_control_clock(now);
     aqua_ui::events::dispatch_input(
         tree,
         &InputEvent::Scroll {
             at: Point::new(50.0, 50.0),
             delta: ScrollDelta::Pixels { x: 0.0, y },
-            phase: aqua_core::ScrollPhase::NotReported,
-            source: aqua_core::ScrollSource::Wheel,
+            phase,
+            source: ScrollSource::Fingers,
         },
     );
+}
+
+#[test]
+fn reported_contact_stays_on_the_inner_scroller_until_a_new_swipe_begins() {
+    let (mut tree, _view, _runtime, outer, inner) = nested();
+    tree.set_scroll_physics(SYNTHESIZED);
+    phased(&mut tree, 1.0, 140.0, ScrollPhase::Contact(Phase::Began));
+    phased(&mut tree, 1.01, 60.0, ScrollPhase::Contact(Phase::Changed));
+    phased(&mut tree, 2.0, 10.0, ScrollPhase::Contact(Phase::Changed));
+    assert_eq!(tree.scroll_offset(inner).unwrap().y, 200.0);
+    assert_eq!(tree.scroll_offset(outer).unwrap().y, 0.0);
+    phased(&mut tree, 2.01, 0.0, ScrollPhase::Contact(Phase::Cancelled));
+    assert!(tree.scroll_lift_deadline().is_none());
+    assert!(tree.latched_scroller().is_none());
+    phased(&mut tree, 2.02, 20.0, ScrollPhase::Contact(Phase::Began));
+    assert_eq!(tree.scroll_offset(outer).unwrap().y, 20.0);
+    phased(&mut tree, 2.03, 0.0, ScrollPhase::Contact(Phase::Ended));
+    phased(&mut tree, 2.04, -10.0, ScrollPhase::Contact(Phase::Began));
+    assert_eq!(tree.scroll_offset(inner).unwrap().y, 190.0);
+}
+
+#[test]
+fn a_pixel_wheel_does_not_stretch_an_elastic_scroller() {
+    let (mut tree, _view, _runtime, _outer, inner) = nested();
+    tree.set_scroll_physics(ScrollPhysics {
+        overscroll: Overscroll::Elastic,
+        momentum: Momentum::System,
+    });
+    for y in [5.0, -30.0] {
+        aqua_ui::events::dispatch_input(
+            &mut tree,
+            &InputEvent::Scroll {
+                at: Point::new(50.0, 50.0),
+                delta: ScrollDelta::Pixels { x: 0.0, y },
+                phase: ScrollPhase::NotReported,
+                source: ScrollSource::Wheel,
+            },
+        );
+    }
+    assert_eq!(tree.scroll_offset(inner).unwrap().y, 0.0);
+    assert!(tree.take_overscroll().is_empty());
 }
 
 #[test]

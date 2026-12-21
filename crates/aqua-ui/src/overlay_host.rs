@@ -734,8 +734,13 @@ impl OverlayHost {
             InputEvent::PointerDown(..) => events::dispatch_default(tree, event),
             InputEvent::KeyDown(key) => self.route_key(tree, key).1,
             InputEvent::Scroll {
-                at, delta, source, ..
-            } => self.handle_scroll(tree, *at, *delta, *source),
+                at,
+                delta,
+                source,
+                phase,
+            } => tree.with_scroll_phase(*phase, |tree| {
+                self.handle_scroll(tree, *at, *delta, *source)
+            }),
             InputEvent::TextInput { .. }
             | InputEvent::Ime(_)
             | InputEvent::ImeReplace { .. }

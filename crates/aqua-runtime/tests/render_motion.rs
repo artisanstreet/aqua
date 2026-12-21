@@ -1,4 +1,6 @@
-use aqua_core::{DisplayItem, InputEvent, NodeId, Point, ScrollDelta, ScrollSource};
+use aqua_core::{
+    DisplayItem, InputEvent, NodeId, Phase, Point, ScrollDelta, ScrollPhase, ScrollSource,
+};
 use aqua_motion::{Easing, MotionKind, MotionValue, Property};
 use aqua_protocol::{Instant, Machine, RenderCommand, RenderInput, RuntimeInput, RuntimeOutput};
 use aqua_runtime::{PopupOptions, RenderSide, Runtime};
@@ -630,11 +632,15 @@ fn swipe(rig: &mut Rig, secs: f64, y: f32, source: ScrollSource) {
 }
 
 fn pixels(rig: &mut Rig, secs: f64, x: f32, y: f32) {
+    phased_pixels(rig, secs, x, y, ScrollPhase::NotReported);
+}
+
+fn phased_pixels(rig: &mut Rig, secs: f64, x: f32, y: f32, phase: ScrollPhase) {
     support::tick(&mut rig.runtime, secs);
     rig.runtime.step(support_input(InputEvent::Scroll {
         at: Point::new(20.0, 20.0),
         delta: ScrollDelta::Pixels { x, y },
-        phase: aqua_core::ScrollPhase::NotReported,
+        phase,
         source: ScrollSource::Fingers,
     }));
 }
@@ -740,6 +746,52 @@ fn flung() -> (Rig, f32) {
     assert!((lifted - 72.0).abs() < 1e-3);
     rig.app_frame(1.2);
     (rig, lifted)
+}
+
+#[test]
+fn a_reported_touchpad_contact_waits_for_release_before_coasting() {
+    use aqua_ui::scroll_gesture::{Momentum, Overscroll};
+    let mut rig = Rig::new(scroller());
+    rig.runtime
+        .tree_mut()
+        .set_scroll_physics(physics(Overscroll::Clamp, Momentum::Synthesized));
+    rig.app_frame(0.0);
+    let contact = ScrollPhase::Contact;
+    phased_pixels(&mut rig, 1.0, 0.0, 12.0, contact(Phase::Began));
+    phased_pixels(&mut rig, 1.01, 0.0, 12.0, contact(Phase::Changed));
+    rig.app_frame(1.5);
+    assert_eq!(offset(&rig), 24.0);
+    phased_pixels(&mut rig, 1.51, 0.0, 12.0, contact(Phase::Changed));
+    phased_pixels(&mut rig, 1.52, 0.0, 12.0, contact(Phase::Changed));
+    phased_pixels(&mut rig, 1.53, 0.0, 0.0, contact(Phase::Ended));
+    rig.app_frame(1.54);
+    assert!(offset(&rig) > 200.0);
+    assert!(content_shift(&rig).y > 100.0);
+}
+
+#[test]
+fn platform_momentum_never_starts_a_second_coast() {
+    use aqua_ui::scroll_gesture::{Momentum, Overscroll};
+    let mut rig = Rig::new(scroller());
+    rig.runtime
+        .tree_mut()
+        .set_scroll_physics(physics(Overscroll::Clamp, Momentum::Synthesized));
+    rig.app_frame(0.0);
+    for (time, delta, phase) in [
+        (1.0, 12.0, ScrollPhase::Contact(Phase::Began)),
+        (1.01, 12.0, ScrollPhase::Contact(Phase::Changed)),
+        (1.02, 0.0, ScrollPhase::Contact(Phase::Ended)),
+        (1.02, 0.0, ScrollPhase::Momentum(Phase::Began)),
+        (1.03, 10.0, ScrollPhase::Momentum(Phase::Changed)),
+        (1.04, 8.0, ScrollPhase::Momentum(Phase::Changed)),
+        (1.05, 6.0, ScrollPhase::Momentum(Phase::Ended)),
+    ] {
+        phased_pixels(&mut rig, time, 0.0, delta, phase);
+    }
+    rig.app_frame(1.5);
+    assert_eq!(offset(&rig), 48.0);
+    assert_eq!(content_shift(&rig), Point::ZERO);
+    assert!(rig.runtime.tree().latched_scroller().is_none());
 }
 
 #[test]

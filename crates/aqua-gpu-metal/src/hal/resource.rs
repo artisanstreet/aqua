@@ -143,7 +143,7 @@ impl Buffer {
         };
     }
 
-    pub fn slice_mut(&self, offset: u64, length: usize) -> &mut [u8] {
+    pub fn slice_mut(&mut self, offset: u64, length: usize) -> &mut [u8] {
         assert!(
             offset + length as u64 <= self.capacity,
             "invariant: {length} bytes at {offset} exceed a buffer of {} bytes",

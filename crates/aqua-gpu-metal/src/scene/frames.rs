@@ -268,7 +268,7 @@ impl Frame<'_> {
         let ring = self
             .slot
             .ring
-            .as_ref()
+            .as_mut()
             .expect("invariant: a frame always holds its ring");
         let dest = ring.slice_mut(offset, count * stride);
         let mut written = 0usize;

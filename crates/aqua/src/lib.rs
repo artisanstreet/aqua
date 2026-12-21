@@ -201,7 +201,7 @@ pub mod platform {
     pub use crate::native::platform::shell::menu;
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     #[cfg(target_os = "ios")]
-    pub use crate::native::platform::shell::{device, drag_out, passkeys, web_sign_in};
+    pub use crate::native::platform::shell::{device, drag_out, passkeys, push, web_sign_in};
     #[cfg(target_os = "linux")]
     pub use crate::native::platform::shell::{drag_out, instance};
     pub use crate::services::{

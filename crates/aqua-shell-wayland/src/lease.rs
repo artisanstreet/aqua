@@ -176,7 +176,7 @@ impl SurfaceLease {
         let mut frames = locked(&self.frames);
         let qh = frames.queue.handle();
         frames.buffers.attach(&self.core, &qh, size, pixels)?;
-        self.prepare(&mut frames, size);
+        self.prepare(&mut frames, size, size);
         for &[x, y, width, height] in damage {
             self.core.surface.damage_buffer(x, y, width, height);
         }
@@ -197,7 +197,7 @@ impl SurfaceLease {
     }
 
     pub fn before_present(&self, buffer: (u32, u32)) -> SurfaceGeometry {
-        self.prepare(&mut locked(&self.frames), buffer)
+        self.before_cropped_present(buffer, buffer)
     }
 
     pub fn crops(&self) -> bool {
@@ -209,17 +209,21 @@ impl SurfaceLease {
         buffer: (u32, u32),
         content: (u32, u32),
     ) -> SurfaceGeometry {
-        let geometry = self.before_present(content);
+        self.prepare(&mut locked(&self.frames), buffer, content)
+    }
+
+    fn prepare(
+        &self,
+        frames: &mut Frames,
+        buffer: (u32, u32),
+        content: (u32, u32),
+    ) -> SurfaceGeometry {
         if let Some(viewport) = &self.core.viewport {
             match buffer == content {
                 true => viewport.set_source(-1.0, -1.0, -1.0, -1.0),
                 false => viewport.set_source(0.0, 0.0, f64::from(content.0), f64::from(content.1)),
             }
         }
-        geometry
-    }
-
-    fn prepare(&self, frames: &mut Frames, buffer: (u32, u32)) -> SurfaceGeometry {
         let qh = frames.queue.handle();
         let sequence = frames.events.next;
         frames.events.next += 1;
@@ -228,7 +232,7 @@ impl SurfaceLease {
         if let Some(presentation) = &self.core.presentation {
             presentation.feedback(&self.core.surface, &qh, ());
         }
-        self.core.apply_geometry(buffer)
+        self.core.apply_geometry(content)
     }
 
     pub fn take_presented(&self) -> Vec<Presented> {

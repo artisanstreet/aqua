@@ -6,8 +6,8 @@ use aqua_protocol::{ImeBackend, ImeCommand, ImeDocument, ImeEvent, ImeTraits};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 use std::rc::Rc;
-use windows::core::{Error, Interface, BOOL};
-use windows::Win32::Foundation::{E_POINTER, HWND, RPC_E_CHANGED_MODE};
+use windows::core::{Error, Interface, BOOL, HRESULT};
+use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
@@ -15,7 +15,8 @@ use windows::Win32::UI::TextServices::{
     CLSID_TF_ThreadMgr, ITextStoreACP, ITfCompartmentMgr, ITfContext,
     ITfContextOwnerCompositionServices, ITfDocumentMgr, ITfFnReconversion, ITfThreadMgr,
     GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_SYSTEM_FUNCTIONPROVIDER, TF_DEFAULT_SELECTION,
-    TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_E_NOCONVERSION, TF_E_NOINTERFACE, TF_E_NOPROVIDER,
+    TF_E_NOSELECTION, TF_E_NOSERVICE, TF_SELECTION,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,14 @@ impl std::error::Error for TsfError {}
 
 fn win32(call: &'static str) -> impl Fn(Error) -> TsfError {
     move |error| TsfError::Win32(call, error.code().0)
+}
+
+fn reconversion_failure(call: &'static str, code: HRESULT) -> TsfError {
+    match code {
+        E_NOTIMPL | E_NOINTERFACE | TF_E_NOCONVERSION | TF_E_NOINTERFACE | TF_E_NOPROVIDER
+        | TF_E_NOSERVICE | TF_E_NOSELECTION => TsfError::NotReconvertible,
+        _ => TsfError::Win32(call, code.0),
+    }
 }
 
 struct Active {
@@ -220,16 +229,19 @@ impl Active {
     }
 
     fn reconvert(&self) -> Result<(), TsfError> {
+        if self.shared.model.borrow().traits().purpose == TextPurpose::Password {
+            return Err(TsfError::NotReconvertible);
+        }
         let provider = unsafe {
             self.thread_mgr
                 .GetFunctionProvider(&GUID_SYSTEM_FUNCTIONPROVIDER)
         }
-        .map_err(win32("GetFunctionProvider"))?;
+        .map_err(|error| reconversion_failure("GetFunctionProvider", error.code()))?;
         let function: ITfFnReconversion = unsafe {
             provider.GetFunction(&windows::core::GUID::zeroed(), &ITfFnReconversion::IID)
         }
         .and_then(|unknown| unknown.cast())
-        .map_err(win32("GetFunction(Reconversion)"))?;
+        .map_err(|error| reconversion_failure("GetFunction(Reconversion)", error.code()))?;
         let outcome = Rc::new(Cell::new(Err(TsfError::NotReconvertible)));
         let context = self.context.clone();
         let slot = outcome.clone();
@@ -256,9 +268,9 @@ impl Active {
             self.context
                 .RequestEditSession(self.client_id, &session, TF_ES_READWRITE | TF_ES_SYNC)
         }
-        .map_err(win32("RequestEditSession"))?;
+        .map_err(|error| reconversion_failure("RequestEditSession", error.code()))?;
         if hr.is_err() {
-            return Err(TsfError::Win32("RequestEditSession", hr.0));
+            return Err(reconversion_failure("RequestEditSession", hr));
         }
         outcome.replace(Err(TsfError::NotReconvertible))
     }

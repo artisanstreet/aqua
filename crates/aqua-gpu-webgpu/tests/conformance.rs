@@ -299,3 +299,110 @@ async fn suite(blending: Blending, target: Target) {
     );
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[wasm_bindgen_test]
+async fn same_sized_layers_keep_their_own_pixels_until_the_shader_changes() {
+    let mut gpu = WebGpu::with_blending(canvas(), Blending::SingleSource)
+        .await
+        .expect("browser WebGPU");
+    let mut plan = custom_pass_over_drawn_content().plan;
+    let surface = gpu
+        .create_surface(SurfaceTarget::Offscreen(plan.extent))
+        .unwrap();
+    let inputs = FrameInputs::new(surface);
+    let cold = gpu.execute(&plan, &inputs).unwrap();
+    let first = gpu.read_pixels(surface).await.unwrap();
+    for _ in 0..3 {
+        let warm = gpu.execute(&plan, &inputs).unwrap();
+        assert_eq!(warm.passes, 1);
+        assert!(warm.instances < cold.instances);
+        assert_eq!(gpu.read_pixels(surface).await.unwrap(), first);
+    }
+    let shader = plan
+        .passes
+        .iter_mut()
+        .find_map(|pass| match &mut pass.kind {
+            PassKind::Custom(spec) => Some(spec),
+            _ => None,
+        })
+        .unwrap();
+    shader.params[0] = 0.0;
+    let changed = gpu.execute(&plan, &inputs).unwrap();
+    assert!(changed.passes > 1 && changed.passes < cold.passes);
+    let second = gpu.read_pixels(surface).await.unwrap();
+    assert_ne!(second, first);
+    gpu.release_idle();
+    let reset = gpu.execute(&plan, &inputs).unwrap();
+    assert_eq!(reset.passes, cold.passes);
+    assert_eq!(gpu.read_pixels(surface).await.unwrap(), second);
+}
+
+#[wasm_bindgen_test]
+async fn uploads_refresh_nested_layers_even_when_the_display_list_is_unchanged() {
+    use aqua_gpu_ref::conformance::assets::{standard_uploads, PHOTO, PHOTO_EXTENT};
+    use aqua_graph::{plan_paint, ColorMatrix, Image, PaintCommand};
+    use aqua_protocol::{TextureOp, TextureRegion, TextureUpload};
+
+    let mut gpu = WebGpu::with_blending(canvas(), Blending::SingleSource)
+        .await
+        .expect("browser WebGPU");
+    gpu.upload(standard_uploads()).unwrap();
+    let extent = Extent::new(72, 48);
+    let bounds = extent.bounds();
+    let plan = plan_paint(
+        extent,
+        Oklch::BLACK,
+        &[
+            PaintCommand::PushOpacity(0.8),
+            PaintCommand::PushRoundedClip {
+                rect: bounds,
+                radius: 8.0,
+            },
+            PaintCommand::PushColorMatrix {
+                bounds,
+                matrix: ColorMatrix::saturation(0.45),
+            },
+            PaintCommand::Image(Image {
+                source: PHOTO,
+                bounds,
+                texels: PHOTO_EXTENT.bounds(),
+                radius: 0.0,
+            }),
+            PaintCommand::PopColorMatrix,
+            PaintCommand::PopClip,
+            PaintCommand::PopOpacity,
+        ],
+    )
+    .unwrap();
+    let surface = gpu
+        .create_surface(SurfaceTarget::Offscreen(extent))
+        .unwrap();
+    let inputs = FrameInputs::new(surface);
+    let cold = gpu.execute(&plan, &inputs).unwrap();
+    let original = gpu.read_pixels(surface).await.unwrap();
+    let warm = gpu.execute(&plan, &inputs).unwrap();
+    assert_eq!(warm.passes, 1);
+    assert!(cold.passes > warm.passes);
+    assert_eq!(gpu.read_pixels(surface).await.unwrap(), original);
+    gpu.upload(UploadBatch {
+        textures: vec![TextureUpload {
+            handle: PHOTO,
+            op: TextureOp::Write {
+                region: TextureRegion {
+                    x: 0,
+                    y: 0,
+                    extent: PHOTO_EXTENT,
+                },
+                data: vec![255; PHOTO_EXTENT.texels() as usize * 4],
+            },
+        }],
+    })
+    .unwrap();
+    let changed = gpu.execute(&plan, &inputs).unwrap();
+    assert_eq!(changed.passes, cold.passes);
+    let updated = gpu.read_pixels(surface).await.unwrap();
+    assert_ne!(updated, original);
+    gpu.release_idle();
+    gpu.execute(&plan, &inputs).unwrap();
+    assert_eq!(gpu.read_pixels(surface).await.unwrap(), updated);
+}

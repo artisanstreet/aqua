@@ -3,6 +3,7 @@ pub mod cursor;
 pub mod display;
 pub mod drag_out;
 pub mod drop;
+pub mod edit;
 pub mod held;
 pub mod keys;
 pub mod pen;

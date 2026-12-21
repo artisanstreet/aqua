@@ -128,9 +128,13 @@ pub(crate) fn tap(id: WindowId, key: NamedKey) {
 }
 
 pub(crate) fn shortcut(id: WindowId, letter: char) {
+    chord(id, letter, Modifiers::LOGO);
+}
+
+pub(crate) fn chord(id: WindowId, letter: char, modifiers: Modifiers) {
     let event = KeyEvent {
         key: Key::Char(letter),
-        modifiers: Modifiers::LOGO,
+        modifiers,
         repeat: false,
     };
     input(id, InputEvent::KeyDown(event));

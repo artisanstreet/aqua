@@ -1,10 +1,11 @@
 use crate::event::ShellEvent;
-use crate::instance::SecondLaunch;
+use crate::instance::{SecondLaunch, MAX_LAUNCH_UNITS};
 use crate::window::wide;
 use aqua_protocol::WindowId;
 use aqua_shell::AppId;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStrExt;
+use std::rc::Rc;
 use windows::core::{Owned, PCWSTR};
 use windows::Win32::Foundation::{
     GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM,
@@ -58,23 +59,27 @@ pub enum Claim {
 
 pub struct FirstInstance {
     receiver: HWND,
-    handler: *mut LaunchHandler,
+    handler: *const LaunchHandler,
     _ready: Owned<HANDLE>,
     _claim: Owned<HANDLE>,
 }
 
 impl Drop for FirstInstance {
     fn drop(&mut self) {
+        unsafe { SetWindowLongPtrW(self.receiver, GWLP_USERDATA, 0) };
         if let Err(error) = unsafe { DestroyWindow(self.receiver) } {
             eprintln!("aqua: the launch receiver could not be closed: {error}");
         }
-        drop(unsafe { Box::from_raw(self.handler) });
+        drop(unsafe { Rc::from_raw(self.handler) });
     }
 }
 
 unsafe fn read_launch(data: *const COPYDATASTRUCT) -> Option<SecondLaunch> {
     let data = unsafe { data.as_ref() }?;
-    let sound = data.dwData == LAUNCH && !data.lpData.is_null() && data.cbData % 2 == 0;
+    let sound = data.dwData == LAUNCH
+        && !data.lpData.is_null()
+        && data.cbData % 2 == 0
+        && (data.cbData as usize / 2) <= MAX_LAUNCH_UNITS;
     sound.then_some(())?;
     let bytes =
         unsafe { std::slice::from_raw_parts(data.lpData.cast::<u8>(), data.cbData as usize) };
@@ -96,16 +101,19 @@ unsafe extern "system" fn receive(
     if message != WM_COPYDATA {
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
-    let handler =
-        unsafe { (GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const LaunchHandler).as_ref() };
-    let launch = unsafe { read_launch(lparam.0 as *const COPYDATASTRUCT) };
-    match (handler, launch) {
-        (Some(handler), Some(launch)) => {
-            handler(launch);
-            LRESULT(1)
-        }
-        _ => LRESULT(0),
+    let handler = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const LaunchHandler;
+    if handler.is_null() {
+        return LRESULT(0);
     }
+    let Some(launch) = (unsafe { read_launch(lparam.0 as *const COPYDATASTRUCT) }) else {
+        return LRESULT(0);
+    };
+    let handler = unsafe {
+        Rc::increment_strong_count(handler);
+        Rc::from_raw(handler)
+    };
+    handler(launch);
+    LRESULT(1)
 }
 
 fn create_receiver(app_id: &AppId) -> windows::core::Result<HWND> {
@@ -226,7 +234,7 @@ pub fn claim(
         };
     }
     let receiver = create_receiver(app_id).map_err(native("CreateWindowExW"))?;
-    let handler = Box::into_raw(Box::new(on_launch));
+    let handler = Rc::into_raw(Rc::new(on_launch));
     unsafe { SetWindowLongPtrW(receiver, GWLP_USERDATA, handler as isize) };
     let first = FirstInstance {
         receiver,

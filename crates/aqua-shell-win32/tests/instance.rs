@@ -169,6 +169,43 @@ mod native {
     }
 
     #[test]
+    fn forwarding_can_release_the_claim_without_dropping_the_running_callback() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+
+        let app = AppId::new(format!(
+            "com.artisanstreet.ReleaseTest{}",
+            std::process::id()
+        ))
+        .expect("app id");
+        let owner = Rc::new(RefCell::new(None));
+        let released = Rc::downgrade(&owner);
+        let callback_state = Rc::new(());
+        let observed = Rc::downgrade(&callback_state);
+        let alive_after_release = Rc::new(Cell::new(false));
+        let result = alive_after_release.clone();
+        let first = claim(
+            &app,
+            [],
+            Box::new(move |_| {
+                let running = Rc::downgrade(&callback_state);
+                let result = result.clone();
+                released.upgrade().expect("owner").take();
+                result.set(running.upgrade().is_some());
+            }),
+        )
+        .expect("first claim");
+        *owner.borrow_mut() = Some(first);
+        assert!(matches!(claim(&app, [], Box::new(|_| {})), Ok(Claim::Done)));
+        assert!(alive_after_release.get());
+        assert!(observed.upgrade().is_none());
+        assert!(matches!(
+            claim(&app, [], Box::new(|_| {})),
+            Ok(Claim::First(_))
+        ));
+    }
+
+    #[test]
     fn a_registered_scheme_is_only_removed_by_the_program_it_opens() {
         let scheme =
             UrlScheme::new(format!("aqua-scheme-test-{}", std::process::id())).expect("scheme");

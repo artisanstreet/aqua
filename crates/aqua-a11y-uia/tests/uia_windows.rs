@@ -256,6 +256,97 @@ fn uia_provider_navigates_a_virtual_table_by_logical_coordinates_and_headers() {
     }
 }
 
+#[test]
+fn uia_provider_scrolls_in_percentages_pages_and_small_steps_without_moving_the_other_axis() {
+    use windows::Win32::UI::Accessibility::{
+        IScrollProvider, ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement,
+        ScrollAmount_NoAmount, ScrollAmount_SmallIncrement, UIA_ScrollPatternId,
+        UIA_ScrollPatternNoScroll,
+    };
+    let mut region = item(0, Role::ScrollRegion, "Messages", vec![]);
+    region.semantic.scroll = Some(aqua_core::ScrollSemantics {
+        x: 60.0,
+        y: 18.0,
+        x_max: 120.0,
+        y_max: 72.0,
+    });
+    let (_adapter, bridge, root) = provider(vec![region]);
+    let check = |x, y| {
+        assert_eq!(
+            bridge.drain_actions(),
+            [A11yActionRequest {
+                node: id(0),
+                action: A11yAction::SetScrollOffset,
+                data: A11yActionData::ScrollOffset { x, y },
+            }]
+        );
+    };
+    unsafe {
+        let scroll: IScrollProvider = root
+            .GetPatternProvider(UIA_ScrollPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(scroll.HorizontalScrollPercent().unwrap(), 50.0);
+        assert_eq!(scroll.VerticalScrollPercent().unwrap(), 25.0);
+        assert_eq!(scroll.HorizontalViewSize().unwrap(), 50.0);
+        assert_eq!(scroll.VerticalViewSize().unwrap(), 25.0);
+        scroll
+            .SetScrollPercent(UIA_ScrollPatternNoScroll, 75.0)
+            .unwrap();
+        check(60.0, 54.0);
+        scroll
+            .Scroll(ScrollAmount_SmallIncrement, ScrollAmount_LargeIncrement)
+            .unwrap();
+        check(72.0, 42.0);
+        scroll
+            .Scroll(ScrollAmount_LargeIncrement, ScrollAmount_LargeDecrement)
+            .unwrap();
+        check(120.0, 0.0);
+        assert!(scroll.SetScrollPercent(30.0, f64::NAN).is_err());
+        assert!(scroll.SetScrollPercent(101.0, 20.0).is_err());
+        scroll
+            .Scroll(ScrollAmount_NoAmount, ScrollAmount_NoAmount)
+            .unwrap();
+        assert!(bridge.drain_actions().is_empty());
+    }
+}
+
+#[test]
+fn uia_provider_reports_a_fixed_axis_and_rejects_partial_scroll_requests() {
+    use windows::Win32::UI::Accessibility::{
+        IScrollProvider, ScrollAmount_LargeIncrement, UIA_ScrollPatternId,
+        UIA_ScrollPatternNoScroll,
+    };
+    let mut region = item(0, Role::ScrollRegion, "Messages", vec![]);
+    region.semantic.scroll = Some(aqua_core::ScrollSemantics {
+        x: 0.0,
+        y: 12.0,
+        x_max: 0.0,
+        y_max: 36.0,
+    });
+    let (_adapter, bridge, root) = provider(vec![region]);
+    unsafe {
+        let scroll: IScrollProvider = root
+            .GetPatternProvider(UIA_ScrollPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert!(!scroll.HorizontallyScrollable().unwrap().as_bool());
+        assert!(scroll.VerticallyScrollable().unwrap().as_bool());
+        assert_eq!(scroll.HorizontalViewSize().unwrap(), 100.0);
+        assert_eq!(
+            scroll.HorizontalScrollPercent().unwrap(),
+            UIA_ScrollPatternNoScroll
+        );
+        assert!(scroll.SetScrollPercent(0.0, 75.0).is_err());
+        assert!(scroll
+            .Scroll(ScrollAmount_LargeIncrement, ScrollAmount_LargeIncrement)
+            .is_err());
+        assert!(bridge.drain_actions().is_empty());
+    }
+}
+
 struct Host {
     hwnd: isize,
     initial: Connection,

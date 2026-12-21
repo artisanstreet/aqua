@@ -35,6 +35,7 @@ use crate::{
     util::*,
 };
 
+mod scroll;
 mod table;
 
 const RUNTIME_ID_SIZE: usize = 5;
@@ -801,6 +802,7 @@ fn enqueue_property_change(
     IGridItemProvider,
     ITableProvider,
     ITableItemProvider,
+    IScrollProvider,
     IScrollItemProvider,
     ISelectionItemProvider,
     ISelectionProvider,
@@ -1408,6 +1410,21 @@ patterns! {
         },
         fn GetColumnHeaderItems(&self) -> Result<*mut SAFEARRAY> {
             self.table_headers(table::Axis::Column)
+        }
+    )),
+    (UIA_ScrollPatternId, IScrollProvider, IScrollProvider_Impl, is_scrollable, (
+        (UIA_ScrollHorizontalScrollPercentPropertyId, HorizontalScrollPercent, horizontal_percent, f64),
+        (UIA_ScrollVerticalScrollPercentPropertyId, VerticalScrollPercent, vertical_percent, f64),
+        (UIA_ScrollHorizontalViewSizePropertyId, HorizontalViewSize, horizontal_view_size, f64),
+        (UIA_ScrollVerticalViewSizePropertyId, VerticalViewSize, vertical_view_size, f64),
+        (UIA_ScrollHorizontallyScrollablePropertyId, HorizontallyScrollable, horizontally_scrollable, BOOL),
+        (UIA_ScrollVerticallyScrollablePropertyId, VerticallyScrollable, vertically_scrollable, BOOL)
+    ), (
+        fn Scroll(&self, x: ScrollAmount, y: ScrollAmount) -> Result<()> {
+            self.scroll(scroll::Movement::amount(x)?, scroll::Movement::amount(y)?)
+        },
+        fn SetScrollPercent(&self, x: f64, y: f64) -> Result<()> {
+            self.scroll(scroll::Movement::percent(x)?, scroll::Movement::percent(y)?)
         }
     )),
     (UIA_ScrollItemPatternId, IScrollItemProvider, IScrollItemProvider_Impl, is_scroll_item_pattern_supported, (), (

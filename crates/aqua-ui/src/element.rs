@@ -3368,6 +3368,9 @@ impl Element {
             tc.placeholder_color = t.placeholder_color;
             tc.hsla_placeholder_color = t.hsla_placeholder_color;
             tc.hsl_placeholder_color = t.hsl_placeholder_color;
+            if let TextBacking::Editable(editor) = &mut tc.backing {
+                editor.set_undo_depth(t.undo_depth);
+            }
         }
         // `set_text` no-ops on equality and preserves editor state; in-flight
         // edits already committed through `TextChanged` before any re-sync.

@@ -85,7 +85,7 @@ impl EditingConventions {
             Self::Pc if held(Modifiers::CONTROL) => Some(Reach::Control),
             Self::Mac if held(Modifiers::ALT) => Some(Reach::Option),
             Self::Mac if held(Modifiers::LOGO) => Some(Reach::Command),
-            Self::Mac if modifiers == Modifiers::CONTROL => Some(Reach::MacControl),
+            Self::Mac if held(Modifiers::CONTROL) => Some(Reach::MacControl),
             Self::Pc | Self::Mac => None,
         }
     }
@@ -113,7 +113,7 @@ impl EditingConventions {
             _ => Direction::Forward,
         };
         if reach == Reach::MacControl {
-            return Self::emacs_command(key.key);
+            return Self::emacs_command(key.key, extend);
         }
         match (reach, key.key) {
             (reach, Key::Named(named @ (NamedKey::Left | NamedKey::Right))) => {
@@ -162,12 +162,12 @@ impl EditingConventions {
         }
     }
 
-    fn emacs_command(key: Key) -> Option<EditCommand> {
+    fn emacs_command(key: Key, extend: bool) -> Option<EditCommand> {
         let moved = |motion: Motion, direction: Direction| {
             Some(EditCommand::Move {
                 motion,
                 direction,
-                extend: false,
+                extend,
             })
         };
         let deleted = |direction: Direction| {
@@ -180,6 +180,7 @@ impl EditingConventions {
             return None;
         };
         match character.to_ascii_lowercase() {
+            'h' | 'd' | 'k' | 'y' | 't' | 'o' if extend => None,
             'a' => moved(Motion::ParagraphBoundary, Direction::Backward),
             'e' => moved(Motion::ParagraphBoundary, Direction::Forward),
             'b' => moved(Motion::Character, Direction::Backward),

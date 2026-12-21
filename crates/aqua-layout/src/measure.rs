@@ -23,6 +23,10 @@ pub trait TextMeasurer {
     fn memo_epoch(&self) -> Option<u64> {
         None
     }
+
+    fn shaping_profile(&self) -> Option<ProfiledMeasurer> {
+        None
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -80,6 +84,15 @@ pub struct ShapedMeasurer {
 }
 
 impl TextMeasurer for ShapedMeasurer {
+    fn shaping_profile(&self) -> Option<ProfiledMeasurer> {
+        Some(ProfiledMeasurer {
+            fonts: self.fonts.clone(),
+            scale: self.scale,
+            rounded_line_height: false,
+            pixel_wrap: false,
+        })
+    }
+
     fn measure_text(
         &self,
         text: &str,
@@ -324,6 +337,10 @@ impl ProfiledMeasurer {
 }
 
 impl TextMeasurer for ProfiledMeasurer {
+    fn shaping_profile(&self) -> Option<ProfiledMeasurer> {
+        Some(self.clone())
+    }
+
     fn memo_epoch(&self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();

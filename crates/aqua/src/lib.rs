@@ -197,6 +197,8 @@ pub mod platform {
     pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
     pub use aqua_shell::services::{Clipboard, ClipboardBackend};
     pub use aqua_shell::{AppId, AppIdError};
+    #[cfg(windows)]
+    pub use aqua_shell_win32::{drag_out, instance};
 }
 
 #[macro_export]

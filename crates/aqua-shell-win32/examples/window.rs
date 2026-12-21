@@ -13,7 +13,7 @@ fn main() {
 
 #[cfg(windows)]
 mod demo {
-    use aqua_core::{CursorIcon, InputEvent, Key, PointerButton};
+    use aqua_core::{CursorIcon, InputEvent, Key, NamedKey, PointerButton};
     use aqua_protocol::WindowMaterial;
     use aqua_protocol::{CaptionControl, CaptionRegion, DragRegions, Instant, WindowId};
     use aqua_shell_win32::{
@@ -499,9 +499,18 @@ mod demo {
                         "key-down {:?} mods={:?} repeat={}",
                         key.key, key.modifiers, key.repeat
                     ));
-                    if let Key::Char(_) = key.key {
-                        self.main.typed += 1;
-                        self.main.window.request_redraw();
+                    match key.key {
+                        Key::Char(_) => {
+                            self.main.typed += 1;
+                            self.main.window.request_redraw();
+                        }
+                        Key::Named(NamedKey::Function(11)) if !key.repeat => {
+                            let window = self.main.window;
+                            if let Err(error) = window.set_fullscreen(!window.is_fullscreen()) {
+                                self.main.line(format!("fullscreen failed: {error}"));
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 InputEvent::TextInput { text } => self.main.line(format!("text {text:?}")),

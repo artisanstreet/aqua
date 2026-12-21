@@ -1,7 +1,7 @@
 use aqua_core::ScrollDelta;
 use aqua_motion::{MotionKind, SpringParams};
 
-pub const NOTCH_PIXELS: f32 = 77.7;
+pub const NOTCH_PIXELS: f32 = ScrollDelta::NOTCH_PIXELS;
 pub const GLIDE_SECS: f32 = 0.25;
 
 #[must_use]

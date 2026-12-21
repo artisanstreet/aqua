@@ -1,8 +1,78 @@
-use aqua_core::{Key, Modifiers, NamedKey};
+use aqua_core::{Key, Modifiers, NamedKey, ScrollDelta};
 
 pub use aqua_shell::input::{
-    button, control_free, is_shortcut, modifiers, scroll, PointerButtonSource, WHEEL_NOTCH,
+    button, control_free, is_shortcut, modifiers, PointerButtonSource, WHEEL_NOTCH,
 };
+
+pub const WHEEL_PAGESCROLL: u32 = u32::MAX;
+pub const DEFAULT_WHEEL_STEP: u32 = 3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelAxis {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelDevice {
+    Wheel,
+    Touchpad,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WheelStep {
+    Lines(u32),
+    Page,
+}
+
+impl WheelStep {
+    pub fn from_setting(setting: u32) -> Self {
+        match setting {
+            WHEEL_PAGESCROLL => WheelStep::Page,
+            lines => WheelStep::Lines(lines),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WheelMessage {
+    pub axis: WheelAxis,
+    pub device: WheelDevice,
+    pub raw_delta: i16,
+    pub step: WheelStep,
+    pub page: f32,
+}
+
+pub fn wheel_scroll(message: &WheelMessage) -> ScrollDelta {
+    let turned = f32::from(message.raw_delta) / WHEEL_NOTCH;
+    let towards = match message.axis {
+        WheelAxis::Vertical => -turned,
+        WheelAxis::Horizontal => turned,
+    };
+    let along = |amount: f32| match message.axis {
+        WheelAxis::Vertical => (0.0, amount),
+        WheelAxis::Horizontal => (amount, 0.0),
+    };
+    match message.step {
+        WheelStep::Page => {
+            let (x, y) = along(towards * message.page);
+            ScrollDelta::Pixels { x, y }
+        }
+        WheelStep::Lines(lines) => {
+            let notches = towards * lines as f32 / DEFAULT_WHEEL_STEP as f32;
+            match message.device == WheelDevice::Wheel && notches.fract() == 0.0 {
+                true => {
+                    let (x, y) = along(notches);
+                    ScrollDelta::Lines { x, y }
+                }
+                false => {
+                    let (x, y) = along(notches * ScrollDelta::NOTCH_PIXELS);
+                    ScrollDelta::Pixels { x, y }
+                }
+            }
+        }
+    }
+}
 
 pub fn named_key(vk: u16) -> Option<NamedKey> {
     match vk {
@@ -55,6 +125,13 @@ pub fn clipboard_shortcut(message: u32) -> Option<aqua_core::KeyEvent> {
         modifiers: Modifiers::CONTROL,
         repeat: false,
     })
+}
+
+const SC_KEYMENU: usize = 0xF100;
+const SYSTEM_COMMAND_BITS: usize = 0xFFF0;
+
+pub fn is_bare_menu_key(command: usize, mnemonic: isize) -> bool {
+    command & SYSTEM_COMMAND_BITS == SC_KEYMENU && mnemonic == 0
 }
 
 pub fn wheel_delta(wparam: usize) -> i16 {

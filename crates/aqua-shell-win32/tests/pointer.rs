@@ -1,4 +1,4 @@
-use aqua_core::{InputEvent, Point, PointerButton, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerKind, Reading};
 use aqua_shell_win32::pointer::*;
 
 fn sample(device: Device, flags: u32, pen_flags: u32) -> Sample {
@@ -8,6 +8,7 @@ fn sample(device: Device, flags: u32, pen_flags: u32) -> Sample {
         flags,
         pen_flags,
         position: Point::new(10.0, 20.0),
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -104,6 +105,7 @@ fn contact_sample(id: u32, device: Device, flags: u32, pen_flags: u32, at: (f32,
         flags,
         pen_flags,
         position: Point::new(at.0, at.1),
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -210,4 +212,35 @@ fn positions_are_carried_through_unchanged() {
         events.as_slice(),
         [InputEvent::PointerMove(e)] if e.position == Point::new(-4.5, 1e6)
     ));
+}
+
+#[test]
+fn pen_axes_are_reported_only_when_the_digitizer_measures_them() {
+    let axes = PenAxes {
+        mask: PEN_MASK_PRESSURE | PEN_MASK_ROTATION | PEN_MASK_TILT_X | PEN_MASK_TILT_Y,
+        pressure: 512,
+        rotation: 270,
+        tilt: (-30, 45),
+    };
+    let detail = axes.detail();
+    assert_eq!(detail.pressure.reported().map(|p| p.get()), Some(0.5));
+    assert_eq!(
+        detail
+            .tilt
+            .reported()
+            .map(|t| (t.x_degrees(), t.y_degrees())),
+        Some((-30.0, 45.0))
+    );
+    assert_eq!(
+        detail.twist.reported().map(|t| t.clockwise_degrees()),
+        Some(270.0)
+    );
+    let plain = PenAxes {
+        mask: PEN_MASK_PRESSURE | PEN_MASK_TILT_X,
+        ..axes
+    }
+    .detail();
+    assert_eq!(plain.pressure.reported().map(|p| p.get()), Some(0.5));
+    assert_eq!(plain.tilt, Reading::NotReported, "half a tilt is no tilt");
+    assert_eq!(plain.twist, Reading::NotReported);
 }

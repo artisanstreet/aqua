@@ -112,6 +112,7 @@ define_class!(
 
         #[unsafe(method(sceneWillResignActive:))]
         fn will_resign_active(&self, _scene: &UIScene) {
+            crate::input::keyboard::released_all(&state::window_ids());
             focused(false);
         }
 

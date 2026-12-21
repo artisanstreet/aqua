@@ -1207,3 +1207,82 @@ fn a_bare_alt_or_f10_does_not_open_menu_mode_and_swallow_the_next_key() {
         assert_eq!(keys, vec![aqua_core::Key::Char('a')], "{chrome:?}");
     }
 }
+
+fn hit_at(window: Window, x: f64, y: f64) -> i32 {
+    use windows::Win32::UI::WindowsAndMessaging::WM_NCHITTEST;
+    let origin = client_origin(window);
+    let scale = window.scale();
+    let (x, y) = (origin.x + (x * scale) as i32, origin.y + (y * scale) as i32);
+    unsafe {
+        SendMessageW(
+            hwnd(window),
+            WM_NCHITTEST,
+            Some(WPARAM(0)),
+            Some(LPARAM(((y as u16 as isize) << 16) | x as u16 as isize)),
+        )
+    }
+    .0 as i32
+}
+
+fn custom(options: WindowOptions) -> Window {
+    Window::create(&WindowOptions {
+        chrome: aqua_shell_win32::Chrome::Custom,
+        titlebar_height: 36.0,
+        ..options
+    })
+    .expect("window")
+}
+
+#[test]
+fn an_overlay_title_bar_drags_by_its_height_until_the_app_declares_its_own_regions() {
+    use aqua_protocol::DragRegions;
+    use aqua_shell_win32::regions::ht;
+    let window = custom(hidden());
+    assert_eq!(hit_at(window, 160.0, 30.0), ht::CAPTION);
+    assert_eq!(hit_at(window, 160.0, 40.0), ht::CLIENT);
+    window.set_drag_regions(&DragRegions {
+        no_drag: vec![(150.0, 0.0, 40.0, 36.0)],
+        ..Default::default()
+    });
+    assert_eq!(hit_at(window, 160.0, 30.0), ht::CLIENT, "hole in the band");
+    assert_eq!(hit_at(window, 100.0, 30.0), ht::CAPTION);
+    window.set_drag_regions(&DragRegions {
+        draggable: vec![(0.0, 0.0, 50.0, 36.0)],
+        ..Default::default()
+    });
+    assert_eq!(hit_at(window, 40.0, 30.0), ht::CAPTION);
+    assert_eq!(hit_at(window, 160.0, 30.0), ht::CLIENT, "app is in charge");
+    window.destroy();
+
+    let bare = custom(WindowOptions {
+        caption_buttons: false,
+        ..hidden()
+    });
+    assert_eq!(hit_at(bare, 160.0, 30.0), ht::CLIENT);
+    bare.destroy();
+}
+
+#[test]
+fn the_apps_maximize_region_is_the_snap_layout_button_only_when_it_can_maximize() {
+    use aqua_protocol::{CaptionControl, CaptionRegion, DragRegions};
+    use aqua_shell_win32::regions::ht;
+    let regions = DragRegions {
+        caption_controls: vec![CaptionRegion {
+            control: CaptionControl::Maximize,
+            bounds: (200.0, 0.0, 46.0, 36.0),
+        }],
+        ..Default::default()
+    };
+    let hit = |maximizable| {
+        let window = custom(WindowOptions {
+            maximizable,
+            ..hidden()
+        });
+        window.set_drag_regions(&regions);
+        let code = hit_at(window, 220.0, 20.0);
+        window.destroy();
+        code
+    };
+    assert_eq!(hit(true), ht::MAXBUTTON);
+    assert_eq!(hit(false), ht::CAPTION);
+}

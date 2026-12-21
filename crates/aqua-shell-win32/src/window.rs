@@ -188,6 +188,9 @@ impl Window {
                         modifiers: Modifiers::NONE,
                         resizable: options.resizable,
                         minimizable: options.minimizable,
+                        maximizable: options.maximizable,
+                        title_band: (options.chrome == Chrome::Custom && options.caption_buttons)
+                            .then_some(options.titlebar_height),
                         closable: options.closable,
                         presentation: crate::fullscreen::Presentation::Windowed,
                         regions: DragRegions::default(),

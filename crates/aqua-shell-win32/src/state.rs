@@ -21,6 +21,8 @@ pub(crate) struct WindowState {
     pub modifiers: Modifiers,
     pub resizable: bool,
     pub minimizable: bool,
+    pub maximizable: bool,
+    pub title_band: Option<f64>,
     pub closable: bool,
     pub presentation: crate::fullscreen::Presentation,
     pub regions: DragRegions,

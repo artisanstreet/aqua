@@ -5,7 +5,7 @@ use crate::looping::turn;
 use crate::pointer::{self, Device};
 use crate::pointer_source;
 use crate::regions::{self, ht, Geometry};
-use crate::state::{self, Queued};
+use crate::state::{self, Queued, WindowState};
 use aqua_core::{
     CursorIcon, InputEvent, KeyEvent, Modifiers, Point, PointerDetail, PointerEvent, PointerKind,
 };
@@ -270,31 +270,52 @@ fn frame_border(hwnd: HWND) -> i32 {
     }
 }
 
+fn on_title_band(window: &WindowState, client: (i32, i32)) -> bool {
+    let undeclared =
+        window.regions.draggable.is_empty() && window.regions.caption_controls.is_empty();
+    let within = |band: f64| (0..(band * window.scale).round() as i32).contains(&client.1);
+    let hole = || {
+        window
+            .rects
+            .no_drag
+            .iter()
+            .any(|rect| rect.contains(client.0, client.1))
+    };
+    undeclared && window.title_band.is_some_and(within) && !hole()
+}
+
 fn hit_test(hwnd: HWND, raw: isize, lparam: LPARAM) -> Option<i32> {
-    let (chrome, resizable, minimizable, closable) =
-        state::window(raw, |w| (w.chrome, w.resizable, w.minimizable, w.closable))?;
-    (chrome == Chrome::Custom).then_some(())?;
+    let custom = state::window(raw, |w| w.chrome == Chrome::Custom)?;
+    custom.then_some(())?;
     let mut window = RECT::default();
     let _ = unsafe { GetWindowRect(hwnd, &mut window) };
     let mut origin = POINT::default();
     let _ = unsafe { ClientToScreen(hwnd, &mut origin) };
-    let geometry = Geometry {
-        point: input::point_from_lparam(lparam.0),
-        window: RectI {
-            left: window.left,
-            top: window.top,
-            right: window.right,
-            bottom: window.bottom,
-        },
-        client_origin: (origin.x, origin.y),
-        border: frame_border(hwnd).max(0) as u32,
-        maximized: unsafe { IsZoomed(hwnd).as_bool() },
-        resizable,
-        minimizable,
-    };
-    state::window(raw, |w| regions::hit_test(&geometry, &w.rects)).map(|code| match code {
-        ht::CLOSE if !closable => ht::CAPTION,
-        code => code,
+    let point = input::point_from_lparam(lparam.0);
+    let border = frame_border(hwnd).max(0) as u32;
+    let maximized = unsafe { IsZoomed(hwnd).as_bool() };
+    state::window(raw, |w| {
+        let geometry = Geometry {
+            point,
+            window: RectI {
+                left: window.left,
+                top: window.top,
+                right: window.right,
+                bottom: window.bottom,
+            },
+            client_origin: (origin.x, origin.y),
+            border,
+            maximized,
+            resizable: w.resizable,
+            minimizable: w.minimizable,
+        };
+        let client = (point.0 - origin.x, point.1 - origin.y);
+        match regions::hit_test(&geometry, &w.rects) {
+            ht::CLOSE if !w.closable => ht::CAPTION,
+            ht::MAXBUTTON if !w.maximizable => ht::CAPTION,
+            ht::CLIENT if on_title_band(w, client) => ht::CAPTION,
+            code => code,
+        }
     })
 }
 

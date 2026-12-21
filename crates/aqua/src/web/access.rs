@@ -143,7 +143,7 @@ impl DomMirror {
         layer.set_attribute("data-aqua-mirror", "")?;
         layer.set_attribute(
             "style",
-            "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;color:transparent;-webkit-text-fill-color:transparent;contain:strict;z-index:1",
+            "position:fixed;left:0;top:0;width:0;height:0;overflow:hidden;pointer-events:none;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;color:transparent;-webkit-text-fill-color:transparent;contain:strict;z-index:1",
         )?;
 
         let polite_announcer = AnnouncerChannel::new(&document, "polite", "status", "polite")?;

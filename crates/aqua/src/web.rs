@@ -3,8 +3,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerDetail,
-    PointerEvent, PointerKind, ScrollDelta, ScrollPhase,
+    Gesture, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Phase, PointerEvent, PointerKind,
+    ScrollPhase,
 };
 use aqua_protocol::{AquaWindowId, LogicalSize, ObservedWindowState, WindowEvent};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
@@ -18,15 +18,22 @@ use crate::zoom::NativeChrome;
 use crate::{Application, Aqua};
 
 mod access;
+mod canvas_box;
 mod clipboard;
 mod keys;
+mod pointer;
 mod prefs;
 mod renderer;
 mod viewport;
 mod window;
 
 use access::{DomMirror, MirrorHandle};
+use canvas_box::{CanvasBox, PlacementWatch};
 use keys::{BrowserKey, HeldModifiers, KeyDelivery, KeyDirection, Keyboard, KeyboardPlatform};
+use pointer::{
+    click_settings, pointer_button, pointer_detail, pointer_kind, wheel_delta, BrowserPointer,
+    WheelAction, WheelGestures, WheelUnit,
+};
 use renderer::Renderer;
 use viewport::{Density, Viewport};
 
@@ -49,6 +56,11 @@ struct State<A> {
     mirror: MirrorHandle,
     keyboard: Keyboard,
     platform: KeyboardPlatform,
+    canvas_box: Rc<CanvasBox>,
+    pressed_pointers: Vec<i32>,
+    wheel_gestures: WheelGestures,
+    click_kind: PointerKind,
+    _placement_watch: PlacementWatch,
 }
 
 impl Viewport {
@@ -123,6 +135,116 @@ impl<A: Application> State<A> {
         self.aqua.dispatch_input(&mut self.app, self.id, &input)
     }
 
+    fn pointer_event(&self, event: &web_sys::PointerEvent, kind: PointerKind) -> PointerEvent {
+        PointerEvent {
+            contact: contact_of(event, kind),
+            kind,
+            position: self
+                .canvas_box
+                .point(f64::from(event.client_x()), f64::from(event.client_y())),
+            buttons: u8::try_from(event.buttons()).unwrap_or(u8::MAX),
+            detail: pointer_detail(browser_pointer(event, kind)),
+        }
+    }
+
+    fn pointer_move(&mut self, event: &web_sys::PointerEvent) {
+        let pointer = self.pointer_event(event, pointer_kind(&event.pointer_type()));
+        self.input(InputEvent::PointerMove(pointer));
+    }
+
+    fn pointer_press(&mut self, event: &web_sys::PointerEvent, phase: PointerPhase) -> bool {
+        self.sync_modifiers(mouse_modifiers(event));
+        self.end_pinch();
+        let kind = pointer_kind(&event.pointer_type());
+        let pointer = self.pointer_event(event, kind);
+        let id = event.pointer_id();
+        let button = pointer_button(event.button());
+        match (phase, button) {
+            (PointerPhase::Down, Some(button)) => {
+                if !self.pressed_pointers.contains(&id) {
+                    self.pressed_pointers.push(id);
+                }
+                if let Err(error) = self.canvas.set_pointer_capture(id) {
+                    web_sys::console::error_1(&error);
+                }
+                if self.click_kind != kind {
+                    self.click_kind = kind;
+                    self.app.on_click_settings(click_settings(kind));
+                }
+                self.input(InputEvent::PointerDown(pointer, button))
+            }
+            (PointerPhase::Up, Some(button)) => {
+                self.release_press(id);
+                self.input(InputEvent::PointerUp(pointer, button))
+            }
+            (PointerPhase::Cancel, _) => {
+                self.release_press(id);
+                self.input(InputEvent::PointerCancel {
+                    contact: pointer.contact,
+                })
+            }
+            (PointerPhase::Down | PointerPhase::Up, None) => {
+                web_sys::console::warn_2(
+                    &JsValue::from_str("aqua: pointer button out of range"),
+                    &JsValue::from(event.button()),
+                );
+                false
+            }
+        }
+    }
+
+    fn release_press(&mut self, id: i32) -> bool {
+        let before = self.pressed_pointers.len();
+        self.pressed_pointers.retain(|pressed| *pressed != id);
+        self.pressed_pointers.len() != before
+    }
+
+    fn end_pinch(&mut self) {
+        if let Some(at) = self.wheel_gestures.end() {
+            self.input(InputEvent::Gesture {
+                at,
+                phase: Phase::Ended,
+                gesture: Gesture::Magnify { ratio: 1.0 },
+            });
+        }
+    }
+
+    fn wheel(&mut self, event: &WheelEvent) -> bool {
+        self.sync_modifiers(mouse_modifiers(event));
+        let at = self
+            .canvas_box
+            .point(f64::from(event.client_x()), f64::from(event.client_y()));
+        let placement = self.canvas_box.placement();
+        let delta = wheel_delta(
+            WheelUnit::of(event.delta_mode()),
+            event.delta_x(),
+            event.delta_y(),
+            (placement.width as f32, placement.height as f32),
+        );
+        let outcome = self
+            .wheel_gestures
+            .wheel(delta, event.ctrl_key(), at, event.time_stamp());
+        if let Some(ended) = outcome.ended {
+            self.input(InputEvent::Gesture {
+                at: ended,
+                phase: Phase::Ended,
+                gesture: Gesture::Magnify { ratio: 1.0 },
+            });
+        }
+        match outcome.action {
+            WheelAction::Scroll(delta) => self.input(InputEvent::Scroll {
+                at,
+                delta,
+                phase: ScrollPhase::NotReported,
+            }),
+            WheelAction::Magnify { phase, ratio } => self.input(InputEvent::Gesture {
+                at,
+                phase,
+                gesture: Gesture::Magnify { ratio },
+            }),
+        }
+    }
+
     fn sync_modifiers(&mut self, held: Modifiers) {
         if let Some(changed) = self.keyboard.modifiers_changed(held) {
             self.input(InputEvent::ModifiersChanged(changed));
@@ -195,6 +317,8 @@ impl<A: Application + 'static> BrowserApp<A> {
             },
         );
         let platform = keyboard_platform(&browser);
+        let canvas_box = CanvasBox::new(canvas.clone());
+        let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
         aqua.dispatch_start(&mut app, id);
@@ -211,6 +335,11 @@ impl<A: Application + 'static> BrowserApp<A> {
             mirror: mirror_handle,
             keyboard: Keyboard::default(),
             platform,
+            canvas_box,
+            pressed_pointers: Vec::new(),
+            wheel_gestures: WheelGestures::default(),
+            click_kind: PointerKind::Mouse,
+            _placement_watch: placement_watch,
         }));
         let listeners = input_listeners(&state)?;
         Ok(Self { state, listeners })
@@ -300,6 +429,8 @@ impl PreparedCanvas {
             },
         );
         let platform = keyboard_platform(&browser);
+        let canvas_box = CanvasBox::new(canvas.clone());
+        let placement_watch = PlacementWatch::install(&browser, &canvas, &canvas_box)?;
         let (mirror, mirror_handle) = DomMirror::install(&canvas)?;
         aqua.attach_access(id, Box::new(mirror));
         let initial_prefs = prefs::query(&browser);
@@ -345,6 +476,11 @@ impl PreparedCanvas {
             mirror: mirror_handle,
             keyboard: Keyboard::default(),
             platform,
+            canvas_box,
+            pressed_pointers: Vec::new(),
+            wheel_gestures: WheelGestures::default(),
+            click_kind: PointerKind::Mouse,
+            _placement_watch: placement_watch,
         }));
         let mut listeners = input_listeners(&state)?;
         listeners.extend(prefs::listeners(&state)?);
@@ -376,10 +512,26 @@ struct Listener {
     handler: Closure<dyn FnMut(Event)>,
 }
 
+#[derive(Clone, Copy)]
+enum Blocking {
+    Cancelable,
+    Passive,
+}
+
 impl Listener {
     fn install<A: Application + 'static, E: JsCast + 'static>(
         target: &EventTarget,
         event: &'static str,
+        state: &Rc<RefCell<State<A>>>,
+        receive: impl FnMut(&mut State<A>, E) + 'static,
+    ) -> Result<Self, JsValue> {
+        Self::install_with(target, event, Blocking::Cancelable, state, receive)
+    }
+
+    fn install_with<A: Application + 'static, E: JsCast + 'static>(
+        target: &EventTarget,
+        event: &'static str,
+        blocking: Blocking,
         state: &Rc<RefCell<State<A>>>,
         mut receive: impl FnMut(&mut State<A>, E) + 'static,
     ) -> Result<Self, JsValue> {
@@ -392,7 +544,7 @@ impl Listener {
             }
         });
         let options = AddEventListenerOptions::new();
-        options.set_passive(false);
+        options.set_passive(matches!(blocking, Blocking::Passive));
         target.add_event_listener_with_callback_and_add_event_listener_options(
             event,
             handler.as_ref().unchecked_ref(),
@@ -423,10 +575,14 @@ fn input_listeners<A: Application + 'static>(
     let host = state.borrow().mirror.host();
     let target = host.clone().unchecked_into::<EventTarget>();
     let mut listeners = Vec::new();
+    let canvas = state.borrow().canvas.clone();
+    let style = canvas.style();
+    for (property, value) in UNMANAGED_GESTURES {
+        style.set_property(property, value)?;
+    }
     for (name, phase) in [
         ("pointerdown", PointerPhase::Down),
         ("pointerup", PointerPhase::Up),
-        ("pointermove", PointerPhase::Move),
         ("pointercancel", PointerPhase::Cancel),
     ] {
         let host_for_pointer = host.clone();
@@ -435,13 +591,8 @@ fn input_listeners<A: Application + 'static>(
             name,
             state,
             move |state, event: web_sys::PointerEvent| {
-                let (input, is_down) = pointer(&state.canvas, &event, phase);
-                if is_down && let Err(error) = state.canvas.set_pointer_capture(event.pointer_id())
-                {
-                    web_sys::console::error_1(&error);
-                }
-                let handled = state.input(input);
-                if is_down {
+                let handled = state.pointer_press(&event, phase);
+                if matches!(phase, PointerPhase::Down) {
                     let active_in_host = state
                         .browser
                         .document()
@@ -463,9 +614,36 @@ fn input_listeners<A: Application + 'static>(
             },
         )?);
     }
-    listeners.push(Listener::install(
+    listeners.push(Listener::install_with(
+        &target,
+        "pointermove",
+        Blocking::Passive,
+        state,
+        |state, event: web_sys::PointerEvent| {
+            state.sync_modifiers(mouse_modifiers(&event));
+            let samples = coalesced(&event);
+            match samples.is_empty() {
+                true => state.pointer_move(&event),
+                false => samples.iter().for_each(|sample| state.pointer_move(sample)),
+            }
+        },
+    )?);
+    listeners.push(Listener::install_with(
+        &target,
+        "lostpointercapture",
+        Blocking::Passive,
+        state,
+        |state, event: web_sys::PointerEvent| {
+            if state.release_press(event.pointer_id()) {
+                let contact = contact_of(&event, pointer_kind(&event.pointer_type()));
+                state.input(InputEvent::PointerCancel { contact });
+            }
+        },
+    )?);
+    listeners.push(Listener::install_with(
         &target,
         "pointerleave",
+        Blocking::Passive,
         state,
         |state, _: web_sys::PointerEvent| {
             state.input(InputEvent::PointerLeft);
@@ -476,27 +654,7 @@ fn input_listeners<A: Application + 'static>(
         "wheel",
         state,
         |state, event: WheelEvent| {
-            let at = point(&state.canvas, event.client_x(), event.client_y());
-            let (x, y) = (event.delta_x(), event.delta_y());
-            let delta = match event.delta_mode() {
-                WheelEvent::DOM_DELTA_LINE => ScrollDelta::Lines {
-                    x: x as f32,
-                    y: y as f32,
-                },
-                WheelEvent::DOM_DELTA_PAGE => ScrollDelta::Pixels {
-                    x: (x * state.viewport.logical.height) as f32,
-                    y: (y * state.viewport.logical.height) as f32,
-                },
-                _ => ScrollDelta::Pixels {
-                    x: x as f32,
-                    y: y as f32,
-                },
-            };
-            if state.input(InputEvent::Scroll {
-                at,
-                delta,
-                phase: ScrollPhase::NotReported,
-            }) {
+            if state.wheel(&event) {
                 event.prevent_default();
             }
         },
@@ -581,51 +739,59 @@ fn input_listeners<A: Application + 'static>(
 enum PointerPhase {
     Down,
     Up,
-    Move,
     Cancel,
 }
 
-fn point(canvas: &HtmlCanvasElement, x: i32, y: i32) -> Point {
-    let rect = canvas.get_bounding_client_rect();
-    Point::new(
-        (f64::from(x) - rect.left()) as f32,
-        (f64::from(y) - rect.top()) as f32,
-    )
+const UNMANAGED_GESTURES: [(&str, &str); 5] = [
+    ("touch-action", "none"),
+    ("user-select", "none"),
+    ("-webkit-user-select", "none"),
+    ("-webkit-touch-callout", "none"),
+    ("-webkit-tap-highlight-color", "transparent"),
+];
+
+fn contact_of(event: &web_sys::PointerEvent, kind: PointerKind) -> u64 {
+    match kind {
+        PointerKind::Mouse => 0,
+        PointerKind::Touch | PointerKind::Pen => u64::from(event.pointer_id().unsigned_abs()),
+    }
 }
 
-fn pointer(
-    canvas: &HtmlCanvasElement,
-    event: &web_sys::PointerEvent,
-    phase: PointerPhase,
-) -> (InputEvent, bool) {
-    let kind = match event.pointer_type().as_str() {
-        "touch" => PointerKind::Touch,
-        "pen" => PointerKind::Pen,
-        _ => PointerKind::Mouse,
-    };
-    let contact = match kind {
-        PointerKind::Mouse => 0,
-        _ => event.pointer_id() as u64,
-    };
-    let pointer = PointerEvent {
-        contact,
-        kind,
-        position: point(canvas, event.client_x(), event.client_y()),
-        buttons: event.buttons() as u8,
-        detail: PointerDetail::NOT_REPORTED,
-    };
-    let button = match event.button() {
-        0 => PointerButton::Primary,
-        1 => PointerButton::Middle,
-        2 => PointerButton::Secondary,
-        other => PointerButton::Extra(other as u8),
-    };
-    match phase {
-        PointerPhase::Down => (InputEvent::PointerDown(pointer, button), true),
-        PointerPhase::Up => (InputEvent::PointerUp(pointer, button), false),
-        PointerPhase::Move => (InputEvent::PointerMove(pointer), false),
-        PointerPhase::Cancel => (InputEvent::PointerCancel { contact }, false),
+fn coalesced(event: &web_sys::PointerEvent) -> Vec<web_sys::PointerEvent> {
+    let supported = js_sys::Reflect::has(event, &JsValue::from_str("getCoalescedEvents"))
+        .expect("invariant: a pointer event is an object");
+    match supported {
+        true => event
+            .get_coalesced_events()
+            .iter()
+            .filter_map(|sample| sample.dyn_into().ok())
+            .collect(),
+        false => Vec::new(),
     }
+}
+
+fn browser_pointer(event: &web_sys::PointerEvent, kind: PointerKind) -> BrowserPointer {
+    BrowserPointer {
+        kind,
+        pressure: event.pressure(),
+        tangential_pressure: event.tangential_pressure(),
+        tilt_x: event.tilt_x(),
+        tilt_y: event.tilt_y(),
+        twist: event.twist(),
+        width: event.width(),
+        height: event.height(),
+    }
+}
+
+fn mouse_modifiers(event: &web_sys::MouseEvent) -> Modifiers {
+    HeldModifiers {
+        shift: event.shift_key(),
+        control: event.ctrl_key(),
+        alt: event.alt_key(),
+        meta: event.meta_key(),
+        alt_graph: event.get_modifier_state("AltGraph"),
+    }
+    .modifiers()
 }
 
 fn held_modifiers(event: &KeyboardEvent) -> HeldModifiers {

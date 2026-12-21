@@ -26,3 +26,6 @@ fn a_screen_reader_targets_the_same_button_on_retina_and_software_canvases() {
 
 #[path = "web/keys.rs"]
 mod keys;
+
+#[path = "web/pointer.rs"]
+mod pointer;

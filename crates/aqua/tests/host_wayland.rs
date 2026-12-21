@@ -1419,10 +1419,10 @@ mod wayland {
         );
     }
 
-    fn button_pixels(desktop: &Desktop, window: Rect) -> Vec<[u8; 4]> {
+    fn button_interior(desktop: &Desktop, window: Rect) -> Vec<[u8; 4]> {
         let shot = capture(&desktop.compositor, false).expect("sway captures the output");
-        (window.y..window.y + 40)
-            .flat_map(|y| (window.x..window.x + 160).map(move |x| (x, y)))
+        (window.y + 4..window.y + 36)
+            .flat_map(|y| (window.x + 20..window.x + 140).map(move |x| (x, y)))
             .map(|(x, y)| {
                 shot.bgra_at(x as u32, y as u32)
                     .expect("the button lies inside the output")
@@ -1449,16 +1449,13 @@ mod wayland {
             ("XDG_DATA_DIRS", elsewhere.as_ref()),
         ]);
         let (_, rect) = desktop.mapped(APP_ID, 1)[0];
-        let inked = within("the Press label to paint the fixture font", || {
-            let pixels = button_pixels(desktop, rect);
+        let (inked, area) = within("the Press label to paint the fixture font", || {
+            let pixels = button_interior(desktop, rect);
             let ground = pixels[0];
             let inked = pixels.iter().filter(|pixel| **pixel != ground).count();
-            (inked > 150).then_some(inked)
+            (inked > 150).then_some((inked, pixels.len()))
         });
-        assert!(
-            inked < 160 * 40 / 2,
-            "only the label is inked: {inked} pixels"
-        );
+        assert!(inked < area / 2, "only the label is inked: {inked} pixels");
         desktop.kill(&format!("[app_id=\"^{APP_ID}$\"]"));
         assert!(
             app.exit().success(),

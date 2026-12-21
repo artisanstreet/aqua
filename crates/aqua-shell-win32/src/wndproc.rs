@@ -706,6 +706,13 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             state::emit(raw, ShellEvent::CloseRequested);
             Some(LRESULT(0))
         }
+        WM_QUERYENDSESSION => Some(LRESULT(1)),
+        WM_ENDSESSION if wparam.0 != 0 => {
+            state::emit(raw, ShellEvent::CloseRequested);
+            turn();
+            Some(LRESULT(0))
+        }
+        WM_ENDSESSION => Some(LRESULT(0)),
         WM_DESTROY => {
             crate::drop_target::revoke(hwnd);
             crate::looping::wake_delivered();

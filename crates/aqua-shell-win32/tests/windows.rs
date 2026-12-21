@@ -34,6 +34,9 @@ struct Script {
 
 impl Handler for Script {
     fn window_event(&mut self, id: WindowId, event: ShellEvent) {
+        if event == ShellEvent::CloseRequested {
+            CLOSE_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.log.borrow_mut().push((id, event));
     }
 
@@ -59,6 +62,7 @@ impl Handler for Script {
 }
 
 static DRAG_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CLOSE_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn drive(log: Log, steps: Vec<Step>) {
     let script = Script {
@@ -1015,5 +1019,53 @@ fn always_on_top_moves_the_window_into_and_out_of_the_topmost_band() {
     assert!(window.is_topmost());
     window.set_topmost(false).expect("not topmost");
     assert!(!window.is_topmost());
+    window.destroy();
+}
+
+#[test]
+fn ending_the_session_allows_logoff_and_delivers_a_close_request_before_returning() {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_ENDSESSION, WM_QUERYENDSESSION};
+    const ENDSESSION_LOGOFF: isize = 0x8000_0000;
+    let log: Log = Default::default();
+    let window = Window::create(&hidden()).expect("window");
+    let target = window.raw_hwnd();
+    let sender = RefCell::new(None);
+    let verdict = Rc::new(RefCell::new(None));
+    let seen = verdict.clone();
+    drive(
+        log.clone(),
+        vec![Box::new(move |_| {
+            let finished = sender
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    std::thread::spawn(move || {
+                        let send = |message, wparam| unsafe {
+                            SendMessageW(
+                                HWND(target as *mut _),
+                                message,
+                                Some(WPARAM(wparam)),
+                                Some(LPARAM(ENDSESSION_LOGOFF)),
+                            )
+                            .0
+                        };
+                        let allowed = send(WM_QUERYENDSESSION, 0);
+                        let before = CLOSE_REQUESTS.load(Ordering::SeqCst);
+                        send(WM_ENDSESSION, 1);
+                        (allowed, CLOSE_REQUESTS.load(Ordering::SeqCst) - before)
+                    })
+                })
+                .is_finished();
+            match finished {
+                true => {
+                    let thread = sender.borrow_mut().take().expect("sender thread");
+                    *seen.borrow_mut() = Some(thread.join().expect("sender"));
+                    true
+                }
+                false => false,
+            }
+        })],
+    );
+    assert_eq!(*verdict.borrow(), Some((1, 1)));
     window.destroy();
 }

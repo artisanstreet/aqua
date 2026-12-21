@@ -1,7 +1,7 @@
 use aqua_core::Oklch;
 use aqua_graph::{
     CustomPassSpec, Extent, Fingerprint, FramePlan, Hasher128, PaintCommand, PassKind, PlanLimits,
-    Repaint, ToneCurve,
+    Repaint, TextInk, ToneCurve,
 };
 
 const MAX_COMMANDS: usize = 4096;
@@ -15,6 +15,18 @@ fn hash_params(params: &[f32]) -> Fingerprint {
         h.write_f32(*value);
     }
     h.finish()
+}
+
+fn hash_ink(ink: Option<TextInk>, h: &mut Hasher128) {
+    match ink {
+        Some(ink) => {
+            h.write_u32(1);
+            for value in ink.matrix_rows() {
+                h.write_f32(value);
+            }
+        }
+        None => h.write_u32(0),
+    }
 }
 
 fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fingerprint>) {
@@ -58,6 +70,7 @@ fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fin
             h.write_u32(4);
             h.write_u32(run.atlas.0);
             h.write_u32(run.coverage as u32);
+            hash_ink(run.ink, h);
             h.write_u64(run.glyphs.len() as u64);
             for g in run.glyphs.iter() {
                 h.write_rect(g.bounds);
@@ -75,6 +88,7 @@ fn hash_command(command: &PaintCommand, h: &mut Hasher128, shaders: &mut Vec<Fin
         PaintCommand::Slug(run) => {
             h.write_u32(6);
             h.write_u32(run.store.0);
+            hash_ink(run.ink, h);
             match run.shimmer {
                 Some(s) => {
                     h.write_u32(1);

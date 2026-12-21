@@ -13,7 +13,7 @@ use aqua_protocol::prefs::{prefers_opaque_frame, SystemPrefs as OsPreferences};
 use aqua_protocol::{
     A11yActionRequest, A11yNode, AccessTreeUpdate, DialogOutcome, DialogSpec, GpuEvent, ImeCommand,
     ImeEvent, Instant, MotionCommand, MotionEvent, RenderCommand, RenderEvent, RequestId,
-    RuntimeInput, RuntimeOutput, ShellCommand, WindowOp,
+    RuntimeInput, RuntimeOutput, ShellCommand, ThemePreference, WindowOp,
 };
 use aqua_protocol::{
     AquaWindowId, FrameReason, ObservedWindowState, WindowError, WindowEvent, WindowOptions,
@@ -142,6 +142,8 @@ pub(crate) struct WindowRecord {
     pub(crate) buttons: u8,
     pub(crate) modifiers: CoreModifiers,
     pub(crate) native: Option<Rc<dyn NativeWindow>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) frame_theme: ThemePreference,
     pub(crate) link: Option<RenderLink>,
     pub(crate) access: Option<Box<dyn AccessSink>>,
     pub(crate) ime: Option<Box<dyn ImeSink>>,
@@ -164,6 +166,8 @@ impl WindowRecord {
             buttons: 0,
             modifiers: CoreModifiers::NONE,
             native: None,
+            #[cfg(target_os = "linux")]
+            frame_theme: ThemePreference::Unknown,
             link: None,
             access: None,
             ime: None,
@@ -1074,12 +1078,11 @@ impl Aqua {
             | WindowRequest::SetAppearance(id, _)
             | WindowRequest::SetZoom(id, _) => *id,
         };
-        let native = self
+        let record = self
             .windows
-            .get(&id)
-            .ok_or(WindowError::UnknownWindow(id))?
-            .native
-            .clone();
+            .get_mut(&id)
+            .ok_or(WindowError::UnknownWindow(id))?;
+        let native = record.native.clone();
         if let Some(reason) = native
             .as_ref()
             .and_then(|native| native.unsupported(request))
@@ -1100,13 +1103,17 @@ impl Aqua {
                 return Err(WindowError::Unsupported("requires the native loop"));
             }
             WindowRequest::SetAppearance(_, appearance) => {
+                #[cfg(target_os = "linux")]
+                {
+                    record.frame_theme = *appearance;
+                }
                 if let Some(native) = native {
                     let dark = match appearance {
-                        aqua_protocol::window::ThemePreference::Unknown => {
-                            self.preferences().theme == aqua_protocol::window::ThemePreference::Dark
+                        ThemePreference::Unknown => {
+                            self.preferences().theme == ThemePreference::Dark
                         }
-                        aqua_protocol::window::ThemePreference::Dark => true,
-                        aqua_protocol::window::ThemePreference::Light => false,
+                        ThemePreference::Dark => true,
+                        ThemePreference::Light => false,
                     };
                     native.set_dark(dark);
                 }
@@ -1714,6 +1721,13 @@ impl Aqua {
             }
             WindowEvent::ThemeChanged(_, theme) => {
                 self.prefs.theme = *theme;
+                #[cfg(target_os = "linux")]
+                if let Some(record) = self.windows.get(&id)
+                    && record.frame_theme == ThemePreference::Unknown
+                    && let Some(native) = &record.native
+                {
+                    native.set_dark(*theme == ThemePreference::Dark);
+                }
             }
             WindowEvent::PreferencesChanged(_, prefs) => {
                 self.prefs = prefs.clone();

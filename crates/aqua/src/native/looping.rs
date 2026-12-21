@@ -641,8 +641,10 @@ fn start<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<Host<A>, St
     let inbox = aqua.inbox();
     aqua.align_clock(shell::now());
     let options = aqua.config().window.clone();
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    let app_id = aqua.config().app_id.clone();
+    #[cfg(target_os = "linux")]
+    let desktop = Desktop::new(aqua.config().app_id.clone(), aqua.preferences().clone());
+    #[cfg(target_vendor = "apple")]
+    let desktop = Desktop::new(aqua.config().app_id.clone());
     let mut host = Host {
         aqua,
         app,
@@ -656,7 +658,7 @@ fn start<A: Application + 'static>(mut aqua: Aqua, app: A) -> Result<Host<A>, St
         wakes: wakes::enabled().then(|| WakeLedger::new(inbox)),
         file_drop_pending: Vec::new(),
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-        desktop: Desktop::new(app_id),
+        desktop,
     };
     host.app.on_editing_conventions(crate::keys::conventions());
     super::startup_mark("host_ready");

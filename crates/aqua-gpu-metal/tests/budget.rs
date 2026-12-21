@@ -62,6 +62,7 @@ fn a_plan_whose_transients_exceed_the_ceiling_is_refused_and_smaller_plans_still
         format: SurfaceFormat::Rgba16Float,
         scene: SceneOptions {
             transient_ceiling: Some(1024),
+            ..SceneOptions::default()
         },
         ..OffscreenOptions::default()
     };

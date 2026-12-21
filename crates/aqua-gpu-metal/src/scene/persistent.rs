@@ -116,7 +116,7 @@ impl PersistentTextures {
 
     fn create(
         &mut self,
-        frame: &Frame<'_>,
+        frame: &mut Frame<'_>,
         handle: TextureHandle,
         extent: Extent,
         format: TextureFormat,
@@ -216,7 +216,7 @@ impl PersistentTextures {
                     let row = extent.width as u64 * bytes;
                     let encoder = match blit {
                         Some(open) => open,
-                        None => blit.insert(frame.blit()?),
+                        None => blit.insert(frame.blit("upload")?),
                     };
                     unsafe {
                         encoder.copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(

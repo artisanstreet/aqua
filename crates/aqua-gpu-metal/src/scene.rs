@@ -10,6 +10,7 @@ mod persistent;
 mod pipeline;
 mod renderer;
 pub mod spirv_cross;
+mod timing;
 mod transients;
 
 use aqua_graph::TextureHandle;
@@ -29,6 +30,7 @@ pub(crate) use pipeline::Warmup;
 pub use pipeline::{Kind as PipelineKind, PipelineStats};
 pub(crate) use renderer::SceneRenderer;
 pub use renderer::{SceneOptions, SceneStats};
+pub use timing::{PassTime, PassTiming};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

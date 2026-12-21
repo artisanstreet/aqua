@@ -16,6 +16,7 @@ use super::frames::Frames;
 use super::persistent::{staging_bytes, PersistentStats, PersistentTextures};
 use super::pipeline::{Kind, PipelineStats, Warmup};
 use super::renderer::{SceneOptions, SceneRenderer, SceneStats};
+use super::timing::PassTiming;
 use super::Error;
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Trim, Visibility};
 use crate::hal::{Device, DeviceInfo, DeviceOptions, Texture, TextureDesc};
@@ -119,7 +120,7 @@ impl Gpu {
         renderer.warm(options.format.metal(), &[], Warmup::Hinted)?;
         Ok(Self {
             textures: PersistentTextures::new(&device),
-            frames: Frames::new(&device),
+            frames: Frames::new(&device, options.scene.timestamps),
             renderer,
             pending: Vec::new(),
             device,
@@ -195,6 +196,10 @@ impl OffscreenBackend {
 
     pub fn gpu_time(&self) -> Option<Duration> {
         self.gpu.frames.gpu_time()
+    }
+
+    pub fn gpu_pass_timing(&self) -> &PassTiming {
+        self.gpu.frames.pass_timing()
     }
 
     pub fn last_scene_stats(&self) -> SceneStats {

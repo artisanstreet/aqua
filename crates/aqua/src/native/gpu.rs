@@ -162,6 +162,10 @@ fn window_options() -> WindowOptions {
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
         readable_surface: false,
+        scene: gpu::scene::SceneOptions {
+            timestamps: crate::profile::requested(),
+            ..options.scene
+        },
         ..options
     };
     #[cfg(windows)]
@@ -416,10 +420,11 @@ impl WindowHandle {
             #[cfg(target_vendor = "apple")]
             {
                 format!(
-                "metal gpu_ms={:.3} slot_wait_us={} acquire_us={} resize_us={} late_pso={:?} window={:?}",
+                "metal gpu_ms={:.3} passes_ms=[{}] slot_wait_us={} acquire_us={} resize_us={} late_pso={:?} window={:?}",
                 backend
                     .gpu_frame_time()
                     .map_or(0.0, |time| time.as_secs_f64() * 1000.0),
+                pass_summary(backend.gpu_pass_timing()),
                 phases.slot_wait.as_micros(),
                 phases.acquire.as_micros(),
                 phases.resize.as_micros(),
@@ -754,6 +759,21 @@ fn compositor_layers(
             )?),
         };
         overlay.compose(backend, layers)
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn pass_summary(timing: &gpu::scene::PassTiming) -> String {
+    use gpu::scene::PassTiming;
+    match timing {
+        PassTiming::Off => "off".into(),
+        PassTiming::Unsupported(reason) => format!("unsupported: {reason}"),
+        PassTiming::Measured { passes, unmeasured } => passes
+            .iter()
+            .map(|pass| format!("{}={:.3}", pass.label, pass.duration.as_secs_f64() * 1000.0))
+            .chain((*unmeasured > 0).then(|| format!("unmeasured={unmeasured}")))
+            .collect::<Vec<_>>()
+            .join(","),
     }
 }
 

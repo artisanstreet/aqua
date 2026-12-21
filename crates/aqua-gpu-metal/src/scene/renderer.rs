@@ -9,10 +9,10 @@ use aqua_graph::{
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandEncoder, MTLComputeCommandEncoder,
-    MTLDevice, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
-    MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter,
-    MTLSamplerState, MTLScissorRect, MTLSize, MTLTextureUsage, MTLViewport,
+    MTLBlitCommandEncoder, MTLCommandEncoder, MTLComputeCommandEncoder, MTLDevice, MTLOrigin,
+    MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLSamplerAddressMode,
+    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerMipFilter, MTLSamplerState,
+    MTLScissorRect, MTLSize, MTLTextureUsage, MTLViewport,
 };
 
 use super::custom::compiler::RuntimeCompiler;
@@ -77,9 +77,36 @@ const SECOND_SOURCE_SLOT: usize = texture_slot(SECOND_SOURCE_BINDING);
 const SAMPLER_SLOT: usize = sampler_slot(SAMPLER_BINDING);
 const OUTPUT_SLOT: usize = texture_slot(OUTPUT_BINDING);
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SceneOptions {
     pub transient_ceiling: Option<u64>,
+    pub timestamps: bool,
+}
+
+impl Default for SceneOptions {
+    fn default() -> Self {
+        Self {
+            transient_ceiling: None,
+            timestamps: true,
+        }
+    }
+}
+
+fn pass_label(kind: &PassKind) -> &'static str {
+    match kind {
+        PassKind::SrgbaSolids { .. } => "srgba_solids",
+        PassKind::Solids { .. } => "solids",
+        PassKind::Instanced { .. } => "quads",
+        PassKind::Shadows { .. } => "shadows",
+        PassKind::Glyphs { .. } => "glyphs",
+        PassKind::Images { .. } => "images",
+        PassKind::Slug { .. } => "slug",
+        PassKind::Fullscreen { .. } => "fullscreen",
+        PassKind::Filter { .. } => "filter",
+        PassKind::Compute { .. } => "compute",
+        PassKind::Copy { .. } => "copy",
+        PassKind::Custom(_) => "custom",
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -487,12 +514,12 @@ impl SceneRenderer {
 
     pub fn present_canvas(
         &mut self,
-        frame: &Frame<'_>,
+        frame: &mut Frame<'_>,
         canvas: View<'_>,
         target: View<'_>,
     ) -> Result<(), Error> {
         let pipeline = self.pipelines.get(Kind::Copy, target.format)?;
-        let encoder = frame.overwrite_pass(target)?;
+        let encoder = frame.overwrite_pass("present", target)?;
         encoder.setViewport(MTLViewport {
             originX: 0.0,
             originY: 0.0,
@@ -560,6 +587,7 @@ impl SceneRenderer {
                 &mut active,
                 &mut self.pipelines,
                 frame,
+                "clear",
                 target,
                 repaint,
                 Some(plan.clear),
@@ -635,7 +663,8 @@ struct ActivePass {
 impl ActivePass {
     fn open(
         &mut self,
-        frame: &Frame<'_>,
+        frame: &mut Frame<'_>,
+        label: &'static str,
         target: TextureRef,
         out: View<'_>,
         clear: Option<[f32; 4]>,
@@ -657,7 +686,7 @@ impl ActivePass {
             return Ok(encoder);
         }
         self.close();
-        let encoder = frame.render_pass(out, clear)?;
+        let encoder = frame.render_pass(label, out, clear)?;
         self.count += 1;
         encoder.setViewport(MTLViewport {
             originX: 0.0,
@@ -693,7 +722,8 @@ impl Shared {
         &self,
         active: &'e mut ActivePass,
         pipelines: &mut Pipelines,
-        frame: &Frame<'_>,
+        frame: &mut Frame<'_>,
+        label: &'static str,
         out: View<'_>,
         repaint: Repaint,
         clear: Option<Oklch>,
@@ -703,12 +733,13 @@ impl Shared {
         match (repaint, clear) {
             (Repaint::Within(bound), Some(color)) => {
                 let pipeline = pipelines.get(Kind::Clear, out.format)?;
-                let encoder = active.open(frame, TextureRef::Surface, out, None, bound)?;
+                let encoder = active.open(frame, label, TextureRef::Surface, out, None, bound)?;
                 self.draw(encoder, frame, &self.fill(pipeline, out, bound, color));
-                active.open(frame, TextureRef::Surface, out, None, scissor)
+                active.open(frame, label, TextureRef::Surface, out, None, scissor)
             }
             (Repaint::Whole(_), clear) | (Repaint::Within(_), clear @ None) => active.open(
                 frame,
+                label,
                 TextureRef::Surface,
                 out,
                 clear.map(Oklch::to_gpu),
@@ -841,14 +872,14 @@ impl Shared {
 
     fn copy(
         &self,
-        frame: &Frame<'_>,
+        frame: &mut Frame<'_>,
         source: View<'_>,
         source_origin: [u32; 2],
         out: View<'_>,
         dest_origin: [u32; 2],
         size: Extent,
     ) -> Result<(), Error> {
-        let blit = frame.blit()?;
+        let blit = frame.blit("copy")?;
         unsafe {
             blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
                 source.raw,
@@ -881,7 +912,7 @@ impl Shared {
     #[allow(clippy::too_many_arguments)]
     fn dispatch(
         &self,
-        frame: &Frame<'_>,
+        frame: &mut Frame<'_>,
         pipeline: &ComputePipeline,
         params: [f32; 4],
         inputs: &[View<'_>],
@@ -889,12 +920,7 @@ impl Shared {
         groups: [u32; 3],
         threads: MTLSize,
     ) -> Result<(), Error> {
-        let encoder = frame
-            .command()
-            .computeCommandEncoder()
-            .ok_or(Error::Device(DeviceError::Unavailable {
-                call: "computeCommandEncoder",
-            }))?;
+        let encoder = frame.compute("compute")?;
         let (parameters, length) = bytes_of(&params);
         encoder.setComputePipelineState(pipeline);
         unsafe {
@@ -936,7 +962,8 @@ impl<'a> Context<'a> {
         &self,
         active: &'e mut ActivePass,
         pipelines: &mut Pipelines,
-        frame: &Frame<'_>,
+        frame: &mut Frame<'_>,
+        label: &'static str,
         write: TextureRef,
         out: View<'_>,
         clear: Option<Oklch>,
@@ -947,12 +974,13 @@ impl<'a> Context<'a> {
                 active,
                 pipelines,
                 frame,
+                label,
                 out,
                 self.repaint,
                 clear,
                 scissor,
             ),
-            _ => active.open(frame, write, out, clear.map(Oklch::to_gpu), scissor),
+            _ => active.open(frame, label, write, out, clear.map(Oklch::to_gpu), scissor),
         }
     }
 }
@@ -969,6 +997,7 @@ fn record_pass(
     write: TextureRef,
 ) -> Result<u32, Error> {
     let pass = &plan.passes[index];
+    let label = pass_label(&pass.kind);
     let shared = context.shared;
     let out = context.resolve(write)?;
     let dummy = shared.dummy.view();
@@ -1068,7 +1097,8 @@ fn record_pass(
                     bottom,
                 },
             );
-            let encoder = context.open(active, pipelines, frame, write, out, None, scissor)?;
+            let encoder =
+                context.open(active, pipelines, frame, label, write, out, None, scissor)?;
             shared.render_into(encoder, frame, scissor, &[draw])
         }
         PassKind::Compute {
@@ -1121,7 +1151,8 @@ fn record_pass(
             let scissor = context
                 .repaint
                 .confine(write, PixelRect::bounded(spec.bounds, extent));
-            let encoder = context.open(active, pipelines, frame, write, out, clear, scissor)?;
+            let encoder =
+                context.open(active, pipelines, frame, label, write, out, clear, scissor)?;
             shared.custom_into(
                 encoder,
                 scissor,
@@ -1139,7 +1170,8 @@ fn record_pass(
                 LoadOp::Load | LoadOp::DontCare => None,
             };
             let scissor = context.repaint.confine(write, PixelRect::full(extent));
-            let encoder = context.open(active, pipelines, frame, write, out, clear, scissor)?;
+            let encoder =
+                context.open(active, pipelines, frame, label, write, out, clear, scissor)?;
             match scissor.is_empty() {
                 true => Ok(0),
                 false => emit_draws(

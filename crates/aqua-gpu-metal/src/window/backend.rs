@@ -22,9 +22,9 @@ use crate::hal::budget::{pressure, trim_for, MemoryBudget, Pressure, Trim, Visib
 use crate::hal::{Device, DeviceOptions, Texture, TextureDesc};
 use crate::ledger::Kind as LedgerKind;
 use crate::scene::{
-    capabilities, staging_bytes, Error as SceneError, Frames, PersistentStats, PersistentTextures,
-    PipelineKind, PipelineStats, RuntimeCompiler, SceneOptions, SceneRenderer, ShaderCompiler,
-    SurfaceFormat, Warmup,
+    capabilities, staging_bytes, Error as SceneError, Frames, PassTiming, PersistentStats,
+    PersistentTextures, PipelineKind, PipelineStats, RuntimeCompiler, SceneOptions, SceneRenderer,
+    ShaderCompiler, SurfaceFormat, Warmup,
 };
 use crate::window::damage::{damage_bounds, repaint_region, PixelRect};
 
@@ -266,7 +266,7 @@ impl Gpu {
         )?;
         Ok(Self {
             textures: PersistentTextures::new(&device),
-            frames: Frames::new(&device),
+            frames: Frames::new(&device, options.scene.timestamps),
             renderer,
             device,
         })
@@ -535,6 +535,10 @@ impl WindowBackend {
         self.gpu.frames.gpu_time()
     }
 
+    pub fn gpu_pass_timing(&self) -> &PassTiming {
+        self.gpu.frames.pass_timing()
+    }
+
     pub fn pipeline_stats(&self) -> PipelineStats {
         self.gpu.renderer.pipeline_stats()
     }
@@ -752,7 +756,7 @@ impl WindowBackend {
             })
             .and_then(|stats| {
                 gpu.renderer
-                    .present_canvas(&frame, canvas.view(), drawable.view())
+                    .present_canvas(&mut frame, canvas.view(), drawable.view())
                     .map(|()| stats)
             });
         let (slot, command) = frame.finish();

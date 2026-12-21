@@ -1086,7 +1086,7 @@ fn contact_of(event: &web_sys::PointerEvent, kind: PointerKind) -> u64 {
 }
 
 fn coalesced(event: &web_sys::PointerEvent) -> Vec<web_sys::PointerEvent> {
-    let supported = js_sys::Reflect::has(event, &JsValue::from_str("getCoalescedEvents"))
+    let supported = web_sys::js_sys::Reflect::has(event, &JsValue::from_str("getCoalescedEvents"))
         .expect("invariant: a pointer event is an object");
     match supported {
         true => event

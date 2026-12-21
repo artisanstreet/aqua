@@ -64,6 +64,7 @@ pub(crate) struct Pointer {
     pub applied: Option<CursorIcon>,
     pub gestures: Option<super::gesture::Gestures>,
     buttons: u8,
+    grab: Option<u32>,
     press: ChromePress,
     hover: Option<CaptionControl>,
     last_caption: Option<CaptionClick>,
@@ -81,6 +82,7 @@ impl Pointer {
             applied: None,
             gestures: None,
             buttons: 0,
+            grab: None,
             press: ChromePress::None,
             hover: None,
             last_caption: None,
@@ -96,10 +98,17 @@ impl Pointer {
         if self.focus.is_some_and(|focus| focus.window == window) {
             self.focus = None;
             self.buttons = 0;
+            self.grab = None;
             self.press = ChromePress::None;
             self.hover = None;
             self.scroll = Contact::default();
         }
+    }
+
+    pub(crate) fn take_grab(&mut self, window: WindowId) -> Option<u32> {
+        self.focus
+            .filter(|focus| focus.window == window && focus.part == Part::Content)?;
+        self.grab.take()
     }
 
     fn event(&self, focus: Focus) -> PointerEvent {
@@ -215,6 +224,7 @@ fn leave(shell: &mut Shell) {
         return;
     };
     pointer.axes = Axes::default();
+    pointer.grab = None;
     emit_scrolls(focus, pointer.scroll.cancel());
     if std::mem::take(&mut pointer.buttons) != 0 {
         emit(
@@ -430,9 +440,19 @@ fn pressed(shell: &mut Shell, serial: u32, time: u32, code: u32, down: bool) {
     let client = hit == Hit::Client || pointer.buttons != 0;
     match (down, held, chrome_active, client) {
         (true, _, true, _) => {}
-        (true, _, false, true) => forward(pointer, focus, which, bit, true),
+        (true, _, false, true) => {
+            if pointer.buttons == 0 {
+                pointer.grab = Some(serial);
+            }
+            forward(pointer, focus, which, bit, true);
+        }
         (true, _, false, false) => chrome_press(shell, focus, hit, code, serial, time),
-        (false, true, _, _) => forward(pointer, focus, which, bit, false),
+        (false, true, _, _) => {
+            forward(pointer, focus, which, bit, false);
+            if pointer.buttons == 0 {
+                pointer.grab = None;
+            }
+        }
         (false, false, _, _) => chrome_release(shell, focus, code),
     }
 }

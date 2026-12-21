@@ -1104,6 +1104,25 @@ impl Runtime {
         Some(outcome.handled || outcome.default_prevented)
     }
 
+    pub fn drop_content_at(&mut self, content: aqua_ui::input::ClipboardPaste, at: Point) -> bool {
+        if self.disposed {
+            return false;
+        }
+        if let Some(text) = &content.text
+            && let Some(caret) = self.primary_paste_at(at)
+        {
+            return self.paste_primary_selection(caret, text);
+        }
+        let host = &self.host;
+        let routed =
+            aqua_ui::input::route_dropped_content(&mut self.tree, content, at, |tree, node| {
+                host.input_allowed(tree, node)
+            });
+        self.tree.drain_commands();
+        self.process_control_requests();
+        routed.handled || routed.default_prevented
+    }
+
     pub fn paste_clipboard(&mut self, content: aqua_ui::input::ClipboardPaste) -> bool {
         let external = self
             .tree

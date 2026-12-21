@@ -23,7 +23,7 @@ fn os(what: &str, error: impl std::fmt::Display) -> ClipboardError {
     ClipboardError::Os(format!("{what}: {error}"))
 }
 
-fn read_pipe(
+pub(crate) fn read_pipe(
     reader: OwnedFd,
     limit: Duration,
     max_bytes: usize,
@@ -76,6 +76,14 @@ pub(crate) fn receive(
     limit: Duration,
     max_bytes: usize,
 ) -> Result<Vec<u8>, ClipboardError> {
+    read_pipe(request(conn, offer, mime)?, limit, max_bytes)
+}
+
+pub(crate) fn request(
+    conn: &Connection,
+    offer: &Offer,
+    mime: &str,
+) -> Result<OwnedFd, ClipboardError> {
     let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
         .map_err(|error| os("pipe", error))?;
     offer.receive(mime, writer.as_fd());
@@ -85,7 +93,7 @@ pub(crate) fn receive(
         Err(WaylandError::Io(error)) if error.kind() == std::io::ErrorKind::WouldBlock => {}
         Err(error) => return Err(os("wl_display_flush", error)),
     }
-    read_pipe(reader, limit, max_bytes)
+    Ok(reader)
 }
 
 fn connection() -> Result<Connection, ClipboardError> {

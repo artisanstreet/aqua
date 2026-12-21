@@ -8,6 +8,8 @@ pub use aqua_shell::{
 #[cfg(target_os = "linux")]
 pub mod capability;
 #[cfg(target_os = "linux")]
+pub mod drag_out;
+#[cfg(target_os = "linux")]
 pub mod services;
 #[cfg(all(target_os = "linux", feature = "testing"))]
 pub mod testing;

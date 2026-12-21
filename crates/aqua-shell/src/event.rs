@@ -21,13 +21,21 @@ pub enum FileDrag {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ShellEvent {
-    Resized { width: u32, height: u32 },
+    Resized {
+        width: u32,
+        height: u32,
+    },
     InsetsChanged(ViewInsets),
     PostureChanged(Posture),
     OpenUrl(String),
     TextDismissed,
-    Moved { x: i32, y: i32 },
-    ScaleChanged { scale: f64 },
+    Moved {
+        x: i32,
+        y: i32,
+    },
+    ScaleChanged {
+        scale: f64,
+    },
     DisplayChanged,
     CloseRequested,
     Focused(bool),
@@ -37,10 +45,17 @@ pub enum ShellEvent {
     Fullscreen(bool),
     Input(InputEvent),
     FileDrag(FileDrag),
+    ContentDropped {
+        content: crate::services::DroppedContent,
+        position: Point,
+    },
     PointerEntered,
     PointerLeft,
     CaptionHover(Option<CaptionControl>),
-    RawMouse { dx: i32, dy: i32 },
+    RawMouse {
+        dx: i32,
+        dy: i32,
+    },
     PreferencesChanged,
     Redraw,
     Destroyed,

@@ -542,6 +542,63 @@ fn platform_drop_position_overrides_stale_hover_position() {
 }
 
 #[test]
+fn an_image_drop_reaches_the_control_under_the_pointer_and_preserves_the_focused_draft() {
+    use aqua_ui::input::{ClipboardPaste, PasteImage};
+
+    let hits = Rc::new(RefCell::new(Vec::new()));
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            Container::new()
+                .style(Style::new().axis(Axis::Column))
+                .children((0..2).map(|index| {
+                    let hits = hits.clone();
+                    UiText::new("draft")
+                        .editable(true)
+                        .style(Style::new().width(px(140.0)).height(px(50.0)))
+                        .build()
+                        .on_input(
+                            InputKind::ClipboardPaste,
+                            EventPhase::Bubble,
+                            move |event| {
+                                if let RoutedInput::ClipboardPaste(content) = &event.input {
+                                    hits.borrow_mut().push((index, content.image.clone()));
+                                }
+                                InputResponse::handled()
+                            },
+                        )
+                }))
+                .build()
+        })
+        .unwrap();
+    runtime.set_viewport(300.0, 200.0, 1.0);
+    runtime.build_frame().unwrap();
+    let first = Point::new(10.0, 10.0);
+    runtime.handle_input(&InputEvent::PointerDown(
+        pointer(first, 1),
+        PointerButton::Primary,
+    ));
+    runtime.handle_input(&InputEvent::PointerUp(
+        pointer(first, 0),
+        PointerButton::Primary,
+    ));
+    let focused = runtime.tree().focused().unwrap();
+    let image = PasteImage::new(1, 1, [51, 8, 240, 128].into()).unwrap();
+    let paste = ClipboardPaste {
+        image: Some(image.clone()),
+        ..ClipboardPaste::default()
+    };
+    assert!(runtime.drop_content_at(paste.clone(), Point::new(10.0, 75.0)));
+    assert!(!runtime.drop_content_at(paste, Point::new(240.0, 120.0)));
+    assert_eq!(runtime.tree().focused(), Some(focused));
+    assert_eq!(
+        runtime.tree().editor_snapshot(focused).unwrap().text,
+        "draft"
+    );
+    assert_eq!(*hits.borrow(), vec![(1, Some(image))]);
+}
+
+#[test]
 fn blur_cancels_preedit_and_modifiers_even_when_focus_callback_prevents_defaults() {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let output = seen.clone();

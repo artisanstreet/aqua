@@ -209,6 +209,8 @@ impl Shell {
         {
             self.globals.seat = None;
             self.seat.release();
+            crate::drag_out::cancel(self);
+            crate::drop::left(self);
             self.transfer.release();
             self.text_input.release();
         }

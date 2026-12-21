@@ -120,6 +120,7 @@ fn message_label(event: &ShellEvent) -> &'static str {
         ShellEvent::Fullscreen(_) => "fullscreen",
         ShellEvent::Input(_) => "input",
         ShellEvent::FileDrag(_) => "file-drag",
+        ShellEvent::ContentDropped { .. } => "content-dropped",
         ShellEvent::PointerEntered | ShellEvent::PointerLeft => "pointer-edge",
         ShellEvent::CaptionHover(_) => "caption-hover",
         ShellEvent::RawMouse { .. } => "raw-mouse",
@@ -183,7 +184,11 @@ impl<A: Application + 'static> Host<A> {
         );
         self.confirm_constraints(native.as_ref(), &options);
         self.shell.insert(id, window);
-        self.file_drop_pending.push(id);
+        if cfg!(target_os = "linux") {
+            window.enable_file_drop();
+        } else {
+            self.file_drop_pending.push(id);
+        }
         self.rebind_waker();
         self.attach(id, window, &observed, &options);
         self.aqua.apply_backdrop(&mut self.app, id);
@@ -529,6 +534,14 @@ impl<A: Application + 'static> Handler for Host<A> {
             }
             ShellEvent::Input(input) => self.input(id, input),
             ShellEvent::FileDrag(drag) => self.file_drag(id, drag, scale),
+            ShellEvent::ContentDropped { content, position } => {
+                let at = self.aqua.zoom_of(id).inward_point(position);
+                self.aqua
+                    .dispatch_attributed_input(&mut self.app, id, true, |app, ctx| {
+                        app.on_content_dropped(ctx, id, content, at);
+                    });
+                self.aqua.flush_output(&mut self.app, id);
+            }
             ShellEvent::PreferencesChanged => {
                 #[cfg(target_os = "linux")]
                 self.aqua.follow_desktop_text(shell::prefs::text());

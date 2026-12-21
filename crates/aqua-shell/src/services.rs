@@ -26,6 +26,12 @@ impl std::fmt::Display for ClipboardError {
 impl std::error::Error for ClipboardError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DroppedContent {
+    Text(String),
+    Image(ClipboardImage),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardImage {
     width: usize,
     height: usize,

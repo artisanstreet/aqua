@@ -243,3 +243,33 @@ fn refreshing_identical_elements_does_not_remeasure_unchanged_labels() {
     tree.compute_layout(VIEWPORT, &measurer).unwrap();
     assert!(measurer.calls.get() > initial);
 }
+
+#[test]
+fn a_row_that_replaces_its_only_absolute_child_starts_at_its_edge() {
+    let absolute = LayoutStyle {
+        absolute: Some(aqua_style::Absolute::AUTO),
+        ..sized(20.0)
+    };
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(
+        box_spec(LayoutStyle {
+            gap: aqua_ui::style::Spacing::Px(8.0),
+            ..sized(200.0)
+        })
+        .child(box_spec(absolute)),
+    );
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    let covering = tree.get(root).unwrap().children[0];
+    tree.remove(covering);
+    tree.insert_spec(root, 0, box_spec(sized(16.0)));
+    tree.insert_spec(root, 1, box_spec(sized(50.0)));
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    let lefts: Vec<_> = tree
+        .get(root)
+        .unwrap()
+        .children
+        .iter()
+        .map(|child| tree.rect(*child).unwrap().x)
+        .collect();
+    assert_eq!(lefts, [0.0, 24.0]);
+}

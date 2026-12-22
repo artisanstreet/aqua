@@ -152,6 +152,15 @@ pub fn point_from_lparam(lparam: isize) -> (i32, i32) {
     )
 }
 
+pub fn belongs_to_the_system(virtual_key: u32, alt: bool, control: bool) -> bool {
+    match virtual_key {
+        0x5B | 0x5C | 0x2C => true,
+        0x09 => alt,
+        0x1B => alt || control,
+        _ => false,
+    }
+}
+
 pub fn is_repeat(lparam: isize) -> bool {
     lparam & (1 << 30) != 0
 }

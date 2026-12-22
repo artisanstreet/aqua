@@ -12,6 +12,7 @@ pub mod cursor;
 pub mod editing;
 pub mod event;
 pub mod geometry;
+mod hardware_key;
 pub mod hash;
 pub mod id;
 pub mod image;
@@ -49,6 +50,7 @@ pub use semantic::{
 };
 pub use triangle_mesh::{MeshStyle, MeshVertex, TriangleMesh};
 
+pub use hardware_key::{HardwareKey, HidUsage, KeyChange, KeyboardCapture};
 pub use image::ImageRef;
 
 pub use scene::fills::{SrgbaFillBatch, SrgbaFillPatch};

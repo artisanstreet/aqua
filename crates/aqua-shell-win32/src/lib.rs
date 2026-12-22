@@ -38,6 +38,8 @@ mod gaps;
 #[cfg(windows)]
 mod handle;
 #[cfg(windows)]
+mod keyboard_capture;
+#[cfg(windows)]
 pub mod local_time;
 #[cfg(windows)]
 mod looping;

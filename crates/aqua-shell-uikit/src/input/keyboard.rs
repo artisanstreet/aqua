@@ -1,6 +1,9 @@
 use std::cell::{Cell, RefCell};
 
-use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+use aqua_core::{
+    HardwareKey, HidUsage, InputEvent, Key, KeyChange, KeyEvent, KeyboardCapture, Modifiers,
+    NamedKey,
+};
 use aqua_protocol::WindowId;
 use aqua_shell::ShellEvent;
 use aqua_shell_apple::looping::{callback_done, emit};
@@ -22,11 +25,13 @@ pub(crate) enum Typing {
 #[derive(Debug, Clone, PartialEq)]
 struct Repeated {
     window: WindowId,
+    usage: u16,
     event: KeyEvent,
     text: Option<String>,
 }
 
 thread_local! {
+    static CAPTURED: Cell<Option<WindowId>> = const { Cell::new(None) };
     static HELD: Cell<HeldModifiers> = const { Cell::new(HeldModifiers::NONE) };
     static REPEAT: RefCell<KeyRepeat<Repeated>> = const { RefCell::new(KeyRepeat::Idle) };
     static TIMER: RefCell<Option<Retained<NSTimer>>> = const { RefCell::new(None) };
@@ -58,6 +63,30 @@ fn input(id: WindowId, event: InputEvent) {
     emit(id, ShellEvent::Input(event));
 }
 
+pub(crate) fn capture(id: WindowId, capture: KeyboardCapture) {
+    match capture {
+        KeyboardCapture::Held => CAPTURED.set(Some(id)),
+        KeyboardCapture::Released if CAPTURED.get() == Some(id) => CAPTURED.set(None),
+        KeyboardCapture::Released => {}
+    }
+}
+
+fn usage_of(key: &UIKey) -> u16 {
+    u16::try_from(key.keyCode().0).expect("invariant: a HID keyboard usage fits in 16 bits")
+}
+
+fn hardware(id: WindowId, usage: u16, change: KeyChange) {
+    if CAPTURED.get() == Some(id) && usage >= 4 {
+        emit(
+            id,
+            ShellEvent::HardwareKey(HardwareKey {
+                usage: HidUsage::new(usage),
+                change,
+            }),
+        );
+    }
+}
+
 fn hold(id: WindowId, change: impl FnOnce(HeldModifiers) -> HeldModifiers) {
     let before = HELD.get();
     let after = change(before);
@@ -71,12 +100,14 @@ fn fire() {
     let due = REPEAT.with_borrow(|repeat| repeat.action().cloned());
     let Some(Repeated {
         window,
+        usage,
         event,
         text,
     }) = due
     else {
         return;
     };
+    hardware(window, usage, KeyChange::Repeat);
     input(
         window,
         InputEvent::KeyDown(KeyEvent {
@@ -158,6 +189,7 @@ fn pressed(id: WindowId, key: &UIKey, typing: Typing) -> (Option<Repeated>, bool
     let repeated = |text| {
         Some(Repeated {
             window: id,
+            usage: usage_of(key),
             event,
             text,
         })
@@ -202,6 +234,7 @@ pub(crate) fn began(
             continue;
         };
         let usage = key.keyCode().0;
+        hardware(id, usage_of(&key), KeyChange::Down);
         if keys::modifier_of(usage).is_some() {
             hold(id, |held| held.pressed(usage));
             continue;
@@ -221,6 +254,7 @@ pub(crate) fn ended(id: WindowId, presses: &NSSet<UIPress>) -> Retained<NSSet<UI
     for press in presses {
         if let Some(key) = press.key(crate::window::marker()) {
             let usage = key.keyCode().0;
+            hardware(id, usage_of(&key), KeyChange::Up);
             match keys::modifier_of(usage) {
                 Some(_) => hold(id, |held| held.released(usage)),
                 None => {

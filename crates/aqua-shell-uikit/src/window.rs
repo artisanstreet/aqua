@@ -263,6 +263,10 @@ impl Window {
         crate::capability::material_capability(material)
     }
 
+    pub fn capture_keyboard(self, capture: aqua_core::KeyboardCapture) {
+        crate::input::keyboard::capture(self.id, capture);
+    }
+
     pub fn set_dark(self, dark: bool) -> bool {
         let Some((controller, native)) = state::window(self.id, |window| {
             window.dark = dark;

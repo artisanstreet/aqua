@@ -344,6 +344,12 @@ impl AppCtx<'_> {
         self.scheduler.request_animation_deadline(id, at);
     }
 
+    pub fn capture_keyboard(&self, id: AquaWindowId, capture: aqua_core::KeyboardCapture) {
+        if let Some(native) = self.windows.get(&id).and_then(|record| record.native.as_ref()) {
+            native.capture_keyboard(capture);
+        }
+    }
+
     pub fn clipboard(&mut self) -> &mut dyn Clipboard {
         &mut **self.clipboard
     }
@@ -450,6 +456,13 @@ pub trait Application {
 
     fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent);
     fn on_input(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &CoreInputEvent);
+    fn on_hardware_key(
+        &mut self,
+        _ctx: &mut AppCtx,
+        _id: AquaWindowId,
+        _key: aqua_core::HardwareKey,
+    ) {
+    }
     fn on_open_url(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _url: &str) {}
     fn on_desktop_failure(&mut self, _failure: &crate::desktop::DesktopFailure) {}
     fn touch_target(&self, _id: AquaWindowId, _at: aqua_core::Point) -> aqua_core::TouchTarget {
@@ -1643,6 +1656,21 @@ impl Aqua {
             self.scheduler.request_frame(id, FrameReason::INPUT);
             self.dispatch_recognized(app, id, events);
         }
+    }
+
+    pub fn dispatch_hardware_key(
+        &mut self,
+        app: &mut impl Application,
+        id: AquaWindowId,
+        key: aqua_core::HardwareKey,
+    ) {
+        if !self.windows.contains_key(&id) {
+            return;
+        }
+        self.dispatch_attributed_input(app, id, true, |app, ctx| {
+            app.on_hardware_key(ctx, id, key);
+        });
+        self.flush_output(app, id);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

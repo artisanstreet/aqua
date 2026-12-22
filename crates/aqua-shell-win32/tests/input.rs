@@ -243,3 +243,17 @@ fn commit_cancel_and_focus_changes_end_a_dead_key_without_consuming_later_typing
     );
     assert_eq!(text.character(0xDE00), None);
 }
+
+#[test]
+fn only_shortcuts_windows_would_act_on_are_taken_from_it() {
+    const TAB: u32 = 0x09;
+    const ESCAPE: u32 = 0x1B;
+    const LEFT_WINDOWS: u32 = 0x5B;
+    const LETTER_A: u32 = 0x41;
+    assert!(belongs_to_the_system(LEFT_WINDOWS, false, false));
+    assert!(belongs_to_the_system(TAB, true, false));
+    assert!(!belongs_to_the_system(TAB, false, true));
+    assert!(belongs_to_the_system(ESCAPE, false, true));
+    assert!(!belongs_to_the_system(ESCAPE, false, false));
+    assert!(!belongs_to_the_system(LETTER_A, true, true));
+}

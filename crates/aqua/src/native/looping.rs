@@ -123,6 +123,7 @@ fn message_label(event: &ShellEvent) -> &'static str {
         ShellEvent::Maximized(_) => "maximized",
         ShellEvent::Fullscreen(_) => "fullscreen",
         ShellEvent::Input(_) => "input",
+        ShellEvent::HardwareKey(_) => "hardware-key",
         ShellEvent::FileDrag(_) => "file-drag",
         ShellEvent::ContentDropped { .. } => "content-dropped",
         ShellEvent::PointerEntered | ShellEvent::PointerLeft => "pointer-edge",
@@ -617,6 +618,9 @@ impl<A: Application + 'static> Handler for Host<A> {
                 self.window_event(id, WindowEvent::Fullscreen(id, fullscreen))
             }
             ShellEvent::Input(input) => self.input(id, input),
+            ShellEvent::HardwareKey(key) => {
+                self.aqua.dispatch_hardware_key(&mut self.app, id, key);
+            }
             ShellEvent::FileDrag(drag) => self.file_drag(id, drag, scale),
             ShellEvent::ContentDropped { content, position } => {
                 let at = self.aqua.zoom_of(id).inward_point(position);

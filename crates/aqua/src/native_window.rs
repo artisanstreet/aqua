@@ -34,6 +34,7 @@ pub trait NativeWindow {
     fn set_outer_position(&self, x: i32, y: i32);
     fn center(&self);
     fn set_cursor(&self, cursor: CursorIcon);
+    fn capture_keyboard(&self, _capture: aqua_core::KeyboardCapture) {}
     fn set_drag_regions(&self, regions: &DragRegions);
     fn show_edit_menu(&self, _at: aqua_core::Point, _menu: aqua_core::EditMenu) {}
     fn click_settings(&self) -> ClickSettings;

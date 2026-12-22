@@ -105,6 +105,10 @@ impl NativeWindow for UiKitWindow {
         self.window.set_cursor(cursor);
     }
 
+    fn capture_keyboard(&self, capture: aqua_core::KeyboardCapture) {
+        self.window.capture_keyboard(capture);
+    }
+
     fn set_drag_regions(&self, regions: &DragRegions) {
         self.window.set_drag_regions(regions);
     }

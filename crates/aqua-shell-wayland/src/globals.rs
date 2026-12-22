@@ -9,6 +9,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1;
 use wayland_client::protocol::wl_data_device_manager::WlDataDeviceManager;
 use wayland_client::protocol::wl_subcompositor::WlSubcompositor;
+use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1;
 use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use wayland_protocols::wp::presentation_time::client::wp_presentation::{self, WpPresentation};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
@@ -35,6 +36,7 @@ pub(crate) struct Globals {
     pub viewporter: Option<WpViewporter>,
     pub fractional: Option<WpFractionalScaleManagerV1>,
     pub cursor_shape: Option<WpCursorShapeManagerV1>,
+    pub shortcuts_inhibit: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     pub gestures: Option<ZwpPointerGesturesV1>,
     pub tablets: Option<ZwpTabletManagerV2>,
     pub backdrop: crate::backdrop::Offered,
@@ -62,6 +64,7 @@ impl Globals {
             viewporter: None,
             fractional: None,
             cursor_shape: None,
+            shortcuts_inhibit: None,
             gestures: None,
             tablets: None,
             backdrop: crate::backdrop::Offered::default(),
@@ -130,6 +133,9 @@ impl Shell {
             }
             "wp_cursor_shape_manager_v1" => {
                 globals.cursor_shape = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
+                globals.shortcuts_inhibit = Some(registry.bind(name, 1, qh, ()));
             }
             "zwp_pointer_gestures_v1" => {
                 globals.gestures = Some(registry.bind(name, 1, qh, ()));
@@ -285,6 +291,7 @@ impl Dispatch<WpPresentation, ()> for Shell {
 delegate_noop!(Shell: WlCompositor);
 delegate_noop!(Shell: ignore WlShm);
 delegate_noop!(Shell: ZxdgDecorationManagerV1);
+delegate_noop!(Shell: ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(Shell: WpViewporter);
 delegate_noop!(Shell: WpFractionalScaleManagerV1);
 delegate_noop!(Shell: WpCursorShapeManagerV1);

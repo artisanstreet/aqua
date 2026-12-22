@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod fallback;
+pub mod hardware_keys;
 pub mod icon;
 pub mod input;
 pub mod notifications;

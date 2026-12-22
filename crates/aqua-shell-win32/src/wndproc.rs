@@ -784,6 +784,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
         }
         WM_SETFOCUS => {
             state::emit(raw, ShellEvent::Focused(true));
+            crate::keyboard_capture::focus_changed(raw, true);
             sync_modifiers(raw);
             None
         }
@@ -792,6 +793,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
                 emit_input(raw, InputEvent::Ime(event));
             }
             state::emit(raw, ShellEvent::Focused(false));
+            crate::keyboard_capture::focus_changed(raw, false);
             let changed = state::window(raw, |w| {
                 std::mem::replace(&mut w.modifiers, Modifiers::NONE) != Modifiers::NONE
             })
@@ -914,6 +916,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             Some(LRESULT(0))
         }
         WM_KEYDOWN | WM_KEYUP => {
+            crate::keyboard_capture::key(raw, lparam.0, msg == WM_KEYDOWN);
             key(raw, wparam, lparam, msg == WM_KEYDOWN);
             Some(LRESULT(0))
         }
@@ -924,8 +927,9 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             Some(LRESULT(0))
         }
         WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            crate::keyboard_capture::key(raw, lparam.0, msg == WM_SYSKEYDOWN);
             key(raw, wparam, lparam, msg == WM_SYSKEYDOWN);
-            None
+            crate::keyboard_capture::captured(raw).then_some(LRESULT(0))
         }
         WM_SYSCOMMAND if input::is_bare_menu_key(wparam.0, lparam.0) => Some(LRESULT(0)),
         WM_DEADCHAR | WM_SYSDEADCHAR => {
@@ -942,7 +946,7 @@ unsafe fn dispatch(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRES
             Some(LRESULT(0))
         }
         WM_SYSCHAR if !state::window(raw, |w| w.text.has_dead_key()).unwrap_or(false) => {
-            (wparam.0 != 0x20).then_some(LRESULT(0))
+            (wparam.0 != 0x20 || crate::keyboard_capture::captured(raw)).then_some(LRESULT(0))
         }
         WM_CHAR | WM_SYSCHAR => {
             let event = state::window(raw, |w| {

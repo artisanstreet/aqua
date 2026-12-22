@@ -240,3 +240,28 @@ fn pulling_content_down_leaves_the_text_field_but_scrolling_on_keeps_typing() {
     finger.up(140.0, 1400);
     assert_eq!(finger.gestures.take_text_exit(), None);
 }
+
+#[test]
+fn every_finger_reaches_a_surface_that_asks_for_contacts() {
+    let mut gestures = TouchGestures::default();
+    let touching = |contact, y| PointerEvent {
+        contact,
+        ..finger(y, 1)
+    };
+    let events = [
+        InputEvent::PointerDown(touching(1, 10.0), PointerButton::Primary),
+        InputEvent::PointerDown(touching(2, 90.0), PointerButton::Primary),
+        InputEvent::PointerMove(touching(2, 120.0)),
+        InputEvent::PointerUp(touching(1, 10.0), PointerButton::Primary),
+        InputEvent::PointerMove(touching(2, 140.0)),
+    ];
+    for (step, event) in (0..).zip(&events) {
+        let delivered = gestures.input(event, at(step * 400), |_| TouchTarget::Contacts);
+        assert_eq!(delivered, [event.clone()]);
+        assert_eq!(gestures.deadline(), None);
+    }
+    assert_eq!(
+        gestures.interrupt(),
+        [InputEvent::PointerCancel { contact: 2 }]
+    );
+}

@@ -226,6 +226,7 @@ pub enum TouchTarget {
     Scroll,
     Drag,
     Text,
+    Contacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

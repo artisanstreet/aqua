@@ -113,6 +113,7 @@ enum Phase {
     Dragging {
         contact: u64,
     },
+    Contacts(Vec<u64>),
     Panning {
         contact: u64,
         origin: Point,
@@ -175,6 +176,14 @@ fn word_selection(down: PointerEvent) -> [InputEvent; 3] {
     [press.clone(), lift, press]
 }
 
+fn without(mut contacts: Vec<u64>, lifted: u64) -> Phase {
+    contacts.retain(|contact| *contact != lifted);
+    match contacts.is_empty() {
+        true => Phase::Idle,
+        false => Phase::Contacts(contacts),
+    }
+}
+
 fn moved_past_slop(from: Point, to: Point) -> bool {
     (to.x - from.x).hypot(to.y - from.y) > SLOP
 }
@@ -235,7 +244,16 @@ impl TouchGestures {
         target_at: impl FnOnce(Point) -> TouchTarget,
     ) -> Vec<InputEvent> {
         match std::mem::take(&mut self.phase) {
+            Phase::Contacts(mut down_now) => {
+                down_now.push(down.contact);
+                self.phase = Phase::Contacts(down_now);
+                vec![InputEvent::PointerDown(down, PointerButton::Primary)]
+            }
             Phase::Idle => match target_at(down.position) {
+                TouchTarget::Contacts => {
+                    self.phase = Phase::Contacts(vec![down.contact]);
+                    vec![InputEvent::PointerDown(down, PointerButton::Primary)]
+                }
                 TouchTarget::Drag => {
                     self.phase = Phase::Dragging {
                         contact: down.contact,
@@ -319,7 +337,9 @@ impl TouchGestures {
             Phase::Selecting { contact } if *contact == pointer.contact => {
                 vec![InputEvent::PointerMove(selecting(*pointer, 1))]
             }
+            Phase::Contacts(down) if down.contains(&pointer.contact) => vec![event.clone()],
             Phase::Idle
+            | Phase::Contacts(_)
             | Phase::Pressed { .. }
             | Phase::Dragging { .. }
             | Phase::Panning { .. }
@@ -337,6 +357,10 @@ impl TouchGestures {
     ) -> Vec<InputEvent> {
         match std::mem::take(&mut self.phase) {
             Phase::Dragging { contact } if contact == pointer.contact => vec![event.clone()],
+            Phase::Contacts(down) if down.contains(&pointer.contact) => {
+                self.phase = without(down, pointer.contact);
+                vec![event.clone()]
+            }
             Phase::Pressed {
                 down,
                 press,
@@ -390,6 +414,10 @@ impl TouchGestures {
     fn cancel(&mut self, cancelled: u64, event: &InputEvent) -> Vec<InputEvent> {
         match std::mem::take(&mut self.phase) {
             Phase::Dragging { contact } if contact == cancelled => vec![event.clone()],
+            Phase::Contacts(down) if down.contains(&cancelled) => {
+                self.phase = without(down, cancelled);
+                vec![event.clone()]
+            }
             Phase::Pressed { down, press, .. } if down.contact == cancelled => match press {
                 Press::Delivered => vec![event.clone()],
                 Press::Withheld | Press::Swallowed => Vec::new(),
@@ -420,6 +448,10 @@ impl TouchGestures {
             Phase::Selecting { .. } => vec![InputEvent::PointerCancel {
                 contact: SELECTING_CONTACT,
             }],
+            Phase::Contacts(down) => down
+                .into_iter()
+                .map(|contact| InputEvent::PointerCancel { contact })
+                .collect(),
             Phase::Idle
             | Phase::Pressed { .. }
             | Phase::Panning { .. }
@@ -451,7 +483,7 @@ impl TouchGestures {
                 let contact = down.contact;
                 self.phase = match target {
                     TouchTarget::Text => Phase::Selecting { contact },
-                    TouchTarget::Scroll | TouchTarget::Drag => Phase::Held { contact },
+                    TouchTarget::Scroll | TouchTarget::Drag | TouchTarget::Contacts => Phase::Held { contact },
                 };
                 let cancel = InputEvent::PointerCancel {
                     contact: down.contact,
@@ -459,7 +491,7 @@ impl TouchGestures {
                 std::iter::once(cancel)
                     .chain(match target {
                         TouchTarget::Text => word_selection(down).to_vec(),
-                        TouchTarget::Scroll | TouchTarget::Drag => secondary_click(down).to_vec(),
+                        TouchTarget::Scroll | TouchTarget::Drag | TouchTarget::Contacts => secondary_click(down).to_vec(),
                     })
                     .collect()
             }
@@ -498,6 +530,7 @@ impl TouchGestures {
             },
             Phase::Flinging { last, .. } => Some(*last + FLING_STEP),
             Phase::Idle
+            | Phase::Contacts(_)
             | Phase::Dragging { .. }
             | Phase::Panning { .. }
             | Phase::Held { .. }

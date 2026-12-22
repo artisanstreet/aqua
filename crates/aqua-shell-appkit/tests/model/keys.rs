@@ -108,3 +108,15 @@ fn a_key_whose_text_the_input_method_took_does_not_also_reach_the_app() {
     };
     assert_eq!(key_outcome(&typed), KeyOutcome::KeyAndText("a".into()));
 }
+
+#[test]
+fn left_and_right_modifiers_change_on_their_own() {
+    use aqua_core::KeyChange::{Down, Up};
+    use aqua_shell_appkit::model::keys::modifier_change;
+    const LEFT_SHIFT: usize = 0x2;
+    const RIGHT_SHIFT: usize = 0x4;
+    assert_eq!(modifier_change(56, LEFT_SHIFT | RIGHT_SHIFT), [Down]);
+    assert_eq!(modifier_change(56, RIGHT_SHIFT), [Up]);
+    assert_eq!(modifier_change(60, RIGHT_SHIFT), [Down]);
+    assert_eq!(modifier_change(57, 0), [Down, Up]);
+}

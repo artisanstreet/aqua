@@ -113,6 +113,7 @@ impl<A: Application + 'static> Host<A> {
             | ShellEvent::Covered(_)
             | ShellEvent::Maximized(_)
             | ShellEvent::Fullscreen(_)
+            | ShellEvent::HardwareKey(_)
             | ShellEvent::PointerEntered
             | ShellEvent::CaptionHover(_)
             | ShellEvent::RawMouse { .. }

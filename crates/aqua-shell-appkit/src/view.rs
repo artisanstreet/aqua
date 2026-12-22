@@ -1,6 +1,7 @@
 use crate::input::{gesture, keyboard, pointer, scroll, text};
 use crate::menu::Standard;
 use crate::model::keys::Interpretation;
+use aqua_core::KeyboardCapture;
 use aqua_protocol::WindowId;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
@@ -22,6 +23,7 @@ pub(crate) struct ViewIvars {
     pub pass: RefCell<Option<Interpretation>>,
     pub marked: RefCell<Option<String>>,
     pub consumed: Cell<Option<u16>>,
+    pub capture: Cell<KeyboardCapture>,
 }
 
 define_class!(
@@ -377,6 +379,7 @@ impl AquaView {
             pass: RefCell::new(None),
             marked: RefCell::new(None),
             consumed: Cell::new(None),
+            capture: Cell::new(KeyboardCapture::Released),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }

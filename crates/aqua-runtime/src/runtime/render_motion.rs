@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use aqua_core::{DisplayItem, NodeId, Point, Transform2D};
-use aqua_motion::{Binding, MotionCommand, MotionValue, Property, TrackId};
+use aqua_motion::{Binding, MotionCommand, MotionValue, Property, TrackId, TrackSet};
 use aqua_protocol::{RenderCommand, RenderEvent};
 use aqua_ui::{
-    motion::ReducedMotion,
+    motion::{runtime::MotionRuntime, ReducedMotion},
     overlay::OverlayId,
     overlay_host::PopupMotion,
     tree::{MotionPresentation, NodeKind},
@@ -12,6 +12,7 @@ use aqua_ui::{
 
 use super::frame::SceneKey;
 use super::Runtime;
+use crate::render::scroll::ScrollGlides;
 
 const OPACITY_SLOT: u8 = 0;
 const TRANSLATE_SLOT: u8 = 1;
@@ -101,6 +102,15 @@ fn accepts_motion(item: &DisplayItem, property: Property) -> bool {
     }
 }
 
+#[derive(Default)]
+pub(super) struct MotionState {
+    pub(super) glides: ScrollGlides,
+    pub(super) presented_tracks: TrackSet,
+    pub(super) runtime: MotionRuntime,
+    seen: Option<(u64, u64, u32, u32)>,
+    sent: HashMap<TrackId, Vec<(NodeId, f32)>>,
+}
+
 impl Runtime {
     pub fn set_motion_policy(&mut self, reduced: bool) {
         let mode = if reduced {
@@ -122,19 +132,20 @@ impl Runtime {
             self.viewport.w.to_bits(),
             self.viewport.h.to_bits(),
         );
-        if self.motion_seen == Some(key) {
+        if self.motion.seen == Some(key) {
             return;
         }
-        if !self.tree.has_motion_specs() && !self.motion_rt.is_active() {
-            self.motion_rt.seed();
+        if !self.tree.has_motion_specs() && !self.motion.runtime.is_active() {
+            self.motion.runtime.seed();
             return;
         }
         let now = self.clock;
-        self.motion_rt
+        self.motion
+            .runtime
             .reconcile(self.host.tracks_mut(), &self.tree, now);
-        let groups = self.motion_rt.groups(&self.tree);
+        let groups = self.motion.runtime.groups(&self.tree);
         self.tree.set_motion_groups(groups);
-        self.motion_seen = Some((
+        self.motion.seen = Some((
             self.tree.content_version(),
             self.tree.layout_version(),
             self.viewport.w.to_bits(),
@@ -144,16 +155,18 @@ impl Runtime {
 
     pub fn set_motion_theme(&mut self, theme: aqua_ui::motion::MotionTheme) {
         let now = self.clock;
-        self.motion_rt.set_theme(self.host.tracks_mut(), theme, now);
+        self.motion
+            .runtime
+            .set_theme(self.host.tracks_mut(), theme, now);
     }
 
     fn scene_targets(&self, binding: Binding) -> Vec<(NodeId, f32)> {
         let mut targets = Vec::new();
-        if let Some(slots) = self.fragment_slots.get(&binding.node) {
+        if let Some(slots) = self.fragments.slots.get(&binding.node) {
             for &index in slots {
-                let (key, item) = &self.cached_scene[index];
+                let (key, item) = &self.frame.cached_scene[index];
                 if matches!(key, SceneKey::Tree { .. }) && accepts_motion(item, binding.property) {
-                    if let Some(&scene) = self.scene_map.get(key) {
+                    if let Some(&scene) = self.frame.scene_map.get(key) {
                         targets.push((scene, 0.0));
                     }
                     if !matches!(binding.property, Property::Edge(_)) {
@@ -166,7 +179,7 @@ impl Runtime {
     }
 
     fn route_motion(&mut self, drained: Vec<MotionCommand>) -> Vec<MotionCommand> {
-        let owned: HashMap<TrackId, Binding> = self.motion_rt.bindings().into_iter().collect();
+        let owned: HashMap<TrackId, Binding> = self.motion.runtime.bindings().into_iter().collect();
         let mut out = Vec::with_capacity(drained.len());
         for command in drained {
             match command {
@@ -184,7 +197,7 @@ impl Runtime {
                     at,
                 }),
                 MotionCommand::Remove { track } => {
-                    self.motion_sent.remove(&track);
+                    self.motion.sent.remove(&track);
                     out.push(command);
                 }
                 other => out.push(other),
@@ -192,7 +205,7 @@ impl Runtime {
         }
         for (track, binding) in owned {
             let desired = self.scene_targets(binding);
-            let previous = self.motion_sent.get(&track);
+            let previous = self.motion.sent.get(&track);
             if previous == Some(&desired) || (previous.is_none() && desired.is_empty()) {
                 continue;
             }
@@ -209,7 +222,7 @@ impl Runtime {
                     shift: *shift,
                 });
             }
-            self.motion_sent.insert(track, desired);
+            self.motion.sent.insert(track, desired);
         }
         out
     }
@@ -217,7 +230,7 @@ impl Runtime {
     pub fn animate_popup(&mut self, overlay: OverlayId, motion: PopupMotion) -> bool {
         let animated = self.host.animate_popup(overlay, motion, self.clock);
         if animated {
-            self.cached_version = None;
+            self.frame.cached_version = None;
         }
         animated
     }
@@ -328,7 +341,7 @@ impl Runtime {
         if self.host.tracks().reduced_motion() != wanted {
             self.host.tracks_mut().set_reduced_motion(wanted, now);
         }
-        let scene_map = &self.scene_map;
+        let scene_map = &self.frame.scene_map;
         let tree = &self.tree;
         self.host.bind_popup_tracks(now, |root, property| {
             let slot = slot_of(property)?;
@@ -337,7 +350,7 @@ impl Runtime {
                 .copied()
         });
         let tracks = self.host.tracks_mut();
-        self.glides.flush(
+        self.motion.glides.flush(
             tracks,
             now,
             |node| {
@@ -349,7 +362,7 @@ impl Runtime {
         );
         let drained = self.host.tracks_mut().drain_commands();
         for command in &drained {
-            self.presented_tracks.apply(*command);
+            self.motion.presented_tracks.apply(*command);
         }
         self.route_motion(drained)
             .into_iter()
@@ -359,13 +372,15 @@ impl Runtime {
 
     pub(super) fn present_motion(&mut self) {
         let mut sampled = aqua_motion::Sampled::default();
-        self.presented_tracks.sample_into(self.clock, &mut sampled);
-        let tracks = &self.presented_tracks;
+        self.motion
+            .presented_tracks
+            .sample_into(self.clock, &mut sampled);
+        let tracks = &self.motion.presented_tracks;
         let pair = |track: TrackId| match tracks.value(track) {
             Some(MotionValue::Pair(x, y)) => Some(Point::new(x, y)),
             _ => None,
         };
-        let bindings = self.motion_rt.bindings();
+        let bindings = self.motion.runtime.bindings();
         let transparent = bindings
             .iter()
             .map(|(track, binding)| (binding.node, binding.property, *track))
@@ -388,6 +403,7 @@ impl Runtime {
             .filter_map(|(root, _, track)| Some((root, pair(track)?)))
             .collect();
         let content_shifts = self
+            .motion
             .glides
             .shifts(|track| tracks.value(track))
             .into_iter()
@@ -406,7 +422,8 @@ impl Runtime {
             RenderEvent::Motion(motion) => {
                 self.host.tracks_mut().handle(*motion);
                 let rows = !self
-                    .motion_rt
+                    .motion
+                    .runtime
                     .handle(self.host.tracks_mut(), &mut self.tree, *motion)
                     .is_empty();
                 let popups = self.host.finish_popup_exits(&mut self.tree);

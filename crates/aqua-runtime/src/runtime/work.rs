@@ -111,20 +111,42 @@ impl PaintRebuilds {
     }
 }
 
+pub(super) struct WorkState {
+    pub(super) frame: FrameWork,
+    pub(super) window: Option<FrameWorkWindow>,
+    pub(super) footprint_report: Option<Seconds>,
+    pub(super) diagnostics: Vec<String>,
+    pub(super) paint_rebuilds: PaintRebuilds,
+}
+
+impl WorkState {
+    pub(super) fn new() -> Self {
+        Self {
+            frame: FrameWork::default(),
+            window: None,
+            footprint_report: std::env::var_os("AQUA_MEMORY_REPORT")
+                .is_some_and(|value| value == "1")
+                .then_some(0.0),
+            diagnostics: Vec::new(),
+            paint_rebuilds: PaintRebuilds::default(),
+        }
+    }
+}
+
 impl Runtime {
     pub fn set_frame_stats(&mut self, enabled: bool) {
-        self.frame_work_window = enabled.then(FrameWorkWindow::default);
+        self.work.window = enabled.then(FrameWorkWindow::default);
     }
 
     pub fn take_diagnostics(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.diagnostics)
+        std::mem::take(&mut self.work.diagnostics)
     }
 
     pub(super) fn report_work(&self) {
         if !probe::active() {
             return;
         }
-        let work = self.frame_work;
+        let work = self.work.frame;
         let count = |metric, value: usize| probe::count(metric, value as u64);
         count(Metric::Layouts, work.layouts);
         count(Metric::NodesMeasured, work.layout_nodes_measured);
@@ -146,6 +168,6 @@ impl Runtime {
 
     #[must_use]
     pub fn frame_work(&self) -> FrameWork {
-        self.frame_work
+        self.work.frame
     }
 }

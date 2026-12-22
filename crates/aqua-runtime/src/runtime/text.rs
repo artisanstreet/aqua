@@ -248,6 +248,21 @@ fn shaping_source(t: &TextContent) -> (String, bool) {
     (source, t.password)
 }
 
+#[derive(Default)]
+pub(super) struct TextState {
+    pub(super) entries: HashMap<NodeId, TextEntry>,
+    pub(super) nodes: HashSet<NodeId>,
+    pub(super) native_paint_revisions: HashMap<NodeId, u64>,
+    pub(super) backgrounds: HashMap<NodeId, CachedTextBackground>,
+    pub(super) background_nodes: HashSet<NodeId>,
+    pub(super) dirty_background_nodes: HashSet<NodeId>,
+    pub(super) selected_background_nodes: HashSet<NodeId>,
+    pub(super) background_keys_dirty: bool,
+    pub(super) selection_order: Vec<SceneKey>,
+    selection_background: Option<aqua_core::BackgroundPaint>,
+    selection_ink: Option<aqua_core::Hsla>,
+}
+
 impl Runtime {
     pub fn text_frontier(
         &self,
@@ -266,6 +281,7 @@ impl Runtime {
             fonts_revision,
         );
         if self
+            .frame
             .cached_version
             .map(|(_, scale, width, height, fonts)| (scale, width, height, fonts))
             != Some(presented)
@@ -280,7 +296,7 @@ impl Runtime {
         if text.is_placeholder() || byte > source.len() || !source.is_char_boundary(byte) {
             return None;
         }
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         if entry.paint_revision != record.paint_rev
             || entry.scale_bits != self.scale.to_bits()
             || entry.pixel_wrap != (self.color_profile == aqua_core::ColorProfile::EncodedSrgb)
@@ -312,7 +328,7 @@ impl Runtime {
 
     pub fn native_text_service(&self) -> Option<NativeTextService> {
         let node = self.tree.focused()?;
-        if !self.cached_text_nodes.contains(&node) {
+        if !self.text.nodes.contains(&node) {
             return None;
         }
         let record = self.tree.get(node)?;
@@ -322,11 +338,11 @@ impl Runtime {
         let model = text.native_text_model.clone()?;
         model.paint_revision()?;
         let revision = if model.matches_text(text.text()) {
-            self.native_paint_revisions.get(&node).copied()
+            self.text.native_paint_revisions.get(&node).copied()
         } else {
             None
         };
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         Some(NativeTextService {
             model,
             revision,
@@ -363,11 +379,12 @@ impl Runtime {
         };
         let padding = self.tree.padding(focused)?;
         let scroll_x = self
-            .text_runs
+            .text
+            .entries
             .get(&focused)
             .map_or(0.0, |entry| entry.scroll_x);
         let transform = self.tree.visual_transform(focused)?;
-        let entry = self.text_runs.get(&focused)?;
+        let entry = self.text.entries.get(&focused)?;
         let guard = self.runs.lock();
         let handle = guard.resolve(entry.run)?;
         let layout = handle.layout;
@@ -422,7 +439,8 @@ impl Runtime {
         let point = aqua_ui::input::local_position(&self.tree, node, at)?;
         let padding = self.tree.padding(node)?;
         let scroll = self
-            .text_runs
+            .text
+            .entries
             .get(&node)
             .map_or(0.0, |entry| entry.scroll_x);
         Some(Point::new(
@@ -445,7 +463,7 @@ impl Runtime {
 
     fn text_origin(&self, node: NodeId) -> Option<Point> {
         let mut origin = self.text_rect(node)?.origin();
-        origin.x -= self.text_runs.get(&node).map_or(0.0, |e| e.scroll_x);
+        origin.x -= self.text.entries.get(&node).map_or(0.0, |e| e.scroll_x);
         Some(origin)
     }
 
@@ -466,7 +484,7 @@ impl Runtime {
         let Some(rect) = self.text_rect(node) else {
             return;
         };
-        let Some(entry) = self.text_runs.get_mut(&node) else {
+        let Some(entry) = self.text.entries.get_mut(&node) else {
             return;
         };
         let guard = self.runs.lock();
@@ -504,14 +522,14 @@ impl Runtime {
                 continue;
             };
             live.insert(id.raw());
-            self.frame_work.text_nodes_checked += 1;
+            self.work.frame.text_nodes_checked += 1;
             self.tree
                 .trace_work(id, aqua_ui::program::WorkStage::TextInspected);
             let width = self.text_rect(id).map(|r| r.w).unwrap_or(0.0);
 
             let text_scale = self.tree.text_scale();
             let multiline = t.multiline();
-            if self.text_runs.get(&id).is_some_and(|entry| {
+            if self.text.entries.get(&id).is_some_and(|entry| {
                 entry.fonts_revision == fonts_revision
                     && entry.paint_revision == rec.paint_rev
                     && entry.size_bits == (t.font_size * text_scale).to_bits()
@@ -527,7 +545,7 @@ impl Runtime {
                 continue;
             }
             let (text, masked) = shaping_source(t);
-            self.frame_work.text_source_bytes += text.len();
+            self.work.frame.text_source_bytes += text.len();
             jobs.push(TextJob {
                 node: id,
                 text,
@@ -556,7 +574,7 @@ impl Runtime {
             paint_revision,
         } in jobs
         {
-            let needs = match self.text_runs.get(&id) {
+            let needs = match self.text.entries.get(&id) {
                 Some(e) => {
                     e.fonts_revision != fonts_revision
                         || e.source_style != source_style
@@ -575,12 +593,12 @@ impl Runtime {
                 None => true,
             };
             if !needs {
-                if let Some(entry) = self.text_runs.get_mut(&id) {
+                if let Some(entry) = self.text.entries.get_mut(&id) {
                     entry.paint_revision = paint_revision;
                 }
                 continue;
             }
-            self.frame_work.text_runs_shaped += 1;
+            self.work.frame.text_runs_shaped += 1;
             self.tree
                 .trace_work(id, aqua_ui::program::WorkStage::TextShaped);
             let build = || {
@@ -630,14 +648,15 @@ impl Runtime {
                 layout
             };
             let updated = self
-                .text_runs
+                .text
+                .entries
                 .get(&id)
                 .map(|e| (e.run, self.runs.lock().update(e.run, build())));
             let registry_rev = match updated {
                 Some((_, Some(r))) => r,
                 Some((stale, None)) => {
                     let (run, r) = self.runs.lock().insert(build());
-                    if let Some(entry) = self.text_runs.get_mut(&id) {
+                    if let Some(entry) = self.text.entries.get_mut(&id) {
                         debug_assert_eq!(entry.run, stale);
                         entry.run = run;
                     }
@@ -646,7 +665,7 @@ impl Runtime {
                 None => {
                     let has_background = spans.iter().any(|span| span.background.is_some());
                     let (run, r) = self.runs.lock().insert(build());
-                    self.text_runs.insert(
+                    self.text.entries.insert(
                         id,
                         TextEntry {
                             fonts_revision,
@@ -673,7 +692,7 @@ impl Runtime {
                 }
             };
             let has_background = spans.iter().any(|span| span.background.is_some());
-            if let Some(entry) = self.text_runs.get_mut(&id) {
+            if let Some(entry) = self.text.entries.get_mut(&id) {
                 entry.fonts_revision = fonts_revision;
                 entry.registry_rev = registry_rev;
                 entry.text = text;
@@ -696,13 +715,14 @@ impl Runtime {
             return;
         }
         let dead: Vec<NodeId> = self
-            .text_runs
+            .text
+            .entries
             .keys()
             .copied()
             .filter(|id| !live.contains(&id.raw()))
             .collect();
         for id in dead {
-            if let Some(entry) = self.text_runs.remove(&id) {
+            if let Some(entry) = self.text.entries.remove(&id) {
                 self.runs.lock().remove(entry.run);
             }
             self.evict_text_background(id);
@@ -710,7 +730,7 @@ impl Runtime {
     }
 
     pub(super) fn ensure_run_for(&mut self, node: NodeId) -> (aqua_text::RunId, u64) {
-        if let Some(e) = self.text_runs.get(&node) {
+        if let Some(e) = self.text.entries.get(&node) {
             return (e.run, e.registry_rev);
         }
         let text_scale = self.tree.text_scale();
@@ -770,7 +790,7 @@ impl Runtime {
         }
         let has_background = spans.iter().any(|span| span.background.is_some());
         let (run, r) = self.runs.lock().insert(layout);
-        self.text_runs.insert(
+        self.text.entries.insert(
             node,
             TextEntry {
                 fonts_revision: self.fonts.lock().font_revision(),
@@ -798,71 +818,73 @@ impl Runtime {
     }
 
     pub(super) fn rebuild_cached_background_nodes(&mut self) {
-        self.cached_background_nodes.clear();
-        for &node in &self.cached_text_nodes {
+        self.text.background_nodes.clear();
+        for &node in &self.text.nodes {
             if self
-                .text_runs
+                .text
+                .entries
                 .get(&node)
                 .is_some_and(|entry| entry.has_background)
             {
-                self.cached_background_nodes.insert(node);
-                if !self.text_background_cache.contains_key(&node) {
-                    self.dirty_background_nodes.insert(node);
+                self.text.background_nodes.insert(node);
+                if !self.text.backgrounds.contains_key(&node) {
+                    self.text.dirty_background_nodes.insert(node);
                 }
             }
         }
-        self.text_background_cache
-            .retain(|node, _| self.cached_background_nodes.contains(node));
-        self.dirty_background_nodes
-            .retain(|node| self.cached_background_nodes.contains(node));
-        self.selected_background_nodes
-            .retain(|node| self.cached_background_nodes.contains(node));
+        self.text
+            .backgrounds
+            .retain(|node, _| self.text.background_nodes.contains(node));
+        self.text
+            .dirty_background_nodes
+            .retain(|node| self.text.background_nodes.contains(node));
+        self.text
+            .selected_background_nodes
+            .retain(|node| self.text.background_nodes.contains(node));
     }
 
     fn note_text_run_shaped(&mut self, node: NodeId, has_background: bool) {
         if has_background {
-            if self.cached_text_nodes.contains(&node) {
-                self.cached_background_nodes.insert(node);
+            if self.text.nodes.contains(&node) {
+                self.text.background_nodes.insert(node);
             }
-            if let Some(cached) = self.text_background_cache.get_mut(&node) {
+            if let Some(cached) = self.text.backgrounds.get_mut(&node) {
                 cached.layout_dirty = true;
                 cached.items_dirty = true;
             }
-            self.dirty_background_nodes.insert(node);
+            self.text.dirty_background_nodes.insert(node);
         } else {
             self.evict_text_background(node);
         }
     }
 
     pub(super) fn mark_background_node_dirty(&mut self, node: NodeId) {
-        if let Some(cached) = self.text_background_cache.get_mut(&node) {
+        if let Some(cached) = self.text.backgrounds.get_mut(&node) {
             cached.layout_dirty = true;
             cached.items_dirty = true;
         }
-        if self.cached_background_nodes.contains(&node)
-            || self.text_background_cache.contains_key(&node)
-        {
-            self.dirty_background_nodes.insert(node);
+        if self.text.background_nodes.contains(&node) || self.text.backgrounds.contains_key(&node) {
+            self.text.dirty_background_nodes.insert(node);
         }
     }
 
     fn mark_selection_backgrounds_dirty(&mut self) {
-        for (&node, cached) in &mut self.text_background_cache {
+        for (&node, cached) in &mut self.text.backgrounds {
             if cached.uses_selection_fill {
                 cached.items_dirty = true;
-                self.dirty_background_nodes.insert(node);
+                self.text.dirty_background_nodes.insert(node);
             }
         }
     }
 
     pub(super) fn evict_text_background(&mut self, node: NodeId) {
-        self.cached_background_nodes.remove(&node);
-        self.dirty_background_nodes.remove(&node);
-        self.selected_background_nodes.remove(&node);
-        if let Some(removed) = self.text_background_cache.remove(&node)
+        self.text.background_nodes.remove(&node);
+        self.text.dirty_background_nodes.remove(&node);
+        self.text.selected_background_nodes.remove(&node);
+        if let Some(removed) = self.text.backgrounds.remove(&node)
             && !removed.items.is_empty()
         {
-            self.background_keys_dirty = true;
+            self.text.background_keys_dirty = true;
         }
     }
 
@@ -943,16 +965,16 @@ impl Runtime {
         full_rebuild: bool,
         selection_items: &[(SceneKey, DisplayItem)],
     ) -> Result<(Vec<NodeId>, bool), RuntimeError> {
-        let mut keys_changed = self.background_keys_dirty;
-        if self.cached_background_nodes.is_empty() {
-            self.dirty_background_nodes.clear();
+        let mut keys_changed = self.text.background_keys_dirty;
+        if self.text.background_nodes.is_empty() {
+            self.text.dirty_background_nodes.clear();
             return Ok((Vec::new(), keys_changed));
         }
 
         let mut current_selections: HashMap<NodeId, Vec<Rect>> = HashMap::new();
         for (key, item) in selection_items {
             if let SceneKey::Selection { node, .. } = *key
-                && self.cached_background_nodes.contains(&node)
+                && self.text.background_nodes.contains(&node)
                 && let Some(bounds) = item.bounds()
             {
                 current_selections.entry(node).or_default().push(bounds);
@@ -960,9 +982,9 @@ impl Runtime {
         }
 
         if !full_rebuild
-            && self.dirty_background_nodes.is_empty()
+            && self.text.dirty_background_nodes.is_empty()
             && current_selections.is_empty()
-            && self.selected_background_nodes.is_empty()
+            && self.text.selected_background_nodes.is_empty()
         {
             return Ok((Vec::new(), keys_changed));
         }
@@ -975,19 +997,20 @@ impl Runtime {
             }
         };
 
-        for &node in &self.dirty_background_nodes {
-            if self.cached_background_nodes.contains(&node) {
+        for &node in &self.text.dirty_background_nodes {
+            if self.text.background_nodes.contains(&node) {
                 enqueue(node);
             }
         }
 
         for (&node, rects) in &current_selections {
             let changed = self
-                .text_background_cache
+                .text
+                .backgrounds
                 .get(&node)
                 .is_none_or(|cached| cached.selections != *rects);
             if changed {
-                if let Some(cached) = self.text_background_cache.get_mut(&node) {
+                if let Some(cached) = self.text.backgrounds.get_mut(&node) {
                     cached.items_dirty = true;
                 }
                 enqueue(node);
@@ -995,33 +1018,34 @@ impl Runtime {
         }
 
         let cleared_selections: Vec<NodeId> = self
+            .text
             .selected_background_nodes
             .iter()
             .copied()
             .filter(|node| !current_selections.contains_key(node))
             .collect();
         for node in cleared_selections {
-            if self.cached_background_nodes.contains(&node) {
-                if let Some(cached) = self.text_background_cache.get_mut(&node) {
+            if self.text.background_nodes.contains(&node) {
+                if let Some(cached) = self.text.backgrounds.get_mut(&node) {
                     cached.items_dirty = true;
                 }
                 enqueue(node);
             } else {
-                self.selected_background_nodes.remove(&node);
+                self.text.selected_background_nodes.remove(&node);
             }
         }
 
         if full_rebuild {
             let scale_bits = self.scale.to_bits();
             let color_profile = self.color_profile;
-            for &node in &self.cached_background_nodes {
-                let Some(entry) = self.text_runs.get(&node) else {
+            for &node in &self.text.background_nodes {
+                let Some(entry) = self.text.entries.get(&node) else {
                     continue;
                 };
                 let origin_bits = self
                     .text_origin(node)
                     .map(|origin| (origin.x.to_bits(), origin.y.to_bits()));
-                let stale = match (self.text_background_cache.get(&node), origin_bits) {
+                let stale = match (self.text.backgrounds.get(&node), origin_bits) {
                     (Some(cached), Some(origin_bits)) => {
                         cached.layout_dirty
                             || cached.items_dirty
@@ -1040,41 +1064,41 @@ impl Runtime {
         }
 
         if worklist.is_empty() {
-            self.dirty_background_nodes.clear();
+            self.text.dirty_background_nodes.clear();
             return Ok((Vec::new(), keys_changed));
         }
 
         let scale = self.scale;
         let scale_bits = scale.to_bits();
         let color_profile = self.color_profile;
-        let selection_background = self.selection_background;
+        let selection_background = self.text.selection_background;
         let mut runs_guard = None;
         let mut updated_nodes = Vec::new();
 
         for node in worklist {
-            let Some(entry) = self.text_runs.get(&node) else {
-                if let Some(removed) = self.text_background_cache.remove(&node)
+            let Some(entry) = self.text.entries.get(&node) else {
+                if let Some(removed) = self.text.backgrounds.remove(&node)
                     && !removed.items.is_empty()
                 {
                     keys_changed = true;
                 }
-                self.selected_background_nodes.remove(&node);
-                self.dirty_background_nodes.remove(&node);
+                self.text.selected_background_nodes.remove(&node);
+                self.text.dirty_background_nodes.remove(&node);
                 continue;
             };
             let Some(origin) = self.text_origin(node) else {
-                if let Some(removed) = self.text_background_cache.remove(&node)
+                if let Some(removed) = self.text.backgrounds.remove(&node)
                     && !removed.items.is_empty()
                 {
                     keys_changed = true;
                 }
-                self.selected_background_nodes.remove(&node);
-                self.dirty_background_nodes.remove(&node);
+                self.text.selected_background_nodes.remove(&node);
+                self.text.dirty_background_nodes.remove(&node);
                 continue;
             };
             let origin_bits = (origin.x.to_bits(), origin.y.to_bits());
 
-            let needs_layout = self.text_background_cache.get(&node).is_none_or(|cached| {
+            let needs_layout = self.text.backgrounds.get(&node).is_none_or(|cached| {
                 cached.layout_dirty
                     || cached.run != entry.run
                     || cached.registry_rev != entry.registry_rev
@@ -1086,13 +1110,13 @@ impl Runtime {
             if needs_layout {
                 let runs = runs_guard.get_or_insert_with(|| self.runs.lock());
                 let Some(handle) = runs.resolve(entry.run) else {
-                    if let Some(removed) = self.text_background_cache.remove(&node)
+                    if let Some(removed) = self.text.backgrounds.remove(&node)
                         && !removed.items.is_empty()
                     {
                         keys_changed = true;
                     }
-                    self.selected_background_nodes.remove(&node);
-                    self.dirty_background_nodes.remove(&node);
+                    self.text.selected_background_nodes.remove(&node);
+                    self.text.dirty_background_nodes.remove(&node);
                     continue;
                 };
                 let backgrounds = handle
@@ -1130,7 +1154,7 @@ impl Runtime {
                     &selections,
                     selection_background,
                 );
-                let had_same_keys = self.text_background_cache.get(&node).is_some_and(|old| {
+                let had_same_keys = self.text.backgrounds.get(&node).is_some_and(|old| {
                     old.items.len() == new_items.len()
                         && old
                             .items
@@ -1141,18 +1165,19 @@ impl Runtime {
                 if !had_same_keys
                     && !(new_items.is_empty()
                         && self
-                            .text_background_cache
+                            .text
+                            .backgrounds
                             .get(&node)
                             .is_none_or(|old| old.items.is_empty()))
                 {
                     keys_changed = true;
                 }
                 if selections.is_empty() {
-                    self.selected_background_nodes.remove(&node);
+                    self.text.selected_background_nodes.remove(&node);
                 } else {
-                    self.selected_background_nodes.insert(node);
+                    self.text.selected_background_nodes.insert(node);
                 }
-                self.text_background_cache.insert(
+                self.text.backgrounds.insert(
                     node,
                     CachedTextBackground {
                         run: entry.run,
@@ -1168,9 +1193,9 @@ impl Runtime {
                         items_dirty: false,
                     },
                 );
-                self.dirty_background_nodes.remove(&node);
+                self.text.dirty_background_nodes.remove(&node);
                 updated_nodes.push(node);
-            } else if let Some(cached) = self.text_background_cache.get_mut(&node) {
+            } else if let Some(cached) = self.text.backgrounds.get_mut(&node) {
                 let selections = current_selections.remove(&node).unwrap_or_default();
                 let new_items = Self::build_background_items(
                     node,
@@ -1188,20 +1213,21 @@ impl Runtime {
                     keys_changed = true;
                 }
                 if selections.is_empty() {
-                    self.selected_background_nodes.remove(&node);
+                    self.text.selected_background_nodes.remove(&node);
                 } else {
-                    self.selected_background_nodes.insert(node);
+                    self.text.selected_background_nodes.insert(node);
                 }
                 cached.selections = selections;
                 cached.items = new_items;
                 cached.items_dirty = false;
-                self.dirty_background_nodes.remove(&node);
+                self.text.dirty_background_nodes.remove(&node);
                 updated_nodes.push(node);
             }
         }
 
-        self.dirty_background_nodes
-            .retain(|node| self.cached_background_nodes.contains(node));
+        self.text
+            .dirty_background_nodes
+            .retain(|node| self.text.background_nodes.contains(node));
         Ok((updated_nodes, keys_changed))
     }
 
@@ -1344,7 +1370,7 @@ impl Runtime {
                 shadow: None,
             },
         };
-        let Some(entry) = self.text_runs.get(&focused) else {
+        let Some(entry) = self.text.entries.get(&focused) else {
             return Vec::new();
         };
         let guard = self.runs.lock();
@@ -1357,6 +1383,7 @@ impl Runtime {
         if let Some(sel @ Selection { .. }) = selection {
             let (a, b) = (sel.anchor.min(sel.caret), sel.anchor.max(sel.caret));
             inked = self
+                .text
                 .selection_ink
                 .filter(|_| a < b)
                 .map(|ink| aqua_core::scene::HslaTextSelection { bytes: a..b, ink });
@@ -1374,7 +1401,7 @@ impl Runtime {
                 });
             let background = hsl_appearance
                 .map(|appearance| appearance.selection)
-                .or(self.selection_background);
+                .or(self.text.selection_background);
             for (i, r) in layout.selection_rects(a..b).into_iter().enumerate() {
                 let bounds = Rect::from_edges(
                     origin.x + r.x / self.scale,
@@ -1574,18 +1601,18 @@ impl Runtime {
 
     #[must_use]
     pub fn text_run_count(&self) -> usize {
-        self.text_runs.len()
+        self.text.entries.len()
     }
 
     pub fn set_selection_background(&mut self, background: Option<aqua_core::BackgroundPaint>) {
-        if self.selection_background != background {
-            self.selection_background = background;
+        if self.text.selection_background != background {
+            self.text.selection_background = background;
             self.mark_selection_backgrounds_dirty();
         }
     }
 
     pub fn set_selection_ink(&mut self, ink: Option<aqua_core::Hsla>) {
-        self.selection_ink = ink;
+        self.text.selection_ink = ink;
     }
 }
 
@@ -1697,6 +1724,7 @@ mod style_decoration_tests {
             assert!((stops[1].percentage - at(whole.bottom())).abs() < 1.0e-4);
         }
         let order: Vec<_> = app
+            .frame
             .scene
             .ordered()
             .filter_map(|(_, item)| match item {
@@ -1712,7 +1740,7 @@ mod style_decoration_tests {
             .collect();
         assert_eq!(order, ["ink", "text", "end"]);
         let mut open = Vec::new();
-        for (_, item) in app.scene.ordered() {
+        for (_, item) in app.frame.scene.ordered() {
             match item {
                 DisplayItem::PushClip { .. } | DisplayItem::PushContentMask { .. } => {
                     open.push("clip");

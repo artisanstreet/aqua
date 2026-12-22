@@ -1,15 +1,8 @@
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
-
-use aqua_core::{DisplayItem, Insets, NodeId, Rect, Size};
-use aqua_protocol::DragRegions;
+use aqua_core::{Rect, Size};
 use aqua_reactive::{Runtime as ReactiveRuntime, Scope};
-use aqua_scene::Scene;
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::{
-    binding::{MountError, View},
-    element::Element,
+    binding::MountError,
     motion::Seconds,
     overlay_host::OverlayHost,
     tree::{NodeKind, UiTree},
@@ -37,10 +30,16 @@ pub use overlays::{PopupError, PopupFocus, PopupOptions};
 pub use text::{NativeTextService, TextFrontier};
 pub use work::FrameWork;
 
-use frame::{SceneKey, ViewportCap};
+use content::ContentState;
+use frame::FrameState;
+use incremental::FragmentState;
 use interaction::TextInteraction;
-use text::{CachedTextBackground, TextEntry};
-use work::{FrameWorkWindow, PaintRebuilds};
+use machine::Bridge;
+use overlays::OverlayState;
+use paint::FillState;
+use render_motion::MotionState;
+use text::TextState;
+use work::WorkState;
 
 #[derive(Debug)]
 pub enum RuntimeError {
@@ -68,62 +67,27 @@ impl std::fmt::Display for RuntimeError {
 impl std::error::Error for RuntimeError {}
 
 pub struct Runtime {
-    fill_slots: Vec<Option<paint::FillSlot>>,
-    cached_fills_dirty: bool,
-    color_profile: aqua_core::ColorProfile,
-    interaction: TextInteraction,
-    glides: crate::render::scroll::ScrollGlides,
-    presented_tracks: aqua_motion::TrackSet,
-    motion_rt: aqua_ui::motion::runtime::MotionRuntime,
-    selection_background: Option<aqua_core::BackgroundPaint>,
-    selection_ink: Option<aqua_core::Hsla>,
-    motion_seen: Option<(u64, u64, u32, u32)>,
-    motion_sent: HashMap<aqua_motion::TrackId, Vec<(NodeId, f32)>>,
-    tooltip_state: overlays::TooltipState,
-    bound_popups: HashMap<aqua_ui::overlay::OverlayId, overlays::BoundPopup>,
-    select_popups: HashMap<NodeId, aqua_ui::overlay::OverlayId>,
     tree: UiTree,
     runtime: ReactiveRuntime,
     scope: Scope,
-    view: Option<View>,
     host: OverlayHost,
     fonts: SharedFonts,
     runs: SharedRuns,
+    color_profile: aqua_core::ColorProfile,
     viewport: Rect,
-    overlay_insets: Insets,
-    overlay_beside: Option<Insets>,
     scale: f32,
-    scene_map: HashMap<SceneKey, NodeId>,
-    scene_order: Vec<(SceneKey, NodeId)>,
-    text_runs: HashMap<NodeId, TextEntry>,
-    scene: Scene,
-    chrome_regions: Option<DragRegions>,
-    last_build_error: Option<String>,
-    footprint_report: Option<Seconds>,
-    structural: Rc<RefCell<Option<Element>>>,
-    disposed: bool,
     clock: Seconds,
-    cached_scene: Vec<(SceneKey, DisplayItem)>,
-    fragment_slots: HashMap<NodeId, Vec<usize>>,
-    scene_structure: Option<u64>,
-    fragment_spans: HashMap<NodeId, std::ops::Range<usize>>,
-    patched_topology: bool,
-    cached_text_nodes: HashSet<NodeId>,
-    cached_background_nodes: HashSet<NodeId>,
-    text_background_cache: HashMap<NodeId, CachedTextBackground>,
-    dirty_background_nodes: HashSet<NodeId>,
-    selected_background_nodes: HashSet<NodeId>,
-    background_keys_dirty: bool,
-    viewport_caps: Option<(u64, Vec<ViewportCap>)>,
-    native_paint_revisions: HashMap<NodeId, u64>,
-    selection_order: Vec<SceneKey>,
-    cached_version: Option<(u64, u32, u32, u32, u64)>,
-    scroll_revision: u64,
-    frame_work: FrameWork,
-    frame_work_window: Option<FrameWorkWindow>,
-    diagnostics: Vec<String>,
-    paint_rebuilds: PaintRebuilds,
-    bridge: machine::Bridge,
+    disposed: bool,
+    content: ContentState,
+    frame: FrameState,
+    fragments: FragmentState,
+    fills: FillState,
+    text: TextState,
+    motion: MotionState,
+    interaction: TextInteraction,
+    overlays: OverlayState,
+    work: WorkState,
+    bridge: Bridge,
 }
 
 impl Runtime {
@@ -132,64 +96,27 @@ impl Runtime {
         let runtime = ReactiveRuntime::new();
         let scope = runtime.create_scope();
         Self {
-            color_profile: aqua_core::ColorProfile::AquaLinear,
-            interaction: TextInteraction::default(),
-            glides: crate::render::scroll::ScrollGlides::default(),
-            presented_tracks: aqua_motion::TrackSet::default(),
-            motion_rt: aqua_ui::motion::runtime::MotionRuntime::default(),
-            selection_background: None,
-            selection_ink: None,
-            motion_seen: None,
-            motion_sent: HashMap::new(),
-            tooltip_state: overlays::TooltipState::Idle,
-            bound_popups: HashMap::new(),
-            select_popups: HashMap::new(),
             tree: UiTree::new(),
             runtime,
             scope,
-            view: None,
             host: OverlayHost::new(Rect::ZERO),
             fonts,
             runs,
+            color_profile: aqua_core::ColorProfile::AquaLinear,
             viewport: Rect::ZERO,
-            overlay_insets: Insets::default(),
-            overlay_beside: None,
             scale: 1.0,
-            fill_slots: Vec::new(),
-            cached_fills_dirty: false,
-            scene_map: HashMap::new(),
-            scene_order: Vec::new(),
-            text_runs: HashMap::new(),
-            scene: Scene::new(),
-            chrome_regions: None,
-            structural: Rc::new(RefCell::new(None)),
-            last_build_error: None,
-            footprint_report: std::env::var_os("AQUA_MEMORY_REPORT")
-                .is_some_and(|value| value == "1")
-                .then_some(0.0),
-            disposed: false,
             clock: 0.0,
-            cached_scene: Vec::new(),
-            fragment_slots: HashMap::new(),
-            scene_structure: None,
-            fragment_spans: HashMap::new(),
-            patched_topology: false,
-            cached_text_nodes: HashSet::new(),
-            cached_background_nodes: HashSet::new(),
-            text_background_cache: HashMap::new(),
-            dirty_background_nodes: HashSet::new(),
-            selected_background_nodes: HashSet::new(),
-            background_keys_dirty: false,
-            viewport_caps: None,
-            native_paint_revisions: HashMap::new(),
-            selection_order: Vec::new(),
-            cached_version: None,
-            scroll_revision: 0,
-            frame_work: FrameWork::default(),
-            frame_work_window: None,
-            diagnostics: Vec::new(),
-            paint_rebuilds: PaintRebuilds::default(),
-            bridge: machine::Bridge::new(),
+            disposed: false,
+            content: ContentState::default(),
+            frame: FrameState::default(),
+            fragments: FragmentState::default(),
+            fills: FillState::default(),
+            text: TextState::default(),
+            motion: MotionState::default(),
+            interaction: TextInteraction::default(),
+            overlays: OverlayState::default(),
+            work: WorkState::new(),
+            bridge: Bridge::new(),
         }
     }
 
@@ -212,10 +139,10 @@ impl Runtime {
             for node in text_nodes {
                 self.tree.mark_layout_dirty(node);
             }
-            for (&node, cached) in &mut self.text_background_cache {
+            for (&node, cached) in &mut self.text.backgrounds {
                 cached.layout_dirty = true;
                 cached.items_dirty = true;
-                self.dirty_background_nodes.insert(node);
+                self.text.dirty_background_nodes.insert(node);
             }
         }
         self
@@ -233,22 +160,22 @@ impl Runtime {
         self.disposed = true;
         self.tree.dispose_regions();
         self.interaction = TextInteraction::default();
-        for (_, popup) in self.bound_popups.drain() {
+        for (_, popup) in self.overlays.bound_popups.drain() {
             popup.view.dispose();
         }
-        self.select_popups.clear();
-        self.tooltip_state = overlays::TooltipState::Idle;
-        if let Some(view) = self.view.take() {
+        self.overlays.select_popups.clear();
+        self.overlays.tooltip = overlays::TooltipState::Idle;
+        if let Some(view) = self.content.view.take() {
             view.dispose();
         }
         self.scope.clone().dispose();
-        let runs: Vec<aqua_text::RunId> = self.text_runs.drain().map(|(_, e)| e.run).collect();
-        self.cached_background_nodes.clear();
-        self.text_background_cache.clear();
-        self.dirty_background_nodes.clear();
-        self.selected_background_nodes.clear();
-        self.selection_order.clear();
-        self.background_keys_dirty = false;
+        let runs: Vec<aqua_text::RunId> = self.text.entries.drain().map(|(_, e)| e.run).collect();
+        self.text.background_nodes.clear();
+        self.text.backgrounds.clear();
+        self.text.dirty_background_nodes.clear();
+        self.text.selected_background_nodes.clear();
+        self.text.selection_order.clear();
+        self.text.background_keys_dirty = false;
         if !runs.is_empty() {
             let mut registry = self.runs.lock();
             for run in runs {

@@ -393,7 +393,7 @@ impl Runtime {
         if text.password {
             return None;
         }
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let registry = self.runs.lock();
         let handle = registry.resolve(entry.run)?;
         let layout = handle.layout;

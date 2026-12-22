@@ -357,10 +357,10 @@ impl Runtime {
         }
         let consumed = self.handle_input_with_default_inner(event, default);
         self.settle_overscroll();
-        if let Some(view) = self.view.as_mut() {
+        if let Some(view) = self.content.view.as_mut() {
             view.observe_collection_scrolls(&self.tree);
         }
-        for popup in self.bound_popups.values_mut() {
+        for popup in self.overlays.bound_popups.values_mut() {
             popup.view.observe_collection_scrolls(&self.tree);
         }
         consumed
@@ -501,15 +501,15 @@ impl Runtime {
     }
 
     pub(super) fn focus_collection_row(&mut self, focus: RowFocus) {
-        let revealed = self.view.as_mut().is_some_and(|view| {
+        let revealed = self.content.view.as_mut().is_some_and(|view| {
             view.reveal_collection_index(&mut self.tree, focus.container, focus.index)
-        }) || self.bound_popups.values_mut().any(|popup| {
+        }) || self.overlays.bound_popups.values_mut().any(|popup| {
             popup
                 .view
                 .reveal_collection_index(&mut self.tree, focus.container, focus.index)
         });
         if revealed && let Err(error) = self.layout() {
-            self.last_build_error = Some(error);
+            self.frame.last_build_error = Some(error);
             return;
         }
         let target = navigation::mounted_row(&self.tree, focus.container, focus.index)
@@ -605,7 +605,7 @@ impl Runtime {
             return None;
         }
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         let byte = layout.word_hit(point.x, point.y)?;
@@ -1304,7 +1304,7 @@ impl Runtime {
         self.sync_text_runs_for(Some(node));
         let transform = self.tree.visual_transform(node)?;
         let padding = self.tree.padding(node)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let handle = guard.resolve(entry.run)?;
         let caret = handle.layout.caret_position(CaretPosition {
@@ -1337,7 +1337,7 @@ impl Runtime {
         let Some(padding) = self.tree.padding(node) else {
             return Vec::new();
         };
-        let Some(entry) = self.text_runs.get(&node) else {
+        let Some(entry) = self.text.entries.get(&node) else {
             return Vec::new();
         };
         let guard = self.runs.lock();
@@ -1887,7 +1887,7 @@ impl Runtime {
 
     fn hit_text_position(&self, node: NodeId, at: Point) -> Option<CaretPosition> {
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         layout.hit_position(point.x, point.y)
@@ -1895,7 +1895,7 @@ impl Runtime {
 
     fn hit_text_word(&self, node: NodeId, at: Point) -> Option<usize> {
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         layout.word_hit(point.x, point.y)
@@ -2368,7 +2368,7 @@ impl Runtime {
         if motion == VisualMotion::Character && !selection.is_caret() && !extend {
             return false;
         }
-        let Some(entry) = self.text_runs.get(&node) else {
+        let Some(entry) = self.text.entries.get(&node) else {
             return false;
         };
         let guard = self.runs.lock();

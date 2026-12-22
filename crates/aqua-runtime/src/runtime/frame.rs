@@ -74,14 +74,28 @@ impl SceneKey {
     }
 }
 
-pub(super) type ViewportCap = (NodeId, f32, f32);
+type ViewportCap = (NodeId, f32, f32);
+
+#[derive(Default)]
+pub(super) struct FrameState {
+    pub(super) scene: Scene,
+    pub(super) scene_map: HashMap<SceneKey, NodeId>,
+    pub(super) scene_order: Vec<(SceneKey, NodeId)>,
+    pub(super) cached_scene: Vec<(SceneKey, DisplayItem)>,
+    pub(super) scene_structure: Option<u64>,
+    pub(super) cached_version: Option<(u64, u32, u32, u32, u64)>,
+    pub(super) patched_topology: bool,
+    pub(super) scroll_revision: u64,
+    viewport_caps: Option<(u64, Vec<ViewportCap>)>,
+    pub(super) last_build_error: Option<String>,
+}
 
 impl Runtime {
     pub fn layout(&mut self) -> Result<(), String> {
         let before = self.tree.layout_work();
         let (cap_revision, cap_nodes) = self.tree.viewport_cap_nodes();
         let epoch = self.tree.structure_epoch().wrapping_add(cap_revision);
-        if self.viewport_caps.as_ref().map(|(cached, _)| *cached) != Some(epoch) {
+        if self.frame.viewport_caps.as_ref().map(|(cached, _)| *cached) != Some(epoch) {
             let scan: Vec<_> = cap_nodes
                 .into_iter()
                 .filter_map(|node| {
@@ -104,9 +118,10 @@ impl Runtime {
                     None
                 })
                 .collect();
-            self.viewport_caps = Some((epoch, scan));
+            self.frame.viewport_caps = Some((epoch, scan));
         }
         let viewport_caps: Vec<_> = self
+            .frame
             .viewport_caps
             .as_ref()
             .map(|(_, caps)| caps.as_slice())
@@ -132,7 +147,7 @@ impl Runtime {
             pixel_wrap: self.color_profile == aqua_core::ColorProfile::EncodedSrgb,
         };
         let viewport = Size::new(self.viewport.w, self.viewport.h);
-        if let Some(view) = self.view.as_mut() {
+        if let Some(view) = self.content.view.as_mut() {
             let interaction = &mut self.interaction;
             view.compute_layout_with_row_registration(
                 &mut self.tree,
@@ -143,7 +158,7 @@ impl Runtime {
         } else {
             self.tree.compute_layout(viewport, &measurer)?
         }
-        for popup in self.bound_popups.values_mut() {
+        for popup in self.overlays.bound_popups.values_mut() {
             let interaction = &mut self.interaction;
             popup.view.compute_layout_with_row_registration(
                 &mut self.tree,
@@ -153,10 +168,10 @@ impl Runtime {
             )?;
         }
         let after = self.tree.layout_work();
-        self.frame_work.layouts += after.passes - before.passes;
-        self.frame_work.layout_nodes_measured += after.measured - before.measured;
-        self.frame_work.layout_nodes_committed += after.committed - before.committed;
-        self.frame_work.region_layouts += after.regions - before.regions;
+        self.work.frame.layouts += after.passes - before.passes;
+        self.work.frame.layout_nodes_measured += after.measured - before.measured;
+        self.work.frame.layout_nodes_committed += after.committed - before.committed;
+        self.work.frame.region_layouts += after.regions - before.regions;
         Ok(())
     }
 
@@ -164,24 +179,26 @@ impl Runtime {
         self.tree.take_visited();
         self.tree.take_layout_visited();
         let built = self.build_frame_inner();
-        self.frame_work.tree_nodes_visited = self.tree.take_visited();
-        self.frame_work.layout_nodes_visited = self.tree.take_layout_visited();
+        self.work.frame.tree_nodes_visited = self.tree.take_visited();
+        self.work.frame.layout_nodes_visited = self.tree.take_layout_visited();
         self.report_work();
         let now = self.clock;
-        if self.footprint_report.is_some_and(|next| now >= next) {
-            self.footprint_report = Some(now + 1.0);
-            self.diagnostics
+        if self.work.footprint_report.is_some_and(|next| now >= next) {
+            self.work.footprint_report = Some(now + 1.0);
+            self.work
+                .diagnostics
                 .push(format!("aqua-tree-footprint: {:?}", self.tree.footprint()));
         }
-        let work = self.frame_work;
+        let work = self.work.frame;
         if let Some(line) = self
-            .frame_work_window
+            .work
+            .window
             .as_mut()
             .and_then(|window| window.record(now, work))
         {
-            self.diagnostics.push(line);
+            self.work.diagnostics.push(line);
         }
-        self.last_build_error = built.as_ref().err().map(ToString::to_string);
+        self.frame.last_build_error = built.as_ref().err().map(ToString::to_string);
         built
     }
 
@@ -189,8 +206,8 @@ impl Runtime {
         if self.disposed {
             return Err(RuntimeError::Disposed);
         }
-        self.frame_work = FrameWork::default();
-        self.patched_topology = false;
+        self.work.frame = FrameWork::default();
+        self.frame.patched_topology = false;
         {
             let _span = probe::span(Phase::Reactive);
             self.runtime.flush();
@@ -198,10 +215,11 @@ impl Runtime {
         self.drain_structural()?;
         self.process_control_requests();
         if self.host.begin_popup_exits(self.clock) {
-            self.cached_version = None;
+            self.frame.cached_version = None;
         }
         let fonts_revision = self.fonts.lock().font_revision();
         if self
+            .frame
             .cached_version
             .is_some_and(|version| version.4 != fonts_revision)
         {
@@ -217,7 +235,7 @@ impl Runtime {
         if self.advance_text_selection() | self.lift_scroll() {
             let _span = probe::span(Phase::Layout);
             self.layout().map_err(RuntimeError::Build)?;
-            if let Some(view) = self.view.as_mut() {
+            if let Some(view) = self.content.view.as_mut() {
                 view.observe_collection_scrolls(&self.tree);
             }
         }
@@ -226,8 +244,8 @@ impl Runtime {
         self.reconcile_motion();
         let reduced = self.host.motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let timelines = self.tree.advance_timelines(self.clock, reduced);
-        if let Some(line) = self.paint_rebuilds.frame() {
-            self.diagnostics.push(line);
+        if let Some(line) = self.work.paint_rebuilds.frame() {
+            self.work.diagnostics.push(line);
         }
         let version = (
             self.tree.scene_version(),
@@ -238,14 +256,14 @@ impl Runtime {
         );
         self.sync_selection_bindings();
         self.tree.run_observers();
-        let content_changed = self.cached_version != Some(version);
-        let same_context = self.cached_version.is_some_and(|previous| {
+        let content_changed = self.frame.cached_version != Some(version);
+        let same_context = self.frame.cached_version.is_some_and(|previous| {
             (previous.1, previous.2, previous.3, previous.4)
                 == (version.1, version.2, version.3, version.4)
         });
         let fill_patched = content_changed && same_context && self.patch_fill_changes();
         if fill_patched {
-            self.cached_version = Some(version);
+            self.frame.cached_version = Some(version);
         }
         let patched = fill_patched || (content_changed && self.patch_dirty_scene(version));
         if content_changed && !patched {
@@ -253,8 +271,8 @@ impl Runtime {
         }
         if content_changed
             && !patched
-            && (!self.cached_text_nodes.is_empty()
-                || self.scene_structure != Some(self.tree.structure_epoch()))
+            && (!self.text.nodes.is_empty()
+                || self.frame.scene_structure != Some(self.tree.structure_epoch()))
         {
             let _span = probe::span(Phase::Text);
             self.sync_text_runs();
@@ -265,7 +283,7 @@ impl Runtime {
             runtime
                 .tree
                 .focused()
-                .and_then(|node| runtime.text_runs.get(&node))
+                .and_then(|node| runtime.text.entries.get(&node))
                 .map(|entry| entry.scroll_x.to_bits())
         };
         let before_scroll = focused_scroll(self);
@@ -273,7 +291,7 @@ impl Runtime {
         let scroll_changed = before_scroll != focused_scroll(self);
         if scroll_changed
             && let Some(node) = self.tree.focused()
-            && self.cached_background_nodes.contains(&node)
+            && self.text.background_nodes.contains(&node)
         {
             self.mark_background_node_dirty(node);
         }
@@ -282,20 +300,20 @@ impl Runtime {
         if rebuilt {
             let _span = probe::span(Phase::Build);
             let emitted = self.emit_keyed();
-            let same_topology = self.scene_structure == Some(self.tree.structure_epoch())
-                && emitted.len() == self.cached_scene.len()
-                && emitted
-                    .iter()
-                    .zip(&self.cached_scene)
-                    .all(|((key, item), (old, previous))| {
+            let same_topology = self.frame.scene_structure == Some(self.tree.structure_epoch())
+                && emitted.len() == self.frame.cached_scene.len()
+                && emitted.iter().zip(&self.frame.cached_scene).all(
+                    |((key, item), (old, previous))| {
                         key == old
                             && std::mem::discriminant(item) == std::mem::discriminant(previous)
-                    });
-            self.cached_scene = emitted;
-            self.cached_fills_dirty = false;
+                    },
+                );
+            self.frame.cached_scene = emitted;
+            self.fills.dirty = false;
             if !same_topology {
                 self.index_fragments();
-                self.cached_text_nodes = self
+                self.text.nodes = self
+                    .frame
                     .cached_scene
                     .iter()
                     .filter_map(|(key, item)| {
@@ -304,11 +322,12 @@ impl Runtime {
                     .collect();
                 self.rebuild_cached_background_nodes();
             }
-            self.scene_structure = Some(self.tree.structure_epoch());
-            self.scroll_revision = self.tree.scroll_revision();
+            self.frame.scene_structure = Some(self.tree.structure_epoch());
+            self.frame.scroll_revision = self.tree.scroll_revision();
             aqua_core::checkpoint::reach();
-            self.native_paint_revisions = self
-                .cached_text_nodes
+            self.text.native_paint_revisions = self
+                .text
+                .nodes
                 .iter()
                 .filter_map(|node| {
                     let record = self.tree.get(*node)?;
@@ -322,10 +341,10 @@ impl Runtime {
                     Some((*node, model.paint_revision()?))
                 })
                 .collect();
-            self.frame_work.tree_scene_ops_emitted = self.cached_scene.len();
-            self.cached_version = Some(version);
+            self.work.frame.tree_scene_ops_emitted = self.frame.cached_scene.len();
+            self.frame.cached_version = Some(version);
         } else {
-            self.frame_work.tree_scene_reused = !patched;
+            self.work.frame.tree_scene_reused = !patched;
             self.patch_scroll_offsets();
         }
         aqua_core::checkpoint::reach();
@@ -333,7 +352,7 @@ impl Runtime {
             .caret_selection_items()
             .into_iter()
             .filter(|(key, _)| {
-                self.cached_text_nodes.contains(&key.node())
+                self.text.nodes.contains(&key.node())
                     && !matches!(
                         key,
                         SceneKey::CaretOpacityStart { .. } | SceneKey::CaretOpacityEnd { .. }
@@ -344,22 +363,22 @@ impl Runtime {
             self.sync_text_backgrounds(full_rebuild, &selection_items)?;
         let selection_order: Vec<_> = selection_items.iter().map(|(key, _)| *key).collect();
         if !rebuilt
-            && !self.patched_topology
+            && !self.frame.patched_topology
             && !bg_keys_changed
-            && self.selection_order == selection_order
+            && self.text.selection_order == selection_order
         {
-            self.frame_work.scene_items_reconciled += selection_items.len();
+            self.work.frame.scene_items_reconciled += selection_items.len();
             for (key, item) in selection_items {
-                if let Some(id) = self.scene_map.get(&key).copied() {
-                    self.scene.update(id, item);
+                if let Some(id) = self.frame.scene_map.get(&key).copied() {
+                    self.frame.scene.update(id, item);
                 }
             }
             for node in updated_bg_nodes {
-                if let Some(cached) = self.text_background_cache.get(&node) {
-                    self.frame_work.scene_items_reconciled += cached.items.len();
+                if let Some(cached) = self.text.backgrounds.get(&node) {
+                    self.work.frame.scene_items_reconciled += cached.items.len();
                     for (key, item) in &cached.items {
-                        if let Some(id) = self.scene_map.get(key).copied() {
-                            self.scene.update(id, item.clone());
+                        if let Some(id) = self.frame.scene_map.get(key).copied() {
+                            self.frame.scene.update(id, item.clone());
                         }
                     }
                 }
@@ -367,26 +386,28 @@ impl Runtime {
         } else {
             self.sync_cached_fills();
             let mut dynamic = Vec::new();
-            for node in &self.cached_background_nodes {
-                if let Some(cached) = self.text_background_cache.get(node) {
+            for node in &self.text.background_nodes {
+                if let Some(cached) = self.text.backgrounds.get(node) {
                     dynamic.extend(cached.items.iter().cloned());
                 }
             }
             dynamic.extend(selection_items);
-            if dynamic.is_empty() && self.same_order(&self.cached_scene) {
-                for ((_, item), (_, id)) in self.cached_scene.iter().zip(&self.scene_order) {
-                    self.scene.update(*id, item.clone());
+            if dynamic.is_empty() && self.same_order(&self.frame.cached_scene) {
+                for ((_, item), (_, id)) in
+                    self.frame.cached_scene.iter().zip(&self.frame.scene_order)
+                {
+                    self.frame.scene.update(*id, item.clone());
                 }
-                self.frame_work.scene_items_reconciled = self.cached_scene.len();
+                self.work.frame.scene_items_reconciled = self.frame.cached_scene.len();
             } else {
                 let items = self.interleave_dynamic(dynamic);
-                self.frame_work.scene_items_reconciled = items.len();
+                self.work.frame.scene_items_reconciled = items.len();
                 self.reconcile(items);
             }
             self.rebuild_fill_slots();
             self.tree.acknowledge_fills();
-            self.selection_order = selection_order;
-            self.background_keys_dirty = false;
+            self.text.selection_order = selection_order;
+            self.text.background_keys_dirty = false;
         }
         aqua_core::checkpoint::reach();
         let now = self.clock;
@@ -407,24 +428,24 @@ impl Runtime {
 
     #[must_use]
     pub fn build_error(&self) -> Option<&str> {
-        self.last_build_error.as_deref()
+        self.frame.last_build_error.as_deref()
     }
 
     fn patch_scroll_offsets(&mut self) {
-        if self.scroll_revision == self.tree.scroll_revision() {
+        if self.frame.scroll_revision == self.tree.scroll_revision() {
             return;
         }
-        self.scroll_revision = self.tree.scroll_revision();
+        self.frame.scroll_revision = self.tree.scroll_revision();
         for (node, item) in self.tree.scroll_translations() {
             let key = SceneKey::ScrollOffset { node };
-            let Some(slot) = self.cached_scene.iter_mut().find(|(k, _)| *k == key) else {
+            let Some(slot) = self.frame.cached_scene.iter_mut().find(|(k, _)| *k == key) else {
                 continue;
             };
             slot.1 = item.clone();
-            if let Some(id) = self.scene_map.get(&key).copied() {
-                self.scene.update(id, item);
+            if let Some(id) = self.frame.scene_map.get(&key).copied() {
+                self.frame.scene.update(id, item);
             }
-            self.frame_work.scene_items_reconciled += 1;
+            self.work.frame.scene_items_reconciled += 1;
         }
     }
 
@@ -497,7 +518,7 @@ impl Runtime {
                             _ => None,
                         })
                         .unwrap_or(color);
-                    if let Some(entry) = self.text_runs.get(&node) {
+                    if let Some(entry) = self.text.entries.get(&node) {
                         at[0] -= entry.scroll_x;
                     }
                     DisplayItem::Text {
@@ -534,7 +555,7 @@ impl Runtime {
             let decorations = match &item {
                 DisplayItem::Text {
                     at, color, opacity, ..
-                } => self.text_runs.get(&node).and_then(|entry| {
+                } => self.text.entries.get(&node).and_then(|entry| {
                     let guard = self.runs.lock();
                     let layout = guard.resolve(entry.run)?.layout;
                     Some(
@@ -582,7 +603,7 @@ impl Runtime {
                     if text.is_placeholder() || text.password || text.shaping_spans().is_empty() {
                         return None;
                     }
-                    let entry = self.text_runs.get(&node)?;
+                    let entry = self.text.entries.get(&node)?;
                     let guard = self.runs.lock();
                     let layout = guard.resolve(entry.run)?.layout;
                     Some(
@@ -640,7 +661,7 @@ impl Runtime {
                     if text.is_placeholder() || text.password || text.inline_paints.is_empty() {
                         return None;
                     }
-                    let entry = self.text_runs.get(&node)?;
+                    let entry = self.text.entries.get(&node)?;
                     let guard = self.runs.lock();
                     let layout = guard.resolve(entry.run)?.layout;
                     let mut items = Vec::new();
@@ -828,15 +849,15 @@ impl Runtime {
         dynamic: Vec<(SceneKey, DisplayItem)>,
     ) -> Vec<(SceneKey, DisplayItem)> {
         if dynamic.is_empty() {
-            return self.cached_scene.clone();
+            return self.frame.cached_scene.clone();
         }
         let count = dynamic.len();
         let mut grouped: HashMap<NodeId, Vec<(SceneKey, DisplayItem)>> = HashMap::new();
         for (key, item) in dynamic {
             grouped.entry(key.node()).or_default().push((key, item));
         }
-        let mut keyed = Vec::with_capacity(self.cached_scene.len() + count);
-        for (key, item) in self.cached_scene.iter().cloned() {
+        let mut keyed = Vec::with_capacity(self.frame.cached_scene.len() + count);
+        for (key, item) in self.frame.cached_scene.iter().cloned() {
             let after = match matches!(item, DisplayItem::Text { .. }) {
                 true => grouped
                     .remove(&key.node())
@@ -857,8 +878,9 @@ impl Runtime {
     }
 
     fn same_order(&self, items: &[(SceneKey, DisplayItem)]) -> bool {
-        self.scene_order.len() == items.len()
+        self.frame.scene_order.len() == items.len()
             && self
+                .frame
                 .scene_order
                 .iter()
                 .zip(items)
@@ -867,46 +889,47 @@ impl Runtime {
 
     fn reconcile(&mut self, items: Vec<(SceneKey, DisplayItem)>) {
         if self.same_order(&items) {
-            for ((_, item), (_, id)) in items.into_iter().zip(&self.scene_order) {
-                self.scene.update(*id, item);
+            for ((_, item), (_, id)) in items.into_iter().zip(&self.frame.scene_order) {
+                self.frame.scene.update(*id, item);
             }
             return;
         }
         let live: HashSet<_> = items.iter().map(|(key, _)| *key).collect();
-        self.scene
-            .remove_batch(self.scene_order.drain(..).filter_map(|(key, id)| {
+        self.frame
+            .scene
+            .remove_batch(self.frame.scene_order.drain(..).filter_map(|(key, id)| {
                 if live.contains(&key) {
                     return None;
                 }
-                self.scene_map.remove(&key);
+                self.frame.scene_map.remove(&key);
                 Some(id)
             }));
         let mut ids = Vec::with_capacity(items.len());
-        self.scene_order.reserve(items.len());
+        self.frame.scene_order.reserve(items.len());
         for (key, item) in items {
-            let id = match self.scene_map.get(&key).copied() {
+            let id = match self.frame.scene_map.get(&key).copied() {
                 Some(id) => {
-                    self.scene.update(id, item);
+                    self.frame.scene.update(id, item);
                     id
                 }
                 None => {
-                    let id = self.scene.insert(item);
-                    self.scene_map.insert(key, id);
+                    let id = self.frame.scene.insert(item);
+                    self.frame.scene_map.insert(key, id);
                     id
                 }
             };
-            self.scene_order.push((key, id));
+            self.frame.scene_order.push((key, id));
             ids.push(id);
         }
-        assert!(self.scene.set_order(&ids));
+        assert!(self.frame.scene.set_order(&ids));
     }
 
     #[must_use]
     pub fn scene(&self) -> &Scene {
-        &self.scene
+        &self.frame.scene
     }
 
     pub fn scene_mut(&mut self) -> &mut Scene {
-        &mut self.scene
+        &mut self.frame.scene
     }
 }

@@ -1,14 +1,16 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use aqua_core::DisplayItem;
-use aqua_core::{ImageId, InputEvent, NodeId};
+use aqua_core::{InputEvent, NodeId};
 use aqua_protocol::{A11yActionRequest, AquaWindowId, ObservedWindowState, WindowEvent};
 use aqua_protocol::{FrameReason, Instant};
 use aqua_runtime::Runtime;
 
-use super::residency::{ImageFrame, ImageState, Upload};
+use super::residency::{
+    ImageFrame, ImagePass, ImageResidency, ImageUpdates, Upload, Uploads, WindowKey,
+};
 use super::{ImageAssetError, ImageAssets};
 use crate::desktop::{DesktopFailure, DesktopRequest};
 use crate::{
@@ -19,17 +21,22 @@ use crate::{
 
 pub struct ManagedUiApp {
     ui: UiApp,
-    images: ImageAssets,
+    residency: ImageResidency,
     mailbox: Mailbox<()>,
-    _subscription: super::ImageSubscription,
     chrome: Option<crate::app::ChromeAppearance>,
-    states: HashMap<Option<AquaWindowId>, ImageState>,
-    images_plotted: Option<web_time::Instant>,
+    windows: HashMap<WindowKey, WindowFrames>,
 }
 
-const IMAGE_PLOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+struct Prepared {
+    at: Instant,
+    deadline: Option<Instant>,
+}
 
-type WindowKey = Option<AquaWindowId>;
+#[derive(Default)]
+struct WindowFrames {
+    prepared: Option<Prepared>,
+    released: Vec<u64>,
+}
 
 fn runtime_of(ui: &UiApp, key: WindowKey) -> Option<&Runtime> {
     match key {
@@ -59,17 +66,18 @@ impl ManagedUiApp {
                     | Err(crate::mailbox::SendError::Closed(())) => {}
                 });
         }
-        let subscription = images.subscribe(Arc::new(move || {
-            let _ = sender.send(());
-        }));
+        let residency = ImageResidency::new(
+            images,
+            Arc::new(move || {
+                let _ = sender.send(());
+            }),
+        );
         Self {
             ui,
-            images,
+            residency,
             mailbox,
-            _subscription: subscription,
             chrome,
-            states: HashMap::new(),
-            images_plotted: None,
+            windows: HashMap::new(),
         }
     }
     fn sync_chrome(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
@@ -89,10 +97,10 @@ impl ManagedUiApp {
         &mut self.ui
     }
     pub fn images(&self) -> &ImageAssets {
-        &self.images
+        self.residency.images()
     }
     pub fn gpu_image_bytes(&self) -> u64 {
-        self.states.values().map(ImageState::gpu_image_bytes).sum()
+        self.residency.gpu_image_bytes()
     }
 
     fn key_of(&self, id: AquaWindowId) -> WindowKey {
@@ -102,22 +110,10 @@ impl ManagedUiApp {
         }
     }
 
-    fn other_bytes(&self, key: WindowKey) -> u64 {
-        self.states
-            .iter()
-            .filter(|(other, _)| **other != key)
-            .map(|(_, state)| state.gpu_image_bytes())
-            .sum()
-    }
-
     pub fn take_released_images(&mut self) -> Vec<u64> {
-        self.take_released_images_for(None)
-    }
-
-    fn take_released_images_for(&mut self, key: WindowKey) -> Vec<u64> {
-        self.states
-            .get_mut(&key)
-            .map(|state| std::mem::take(&mut state.released))
+        self.windows
+            .get_mut(&None)
+            .map(|window| std::mem::take(&mut window.released))
             .unwrap_or_default()
     }
 
@@ -139,66 +135,58 @@ impl ManagedUiApp {
         key: WindowKey,
         now: Instant,
     ) -> Result<Vec<ImageFrame>, ImageAssetError> {
-        self.synchronize_key(key, now)
-            .map(|uploads| uploads.into_iter().map(Upload::rgba).collect())
+        let ImageUpdates { released, uploads } = self.upload(key, now);
+        self.hold_released(key, released);
+        uploads.map(|uploads| uploads.into_iter().map(Upload::rgba).collect())
     }
 
-    fn synchronize_key(
-        &mut self,
-        key: WindowKey,
-        now: Instant,
-    ) -> Result<Vec<Upload>, ImageAssetError> {
-        let other = self.other_bytes(key);
-        let Self {
-            ui, images, states, ..
-        } = self;
-        let Some(rt) = runtime_of(ui, key) else {
-            return Ok(Vec::new());
-        };
-        let mut keep = HashSet::new();
-        let frames = states
+    fn hold_released(&mut self, key: WindowKey, released: Vec<u64>) {
+        self.windows
             .entry(key)
             .or_default()
-            .synchronize(rt, images, other, now, &mut keep);
-        states
-            .iter()
-            .filter(|(other_key, _)| **other_key != key)
-            .for_each(|(_, state)| {
-                keep.extend(state.visible.keys().map(|id| state.source_id(*id)));
-                keep.extend(state.resident.keys().map(|id| state.source_id(*id)));
-            });
-        images.retire_idle(&keep, super::RETIRE_IDLE);
-        self.plot_images();
-        frames
+            .released
+            .extend(released);
     }
 
-    fn plot_images(&mut self) {
-        let due = self
-            .images_plotted
-            .is_none_or(|at| at.elapsed() >= IMAGE_PLOT_INTERVAL);
-        if !(due && crate::profile::plotting()) {
-            return;
-        }
-        self.images_plotted = Some(web_time::Instant::now());
-        let memory = self.images.memory();
-        let resident = self
-            .states
-            .values()
-            .flat_map(|state| state.resident.values());
-        let (gpu_images, gpu_bytes) = resident.fold((0u64, 0u64), |(count, bytes), image| {
-            (count + 1, bytes + image.bytes())
-        });
-        crate::profile::plot_bytes("images decoded", memory.decoded_bytes);
-        crate::profile::plot_bytes("images encoded held", memory.encoded_bytes);
-        crate::profile::plot_bytes("images encoded spilled", memory.spilled_bytes);
-        crate::profile::plot_bytes("images spill file", memory.spill_file_bytes);
-        crate::profile::plot_bytes("images pending", memory.pending_bytes as u64);
-        crate::profile::plot_bytes("images gpu resident", gpu_bytes);
-        crate::profile::plot_count("images live", memory.images as u64);
-        crate::profile::plot_count("images retired", memory.retired as u64);
-        crate::profile::plot_count("images spill failures", memory.spill_failures);
-        crate::profile::plot_count("images spill denied", memory.spill_denied);
-        crate::profile::plot_count("images gpu resident count", gpu_images);
+    fn take_prepared(&mut self, key: WindowKey, now: Instant) -> Option<Prepared> {
+        self.windows
+            .get_mut(&key)
+            .and_then(|window| window.prepared.take())
+            .filter(|prepared| prepared.at == now)
+    }
+
+    fn upload(&mut self, window: WindowKey, now: Instant) -> ImageUpdates {
+        runtime_of(&self.ui, window).map_or_else(ImageUpdates::none, |runtime| {
+            self.residency
+                .synchronize(ImagePass::Upload { window, runtime }, now)
+                .updates
+        })
+    }
+
+    fn build(
+        &mut self,
+        window: &ObservedWindowState,
+        now: Instant,
+        uploads: Uploads,
+    ) -> (Option<Instant>, ImageUpdates) {
+        let key = self.key_of(window.id);
+        self.residency.images().flush_notifications();
+        let next = self.ui.build_scene(window, now);
+        let Some(runtime) = runtime_of_mut(&mut self.ui, key) else {
+            return (next, ImageUpdates::none());
+        };
+        let frames = self.residency.synchronize(
+            ImagePass::Build {
+                window: key,
+                runtime,
+                focused: window.focused,
+                uploads,
+            },
+            now,
+        );
+        self.ui.flush_scene_for(window.id);
+        let next = next.into_iter().chain(frames.next).min();
+        (next, frames.updates)
     }
 }
 
@@ -246,14 +234,19 @@ impl Application for ManagedUiApp {
         self.ui.can_close(ctx, id)
     }
     fn on_wake(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
-        self.images.flush_notifications();
+        self.residency.images().flush_notifications();
         let woken = !self.mailbox.drain().is_empty();
         if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
             platform.dispatch(ctx, id);
         }
         if woken {
             self.sync_chrome(ctx, id);
-            ctx.request_frame(id, FrameReason::MEDIA);
+            let frames = self
+                .residency
+                .synchronize(ImagePass::Wake { window: id }, ctx.now());
+            for window in frames.windows_to_wake {
+                ctx.request_frame(window, FrameReason::MEDIA);
+            }
         }
         self.ui.on_wake(ctx, id);
     }
@@ -300,15 +293,7 @@ impl Application for ManagedUiApp {
     }
     fn reload_images(&mut self, id: AquaWindowId, layers: &[u64]) {
         let key = self.key_of(id);
-        if let Some(state) = self.states.get_mut(&key) {
-            layers
-                .iter()
-                .filter_map(|layer| aqua_core::scene::decode_layer(*layer))
-                .filter(|(kind, _)| *kind == aqua_core::scene::LayerKind::Media)
-                .for_each(|(_, raw)| {
-                    state.resident.remove(&ImageId::from_raw(raw));
-                });
-        }
+        self.residency.reload(key, layers);
     }
     fn step_input(&mut self, id: AquaWindowId, input: aqua_protocol::RuntimeInput) {
         self.ui.step_input(id, input);
@@ -372,18 +357,11 @@ impl Application for ManagedUiApp {
         }
         match event {
             WindowEvent::Focused(_, false) => {
-                if let Some(state) = self.states.get_mut(&key) {
-                    state.active = false;
-                    for playback in state.playback.values_mut() {
-                        playback.pause();
-                    }
-                    for instance in state.preview_instances.values_mut() {
-                        instance.pause();
-                    }
-                }
+                self.residency.pause(key);
             }
             WindowEvent::Destroyed(_) => {
-                self.states.remove(&key);
+                self.residency.forget(key);
+                self.windows.remove(&key);
             }
             _ => {}
         }
@@ -441,13 +419,19 @@ impl Application for ManagedUiApp {
     }
     fn externals(&mut self, frame: &mut ExternalFrame<'_>) {
         let key = self.key_of(frame.window.id);
-        let deadline = self.build_scene(frame.window, frame.now);
-        self.states.entry(key).or_default().prepared = Some((frame.now, deadline));
-        let images = self.synchronize_key(key, frame.now);
-        for layer in self.take_released_images_for(key) {
+        let (deadline, updates) = match self.take_prepared(key, frame.now) {
+            Some(prepared) => (prepared.deadline, self.upload(key, frame.now)),
+            None => self.build(frame.window, frame.now, Uploads::Now),
+        };
+        let window = self.windows.entry(key).or_default();
+        window.prepared = Some(Prepared {
+            at: frame.now,
+            deadline,
+        });
+        for layer in window.released.drain(..).chain(updates.released) {
             frame.unregister_external(layer);
         }
-        match images {
+        match updates.uploads {
             Ok(images) => {
                 for image in images {
                     image.register(frame);
@@ -458,45 +442,11 @@ impl Application for ManagedUiApp {
     }
     fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant> {
         let key = self.key_of(window.id);
-        if let Some((prepared, deadline)) = self
-            .states
-            .get_mut(&key)
-            .and_then(|state| state.prepared.take())
-            && prepared == now
-        {
-            return deadline;
+        if let Some(prepared) = self.take_prepared(key, now) {
+            return prepared.deadline;
         }
-        self.images.flush_notifications();
-        let mut next = self.ui.build_scene(window, now);
-        let Self {
-            ui, images, states, ..
-        } = self;
-        let Some(reduced) = runtime_of(ui, key).map(|rt| {
-            matches!(
-                rt.host().motion().reduced_motion(),
-                aqua_ui::motion::ReducedMotion::Reduce
-            )
-        }) else {
-            return next;
-        };
-        let state = states.entry(key).or_default();
-        state.active = window.focused && !reduced;
-        if let Some(rt) = runtime_of_mut(ui, key) {
-            state.prepare_preview_instances(rt, images);
-        }
-        ui.flush_scene_for(window.id);
-        let Some(rt) = runtime_of(ui, key) else {
-            return next;
-        };
-        state.collect_visible(rt);
-        let visible: Vec<_> = state.visible.keys().copied().collect();
-        for id in visible {
-            if let Some(data) = images.ready(state.source_id(id))
-                && let (_, Some(deadline)) = state.selected_frame(id, &data, images, now)
-            {
-                next = Some(next.map_or(deadline, |old| old.min(deadline)));
-            }
-        }
+        let (next, updates) = self.build(window, now, Uploads::Later);
+        self.hold_released(key, updates.released);
         next
     }
     fn reactive_runtime(&self) -> Option<&aqua_reactive::Runtime> {

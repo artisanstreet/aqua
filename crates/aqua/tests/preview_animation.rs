@@ -1,10 +1,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant as WallInstant};
 
+use aqua::render::link::ExternalUpdate;
 use aqua::{px, ui, Application, ImageAssets, ImageStatus, Instant, ManagedUiApp, Style, UiApp};
-use aqua_core::Size;
+use aqua_core::{DisplayItem, Size};
 use aqua_protocol::geometry::{AquaWindowId, LogicalSize};
 use aqua_protocol::window::ObservedWindowState;
+use aqua_protocol::RenderCommand;
 use aqua_text::{SharedFonts, SharedRuns};
 
 mod support;
@@ -370,4 +372,92 @@ fn previews_stop_on_their_last_frame_once_the_declared_plays_are_over() {
     let green = [0, 255, 0, 255];
     let colors = played_colors(finite_gif(&[red, green]), &[0, 30, 60, 90, 120, 150, 180]);
     assert_eq!(colors, [red, green, red, green, green, green, green]);
+}
+
+#[derive(Debug, PartialEq)]
+enum Sent {
+    Upload { layer: u64, color: Vec<u8> },
+    Release { layer: u64 },
+}
+
+#[test]
+fn a_host_frame_draws_the_preview_layer_it_uploads_and_releases_it_after_unmounting() {
+    let assets = ImageAssets::default();
+    let image = assets
+        .decode_preview(Arc::<[u8]>::from(gif(image::codecs::gif::Repeat::Infinite)))
+        .unwrap();
+    let timeout = WallInstant::now() + Duration::from_secs(5);
+    while image.status() == ImageStatus::Pending {
+        assert!(WallInstant::now() < timeout);
+        std::thread::yield_now();
+    }
+    let mut ui = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    ui.mount(|_| {
+        ui::Media::new(image.clone())
+            .style(Style::new().width(px(32.0)).height(px(32.0)))
+            .build()
+    })
+    .unwrap();
+    ui.set_viewport(64.0, 32.0, 1.0);
+    let mut app = ManagedUiApp::new(ui, assets);
+    let mut window = ObservedWindowState::new(
+        AquaWindowId::new(1).unwrap(),
+        "preview".into(),
+        LogicalSize::new(64.0, 32.0),
+    );
+    window.focused = true;
+    let at = |ms: u64| Instant::from_nanos(ms * 1_000_000);
+    let sent = |app: &mut ManagedUiApp, ms: u64| -> Vec<Sent> {
+        aqua::run_headless_externals(app, &window, at(ms))
+            .into_iter()
+            .map(|update| match update {
+                ExternalUpdate::Image { layer, rgba, .. } => Sent::Upload {
+                    layer,
+                    color: rgba.to_vec(),
+                },
+                ExternalUpdate::Release { layer } => Sent::Release { layer },
+                _ => panic!("a preview only uploads and releases pixels"),
+            })
+            .collect()
+    };
+
+    let first = sent(&mut app, 0);
+    let [Sent::Upload { layer, color }] = &first[..] else {
+        panic!("the first frame uploads the preview once: {first:?}")
+    };
+    assert_eq!(color, &[255, 0, 0, 255]);
+    let layer = *layer;
+    let drawn = app
+        .take_output(window.id)
+        .render
+        .into_iter()
+        .filter_map(|command| match command {
+            RenderCommand::Scene(diff) => Some(diff.upserts),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|(_, item)| match item {
+            DisplayItem::Image { layer, .. } => Some(layer),
+            _ => None,
+        })
+        .next_back();
+    assert_eq!(drawn, Some(layer));
+    assert_eq!(app.build_scene(&window, at(0)), Some(at(30)));
+
+    assert_eq!(
+        sent(&mut app, 30),
+        [Sent::Upload {
+            layer,
+            color: vec![0, 255, 0, 255],
+        }]
+    );
+    assert_eq!(app.build_scene(&window, at(30)), Some(at(60)));
+
+    app.ui_mut()
+        .refresh(vec![ui::Container::new().build()])
+        .unwrap();
+    assert_eq!(app.build_scene(&window, at(40)), None);
+    assert!(app.synchronize_images(at(40)).unwrap().is_empty());
+    assert_eq!(sent(&mut app, 50), [Sent::Release { layer }]);
+    assert!(sent(&mut app, 60).is_empty());
 }

@@ -6,10 +6,11 @@ use aqua_core::DisplayItem;
 use aqua_core::{ImageId, NodeId, Rect};
 use aqua_media::decode::animation::{stored::Animation, AnimationLoops};
 use aqua_media::decode::Detail;
-use aqua_protocol::Instant;
+use aqua_protocol::{AquaWindowId, Instant};
 use aqua_runtime::Runtime;
 
-use super::{Admission, Data, Extent, ImageAssetError, ImageAssets};
+use super::{Admission, Data, Extent, ImageAssetError, ImageAssets, ImageSubscription};
+use crate::mailbox::Wake;
 use crate::runtime::ExternalFrame;
 
 pub struct ImageFrame {
@@ -53,7 +54,7 @@ enum PreviewClock {
     Finished,
 }
 
-pub(super) struct PreviewInstance {
+struct PreviewInstance {
     source: ImageId,
     layer: ImageId,
     frame: usize,
@@ -69,7 +70,7 @@ impl PreviewInstance {
         }
     }
 
-    pub(super) fn pause(&mut self) {
+    fn pause(&mut self) {
         self.idle();
         self.observed = None;
     }
@@ -116,7 +117,7 @@ impl PreviewInstance {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Shown {
+struct Shown {
     width: f32,
     height: f32,
     fit: ImageFit,
@@ -138,14 +139,14 @@ impl Shown {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Resident {
+struct Resident {
     frame: usize,
     width: u32,
     height: u32,
 }
 
 impl Resident {
-    pub(super) fn bytes(self) -> u64 {
+    fn bytes(self) -> u64 {
         u64::from(self.width) * u64::from(self.height) * 4
     }
 }
@@ -166,37 +167,36 @@ fn affordable_detail(wanted: Detail, source: (u32, u32), available: u64) -> Opti
 }
 
 #[derive(Default)]
-pub(super) struct ImageState {
-    pub(super) resident: HashMap<ImageId, Resident>,
-    pub(super) visible: HashMap<ImageId, Vec<Shown>>,
+struct ImageState {
+    resident: HashMap<ImageId, Resident>,
+    visible: HashMap<ImageId, Vec<Shown>>,
     ceiling: HashMap<ImageId, Detail>,
     scene_revision: Option<(u64, aqua_core::Size, f32)>,
     started: HashMap<ImageId, Instant>,
-    pub(super) playback: HashMap<ImageId, super::playback::Playback>,
+    playback: HashMap<ImageId, super::playback::Playback>,
     pool: super::playback::Pool,
-    pub(super) preview_instances: HashMap<NodeId, PreviewInstance>,
+    preview_instances: HashMap<NodeId, PreviewInstance>,
     preview_layers: HashMap<ImageId, NodeId>,
-    pub(super) active: bool,
-    pub(super) prepared: Option<(Instant, Option<Instant>)>,
-    pub(super) released: Vec<u64>,
+    active: bool,
+    released: Vec<u64>,
 }
 
 impl ImageState {
-    pub(super) fn source_id(&self, id: ImageId) -> ImageId {
+    fn source_id(&self, id: ImageId) -> ImageId {
         self.preview_layers
             .get(&id)
             .and_then(|node| self.preview_instances.get(node))
             .map_or(id, |instance| instance.source)
     }
 
-    pub(super) fn gpu_image_bytes(&self) -> u64 {
+    fn gpu_image_bytes(&self) -> u64 {
         self.resident
             .values()
             .map(|resident| resident.bytes())
             .sum()
     }
 
-    pub(super) fn prepare_preview_instances(&mut self, rt: &mut Runtime, images: &ImageAssets) {
+    fn prepare_preview_instances(&mut self, rt: &mut Runtime, images: &ImageAssets) {
         let found: Vec<_> = rt
             .scene()
             .ordered()
@@ -278,7 +278,7 @@ impl ImageState {
         }
     }
 
-    pub(super) fn collect_visible(&mut self, rt: &Runtime) {
+    fn collect_visible(&mut self, rt: &Runtime) {
         let key = (rt.scene().revision(), rt.viewport(), rt.scale());
         if self.scene_revision == Some(key) {
             return;
@@ -390,7 +390,7 @@ impl ImageState {
         }
     }
 
-    pub(super) fn selected_frame(
+    fn selected_frame(
         &mut self,
         id: ImageId,
         data: &Data,
@@ -446,7 +446,7 @@ impl ImageState {
         }
     }
 
-    pub(super) fn synchronize(
+    fn synchronize(
         &mut self,
         rt: &Runtime,
         images: &ImageAssets,
@@ -584,5 +584,236 @@ impl ImageState {
             Some(error) if frames.is_empty() => Err(error),
             _ => Ok(frames),
         }
+    }
+}
+
+pub(super) type WindowKey = Option<AquaWindowId>;
+
+const IMAGE_PLOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(super) enum Uploads {
+    Now,
+    Later,
+}
+
+pub(super) enum ImagePass<'a> {
+    Wake {
+        window: AquaWindowId,
+    },
+    Build {
+        window: WindowKey,
+        runtime: &'a mut Runtime,
+        focused: bool,
+        uploads: Uploads,
+    },
+    Upload {
+        window: WindowKey,
+        runtime: &'a Runtime,
+    },
+}
+
+pub(super) struct ImageUpdates {
+    pub(super) released: Vec<u64>,
+    pub(super) uploads: Result<Vec<Upload>, ImageAssetError>,
+}
+
+impl ImageUpdates {
+    pub(super) fn none() -> Self {
+        Self {
+            released: Vec::new(),
+            uploads: Ok(Vec::new()),
+        }
+    }
+}
+
+pub(super) struct ImageFrames {
+    pub(super) updates: ImageUpdates,
+    pub(super) next: Option<Instant>,
+    pub(super) windows_to_wake: Vec<AquaWindowId>,
+}
+
+pub(super) struct ImageResidency {
+    images: ImageAssets,
+    _subscription: ImageSubscription,
+    states: HashMap<WindowKey, ImageState>,
+    plotted: Option<web_time::Instant>,
+}
+
+impl ImageResidency {
+    pub(super) fn new(images: ImageAssets, wake: Wake) -> Self {
+        let subscription = images.subscribe(wake);
+        Self {
+            images,
+            _subscription: subscription,
+            states: HashMap::new(),
+            plotted: None,
+        }
+    }
+
+    pub(super) fn images(&self) -> &ImageAssets {
+        &self.images
+    }
+
+    pub(super) fn gpu_image_bytes(&self) -> u64 {
+        self.states.values().map(ImageState::gpu_image_bytes).sum()
+    }
+
+    pub(super) fn synchronize(&mut self, pass: ImagePass<'_>, now: Instant) -> ImageFrames {
+        match pass {
+            ImagePass::Wake { window } => ImageFrames {
+                updates: ImageUpdates::none(),
+                next: None,
+                windows_to_wake: vec![window],
+            },
+            ImagePass::Build {
+                window,
+                runtime,
+                focused,
+                uploads,
+            } => {
+                let next = self.prepare(window, runtime, focused, now);
+                let uploads = match uploads {
+                    Uploads::Now => self.upload(window, runtime, now),
+                    Uploads::Later => Ok(Vec::new()),
+                };
+                self.frames(window, uploads, next)
+            }
+            ImagePass::Upload { window, runtime } => {
+                let uploads = self.upload(window, runtime, now);
+                self.frames(window, uploads, None)
+            }
+        }
+    }
+
+    pub(super) fn reload(&mut self, window: WindowKey, layers: &[u64]) {
+        if let Some(state) = self.states.get_mut(&window) {
+            layers
+                .iter()
+                .filter_map(|layer| aqua_core::scene::decode_layer(*layer))
+                .filter(|(kind, _)| *kind == aqua_core::scene::LayerKind::Media)
+                .for_each(|(_, raw)| {
+                    state.resident.remove(&ImageId::from_raw(raw));
+                });
+        }
+    }
+
+    pub(super) fn pause(&mut self, window: WindowKey) {
+        if let Some(state) = self.states.get_mut(&window) {
+            state.active = false;
+            for playback in state.playback.values_mut() {
+                playback.pause();
+            }
+            for instance in state.preview_instances.values_mut() {
+                instance.pause();
+            }
+        }
+    }
+
+    pub(super) fn forget(&mut self, window: WindowKey) {
+        self.states.remove(&window);
+    }
+
+    fn frames(
+        &mut self,
+        window: WindowKey,
+        uploads: Result<Vec<Upload>, ImageAssetError>,
+        next: Option<Instant>,
+    ) -> ImageFrames {
+        let released = std::mem::take(&mut self.states.entry(window).or_default().released);
+        ImageFrames {
+            updates: ImageUpdates { released, uploads },
+            next,
+            windows_to_wake: Vec::new(),
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        window: WindowKey,
+        rt: &mut Runtime,
+        focused: bool,
+        now: Instant,
+    ) -> Option<Instant> {
+        let Self { images, states, .. } = self;
+        let reduced = matches!(
+            rt.host().motion().reduced_motion(),
+            aqua_ui::motion::ReducedMotion::Reduce
+        );
+        let state = states.entry(window).or_default();
+        state.active = focused && !reduced;
+        state.prepare_preview_instances(rt, images);
+        state.collect_visible(rt);
+        let visible: Vec<_> = state.visible.keys().copied().collect();
+        let mut next: Option<Instant> = None;
+        for id in visible {
+            if let Some(data) = images.ready(state.source_id(id))
+                && let (_, Some(deadline)) = state.selected_frame(id, &data, images, now)
+            {
+                next = Some(next.map_or(deadline, |old| old.min(deadline)));
+            }
+        }
+        next
+    }
+
+    fn upload(
+        &mut self,
+        key: WindowKey,
+        rt: &Runtime,
+        now: Instant,
+    ) -> Result<Vec<Upload>, ImageAssetError> {
+        let other = self.other_bytes(key);
+        let Self { images, states, .. } = self;
+        let mut keep = HashSet::new();
+        let frames = states
+            .entry(key)
+            .or_default()
+            .synchronize(rt, images, other, now, &mut keep);
+        states
+            .iter()
+            .filter(|(other_key, _)| **other_key != key)
+            .for_each(|(_, state)| {
+                keep.extend(state.visible.keys().map(|id| state.source_id(*id)));
+                keep.extend(state.resident.keys().map(|id| state.source_id(*id)));
+            });
+        images.retire_idle(&keep, super::RETIRE_IDLE);
+        self.plot_images();
+        frames
+    }
+
+    fn other_bytes(&self, key: WindowKey) -> u64 {
+        self.states
+            .iter()
+            .filter(|(other, _)| **other != key)
+            .map(|(_, state)| state.gpu_image_bytes())
+            .sum()
+    }
+
+    fn plot_images(&mut self) {
+        let due = self
+            .plotted
+            .is_none_or(|at| at.elapsed() >= IMAGE_PLOT_INTERVAL);
+        if !(due && crate::profile::plotting()) {
+            return;
+        }
+        self.plotted = Some(web_time::Instant::now());
+        let memory = self.images.memory();
+        let resident = self
+            .states
+            .values()
+            .flat_map(|state| state.resident.values());
+        let (gpu_images, gpu_bytes) = resident.fold((0u64, 0u64), |(count, bytes), image| {
+            (count + 1, bytes + image.bytes())
+        });
+        crate::profile::plot_bytes("images decoded", memory.decoded_bytes);
+        crate::profile::plot_bytes("images encoded held", memory.encoded_bytes);
+        crate::profile::plot_bytes("images encoded spilled", memory.spilled_bytes);
+        crate::profile::plot_bytes("images spill file", memory.spill_file_bytes);
+        crate::profile::plot_bytes("images pending", memory.pending_bytes as u64);
+        crate::profile::plot_bytes("images gpu resident", gpu_bytes);
+        crate::profile::plot_count("images live", memory.images as u64);
+        crate::profile::plot_count("images retired", memory.retired as u64);
+        crate::profile::plot_count("images spill failures", memory.spill_failures);
+        crate::profile::plot_count("images spill denied", memory.spill_denied);
+        crate::profile::plot_count("images gpu resident count", gpu_images);
     }
 }

@@ -6,6 +6,7 @@ use aqua_core::Rect;
 use aqua_core::{ClickSettings, CursorIcon, KeyboardCapture};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
+use aqua_protocol::window::WindowError;
 use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlCanvasElement, HtmlElement, Window};
@@ -194,6 +195,29 @@ impl NativeWindow for BrowserWindow {
             && let Err(error) = style.set_property("cursor", next)
         {
             web_sys::console::warn_1(&error);
+        }
+    }
+
+    fn set_fullscreen(&self, fullscreen: bool) -> Result<(), WindowError> {
+        let document = self
+            .browser
+            .document()
+            .ok_or(WindowError::Unsupported("fullscreen"))?;
+        let element = document
+            .document_element()
+            .ok_or(WindowError::Unsupported("fullscreen"))?;
+        match (fullscreen, document.fullscreen_element()) {
+            (true, None) if !document.fullscreen_enabled() => {
+                Err(WindowError::Unsupported("fullscreen"))
+            }
+            (true, None) => element
+                .request_fullscreen()
+                .map_err(|error| WindowError::Native(format!("{error:?}"))),
+            (false, Some(_)) => {
+                document.exit_fullscreen();
+                Ok(())
+            }
+            (true, Some(_)) | (false, None) => Ok(()),
         }
     }
 

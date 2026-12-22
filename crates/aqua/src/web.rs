@@ -1046,6 +1046,7 @@ impl PreparedCanvas {
         listeners.extend(clipboard::listeners(&state)?);
         listeners.extend(drops::listeners(&state)?);
         listeners.push(visibility_listener(&state)?);
+        listeners.push(fullscreen_listener(&state)?);
         state.borrow_mut().follow_visibility();
         let observer = Observer::install(&state)?;
         install_pacing(&state, &pacer);
@@ -1096,6 +1097,33 @@ fn install_pacing<A: Application + 'static>(state: &Rc<RefCell<State<A>>>, pacer
         }
     });
     pacer.install(frame, timer, task);
+}
+
+fn fullscreen_listener<A: Application + 'static>(
+    state: &Rc<RefCell<State<A>>>,
+) -> Result<Listener, JsValue> {
+    let document = state
+        .borrow()
+        .browser
+        .document()
+        .ok_or_else(|| JsValue::from_str("Aqua requires a browser document"))?;
+    Listener::install(
+        &document,
+        "fullscreenchange",
+        state,
+        |state, _event: Event| {
+            let fullscreen = state
+                .browser
+                .document()
+                .is_some_and(|document| document.fullscreen_element().is_some());
+            let id = state.id;
+            state.aqua.dispatch_window_event(
+                &mut state.app,
+                id,
+                &WindowEvent::Fullscreen(id, fullscreen),
+            );
+        },
+    )
 }
 
 fn visibility_listener<A: Application + 'static>(

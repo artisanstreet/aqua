@@ -3717,6 +3717,21 @@ impl UiTree {
         }
     }
 
+    fn release_replaced_hoist_guards(&mut self) {
+        for (parent, guard) in std::mem::take(&mut self.hoist_guards) {
+            let replaced = self
+                .taffy
+                .parent(guard)
+                .and_then(|parent| self.taffy.children(parent).ok())
+                .is_some_and(|kids| kids.len() > 1);
+            if replaced {
+                let _ = self.taffy.remove(guard);
+            } else {
+                self.hoist_guards.push((parent, guard));
+            }
+        }
+    }
+
     fn release_hoist_guards(&mut self) {
         for (_, guard) in std::mem::take(&mut self.hoist_guards) {
             let _ = self.taffy.remove(guard);
@@ -5277,6 +5292,7 @@ impl UiTree {
         self.drain_commands();
         let dirty = self.collect_dirty_layout(root);
         self.sync_layout_styles(&dirty)?;
+        self.release_replaced_hoist_guards();
         let mut nodes_measured = 0;
         let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
@@ -5319,6 +5335,7 @@ impl UiTree {
         viewport: Size,
         measurer: &dyn TextMeasurer,
     ) -> Result<(), String> {
+        self.release_replaced_hoist_guards();
         let mut roots: Vec<_> = self.pending_boundaries.iter().copied().collect();
         roots.sort_unstable_by_key(|node| (node.raw().index, node.raw().generation));
         let mut measured = 0;

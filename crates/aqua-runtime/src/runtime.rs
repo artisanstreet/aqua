@@ -847,6 +847,76 @@ impl Runtime {
         }
     }
 
+    #[must_use]
+    pub fn collection_anchor(
+        &self,
+        key: impl Into<aqua_ui::element::Key>,
+    ) -> Option<aqua_ui::collection::CollectionAnchor> {
+        let (owner, node) = self.unique_collection_for_key(&key.into())?;
+        match owner {
+            None => self.view.as_ref()?.collection_anchor(node),
+            Some(overlay) => self
+                .bound_popups
+                .get(&overlay)?
+                .view
+                .collection_anchor(node),
+        }
+    }
+
+    pub fn set_collection_anchor(
+        &mut self,
+        key: impl Into<aqua_ui::element::Key>,
+        anchor: aqua_ui::collection::CollectionAnchor,
+    ) -> bool {
+        let Some((owner, node)) = self.unique_collection_for_key(&key.into()) else {
+            return false;
+        };
+        match owner {
+            None => self
+                .view
+                .as_mut()
+                .is_some_and(|view| view.set_collection_anchor(&mut self.tree, node, anchor)),
+            Some(overlay) => self.bound_popups.get_mut(&overlay).is_some_and(|popup| {
+                popup
+                    .view
+                    .set_collection_anchor(&mut self.tree, node, anchor)
+            }),
+        }
+    }
+
+    pub fn set_collection_row_height(
+        &mut self,
+        key: impl Into<aqua_ui::element::Key>,
+        row: u64,
+        intent: aqua_ui::collection::HeightIntent,
+    ) -> bool {
+        let Some((owner, node)) = self.unique_collection_for_key(&key.into()) else {
+            return false;
+        };
+        match owner {
+            None => self.view.as_mut().is_some_and(|view| {
+                view.set_collection_row_height(&mut self.tree, node, row, intent)
+            }),
+            Some(overlay) => self.bound_popups.get_mut(&overlay).is_some_and(|popup| {
+                popup
+                    .view
+                    .set_collection_row_height(&mut self.tree, node, row, intent)
+            }),
+        }
+    }
+
+    #[must_use]
+    pub fn collection_work(
+        &self,
+        key: impl Into<aqua_ui::element::Key>,
+    ) -> Option<aqua_ui::collection::CollectionWork> {
+        let (owner, node) = self.unique_collection_for_key(&key.into())?;
+        match owner {
+            None => self.view.as_ref()?.collection_work(node),
+            Some(overlay) => self.bound_popups.get(&overlay)?.view.collection_work(node),
+        }
+    }
+
     pub fn update_collection_item_height(
         &mut self,
         collection_key: impl Into<aqua_ui::element::Key>,

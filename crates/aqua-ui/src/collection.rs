@@ -1,100 +1,9 @@
-//! Canonical `List<T>` / `Table<T>` / `Column<T>` builders and the frozen
-//! collection source contract.
-//!
-//! This module is the normative home for collection authoring and sizing math.
-//! The facade (`Aqua::List` / `Aqua::Table` / `Aqua::Column` / `fr`) forwards
-//! to these builders without substitution; no second builder model exists.
-//!
-//! # Frozen runtime seam (single source: `collection_runtime`)
-//!
-//! [`CollectionLayout`], [`CollectionRole`], [`CollectionSource`],
-//! [`CollectionDescriptor`], and [`CollectionError`] are defined once in
-//! `crate::collection_runtime` (runtime owner) and re-exported here so both
-//! owners share one definition — no duplicate seam, no conversion. The trait
-//! signatures below ARE the frozen contract; the runtime peer consumes them
-//! (realization, virtualization, `View::compute_layout`) and owns
-//! `Element::collection`, `Element::role`, and all tree/binding work.
-//!
-//! # Builder contract
-//!
-//! - `items(impl IntoIterator<Item = T>)` snapshots row data (arrays, `Vec`s,
-//!   and lazy iterators all work). Snapshots never re-read the source.
-//! - `key(Fn(&T) -> K where K: Into<Key>)` declares the stable row key.
-//!   Missing keys fail validation loudly, never fall back silently in valid
-//!   flows. Row [`Element`]s are built WITHOUT keys: the runtime applies
-//!   [`CollectionSource::key`] so reuse keys and anchor keys agree.
-//! - `List::row(Fn(&T) -> Element)` and per-column cell factories are called
-//!   only when the runtime requests a row (`source.row(..)`), never in bulk
-//!   at `.build()` time. Unvirtualized mode mounts every row through those
-//!   same factories; virtualized mode mounts a bounded window.
-//! - `.virtualize()` is OFF by default (opt-in); `.estimated_row_height(..)`
-//!   defaults to 32 logical px and `.overscan(..)` to 4 rows per side.
-//! - `Table::columns(impl IntoIterator<Item = Column<T>>)` takes completed,
-//!   uniform [`Column<T>`] values, so heterogeneous cell closures erase to one
-//!   type and arrays work. Each column's OUTER cell box enforces the shared
-//!   width; arbitrary inner header/cell [`Element`]s stay fully styleable.
-//! - `header_styles` / `row_styles` / `cell_styles` are normal [`Style`]
-//!   merges in call order. There is no special collection styling language.
-//! - `fr(..)` is a table-track helper only (a `const fn` returning the plain
-//!   [`ColumnWidth`] enum, so static tracks stay `const`); it never extends
-//!   [`Length`]. Invalid weights are stored, never panicked on — the source
-//!   rejects them at validation.
-//! - Ordering/sorting stays application-owned (feed items pre-sorted).
-//! - Fit-to-content is NOT offered: no method measures content, and no
-//!   implicit scan of virtual rows ever happens. Explicit fixed `px` tracks
-//!   (and `pct` of the table width) are the explicit sizing operations.
-//!
-//! # Authoritative column track placement
-//!
-//! Shared widths alone do not align columns: if the header row used a
-//! different gap/padding than body rows, equal widths would still sit at
-//! different x positions. So the track owns placement through a SHARED ROW
-//! CHROME plan, not per-row styling:
-//!
-//! - Header, every body row, and horizontal scroll share the ONE width plan
-//!   from [`CollectionSource::layout`] for the current available width, and
-//!   the runtime mirrors one horizontal scroll offset across header and body.
-//! - Row containers (header bar and body rows) MUST be plain row flex boxes:
-//!   axis row, no wrap, justify start, align-self unset/stretch, no absolute
-//!   positioning, no grid tracks. Anything else fails validation loudly
-//!   (never silently discarded or coerced).
-//! - Horizontal chrome — left/right padding, left/right margin, and the
-//!   effective column gap — MUST MATCH between `header_styles` and
-//!   `row_styles`. Only incompatible differences fail validation with a
-//!   clear error; a shared nonzero gap/padding is normal styling and stays
-//!   valid. The common inset `padL + padR + gap * (cols - 1)` is reserved up
-//!   front: tracks allocate against `max(0, available - inset)` and
-//!   `content_width = sum(column_widths) + inset`, so one scroll offset
-//!   serves header and body.
-//! - Vertical chrome — top/bottom padding and margins, row gap — is fully
-//!   independent per part (header and body may differ): it never affects
-//!   column x. Painted rounded row surfaces (fills, radii, borders) are
-//!   paint, not layout, and are always free.
-//! - Outer cell boxes (one per column): `flex_shrink(0)` cells at the shared
-//!   widths, enforced after `cell_styles`. No left/right margin, no absolute
-//!   positioning, no width/min/max or flex-grow overrides in `cell_styles`
-//!   (rejected loudly instead of silently overridden). Cell PADDING (all
-//!   sides) is allowed and lives INSIDE the assigned border-box column
-//!   width; cell top/bottom margins are allowed. So padded cells keep the
-//!   exact track width and x position.
-//! - Inner header/cell content is arbitrary and fully styleable: different
-//!   fonts, fills, buttons, or inner padding never move the column grid.
-//!
-//! # Roles and positions
-//!
-//! List rows wrap the arbitrary row element in an ordinary `Box` carrying
-//! `Role::ListItem`, so inner controls keep their real roles (a Button row
-//! stays a Button); table rows carry `Role::Row`, header cells carry
-//! `Role::ColumnHeader`, and body cells carry `Role::Cell` (all via
-//! `Element::role`). The table header row container carries `Role::Row`.
-//! Logical positions and total counts (`CollectionSemantics`: table indices
-//! zero-based, list positions one-based) are assigned by the runtime peer,
-//! which owns `NodeSemantics.collection` propagation.
-
 pub use crate::collection_runtime::{
-    BatchedCollectionRow, CollectionDescriptor, CollectionError, CollectionLayout,
-    CollectionRevealAlignment, CollectionRole, CollectionSource, CollectionViewport, FollowMode,
-    FollowState, PreparedCollectionRow, SelectionBatchOwner, SelectionSourceBatch,
+    AnchorEdge, BatchedCollectionRow, Change, CollectionAnchor, CollectionDescriptor,
+    CollectionError, CollectionLayout, CollectionRevealAlignment, CollectionRole, CollectionRow,
+    CollectionRowRegistration, CollectionSnapshot, CollectionSource, CollectionViewport,
+    CollectionWork, FollowMode, FollowState, HeightIntent, PreparedCollectionRow, RowHeight,
+    RowLease, SelectionBatchOwner, SelectionSourceBatch, SnapshotLineage,
 };
 
 use std::cell::RefCell;
@@ -114,25 +23,84 @@ type BatchedFactory<T> = Box<dyn Fn(&T) -> Result<BatchedCollectionRow, Collecti
 type WidthBatchedFactory<T> =
     Box<dyn Fn(&T, &CollectionLayout) -> Result<BatchedCollectionRow, CollectionError>>;
 type WidthClass = Box<dyn Fn(f32) -> f32>;
-type KeyFactory<T> = Box<dyn Fn(&T) -> Key>;
-type RevisionFactory<T> = Box<dyn Fn(&T) -> Option<u64>>;
+type RowFact<T, F> = Box<dyn Fn(&T) -> F>;
+type LeasedFactory<T> =
+    Box<dyn Fn(&T, &CollectionLayout) -> Result<CollectionRow, CollectionError>>;
 
-// ---------------------------------------------------------------------------
-// Table tracks: fixed px lengths or proportional fr shares (table-only)
-// ---------------------------------------------------------------------------
+enum RowKeys<T> {
+    Typed(RowFact<T, u64>),
+    Adapted(RowFact<T, Key>),
+}
 
-/// Table column width: fixed [`Length`]s or proportional `fr` shares.
-///
-/// `fr` is a table-track helper only. It does not extend [`Length`]: padding,
-/// margins, radii, and window sizes keep their px-only meaning. Plain data
-/// (no validation inside): invalid tracks fail at source validation, and the
-/// width plan sanitizes defensively — construction never panics.
+impl<T> RowKeys<T> {
+    fn key(&self, item: &T) -> Key {
+        match self {
+            Self::Typed(key) => Key::U64(key(item)),
+            Self::Adapted(key) => key(item),
+        }
+    }
+
+    fn row_key(&self, item: &T) -> u64 {
+        match self {
+            Self::Typed(key) => key(item),
+            Self::Adapted(key) => crate::tree::hash_key(key(item)),
+        }
+    }
+}
+
+struct Snapshot<T> {
+    items: Rc<Vec<T>>,
+    keys: Option<RowKeys<T>>,
+    revision: Option<RowFact<T, Option<u64>>>,
+    height: Option<RowFact<T, RowHeight>>,
+    version: Option<CollectionSnapshot>,
+    changes: Option<(u64, Vec<Change>)>,
+}
+
+impl<T> Snapshot<T> {
+    fn new() -> Self {
+        Self {
+            items: Rc::new(Vec::new()),
+            keys: None,
+            revision: None,
+            height: None,
+            version: None,
+            changes: None,
+        }
+    }
+
+    fn keys(&self) -> &RowKeys<T> {
+        self.keys
+            .as_ref()
+            .expect("invariant: a collection validates its key factory before reading rows")
+    }
+
+    fn check_keys(&self) -> Result<(), CollectionError> {
+        self.keys
+            .as_ref()
+            .map(|_| ())
+            .ok_or(CollectionError::MissingKeyFactory)
+    }
+
+    fn row_revision(&self, index: usize) -> Option<u64> {
+        self.revision.as_ref()?(self.items.get(index)?)
+    }
+
+    fn row_height(&self, index: usize) -> Option<RowHeight> {
+        Some(self.height.as_ref()?(self.items.get(index)?))
+    }
+
+    fn changes_since(&self, revision: u64) -> Option<Vec<Change>> {
+        self.changes
+            .as_ref()
+            .filter(|(since, _)| *since == revision)
+            .map(|(_, changes)| changes.clone())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ColumnWidth {
-    /// Fixed width (`px(..)` exact, `pct(..)` of the table width).
-    /// `Auto` is rejected at validation (it would require scanning rows).
     Fixed(Length),
-    /// Proportional share of the remaining table width.
     Flex(f32),
 }
 
@@ -142,25 +110,11 @@ impl From<Length> for ColumnWidth {
     }
 }
 
-/// Proportional table-track share. Table-only; never a general [`Length`].
-///
-/// `const`-friendly so static tracks stay `const` alongside a `const`
-/// [`Style`]: `const TRACK: ColumnWidth = fr(2.0);`. `fr(1.0)` / `fr(2.0)`
-/// split the width left after fixed tracks 1:2. Invalid weights (negative,
-/// non-finite) are stored as-is and rejected by source validation — this
-/// helper never panics.
 #[must_use]
 pub const fn fr(weight: f32) -> ColumnWidth {
     ColumnWidth::Flex(weight)
 }
 
-// ---------------------------------------------------------------------------
-// Column: completed, uniform, closure-erased
-// ---------------------------------------------------------------------------
-
-/// Completed table column: id, header factory, type-erased cell factory, and
-/// track sizing. Heterogeneous cells in arrays work because closures erase to
-/// `Box<dyn Fn>` at completion ([`ColumnBuilder::build`]).
 pub struct Column<T> {
     id: String,
     header: Box<dyn Fn() -> Element>,
@@ -171,19 +125,12 @@ pub struct Column<T> {
 }
 
 impl<T> Column<T> {
-    /// Column id.
     #[must_use]
     pub fn id(&self) -> &str {
         &self.id
     }
 }
 
-/// Column builder: id first, then arbitrary header/cell/width.
-///
-/// The header is a factory (`Fn() -> Element`) so the runtime can rebuild the
-/// header row per width plan without consuming it; call it with a closure
-/// producing any [`Element`] (text, buttons, …). Cells are per-row factories
-/// over the snapshot item.
 pub struct ColumnBuilder<T> {
     id: String,
     header: Option<Box<dyn Fn() -> Element>>,
@@ -194,7 +141,6 @@ pub struct ColumnBuilder<T> {
 }
 
 impl<T> ColumnBuilder<T> {
-    /// Start a column builder with its id.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
@@ -206,44 +152,31 @@ impl<T> ColumnBuilder<T> {
         }
     }
 
-    /// Arbitrary header [`Element`] factory (real text/buttons, never fake
-    /// controls). Called by the runtime per header realization.
     pub fn header(mut self, header: impl Fn() -> Element + 'static) -> Self {
         self.header = Some(Box::new(header));
         self
     }
 
-    /// Cell factory per row item. Called only for mounted rows, never in bulk
-    /// at build time.
     pub fn cell(mut self, f: impl Fn(&T) -> Element + 'static) -> Self {
         self.cell = Some(Box::new(f));
         self
     }
 
-    /// Track width: `px(..)` lengths, `pct(..)` of the table width, or
-    /// `fr(..)` shares of the remainder. Accepts any
-    /// `impl Into<ColumnWidth>` (so `px(..)`/`pct(..)`/`auto()` lengths and
-    /// `fr(..)` shares all work); `Auto` tracks fail validation loudly.
     pub fn width(mut self, width: impl Into<ColumnWidth>) -> Self {
         self.width = width.into();
         self
     }
 
-    /// Minimum cell width in logical px (enforced after share computation;
-    /// totals may then exceed the available width and scroll).
     pub fn min_width(mut self, min: impl NumberArg) -> Self {
         self.min_width = Some(min.into_f32());
         self
     }
 
-    /// Maximum cell width in logical px.
     pub fn max_width(mut self, max: impl NumberArg) -> Self {
         self.max_width = Some(max.into_f32());
         self
     }
 
-    /// Complete the column, erasing the closure types. Missing factories are
-    /// NOT substituted here: a missing cell fails table validation loudly.
     pub fn build(self) -> Column<T> {
         Column {
             id: self.id,
@@ -258,32 +191,20 @@ impl<T> ColumnBuilder<T> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Shared validation + width-plan math (no graph, no layout engine)
-// ---------------------------------------------------------------------------
-
-/// Collect stable keys or fail on a missing/duplicate key factory. Visiting
-/// every *key* once is bounded and required; row factories are never called.
-fn collect_keys<T>(
-    items: &[T],
-    key_fn: Option<&dyn Fn(&T) -> Key>,
-) -> Result<Vec<Key>, CollectionError> {
-    let Some(key_fn) = key_fn else {
-        return Err(CollectionError::MissingKeyFactory);
-    };
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        let key = key_fn(item);
-        if !seen.insert(key.clone()) {
-            return Err(CollectionError::DuplicateKey);
-        }
-        out.push(key);
+fn check_unique_keys<T>(snapshot: &Snapshot<T>) -> Result<(), CollectionError> {
+    snapshot.check_keys()?;
+    let mut seen = HashSet::with_capacity(snapshot.items.len());
+    let unique = snapshot
+        .items
+        .iter()
+        .all(|item| seen.insert(snapshot.keys().row_key(item)));
+    if unique {
+        Ok(())
+    } else {
+        Err(CollectionError::DuplicateKey)
     }
-    Ok(out)
 }
 
-/// Resolve the estimated row height or fail loudly (finite positive `px`).
 fn check_row_height(height: Length) -> Result<f32, CollectionError> {
     match height {
         Length::Px(v) if v.is_finite() && v > 0.0 => Ok(v),
@@ -293,12 +214,6 @@ fn check_row_height(height: Length) -> Result<f32, CollectionError> {
     }
 }
 
-/// Raw height carrier for descriptor construction (infallible): `Px(v)` passes
-/// the original value through untouched — even when invalid — so explicit
-/// validation fails loudly instead of being silently defaulted. Non-`px`
-/// lengths have no `f32` meaning and carrier `NaN`, which validation also
-/// rejects. The runtime's own estimate sanitizer stays as its last-resort
-/// backstop, never as the loud gate.
 fn height_f32(height: Length) -> f32 {
     match height {
         Length::Px(v) => v,
@@ -306,7 +221,6 @@ fn height_f32(height: Length) -> f32 {
     }
 }
 
-/// Validate one column's track and bounds.
 fn check_column<T>(col: &Column<T>) -> Result<(), CollectionError> {
     if col.id.is_empty() {
         return Err(CollectionError::Validation(
@@ -347,9 +261,6 @@ fn check_column<T>(col: &Column<T>) -> Result<(), CollectionError> {
     Ok(())
 }
 
-/// Shared horizontal chrome of one row container: left/right padding,
-/// left/right margin, and the effective column gap. Header bar and body rows
-/// must agree exactly; only incompatible differences fail validation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RowChrome {
     pad_l: f32,
@@ -359,11 +270,6 @@ struct RowChrome {
     gap: f32,
 }
 
-/// Resolve and constrain one row container's styles: plain row flex model
-/// (axis row, no wrap, justify start, unset/stretch self, in-flow, no grid),
-/// finite chrome, non-negative padding/gaps. Vertical chrome (top/bottom
-/// padding and margins, row gap) is free beyond finiteness; paint and
-/// typography are untouched by this check.
 fn row_chrome(what: &'static str, styles: &[Style]) -> Result<RowChrome, CollectionError> {
     let resolved = Style::compose(styles).resolve_layout();
     let bad = |why: String| {
@@ -434,10 +340,6 @@ fn row_chrome(what: &'static str, styles: &[Style]) -> Result<RowChrome, Collect
     })
 }
 
-/// The shared plan requires identical horizontal chrome: any difference in
-/// left/right padding, left/right margin, or column gap would put header and
-/// body columns at different x positions. Vertical chrome is intentionally
-/// NOT compared (header and body may differ freely).
 fn check_row_chrome_match(header: &RowChrome, body: &RowChrome) -> Result<(), CollectionError> {
     let mismatch = |what: &str, h: f32, b: f32| {
         CollectionError::Validation(format!(
@@ -482,18 +384,10 @@ fn validated_table_chrome(row_styles: &[Style], header_styles: &[Style]) -> (f32
         .expect("invariant: table row and header chrome is checked by validate before layout")
 }
 
-/// Common inset reserved up front: `padL + padR + gap * (cols - 1)`.
 fn chrome_inset(pad_l: f32, pad_r: f32, gap: f32, cols: usize) -> f32 {
     pad_l + pad_r + gap * cols.saturating_sub(1) as f32
 }
 
-/// Outer cell boxes are track-placed: left/right margins or out-of-flow
-/// positioning would shift columns off the plan (rejected loudly);
-/// width/min/max and flex-grow must come from the column track alone
-/// (rejected loudly instead of silently overridden). `flex_shrink(0)` is
-/// enforced after styles so narrow viewports overflow (scroll) instead of
-/// squeezing tracks. Padding (all sides) is allowed: it lives INSIDE the
-/// assigned border-box column width. Top/bottom cell margins are allowed.
 fn check_cell_styles(styles: &[Style]) -> Result<(), CollectionError> {
     let resolved = Style::compose(styles).resolve_layout();
     if resolved.margin.left != crate::style::Offset::ZERO
@@ -528,9 +422,6 @@ fn check_cell_styles(styles: &[Style]) -> Result<(), CollectionError> {
     Ok(())
 }
 
-/// Validate every table structural rule that is independent of row data:
-/// columns present, ids non-empty and unique, per-column factories/tracks/
-/// bounds (in column order), then row-container and cell style constraints.
 fn validate_table_structure<T>(
     columns: &[Column<T>],
     header_styles: &[Style],
@@ -563,18 +454,6 @@ fn validate_table_structure<T>(
     Ok(())
 }
 
-/// Shared width plan: fixed tracks exact, `pct` of the available width, `fr`
-/// shares split the remainder, then per-column min/max clamp. Pure math over
-/// the track list — visits no cells, builds no elements. Sanitizes insane
-/// inputs to zero instead of panicking; totals may exceed the available width
-/// when minimums force it (the table then scrolls horizontally).
-/// Shared width plan: the common inset (`padL + padR + gap * (cols - 1)`) is
-/// reserved up front and tracks allocate against `max(0, available - inset)`.
-/// Fixed tracks exact, `pct` of the track area, `fr` shares split the
-/// remainder, then per-column min/max clamp. Pure math over the track list —
-/// visits no cells, builds no elements. Sanitizes insane inputs to zero
-/// instead of panicking; totals may exceed the track area when minimums force
-/// it (the table then scrolls horizontally).
 fn plan_widths(
     tracks: &[(ColumnWidth, Option<f32>, Option<f32>)],
     available_width: f32,
@@ -630,11 +509,6 @@ fn plan_widths(
         .collect()
 }
 
-/// Outer cell box: merges `cell_styles` first, then enforces the shared column
-/// width plus column min/max AND `flex_shrink(0)` AFTER styles (documented
-/// precedence: the track always wins, even if validation was skipped, so
-/// narrow viewports overflow into horizontal scroll instead of squeezing
-/// tracks). Wraps the arbitrary inner element untouched.
 fn outer_cell(
     width: f32,
     min: Option<f32>,
@@ -656,23 +530,13 @@ fn outer_cell(
     cell
 }
 
-// ---------------------------------------------------------------------------
-// List<T>: builder + immutable snapshot source
-// ---------------------------------------------------------------------------
-
-/// List builder: snapshot items, stable keys, one row [`Element`] per item.
-///
-/// `styles` merge onto the collection container in order. Virtualization is
-/// OFF by default (`.virtualize()` opts in). `.build()` lowers via the
-/// runtime-owned `Element::collection`.
 pub struct List<T> {
-    items: Vec<T>,
-    key_fn: Option<KeyFactory<T>>,
-    revision_fn: Option<RevisionFactory<T>>,
+    snapshot: Snapshot<T>,
     row_fn: Option<ElementFactory<T>>,
     prepared_row_fn: Option<PreparedFactory<T>>,
     batched_row_fn: Option<BatchedFactory<T>>,
     width_batched_row_fn: Option<WidthBatchedFactory<T>>,
+    leased_row_fn: Option<LeasedFactory<T>>,
     width_class_fn: Option<WidthClass>,
     styles: Vec<Style>,
     virtualized: bool,
@@ -687,16 +551,14 @@ pub struct List<T> {
 }
 
 impl<T> List<T> {
-    /// Start an empty list builder.
     pub fn new() -> Self {
         Self {
-            items: Vec::new(),
-            key_fn: None,
-            revision_fn: None,
+            snapshot: Snapshot::new(),
             row_fn: None,
             prepared_row_fn: None,
             batched_row_fn: None,
             width_batched_row_fn: None,
+            leased_row_fn: None,
             width_class_fn: None,
             styles: Vec::new(),
             virtualized: false,
@@ -711,31 +573,49 @@ impl<T> List<T> {
         }
     }
 
-    /// Row data (any `IntoIterator`; arrays, `Vec`s, and lazy iterators work).
-    /// Snapshotted at call time; later source mutations are not observed.
     pub fn items(mut self, items: impl IntoIterator<Item = T>) -> Self {
-        self.items = items.into_iter().collect();
+        self.snapshot.items = Rc::new(items.into_iter().collect());
         self
     }
 
-    /// Stable per-row key (`K: Into<Key>`). Required: missing keys fail
-    /// [`List::validate`] / [`CollectionSource::validate`].
+    pub fn shared_items(mut self, items: Rc<Vec<T>>) -> Self {
+        self.snapshot.items = items;
+        self
+    }
+
     pub fn key<K>(mut self, f: impl Fn(&T) -> K + 'static) -> Self
     where
         K: Into<Key>,
     {
-        self.key_fn = Some(Box::new(move |v| f(v).into()));
+        self.snapshot.keys = Some(RowKeys::Adapted(Box::new(move |v| f(v).into())));
+        self
+    }
+
+    pub fn row_key(mut self, f: impl Fn(&T) -> u64 + 'static) -> Self {
+        self.snapshot.keys = Some(RowKeys::Typed(Box::new(f)));
         self
     }
 
     pub fn revision(mut self, f: impl Fn(&T) -> Option<u64> + 'static) -> Self {
-        self.revision_fn = Some(Box::new(f));
+        self.snapshot.revision = Some(Box::new(f));
         self
     }
 
-    /// Row factory: arbitrary [`Element`] per item. Called only for mounted
-    /// rows (never in bulk at build time). The runtime applies the stable key;
-    /// the source applies `Role::ListItem`.
+    pub fn row_height(mut self, f: impl Fn(&T) -> RowHeight + 'static) -> Self {
+        self.snapshot.height = Some(Box::new(f));
+        self
+    }
+
+    pub fn snapshot(mut self, snapshot: CollectionSnapshot) -> Self {
+        self.snapshot.version = Some(snapshot);
+        self
+    }
+
+    pub fn changed_since(mut self, revision: u64, changes: Vec<Change>) -> Self {
+        self.snapshot.changes = Some((revision, changes));
+        self
+    }
+
     pub fn row(mut self, f: impl Fn(&T) -> Element + 'static) -> Self {
         self.row_fn = Some(Box::new(f));
         self
@@ -749,6 +629,7 @@ impl<T> List<T> {
         self.prepared_row_fn = Some(Box::new(f));
         self.batched_row_fn = None;
         self.width_batched_row_fn = None;
+        self.leased_row_fn = None;
         self
     }
 
@@ -759,6 +640,7 @@ impl<T> List<T> {
         self.batched_row_fn = Some(Box::new(f));
         self.prepared_row_fn = None;
         self.width_batched_row_fn = None;
+        self.leased_row_fn = None;
         self
     }
 
@@ -774,38 +656,41 @@ impl<T> List<T> {
         self.width_batched_row_fn = Some(Box::new(f));
         self.prepared_row_fn = None;
         self.batched_row_fn = None;
+        self.leased_row_fn = None;
         self
     }
 
-    /// Apply one container style (call order with every other setter).
+    pub fn try_leased_row(
+        mut self,
+        f: impl Fn(&T, &CollectionLayout) -> Result<CollectionRow, CollectionError> + 'static,
+    ) -> Self {
+        self.leased_row_fn = Some(Box::new(f));
+        self.prepared_row_fn = None;
+        self.batched_row_fn = None;
+        self.width_batched_row_fn = None;
+        self
+    }
+
     pub fn style(mut self, style: Style) -> Self {
         self.styles.push(style);
         self
     }
 
-    /// Apply several container styles in order.
     pub fn styles(mut self, styles: impl AsRef<[Style]>) -> Self {
         self.styles.extend(styles.as_ref().iter().cloned());
         self
     }
 
-    /// Opt in to virtualization (OFF by default). The runtime then realizes a
-    /// bounded window; estimated config below seeds its estimates.
     pub fn virtualize(mut self) -> Self {
         self.virtualized = true;
         self
     }
 
-    /// Seed row height for virtualized estimates: `px(..)` only (default
-    /// `px(32)`). The original length is preserved end to end: anything but
-    /// finite positive `px` fails validation loudly instead of being silently
-    /// defaulted.
     pub fn estimated_row_height(mut self, height: Length) -> Self {
         self.estimated_row_height = height;
         self
     }
 
-    /// Mounted rows kept past each visible edge (default 4).
     pub fn overscan(mut self, overscan: usize) -> Self {
         self.overscan = overscan;
         self
@@ -841,33 +726,28 @@ impl<T> List<T> {
         self
     }
 
-    /// Whether `.virtualize()` was selected.
     #[must_use]
     pub fn is_virtualized(&self) -> bool {
         self.virtualized
     }
 
-    /// Row count.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.snapshot.items.len()
     }
 
-    /// Whether the list holds no rows.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.snapshot.items.is_empty()
     }
 
-    /// Fail loudly on missing factories/keys, duplicate keys, and invalid
-    /// estimated heights. The runtime runs this (via the source plus its own
-    /// `validate_snapshot`) at mount/layout.
     pub fn validate(&self) -> Result<(), CollectionError> {
-        collect_keys(&self.items, self.key_fn.as_deref())?;
+        check_unique_keys(&self.snapshot)?;
         if self.row_fn.is_none()
             && self.prepared_row_fn.is_none()
             && self.batched_row_fn.is_none()
             && self.width_batched_row_fn.is_none()
+            && self.leased_row_fn.is_none()
         {
             return Err(CollectionError::MissingRowFactory);
         }
@@ -875,7 +755,6 @@ impl<T> List<T> {
         Ok(())
     }
 
-    /// Lower to the runtime-owned collection element.
     pub fn build(self) -> Element
     where
         T: 'static,
@@ -883,20 +762,17 @@ impl<T> List<T> {
         Element::collection(self.descriptor())
     }
 
-    /// Snapshot this builder into its validated-later descriptor. Factories
-    /// are NOT called here; the runtime calls them per mounted row.
     pub fn descriptor(self) -> CollectionDescriptor
     where
         T: 'static,
     {
         let source: Rc<dyn CollectionSource> = Rc::new(ListSource {
-            items: self.items,
-            key_fn: self.key_fn,
-            revision_fn: self.revision_fn,
+            snapshot: self.snapshot,
             row_fn: self.row_fn,
             prepared_row_fn: self.prepared_row_fn,
             batched_row_fn: self.batched_row_fn,
             width_batched_row_fn: self.width_batched_row_fn,
+            leased_row_fn: self.leased_row_fn,
             width_class_fn: self.width_class_fn,
             estimated_row_height: self.estimated_row_height,
         });
@@ -923,31 +799,31 @@ impl<T> Default for List<T> {
     }
 }
 
-/// Immutable list snapshot source (owned by [`CollectionDescriptor`]).
 pub struct ListSource<T> {
-    items: Vec<T>,
-    key_fn: Option<KeyFactory<T>>,
-    revision_fn: Option<RevisionFactory<T>>,
+    snapshot: Snapshot<T>,
     row_fn: Option<ElementFactory<T>>,
     prepared_row_fn: Option<PreparedFactory<T>>,
     batched_row_fn: Option<BatchedFactory<T>>,
     width_batched_row_fn: Option<WidthBatchedFactory<T>>,
+    leased_row_fn: Option<LeasedFactory<T>>,
     width_class_fn: Option<WidthClass>,
     estimated_row_height: Length,
 }
 
+fn list_item(row: Element) -> Element {
+    element::Container::new()
+        .child(row)
+        .build()
+        .role(Role::ListItem)
+}
+
 impl<T> CollectionSource for ListSource<T> {
     fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    fn row_revision(&self, index: usize) -> Option<u64> {
-        let revision = self.revision_fn.as_ref()?;
-        revision(self.items.get(index)?)
+        self.snapshot.items.len()
     }
 
     fn width_sensitive(&self) -> bool {
-        self.width_batched_row_fn.is_some()
+        self.width_batched_row_fn.is_some() || self.leased_row_fn.is_some()
     }
 
     fn width_class(&self, width: f32) -> u32 {
@@ -958,12 +834,27 @@ impl<T> CollectionSource for ListSource<T> {
     }
 
     fn key(&self, index: usize) -> Key {
-        match &self.key_fn {
-            Some(f) => f(&self.items[index]),
-            // Unreachable post-validation (MissingKeyFactory); positional
-            // fallback keeps this infallible instead of panicking.
-            None => Key::Usize(index),
-        }
+        self.snapshot.keys().key(&self.snapshot.items[index])
+    }
+
+    fn row_key(&self, index: usize) -> u64 {
+        self.snapshot.keys().row_key(&self.snapshot.items[index])
+    }
+
+    fn row_revision(&self, index: usize) -> Option<u64> {
+        self.snapshot.row_revision(index)
+    }
+
+    fn row_height(&self, index: usize) -> Option<RowHeight> {
+        self.snapshot.row_height(index)
+    }
+
+    fn snapshot(&self) -> Option<CollectionSnapshot> {
+        self.snapshot.version
+    }
+
+    fn changes_since(&self, revision: u64) -> Option<Vec<Change>> {
+        self.snapshot.changes_since(revision)
     }
 
     fn layout(&self, available_width: f32) -> CollectionLayout {
@@ -979,25 +870,11 @@ impl<T> CollectionSource for ListSource<T> {
     }
 
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
-        // NOTE: no key is set here on purpose — the runtime applies
-        // `CollectionSource::key` to the wrapper so reuse keys and anchor
-        // keys agree.
-        // Structural collection wrapper: the arbitrary row element keeps its
-        // own role/behavior (a Button row stays a Button, an editable field
-        // stays a TextField), while the ordinary outer Box carries
-        // `Role::ListItem` for collection geometry/identity. Binding focus
-        // and keyed reuse track the wrapper. One extra node per resident row
-        // is structural semantics, not a decorative wrapper.
-        let body = match (&self.row_fn, self.items.get(index)) {
+        let body = match (&self.row_fn, self.snapshot.items.get(index)) {
             (Some(f), Some(item)) => f(item),
-            // Unreachable post-validation (missing factory): loud visible
-            // marker, never a silent omission or a panic.
             _ => Text::builder().arg("[aqua] List::row(..) missing").build(),
         };
-        element::Container::new()
-            .child(body)
-            .build()
-            .role(Role::ListItem)
+        list_item(body)
     }
 
     fn prepare_row(
@@ -1006,11 +883,8 @@ impl<T> CollectionSource for ListSource<T> {
         layout: &CollectionLayout,
     ) -> Result<crate::collection_runtime::PreparedCollectionRow, CollectionError> {
         if let Some(factory) = &self.prepared_row_fn {
-            let mut row = factory(&self.items[index])?;
-            row.element = element::Container::new()
-                .child(row.element)
-                .build()
-                .role(Role::ListItem);
+            let mut row = factory(&self.snapshot.items[index])?;
+            row.element = list_item(row.element);
             Ok(row)
         } else {
             Ok(crate::collection_runtime::PreparedCollectionRow {
@@ -1039,26 +913,20 @@ impl<T> CollectionSource for ListSource<T> {
         layout: &CollectionLayout,
     ) -> Result<crate::collection_runtime::CollectionPreparedWithBatches, CollectionError> {
         if let Some(factory) = &self.width_batched_row_fn {
-            let row = factory(&self.items[index], layout)?;
+            let row = factory(&self.snapshot.items[index], layout)?;
             return Ok((
                 PreparedCollectionRow {
-                    element: element::Container::new()
-                        .child(row.element)
-                        .build()
-                        .role(Role::ListItem),
+                    element: list_item(row.element),
                     selection_sources: Vec::new(),
                 },
                 row.batches,
             ));
         }
         if let Some(factory) = &self.batched_row_fn {
-            let row = factory(&self.items[index])?;
+            let row = factory(&self.snapshot.items[index])?;
             Ok((
                 PreparedCollectionRow {
-                    element: element::Container::new()
-                        .child(row.element)
-                        .build()
-                        .role(Role::ListItem),
+                    element: list_item(row.element),
                     selection_sources: Vec::new(),
                 },
                 row.batches,
@@ -1066,6 +934,29 @@ impl<T> CollectionSource for ListSource<T> {
         } else {
             Ok((self.prepare_row(index, layout)?, Vec::new()))
         }
+    }
+
+    fn mount_row(
+        &self,
+        index: usize,
+        layout: &CollectionLayout,
+    ) -> Result<CollectionRow, CollectionError> {
+        if let Some(factory) = &self.leased_row_fn {
+            let row = factory(&self.snapshot.items[index], layout)?;
+            return Ok(CollectionRow {
+                element: list_item(row.element),
+                ..row
+            });
+        }
+        let (prepared, batches) = self.prepare_row_with_batches(index, layout)?;
+        Ok(CollectionRow {
+            element: prepared.element,
+            registration: CollectionRowRegistration {
+                sources: prepared.selection_sources,
+                batches,
+            },
+            lease: None,
+        })
     }
 
     fn header(&self, _layout: &CollectionLayout) -> Option<Element> {
@@ -1077,11 +968,12 @@ impl<T> CollectionSource for ListSource<T> {
     }
 
     fn validate(&self) -> Result<(), CollectionError> {
-        collect_keys(&self.items, self.key_fn.as_deref())?;
+        self.snapshot.check_keys()?;
         if self.row_fn.is_none()
             && self.prepared_row_fn.is_none()
             && self.batched_row_fn.is_none()
             && self.width_batched_row_fn.is_none()
+            && self.leased_row_fn.is_none()
         {
             return Err(CollectionError::MissingRowFactory);
         }
@@ -1090,26 +982,9 @@ impl<T> CollectionSource for ListSource<T> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Table<T>: builder + immutable snapshot source
-// ---------------------------------------------------------------------------
-
-/// Table builder: snapshot items plus completed [`Column<T>`]s.
-///
-/// `styles` merge onto the collection container in order (viewport bounds
-/// live here — e.g. `.styles([TABLE_BOX])`); `header_styles` / `row_styles`
-/// / `cell_styles` are normal [`Style`] merges subject to the shared-chrome
-/// constraints documented at the top of this module (horizontal row chrome
-/// must match across header/body; vertical chrome is independent; cells: no
-/// horizontal margin, no width/flex-grow overrides; cell padding is
-/// border-box and free).
-/// Header, every body row, and horizontal scroll share one width plan.
-/// Virtualization is OFF by default. `.build()` lowers via the runtime-owned
-/// `Element::collection`.
 pub struct Table<T> {
-    items: Vec<T>,
+    snapshot: Snapshot<T>,
     columns: Vec<Column<T>>,
-    key_fn: Option<KeyFactory<T>>,
     styles: Vec<Style>,
     header_styles: Vec<Style>,
     row_styles: Vec<Style>,
@@ -1124,12 +999,10 @@ pub struct Table<T> {
 }
 
 impl<T> Table<T> {
-    /// Start an empty table builder.
     pub fn new() -> Self {
         Self {
-            items: Vec::new(),
+            snapshot: Snapshot::new(),
             columns: Vec::new(),
-            key_fn: None,
             styles: Vec::new(),
             header_styles: Vec::new(),
             row_styles: Vec::new(),
@@ -1144,80 +1017,89 @@ impl<T> Table<T> {
         }
     }
 
-    /// Row data (any `IntoIterator`). Snapshotted at call time.
     pub fn items(mut self, items: impl IntoIterator<Item = T>) -> Self {
-        self.items = items.into_iter().collect();
+        self.snapshot.items = Rc::new(items.into_iter().collect());
         self
     }
 
-    /// Stable per-row key (`K: Into<Key>`). Required. The runtime applies it;
-    /// sources must not set it (so reuse and anchor keys agree).
+    pub fn shared_items(mut self, items: Rc<Vec<T>>) -> Self {
+        self.snapshot.items = items;
+        self
+    }
+
     pub fn key<K>(mut self, f: impl Fn(&T) -> K + 'static) -> Self
     where
         K: Into<Key>,
     {
-        self.key_fn = Some(Box::new(move |v| f(v).into()));
+        self.snapshot.keys = Some(RowKeys::Adapted(Box::new(move |v| f(v).into())));
         self
     }
 
-    /// Completed columns (arrays, `Vec`s, and iterators work; heterogeneous
-    /// cell closures erase to the uniform [`Column<T>`] at completion).
+    pub fn row_key(mut self, f: impl Fn(&T) -> u64 + 'static) -> Self {
+        self.snapshot.keys = Some(RowKeys::Typed(Box::new(f)));
+        self
+    }
+
+    pub fn revision(mut self, f: impl Fn(&T) -> Option<u64> + 'static) -> Self {
+        self.snapshot.revision = Some(Box::new(f));
+        self
+    }
+
+    pub fn row_height(mut self, f: impl Fn(&T) -> RowHeight + 'static) -> Self {
+        self.snapshot.height = Some(Box::new(f));
+        self
+    }
+
+    pub fn snapshot(mut self, snapshot: CollectionSnapshot) -> Self {
+        self.snapshot.version = Some(snapshot);
+        self
+    }
+
+    pub fn changed_since(mut self, revision: u64, changes: Vec<Change>) -> Self {
+        self.snapshot.changes = Some((revision, changes));
+        self
+    }
+
     pub fn columns(mut self, columns: impl IntoIterator<Item = Column<T>>) -> Self {
         self.columns = columns.into_iter().collect();
         self
     }
 
-    /// Apply one container style (call order with every other setter).
-    /// These merge onto the collection container (viewport bounds live here);
-    /// header/row/cell parts keep their own style lists below.
     pub fn style(mut self, style: Style) -> Self {
         self.styles.push(style);
         self
     }
 
-    /// Apply several container styles in order (e.g. `.styles([TABLE_BOX])`
-    /// to bound the viewport the table virtualizes inside).
     pub fn styles(mut self, styles: impl AsRef<[Style]>) -> Self {
         self.styles.extend(styles.as_ref().iter().cloned());
         self
     }
 
-    /// Header-row styles (normal merges, call order; track-placement
-    /// constraints apply — see module docs).
     pub fn header_styles(mut self, styles: impl AsRef<[Style]>) -> Self {
         self.header_styles.extend(styles.as_ref().iter().cloned());
         self
     }
 
-    /// Body-row styles (normal merges, call order; track-placement
-    /// constraints apply — see module docs).
     pub fn row_styles(mut self, styles: impl AsRef<[Style]>) -> Self {
         self.row_styles.extend(styles.as_ref().iter().cloned());
         self
     }
 
-    /// Per-cell outer-box styles (normal merges, call order). Inner cell
-    /// elements stay fully styleable by their own factories; cell padding is
-    /// border-box inside the track width.
     pub fn cell_styles(mut self, styles: impl AsRef<[Style]>) -> Self {
         self.cell_styles.extend(styles.as_ref().iter().cloned());
         self
     }
 
-    /// Opt in to virtualization (OFF by default).
     pub fn virtualize(mut self) -> Self {
         self.virtualized = true;
         self
     }
 
-    /// Seed row height for virtualized estimates: `px(..)` only (default
-    /// `px(32)`).
     pub fn estimated_row_height(mut self, height: Length) -> Self {
         self.estimated_row_height = height;
         self
     }
 
-    /// Mounted rows kept past each visible edge (default 4).
     pub fn overscan(mut self, overscan: usize) -> Self {
         self.overscan = overscan;
         self
@@ -1243,25 +1125,21 @@ impl<T> Table<T> {
         self
     }
 
-    /// Whether `.virtualize()` was selected.
     #[must_use]
     pub fn is_virtualized(&self) -> bool {
         self.virtualized
     }
 
-    /// Row count.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.items.len()
+        self.snapshot.items.len()
     }
 
-    /// Whether the table holds no rows.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.snapshot.items.is_empty()
     }
 
-    /// Column count.
     #[must_use]
     pub fn column_len(&self) -> usize {
         self.columns.len()
@@ -1273,12 +1151,6 @@ impl<T> Table<T> {
         Ok(plan_widths(&self.track_specs(), available_width, inset))
     }
 
-    /// Fail loudly on missing columns/factories/keys, duplicate keys/column
-    /// ids, invalid sizes/tracks/bounds, and row/cell styles that would break
-    /// track placement. Deterministic check order: columns present, column
-    /// ids non-empty and unique, per-column factories then tracks then bounds
-    /// (in column order), row-container and cell style constraints, row keys
-    /// then duplicates, estimated height last.
     pub fn validate(&self) -> Result<(), CollectionError> {
         validate_table_structure(
             &self.columns,
@@ -1286,12 +1158,11 @@ impl<T> Table<T> {
             &self.row_styles,
             &self.cell_styles,
         )?;
-        collect_keys(&self.items, self.key_fn.as_deref())?;
+        check_unique_keys(&self.snapshot)?;
         check_row_height(self.estimated_row_height)?;
         Ok(())
     }
 
-    /// Lower to the runtime-owned collection element.
     pub fn build(self) -> Element
     where
         T: 'static,
@@ -1299,16 +1170,13 @@ impl<T> Table<T> {
         Element::collection(self.descriptor())
     }
 
-    /// Snapshot this builder into its validated-later descriptor. Factories
-    /// are NOT called here.
     pub fn descriptor(self) -> CollectionDescriptor
     where
         T: 'static,
     {
         let source: Rc<dyn CollectionSource> = Rc::new(TableSource {
-            items: self.items,
+            snapshot: self.snapshot,
             columns: self.columns,
-            key_fn: self.key_fn,
             header_styles: self.header_styles,
             row_styles: self.row_styles,
             cell_styles: self.cell_styles,
@@ -1343,14 +1211,9 @@ impl<T> Default for Table<T> {
     }
 }
 
-/// Immutable table snapshot source (owned by [`CollectionDescriptor`]).
-///
-/// Caches one width plan per available width (keyed by `f32` bits); the plan
-/// is pure track math and never visits cells.
 pub struct TableSource<T> {
-    items: Vec<T>,
+    snapshot: Snapshot<T>,
     columns: Vec<Column<T>>,
-    key_fn: Option<KeyFactory<T>>,
     header_styles: Vec<Style>,
     row_styles: Vec<Style>,
     cell_styles: Vec<Style>,
@@ -1385,7 +1248,6 @@ impl<T> TableSource<T> {
         widths
     }
 
-    /// Common inset for the current style lists (see [`table_chrome`]).
     fn inset(&self) -> f32 {
         let (pad_l, pad_r, gap) = validated_table_chrome(&self.row_styles, &self.header_styles);
         chrome_inset(pad_l, pad_r, gap, self.columns.len())
@@ -1406,16 +1268,31 @@ impl<T> TableSource<T> {
 
 impl<T> CollectionSource for TableSource<T> {
     fn len(&self) -> usize {
-        self.items.len()
+        self.snapshot.items.len()
     }
 
     fn key(&self, index: usize) -> Key {
-        match &self.key_fn {
-            Some(f) => f(&self.items[index]),
-            // Unreachable post-validation (MissingKeyFactory); positional
-            // fallback keeps this infallible instead of panicking.
-            None => Key::Usize(index),
-        }
+        self.snapshot.keys().key(&self.snapshot.items[index])
+    }
+
+    fn row_key(&self, index: usize) -> u64 {
+        self.snapshot.keys().row_key(&self.snapshot.items[index])
+    }
+
+    fn row_revision(&self, index: usize) -> Option<u64> {
+        self.snapshot.row_revision(index)
+    }
+
+    fn row_height(&self, index: usize) -> Option<RowHeight> {
+        self.snapshot.row_height(index)
+    }
+
+    fn snapshot(&self) -> Option<CollectionSnapshot> {
+        self.snapshot.version
+    }
+
+    fn changes_since(&self, revision: u64) -> Option<Vec<Change>> {
+        self.snapshot.changes_since(revision)
     }
 
     fn layout(&self, available_width: f32) -> CollectionLayout {
@@ -1427,21 +1304,14 @@ impl<T> CollectionSource for TableSource<T> {
     }
 
     fn row(&self, index: usize, layout: &CollectionLayout) -> Element {
-        // NOTE: no key is set here on purpose — the runtime applies
-        // `CollectionSource::key` so reuse keys and anchor keys agree.
-        // Row containers apply the author's original styles: header and body
-        // share the validated horizontal chrome, so every body row places
-        // column `i` at exactly the shared plan offset.
         let mut row = element::Container::new();
         for s in &self.row_styles {
             row = row.style(s.clone());
         }
         for (i, col) in self.columns.iter().enumerate() {
             let width = layout.column_widths.get(i).copied().unwrap_or(0.0);
-            let inner = match (&col.cell, self.items.get(index)) {
+            let inner = match (&col.cell, self.snapshot.items.get(index)) {
                 (Some(f), Some(item)) => f(item),
-                // Unreachable post-validation (missing factory): loud
-                // visible marker, never a silent omission or a panic.
                 _ => Text::builder()
                     .arg("[aqua] Column::cell(..) missing")
                     .build(),
@@ -1453,9 +1323,6 @@ impl<T> CollectionSource for TableSource<T> {
     }
 
     fn header(&self, layout: &CollectionLayout) -> Option<Element> {
-        // Same placement contract as `row`: plain row container, same plan,
-        // same outer widths — so header column `i` sits at exactly the body
-        // column `i` x position regardless of header styling.
         let mut bar = element::Container::new();
         for s in &self.header_styles {
             bar = bar.style(s.clone());
@@ -1481,7 +1348,7 @@ impl<T> CollectionSource for TableSource<T> {
             &self.row_styles,
             &self.cell_styles,
         )?;
-        collect_keys(&self.items, self.key_fn.as_deref())?;
+        self.snapshot.check_keys()?;
         check_row_height(self.estimated_row_height)?;
         Ok(())
     }

@@ -3288,7 +3288,7 @@ impl Element {
                 if !self.children.is_empty() || !self.synth.is_empty() {
                     return Err(LowerError::CollectionChildren);
                 }
-                let (layout, paint) = crate::collection_runtime::container_style(d);
+                let (layout, paint) = crate::collection_runtime::shell_style(d);
                 check_paint(&paint)?;
                 if rec_style != layout {
                     tree.set_style(id, layout);
@@ -3648,15 +3648,15 @@ fn lower_collection(
     desc: &CollectionDescriptor,
     _inherited: &TypoChain,
 ) -> Result<Vec<NodeSpec>, LowerError> {
-    use crate::collection_runtime::container_style;
+    use crate::collection_runtime::shell_style;
     if !el.children.is_empty() || !el.synth.is_empty() {
         return Err(LowerError::CollectionChildren);
     }
     validate_descriptor(desc).map_err(LowerError::Collection)?;
-    if desc.shape_epoch.is_none() {
+    if desc.shape_epoch.is_none() && desc.source.snapshot().is_none() {
         validate_snapshot(desc.source.as_ref()).map_err(LowerError::Collection)?;
     }
-    let (layout, paint) = container_style(desc);
+    let (layout, paint) = shell_style(desc);
     check_paint(&paint)?;
     let key = el.key.clone().map(hash_key);
     let is_table = desc.source.role() == CollectionRole::Table;
@@ -3843,16 +3843,6 @@ fn lower_one(el: &Element, inherited: &TypoChain) -> Result<NodeSpec, LowerError
 /// paint never inherit — only explicitly set fields travel.
 pub fn lower_specs(el: &Element) -> Result<Vec<NodeSpec>, LowerError> {
     lower_specs_in(el, &TypoChain::default())
-}
-
-pub(crate) fn lower_root_in(
-    el: &Element,
-    inherited: &TypoChain,
-) -> Result<Vec<NodeSpec>, LowerError> {
-    match &el.kind {
-        ElementKind::Collection(_) | ElementKind::Fragment => lower_specs_in(el, inherited),
-        _ => lower_one(el, inherited).map(|spec| vec![spec]),
-    }
 }
 
 pub(crate) fn lower_specs_in(
@@ -4756,6 +4746,10 @@ mod tests {
             specs[0].style.width,
             crate::style::Extent::Length(Length::Px(200.0))
         );
-        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(4.0));
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::ZERO);
+        assert_eq!(
+            crate::collection_runtime::body_gap(el.collection_descriptor().unwrap()),
+            Ok(4.0)
+        );
     }
 }

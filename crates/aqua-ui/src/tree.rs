@@ -65,36 +65,75 @@ pub type KeyHash = u64;
 enum KeySlot {
     One(NodeId),
     Many(Vec<NodeId>),
+    Unordered(Vec<NodeId>),
 }
 
 impl KeySlot {
     fn push(&mut self, id: NodeId) {
         match self {
             Self::One(first) => *self = Self::Many(vec![*first, id]),
-            Self::Many(ids) => ids.push(id),
+            Self::Many(ids) | Self::Unordered(ids) => ids.push(id),
         }
+    }
+
+    fn mount(&mut self, id: NodeId) {
+        match self {
+            Self::One(first) => *self = Self::Unordered(vec![*first, id]),
+            Self::Many(ids) => {
+                let mut ids = std::mem::take(ids);
+                ids.push(id);
+                *self = Self::Unordered(ids);
+            }
+            Self::Unordered(ids) => ids.push(id),
+        }
+    }
+
+    fn unmount(&mut self, id: NodeId) -> bool {
+        match self {
+            Self::One(only) => return *only == id,
+            Self::Many(ids) | Self::Unordered(ids) => {
+                ids.retain(|listed| *listed != id);
+                if let [only] = ids.as_slice() {
+                    *self = Self::One(*only);
+                }
+            }
+        }
+        false
     }
 
     fn first(&self) -> NodeId {
         match self {
             Self::One(id) => *id,
-            Self::Many(ids) => ids[0],
+            Self::Many(ids) | Self::Unordered(ids) => ids[0],
         }
     }
 
     fn last(&self) -> NodeId {
         match self {
             Self::One(id) => *id,
-            Self::Many(ids) => ids[ids.len() - 1],
+            Self::Many(ids) | Self::Unordered(ids) => ids[ids.len() - 1],
         }
     }
 
     fn to_vec(&self) -> Vec<NodeId> {
         match self {
             Self::One(id) => vec![*id],
-            Self::Many(ids) => ids.clone(),
+            Self::Many(ids) | Self::Unordered(ids) => ids.clone(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BodyFrame {
+    pub outer: Rect,
+    pub content_width: f32,
+    pub lead: f32,
+}
+
+pub(crate) struct RowStand {
+    node: taffy::NodeId,
+    available: taffy::geometry::Size<AvailableSpace>,
+    unseated: HashSet<NodeId>,
 }
 
 /// Hash a user key with a fixed seed (deterministic within and across runs).
@@ -1593,6 +1632,7 @@ pub struct UiTree {
     last_stats: FrameStats,
     visited: std::cell::Cell<usize>,
     layout_visited: std::cell::Cell<usize>,
+    laid_ahead: HashSet<RawId>,
 }
 
 impl Default for UiTree {
@@ -1736,6 +1776,7 @@ impl UiTree {
             last_stats: FrameStats::default(),
             visited: std::cell::Cell::new(0),
             layout_visited: std::cell::Cell::new(0),
+            laid_ahead: HashSet::new(),
         }
     }
 
@@ -3125,6 +3166,12 @@ impl UiTree {
         true
     }
 
+    pub(crate) fn revive(&mut self, node: NodeId) {
+        if self.exiting.remove(&node) {
+            self.set_hit_test_excluded(node, false);
+        }
+    }
+
     #[must_use]
     pub fn is_within(&self, mut node: NodeId, ancestor: NodeId) -> bool {
         loop {
@@ -3331,9 +3378,7 @@ impl UiTree {
                     if let Some(&i) = old_index.get(&id.raw()) {
                         reused[i] = true;
                     }
-                    if self.exiting.remove(&id) {
-                        self.set_hit_test_excluded(id, false);
-                    }
+                    self.revive(id);
                     self.update_spec(id, spec);
                     out.push(Some(id));
                 }
@@ -3352,7 +3397,6 @@ impl UiTree {
                 }
             }
         }
-        // Remove leftovers (missing keys / consumed positional slots).
         let mut lingering: Vec<NodeId> = Vec::new();
         for (id, used) in old.iter().zip(reused.iter()) {
             if !used {
@@ -3363,11 +3407,7 @@ impl UiTree {
                 }
             }
         }
-        if !evicted.is_empty() {
-            self.remove_children_batch(parent, &evicted);
-        }
-        // Build fresh nodes in order via a draining iterator (the old
-        // `pending.remove(0)` was `O(n^2)` for large inserts).
+        self.remove_children_batch(parent, &evicted);
         let mut fresh = pending.into_iter();
         let mut built: Vec<NodeId> = Vec::with_capacity(out.len());
         for slot in out {
@@ -3380,7 +3420,19 @@ impl UiTree {
             }
         }
         let content = built.clone();
-        for node in &lingering {
+        self.seat_children(parent, &old, built, &lingering, portals);
+        content
+    }
+
+    fn seat_children(
+        &mut self,
+        parent: NodeId,
+        old: &[NodeId],
+        mut built: Vec<NodeId>,
+        lingering: &[NodeId],
+        portals: Vec<NodeId>,
+    ) -> bool {
+        for node in lingering {
             let before = old.iter().position(|id| id == node).unwrap_or(0);
             let anchor = old[..before]
                 .iter()
@@ -3393,42 +3445,224 @@ impl UiTree {
             .get(parent)
             .is_some_and(|record| record.children == built)
         {
-            return content;
+            return false;
         }
-        if let Some(&pt) = self.tmap.get(&parent.raw()) {
-            let mut next_children: Vec<taffy::NodeId> = Vec::with_capacity(built.len());
-            if !self.hoist_guards.is_empty() {
-                for &(guard_parent, guard) in &self.hoist_guards {
-                    if guard_parent == pt {
-                        next_children.push(guard);
-                    }
-                }
-            }
-            for id in &built {
-                if let Some(&ct) = self.tmap.get(&id.raw()) {
-                    next_children.push(ct);
-                }
-            }
-            self.taffy
-                .set_children(pt, &next_children)
-                .expect("taffy reorder set_children");
+        let seated: HashMap<NodeId, usize> = old
+            .iter()
+            .enumerate()
+            .map(|(index, id)| (*id, index))
+            .collect();
+        let retained: Vec<usize> = built
+            .iter()
+            .filter_map(|id| seated.get(id).copied())
+            .collect();
+        if retained.is_sorted() {
+            self.children_changed();
+        } else {
+            self.structure_changed();
         }
+        self.seat_in_taffy(parent, &built);
         for &id in &built {
             if let Some(rec) = self.nodes.get_mut(id.raw()) {
                 rec.parent = Some(parent);
             }
+            if !seated.contains_key(&id) {
+                self.index_mounted(id);
+            }
         }
-        self.structure_changed();
         if let Some(rec) = self.nodes.get_mut(parent.raw()) {
-            rec.children = built.clone();
+            rec.children = built;
             rec.dirty_layout = true;
         }
         self.mark_layout_dirty(parent);
-        content
+        true
+    }
+
+    fn seat_in_taffy(&mut self, parent: NodeId, children: &[NodeId]) {
+        let Some(&container) = self.tmap.get(&parent.raw()) else {
+            return;
+        };
+        let guards = self
+            .hoist_guards
+            .iter()
+            .filter(|(owner, _)| *owner == container)
+            .map(|(_, guard)| *guard);
+        let seated: Vec<taffy::NodeId> = guards
+            .chain(
+                children
+                    .iter()
+                    .filter_map(|id| self.tmap.get(&id.raw()).copied()),
+            )
+            .collect();
+        self.taffy
+            .set_children(container, &seated)
+            .expect("invariant: taffy knows every mapped container");
+    }
+
+    pub(crate) fn arrange_children(
+        &mut self,
+        parent: NodeId,
+        order: Vec<NodeId>,
+        leaving: &HashSet<NodeId>,
+    ) -> bool {
+        let Some(record) = self.get(parent) else {
+            return false;
+        };
+        let (portals, old): (Vec<_>, Vec<_>) = record
+            .children
+            .iter()
+            .copied()
+            .partition(|child| self.portal_roots.contains(child));
+        let kept: HashSet<NodeId> = order.iter().copied().collect();
+        let (mut lingering, mut evicted) = (Vec::new(), Vec::new());
+        for id in old.iter().copied().filter(|id| !kept.contains(id)) {
+            if self.exiting.contains(&id) || (leaving.contains(&id) && self.begin_exit(id)) {
+                lingering.push(id);
+            } else {
+                evicted.push(id);
+            }
+        }
+        self.remove_children_batch(parent, &evicted);
+        self.seat_children(parent, &old, order, &lingering, portals) || !evicted.is_empty()
+    }
+
+    pub(crate) fn build_row(&mut self, spec: NodeSpec) -> NodeId {
+        self.build_detached(spec)
+    }
+
+    pub(crate) fn adopt_child(&mut self, parent: NodeId, child: NodeId) {
+        self.structure_changed();
+        if let Some(previous) = self.get(child).and_then(|record| record.parent) {
+            if let Some(record) = self.nodes.get_mut(previous.raw()) {
+                record.children.retain(|id| *id != child);
+            }
+            self.mark_layout_dirty(previous);
+        }
+        let mut children = self
+            .get(parent)
+            .expect("invariant: a node is only adopted by a live parent")
+            .children
+            .clone();
+        children.push(child);
+        self.seat_in_taffy(parent, &children);
+        if let Some(record) = self.nodes.get_mut(child.raw()) {
+            record.parent = Some(parent);
+        }
+        if let Some(record) = self.nodes.get_mut(parent.raw()) {
+            record.children = children;
+        }
+        self.mark_layout_dirty(parent);
+    }
+
+    pub(crate) fn body_frame(&self, body: NodeId) -> Option<BodyFrame> {
+        let outer = self.rect(body)?;
+        let layout = self.taffy.unrounded_layout(*self.tmap.get(&body.raw())?);
+        let scale = self.layout_pixel_scale.unwrap_or(1.0);
+        let sides =
+            layout.padding.left + layout.padding.right + layout.border.left + layout.border.right;
+        Some(BodyFrame {
+            outer,
+            content_width: ((outer.w * scale - sides).round() / scale).max(0.0),
+            lead: (layout.padding.top + layout.border.top) / scale,
+        })
+    }
+
+    pub(crate) fn laid_out_height(&self, id: NodeId) -> Option<f32> {
+        self.rect(id)?;
+        let layout = self.taffy.unrounded_layout(*self.tmap.get(&id.raw())?);
+        Some(layout.size.height / self.layout_pixel_scale.unwrap_or(1.0))
+    }
+
+    pub(crate) fn open_row_stand(&mut self, body: NodeId) -> Result<RowStand, String> {
+        let container = *self
+            .tmap
+            .get(&body.raw())
+            .ok_or_else(|| format!("collection body {body:?} has no layout node"))?;
+        let size = self.taffy.unrounded_layout(container).size;
+        let mut style = self
+            .taffy
+            .style(container)
+            .map_err(|error| format!("collection body {body:?} has no style: {error:?}"))?
+            .clone();
+        style.position = taffy::style::Position::Relative;
+        style.size = taffy::geometry::Size {
+            width: taffy::style::Dimension::length(size.width),
+            height: taffy::style::Dimension::length(size.height),
+        };
+        style.min_size = taffy::geometry::Size {
+            width: taffy::style::LengthPercentageAuto::auto(),
+            height: taffy::style::LengthPercentageAuto::auto(),
+        };
+        style.max_size = style.min_size;
+        style.margin = taffy::geometry::Rect {
+            left: taffy::style::LengthPercentageAuto::length(0.0),
+            right: taffy::style::LengthPercentageAuto::length(0.0),
+            top: taffy::style::LengthPercentageAuto::length(0.0),
+            bottom: taffy::style::LengthPercentageAuto::length(0.0),
+        };
+        let node = self
+            .taffy
+            .new_leaf_with_context(style, LeafCtx { text: None })
+            .map_err(|error| format!("collection body {body:?} has no row stand: {error:?}"))?;
+        Ok(RowStand {
+            node,
+            available: taffy::geometry::Size {
+                width: AvailableSpace::Definite(size.width),
+                height: AvailableSpace::Definite(size.height),
+            },
+            unseated: HashSet::new(),
+        })
+    }
+
+    pub(crate) fn measure_row(
+        &mut self,
+        stand: &mut RowStand,
+        row: NodeId,
+        measurer: &dyn TextMeasurer,
+    ) -> Result<f32, String> {
+        let node = *self
+            .tmap
+            .get(&row.raw())
+            .ok_or_else(|| format!("collection row {row:?} has no layout node"))?;
+        let dirty = self.collect_dirty_layout(row);
+        self.sync_styles_of(&dirty, self.layout_styles_dirty)?;
+        self.laid_ahead.extend(dirty);
+        stand
+            .unseated
+            .extend(self.get(row).and_then(|record| record.parent));
+        let failed = |error| format!("collection row {row:?} failed to lay out: {error:?}");
+        self.taffy
+            .set_children(stand.node, &[node])
+            .map_err(failed)?;
+        let mut measured = 0;
+        let scale = self.layout_pixel_scale;
+        self.taffy
+            .compute_layout_with_measure(
+                stand.node,
+                stand.available,
+                leaf_measure(measurer, scale, &mut measured),
+            )
+            .map_err(failed)?;
+        self.layout_work.measured += measured;
+        Ok(self.taffy.unrounded_layout(node).size.height / scale.unwrap_or(1.0))
+    }
+
+    pub(crate) fn close_row_stand(&mut self, stand: RowStand) -> Result<(), String> {
+        let failed = |error| format!("collection row stand failed to close: {error:?}");
+        self.taffy.set_children(stand.node, &[]).map_err(failed)?;
+        self.taffy.remove(stand.node).map_err(failed)?;
+        for parent in stand.unseated {
+            if let Some(record) = self.get(parent) {
+                let children = record.children.clone();
+                self.seat_in_taffy(parent, &children);
+                self.mark_layout_dirty(parent);
+            }
+        }
+        Ok(())
     }
 
     /// Whether a live node's kind discriminant matches `kind`.
-    fn kind_matches(&self, id: NodeId, kind: &NodeKind) -> bool {
+    pub(crate) fn kind_matches(&self, id: NodeId, kind: &NodeKind) -> bool {
         matches!(
             (self.get(id).map(|r| &r.kind), kind),
             (Some(NodeKind::Box(_)), NodeKind::Box(_))
@@ -3441,7 +3675,7 @@ impl UiTree {
     }
 
     /// Update a reused node's props in place (identity preserved).
-    fn update_spec(&mut self, id: NodeId, spec: NodeSpec) {
+    pub(crate) fn update_spec(&mut self, id: NodeId, spec: NodeSpec) {
         // Window-managed collection containers (container/header/body): the
         // driver owns children and scroll offsets. Style/paint still flow
         // through; the stateless spec offset (always zero) must never
@@ -3688,7 +3922,7 @@ impl UiTree {
         }
         for child in children {
             let cid = self.build_detached(child);
-            self.attach(id, cid);
+            self.link_child(id, cid);
         }
         if let Some(paint) = self.paint(id).filter(|paint| paint.timeline.is_some()) {
             self.set_paint(id, paint);
@@ -3838,12 +4072,18 @@ impl UiTree {
 
     /// Attach an existing root-less node under `parent`.
     pub fn attach(&mut self, parent: NodeId, child: NodeId) {
+        if self.link_child(parent, child) {
+            self.structure_changed();
+            self.mark_layout_dirty(parent);
+        }
+    }
+
+    fn link_child(&mut self, parent: NodeId, child: NodeId) -> bool {
         let (pt, ct) = match (self.tmap.get(&parent.raw()), self.tmap.get(&child.raw())) {
             (Some(&p), Some(&c)) => (p, c),
-            _ => return,
+            _ => return false,
         };
         self.taffy.add_child(pt, ct).expect("taffy attach");
-        self.structure_changed();
         if let Some(rec) = self.nodes.get_mut(parent.raw()) {
             rec.children.push(child);
             rec.dirty_layout = true;
@@ -3852,7 +4092,7 @@ impl UiTree {
             rec.parent = Some(parent);
             rec.dirty_layout = true;
         }
-        self.mark_layout_dirty(parent);
+        true
     }
 
     fn retain_painter(&mut self, pid: u64) {
@@ -4007,7 +4247,10 @@ impl UiTree {
                 }
             }
         }
-        self.structure_changed();
+        self.children_changed();
+        for (child, _) in &roots {
+            self.unindex_unmounted(*child);
+        }
         if let Some(prec) = self.nodes.get_mut(parent.raw()) {
             prec.children.retain(|c| !evicted_set.contains(&c.raw()));
         }
@@ -5031,7 +5274,15 @@ impl UiTree {
         if self.layout_pixel_scale.is_none() && !self.layout_styles_dirty {
             return Ok(());
         }
-        let full = self.layout_styles_dirty;
+        self.sync_styles_of(dirty, self.layout_styles_dirty)?;
+        self.layout_styles_dirty = false;
+        Ok(())
+    }
+
+    fn sync_styles_of(&mut self, dirty: &HashSet<RawId>, full: bool) -> Result<(), String> {
+        if self.layout_pixel_scale.is_none() && !full {
+            return Ok(());
+        }
         for &id in dirty {
             let Some(record) = self.nodes.get(id) else {
                 continue;
@@ -5074,7 +5325,6 @@ impl UiTree {
                     .map_err(|error| format!("taffy set_style failed: {error:?}"))?;
             }
         }
-        self.layout_styles_dirty = false;
         Ok(())
     }
 
@@ -5275,8 +5525,9 @@ impl UiTree {
         let visited_before = self.layout_visited.get();
         let drained = self.sink.len();
         self.drain_commands();
-        let dirty = self.collect_dirty_layout(root);
+        let mut dirty = self.collect_dirty_layout(root);
         self.sync_layout_styles(&dirty)?;
+        dirty.extend(self.laid_ahead.drain());
         let mut nodes_measured = 0;
         let scale = self.layout_pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
@@ -5341,8 +5592,9 @@ impl UiTree {
                 rect.x * device_scale - position.x,
                 rect.y * device_scale - position.y,
             );
-            let dirty = self.collect_dirty_layout(root);
+            let mut dirty = self.collect_dirty_layout(root);
             self.sync_layout_styles(&dirty)?;
+            dirty.extend(self.laid_ahead.iter().copied());
             self.taffy
                 .compute_contained_layout_with_measure(
                     node,
@@ -5357,6 +5609,7 @@ impl UiTree {
         self.layout_work.measured += measured;
         self.layout_work.committed += committed;
         self.pending_boundaries.clear();
+        self.laid_ahead.clear();
         self.committed_layout = self.layout_version;
         self.last_viewport = Some(viewport);
         self.last_stats = FrameStats {
@@ -6393,10 +6646,14 @@ impl UiTree {
     }
 
     fn structure_changed(&mut self) {
+        self.children_changed();
+        self.key_index.get_mut().take();
+    }
+
+    fn children_changed(&mut self) {
         self.last_hit.take();
         self.invalidate_fill_changes();
         self.structure_epoch += 1;
-        self.key_index.get_mut().take();
     }
 
     pub fn structure_epoch(&self) -> u64 {
@@ -6422,7 +6679,74 @@ impl UiTree {
             }
             map
         });
+        if let Some(slot) = map.get_mut(&key)
+            && let KeySlot::Unordered(ids) = slot
+        {
+            let mut ids = std::mem::take(ids);
+            ids.sort_by_cached_key(|id| self.paint_path(*id));
+            *slot = KeySlot::Many(ids);
+        }
         read(map.get(&key))
+    }
+
+    fn paint_path(&self, id: NodeId) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut child = id;
+        while let Some(parent) = self.get(child).and_then(|record| record.parent) {
+            path.extend(
+                self.get(parent).and_then(|record| {
+                    record.children.iter().position(|sibling| *sibling == child)
+                }),
+            );
+            child = parent;
+        }
+        path.reverse();
+        path
+    }
+
+    fn keyed_nodes(&self, root: NodeId) -> Vec<(KeyHash, NodeId)> {
+        let mut keyed = Vec::new();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if let Some(record) = self.get(id) {
+                keyed.extend(record.key.map(|key| (key, id)));
+                stack.extend(record.children.iter().copied());
+            }
+        }
+        keyed
+    }
+
+    fn index_mounted(&mut self, root: NodeId) {
+        if self.key_index.get_mut().is_none() {
+            return;
+        }
+        let keyed = self.keyed_nodes(root);
+        if let Some(index) = self.key_index.get_mut() {
+            for (key, id) in keyed {
+                match index.entry(key) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(KeySlot::One(id));
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut entry) => {
+                        entry.get_mut().mount(id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn unindex_unmounted(&mut self, root: NodeId) {
+        if self.key_index.get_mut().is_none() {
+            return;
+        }
+        let keyed = self.keyed_nodes(root);
+        if let Some(index) = self.key_index.get_mut() {
+            for (key, id) in keyed {
+                if index.get_mut(&key).is_some_and(|slot| slot.unmount(id)) {
+                    index.remove(&key);
+                }
+            }
+        }
     }
 
     pub fn nodes_with_key(&self, key: KeyHash) -> Vec<NodeId> {

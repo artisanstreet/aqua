@@ -1,3 +1,5 @@
+use std::iter::FusedIterator;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowRange {
     pub start: usize,
@@ -26,253 +28,460 @@ impl RowRange {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RowSlot(u32);
+
 #[derive(Debug, Clone)]
-pub struct PrefixSums {
-    n: usize,
-    bit: Vec<f64>,
+struct Node<R> {
+    row: R,
+    extent: f64,
+    sum: f64,
+    count: usize,
+    left: Option<RowSlot>,
+    right: Option<RowSlot>,
+    parent: Option<RowSlot>,
 }
 
-impl PrefixSums {
-    #[must_use]
-    pub fn build(heights: &[f32]) -> Self {
-        let n = heights.len();
-        let mut bit = vec![0.0f64; n + 1];
-        for (i, h) in heights.iter().enumerate() {
-            bit[i + 1] = *h as f64;
-        }
-        for i in 1..=n {
-            let j = i + (i & i.wrapping_neg());
-            if j <= n {
-                bit[j] += bit[i];
-            }
-        }
-        Self { n, bit }
-    }
+const HEAVY: usize = 3;
+const SINGLE_ROTATION: usize = 2;
 
+#[derive(Debug, Clone)]
+pub struct HeightIndex<R> {
+    nodes: Vec<Option<Node<R>>>,
+    vacant: Vec<RowSlot>,
+    root: Option<RowSlot>,
+    writes: u64,
+}
+
+impl<R> Default for HeightIndex<R> {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            vacant: Vec::new(),
+            root: None,
+            writes: 0,
+        }
+    }
+}
+
+impl<R> FromIterator<(R, f64)> for HeightIndex<R> {
+    fn from_iter<I: IntoIterator<Item = (R, f64)>>(rows: I) -> Self {
+        let mut index = Self::default();
+        index.insert(0, rows);
+        index
+    }
+}
+
+impl<R> HeightIndex<R> {
     #[must_use]
     pub fn len(&self) -> usize {
-        self.n
+        self.count(self.root)
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.n == 0
-    }
-
-    pub fn add(&mut self, index: usize, delta: f64) {
-        if index >= self.n || delta == 0.0 {
-            return;
-        }
-        let mut i = index + 1;
-        while i <= self.n {
-            self.bit[i] += delta;
-            i += i & i.wrapping_neg();
-        }
+        self.root.is_none()
     }
 
     #[must_use]
-    pub fn prefix(&self, end: usize) -> f64 {
-        let mut i = end.min(self.n);
-        let mut out = 0.0;
-        while i > 0 {
-            out += self.bit[i];
-            i -= i & i.wrapping_neg();
-        }
-        out
+    pub fn writes(&self) -> u64 {
+        self.writes
     }
 
     #[must_use]
     pub fn total(&self) -> f64 {
-        self.prefix(self.n)
+        self.sum(self.root)
     }
 
     #[must_use]
-    pub fn index_at(&self, offset: f64) -> usize {
-        if self.n == 0 || offset < 0.0 {
-            return 0;
+    pub fn get(&self, slot: RowSlot) -> &R {
+        &self.node(slot).row
+    }
+
+    pub fn get_mut(&mut self, slot: RowSlot) -> &mut R {
+        &mut self.node_mut(slot).row
+    }
+
+    #[must_use]
+    pub fn extent(&self, slot: RowSlot) -> f64 {
+        self.node(slot).extent
+    }
+
+    pub fn set_extent(&mut self, slot: RowSlot, extent: f64) -> bool {
+        if self.node(slot).extent == extent {
+            return false;
         }
-        let mut idx = 0usize;
-        let mut step = 1usize;
-        while step <= self.n {
-            step <<= 1;
+        self.writes += 1;
+        self.node_mut(slot).extent = extent;
+        let mut cursor = Some(slot);
+        while let Some(at) = cursor {
+            let node = self.node(at);
+            let sum = self.sum(node.left) + node.extent + self.sum(node.right);
+            cursor = node.parent;
+            self.node_mut(at).sum = sum;
         }
-        let mut acc = 0.0;
-        while step > 0 {
-            let next = idx + step;
-            if next <= self.n && acc + self.bit[next] <= offset {
-                acc += self.bit[next];
-                idx = next;
+        true
+    }
+
+    #[must_use]
+    pub fn slot_at(&self, index: usize) -> Option<RowSlot> {
+        let mut rest = index;
+        let mut cursor = self.root;
+        while let Some(at) = cursor {
+            let node = self.node(at);
+            let before = self.count(node.left);
+            if rest < before {
+                cursor = node.left;
+            } else if rest == before {
+                return Some(at);
+            } else {
+                rest -= before + 1;
+                cursor = node.right;
             }
-            step >>= 1;
         }
-        idx.min(self.n)
+        None
     }
-}
 
-#[must_use]
-pub fn window_for_viewport(
-    sums: &PrefixSums,
-    len: usize,
-    scroll_y: f32,
-    viewport_h: f32,
-    overscan: usize,
-) -> RowRange {
-    if len == 0 {
-        return RowRange::empty(0);
-    }
-    if !viewport_h.is_finite() || viewport_h <= 0.0 {
-        let end = (overscan.saturating_mul(2).saturating_add(1).min(len).max(1)).min(len);
-        return RowRange { start: 0, end };
-    }
-    let total = sums.total() as f32;
-    let max_scroll = (total - viewport_h).max(0.0);
-    let y = if !scroll_y.is_finite() {
-        if scroll_y > 0.0 {
-            max_scroll
-        } else {
-            0.0
-        }
-    } else {
-        scroll_y.clamp(0.0, max_scroll)
-    };
-    let first = sums.index_at(y as f64).min(len.saturating_sub(1));
-    let bottom = (y as f64 + viewport_h as f64).min(f64::MAX);
-    let last_inclusive = sums.index_at(bottom).min(len.saturating_sub(1));
-    let start = first.saturating_sub(overscan);
-    let end = last_inclusive
-        .saturating_add(1)
-        .saturating_add(overscan)
-        .min(len);
-    RowRange {
-        start,
-        end: end.max(start.saturating_add(1).min(len)),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ReadingAnchor {
-    pub key: u64,
-    pub offset_in_row: f32,
-}
-
-impl ReadingAnchor {
     #[must_use]
-    pub fn restore_scroll(&self, sums: &PrefixSums, index: usize, viewport_h: f32) -> f32 {
-        let total = sums.total() as f32;
-        let target = sums.prefix(index) as f32 + self.offset_in_row;
-        target.clamp(0.0, (total - viewport_h).max(0.0))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fenwick_matches_naive_prefix() {
-        let h: Vec<f32> = (0..500).map(|i| 20.0 + (i % 7) as f32).collect();
-        let sums = PrefixSums::build(&h);
-        let mut acc = 0.0;
-        for (i, v) in h.iter().enumerate() {
-            assert!((sums.prefix(i) - acc).abs() < 1e-6);
-            acc += *v as f64;
+    pub fn index_of(&self, slot: RowSlot) -> usize {
+        let mut index = self.count(self.node(slot).left);
+        let mut child = slot;
+        while let Some(parent) = self.node(child).parent {
+            let node = self.node(parent);
+            if node.right == Some(child) {
+                index += self.count(node.left) + 1;
+            }
+            child = parent;
         }
-        assert!((sums.total() - acc).abs() < 1e-3);
+        index
     }
 
-    #[test]
-    fn index_at_matches_linear_scan() {
-        let h: Vec<f32> = (0..300).map(|i| 10.0 + (i % 5) as f32 * 7.0).collect();
-        let sums = PrefixSums::build(&h);
-        let mut top = 0.0f64;
-        for (i, v) in h.iter().enumerate() {
-            assert_eq!(sums.index_at(top), i, "row top {i}");
-            assert_eq!(sums.index_at(top + *v as f64 * 0.5), i, "row mid {i}");
-            top += *v as f64;
+    #[must_use]
+    pub fn prefix(&self, end: usize) -> f64 {
+        let mut rest = end;
+        let mut sum = 0.0;
+        let mut cursor = self.root;
+        while let Some(at) = cursor {
+            let node = self.node(at);
+            let before = self.count(node.left);
+            if rest <= before {
+                cursor = node.left;
+            } else {
+                sum += self.sum(node.left) + node.extent;
+                rest -= before + 1;
+                cursor = node.right;
+            }
         }
-        assert_eq!(sums.index_at(top), h.len());
-        assert_eq!(sums.index_at(top + 1000.0), h.len());
+        sum
     }
 
-    #[test]
-    fn window_is_bounded_with_overscan() {
-        let h = vec![32.0f32; 100_000];
-        let sums = PrefixSums::build(&h);
-        let w = window_for_viewport(&sums, 100_000, 1_000_000.0, 600.0, 4);
-        assert!(w.len() < 40, "{w:?}");
-        assert!(w.start > 0 && w.end < 100_000);
-        let first_visible = sums.index_at(1_000_000.0);
-        assert!(first_visible - w.start <= 4);
+    #[must_use]
+    pub fn index_at(&self, offset: f64, step: f64) -> usize {
+        let mut index = 0;
+        let mut top = 0.0;
+        let mut cursor = self.root;
+        while let Some(at) = cursor {
+            let node = self.node(at);
+            let before = self.count(node.left);
+            let start = top + self.sum(node.left) + step * before as f64;
+            if offset < start {
+                cursor = node.left;
+                continue;
+            }
+            let end = start + node.extent + step;
+            if offset < end {
+                return index + before;
+            }
+            index += before + 1;
+            top = end;
+            cursor = node.right;
+        }
+        index
     }
 
-    #[test]
-    fn large_jump_resolves_without_scan() {
-        let h: Vec<f32> = (0..100_000).map(|i| 24.0 + (i % 11) as f32).collect();
-        let sums = PrefixSums::build(&h);
-        let total = sums.total() as f32;
-        let w = window_for_viewport(&sums, 100_000, total - 600.0, 600.0, 4);
-        assert!(w.end == 100_000);
-        assert!(w.len() < 60, "{w:?}");
+    #[must_use]
+    pub fn partition_point(&self, precedes: impl Fn(&R) -> bool) -> usize {
+        let mut index = 0;
+        let mut cursor = self.root;
+        while let Some(at) = cursor {
+            let node = self.node(at);
+            if precedes(&node.row) {
+                index += self.count(node.left) + 1;
+                cursor = node.right;
+            } else {
+                cursor = node.left;
+            }
+        }
+        index
     }
 
-    #[test]
-    fn zero_viewport_mounts_minimal_window() {
-        let h = vec![32.0f32; 10_000];
-        let sums = PrefixSums::build(&h);
-        for h in [0.0, -10.0, f32::NAN] {
-            let w = window_for_viewport(&sums, 10_000, 0.0, h, 4);
-            assert!(w.len() <= 9, "{w:?} for viewport {h}");
-            assert!(!w.is_empty());
+    #[must_use]
+    pub fn iter(&self) -> Rows<'_, R> {
+        self.iter_from(0)
+    }
+
+    #[must_use]
+    pub fn iter_from(&self, index: usize) -> Rows<'_, R> {
+        Rows {
+            index: self,
+            next: self.slot_at(index),
         }
     }
 
-    #[test]
-    fn point_update_keeps_sums_exact() {
-        let mut h = vec![32.0f32; 1000];
-        let mut sums = PrefixSums::build(&h);
-        h[500] = 96.0;
-        sums.add(500, 64.0);
-        assert!((sums.total() - (1000.0 * 32.0 + 64.0)).abs() < 1e-6);
-        assert_eq!(sums.index_at(500.0 * 32.0 + 1.0), 500);
-        assert_eq!(sums.index_at(500.0 * 32.0 + 96.0 + 1.0), 501);
-    }
-
-    #[test]
-    fn fractional_bottom_row_is_included() {
-        let h = vec![10.5f32; 100];
-        let sums = PrefixSums::build(&h);
-        let w = window_for_viewport(&sums, 100, 0.0, 100.25, 0);
-        assert!(w.contains(9), "{w:?}");
-        let w2 = window_for_viewport(&sums, 100, 0.0, 94.5, 0);
-        assert!(w2.contains(8) && w2.contains(9), "{w2:?}");
-    }
-
-    #[test]
-    fn nonfinite_scroll_inputs_are_sanitized() {
-        let h = vec![32.0f32; 1000];
-        let sums = PrefixSums::build(&h);
-        let top = window_for_viewport(&sums, 1000, 0.0, 600.0, 4);
-        assert_eq!(window_for_viewport(&sums, 1000, f32::NAN, 600.0, 4), top);
-        assert_eq!(
-            window_for_viewport(&sums, 1000, f32::NEG_INFINITY, 600.0, 4),
-            top
+    pub fn insert(&mut self, at: usize, rows: impl IntoIterator<Item = (R, f64)>) -> Vec<RowSlot> {
+        assert!(
+            at <= self.len(),
+            "invariant: insertion point {at} lies within {} rows",
+            self.len()
         );
-        let bottom = window_for_viewport(&sums, 1000, f32::INFINITY, 600.0, 4);
-        assert_eq!(bottom.end, 1000);
-        assert!(bottom.len() < 40, "{bottom:?}");
-        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -100.0] {
-            let w = window_for_viewport(&sums, 1000, 12345.0, bad, 4);
-            assert!(w.len() <= 9 && !w.is_empty(), "{w:?} for {bad}");
+        let slots: Vec<_> = rows
+            .into_iter()
+            .map(|(row, extent)| self.occupy(row, extent))
+            .collect();
+        let middle = self.build(&slots);
+        let (left, right) = self.split(self.root, at);
+        let left = self.concat(left, middle);
+        let root = self.concat(left, right);
+        self.set_root(root);
+        slots
+    }
+
+    pub fn remove(&mut self, at: usize, count: usize) -> Vec<(RowSlot, R)> {
+        assert!(
+            at.checked_add(count).is_some_and(|end| end <= self.len()),
+            "invariant: removed rows {at}+{count} lie within {} rows",
+            self.len()
+        );
+        let (left, rest) = self.split(self.root, at);
+        let (middle, right) = self.split(rest, count);
+        let root = self.concat(left, right);
+        self.set_root(root);
+        let mut order = Vec::with_capacity(count);
+        self.collect(middle, &mut order);
+        order
+            .into_iter()
+            .map(|slot| {
+                self.vacant.push(slot);
+                let node = self.nodes[slot.0 as usize]
+                    .take()
+                    .expect("invariant: a removed row slot is occupied");
+                (slot, node.row)
+            })
+            .collect()
+    }
+
+    fn node(&self, slot: RowSlot) -> &Node<R> {
+        self.nodes[slot.0 as usize]
+            .as_ref()
+            .expect("invariant: a row slot is only used while its row exists")
+    }
+
+    fn node_mut(&mut self, slot: RowSlot) -> &mut Node<R> {
+        self.nodes[slot.0 as usize]
+            .as_mut()
+            .expect("invariant: a row slot is only used while its row exists")
+    }
+
+    fn count(&self, slot: Option<RowSlot>) -> usize {
+        slot.map_or(0, |slot| self.node(slot).count)
+    }
+
+    fn sum(&self, slot: Option<RowSlot>) -> f64 {
+        slot.map_or(0.0, |slot| self.node(slot).sum)
+    }
+
+    fn children(&self, slot: RowSlot) -> (Option<RowSlot>, Option<RowSlot>) {
+        let node = self.node(slot);
+        (node.left, node.right)
+    }
+
+    fn occupy(&mut self, row: R, extent: f64) -> RowSlot {
+        self.writes += 1;
+        let node = Some(Node {
+            row,
+            extent,
+            sum: extent,
+            count: 1,
+            left: None,
+            right: None,
+            parent: None,
+        });
+        match self.vacant.pop() {
+            Some(slot) => {
+                self.nodes[slot.0 as usize] = node;
+                slot
+            }
+            None => {
+                let slot = u32::try_from(self.nodes.len())
+                    .expect("invariant: a collection addresses its rows with 32 bits");
+                self.nodes.push(node);
+                RowSlot(slot)
+            }
         }
     }
 
-    #[test]
-    fn huge_overscan_saturates_without_overflow() {
-        let h = vec![32.0f32; 100];
-        let sums = PrefixSums::build(&h);
-        let w = window_for_viewport(&sums, 100, 0.0, 600.0, usize::MAX);
-        assert_eq!((w.start, w.end), (0, 100));
-        let w2 = window_for_viewport(&sums, 100, 10_000.0, 0.0, usize::MAX);
-        assert_eq!((w2.start, w2.end), (0, 100));
+    fn set_root(&mut self, root: Option<RowSlot>) {
+        if let Some(root) = root {
+            self.node_mut(root).parent = None;
+        }
+        self.root = root;
+    }
+
+    fn collect(&self, slot: Option<RowSlot>, out: &mut Vec<RowSlot>) {
+        if let Some(slot) = slot {
+            let (left, right) = self.children(slot);
+            self.collect(left, out);
+            out.push(slot);
+            self.collect(right, out);
+        }
+    }
+
+    fn build(&mut self, slots: &[RowSlot]) -> Option<RowSlot> {
+        if slots.is_empty() {
+            return None;
+        }
+        let middle = slots.len() / 2;
+        let left = self.build(&slots[..middle]);
+        let right = self.build(&slots[middle + 1..]);
+        Some(self.tie(left, slots[middle], right))
+    }
+
+    fn tie(&mut self, left: Option<RowSlot>, at: RowSlot, right: Option<RowSlot>) -> RowSlot {
+        let count = self.count(left) + 1 + self.count(right);
+        let sum = self.sum(left) + self.node(at).extent + self.sum(right);
+        for child in [left, right].into_iter().flatten() {
+            self.node_mut(child).parent = Some(at);
+        }
+        let node = self.node_mut(at);
+        node.count = count;
+        node.sum = sum;
+        node.left = left;
+        node.right = right;
+        at
+    }
+
+    fn balance(&mut self, left: Option<RowSlot>, at: RowSlot, right: Option<RowSlot>) -> RowSlot {
+        let (before, after) = (self.count(left), self.count(right));
+        match (left, right) {
+            _ if before + after <= 1 => self.tie(left, at, right),
+            (_, Some(heavy)) if after > HEAVY * before => {
+                let (inner, outer) = self.children(heavy);
+                match inner {
+                    Some(pivot) if self.count(inner) >= SINGLE_ROTATION * self.count(outer) => {
+                        let (near, far) = self.children(pivot);
+                        let left = self.tie(left, at, near);
+                        let right = self.tie(far, heavy, outer);
+                        self.tie(Some(left), pivot, Some(right))
+                    }
+                    _ => {
+                        let left = self.tie(left, at, inner);
+                        self.tie(Some(left), heavy, outer)
+                    }
+                }
+            }
+            (Some(heavy), _) if before > HEAVY * after => {
+                let (outer, inner) = self.children(heavy);
+                match inner {
+                    Some(pivot) if self.count(inner) >= SINGLE_ROTATION * self.count(outer) => {
+                        let (far, near) = self.children(pivot);
+                        let left = self.tie(outer, heavy, far);
+                        let right = self.tie(near, at, right);
+                        self.tie(Some(left), pivot, Some(right))
+                    }
+                    _ => {
+                        let right = self.tie(inner, at, right);
+                        self.tie(outer, heavy, Some(right))
+                    }
+                }
+            }
+            _ => self.tie(left, at, right),
+        }
+    }
+
+    fn join(&mut self, left: Option<RowSlot>, at: RowSlot, right: Option<RowSlot>) -> RowSlot {
+        let (before, after) = (self.count(left), self.count(right));
+        match (left, right) {
+            (_, Some(heavy)) if HEAVY * before < after => {
+                let (inner, outer) = self.children(heavy);
+                let inner = self.join(left, at, inner);
+                self.balance(Some(inner), heavy, outer)
+            }
+            (Some(heavy), _) if HEAVY * after < before => {
+                let (outer, inner) = self.children(heavy);
+                let inner = self.join(inner, at, right);
+                self.balance(outer, heavy, Some(inner))
+            }
+            _ => self.tie(left, at, right),
+        }
+    }
+
+    fn take_first(&mut self, from: RowSlot) -> (RowSlot, Option<RowSlot>) {
+        let (left, right) = self.children(from);
+        match left {
+            None => (from, right),
+            Some(left) => {
+                let (first, rest) = self.take_first(left);
+                (first, Some(self.balance(rest, from, right)))
+            }
+        }
+    }
+
+    fn concat(&mut self, left: Option<RowSlot>, right: Option<RowSlot>) -> Option<RowSlot> {
+        match right {
+            None => left,
+            Some(right) => {
+                let (first, rest) = self.take_first(right);
+                Some(self.join(left, first, rest))
+            }
+        }
+    }
+
+    fn split(&mut self, from: Option<RowSlot>, index: usize) -> (Option<RowSlot>, Option<RowSlot>) {
+        let Some(at) = from else {
+            return (None, None);
+        };
+        let (left, right) = self.children(at);
+        let before = self.count(left);
+        if index <= before {
+            let (first, second) = self.split(left, index);
+            (first, Some(self.join(second, at, right)))
+        } else {
+            let (first, second) = self.split(right, index - before - 1);
+            (Some(self.join(left, at, first)), second)
+        }
+    }
+
+    fn successor(&self, slot: RowSlot) -> Option<RowSlot> {
+        if let Some(mut next) = self.node(slot).right {
+            while let Some(left) = self.node(next).left {
+                next = left;
+            }
+            return Some(next);
+        }
+        let mut child = slot;
+        while let Some(parent) = self.node(child).parent {
+            if self.node(parent).left == Some(child) {
+                return Some(parent);
+            }
+            child = parent;
+        }
+        None
     }
 }
+
+pub struct Rows<'a, R> {
+    index: &'a HeightIndex<R>,
+    next: Option<RowSlot>,
+}
+
+impl<'a, R> Iterator for Rows<'a, R> {
+    type Item = (RowSlot, &'a R);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let slot = self.next?;
+        self.next = self.index.successor(slot);
+        Some((slot, self.index.get(slot)))
+    }
+}
+
+impl<R> FusedIterator for Rows<'_, R> {}

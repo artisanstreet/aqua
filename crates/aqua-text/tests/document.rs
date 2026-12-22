@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use aqua_text::document::{
     SelectionDocument, SelectionSource, SelectionSourceId, SourcePosition, SourceSlice,
 };
@@ -170,4 +172,194 @@ fn malformed_copy_substitutions_are_rejected_without_partial_batch_registration(
         Err(SelectionSourceError::OverlappingCopyRanges { .. })
     ));
     assert_eq!(document.source_ids(), &[SelectionSourceId(1)]);
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % bound
+    }
+
+    fn source(&mut self, id: u64) -> SelectionSource {
+        let order: Vec<u64> = (0..1 + self.below(3))
+            .map(|_| self.below(5) as u64)
+            .collect();
+        let text = "abcdefgh"[..self.below(9)].to_owned();
+        source(id, &order, &text, ["", "\n", "\n\n"][self.below(3)])
+    }
+
+    fn position(&mut self, document: &SelectionDocument) -> Option<SourcePosition> {
+        let ids = document.source_ids();
+        (!ids.is_empty())
+            .then(|| ids[self.below(ids.len())])
+            .map(|id| {
+                let length = document.source(id).unwrap().text.len();
+                position(id.0, self.below(length + 1))
+            })
+    }
+
+    fn select(&mut self, document: &mut SelectionDocument) {
+        if let (Some(anchor), Some(focus)) = (self.position(document), self.position(document)) {
+            assert!(document.set_selection(anchor, focus));
+        }
+    }
+}
+
+fn copied(
+    sources: &[SelectionSource],
+    selection: Option<(SourcePosition, SourcePosition)>,
+) -> Option<String> {
+    let (anchor, focus) = selection?;
+    let index = |position: SourcePosition| {
+        sources
+            .iter()
+            .position(|source| source.id == position.source)
+            .unwrap()
+    };
+    let (start, end) = if (index(anchor), anchor.offset) <= (index(focus), focus.offset) {
+        (anchor, focus)
+    } else {
+        (focus, anchor)
+    };
+    let (first, last) = (index(start), index(end));
+    let text: String = (first..=last)
+        .map(|at| {
+            let source = &sources[at];
+            let from = if at == first { start.offset } else { 0 };
+            let to = if at == last {
+                end.offset
+            } else {
+                source.text.len()
+            };
+            let separator = if at == first { "" } else { &*source.separator };
+            format!("{separator}{}", &source.text[from..to])
+        })
+        .collect();
+    (start != end && !text.is_empty()).then_some(text)
+}
+
+#[test]
+fn any_mix_of_registration_and_release_keeps_sources_sorted_and_copies_them_in_order() {
+    let mut random = Lcg(7);
+    let mut document = SelectionDocument::new();
+    let mut expected: HashMap<u64, SelectionSource> = HashMap::new();
+    for _ in 0..600 {
+        let ids: Vec<u64> = (0..random.below(9))
+            .map(|_| random.below(40) as u64)
+            .collect();
+        match random.below(4) {
+            0 => {
+                let present = ids
+                    .iter()
+                    .filter(|id| expected.remove(id).is_some())
+                    .count();
+                assert_eq!(
+                    document.unregister_many(ids.into_iter().map(SelectionSourceId)),
+                    present
+                );
+            }
+            1 => {
+                for id in ids {
+                    assert_eq!(
+                        document.unregister(SelectionSourceId(id)),
+                        expected.remove(&id).is_some()
+                    );
+                }
+            }
+            2 => {
+                for id in ids {
+                    let source = random.source(id);
+                    expected.insert(id, source.clone());
+                    document.register(source).unwrap();
+                }
+            }
+            _ => {
+                let sources: Vec<_> = ids.into_iter().map(|id| random.source(id)).collect();
+                expected.extend(sources.iter().map(|source| (source.id.0, source.clone())));
+                document.register_many(sources).unwrap();
+            }
+        }
+        if random.below(3) == 0 {
+            random.select(&mut document);
+        }
+        let mut sorted: Vec<_> = expected.values().cloned().collect();
+        sorted.sort_by(|left, right| (&left.order, left.id).cmp(&(&right.order, right.id)));
+        let ids: Vec<_> = sorted.iter().map(|source| source.id).collect();
+        assert_eq!(document.source_ids(), ids);
+        assert_eq!(
+            document.selected_text(),
+            copied(&sorted, document.selection())
+        );
+    }
+}
+
+#[test]
+fn releasing_sources_together_equals_releasing_them_one_at_a_time() {
+    let mut random = Lcg(11);
+    let mut lost_selections = 0;
+    let mut kept_selections = 0;
+    for _ in 0..300 {
+        let count = 1 + random.below(30);
+        let sources: Vec<_> = (0..count as u64).map(|id| random.source(id)).collect();
+        let mut together = SelectionDocument::new();
+        together.register_many(sources.iter().cloned()).unwrap();
+        random.select(&mut together);
+        let (anchor, focus) = together.selection().unwrap();
+        let mut separate = SelectionDocument::new();
+        separate.register_many(sources).unwrap();
+        assert!(separate.set_selection(anchor, focus));
+
+        let mut released: Vec<_> = (0..random.below(count + 4))
+            .map(|_| SelectionSourceId(random.below(count + 3) as u64))
+            .collect();
+        if random.below(4) == 0 {
+            released.extend([anchor.source, focus.source]);
+        }
+        let removed = released
+            .iter()
+            .filter(|id| separate.unregister(**id))
+            .count();
+        assert_eq!(together.unregister_many(released), removed);
+
+        assert_eq!(together.source_ids(), separate.source_ids());
+        assert_eq!(together.selection(), separate.selection());
+        assert_eq!(together.selected_text(), separate.selected_text());
+        for id in together.source_ids() {
+            assert_eq!(together.range_for(*id), separate.range_for(*id));
+        }
+        match together.selection() {
+            Some(_) => kept_selections += 1,
+            None => lost_selections += 1,
+        }
+    }
+    assert!(lost_selections > 50 && kept_selections > 50);
+}
+
+#[test]
+fn the_order_is_rebuilt_once_per_release_and_never_for_sources_that_keep_their_place() {
+    let lines = |text: &str| -> Vec<_> {
+        (0..500)
+            .map(|line| source(line, &[3, line], text, "\n"))
+            .collect()
+    };
+    let mut document = SelectionDocument::new();
+    document.register_many(lines("first")).unwrap();
+    assert_eq!(document.take_order_updates(), 1);
+    document.register_many(lines("second")).unwrap();
+    assert_eq!(document.take_order_updates(), 0);
+    assert_eq!(
+        document.unregister_many((600..700).map(SelectionSourceId)),
+        0
+    );
+    assert_eq!(document.take_order_updates(), 0);
+    assert_eq!(
+        document.unregister_many((0..450).map(SelectionSourceId)),
+        450
+    );
+    assert_eq!(document.take_order_updates(), 1);
 }

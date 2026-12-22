@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use aqua_core::{DisplayItem, NodeId, Rect};
@@ -49,18 +50,34 @@ impl CanvasPaintContext<'_> {
     }
 }
 
+pub(super) struct CanvasState {
+    pub(super) painters: HashMap<u64, RegisteredCanvasPainter>,
+    next_painter: u64,
+    pub(super) deferred_actions: RefCell<Vec<DeferredCanvasAction>>,
+}
+
+impl Default for CanvasState {
+    fn default() -> Self {
+        Self {
+            painters: HashMap::new(),
+            next_painter: 1,
+            deferred_actions: RefCell::new(Vec::new()),
+        }
+    }
+}
+
 impl UiTree {
     pub(super) fn retain_painter(&mut self, pid: u64) {
-        if let Some(entry) = self.painters.get_mut(&pid) {
+        if let Some(entry) = self.canvas.painters.get_mut(&pid) {
             entry.refs += 1;
         }
     }
 
     pub(super) fn release_painter(&mut self, pid: u64) {
-        if let Some(entry) = self.painters.get_mut(&pid) {
+        if let Some(entry) = self.canvas.painters.get_mut(&pid) {
             entry.refs = entry.refs.saturating_sub(1);
             if entry.refs == 0 {
-                self.painters.remove(&pid);
+                self.canvas.painters.remove(&pid);
             }
         }
     }
@@ -93,15 +110,15 @@ impl UiTree {
             return None;
         };
         let pid = c.painter.unwrap_or_else(|| {
-            let p = self.next_painter;
-            self.next_painter += 1;
+            let p = self.canvas.next_painter;
+            self.canvas.next_painter += 1;
             p
         });
         let refs = c
             .painter
-            .and_then(|existing| self.painters.get(&existing).map(|entry| entry.refs))
+            .and_then(|existing| self.canvas.painters.get(&existing).map(|entry| entry.refs))
             .unwrap_or(1);
-        self.painters.insert(
+        self.canvas.painters.insert(
             pid,
             RegisteredCanvasPainter {
                 callback: paint,
@@ -140,12 +157,12 @@ impl UiTree {
     /// the renderer's no-op-write elision skips unchanged nodes) instead of
     /// rebuilding scene state per frame.
     pub fn run_deferred_canvas_actions(&mut self) -> usize {
-        let actions = std::mem::take(&mut *self.deferred_canvas_actions.borrow_mut());
+        let actions = std::mem::take(&mut *self.canvas.deferred_actions.borrow_mut());
         let mut delivered = 0;
         for item in actions {
             let live = self.get(item.node).is_some_and(|record| {
                 matches!(&record.kind, NodeKind::Canvas(canvas) if canvas.painter == Some(item.painter))
-            }) && self.painters.get(&item.painter).is_some_and(|painter| Rc::ptr_eq(&painter.token, &item.token));
+            }) && self.canvas.painters.get(&item.painter).is_some_and(|painter| Rc::ptr_eq(&painter.token, &item.token));
             if live {
                 (item.action)();
                 delivered += 1;

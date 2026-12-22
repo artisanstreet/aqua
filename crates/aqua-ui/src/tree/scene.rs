@@ -1,9 +1,13 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
-use aqua_core::{media_layer, DisplayItem, NodeId, Oklch, Point, Rect, Size, TextRun, Transform2D};
+use aqua_core::{
+    media_layer, DisplayItem, NodeId, Oklch, Point, RawId, Rect, Size, TextRun, Transform2D,
+};
 
 use super::canvas::CanvasPainter;
 use super::{CanvasPaintContext, MotionPresentation, NodeKind, NodeRecord, UiTree};
+use crate::incremental::CachedEmissionContext;
 use crate::style::Paint;
 
 #[derive(Clone, Copy, Debug)]
@@ -90,8 +94,8 @@ impl<'a> VisualSpace<'a> {
 
     pub(crate) fn presented(tree: &'a UiTree) -> Self {
         Self {
-            presentation: (!tree.motion_presentation.is_empty())
-                .then_some(&tree.motion_presentation),
+            presentation: (!tree.timeline.presentation.is_empty())
+                .then_some(&tree.timeline.presentation),
             ..Self::ROOT
         }
     }
@@ -154,11 +158,22 @@ pub(super) struct PointerHit {
     pub(super) target: Option<NodeId>,
 }
 
+#[derive(Default)]
+pub(super) struct SceneState {
+    encoded_paint: bool,
+    pub(super) emission_contexts: RefCell<Vec<Option<CachedEmissionContext>>>,
+    emit_generation: Cell<u64>,
+    scroll_slots: RefCell<HashMap<RawId, ScrollSlot>>,
+    scroll_active: RefCell<Vec<RawId>>,
+    scroll_patches: u64,
+    pub(super) last_hit: Cell<Option<PointerHit>>,
+}
+
 impl UiTree {
     pub fn set_encoded_paint(&mut self, enabled: bool) {
-        if self.encoded_paint != enabled {
-            self.encoded_paint = enabled;
-            self.content_version += 1;
+        if self.scene.encoded_paint != enabled {
+            self.scene.encoded_paint = enabled;
+            self.dirty.content_version += 1;
             self.invalidate_fill_changes();
         }
     }
@@ -169,17 +184,18 @@ impl UiTree {
         find: impl FnOnce() -> Option<NodeId>,
     ) -> Option<NodeId> {
         let revision = self
+            .topology
             .structure_epoch
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
             .wrapping_add(self.scroll_revision());
-        if let Some(hit) = self.last_hit.get()
+        if let Some(hit) = self.scene.last_hit.get()
             && hit.at == at
             && hit.revision == revision
         {
             return hit.target;
         }
         let target = find();
-        self.last_hit.set(Some(PointerHit {
+        self.scene.last_hit.set(Some(PointerHit {
             at,
             revision,
             target,
@@ -196,7 +212,7 @@ impl UiTree {
     }
 
     pub(crate) fn presented_transparent(&self, node: NodeId) -> bool {
-        self.motion_presentation.transparent.contains(&node)
+        self.timeline.presentation.transparent.contains(&node)
     }
 
     fn transform_in(&self, node: NodeId, space: VisualSpace<'_>) -> Option<Transform2D> {
@@ -335,10 +351,10 @@ impl UiTree {
             self.invalidate_region_layout(id);
             match self.scroll_stays_in_window(id, clamped) {
                 true => {
-                    self.scroll_patches += 1;
-                    self.content_version += 1;
+                    self.scene.scroll_patches += 1;
+                    self.dirty.content_version += 1;
                     self.invalidate_fill_changes();
-                    let rev = self.content_version;
+                    let rev = self.dirty.content_version;
                     if let Some(rec) = self.nodes.get_mut(id.raw()) {
                         rec.paint_rev = rev;
                     }
@@ -350,8 +366,9 @@ impl UiTree {
     }
 
     fn scroll_stays_in_window(&self, id: NodeId, offset: Point) -> bool {
-        let generation = self.emit_generation.get();
-        self.scroll_state
+        let generation = self.scene.emit_generation.get();
+        self.scene
+            .scroll_slots
             .borrow()
             .get(&id.raw())
             .is_some_and(|slot| {
@@ -363,18 +380,19 @@ impl UiTree {
 
     #[must_use]
     pub fn scene_version(&self) -> u64 {
-        self.content_version - self.scroll_patches
+        self.dirty.content_version - self.scene.scroll_patches
     }
 
     #[must_use]
     pub fn scroll_revision(&self) -> u64 {
-        self.scroll_patches
+        self.scene.scroll_patches
     }
 
     #[must_use]
     pub fn scroll_translate_op(&self, node: NodeId) -> Option<u32> {
-        let generation = self.emit_generation.get();
-        self.scroll_state
+        let generation = self.scene.emit_generation.get();
+        self.scene
+            .scroll_slots
             .borrow()
             .get(&node.raw())
             .filter(|slot| slot.generation == generation)
@@ -382,8 +400,9 @@ impl UiTree {
     }
 
     pub fn scroll_translations(&self) -> Vec<(NodeId, DisplayItem)> {
-        let generation = self.emit_generation.get();
-        self.scroll_state
+        let generation = self.scene.emit_generation.get();
+        self.scene
+            .scroll_slots
             .borrow()
             .iter()
             .filter(|(_, slot)| slot.generation == generation)
@@ -399,19 +418,20 @@ impl UiTree {
     }
 
     pub fn emit_scene(&mut self) -> Vec<(NodeId, DisplayItem)> {
-        self.emission_contexts
+        self.scene
+            .emission_contexts
             .borrow_mut()
             .resize(self.nodes.capacity_slots(), None);
-        if !self.prepaints.is_empty() {
+        if !self.observe.prepaints.is_empty() {
             for node in self.traverse() {
-                if let Some(callback) = self.prepaints.get(&node.raw()) {
+                if let Some(callback) = self.observe.prepaints.get(&node.raw()) {
                     callback(self, node);
                 }
             }
         }
-        let mut out = Vec::with_capacity(self.last_stats.scene_ops);
-        let generation = self.emit_generation.get() + 1;
-        self.emit_generation.set(generation);
+        let mut out = Vec::with_capacity(self.layout.last_stats.scene_ops);
+        let generation = self.scene.emit_generation.get() + 1;
+        self.scene.emit_generation.set(generation);
         if let Some(root) = self.root {
             self.emit_node(
                 root,
@@ -423,7 +443,7 @@ impl UiTree {
                 &mut out,
             );
         }
-        for portal in &self.portal_order {
+        for portal in &self.topology.portal_order {
             self.emit_node(
                 *portal,
                 Point::ZERO,
@@ -434,31 +454,32 @@ impl UiTree {
                 &mut out,
             );
         }
-        self.scroll_state
+        self.scene
+            .scroll_slots
             .borrow_mut()
             .retain(|_, slot| slot.generation == generation);
-        self.last_stats.scene_ops = out.len();
-        self.last_stats.content_version = self.content_version;
-        self.paint_changes.clear();
-        self.own_paint_changes.clear();
-        self.paint_coverage = crate::incremental::PaintCoverage::Sparse;
+        self.layout.last_stats.scene_ops = out.len();
+        self.layout.last_stats.content_version = self.dirty.content_version;
+        self.dirty.paint_changes.clear();
+        self.dirty.own_paint_changes.clear();
+        self.dirty.paint_coverage = crate::incremental::PaintCoverage::Sparse;
         out
     }
 
     pub fn emit_dirty_fragments(&mut self) -> Option<crate::incremental::SceneFragments> {
-        if self.paint_coverage == crate::incremental::PaintCoverage::Full
-            || !self.prepaints.is_empty()
-            || self.paint_changes.is_empty()
+        if self.dirty.paint_coverage == crate::incremental::PaintCoverage::Full
+            || !self.observe.prepaints.is_empty()
+            || self.dirty.paint_changes.is_empty()
         {
             return None;
         }
-        let dirty = &self.paint_changes;
+        let dirty = &self.dirty.paint_changes;
         let mut roots = Vec::new();
         for node in dirty.iter().copied() {
             let mut parent = self.get(node)?.parent;
             let mut covered = false;
             while let Some(id) = parent {
-                if dirty.contains(&id) && !self.own_paint_changes.contains(&id) {
+                if dirty.contains(&id) && !self.dirty.own_paint_changes.contains(&id) {
                     covered = true;
                     break;
                 }
@@ -474,18 +495,22 @@ impl UiTree {
         let mut replacements = Vec::new();
         for node in roots {
             let context = self
+                .scene
                 .emission_contexts
                 .borrow()
                 .get(node.raw().index as usize)
                 .copied()
                 .flatten()
-                .filter(|entry| entry.node == node && entry.epoch == self.emit_generation.get())?
+                .filter(|entry| {
+                    entry.node == node && entry.epoch == self.scene.emit_generation.get()
+                })?
                 .context;
-            let include_children = !self.own_paint_changes.contains(&node);
+            let include_children = !self.dirty.own_paint_changes.contains(&node);
             let mut stack = vec![node];
             while let Some(id) = stack.pop() {
                 nodes.push(id);
                 if let Some(slot) = self
+                    .scene
                     .emission_contexts
                     .borrow_mut()
                     .get_mut(id.raw().index as usize)
@@ -508,8 +533,8 @@ impl UiTree {
             );
             replacements.push((node, start..out.len()));
         }
-        self.paint_changes.clear();
-        self.own_paint_changes.clear();
+        self.dirty.paint_changes.clear();
+        self.dirty.own_paint_changes.clear();
         Some(crate::incremental::SceneFragments {
             nodes,
             roots: replacements,
@@ -532,14 +557,14 @@ impl UiTree {
             return;
         };
         {
-            let mut contexts = self.emission_contexts.borrow_mut();
+            let mut contexts = self.scene.emission_contexts.borrow_mut();
             let index = id.raw().index as usize;
             if index >= contexts.len() {
                 contexts.resize(index + 1, None);
             }
             contexts[index] = Some(crate::incremental::CachedEmissionContext {
                 node: id,
-                epoch: self.emit_generation.get(),
+                epoch: self.scene.emit_generation.get(),
                 context: crate::incremental::EmissionContext {
                     scrolled,
                     clip,
@@ -548,7 +573,7 @@ impl UiTree {
                 },
             });
         }
-        self.visited.set(self.visited.get() + 1);
+        self.topology.visited.set(self.topology.visited.get() + 1);
         let Some(rect) = rec.bounds else {
             return;
         };
@@ -556,7 +581,7 @@ impl UiTree {
             NodeKind::Box(content) => content.paint_ref().into_owned(),
             _ => rec.paint().clone(),
         };
-        let forced = self.motion_groups.get(&id).copied().unwrap_or_default();
+        let forced = self.timeline.groups.get(&id).copied().unwrap_or_default();
         let group_transform = paint
             .transform
             .or(forced.translate.then_some(Transform2D::IDENTITY));
@@ -666,13 +691,13 @@ impl UiTree {
             ));
         }
         let native_fill = match &rec.kind {
-            NodeKind::Box(content) if !self.encoded_paint => content.srgba(),
+            NodeKind::Box(content) if !self.scene.encoded_paint => content.srgba(),
             _ => None,
         };
         let shaped = paint.background_paint.is_some()
             || paint.hsla_border.is_some()
             || !paint.hsla_shadows.is_empty()
-            || self.encoded_paint
+            || self.scene.encoded_paint
             || corners.top_left != corners.top_right
             || corners.top_left != corners.bottom_right
             || corners.top_left != corners.bottom_left
@@ -761,9 +786,9 @@ impl UiTree {
                 let child_world = Transform2D::translate(-scroll.x, -scroll.y).then(world);
                 let visible = rect.translate(scroll.x, scroll.y);
                 let overscan = (rect.h * 0.5).clamp(SCROLL_OVERSCAN_MIN, SCROLL_OVERSCAN_MAX);
-                let generation = self.emit_generation.get();
+                let generation = self.scene.emit_generation.get();
                 let window = {
-                    let mut slots = self.scroll_state.borrow_mut();
+                    let mut slots = self.scene.scroll_slots.borrow_mut();
                     let window = slots
                         .get(&id.raw())
                         .map(|slot| slot.window)
@@ -812,8 +837,8 @@ impl UiTree {
                             }),
                         }),
                     }
-                } else if self.encoded_paint {
-                    encoded_clip(rect, corners, &paint, self.layout_pixel_scale)
+                } else if self.scene.encoded_paint {
+                    encoded_clip(rect, corners, &paint, self.layout.pixel_scale)
                 } else if shaped {
                     DisplayItem::PushRoundedClip {
                         bounds: rect,
@@ -828,7 +853,7 @@ impl UiTree {
             ));
         }
         if let Some(scroll) = scroll_offset {
-            if let Some(slot) = self.scroll_state.borrow_mut().get_mut(&id.raw()) {
+            if let Some(slot) = self.scene.scroll_slots.borrow_mut().get_mut(&id.raw()) {
                 slot.op = (out.len() - start) as u32;
             }
             out.push((
@@ -925,7 +950,7 @@ impl UiTree {
             }
             NodeKind::Media(m) => {
                 if let Some(image) = &m.image {
-                    let nonuniform = self.encoded_paint
+                    let nonuniform = self.scene.encoded_paint
                         || corners.top_left != corners.top_right
                         || corners.top_left != corners.bottom_right
                         || corners.top_left != corners.bottom_left;
@@ -958,7 +983,7 @@ impl UiTree {
             NodeKind::Canvas(c) => {
                 if let Some((pid, painter)) = c
                     .painter
-                    .and_then(|pid| self.painters.get(&pid).map(|painter| (pid, painter)))
+                    .and_then(|pid| self.canvas.painters.get(&pid).map(|painter| (pid, painter)))
                 {
                     let ops = match &painter.callback {
                         CanvasPainter::Legacy(paint) => {
@@ -992,7 +1017,7 @@ impl UiTree {
                             let bounds = Rect::from_edges(min_x, min_y, max_x, max_y);
                             let viewport = Rect::from_origin_size(
                                 Point::ZERO,
-                                self.last_viewport.unwrap_or(Size::ZERO),
+                                self.layout.last_viewport.unwrap_or(Size::ZERO),
                             );
                             let clip =
                                 child_clip.map_or(viewport, |active| viewport.intersect(active));
@@ -1002,15 +1027,16 @@ impl UiTree {
                                 node: id,
                                 painter: pid,
                                 token: painter.token.clone(),
-                                deferred: &self.deferred_canvas_actions,
+                                deferred: &self.canvas.deferred_actions,
                             })
                         }
                     };
                     let scroll_canceled = scrolled != Point::ZERO
                         && !matches!(painter.callback, CanvasPainter::ScrollStable(_));
                     if scroll_canceled {
-                        for active in self.scroll_active.borrow().iter() {
-                            if let Some(slot) = self.scroll_state.borrow_mut().get_mut(active) {
+                        for active in self.scene.scroll_active.borrow().iter() {
+                            if let Some(slot) = self.scene.scroll_slots.borrow_mut().get_mut(active)
+                            {
                                 slot.volatile = true;
                             }
                         }
@@ -1049,7 +1075,7 @@ impl UiTree {
             None => scrolled,
         };
         if scroll_offset.is_some() {
-            self.scroll_active.borrow_mut().push(id.raw());
+            self.scene.scroll_active.borrow_mut().push(id.raw());
         }
         let children = match include_children {
             true => rec.children.as_slice(),
@@ -1069,7 +1095,7 @@ impl UiTree {
             }
         }
         if scroll_offset.is_some() {
-            self.scroll_active.borrow_mut().pop();
+            self.scene.scroll_active.borrow_mut().pop();
             out.push((id, DisplayItem::PopTransform));
         }
         if clips {
@@ -1118,7 +1144,7 @@ impl UiTree {
                 },
             ));
         }
-        if self.focused == Some(id)
+        if self.semantics.focused == Some(id)
             && !self.is_disabled(id)
             && self.link_focus().is_none_or(|(node, _)| node != id)
         {
@@ -1129,7 +1155,7 @@ impl UiTree {
                              ring: crate::style::Border| {
                 out.push((
                     id,
-                    if self.encoded_paint {
+                    if self.scene.encoded_paint {
                         DisplayItem::Quad {
                             bounds,
                             corners: ring_corners,

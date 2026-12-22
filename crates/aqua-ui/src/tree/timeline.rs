@@ -41,10 +41,20 @@ impl MotionPresentation {
     }
 }
 
+#[derive(Default)]
+pub(super) struct TimelineState {
+    pub(super) runs: HashMap<NodeId, TimelineRun>,
+    clock: f64,
+    reduced: bool,
+    pub(super) presentation: MotionPresentation,
+    pub(super) groups: HashMap<NodeId, MotionGroups>,
+    pub(super) motion_declared: bool,
+}
+
 impl UiTree {
     #[must_use]
     pub fn has_motion_specs(&self) -> bool {
-        self.motion_declared
+        self.timeline.motion_declared
     }
 
     #[must_use]
@@ -56,11 +66,11 @@ impl UiTree {
     }
 
     pub fn set_motion_groups(&mut self, groups: HashMap<NodeId, MotionGroups>) -> bool {
-        match self.motion_groups == groups {
+        match self.timeline.groups == groups {
             true => false,
             false => {
-                self.motion_groups = groups;
-                self.content_version += 1;
+                self.timeline.groups = groups;
+                self.dirty.content_version += 1;
                 self.invalidate_fill_changes();
                 true
             }
@@ -68,19 +78,19 @@ impl UiTree {
     }
 
     pub fn present_motion(&mut self, presentation: MotionPresentation) -> bool {
-        if self.motion_presentation == presentation {
+        if self.timeline.presentation == presentation {
             return false;
         }
-        self.motion_presentation = presentation;
-        self.last_hit.take();
+        self.timeline.presentation = presentation;
+        self.scene.last_hit.take();
         true
     }
 
     pub(super) fn timeline_paint(&self, id: NodeId) -> Option<Paint> {
-        let run = self.timelines.get(&id)?;
-        let elapsed = match (run.done || self.timelines_reduced, run.started) {
+        let run = self.timeline.runs.get(&id)?;
+        let elapsed = match (run.done || self.timeline.reduced, run.started) {
             (true, _) => run.timeline.duration(),
-            (false, Some(started)) => (self.timeline_clock - started) as f32,
+            (false, Some(started)) => (self.timeline.clock - started) as f32,
             (false, None) => run.timeline.offset(),
         };
         let size = self.rect(id).map_or((0.0, 0.0), |rect| (rect.w, rect.h));
@@ -88,19 +98,22 @@ impl UiTree {
     }
 
     pub fn advance_timelines(&mut self, now: f64, reduced: bool) -> bool {
-        self.timeline_clock = now;
-        self.timelines_reduced = reduced;
+        self.timeline.clock = now;
+        self.timeline.reduced = reduced;
         let nodes = &self.nodes;
-        self.timelines.retain(|id, _| nodes.get(id.raw()).is_some());
+        self.timeline
+            .runs
+            .retain(|id, _| nodes.get(id.raw()).is_some());
         let running: Vec<NodeId> = self
-            .timelines
+            .timeline
+            .runs
             .iter()
             .filter(|(_, run)| !run.done)
             .map(|(id, _)| *id)
             .collect();
         let mut animating = false;
         for id in running {
-            let Some(run) = self.timelines.get_mut(&id) else {
+            let Some(run) = self.timeline.runs.get_mut(&id) else {
                 continue;
             };
             let offset = f64::from(run.timeline.offset());
@@ -116,6 +129,6 @@ impl UiTree {
 
     #[must_use]
     pub fn timelines_running(&self) -> bool {
-        self.timelines.values().any(|run| !run.done)
+        self.timeline.runs.values().any(|run| !run.done)
     }
 }

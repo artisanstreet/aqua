@@ -1,11 +1,15 @@
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
+use aqua_core::hash::FastMap;
 use aqua_core::{NodeId, Point, RawId, Rect, Size};
-use taffy::AvailableSpace;
+use taffy::{AvailableSpace, TaffyTree};
 
 use super::text::leaf_measure;
 use super::{LeafCtx, NodeKind, NodeSpec, UiTree};
+use crate::incremental::LayoutWork;
 use crate::layout::TextMeasurer;
+use crate::region::Regions;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct BodyFrame {
@@ -42,6 +46,58 @@ pub struct FrameStats {
     pub content_version: u64,
 }
 
+pub(super) struct LayoutState {
+    pub(super) taffy: TaffyTree<LeafCtx>,
+    pub(super) tmap: FastMap<RawId, taffy::NodeId>,
+    pub(super) content: HashMap<RawId, Size>,
+    pub(super) pixel_scale: Option<f32>,
+    styles_dirty: bool,
+    pub(super) full: bool,
+    pub(super) boundaries: HashSet<NodeId>,
+    pub(super) pending_boundaries: HashSet<NodeId>,
+    work: LayoutWork,
+    pub(super) regions: Regions,
+    pub(super) region_errors: Vec<String>,
+    laying_regions: bool,
+    pub(super) region_layouts: HashSet<NodeId>,
+    pub(super) pending_region_layouts: HashSet<NodeId>,
+    region_viewport: Option<Size>,
+    pub(super) version: u64,
+    committed_version: u64,
+    pub(super) last_viewport: Option<Size>,
+    pub(super) last_stats: FrameStats,
+    visited: Cell<usize>,
+    laid_ahead: HashSet<RawId>,
+}
+
+impl Default for LayoutState {
+    fn default() -> Self {
+        Self {
+            taffy: TaffyTree::new(),
+            tmap: Default::default(),
+            content: HashMap::new(),
+            pixel_scale: None,
+            styles_dirty: false,
+            full: true,
+            boundaries: HashSet::new(),
+            pending_boundaries: HashSet::new(),
+            work: LayoutWork::default(),
+            regions: HashMap::new(),
+            region_errors: Vec::new(),
+            laying_regions: false,
+            region_layouts: HashSet::new(),
+            pending_region_layouts: HashSet::new(),
+            region_viewport: None,
+            version: 0,
+            committed_version: 0,
+            last_viewport: None,
+            last_stats: FrameStats::default(),
+            visited: Cell::new(0),
+            laid_ahead: HashSet::new(),
+        }
+    }
+}
+
 impl UiTree {
     pub(crate) fn measure_intrinsic_width(
         spec: NodeSpec,
@@ -53,8 +109,9 @@ impl UiTree {
         let root = tree.mount_spec(spec);
         let dirty = tree.collect_dirty_layout(root);
         tree.sync_layout_styles(&dirty)?;
-        let troot = tree.tmap[&root.raw()];
-        tree.taffy
+        let troot = tree.layout.tmap[&root.raw()];
+        tree.layout
+            .taffy
             .compute_layout_with_measure(
                 troot,
                 taffy::geometry::Size {
@@ -65,6 +122,7 @@ impl UiTree {
             )
             .map_err(|error| format!("taffy layout failed: {error:?}"))?;
         let width = tree
+            .layout
             .taffy
             .layout(troot)
             .map_err(|error| format!("taffy layout failed: {error:?}"))?
@@ -74,74 +132,74 @@ impl UiTree {
     }
 
     pub(crate) fn layout_pixel_scale(&self) -> Option<f32> {
-        self.layout_pixel_scale
+        self.layout.pixel_scale
     }
 
     pub fn take_layout_visited(&self) -> usize {
-        self.layout_visited.replace(0)
+        self.layout.visited.replace(0)
     }
 
     pub fn set_layout_pixel_scale(&mut self, scale: Option<f32>) -> bool {
         if scale.is_some_and(|value| !value.is_finite() || value <= 0.0) {
             return false;
         }
-        if self.layout_pixel_scale == scale {
+        if self.layout.pixel_scale == scale {
             return false;
         }
-        self.layout_pixel_scale = scale;
-        self.full_layout = true;
-        self.layout_styles_dirty = true;
+        self.layout.pixel_scale = scale;
+        self.layout.full = true;
+        self.layout.styles_dirty = true;
         if scale.is_some() {
-            self.taffy.disable_rounding();
+            self.layout.taffy.disable_rounding();
         } else {
-            self.taffy.enable_rounding();
+            self.layout.taffy.enable_rounding();
         }
-        for &node in self.tmap.values() {
-            let _ = self.taffy.mark_dirty(node);
+        for &node in self.layout.tmap.values() {
+            let _ = self.layout.taffy.mark_dirty(node);
         }
         self.bump_layout();
         for (_, record) in self.nodes.iter_mut() {
             record.dirty_layout = true;
             record.dirty_paint = true;
-            record.paint_rev = self.content_version;
+            record.paint_rev = self.dirty.content_version;
         }
         true
     }
 
     pub fn invalidate_layout_cache(&mut self) {
-        self.full_layout = true;
-        for &node in self.tmap.values() {
-            let _ = self.taffy.mark_dirty(node);
+        self.layout.full = true;
+        for &node in self.layout.tmap.values() {
+            let _ = self.layout.taffy.mark_dirty(node);
         }
         for (_, node) in self.nodes.iter_mut() {
             node.bounds = None;
         }
-        self.content.clear();
+        self.layout.content.clear();
         self.bump_layout();
     }
 
     /// Layout version: bumped by every layout-invalidating mutation.
     #[must_use]
     pub fn layout_version(&self) -> u64 {
-        self.layout_version
+        self.layout.version
     }
 
     /// Statistics for the last layout + emit.
     #[must_use]
     pub fn last_stats(&self) -> FrameStats {
-        self.last_stats.clone()
+        self.layout.last_stats.clone()
     }
 
     pub(super) fn bump_layout(&mut self) {
-        self.layout_version += 1;
-        self.content_version += 1;
-        self.non_fill_version = self.content_version;
+        self.layout.version += 1;
+        self.dirty.content_version += 1;
+        self.dirty.non_fill_version = self.dirty.content_version;
     }
 
     /// Scroll content size from the last layout.
     #[must_use]
     pub fn content_size(&self, id: NodeId) -> Option<Size> {
-        self.content.get(&id.raw()).copied()
+        self.layout.content.get(&id.raw()).copied()
     }
 
     #[must_use]
@@ -149,12 +207,13 @@ impl UiTree {
         let record = self.get(id)?;
         record.style.padding.fixed().or_else(|| {
             let layout = self
+                .layout
                 .taffy
-                .layout(*self.tmap.get(&id.raw())?)
+                .layout(*self.layout.tmap.get(&id.raw())?)
                 .unwrap_or_else(|error| {
                     panic!("invariant: missing layout for padding on {id:?}: {error}")
                 });
-            let scale = self.layout_pixel_scale.unwrap_or(1.0);
+            let scale = self.layout.pixel_scale.unwrap_or(1.0);
             Some(aqua_core::Insets {
                 left: layout.padding.left / scale,
                 right: layout.padding.right / scale,
@@ -166,8 +225,11 @@ impl UiTree {
 
     pub(crate) fn body_frame(&self, body: NodeId) -> Option<BodyFrame> {
         let outer = self.rect(body)?;
-        let layout = self.taffy.unrounded_layout(*self.tmap.get(&body.raw())?);
-        let scale = self.layout_pixel_scale.unwrap_or(1.0);
+        let layout = self
+            .layout
+            .taffy
+            .unrounded_layout(*self.layout.tmap.get(&body.raw())?);
+        let scale = self.layout.pixel_scale.unwrap_or(1.0);
         let sides =
             layout.padding.left + layout.padding.right + layout.border.left + layout.border.right;
         Some(BodyFrame {
@@ -179,17 +241,22 @@ impl UiTree {
 
     pub(crate) fn laid_out_height(&self, id: NodeId) -> Option<f32> {
         self.rect(id)?;
-        let layout = self.taffy.unrounded_layout(*self.tmap.get(&id.raw())?);
-        Some(layout.size.height / self.layout_pixel_scale.unwrap_or(1.0))
+        let layout = self
+            .layout
+            .taffy
+            .unrounded_layout(*self.layout.tmap.get(&id.raw())?);
+        Some(layout.size.height / self.layout.pixel_scale.unwrap_or(1.0))
     }
 
     pub(crate) fn open_row_stand(&mut self, body: NodeId) -> Result<RowStand, String> {
         let container = *self
+            .layout
             .tmap
             .get(&body.raw())
             .ok_or_else(|| format!("collection body {body:?} has no layout node"))?;
-        let size = self.taffy.unrounded_layout(container).size;
+        let size = self.layout.taffy.unrounded_layout(container).size;
         let mut style = self
+            .layout
             .taffy
             .style(container)
             .map_err(|error| format!("collection body {body:?} has no style: {error:?}"))?
@@ -211,6 +278,7 @@ impl UiTree {
             bottom: taffy::style::LengthPercentageAuto::length(0.0),
         };
         let node = self
+            .layout
             .taffy
             .new_leaf_with_context(style, LeafCtx { text: None })
             .map_err(|error| format!("collection body {body:?} has no row stand: {error:?}"))?;
@@ -231,36 +299,42 @@ impl UiTree {
         measurer: &dyn TextMeasurer,
     ) -> Result<f32, String> {
         let node = *self
+            .layout
             .tmap
             .get(&row.raw())
             .ok_or_else(|| format!("collection row {row:?} has no layout node"))?;
         let dirty = self.collect_dirty_layout(row);
-        self.sync_styles_of(&dirty, self.layout_styles_dirty)?;
-        self.laid_ahead.extend(dirty);
+        self.sync_styles_of(&dirty, self.layout.styles_dirty)?;
+        self.layout.laid_ahead.extend(dirty);
         stand
             .unseated
             .extend(self.get(row).and_then(|record| record.parent));
         let failed = |error| format!("collection row {row:?} failed to lay out: {error:?}");
-        self.taffy
+        self.layout
+            .taffy
             .set_children(stand.node, &[node])
             .map_err(failed)?;
         let mut measured = 0;
-        let scale = self.layout_pixel_scale;
-        self.taffy
+        let scale = self.layout.pixel_scale;
+        self.layout
+            .taffy
             .compute_layout_with_measure(
                 stand.node,
                 stand.available,
                 leaf_measure(measurer, scale, &mut measured),
             )
             .map_err(failed)?;
-        self.layout_work.measured += measured;
-        Ok(self.taffy.unrounded_layout(node).size.height / scale.unwrap_or(1.0))
+        self.layout.work.measured += measured;
+        Ok(self.layout.taffy.unrounded_layout(node).size.height / scale.unwrap_or(1.0))
     }
 
     pub(crate) fn close_row_stand(&mut self, stand: RowStand) -> Result<(), String> {
         let failed = |error| format!("collection row stand failed to close: {error:?}");
-        self.taffy.set_children(stand.node, &[]).map_err(failed)?;
-        self.taffy.remove(stand.node).map_err(failed)?;
+        self.layout
+            .taffy
+            .set_children(stand.node, &[])
+            .map_err(failed)?;
+        self.layout.taffy.remove(stand.node).map_err(failed)?;
         for parent in stand.unseated {
             if let Some(record) = self.get(parent) {
                 let children = record.children.clone();
@@ -276,16 +350,16 @@ impl UiTree {
         self.note_paint_change(id);
         self.bump_layout();
         loop {
-            if self.region_layouts.contains(&id) {
-                self.pending_region_layouts.insert(id);
+            if self.layout.region_layouts.contains(&id) {
+                self.layout.pending_region_layouts.insert(id);
             }
             self.trace_work(id, crate::program::WorkStage::LayoutInvalidated);
             let Some(rec) = self.nodes.get_mut(id.raw()) else {
                 return;
             };
             rec.dirty_layout = true;
-            if let Some(&node) = self.tmap.get(&id.raw()) {
-                let _ = self.taffy.mark_dirty(node);
+            if let Some(&node) = self.layout.tmap.get(&id.raw()) {
+                let _ = self.layout.taffy.mark_dirty(node);
             }
             let fixed = |extent| matches!(extent, crate::style::Extent::Length(crate::style::Length::Px(px)) if px.is_finite() && px >= 0.0);
             let contained = id != changed
@@ -294,11 +368,11 @@ impl UiTree {
                 && fixed(rec.style.height)
                 && matches!(rec.kind, NodeKind::Box(_))
                 && rec.parent.is_some()
-                && self.layout_pixel_scale.is_none()
-                && self.hoist_guards.is_empty();
-            if rec.bounds.is_some() && (contained || self.layout_boundaries.contains(&id)) {
-                self.pending_boundaries.insert(id);
-                if contained && !self.region_layouts.is_empty() {
+                && self.layout.pixel_scale.is_none()
+                && self.topology.hoist_guards.is_empty();
+            if rec.bounds.is_some() && (contained || self.layout.boundaries.contains(&id)) {
+                self.layout.pending_boundaries.insert(id);
+                if contained && !self.layout.region_layouts.is_empty() {
                     self.invalidate_region_layout(id);
                 }
                 return;
@@ -306,8 +380,8 @@ impl UiTree {
             match rec.parent {
                 Some(parent) => id = parent,
                 None => {
-                    if self.root == Some(id) || self.portal_roots.contains(&id) {
-                        self.full_layout = true;
+                    if self.root == Some(id) || self.topology.portal_roots.contains(&id) {
+                        self.layout.full = true;
                     }
                     return;
                 }
@@ -332,14 +406,14 @@ impl UiTree {
         style.flex_grow = 0.0;
         style.flex_shrink = 0.0;
         self.set_style(id, style);
-        self.layout_boundaries.insert(id);
+        self.layout.boundaries.insert(id);
         if let Some(mut paint) = self.paint(id)
             && paint.opacity.is_none()
         {
             paint.opacity = Some(1.0);
             self.set_paint(id, paint);
         }
-        self.full_layout = true;
+        self.layout.full = true;
         true
     }
 
@@ -349,10 +423,10 @@ impl UiTree {
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {
             visited += 1;
-            let Some(&t) = self.tmap.get(&id.raw()) else {
+            let Some(&t) = self.layout.tmap.get(&id.raw()) else {
                 continue;
             };
-            if !self.taffy.dirty(t).unwrap_or(true) {
+            if !self.layout.taffy.dirty(t).unwrap_or(true) {
                 continue;
             }
             dirty.insert(id.raw());
@@ -360,21 +434,21 @@ impl UiTree {
                 stack.extend(rec.children.iter().copied());
             }
         }
-        self.layout_visited.set(self.layout_visited.get() + visited);
+        self.layout.visited.set(self.layout.visited.get() + visited);
         dirty
     }
 
     fn sync_layout_styles(&mut self, dirty: &HashSet<RawId>) -> Result<(), String> {
-        if self.layout_pixel_scale.is_none() && !self.layout_styles_dirty {
+        if self.layout.pixel_scale.is_none() && !self.layout.styles_dirty {
             return Ok(());
         }
-        self.sync_styles_of(dirty, self.layout_styles_dirty)?;
-        self.layout_styles_dirty = false;
+        self.sync_styles_of(dirty, self.layout.styles_dirty)?;
+        self.layout.styles_dirty = false;
         Ok(())
     }
 
     fn sync_styles_of(&mut self, dirty: &HashSet<RawId>, full: bool) -> Result<(), String> {
-        if self.layout_pixel_scale.is_none() && !full {
+        if self.layout.pixel_scale.is_none() && !full {
             return Ok(());
         }
         for &id in dirty {
@@ -384,10 +458,10 @@ impl UiTree {
             if !full && !record.dirty_layout {
                 continue;
             }
-            let Some(&node) = self.tmap.get(&id) else {
+            let Some(&node) = self.layout.tmap.get(&id) else {
                 continue;
             };
-            let style = match self.layout_pixel_scale {
+            let style = match self.layout.pixel_scale {
                 Some(scale) => {
                     let mut style = crate::layout::editor::to_taffy(&record.style, scale);
                     let paint = match &record.kind {
@@ -409,12 +483,14 @@ impl UiTree {
                 None => crate::style::to_taffy(&record.style),
             };
             if self
+                .layout
                 .taffy
                 .style(node)
                 .map_err(|error| format!("taffy style failed: {error:?}"))?
                 != &style
             {
-                self.taffy
+                self.layout
+                    .taffy
                     .set_style(node, style)
                     .map_err(|error| format!("taffy set_style failed: {error:?}"))?;
             }
@@ -431,17 +507,17 @@ impl UiTree {
         origin: Point,
     ) -> (usize, usize) {
         if self.root == Some(root) {
-            self.last_hit.take();
+            self.scene.last_hit.take();
         }
         let mut committed = 0usize;
         let mut visited = 0usize;
         let mut stack = vec![(root, origin.x, origin.y)];
         while let Some((id, ox, oy)) = stack.pop() {
             visited += 1;
-            let Some(&t) = self.tmap.get(&id.raw()) else {
+            let Some(&t) = self.layout.tmap.get(&id.raw()) else {
                 continue;
             };
-            let Ok(layout) = self.taffy.layout(t) else {
+            let Ok(layout) = self.layout.taffy.layout(t) else {
                 continue;
             };
             let x = ox + layout.location.x;
@@ -463,12 +539,12 @@ impl UiTree {
             let previous = record.bounds.replace(rect);
             let moved = previous != Some(rect);
             if moved {
-                if let Some(hit) = self.last_hit.get()
+                if let Some(hit) = self.scene.last_hit.get()
                     && (rect.contains(hit.at)
                         || previous.is_some_and(|old| old.contains(hit.at))
                         || hit.target == Some(id))
                 {
-                    self.last_hit.take();
+                    self.scene.last_hit.take();
                 }
                 self.note_paint_change(id);
             }
@@ -490,15 +566,15 @@ impl UiTree {
             if is_scroll {
                 let mut extent = Size::ZERO;
                 for c in &children {
-                    if let Some(&ct) = self.tmap.get(&c.raw())
-                        && let Ok(cl) = self.taffy.layout(ct)
+                    if let Some(&ct) = self.layout.tmap.get(&c.raw())
+                        && let Ok(cl) = self.layout.taffy.layout(ct)
                     {
                         extent.w = extent.w.max(cl.location.x + cl.size.width);
                         extent.h = extent.h.max(cl.location.y + cl.size.height);
                     }
                 }
                 let extent = Size::new(extent.w / device_scale, extent.h / device_scale);
-                self.content.insert(id.raw(), extent);
+                self.layout.content.insert(id.raw(), extent);
                 if let NodeKind::Scroll(scroll) = &mut rec.kind {
                     if let Some(shift) = anchor_shift {
                         scroll.offset =
@@ -567,7 +643,11 @@ impl UiTree {
         let mut placed = Point::ZERO;
         let mut current = anchor;
         while current != scroll {
-            let layout = self.taffy.layout(*self.tmap.get(&current.raw())?).ok()?;
+            let layout = self
+                .layout
+                .taffy
+                .layout(*self.layout.tmap.get(&current.raw())?)
+                .ok()?;
             placed = Point::new(placed.x + layout.location.x, placed.y + layout.location.y);
             current = self.nodes.get(current.raw())?.parent?;
         }
@@ -584,49 +664,50 @@ impl UiTree {
         viewport: Size,
         measurer: &dyn TextMeasurer,
     ) -> Result<(), String> {
-        self.shaping_profile = measurer.shaping_profile();
-        let drained = self.sink.len();
+        self.text.shaping_profile = measurer.shaping_profile();
+        let drained = self.commands.sink.len();
         self.drain_commands();
-        if self.last_viewport == Some(viewport)
-            && self.layout_version == self.committed_layout
+        if self.layout.last_viewport == Some(viewport)
+            && self.layout.version == self.layout.committed_version
             && self.root.is_some()
         {
-            self.last_stats = FrameStats {
+            self.layout.last_stats = FrameStats {
                 layout_skipped: true,
                 commands_drained: drained,
                 nodes_measured: 0,
                 nodes_traversed: 0,
                 nodes_visited: 0,
-                scene_ops: self.last_stats.scene_ops,
-                content_version: self.content_version,
+                scene_ops: self.layout.last_stats.scene_ops,
+                content_version: self.dirty.content_version,
             };
             return Ok(());
         }
         let Some(root) = self.root else {
             return Ok(());
         };
-        let Some(&troot) = self.tmap.get(&root.raw()) else {
+        let Some(&troot) = self.layout.tmap.get(&root.raw()) else {
             return Err("root has no taffy node".into());
         };
-        if !self.full_layout
-            && !self.layout_styles_dirty
-            && self.last_viewport == Some(viewport)
-            && !self.pending_boundaries.is_empty()
+        if !self.layout.full
+            && !self.layout.styles_dirty
+            && self.layout.last_viewport == Some(viewport)
+            && !self.layout.pending_boundaries.is_empty()
         {
             self.compute_boundary_layouts(viewport, measurer)?;
             return Ok(());
         }
-        let visited_before = self.layout_visited.get();
-        let drained = self.sink.len();
+        let visited_before = self.layout.visited.get();
+        let drained = self.commands.sink.len();
         self.drain_commands();
         let mut dirty = self.collect_dirty_layout(root);
         self.sync_layout_styles(&dirty)?;
-        dirty.extend(self.laid_ahead.drain());
+        dirty.extend(self.layout.laid_ahead.drain());
         self.release_replaced_hoist_guards();
         let mut nodes_measured = 0;
-        let scale = self.layout_pixel_scale;
+        let scale = self.layout.pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
-        self.taffy
+        self.layout
+            .taffy
             .compute_layout_with_measure(
                 troot,
                 taffy::geometry::Size {
@@ -639,23 +720,24 @@ impl UiTree {
         self.release_hoist_guards();
         let (committed, commit_visited) =
             self.commit_layout(root, &dirty, scale, device_scale, Point::ZERO);
-        self.layout_visited
-            .set(self.layout_visited.get() + commit_visited);
-        self.committed_layout = self.layout_version;
-        self.last_viewport = Some(viewport);
-        self.pending_boundaries.clear();
-        self.full_layout = false;
-        self.layout_work.passes += 1;
-        self.layout_work.measured += nodes_measured;
-        self.layout_work.committed += committed;
-        self.last_stats = FrameStats {
+        self.layout
+            .visited
+            .set(self.layout.visited.get() + commit_visited);
+        self.layout.committed_version = self.layout.version;
+        self.layout.last_viewport = Some(viewport);
+        self.layout.pending_boundaries.clear();
+        self.layout.full = false;
+        self.layout.work.passes += 1;
+        self.layout.work.measured += nodes_measured;
+        self.layout.work.committed += committed;
+        self.layout.last_stats = FrameStats {
             layout_skipped: false,
             commands_drained: drained,
             nodes_measured,
             nodes_traversed: committed,
-            nodes_visited: self.layout_visited.get() - visited_before,
-            scene_ops: self.last_stats.scene_ops,
-            content_version: self.content_version,
+            nodes_visited: self.layout.visited.get() - visited_before,
+            scene_ops: self.layout.last_stats.scene_ops,
+            content_version: self.dirty.content_version,
         };
         Ok(())
     }
@@ -666,20 +748,21 @@ impl UiTree {
         measurer: &dyn TextMeasurer,
     ) -> Result<(), String> {
         self.release_replaced_hoist_guards();
-        let mut roots: Vec<_> = self.pending_boundaries.iter().copied().collect();
+        let mut roots: Vec<_> = self.layout.pending_boundaries.iter().copied().collect();
         roots.sort_unstable_by_key(|node| (node.raw().index, node.raw().generation));
         let mut measured = 0;
         let mut committed = 0;
-        let before = self.layout_visited.get();
-        let scale = self.layout_pixel_scale;
+        let before = self.layout.visited.get();
+        let scale = self.layout.pixel_scale;
         let device_scale = scale.unwrap_or(1.0);
         let roots_count = roots.len();
         for root in roots {
-            let node = self.tmap[&root.raw()];
+            let node = self.layout.tmap[&root.raw()];
             let rect = self
                 .rect(root)
                 .expect("layout boundaries have committed bounds");
             let position = self
+                .layout
                 .taffy
                 .layout(node)
                 .map_err(|error| error.to_string())?
@@ -690,8 +773,9 @@ impl UiTree {
             );
             let mut dirty = self.collect_dirty_layout(root);
             self.sync_layout_styles(&dirty)?;
-            dirty.extend(self.laid_ahead.iter().copied());
-            self.taffy
+            dirty.extend(self.layout.laid_ahead.iter().copied());
+            self.layout
+                .taffy
                 .compute_contained_layout_with_measure(
                     node,
                     leaf_measure(measurer, scale, &mut measured),
@@ -699,35 +783,35 @@ impl UiTree {
                 .map_err(|error| error.to_string())?;
             let (count, visited) = self.commit_layout(root, &dirty, scale, device_scale, origin);
             committed += count;
-            self.layout_visited.set(self.layout_visited.get() + visited);
+            self.layout.visited.set(self.layout.visited.get() + visited);
         }
-        self.layout_work.passes += roots_count;
-        self.layout_work.measured += measured;
-        self.layout_work.committed += committed;
-        self.pending_boundaries.clear();
-        self.laid_ahead.clear();
-        self.committed_layout = self.layout_version;
-        self.last_viewport = Some(viewport);
-        self.last_stats = FrameStats {
+        self.layout.work.passes += roots_count;
+        self.layout.work.measured += measured;
+        self.layout.work.committed += committed;
+        self.layout.pending_boundaries.clear();
+        self.layout.laid_ahead.clear();
+        self.layout.committed_version = self.layout.version;
+        self.layout.last_viewport = Some(viewport);
+        self.layout.last_stats = FrameStats {
             layout_skipped: false,
             commands_drained: 0,
             nodes_measured: measured,
             nodes_traversed: committed,
-            nodes_visited: self.layout_visited.get() - before,
-            scene_ops: self.last_stats.scene_ops,
-            content_version: self.content_version,
+            nodes_visited: self.layout.visited.get() - before,
+            scene_ops: self.layout.last_stats.scene_ops,
+            content_version: self.dirty.content_version,
         };
         Ok(())
     }
 
     pub fn dispose_regions(&mut self) {
-        self.regions.clear();
-        self.region_layouts.clear();
-        self.pending_region_layouts.clear();
+        self.layout.regions.clear();
+        self.layout.region_layouts.clear();
+        self.layout.pending_region_layouts.clear();
     }
 
     pub fn layout_work(&self) -> crate::incremental::LayoutWork {
-        self.layout_work
+        self.layout.work
     }
 
     pub fn install_region(
@@ -735,25 +819,25 @@ impl UiTree {
         node: NodeId,
         mut region: Box<dyn crate::region::MountedRegion>,
     ) {
-        if self.regions.remove(&node).is_some() {
+        if self.layout.regions.remove(&node).is_some() {
             let children = self.content_children(node);
             self.remove_children_batch(node, &children);
         }
         if let Err(error) = region.update(self) {
-            self.region_errors.push(error);
+            self.layout.region_errors.push(error);
         }
         if region.needs_layout() {
-            self.region_layouts.insert(node);
-            self.pending_region_layouts.insert(node);
+            self.layout.region_layouts.insert(node);
+            self.layout.pending_region_layouts.insert(node);
         }
-        self.regions.insert(node, region);
+        self.layout.regions.insert(node, region);
     }
 
     pub(super) fn invalidate_region_layout(&mut self, node: NodeId) {
         let mut cursor = Some(node);
         while let Some(id) = cursor {
-            if self.region_layouts.contains(&id) {
-                self.pending_region_layouts.insert(id);
+            if self.layout.region_layouts.contains(&id) {
+                self.layout.pending_region_layouts.insert(id);
             }
             cursor = self.get(id).and_then(|record| record.parent);
         }
@@ -764,23 +848,24 @@ impl UiTree {
         viewport: Size,
         measurer: &dyn TextMeasurer,
     ) -> Result<(), String> {
-        if self.laying_regions {
+        if self.layout.laying_regions {
             return Ok(());
         }
         self.drain_commands();
-        if let Some(error) = self.region_errors.pop() {
+        if let Some(error) = self.layout.region_errors.pop() {
             return Err(error);
         }
-        if self.region_viewport != Some(viewport) {
-            self.pending_region_layouts
-                .extend(self.region_layouts.iter().copied());
-            self.region_viewport = Some(viewport);
+        if self.layout.region_viewport != Some(viewport) {
+            self.layout
+                .pending_region_layouts
+                .extend(self.layout.region_layouts.iter().copied());
+            self.layout.region_viewport = Some(viewport);
         }
-        self.laying_regions = true;
+        self.layout.laying_regions = true;
         let mut processed = HashSet::new();
         let result = (|| {
             loop {
-                let mut nodes: Vec<_> = std::mem::take(&mut self.pending_region_layouts)
+                let mut nodes: Vec<_> = std::mem::take(&mut self.layout.pending_region_layouts)
                     .into_iter()
                     .filter(|node| !processed.contains(node))
                     .collect();
@@ -790,11 +875,11 @@ impl UiTree {
                 nodes.sort_unstable_by_key(|node| (node.raw().index, node.raw().generation));
                 for node in nodes {
                     processed.insert(node);
-                    if let Some(mut region) = self.regions.remove(&node) {
-                        self.layout_work.regions += 1;
+                    if let Some(mut region) = self.layout.regions.remove(&node) {
+                        self.layout.work.regions += 1;
                         let result = region.layout(self, viewport, measurer);
                         if self.get(node).is_some() {
-                            self.regions.insert(node, region);
+                            self.layout.regions.insert(node, region);
                         }
                         result?;
                     }
@@ -802,7 +887,7 @@ impl UiTree {
             }
             Ok(())
         })();
-        self.laying_regions = false;
+        self.layout.laying_regions = false;
         result
     }
 }

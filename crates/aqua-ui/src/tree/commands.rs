@@ -1,8 +1,8 @@
 use std::cell::RefCell;
-use std::hash::Hash;
+use std::collections::HashMap;
 use std::rc::Rc;
 
-use aqua_core::{NodeId, Point};
+use aqua_core::{NodeId, Point, PointerButton, PointerEvent, RawId};
 use aqua_text::StyledSpan;
 
 use super::{interaction, NodeKind, NodeSpec, TextInlineGlyph, TextInlinePaint, UiTree};
@@ -247,11 +247,21 @@ impl CommandSink {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct CommandState {
+    pub(super) sink: CommandSink,
+    pub(super) actions: HashMap<RawId, Vec<(ActionKind, ActionCallback)>>,
+    pub(super) bound_actions: HashMap<RawId, Vec<ActionKind>>,
+    pub(super) press_captures: HashMap<u64, NodeId>,
+    pub(crate) press_sources: HashMap<u64, (PointerEvent, PointerButton)>,
+}
+
 impl UiTree {
     /// Move keyboard focus (validates liveness + focusability). Fires
     /// [`ActionKind::FocusChanged`] on both ends when the focus changes.
     pub fn cancel_blocked_presses(&mut self, allowed: impl Fn(&Self, NodeId) -> bool) {
         let blocked: Vec<_> = self
+            .commands
             .press_captures
             .iter()
             .filter(|(_, node)| {
@@ -260,7 +270,7 @@ impl UiTree {
             .map(|(contact, _)| *contact)
             .collect();
         for contact in blocked {
-            self.press_sources.remove(&contact);
+            self.commands.press_sources.remove(&contact);
             self.take_press(contact);
         }
     }
@@ -277,13 +287,13 @@ impl UiTree {
         if !self.nodes.contains(node.raw()) {
             return false;
         }
-        if let Some(bound) = self.bound_actions.get_mut(&node.raw()) {
+        if let Some(bound) = self.commands.bound_actions.get_mut(&node.raw()) {
             bound.retain(|existing| *existing != kind);
             if bound.is_empty() {
-                self.bound_actions.remove(&node.raw());
+                self.commands.bound_actions.remove(&node.raw());
             }
         }
-        let entries = self.actions.entry(node.raw()).or_default();
+        let entries = self.commands.actions.entry(node.raw()).or_default();
         if let Some((_, existing)) = entries.iter_mut().find(|(k, _)| *k == kind) {
             *existing = cb;
         } else {
@@ -300,7 +310,7 @@ impl UiTree {
     ) {
         if self.set_action_callback(node, kind, callback) {
             self.invalidate_bindings(node);
-            let bound = self.bound_actions.entry(node.raw()).or_default();
+            let bound = self.commands.bound_actions.entry(node.raw()).or_default();
             if !bound.contains(&kind) {
                 bound.push(kind);
             }
@@ -308,7 +318,7 @@ impl UiTree {
     }
 
     pub(crate) fn retain_bound_actions(&mut self, node: NodeId, kinds: &[ActionKind]) {
-        let Some(bound) = self.bound_actions.get_mut(&node.raw()) else {
+        let Some(bound) = self.commands.bound_actions.get_mut(&node.raw()) else {
             return;
         };
         let mut stale: Vec<ActionKind> = Vec::new();
@@ -321,14 +331,14 @@ impl UiTree {
             }
         });
         if bound.is_empty() {
-            self.bound_actions.remove(&node.raw());
+            self.commands.bound_actions.remove(&node.raw());
         }
         if !stale.is_empty()
-            && let Some(entries) = self.actions.get_mut(&node.raw())
+            && let Some(entries) = self.commands.actions.get_mut(&node.raw())
         {
             entries.retain(|(kind, _)| !stale.contains(kind));
             if entries.is_empty() {
-                self.actions.remove(&node.raw());
+                self.commands.actions.remove(&node.raw());
             }
         }
     }
@@ -337,7 +347,7 @@ impl UiTree {
     /// Callbacks run during dispatch and cannot reenter the tree; hosts route
     /// follow-up mutations back through [`UiTree::push_command`].
     pub fn fire_action(&self, event: ActionEvent) {
-        if let Some(entries) = self.actions.get(&event.node.raw())
+        if let Some(entries) = self.commands.actions.get(&event.node.raw())
             && let Some((_, cb)) = entries.iter().find(|(kind, _)| *kind == event.kind)
         {
             cb(event);
@@ -347,7 +357,8 @@ impl UiTree {
     /// Whether `(node, kind)` has a registered callback.
     #[must_use]
     pub fn has_action(&self, node: NodeId, kind: ActionKind) -> bool {
-        self.actions
+        self.commands
+            .actions
             .get(&node.raw())
             .is_some_and(|entries| entries.iter().any(|(k, _)| *k == kind))
     }
@@ -355,7 +366,7 @@ impl UiTree {
     /// Arm a press capture: `contact` will activate `node` if released
     /// inside its bounds. Replaces any previous arm for the contact.
     pub fn arm_press(&mut self, contact: u64, node: NodeId) {
-        if let Some(previous) = self.press_captures.insert(contact, node) {
+        if let Some(previous) = self.commands.press_captures.insert(contact, node) {
             self.queue_interaction_event(previous, interaction::InteractionEvent::Press(false));
         }
         self.queue_interaction_event(node, interaction::InteractionEvent::Press(true));
@@ -363,7 +374,7 @@ impl UiTree {
 
     /// Consume and return the armed node for `contact`, if any.
     pub fn take_press(&mut self, contact: u64) -> Option<NodeId> {
-        let node = self.press_captures.remove(&contact);
+        let node = self.commands.press_captures.remove(&contact);
         if let Some(node) = node {
             self.queue_interaction_event(node, interaction::InteractionEvent::Press(false));
         }
@@ -372,19 +383,25 @@ impl UiTree {
 
     /// Clear all armed presses (window focus loss).
     pub fn clear_presses(&mut self) {
-        for node in self.press_captures.values().copied().collect::<Vec<_>>() {
+        for node in self
+            .commands
+            .press_captures
+            .values()
+            .copied()
+            .collect::<Vec<_>>()
+        {
             self.queue_interaction_event(node, interaction::InteractionEvent::Press(false));
         }
-        self.press_captures.clear();
-        self.press_sources.clear();
-        self.pending_keyboard_activation = None;
+        self.commands.press_captures.clear();
+        self.commands.press_sources.clear();
+        self.semantics.pending_keyboard_activation = None;
     }
 
     /// Enqueue a binding command; applied at the next layout boundary.
     /// Safe to call during event dispatch: commands queue, they never apply
     /// reentrantly.
     pub fn push_command(&mut self, cmd: UiCommand) {
-        self.sink.push(cmd);
+        self.commands.sink.push(cmd);
     }
 
     /// Cloneable queue handle for reactive effects and host bindings.
@@ -393,37 +410,37 @@ impl UiTree {
     /// captured, so effects cannot reenter the tree during dispatch.
     #[must_use]
     pub fn command_sink(&self) -> CommandSink {
-        self.sink.clone()
+        self.commands.sink.clone()
     }
 
     /// Pending command count (diagnostics: bindings must not grow this
     /// without bound between frames).
     #[must_use]
     pub fn pending_commands(&self) -> usize {
-        self.sink.len()
+        self.commands.sink.len()
     }
 
     pub fn drain_commands(&mut self) -> usize {
-        let mut queue = self.sink.take_batch();
+        let mut queue = self.commands.sink.take_batch();
         let mut count = 0;
         while !queue.is_empty() {
             count += queue.len();
             for cmd in queue {
                 match cmd.into_command() {
                     UiCommand::RefreshRegion { node, cause } => {
-                        let _cause = self.update_log.enter(cause);
-                        if let Some(mut region) = self.regions.remove(&node) {
+                        let _cause = self.dirty.update_log.enter(cause);
+                        if let Some(mut region) = self.layout.regions.remove(&node) {
                             if let Err(error) = region.update(self) {
-                                self.region_errors.push(error);
+                                self.layout.region_errors.push(error);
                             }
                             if self.get(node).is_some() {
                                 if region.needs_layout() {
-                                    self.region_layouts.insert(node);
-                                    self.pending_region_layouts.insert(node);
+                                    self.layout.region_layouts.insert(node);
+                                    self.layout.pending_region_layouts.insert(node);
                                 } else {
-                                    self.region_layouts.remove(&node);
+                                    self.layout.region_layouts.remove(&node);
                                 }
-                                self.regions.insert(node, region);
+                                self.layout.regions.insert(node, region);
                             }
                         }
                     }
@@ -487,7 +504,7 @@ impl UiTree {
                             && text.external_text_input
                         {
                             text.follow_text_caret = true;
-                            self.follow_caret_queue.push(node);
+                            self.text.follow_caret_queue.push(node);
                         }
                     }
                     UiCommand::SetTextPresentation {
@@ -540,7 +557,7 @@ impl UiTree {
                     }
                 }
             }
-            queue = self.sink.take_batch();
+            queue = self.commands.sink.take_batch();
         }
         count
     }

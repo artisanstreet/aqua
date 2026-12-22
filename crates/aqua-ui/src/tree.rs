@@ -48,21 +48,24 @@ mod timeline;
 mod topology;
 mod update;
 
-use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use aqua_core::{Arena, NodeId, Oklch, Point, RawId, Rect, Size};
-use taffy::TaffyTree;
+use aqua_core::{Arena, NodeId, Oklch, Point, Rect};
 
 use crate::style::{LayoutStyle, Paint};
-use canvas::{DeferredCanvasAction, RegisteredCanvasPainter};
+use canvas::CanvasState;
+use commands::CommandState;
 use content::set_fill_slot;
-use scene::{PointerHit, ScrollSlot};
-use semantics::ModalScope;
-use timeline::TimelineRun;
-use topology::KeySlot;
+use dirty::DirtyState;
+use layout::LayoutState;
+use observe::ObserveState;
+use scene::SceneState;
+use semantics::SemanticsState;
+use text::TextState;
+use timeline::TimelineState;
+use topology::TopologyState;
 
 pub use canvas::{CanvasPaintCallback, CanvasPaintContext, ContextCanvasPaintCallback};
 pub use commands::{
@@ -185,47 +188,19 @@ pub struct TreeFootprint {
 }
 
 pub struct UiTree {
-    last_hit: std::cell::Cell<Option<PointerHit>>,
-    motion_presentation: MotionPresentation,
-    timelines: HashMap<NodeId, TimelineRun>,
-    timeline_clock: f64,
-    timelines_reduced: bool,
-    text_scale: f32,
-    pub(crate) shaping_profile: Option<crate::layout::ProfiledMeasurer>,
-    pub(crate) fill_owner: Rc<()>,
-    fill_changes: Vec<aqua_core::FillPatch>,
-    srgba_changes: aqua_core::SrgbaFillBatch,
-    fill_base: u64,
-    non_fill_version: u64,
+    nodes: Arena<NodeRecord>,
+    root: Option<NodeId>,
+    canvas: CanvasState,
+    pub(crate) commands: CommandState,
+    pub(crate) dirty: DirtyState,
+    layout: LayoutState,
+    observe: ObserveState,
+    scene: SceneState,
+    pub(crate) semantics: SemanticsState,
+    pub(crate) text: TextState,
+    timeline: TimelineState,
+    topology: TopologyState,
     interaction: interaction::InteractionStore,
-    editing: aqua_core::EditingConventions,
-    encoded_paint: bool,
-    portal_roots: std::collections::HashSet<NodeId>,
-    portal_order: Vec<NodeId>,
-    follow_caret_queue: Vec<NodeId>,
-    exiting: std::collections::HashSet<NodeId>,
-    access_hidden: std::collections::HashSet<NodeId>,
-    modal_scopes: Vec<ModalScope>,
-    link_focus: Option<(NodeId, usize)>,
-    motion_groups: HashMap<NodeId, MotionGroups>,
-    hoist_guards: Vec<(taffy::NodeId, taffy::NodeId)>,
-    motion_declared: bool,
-    paint_changes: HashSet<NodeId, aqua_core::hash::FastBuild>,
-    paint_coverage: crate::incremental::PaintCoverage,
-    own_paint_changes: HashSet<NodeId, aqua_core::hash::FastBuild>,
-    update_log: crate::program::UpdateLog,
-    regions: crate::region::Regions,
-    region_errors: Vec<String>,
-    laying_regions: bool,
-    region_layouts: HashSet<NodeId>,
-    pending_region_layouts: HashSet<NodeId>,
-    region_viewport: Option<Size>,
-    text_index: crate::incremental::TextIndex,
-    layout_boundaries: HashSet<NodeId>,
-    pending_boundaries: HashSet<NodeId>,
-    full_layout: bool,
-    layout_work: crate::incremental::LayoutWork,
-    emission_contexts: RefCell<Vec<Option<crate::incremental::CachedEmissionContext>>>,
     pub(crate) control_theme: crate::theme::ControlTheme,
     pub(crate) control_skins: HashMap<NodeId, crate::theme::Skin>,
     pub(crate) control_router: crate::controls::ControlRouter,
@@ -235,64 +210,6 @@ pub struct UiTree {
     pub(crate) scroll_physics: crate::scroll_gesture::ScrollPhysics,
     pub(crate) overscroll: Vec<(NodeId, Point)>,
     pub(crate) input: crate::input::InputRouter,
-    nodes: Arena<NodeRecord>,
-    root: Option<NodeId>,
-    taffy: TaffyTree<LeafCtx>,
-    layout_pixel_scale: Option<f32>,
-    layout_styles_dirty: bool,
-    key_index: RefCell<Option<HashMap<KeyHash, KeySlot>>>,
-    structure_epoch: u64,
-    tmap: aqua_core::hash::FastMap<RawId, taffy::NodeId>,
-    /// Scroll content extents per scroll node.
-    content: HashMap<RawId, Size>,
-    /// Currently focused node.
-    focused: Option<NodeId>,
-    hidden_focus: Option<NodeId>,
-    pub(crate) focus_generation: u64,
-    pub(crate) pending_keyboard_activation: Option<(NodeId, u64)>,
-    /// Pending binding commands, drained before layout. Shared cloneably
-    /// with reactive effects via [`UiTree::command_sink`].
-    sink: CommandSink,
-    /// Registered canvas painters by painter id.
-    painters: HashMap<u64, RegisteredCanvasPainter>,
-    deferred_canvas_actions: RefCell<Vec<DeferredCanvasAction>>,
-    prepaints: HashMap<RawId, PrepaintCallback>,
-    observers: HashMap<RawId, ObserveCallback>,
-    observer_order: RefCell<Option<(u64, Vec<NodeId>)>>,
-    observed_version: std::cell::Cell<Option<u64>>,
-    /// Next canvas painter id.
-    next_painter: u64,
-    /// Action callbacks indexed by owner node.
-    actions: HashMap<RawId, Vec<(ActionKind, ActionCallback)>>,
-    bound_actions: HashMap<RawId, Vec<ActionKind>>,
-    /// Armed press per pointer contact: contact id → activatable node.
-    /// Set on primary down, consumed on up/cancel. Cleared when the node is
-    /// removed or the window loses focus, so a stale arm can never fire.
-    press_captures: HashMap<u64, NodeId>,
-    pub(crate) press_sources: HashMap<u64, (aqua_core::PointerEvent, aqua_core::PointerButton)>,
-    /// Bumped by every layout-invalidating mutation. `compute_layout` runs
-    /// Taffy only when this differs from `committed_layout` or the viewport
-    /// changed; genuine ancestor/sibling invalidation propagates through
-    /// `mark_layout_dirty`, so a local paint change never re-runs layout.
-    layout_version: u64,
-    /// Layout version covered by the last committed rect set.
-    committed_layout: u64,
-    /// Bumped by every paint- or layout-affecting mutation. Hosts gate
-    /// scene re-emission on this (no per-frame whole-tree walks).
-    content_version: u64,
-    semantics_version: u64,
-    described_by: HashMap<NodeId, Vec<NodeId>>,
-    scroll_patches: u64,
-    scroll_state: RefCell<HashMap<RawId, ScrollSlot>>,
-    scroll_active: RefCell<Vec<RawId>>,
-    emit_generation: std::cell::Cell<u64>,
-    /// Viewport covered by the last committed rect set.
-    last_viewport: Option<Size>,
-    /// Statistics for the last layout + emit (dirty-tracking evidence).
-    last_stats: FrameStats,
-    visited: std::cell::Cell<usize>,
-    layout_visited: std::cell::Cell<usize>,
-    laid_ahead: HashSet<RawId>,
 }
 
 impl Default for UiTree {
@@ -305,47 +222,19 @@ impl UiTree {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            nodes: Arena::new(),
+            root: None,
+            canvas: CanvasState::default(),
+            commands: CommandState::default(),
+            dirty: DirtyState::default(),
+            layout: LayoutState::default(),
+            observe: ObserveState::default(),
+            scene: SceneState::default(),
+            semantics: SemanticsState::default(),
+            text: TextState::default(),
+            timeline: TimelineState::default(),
+            topology: TopologyState::default(),
             interaction: interaction::InteractionStore::default(),
-            editing: aqua_core::EditingConventions::Pc,
-            fill_owner: Rc::new(()),
-            fill_changes: Vec::new(),
-            srgba_changes: aqua_core::SrgbaFillBatch::default(),
-            fill_base: 0,
-            non_fill_version: 0,
-            encoded_paint: false,
-            last_hit: std::cell::Cell::default(),
-            motion_presentation: MotionPresentation::default(),
-            portal_roots: std::collections::HashSet::new(),
-            follow_caret_queue: Vec::new(),
-            portal_order: Vec::new(),
-            exiting: std::collections::HashSet::new(),
-            access_hidden: std::collections::HashSet::new(),
-            modal_scopes: Vec::new(),
-            link_focus: None,
-            motion_groups: HashMap::new(),
-            hoist_guards: Vec::new(),
-            motion_declared: false,
-            timelines: HashMap::new(),
-            timeline_clock: 0.0,
-            timelines_reduced: false,
-            text_scale: 1.0,
-            shaping_profile: None,
-            paint_changes: HashSet::default(),
-            paint_coverage: crate::incremental::PaintCoverage::Sparse,
-            own_paint_changes: HashSet::default(),
-            update_log: crate::program::UpdateLog::default(),
-            regions: HashMap::new(),
-            region_errors: Vec::new(),
-            laying_regions: false,
-            region_layouts: HashSet::new(),
-            pending_region_layouts: HashSet::new(),
-            region_viewport: None,
-            text_index: crate::incremental::TextIndex::default(),
-            layout_boundaries: HashSet::new(),
-            pending_boundaries: HashSet::new(),
-            full_layout: true,
-            layout_work: crate::incremental::LayoutWork::default(),
-            emission_contexts: RefCell::new(Vec::new()),
             control_theme: crate::theme::ControlTheme::default(),
             control_skins: HashMap::default(),
             control_router: crate::controls::ControlRouter::default(),
@@ -355,50 +244,11 @@ impl UiTree {
             scroll_physics: crate::scroll_gesture::ScrollPhysics::default(),
             overscroll: Vec::new(),
             input: crate::input::InputRouter::default(),
-            nodes: Arena::new(),
-            root: None,
-            taffy: TaffyTree::new(),
-            layout_pixel_scale: None,
-            layout_styles_dirty: false,
-            key_index: RefCell::new(None),
-            structure_epoch: 0,
-            tmap: Default::default(),
-            content: HashMap::new(),
-            focused: None,
-            hidden_focus: None,
-            focus_generation: 0,
-            pending_keyboard_activation: None,
-            sink: CommandSink::new(),
-            painters: HashMap::new(),
-            deferred_canvas_actions: RefCell::new(Vec::new()),
-            prepaints: HashMap::new(),
-            observers: HashMap::new(),
-            observer_order: RefCell::new(None),
-            observed_version: std::cell::Cell::new(None),
-            next_painter: 1,
-            actions: HashMap::new(),
-            bound_actions: HashMap::new(),
-            press_captures: HashMap::new(),
-            press_sources: HashMap::new(),
-            layout_version: 0,
-            committed_layout: 0,
-            content_version: 0,
-            semantics_version: 0,
-            described_by: HashMap::new(),
-            scroll_patches: 0,
-            scroll_state: RefCell::new(HashMap::new()),
-            scroll_active: RefCell::new(Vec::new()),
-            emit_generation: std::cell::Cell::new(0),
-            last_viewport: None,
-            last_stats: FrameStats::default(),
-            visited: std::cell::Cell::new(0),
-            layout_visited: std::cell::Cell::new(0),
-            laid_ahead: HashSet::new(),
         }
     }
 
     pub fn take_visited(&self) -> usize {
-        self.visited.replace(0)
+        self.topology.visited.replace(0)
     }
 
     /// Tree root (`None` before mount).
@@ -423,7 +273,7 @@ impl UiTree {
             return None;
         }
         self.touch_paint(id);
-        self.text_index.candidates.insert(id);
+        self.text.index.candidates.insert(id);
         let record = self.nodes.get_mut(id.raw())?;
         record.plain_bindings = false;
         Some(record)
@@ -453,10 +303,10 @@ impl UiTree {
             nodes: self.nodes.len(),
             arena_slots: self.nodes.capacity_slots(),
             arena_slot_bytes: std::mem::size_of::<NodeRecord>(),
-            taffy_nodes: self.taffy.total_node_count(),
-            layout_slots: self.tmap.capacity() + self.content.capacity(),
+            taffy_nodes: self.layout.taffy.total_node_count(),
+            layout_slots: self.layout.tmap.capacity() + self.layout.content.capacity(),
             interaction_entries: self.interaction.entry_capacity(),
-            canvas_painters: self.painters.len(),
+            canvas_painters: self.canvas.painters.len(),
         }
     }
 
@@ -476,7 +326,9 @@ impl UiTree {
                 stack.extend(rec.children.iter().rev().copied());
             }
         }
-        self.visited.set(self.visited.get() + out.len());
+        self.topology
+            .visited
+            .set(self.topology.visited.get() + out.len());
         out
     }
 }

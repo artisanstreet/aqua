@@ -39,7 +39,7 @@ impl UiTree {
             && record.hit_test_excluded != excluded
         {
             record.hit_test_excluded = excluded;
-            self.last_hit.take();
+            self.scene.last_hit.take();
         }
     }
 
@@ -209,9 +209,9 @@ impl UiTree {
         if let Some(rec) = self.nodes.get_mut(id.raw()) {
             if rec.key != spec.key {
                 rec.key = spec.key;
-                self.key_index.get_mut().take();
+                self.topology.key_index.get_mut().take();
             }
-            self.structure_epoch += 1;
+            self.topology.structure_epoch += 1;
             let mut next = spec.control;
             if let (Some(next), Some(previous)) = (&mut next, &rec.control) {
                 next.preserve(previous);
@@ -237,10 +237,10 @@ impl UiTree {
 
     pub fn set_paint(&mut self, id: NodeId, paint: Paint) -> bool {
         let Some(timeline) = paint.timeline.clone() else {
-            self.timelines.remove(&id);
+            self.timeline.runs.remove(&id);
             return self.write_paint(id, paint);
         };
-        match self.timelines.get_mut(&id) {
+        match self.timeline.runs.get_mut(&id) {
             Some(run) if run.timeline == timeline => {
                 if run.rest == paint {
                     return false;
@@ -248,7 +248,7 @@ impl UiTree {
                 run.rest = paint;
             }
             _ => {
-                self.timelines.insert(
+                self.timeline.runs.insert(
                     id,
                     TimelineRun {
                         timeline,
@@ -264,7 +264,7 @@ impl UiTree {
     }
 
     pub(super) fn write_paint(&mut self, id: NodeId, paint: Paint) -> bool {
-        self.motion_declared |= paint.motion.is_some();
+        self.timeline.motion_declared |= paint.motion.is_some();
         let Some(rec) = self.nodes.get_mut(id.raw()) else {
             return false;
         };
@@ -275,7 +275,7 @@ impl UiTree {
         if *current == paint {
             return false;
         }
-        let own_only = self.paint_coverage == crate::incremental::PaintCoverage::Sparse && {
+        let own_only = self.dirty.paint_coverage == crate::incremental::PaintCoverage::Sparse && {
             let mut normalized = current.as_ref().clone();
             normalized.opacity = paint.opacity;
             normalized.fill = paint.fill;
@@ -293,7 +293,7 @@ impl UiTree {
             })
         };
         let layout_changed =
-            self.layout_pixel_scale.is_some() && border(&current) != border(&paint);
+            self.layout.pixel_scale.is_some() && border(&current) != border(&paint);
         match &mut rec.kind {
             NodeKind::Box(b) => b.set_paint(paint),
             _ => {
@@ -315,12 +315,15 @@ impl UiTree {
         if matches!(change, FillMutation::Unchanged) {
             return false;
         }
-        self.content_version += 1;
-        record.paint_rev = self.content_version;
+        self.dirty.content_version += 1;
+        record.paint_rev = self.dirty.content_version;
         record.dirty_paint = true;
         match (change, fill) {
-            (FillMutation::Plain, Some(fill)) if self.non_fill_version <= self.fill_base => {
-                self.fill_changes
+            (FillMutation::Plain, Some(fill))
+                if self.dirty.non_fill_version <= self.dirty.fill_base =>
+            {
+                self.dirty
+                    .fill_changes
                     .push(aqua_core::FillPatch { node: id, fill });
             }
             (FillMutation::Plain, _) => {}
@@ -330,7 +333,7 @@ impl UiTree {
     }
 
     pub(crate) fn set_fills(&mut self, nodes: &[NodeId], colors: &[Oklch]) {
-        let revision = self.content_version + 1;
+        let revision = self.dirty.content_version + 1;
         let mut changed = false;
         let mut other = false;
         for (&id, &fill) in nodes.iter().zip(colors) {
@@ -345,8 +348,9 @@ impl UiTree {
             record.paint_rev = revision;
             record.dirty_paint = true;
             match change {
-                FillMutation::Plain if self.non_fill_version <= self.fill_base => {
-                    self.fill_changes
+                FillMutation::Plain if self.dirty.non_fill_version <= self.dirty.fill_base => {
+                    self.dirty
+                        .fill_changes
                         .push(aqua_core::FillPatch { node: id, fill });
                 }
                 FillMutation::Plain => {}
@@ -354,7 +358,7 @@ impl UiTree {
             }
         }
         if changed {
-            self.content_version = revision;
+            self.dirty.content_version = revision;
             if other {
                 self.invalidate_fill_changes();
             }
@@ -362,7 +366,7 @@ impl UiTree {
     }
 
     pub(crate) fn set_srgba_fills(&mut self, nodes: &[NodeId], colors: &[aqua_core::Srgba8]) {
-        let revision = self.content_version + 1;
+        let revision = self.dirty.content_version + 1;
         let mut changed = false;
         let mut other = false;
         for (&id, &fill) in nodes.iter().zip(colors) {
@@ -386,8 +390,9 @@ impl UiTree {
             record.paint_rev = revision;
             record.dirty_paint = true;
             if plain {
-                if self.non_fill_version <= self.fill_base {
-                    self.srgba_changes
+                if self.dirty.non_fill_version <= self.dirty.fill_base {
+                    self.dirty
+                        .srgba_changes
                         .push(aqua_core::SrgbaFillPatch { node: id, fill });
                 }
             } else {
@@ -395,7 +400,7 @@ impl UiTree {
             }
         }
         if changed {
-            self.content_version = revision;
+            self.dirty.content_version = revision;
             if other {
                 self.invalidate_fill_changes();
             }
@@ -434,7 +439,7 @@ impl UiTree {
     }
 
     pub fn set_style(&mut self, id: NodeId, style: LayoutStyle) -> bool {
-        let Some(&t) = self.tmap.get(&id.raw()) else {
+        let Some(&t) = self.layout.tmap.get(&id.raw()) else {
             return false;
         };
         if self
@@ -444,10 +449,11 @@ impl UiTree {
         {
             return true;
         }
-        if self.layout_boundaries.contains(&id) {
-            self.full_layout = true;
+        if self.layout.boundaries.contains(&id) {
+            self.layout.full = true;
         }
-        self.taffy
+        self.layout
+            .taffy
             .set_style(t, crate::style::to_taffy(&style))
             .expect("taffy set_style");
         if let Some(rec) = self.nodes.get_mut(id.raw()) {
@@ -463,7 +469,7 @@ impl UiTree {
     /// text; layout invalidates because metrics may change.
     pub fn set_text(&mut self, id: NodeId, text: impl Into<String>) -> bool {
         let text = text.into();
-        let Some(&t) = self.tmap.get(&id.raw()) else {
+        let Some(&t) = self.layout.tmap.get(&id.raw()) else {
             return false;
         };
         let should_update = match self.nodes.get(id.raw()) {
@@ -476,7 +482,7 @@ impl UiTree {
         if !should_update {
             return true;
         }
-        let text_scale = self.text_scale;
+        let text_scale = self.text.scale;
         let (display, font_size, text_style, spans, multiline) = {
             let Some(rec) = self.nodes.get_mut(id.raw()) else {
                 return false;
@@ -494,7 +500,7 @@ impl UiTree {
                 tc.multiline(),
             )
         };
-        if let Some(ctx) = self.taffy.get_node_context_mut(t) {
+        if let Some(ctx) = self.layout.taffy.get_node_context_mut(t) {
             ctx.text = Some(Box::new(LeafText {
                 text: display,
                 font_size,
@@ -582,7 +588,7 @@ impl UiTree {
         id: NodeId,
         edit: impl FnOnce(&mut TextEditor) -> R,
     ) -> Option<R> {
-        let conventions = self.editing;
+        let conventions = self.text.editing;
         let (result, content_changed) = {
             let record = self.nodes.get_mut(id.raw())?;
             let NodeKind::Text(text) = &mut record.kind else {
@@ -635,8 +641,8 @@ impl UiTree {
         {
             return false;
         }
-        let before = self.content_version;
+        let before = self.dirty.content_version;
         self.apply_bound_color(node, color);
-        self.content_version != before
+        self.dirty.content_version != before
     }
 }

@@ -1,9 +1,10 @@
-use aqua_core::{NodeId, Size};
+use aqua_core::{EditingConventions, NodeId, Size};
 use aqua_text::{StyledSpan, TextStyle};
 use taffy::{AvailableSpace, LayoutInput};
 
 use super::{NodeKind, UiTree};
-use crate::layout::TextMeasurer;
+use crate::incremental::TextIndex;
+use crate::layout::{ProfiledMeasurer, TextMeasurer};
 
 /// Per-leaf Taffy context. Text leaves carry measurable content; every other
 /// leaf measures from style/availability.
@@ -224,35 +225,56 @@ fn measure_leaf(
     }
 }
 
+pub(crate) struct TextState {
+    pub(super) scale: f32,
+    pub(super) editing: EditingConventions,
+    pub(super) index: TextIndex,
+    pub(crate) shaping_profile: Option<ProfiledMeasurer>,
+    pub(super) follow_caret_queue: Vec<NodeId>,
+}
+
+impl Default for TextState {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            editing: EditingConventions::Pc,
+            index: TextIndex::default(),
+            shaping_profile: None,
+            follow_caret_queue: Vec::new(),
+        }
+    }
+}
+
 impl UiTree {
     #[must_use]
     pub fn editing_conventions(&self) -> aqua_core::EditingConventions {
-        self.editing
+        self.text.editing
     }
 
     pub fn set_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
-        self.editing = conventions;
+        self.text.editing = conventions;
     }
 
     pub fn take_follow_caret_nodes(&mut self) -> Vec<NodeId> {
-        std::mem::take(&mut self.follow_caret_queue)
+        std::mem::take(&mut self.text.follow_caret_queue)
     }
 
     pub fn requeue_follow_caret(&mut self, node: NodeId) {
-        self.follow_caret_queue.push(node);
+        self.text.follow_caret_queue.push(node);
     }
 
     pub(crate) fn text_viewport(&self, id: NodeId) -> Option<Size> {
         let bounds = self.rect(id)?;
-        let node = self.tmap.get(&id.raw())?;
+        let node = self.layout.tmap.get(&id.raw())?;
         let padding = self
+            .layout
             .taffy
             .layout(*node)
             .unwrap_or_else(|error| {
                 panic!("invariant: missing layout for text node {id:?}: {error}")
             })
             .padding;
-        let scale = self.layout_pixel_scale.unwrap_or(1.0);
+        let scale = self.layout.pixel_scale.unwrap_or(1.0);
         Some(Size::new(
             (bounds.w - (padding.left + padding.right) / scale).max(0.0),
             (bounds.h - (padding.top + padding.bottom) / scale).max(0.0),
@@ -261,7 +283,7 @@ impl UiTree {
 
     #[must_use]
     pub fn text_scale(&self) -> f32 {
-        self.text_scale
+        self.text.scale
     }
 
     pub fn set_text_scale(&mut self, scale: f32) -> bool {
@@ -270,10 +292,10 @@ impl UiTree {
         } else {
             1.0
         };
-        if (self.text_scale - next).abs() < f32::EPSILON {
+        if (self.text.scale - next).abs() < f32::EPSILON {
             return false;
         }
-        self.text_scale = next;
+        self.text.scale = next;
         let text_nodes: Vec<NodeId> = self
             .nodes
             .iter()
@@ -293,7 +315,7 @@ impl UiTree {
     /// Re-sync a text node's measure context from its display text and mark
     /// layout dirty. No-op for unknown/non-text nodes.
     pub fn sync_text_leaf(&mut self, id: NodeId) -> bool {
-        let Some(&t) = self.tmap.get(&id.raw()) else {
+        let Some(&t) = self.layout.tmap.get(&id.raw()) else {
             return false;
         };
         let Some(rec) = self.nodes.get(id.raw()) else {
@@ -302,8 +324,8 @@ impl UiTree {
         let NodeKind::Text(ref tc) = rec.kind else {
             return false;
         };
-        let text_scale = self.text_scale;
-        if let Some(ctx) = self.taffy.get_node_context_mut(t) {
+        let text_scale = self.text.scale;
+        if let Some(ctx) = self.layout.taffy.get_node_context_mut(t) {
             ctx.text = Some(Box::new(LeafText {
                 text: tc.display_text(),
                 font_size: tc.font_size * text_scale,
@@ -318,13 +340,14 @@ impl UiTree {
     }
 
     pub fn sync_text_leaf_if_changed(&mut self, id: NodeId) -> bool {
-        let Some(&t) = self.tmap.get(&id.raw()) else {
+        let Some(&t) = self.layout.tmap.get(&id.raw()) else {
             return false;
         };
-        let text_scale = self.text_scale;
+        let text_scale = self.text.scale;
         let unchanged = match (
             self.nodes.get(id.raw()).map(|rec| &rec.kind),
-            self.taffy
+            self.layout
+                .taffy
                 .get_node_context(t)
                 .and_then(|ctx| ctx.text.as_ref()),
         ) {
@@ -344,7 +367,7 @@ impl UiTree {
     }
 
     fn refresh_text_index(&mut self) {
-        for node in std::mem::take(&mut self.text_index.candidates) {
+        for node in std::mem::take(&mut self.text.index.candidates) {
             let (viewport, selection) = match self.get(node).map(|record| &record.kind) {
                 Some(NodeKind::Text(text)) => (
                     text.viewport_scroll_max.is_some(),
@@ -352,26 +375,26 @@ impl UiTree {
                 ),
                 _ => (false, false),
             };
-            if viewport || self.text_index.viewport.contains(&node) {
-                self.text_index.revision = self.text_index.revision.wrapping_add(1);
+            if viewport || self.text.index.viewport.contains(&node) {
+                self.text.index.revision = self.text.index.revision.wrapping_add(1);
             }
             match viewport {
                 true => {
-                    self.text_index.viewport.insert(node);
+                    self.text.index.viewport.insert(node);
                 }
                 false => {
-                    self.text_index.viewport.remove(&node);
+                    self.text.index.viewport.remove(&node);
                 }
             }
-            if selection || self.text_index.selection.contains(&node) {
-                self.text_index.selection_changes.insert(node);
+            if selection || self.text.index.selection.contains(&node) {
+                self.text.index.selection_changes.insert(node);
             }
             match selection {
                 true => {
-                    self.text_index.selection.insert(node);
+                    self.text.index.selection.insert(node);
                 }
                 false => {
-                    self.text_index.selection.remove(&node);
+                    self.text.index.selection.remove(&node);
                 }
             }
         }
@@ -380,16 +403,16 @@ impl UiTree {
     pub fn viewport_cap_nodes(&mut self) -> (u64, Vec<NodeId>) {
         self.refresh_text_index();
         (
-            self.text_index.revision,
-            self.text_index.viewport.iter().copied().collect(),
+            self.text.index.revision,
+            self.text.index.viewport.iter().copied().collect(),
         )
     }
 
     pub fn selection_binding_nodes(&mut self, reset: bool) -> Vec<NodeId> {
         self.refresh_text_index();
-        let mut nodes = std::mem::take(&mut self.text_index.selection_changes);
+        let mut nodes = std::mem::take(&mut self.text.index.selection_changes);
         if reset {
-            nodes.extend(self.text_index.selection.iter().copied());
+            nodes.extend(self.text.index.selection.iter().copied());
         }
         nodes.into_iter().collect()
     }

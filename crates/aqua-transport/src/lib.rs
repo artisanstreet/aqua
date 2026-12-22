@@ -11,7 +11,6 @@ pub mod trim;
 
 pub use gpu_host::{
     Clock, GpuRenderHost, HostConfig, HostCounters, MonotonicClock, SharedClock, SurfaceKind,
-    TrimHandle,
 };
 pub use inspector::{
     stats_json, tree_json, FrameRecord, Inspector, InspectorError, InspectorServer,

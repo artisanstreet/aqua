@@ -64,7 +64,15 @@ fn a_saved_cache_loads_every_used_pipeline_before_the_first_frame() {
         0,
         "a cold start loads nothing"
     );
+    let saved = cold.pipeline_revision();
+    assert!(saved > 0, "a cold start has pipelines to save");
     let cache = cold.pipeline_cache();
+    render_all(&mut cold, &cases);
+    assert_eq!(
+        cold.pipeline_revision(),
+        saved,
+        "drawing with the same pipelines leaves nothing to save"
+    );
     assert_eq!(
         cold.pipeline_cache(),
         cache,
@@ -100,6 +108,11 @@ fn a_saved_cache_loads_every_used_pipeline_before_the_first_frame() {
             warm.pipeline_cache(),
             cache,
             "a warm start that compiled nothing keeps the saved cache"
+        );
+        assert_eq!(
+            warm.pipeline_revision(),
+            0,
+            "a warm start that compiled nothing has nothing to save"
         );
     }
     support::assert_clean(&warm);

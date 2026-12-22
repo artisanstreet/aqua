@@ -234,6 +234,12 @@ impl OffscreenBackend {
         self.gpu.renderer.close_startup();
     }
 
+    pub fn pipeline_revision(&mut self) -> u64 {
+        self.gpu.renderer.refresh_archive();
+        self.gpu.renderer.finish_archive();
+        self.gpu.renderer.pipeline_revision()
+    }
+
     pub fn pipeline_cache(&mut self) -> Vec<u8> {
         self.gpu.renderer.refresh_archive();
         self.gpu.renderer.finish_archive();

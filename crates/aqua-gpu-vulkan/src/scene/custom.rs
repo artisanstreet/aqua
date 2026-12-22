@@ -75,6 +75,10 @@ impl Custom {
         }
     }
 
+    pub fn built(&self) -> usize {
+        self.pipelines.len() + self.compute.len()
+    }
+
     pub fn available(&self) -> bool {
         aqua_shaders::find_spirv("vs_custom").is_some() || self.compiler.ready().is_some()
     }

@@ -103,6 +103,56 @@ pub struct RenderService {
     slots: Rc<RefCell<Vec<Slot>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Turn {
+    Shutdown,
+    Wait(Wake),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub struct RenderLoop {
+    shared: Arc<Shared>,
+    slots: Vec<Slot>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RenderLoop {
+    fn serving(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            slots: Vec::new(),
+        }
+    }
+
+    pub fn handle(&self) -> ServiceHandle {
+        ServiceHandle {
+            shared: self.shared.clone(),
+        }
+    }
+
+    pub fn turn(&mut self, now: WallInstant) -> Turn {
+        match apply_controls(&self.shared, &mut self.slots) {
+            true => Turn::Shutdown,
+            false => Turn::Wait(tick_slots(&mut self.slots, now)),
+        }
+    }
+
+    fn serve(mut self) {
+        crate::native::raise_thread_priority();
+        loop {
+            let now = WallInstant::now();
+            match crate::native::autorelease_scope(|| self.turn(now)) {
+                Turn::Shutdown => break,
+                Turn::Wait(Wake::OnEvent) => self.shared.signal.wait(None),
+                Turn::Wait(Wake::At(at)) if at <= now => {}
+                Turn::Wait(Wake::At(at)) => self.shared.signal.wait(Some(at - now)),
+            }
+        }
+    }
+}
+
 impl RenderService {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> std::io::Result<Self> {
@@ -110,7 +160,7 @@ impl RenderService {
         let serving = shared.clone();
         let thread = std::thread::Builder::new()
             .name("aqua-render".into())
-            .spawn(move || serve(&serving))?;
+            .spawn(move || RenderLoop::serving(serving).serve())?;
         Ok(Self {
             shared,
             thread: Some(thread),
@@ -136,7 +186,10 @@ impl RenderService {
                 slot.interval = interval;
             }
         }
-        tick_slots(&mut slots, WallInstant::now())
+        match tick_slots(&mut slots, WallInstant::now()) {
+            Wake::At(at) => Some(at),
+            Wake::OnEvent => None,
+        }
     }
 
     pub fn handle(&self) -> ServiceHandle {
@@ -171,26 +224,48 @@ enum Pending {
     At(WallInstant),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wake {
+    At(WallInstant),
+    OnEvent,
+}
+
+impl Wake {
+    fn or_sooner(self, other: Self) -> Self {
+        match (self, other) {
+            (Wake::At(left), Wake::At(right)) => Wake::At(left.min(right)),
+            (Wake::At(at), Wake::OnEvent) | (Wake::OnEvent, Wake::At(at)) => Wake::At(at),
+            (Wake::OnEvent, Wake::OnEvent) => Wake::OnEvent,
+        }
+    }
+}
+
 enum Status {
     Closed,
     Ran,
-    Waiting(Option<WallInstant>),
+    Waiting(Wake),
 }
 
+#[derive(Debug)]
 struct Deadlines {
     repaint: Option<WallInstant>,
     wake: Option<WallInstant>,
-    idle: Option<WallInstant>,
+    trim: Option<WallInstant>,
     maintenance: Option<WallInstant>,
 }
 
 impl Deadlines {
-    fn earliest(&self) -> Option<WallInstant> {
-        [self.repaint, self.wake, self.idle, self.maintenance]
+    fn wake(&self) -> Wake {
+        [self.repaint, self.wake, self.trim, self.maintenance]
             .into_iter()
             .flatten()
             .min()
+            .map_or(Wake::OnEvent, Wake::At)
     }
+}
+
+fn due(at: Option<WallInstant>, now: WallInstant) -> bool {
+    at.is_some_and(|at| at <= now)
 }
 
 struct Execution {
@@ -215,6 +290,7 @@ struct Slot {
     quiet: bool,
     not_before: Option<WallInstant>,
     presented_last: bool,
+    unshown: bool,
     paced: bool,
     seen_arrivals: u64,
     last_frame: FrameId,
@@ -266,6 +342,7 @@ impl Slot {
             quiet: false,
             not_before: None,
             presented_last: false,
+            unshown: false,
             paced: false,
             seen_arrivals: 0,
             last_frame: 0,
@@ -320,11 +397,52 @@ impl Slot {
         }
     }
 
-    fn idle_trim_deadline(&mut self, now: WallInstant) -> Option<WallInstant> {
+    fn trim_deadline(&mut self, now: WallInstant) -> Option<WallInstant> {
         match &mut self.stage {
-            Stage::Running(target) => target.idle_trim_in().map(|after| now + after),
-            _ => None,
+            Stage::Running(target) => target.trim_in().map(|after| now + after),
+            Stage::Pending(_) | Stage::Dead { .. } => None,
         }
+    }
+
+    fn trim_due(&mut self, now: WallInstant) -> bool {
+        due(self.trim_deadline(now), now)
+    }
+
+    fn trim(&mut self, now: WallInstant) {
+        let Stage::Running(target) = &mut self.stage else {
+            return;
+        };
+        let started = WallInstant::now();
+        let feedback = target.trim();
+        self.announce(feedback);
+        self.record(super::runs::RunCause {
+            trim: true,
+            ..super::runs::RunCause::default()
+        });
+        assert!(
+            !self.trim_due(now),
+            "invariant: window {} has no trim due after trimming",
+            self.id
+        );
+        if crate::mem_probe::memory_report_enabled() {
+            eprintln!(
+                "aqua-trim: window {} trim pass {:.2} ms",
+                self.id,
+                started.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    }
+
+    fn announce(&mut self, feedback: Vec<Feedback>) -> bool {
+        let mut presented = false;
+        for feedback in feedback {
+            let event = self.side.feedback(feedback);
+            presented |= matches!(event, RenderEvent::Presented(_));
+            if self.events.send(event).is_err() {
+                break;
+            }
+        }
+        presented
     }
 
     fn deadlines(&mut self, now: WallInstant, hidden: bool) -> Deadlines {
@@ -335,8 +453,8 @@ impl Slot {
                 (false, Pending::At(at)) => Some(at),
             },
             wake: self.wake_deadline(now),
-            idle: self.idle_trim_deadline(now),
-            maintenance: match &self.stage {
+            trim: self.trim_deadline(now),
+            maintenance: match &mut self.stage {
                 Stage::Running(target) => target.maintenance_in().map(|after| now + after),
                 _ => None,
             },
@@ -351,8 +469,11 @@ impl Slot {
             {
                 target.visibility(true);
                 self.hidden_seen = true;
+                if self.trim_due(now) {
+                    self.trim(now);
+                }
             }
-            return Status::Waiting(None);
+            return Status::Waiting(Wake::OnEvent);
         }
 
         let closed = drain(&mut self.commands, &mut self.inbox);
@@ -361,60 +482,68 @@ impl Slot {
         }
         let arrivals = self.stats.arrivals.load(Ordering::Acquire);
         let arrived = arrivals != self.seen_arrivals;
-        let trim = self.stats.trim.load(Ordering::Acquire);
+        let requested = self.stats.trim.swap(false, Ordering::AcqRel);
         let hidden = self.stats.hidden.load(Ordering::Acquire);
         let visibility = hidden != self.hidden_seen;
+        let uncovered = visibility && !hidden && self.unshown;
         let deadlines = self.deadlines(now, hidden);
-        let idle_due = deadlines.idle.is_some_and(|at| at <= now);
-        if idle_due {
-            self.stats.trim.store(true, Ordering::Release);
-        }
-        let trim = trim || idle_due;
-        let due = |at: Option<WallInstant>| at.is_some_and(|at| at <= now);
-        let maintenance = due(deadlines.maintenance) && self.inbox.is_empty() && !arrived;
-        let urgent = !self.inbox.is_empty()
-            || arrived
-            || trim
-            || visibility
-            || maintenance
-            || due(deadlines.repaint)
-            || due(deadlines.wake);
-        if !urgent && self.startup_step() {
-            return Status::Ran;
-        }
-        if !urgent {
-            return Status::Waiting(deadlines.earliest());
-        }
-        if let Some(not_before) = self.not_before.filter(|at| *at > now) {
-            return Status::Waiting(Some(not_before));
-        }
-        let maintained = match (&mut self.stage, maintenance) {
-            (Stage::Running(target), true) => {
-                let changed = target.maintenance();
-                if changed {
-                    target.invalidate();
-                }
-                changed
-            }
-            _ => false,
-        };
-        self.cause = super::runs::RunCause {
-            arrived,
-            forced: false,
-            trim,
-            repaint: due(deadlines.repaint) || maintained,
-            wake_due: due(deadlines.wake),
+        let maintenance = due(deadlines.maintenance, now) && self.inbox.is_empty() && !arrived;
+        let cause = super::runs::RunCause {
+            arrived: arrived || uncovered,
+            repaint: due(deadlines.repaint, now),
+            wake_due: due(deadlines.wake, now),
             inbox: !self.inbox.is_empty(),
-            feedback: false,
             visibility,
-            framed: false,
-            presented: false,
+            ..super::runs::RunCause::default()
         };
-        self.run(now, arrived, trim, due(deadlines.repaint) || maintained);
-        Status::Ran
+        let urgent = maintenance
+            || cause.arrived
+            || cause.repaint
+            || cause.wake_due
+            || cause.inbox
+            || cause.visibility;
+        let held = self.not_before.filter(|at| urgent && *at > now);
+        let ran = urgent && held.is_none();
+        if ran {
+            self.cause = cause;
+            self.cause.repaint |= maintenance && self.maintain();
+            self.run(now, cause.arrived, self.cause.repaint);
+        }
+        let trim_at = match ran {
+            true => self.trim_deadline(now),
+            false => deadlines.trim,
+        };
+        let trim = requested || due(trim_at, now);
+        if trim {
+            self.trim(now);
+        }
+        match held {
+            Some(not_before) => Status::Waiting(Wake::At(not_before)),
+            None if urgent || trim || self.startup_step() => Status::Ran,
+            None => {
+                let wake = deadlines.wake();
+                assert!(
+                    !matches!(wake, Wake::At(at) if at <= now),
+                    "invariant: window {} handles a passed deadline in the turn it passes: {deadlines:?} at {now:?}",
+                    self.id
+                );
+                Status::Waiting(wake)
+            }
+        }
     }
 
-    fn run(&mut self, started: WallInstant, arrived: bool, trim: bool, repaint: bool) {
+    fn maintain(&mut self) -> bool {
+        let Stage::Running(target) = &mut self.stage else {
+            return false;
+        };
+        let changed = target.maintenance();
+        if changed {
+            target.invalidate();
+        }
+        changed
+    }
+
+    fn run(&mut self, started: WallInstant, arrived: bool, repaint: bool) {
         crate::profile::begin_traced_frame(crate::profile::Role::Render, self.id);
         self.stats.waits.fetch_add(1, Ordering::Relaxed);
         self.stats.picked_ns.store(epoch_ns(), Ordering::Relaxed);
@@ -435,7 +564,7 @@ impl Slot {
         drain(&mut self.commands, &mut commands);
         let (mut scenes, next_frame) = self.advance(commands);
         let sized = self.side.viewport().is_some();
-        let forced = next_frame.is_none() && (arrived || trim || repaint) && sized;
+        let forced = next_frame.is_none() && (arrived || repaint) && sized;
         let frame = match (next_frame.filter(|_| sized), forced) {
             (Some(frame), _) => {
                 self.last_frame = frame;
@@ -450,12 +579,11 @@ impl Slot {
             if forced {
                 self.stats.forced.fetch_add(1, Ordering::Relaxed);
             }
-            let silent = forced && !trim && !arrived && repaint && self.quiet;
-            let execution = self.execute(frame, arrived || (forced && !trim && !silent));
+            let silent = forced && !arrived && repaint && self.quiet;
+            let execution = self.execute(frame, arrived || (forced && !silent));
             scenes += execution.scenes;
             let feedback = execution.feedback;
             let silent = silent && !execution.late_commands;
-            let maintenance = forced && trim && !execution.late_commands;
             let presented = feedback
                 .iter()
                 .any(|item| matches!(item, Feedback::Presented(_)));
@@ -463,8 +591,9 @@ impl Slot {
             if presented {
                 crate::profile::framed();
             }
-            self.presented_last = maintenance || presented;
-            let feedback = match maintenance || silent {
+            self.presented_last = presented;
+            self.unshown = !presented;
+            let feedback = match silent {
                 true => feedback
                     .into_iter()
                     .filter(|item| !matches!(item, Feedback::Presented(_)))
@@ -480,52 +609,39 @@ impl Slot {
                     Ordering::Release,
                 );
             }
-            for feedback in feedback {
-                let event = self.side.feedback(feedback);
-                announced |= matches!(event, RenderEvent::Presented(_));
-                if self.events.send(event).is_err() {
-                    break;
-                }
-            }
+            announced = self.announce(feedback);
         }
         if scenes > 0 && !announced {
             let _ = self.events.send(RenderEvent::Skipped);
         }
-        if trim {
-            self.stats.trim.store(false, Ordering::Release);
-            if crate::mem_probe::memory_report_enabled() {
-                eprintln!(
-                    "aqua-trim: window {} trim pass {:.2} ms",
-                    self.id,
-                    started.elapsed().as_secs_f64() * 1e3
-                );
-            }
-        }
         crate::profile::note(|| {
             format!(
-                "render_cause=arrived:{arrived},forced:{forced},trim:{trim},repaint:{repaint},presented:{}",
+                "render_cause=arrived:{arrived},forced:{forced},repaint:{repaint},presented:{}",
                 self.presented_last
             )
         });
-        let totals = [
-            self.stats.full_frames.load(Ordering::Relaxed),
-            self.stats.partial_frames.load(Ordering::Relaxed),
-            self.stats.culled_commands.load(Ordering::Relaxed),
-        ];
-        super::runs::record(
-            super::runs::RunCause {
-                forced,
-                framed: frame.is_some(),
-                presented: self.presented_last,
-                ..self.cause
-            },
-            totals,
-        );
+        self.record(super::runs::RunCause {
+            forced,
+            framed: frame.is_some(),
+            presented: self.presented_last,
+            ..self.cause
+        });
         crate::profile::end_traced_frame(crate::profile::Role::Render, self.id);
         self.not_before = match (self.paced, self.presented_last, self.wake, self.pending) {
             (false, true, ..) | (false, false, RenderWake::Idle, Pending::Settled) => None,
             _ => Some(started + self.interval),
         };
+    }
+
+    fn record(&self, cause: super::runs::RunCause) {
+        super::runs::record(
+            cause,
+            [
+                self.stats.full_frames.load(Ordering::Relaxed),
+                self.stats.partial_frames.load(Ordering::Relaxed),
+                self.stats.culled_commands.load(Ordering::Relaxed),
+            ],
+        );
     }
 
     fn settle_pending(&mut self, now: WallInstant) {
@@ -670,59 +786,22 @@ fn apply_controls(shared: &Shared, slots: &mut Vec<Slot>) -> bool {
     shutdown
 }
 
-fn tick_slots(slots: &mut Vec<Slot>, now: WallInstant) -> Option<WallInstant> {
-    let mut next: Option<WallInstant> = None;
+fn tick_slots(slots: &mut Vec<Slot>, now: WallInstant) -> Wake {
+    let mut next = Wake::OnEvent;
     slots.retain_mut(|slot| match slot.tick(now) {
         Status::Closed => false,
         Status::Ran => {
             #[cfg(target_arch = "wasm32")]
-            let at = slot.deadlines(WallInstant::now(), false).earliest();
+            let wake = slot.deadlines(WallInstant::now(), false).wake();
             #[cfg(not(target_arch = "wasm32"))]
-            let at = Some(now);
-            next = [next, at].into_iter().flatten().min();
+            let wake = Wake::At(now);
+            next = next.or_sooner(wake);
             true
         }
-        Status::Waiting(at) => {
-            next = [next, at].into_iter().flatten().min();
+        Status::Waiting(wake) => {
+            next = next.or_sooner(wake);
             true
         }
     });
     next
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-enum Turn {
-    Shutdown,
-    Wait {
-        now: WallInstant,
-        next: Option<WallInstant>,
-    },
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn serve(shared: &Shared) {
-    crate::native::raise_thread_priority();
-    let mut slots: Vec<Slot> = Vec::new();
-    loop {
-        match crate::native::autorelease_scope(|| turn(shared, &mut slots)) {
-            Turn::Shutdown => break,
-            Turn::Wait { now, next } => match next {
-                Some(at) if at <= now => {}
-                Some(at) => shared.signal.wait(Some(at - now)),
-                None => shared.signal.wait(None),
-            },
-        }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn turn(shared: &Shared, slots: &mut Vec<Slot>) -> Turn {
-    if apply_controls(shared, slots) {
-        return Turn::Shutdown;
-    }
-    let now = WallInstant::now();
-    Turn::Wait {
-        now,
-        next: tick_slots(slots, now),
-    }
 }

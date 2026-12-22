@@ -440,6 +440,10 @@ impl SceneRenderer {
         self.pipelines.stats()
     }
 
+    pub fn pipeline_revision(&self) -> u64 {
+        self.pipelines.revision()
+    }
+
     pub fn pipeline_cache(&self) -> Option<Vec<u8>> {
         self.pipelines.serialize()
     }

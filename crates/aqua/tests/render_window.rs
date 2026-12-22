@@ -5,7 +5,7 @@
 mod test_window;
 
 use aqua::render::lower::{Lowering, RecoverySignal};
-use aqua::render::persist::{self, PipelineCacheSaver};
+use aqua::render::persist::{self, CacheWriter, SerializedPipelines};
 use aqua::ui::Text;
 use aqua::UiApp;
 use aqua_core::geometry::{CornerRadii, Insets, Rect};
@@ -156,9 +156,14 @@ fn the_window_backend_renders_recovers_persists_and_reports_gpu_time_through_the
         textures
     );
 
-    let mut saver = PipelineCacheSaver::default();
-    assert!(saver.save(host.backend().pipeline_cache()));
-    assert!(!saver.save(host.backend().pipeline_cache()));
+    let revision = host.backend().pipeline_revision();
+    let mut writer = CacheWriter::new(persist::pipeline_cache_path());
+    let mut pipelines = SerializedPipelines::default();
+    writer.save(pipelines.changed(revision, || host.backend().pipeline_cache()));
+    writer.save(pipelines.changed(revision, || {
+        unreachable!("no pipeline was added since the last save")
+    }));
+    drop(writer);
     let reloaded = persist::load_pipeline_cache().expect("the cache file is read back");
     assert!(!reloaded.is_empty());
     WindowBackend::with_pipeline_cache(options(), Some(&reloaded))
@@ -167,7 +172,8 @@ fn the_window_backend_renders_recovers_persists_and_reports_gpu_time_through_the
     persist::attach_fallback_index(&fonts);
     let worker = persist::spawn_prewarm(fonts.clone(), persist::prewarm_styles()).expect("worker");
     worker.join().expect("the prewarm worker finishes");
-    assert!(persist::save_fallback_index(&fonts) || fonts.lock().fallback_index_len() == 0);
+    let saved = persist::save_fallback_index(&fonts).expect("the fallback index is written");
+    assert!(saved || fonts.lock().fallback_index_len() == 0);
     drop(host);
     let _ = std::fs::remove_dir_all(&cache_dir);
 }

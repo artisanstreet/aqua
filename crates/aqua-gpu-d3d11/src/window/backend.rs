@@ -180,6 +180,7 @@ pub struct WindowBackend {
     mirror: TextureMirror,
     next_surface: u32,
     lost: bool,
+    retired_revisions: u64,
     stats: WindowStats,
     phases: PhaseTimes,
     listener: Option<Box<dyn FnMut(RecoveryNotice)>>,
@@ -396,6 +397,7 @@ impl WindowBackend {
             mirror: TextureMirror::default(),
             next_surface: 0,
             lost: false,
+            retired_revisions: 0,
             stats: WindowStats::default(),
             phases: PhaseTimes::default(),
             listener: None,
@@ -497,15 +499,6 @@ impl WindowBackend {
         Ok(trim)
     }
 
-    pub fn settle_surfaces(&mut self) -> Result<(), GpuError> {
-        self.core.as_ref().ok_or_else(no_device)?;
-        let surfaces: Vec<_> = self.surfaces.keys().copied().collect();
-        for surface in surfaces {
-            self.settle_surface(surface)?;
-        }
-        Ok(())
-    }
-
     pub fn settle_surface(&mut self, surface: SurfaceId) -> Result<bool, GpuError> {
         let core = self.core.as_ref().ok_or_else(no_device)?;
         let entry = self
@@ -576,6 +569,14 @@ impl WindowBackend {
 
     pub fn pipeline_stats(&self) -> Option<PipelineStats> {
         self.gpu.as_ref().map(|gpu| gpu.renderer.pipeline_stats())
+    }
+
+    pub fn pipeline_revision(&self) -> u64 {
+        self.retired_revisions
+            + self
+                .gpu
+                .as_ref()
+                .map_or(0, |gpu| gpu.renderer.pipeline_revision())
     }
 
     pub fn pipeline_cache(&self) -> Option<Vec<u8>> {
@@ -939,6 +940,7 @@ impl WindowBackend {
             })
             .collect();
         self.surfaces.clear();
+        self.retired_revisions = self.pipeline_revision();
         self.gpu = None;
         self.pending_uploads.clear();
         let (core, generation) = match self.core.take() {

@@ -177,5 +177,6 @@ fn a_failed_present_on_a_static_page_schedules_recovery_without_new_input() {
         Err(GpuError::DeviceFailure("canvas unavailable".to_owned()))
     });
     page.scene.insert(dot(10.0));
-    assert!(matches!(page.draw(), Repaint::Poll(_)));
+    page.draw();
+    assert!(page.frames.maintenance_in().is_some());
 }

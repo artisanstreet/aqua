@@ -707,7 +707,6 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "SharedClock",
             "SurfaceKind",
             "TrimAction",
-            "TrimHandle",
             "TrimInput",
             "TrimPolicy",
             "TrimRequest",

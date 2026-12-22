@@ -8,6 +8,8 @@ mod cull;
 mod detach;
 #[path = "render/host.rs"]
 mod host;
+#[path = "render/idle.rs"]
+mod idle;
 #[path = "render/lift.rs"]
 mod lift;
 #[path = "render/lowering.rs"]

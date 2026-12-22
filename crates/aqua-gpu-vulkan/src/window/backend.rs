@@ -153,6 +153,7 @@ pub struct WindowBackend {
     pending: Vec<UploadBatch>,
     next_surface: u32,
     generation: u32,
+    retired_revisions: u64,
     visibility: Visibility,
     stats: WindowStats,
     phases: PhaseTimes,
@@ -436,6 +437,7 @@ impl WindowBackend {
             pending: Vec::new(),
             next_surface: 0,
             generation: 0,
+            retired_revisions: 0,
             visibility: Visibility::Visible,
             stats: WindowStats::default(),
             phases: PhaseTimes::default(),
@@ -538,6 +540,10 @@ impl WindowBackend {
             .iter()
             .map(|kind| format!("{kind:?}"))
             .collect()
+    }
+
+    pub fn pipeline_revision(&self) -> u64 {
+        self.retired_revisions + self.gpu.renderer.pipeline_revision()
     }
 
     pub fn pipeline_cache(&self) -> Option<Vec<u8>> {
@@ -899,12 +905,16 @@ impl WindowBackend {
                         }
                     }
                     PresentOutcome::Stale => {
+                        entry.owed = Some(Instant::now());
                         entry.swapchain.refresh()?;
                         entry.damage = DamageTracker::new(entry.swapchain.image_count());
                     }
                 }
             }
-            FrameState::Unavailable => entry.damage.reset(),
+            FrameState::Unavailable => {
+                entry.owed = Some(Instant::now());
+                entry.damage.reset();
+            }
             unexecuted @ (FrameState::Idle | FrameState::Acquired { .. }) => {
                 entry.frame = unexecuted;
                 return Err(GpuError::DeviceFailure(
@@ -962,6 +972,7 @@ impl WindowBackend {
         let count = rebuilt.len() as u32;
         self.surfaces.extend(rebuilt);
         self.capabilities = describe(&gpu.device, gpu.renderer.custom_passes());
+        self.retired_revisions += self.gpu.renderer.pipeline_revision();
         self.gpu = gpu;
         self.generation += 1;
         self.stats.recoveries += 1;

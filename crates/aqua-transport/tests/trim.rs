@@ -11,12 +11,11 @@ fn quiet() -> TrimInput {
         cpu_time: Duration::from_millis(1),
         gpu_time: Some(Duration::from_millis(1)),
         budget: Duration::from_micros(16_667),
-        requested: false,
     }
 }
 
 fn run(policy: &mut TrimPolicy, frames: u32, input: TrimInput) -> Vec<TrimAction> {
-    (0..frames).map(|_| policy.observe(input)).collect()
+    (0..frames).map(|_| policy.presented(input)).collect()
 }
 
 #[test]
@@ -67,21 +66,19 @@ fn a_deferred_trim_happens_on_the_first_quiet_frame_afterwards() {
         ..quiet()
     };
     run(&mut policy, 500, uploading);
-    assert!(matches!(policy.observe(quiet()), TrimAction::Unused(_)));
+    assert!(matches!(policy.presented(quiet()), TrimAction::Unused(_)));
 }
 
 #[test]
-fn an_explicit_request_trims_everything_immediately_and_restarts_the_interval() {
+fn a_full_trim_restarts_the_interval_of_quiet_frames() {
     let mut policy = TrimPolicy::new();
-    run(&mut policy, 100, quiet());
-    let requested = TrimInput {
-        requested: true,
-        ..quiet()
-    };
-    assert_eq!(policy.observe(requested), TrimAction::Everything);
-    let after = run(&mut policy, 299, quiet());
-    assert!(after.iter().all(|action| *action == TrimAction::Keep));
-    assert!(matches!(policy.observe(quiet()), TrimAction::Unused(_)));
+    run(&mut policy, 250, quiet());
+    policy.trimmed();
+    let actions = run(&mut policy, 300, quiet());
+    assert!(actions[..299]
+        .iter()
+        .all(|action| *action == TrimAction::Keep));
+    assert!(matches!(actions[299], TrimAction::Unused(_)));
 }
 
 fn at(seconds: f64) -> Instant {
@@ -89,65 +86,32 @@ fn at(seconds: f64) -> Instant {
 }
 
 #[test]
-fn idle_deadline_follows_the_last_real_frame_and_is_consumed_by_one_trim() {
+fn the_idle_deadline_follows_the_last_frame_until_a_trim_ends_it() {
     let mut policy = TrimPolicy::new();
-    assert_eq!(policy.idle_deadline(), None);
-    policy.observe(TrimInput {
-        now: at(10.0),
-        ..quiet()
-    });
-    assert_eq!(policy.idle_deadline(), Some(at(10.0) + IDLE_TRIM_AFTER));
-    policy.observe(TrimInput {
-        now: at(10.5),
-        ..quiet()
-    });
-    assert_eq!(policy.idle_deadline(), Some(at(10.5) + IDLE_TRIM_AFTER));
-    let due = TrimInput {
-        now: at(12.6),
-        requested: true,
-        ..quiet()
-    };
-    assert_eq!(policy.observe(due), TrimAction::Everything);
-    assert_eq!(policy.idle_deadline(), None);
-    policy.observe(TrimInput {
+    assert_eq!(policy.idle_deadline(IDLE_TRIM_AFTER), None);
+    for shown in [10.0, 10.5] {
+        policy.presented(TrimInput {
+            now: at(shown),
+            ..quiet()
+        });
+        assert_eq!(
+            policy.idle_deadline(IDLE_TRIM_AFTER),
+            Some(at(shown) + IDLE_TRIM_AFTER)
+        );
+        assert_eq!(
+            policy.idle_deadline(VISIBLE_IDLE_TRIM_AFTER),
+            Some(at(shown) + VISIBLE_IDLE_TRIM_AFTER)
+        );
+    }
+    policy.trimmed();
+    assert_eq!(policy.idle_deadline(IDLE_TRIM_AFTER), None);
+    assert_eq!(policy.idle_deadline(VISIBLE_IDLE_TRIM_AFTER), None);
+    policy.presented(TrimInput {
         now: at(20.0),
         ..quiet()
     });
-    assert_eq!(policy.idle_deadline(), Some(at(20.0) + IDLE_TRIM_AFTER));
-}
-
-#[test]
-fn a_trim_requested_before_the_deadline_does_not_consume_it() {
-    let mut policy = TrimPolicy::new();
-    policy.observe(TrimInput {
-        now: at(10.0),
-        ..quiet()
-    });
-    let early = TrimInput {
-        now: at(10.5),
-        requested: true,
-        ..quiet()
-    };
-    assert_eq!(policy.observe(early), TrimAction::Everything);
-    assert_eq!(policy.idle_deadline(), Some(at(10.0) + IDLE_TRIM_AFTER));
-}
-
-#[test]
-fn visible_idle_deadline_uses_longer_window_and_is_consumed_by_one_trim() {
-    let mut policy = TrimPolicy::new();
-    policy.observe(TrimInput {
-        now: at(10.0),
-        ..quiet()
-    });
     assert_eq!(
-        policy.idle_deadline_after(VISIBLE_IDLE_TRIM_AFTER),
-        Some(at(10.0) + VISIBLE_IDLE_TRIM_AFTER)
+        policy.idle_deadline(IDLE_TRIM_AFTER),
+        Some(at(20.0) + IDLE_TRIM_AFTER)
     );
-    let due = TrimInput {
-        now: at(20.1),
-        requested: true,
-        ..quiet()
-    };
-    assert_eq!(policy.observe(due), TrimAction::Everything);
-    assert_eq!(policy.idle_deadline_after(VISIBLE_IDLE_TRIM_AFTER), None);
 }

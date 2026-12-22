@@ -270,7 +270,7 @@ pub struct PipelineStats {
     pub late: u32,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Usage {
     used: bool,
     first_frame: bool,
@@ -287,6 +287,7 @@ pub struct Pipelines {
     startup_open: bool,
     late: Vec<Kind>,
     hint: Option<BTreeSet<String>>,
+    revision: u64,
 }
 
 fn label(kind: Kind) -> String {
@@ -316,6 +317,28 @@ impl Pipelines {
             startup_open: true,
             late: Vec::new(),
             hint: hint.filter(|names| names.iter().all(|name| is_own_label(name))),
+            revision: 0,
+        }
+    }
+
+    fn remembered(&self, kind: Kind, first_frame: bool) -> bool {
+        self.hint.as_ref().is_some_and(|hint| {
+            hint.contains(&first_frame_label(kind)) || (!first_frame && hint.contains(&label(kind)))
+        })
+    }
+
+    fn note_use(&mut self, kind: Kind) {
+        let known = self.usage.get(&kind).copied().unwrap_or_default();
+        let noted = Usage {
+            used: true,
+            first_frame: known.first_frame || self.startup_open,
+        };
+        if known == noted {
+            return;
+        }
+        self.usage.insert(kind, noted);
+        if !self.remembered(kind, noted.first_frame) {
+            self.revision += 1;
         }
     }
 
@@ -352,10 +375,7 @@ impl Pipelines {
                 pipeline
             }
         };
-        let startup_open = self.startup_open;
-        let usage = self.usage.entry(kind).or_default();
-        usage.used = true;
-        usage.first_frame |= startup_open;
+        self.note_use(kind);
         Ok(pipeline)
     }
 
@@ -502,6 +522,10 @@ impl Pipelines {
 
     pub fn finish_archive(&mut self) {
         self.archive.finish();
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision + self.archive.revision()
     }
 
     pub fn serialize(&self) -> Vec<u8> {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use web_time::Instant as WallInstant;
 
-use aqua_core::Rect;
+use aqua_core::{Rect, Size};
 use aqua_graph::Extent;
 use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuError, Instant, PresentHint, SurfaceId};
 use aqua_runtime::RenderSide;
@@ -20,6 +20,7 @@ use super::damage::{DamagePlanner, LastLowering, Plan};
 use super::link::ExternalUpdate;
 use super::lower::Lowering;
 
+const FRAME_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 const MAINTENANCE_FRAMES: u64 = 900;
 const MEMORY_PLOT_INTERVAL: Duration = Duration::from_secs(1);
 const PENDING_POLL: Duration = Duration::from_millis(33);
@@ -92,14 +93,17 @@ pub trait FrameTarget {
         false
     }
     fn startup_step(&mut self) {}
-    fn maintenance_in(&self) -> Option<Duration> {
+    fn maintenance_in(&mut self) -> Option<Duration> {
         None
     }
     fn maintenance(&mut self) -> bool {
         false
     }
-    fn idle_trim_in(&mut self) -> Option<Duration> {
+    fn trim_in(&mut self) -> Option<Duration> {
         None
+    }
+    fn trim(&mut self) -> Vec<Feedback> {
+        Vec::new()
     }
     fn visibility(&mut self, _hidden: bool) {}
     fn repaint(&self) -> Repaint {
@@ -174,6 +178,7 @@ type RepaintProbe<B> = Box<dyn Fn(&B, SurfaceId, &[Rect]) -> Option<Rect>>;
 type Maintenance<B> = Box<dyn FnMut(&mut B)>;
 type Release<B> = Box<dyn FnMut(&mut B)>;
 type Pressure<B> = Box<dyn FnMut(&mut B) -> bool>;
+type OwedFrame<B> = Box<dyn Fn(&B, SurfaceId) -> Option<Duration>>;
 type Visibility<B> = Box<dyn FnMut(&mut B, bool) -> bool>;
 type MemoryPlot<B> = Box<dyn FnMut(&B)>;
 type Layers<B> = Box<dyn FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError>>;
@@ -182,6 +187,53 @@ type Layers<B> = Box<dyn FnMut(&mut B, Vec<aqua_transport::MotionLayer>) -> Resu
 enum Presentation {
     Window,
     Page,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum LastAttempt {
+    Completed,
+    Failed(Retry),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Retry {
+    at: Instant,
+    delay: Duration,
+}
+
+impl Retry {
+    fn after(delay: Duration, now: Instant) -> Self {
+        Self {
+            at: now + delay,
+            delay,
+        }
+    }
+
+    fn first(now: Instant) -> Self {
+        Self::after(FRAME_INTERVAL, now)
+    }
+
+    fn failed_again(self, now: Instant) -> Self {
+        match self.at <= now {
+            true => Self::after(self.delay.saturating_mul(2), now),
+            false => self,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Content {
+    revision: u64,
+    viewport: Option<(Size, f32)>,
+}
+
+impl Content {
+    fn of(side: &RenderSide) -> Self {
+        Self {
+            revision: side.scene().revision(),
+            viewport: side.viewport(),
+        }
+    }
 }
 
 struct DamageStage<B> {
@@ -200,10 +252,14 @@ pub struct GpuFrames<B: GpuBackend<Error = GpuError> + 'static, C: HostClock = M
     idle_release: Option<Release<B>>,
     pressure: Option<Pressure<B>>,
     probe: Option<RepaintProbe<B>>,
+    owed: Option<OwedFrame<B>>,
+    last_attempt: LastAttempt,
+    attempted: Option<Content>,
     visibility: Option<Visibility<B>>,
     memory_plot: Option<MemoryPlot<B>>,
     memory_plotted: Option<WallInstant>,
     since_maintenance: u64,
+    eviction_due: bool,
     counted: HostCounters,
     damage: Option<DamageStage<B>>,
     repaint_ratio: f32,
@@ -251,7 +307,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         let clear = lowering.clear_color();
         let lowering = lowering.with_externals(externals).with_stats(stats.clone());
         let config = HostConfig {
-            frame_interval: Duration::from_nanos(16_666_667),
+            frame_interval: FRAME_INTERVAL,
             ..HostConfig::offscreen(clear)
         };
         let host = GpuRenderHost::new(backend, lowering, clock, config).adopting(surface, extent);
@@ -264,10 +320,14 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
             idle_release: None,
             pressure: None,
             probe: None,
+            owed: None,
+            last_attempt: LastAttempt::Completed,
+            attempted: None,
             visibility: None,
             memory_plot: None,
             memory_plotted: None,
             since_maintenance: 0,
+            eviction_due: false,
             counted: HostCounters::default(),
             damage: None,
             repaint_ratio: 1.0,
@@ -364,6 +424,14 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         probe: impl Fn(&B, SurfaceId, &[Rect]) -> Option<Rect> + 'static,
     ) -> Self {
         self.probe = Some(Box::new(probe));
+        self
+    }
+
+    pub fn with_owed_frames(
+        mut self,
+        owed: impl Fn(&B, SurfaceId) -> Option<Duration> + 'static,
+    ) -> Self {
+        self.owed = Some(Box::new(owed));
         self
     }
 
@@ -520,15 +588,32 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
         }
     }
 
-    fn maintain(&mut self) {
+    fn settle_attempt(&mut self, content: Content, failed: bool) {
+        let now = self.host.now();
+        let same = self.attempted.replace(content) == Some(content);
+        self.last_attempt = match (failed || self.host.needs_recovery(), self.last_attempt) {
+            (false, _) => LastAttempt::Completed,
+            (true, LastAttempt::Failed(retry)) if same => {
+                LastAttempt::Failed(retry.failed_again(now))
+            }
+            (true, _) => LastAttempt::Failed(Retry::first(now)),
+        };
+    }
+
+    fn maintain(&mut self) -> Vec<Feedback> {
         if let Some(maintenance) = self.maintenance.as_mut() {
             maintenance(self.host.backend_mut());
         }
-        if let Some(pressure) = self.pressure.as_mut()
-            && pressure(self.host.backend_mut())
-        {
-            self.host.trim_handle().request();
-            self.stats.trims.fetch_add(1, Ordering::Relaxed);
+        let pressed = self
+            .pressure
+            .as_mut()
+            .is_some_and(|pressure| pressure(self.host.backend_mut()));
+        match pressed {
+            true => {
+                self.stats.trims.fetch_add(1, Ordering::Relaxed);
+                self.host.evict()
+            }
+            false => Vec::new(),
         }
     }
 
@@ -557,12 +642,12 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
                 eprintln!("aqua: render failed: {error}");
             }
         }
-        stats.frames.fetch_add(
-            counters.presented - self.counted.presented,
-            Ordering::Relaxed,
-        );
+        let presented = counters.presented - self.counted.presented;
+        stats.frames.fetch_add(presented, Ordering::Relaxed);
         self.counted = counters;
-        if let Some(record) = self.host.last_record() {
+        if presented > 0
+            && let Some(record) = self.host.last_record()
+        {
             RenderStats::add(
                 &stats.execute_ns,
                 Some(&stats.execute_max_ns),
@@ -614,12 +699,38 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
         self.host.wait_frame();
     }
 
-    fn idle_trim_in(&mut self) -> Option<Duration> {
+    fn trim_in(&mut self) -> Option<Duration> {
+        if self.eviction_due {
+            return Some(Duration::ZERO);
+        }
         let after = match self.stats.hidden.load(Ordering::Acquire) {
             true => aqua_transport::IDLE_TRIM_AFTER,
             false => aqua_transport::VISIBLE_IDLE_TRIM_AFTER,
         };
-        self.host.idle_trim_in_after(after)
+        self.host.idle_trim_in(after)
+    }
+
+    fn trim(&mut self) -> Vec<Feedback> {
+        self.eviction_due = false;
+        self.since_maintenance = 0;
+        self.stats.trims.fetch_add(1, Ordering::Relaxed);
+        if let Some(maintenance) = self.maintenance.as_mut() {
+            maintenance(self.host.backend_mut());
+        }
+        let feedback = self.host.trim();
+        if let (LastAttempt::Completed, true) = (self.last_attempt, self.host.needs_recovery()) {
+            self.last_attempt = LastAttempt::Failed(Retry::first(self.host.now()));
+        }
+        if let Some(release) = self.idle_release.as_mut() {
+            release(self.host.backend_mut());
+            match self.stats.hidden.load(Ordering::Acquire) {
+                true => crate::mem_probe::return_memory_to_os(),
+                false => crate::mem_probe::compact_heap(),
+            }
+        }
+        self.account();
+        self.plot_memory();
+        feedback
     }
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
@@ -627,36 +738,39 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
             *shown = true;
         }
         self.prepare_present();
-        let idle = self.stats.trim.swap(false, Ordering::AcqRel);
-        if idle {
-            self.host.trim_handle().request();
-            self.stats.trims.fetch_add(1, Ordering::Relaxed);
-            if let Some(maintenance) = self.maintenance.as_mut() {
-                maintenance(self.host.backend_mut());
-            }
-        }
         aqua_transport::Lowering::sync(self.host.lowering_mut());
         let staging = WallInstant::now();
         self.stage_damage(side);
         crate::profile::note(|| format!("damage_us={}", staging.elapsed().as_micros()));
-        let feedback = self.host.execute(side, frame);
+        let content = Content::of(side);
+        let failures = self.host.counters().failed;
+        let mut feedback = self.host.execute(side, frame);
+        let failed = self.host.counters().failed > failures;
         self.compose_layers();
-        if idle && let Some(release) = self.idle_release.as_mut() {
-            release(self.host.backend_mut());
-            match self.stats.hidden.load(Ordering::Acquire) {
-                true => crate::mem_probe::return_memory_to_os(),
-                false => crate::mem_probe::compact_heap(),
-            }
-        }
         self.settle_damage(&feedback);
-        self.account();
-        self.plot_memory();
         self.since_maintenance += 1;
         if self.since_maintenance >= MAINTENANCE_FRAMES {
             self.since_maintenance = 0;
-            self.maintain();
+            feedback.extend(self.maintain());
         }
+        self.settle_attempt(content, failed);
+        self.account();
+        self.plot_memory();
         feedback
+    }
+
+    fn maintenance_in(&mut self) -> Option<Duration> {
+        let now = self.host.now();
+        let hidden = self.stats.hidden.load(Ordering::Acquire);
+        match (hidden, self.last_attempt, &self.owed) {
+            (true, ..) | (false, LastAttempt::Completed, None) => None,
+            (false, LastAttempt::Completed, Some(owed)) => owed(self.host.backend(), self.surface),
+            (false, LastAttempt::Failed(retry), _) => Some(retry.at.saturating_duration_since(now)),
+        }
+    }
+
+    fn maintenance(&mut self) -> bool {
+        self.maintenance_in() == Some(Duration::ZERO)
     }
 
     fn invalidate(&mut self) {
@@ -666,17 +780,19 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> FrameTarget for Gp
     }
 
     fn visibility(&mut self, hidden: bool) {
+        if let LastAttempt::Failed(_) = self.last_attempt {
+            self.last_attempt = LastAttempt::Failed(Retry::first(self.host.now()));
+        }
         if let Some(visibility) = self.visibility.as_mut()
             && visibility(self.host.backend_mut(), hidden)
         {
-            self.host.trim_handle().request();
-            self.stats.trims.fetch_add(1, Ordering::Relaxed);
+            self.eviction_due = true;
         }
     }
 
     fn repaint(&self) -> Repaint {
-        if self.presentation == Presentation::Page && self.host.needs_recovery() {
-            return Repaint::Poll(PENDING_POLL);
+        if let LastAttempt::Failed(_) = self.last_attempt {
+            return Repaint::Settled;
         }
         if matches!(self.compositor, Compositor::Fallen { shown: false, .. })
             || self.host.lowering().refreshes_images()

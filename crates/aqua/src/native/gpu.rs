@@ -33,7 +33,7 @@ use crate::render::link::CompositionSink;
 use crate::render::link::{InitFactory, RenderContext};
 use crate::render::lower::{Lowering, RecoverySignal};
 use crate::render::namespace::{namespace_plan, namespace_uploads, Namespaces};
-use crate::render::persist::{self, PipelineCacheSaver};
+use crate::render::persist::{self, CacheWriter, SerializedPipelines};
 
 static TEXT_SERVICES: Once = Once::new();
 
@@ -45,10 +45,13 @@ struct Hub {
     namespaces: RefCell<Namespaces>,
     keys: Cell<u64>,
     hidden: RefCell<HashSet<u64>>,
+    pipelines: RefCell<SerializedPipelines>,
+    pipeline_writer: RefCell<CacheWriter>,
 }
 
 thread_local! {
     static HUB: RefCell<Weak<Hub>> = const { RefCell::new(Weak::new()) };
+    static FALLBACK_INDEX: RefCell<CacheWriter> = RefCell::new(persist::fallback_index_writer());
 }
 
 #[cfg(windows)]
@@ -262,6 +265,8 @@ fn register_hub(mut backend: WindowBackend, device_started: WallInstant) -> Rc<H
         namespaces: RefCell::default(),
         keys: Cell::new(0),
         hidden: RefCell::default(),
+        pipelines: RefCell::default(),
+        pipeline_writer: RefCell::new(CacheWriter::new(persist::pipeline_cache_path())),
     });
     HUB.with(|slot| *slot.borrow_mut() = Rc::downgrade(&hub));
     hub
@@ -375,13 +380,14 @@ impl WindowHandle {
         );
     }
 
-    fn adopt_recovery(&mut self) -> Result<(), GpuError> {
-        let backend = self.hub.backend.borrow();
-        match backend.generation() == self.generation {
+    fn shares_current_device(&self) -> bool {
+        self.hub.backend.borrow().generation() == self.generation
+    }
+
+    fn require_current_device(&mut self) -> Result<(), GpuError> {
+        match self.shares_current_device() {
             true => Ok(()),
             false => {
-                self.generation = backend.generation();
-                self.capabilities = backend.capabilities().clone();
                 self.presenting = None;
                 Err(GpuError::DeviceFailure(
                     "device was recovered for another window".into(),
@@ -578,19 +584,15 @@ impl WindowHandle {
     #[cfg(target_os = "linux")]
     fn startup_step(&self) {}
 
-    fn pipeline_cache(&self) -> Option<Vec<u8>> {
-        self.hub.backend.borrow_mut().pipeline_cache()
+    fn save_pipelines(&self) {
+        let revision = self.hub.backend.borrow_mut().pipeline_revision();
+        let changed = self
+            .hub
+            .pipelines
+            .borrow_mut()
+            .changed(revision, || self.hub.backend.borrow().pipeline_cache());
+        self.hub.pipeline_writer.borrow_mut().save(changed);
     }
-
-    #[cfg(windows)]
-    fn settle_surfaces(&mut self) {
-        if let Err(error) = self.hub.backend.borrow_mut().settle_surfaces() {
-            eprintln!("aqua: swapchain settle failed: {error}");
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    fn settle_surfaces(&mut self) {}
 
     #[cfg(target_os = "linux")]
     fn settle_surface(&mut self, surface: SurfaceId) -> bool {
@@ -608,17 +610,15 @@ impl WindowHandle {
         self.owed_frame_in(surface).is_some()
     }
 
-    #[cfg(target_vendor = "apple")]
     fn owed_frame_in(&self, surface: SurfaceId) -> Option<Duration> {
-        self.hub
-            .backend
-            .borrow()
-            .owed_frame_in(surface)
-            .expect("invariant: a window target's surface lives as long as the target")
+        match self.shares_current_device() {
+            true => self.drawable_owed_in(surface),
+            false => Some(Duration::ZERO),
+        }
     }
 
-    #[cfg(target_os = "linux")]
-    fn owed_frame_in(&self, surface: SurfaceId) -> Option<Duration> {
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    fn drawable_owed_in(&self, surface: SurfaceId) -> Option<Duration> {
         self.hub
             .backend
             .borrow()
@@ -627,7 +627,7 @@ impl WindowHandle {
     }
 
     #[cfg(windows)]
-    fn owed_frame_in(&self, _surface: SurfaceId) -> Option<Duration> {
+    fn drawable_owed_in(&self, _surface: SurfaceId) -> Option<Duration> {
         None
     }
 
@@ -981,7 +981,7 @@ impl GpuBackend for WindowHandle {
     }
 
     fn upload(&mut self, mut batch: UploadBatch) -> Result<(), GpuError> {
-        self.adopt_recovery()?;
+        self.require_current_device()?;
         namespace_uploads(self.namespace, &mut batch);
         let uploaded = self.hub.backend.borrow_mut().upload(batch);
         static UPLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -990,7 +990,7 @@ impl GpuBackend for WindowHandle {
     }
 
     fn execute(&mut self, plan: &FramePlan, inputs: &FrameInputs) -> Result<FrameReport, GpuError> {
-        self.adopt_recovery()?;
+        self.require_current_device()?;
         let damage = self.damage.borrow_mut().take();
         let shifted;
         let plan = match self.namespace {
@@ -1020,7 +1020,7 @@ impl GpuBackend for WindowHandle {
     }
 
     fn present(&mut self, surface: SurfaceId, hint: PresentHint) -> Result<PresentTimes, GpuError> {
-        self.adopt_recovery()?;
+        self.require_current_device()?;
         let mut backend = self.hub.backend.borrow_mut();
         match self.presenting.take() {
             Some(rects) => backend.present_with_damage(surface, hint, &rects),
@@ -1233,14 +1233,24 @@ impl FrameTarget for WindowTarget {
         }
     }
 
-    fn maintenance_in(&self) -> Option<Duration> {
+    fn trim_in(&mut self) -> Option<Duration> {
+        self.frames.trim_in()
+    }
+
+    fn trim(&mut self) -> Vec<Feedback> {
+        self.frames.trim()
+    }
+
+    fn maintenance_in(&mut self) -> Option<Duration> {
         let now = WallInstant::now();
         let settle = self.settle_at.map(|at| at.saturating_duration_since(now));
         let trim = self
             .startup_trim_at
             .map(|at| at.saturating_duration_since(now));
-        let owed = self.frames.backend().owed_frame_in(self.surface);
-        [settle, trim, owed].into_iter().flatten().min()
+        [settle, trim, self.frames.maintenance_in()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn maintenance(&mut self) -> bool {
@@ -1255,15 +1265,11 @@ impl FrameTarget for WindowTarget {
             self.settle_at = None;
             return self.frames.backend_mut().settle_surface(self.surface);
         }
-        self.frames.backend().owed_frame_in(self.surface) == Some(Duration::ZERO)
+        self.frames.maintenance()
     }
 
     fn animation_interval(&self, fallback: Duration) -> Duration {
         self.frames.animation_interval(fallback)
-    }
-
-    fn idle_trim_in(&mut self) -> Option<std::time::Duration> {
-        self.frames.idle_trim_in()
     }
 
     fn visibility(&mut self, hidden: bool) {
@@ -1315,11 +1321,11 @@ fn window_frames(
         .with_recovery(signal);
     #[cfg(windows)]
     let lowering = lowering.with_text_window(hwnd);
-    let mut saver = PipelineCacheSaver::default();
     GpuFrames::new(handle, surface, extent, lowering, externals, stats)
         .with_hint(PresentHint::Vsync)
         .with_damage_if(damage, runs, |backend| backend.incremental_present())
         .with_repaint_probe(|backend, surface, damage| backend.repaint_bounds(surface, damage))
+        .with_owed_frames(|backend, surface| backend.owed_frame_in(surface))
         .with_idle_release(WindowDevice::release_idle)
         .with_pressure(|backend| backend.service_budget())
         .with_visibility(|backend, hidden| backend.set_hidden(hidden))
@@ -1330,12 +1336,12 @@ fn window_frames(
         })
         .with_maintenance(move |backend| {
             if let Some(driver) = backend.driver_mut() {
-                driver.settle_surfaces();
                 driver.trim_driver();
-                saver.save(driver.pipeline_cache());
+                driver.save_pipelines();
                 driver.report_memory();
             }
-            persist::save_fallback_index(&fonts);
+            let changed = fonts.lock().fallback_index_snapshot();
+            FALLBACK_INDEX.with_borrow_mut(|writer| writer.save(changed));
         })
 }
 

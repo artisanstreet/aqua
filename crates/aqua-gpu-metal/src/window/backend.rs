@@ -131,7 +131,7 @@ enum FrameState {
         drawable: Drawable,
         command: Option<(usize, Retained<ProtocolObject<dyn MTLCommandBuffer>>)>,
     },
-    Unavailable,
+    Unavailable(Screen),
 }
 
 enum Canvas {
@@ -225,6 +225,7 @@ pub struct WindowBackend {
     pending: Vec<UploadBatch>,
     next_surface: u32,
     generation: u32,
+    retired_revisions: u64,
     visibility: Visibility,
     stats: WindowStats,
     phases: PhaseTimes,
@@ -308,11 +309,13 @@ impl WindowSurface {
             return;
         }
         self.frame = match self.drawable_free() {
-            true => self
-                .layer
-                .next_drawable()
-                .map_or(FrameState::Unavailable, FrameState::Acquired),
-            false => FrameState::Unavailable,
+            true => match self.layer.next_drawable() {
+                Some(drawable) => FrameState::Acquired(drawable),
+                None => FrameState::Unavailable(Screen::Unsettled {
+                    since: Instant::now(),
+                }),
+            },
+            false => FrameState::Unavailable(Screen::Behind),
         };
     }
 
@@ -375,6 +378,7 @@ impl WindowBackend {
             pending: Vec::new(),
             next_surface: 0,
             generation: 0,
+            retired_revisions: 0,
             visibility: Visibility::Visible,
             stats: WindowStats::default(),
             phases: PhaseTimes::default(),
@@ -552,8 +556,12 @@ impl WindowBackend {
             .collect()
     }
 
-    pub fn pipeline_cache(&mut self) -> Option<Vec<u8>> {
+    pub fn pipeline_revision(&mut self) -> u64 {
         self.gpu.renderer.refresh_archive();
+        self.retired_revisions + self.gpu.renderer.pipeline_revision()
+    }
+
+    pub fn pipeline_cache(&self) -> Option<Vec<u8>> {
         Some(self.gpu.renderer.pipeline_cache())
     }
 
@@ -713,8 +721,8 @@ impl WindowBackend {
         let acquired_in = acquire_started.elapsed();
         let drawable = match std::mem::replace(&mut entry.frame, FrameState::Idle) {
             FrameState::Acquired(drawable) | FrameState::Rendered { drawable, .. } => drawable,
-            FrameState::Unavailable => {
-                entry.frame = FrameState::Unavailable;
+            FrameState::Unavailable(screen) => {
+                entry.frame = FrameState::Unavailable(screen);
                 entry.canvas.forget();
                 frame.submit();
                 uploaded?;
@@ -840,7 +848,7 @@ impl WindowBackend {
                 self.stats.presents += 1;
                 self.phases.present = started.elapsed();
             }
-            FrameState::Unavailable => entry.layer.feedback().set_screen(Screen::Behind),
+            FrameState::Unavailable(screen) => entry.layer.feedback().set_screen(screen),
             unexecuted @ (FrameState::Idle | FrameState::Acquired(_)) => {
                 entry.frame = unexecuted;
                 return Err(GpuError::DeviceFailure(
@@ -865,6 +873,7 @@ impl WindowBackend {
         });
         let count = self.surfaces.len() as u32;
         self.capabilities = describe(&gpu.device, gpu.renderer.custom_passes());
+        self.retired_revisions += self.gpu.renderer.pipeline_revision();
         self.gpu = gpu;
         self.generation += 1;
         self.stats.recoveries += 1;
@@ -1005,11 +1014,11 @@ impl GpuBackend for WindowBackend {
         let Some(entry) = self.surfaces.get_mut(&surface) else {
             return false;
         };
-        if !matches!(entry.frame, FrameState::Unavailable) {
+        let FrameState::Unavailable(screen) = entry.frame else {
             return false;
-        }
+        };
         entry.settle();
-        entry.layer.feedback().set_screen(Screen::Behind);
+        entry.layer.feedback().set_screen(screen);
         self.stats.unavailable += 1;
         true
     }
@@ -1030,7 +1039,7 @@ impl GpuBackend for WindowBackend {
             && matches!(entry.frame, FrameState::Idle)
         {
             entry.layer.release_drawables();
-            entry.frame = FrameState::Unavailable;
+            entry.frame = FrameState::Unavailable(Screen::Behind);
             self.phases.slot_wait = started.elapsed();
             return Ok(());
         }
@@ -1046,7 +1055,7 @@ impl GpuBackend for WindowBackend {
         entry.observe_presentations();
         self.gpu.frames.reap_completed();
         if !entry.drawable_free() && matches!(entry.frame, FrameState::Idle) {
-            entry.frame = FrameState::Unavailable;
+            entry.frame = FrameState::Unavailable(Screen::Behind);
         }
         self.phases.slot_wait = started.elapsed();
         Ok(())

@@ -279,7 +279,7 @@ fn a_lost_device_clears_the_atlas_so_the_next_frame_uploads_it_again() {
 #[test]
 fn an_explicit_trim_request_releases_unused_atlas_pages_between_frames() {
     let (diff, fonts, runs, _app) = workload();
-    let (mut host, inspector) = host(fonts, runs, RecoverySignal::default());
+    let (mut host, _) = host(fonts, runs, RecoverySignal::default());
     let mut side = RenderSide::new();
     let frame = start(&mut side, diff);
     host.execute(&mut side, frame);
@@ -294,9 +294,9 @@ fn an_explicit_trim_request_releases_unused_atlas_pages_between_frames() {
         feedback: Vec::new(),
         present_at: Instant::ZERO,
     });
-    host.trim_handle().request();
     host.execute(&mut side, cleared.frame.unwrap_or(frame + 1));
-    let trimmed = inspector.snapshot().last.unwrap().trimmed_entries;
+    assert!(host.trim().is_empty());
+    let trimmed = host.counters().trimmed;
     assert!(trimmed > 0, "{trimmed}");
 }
 use std::sync::atomic::Ordering;
@@ -332,14 +332,14 @@ fn full_trim_flushes_curve_releases_before_idle_and_theme_changes_rebuild_safely
     let before = host.backend_mut().read_surface(surface).unwrap();
     let stores = host.backend().curve_stores.clone();
     assert!(!stores.is_empty());
-    host.trim_handle().request();
+    assert!(host.trim().is_empty());
+    assert!(stores
+        .iter()
+        .all(|store| host.backend().released.contains(store)));
     clock.set(Instant::from_secs_f64(2.0));
     assert!(host
         .execute(&mut side, frame + 1)
         .contains(&Feedback::Presented(frame + 1)));
-    assert!(stores
-        .iter()
-        .all(|store| host.backend().released.contains(store)));
     host.lowering_mut()
         .begin_transition(aqua::render::transition::Settings {
             duration: Duration::from_millis(200),
@@ -357,6 +357,57 @@ fn full_trim_flushes_curve_releases_before_idle_and_theme_changes_rebuild_safely
         .contains(&Feedback::Presented(frame + 3)));
     assert_eq!(host.backend_mut().read_surface(surface).unwrap(), before);
     assert!(host.backend().curve_stores.len() > stores.len());
+}
+
+#[test]
+fn memory_pressure_while_drawing_evicts_glyphs_without_the_idle_release() {
+    use aqua_core::vector::VectorSource;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    const MAINTENANCE_FRAMES: u64 = 900;
+    let extent = Extent {
+        width: SIZE.w as u32,
+        height: SIZE.h as u32,
+    };
+    let mut scene = aqua_scene::Scene::new();
+    scene.insert(DisplayItem::Vector {
+        bounds: Rect { x: 0.0, y: 0.0, w: 8.0, h: 8.0 },
+        source: VectorSource::svg(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><path d="M 0 0 H 8 V 8 H 0 Z" fill="white"/></svg>"#),
+        opacity: 1.0,
+    });
+    let mut side = RenderSide::new();
+    let first = start(&mut side, emit_scene_diff(&mut scene));
+    let mut backend = Flaky::new();
+    let surface = backend
+        .create_surface(SurfaceTarget::Offscreen(extent))
+        .unwrap();
+    let (_externals, receiver) = std::sync::mpsc::channel();
+    let (maintained, released) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (maintaining, releasing) = (maintained.clone(), released.clone());
+    let mut frames = GpuFrames::new(
+        backend,
+        surface,
+        extent,
+        Lowering::new(SharedFonts::new_lazy(), SharedRuns::new()),
+        receiver,
+        Arc::new(RenderStats::default()),
+    )
+    .with_pressure(|_| true)
+    .with_maintenance(move |_| maintaining.set(maintaining.get() + 1))
+    .with_idle_release(move |_| releasing.set(releasing.get() + 1));
+    for frame in first..first + MAINTENANCE_FRAMES {
+        assert!(frames.backend().released.is_empty());
+        assert_eq!(
+            frames.present(&mut side, frame),
+            [Feedback::Presented(frame)]
+        );
+    }
+    assert!(!frames.backend().released.is_empty());
+    assert!(frames.trim_in().is_some_and(|after| !after.is_zero()));
+    assert_eq!((maintained.get(), released.get()), (1, 0));
+
+    assert!(frames.trim().is_empty());
+    assert_eq!((maintained.get(), released.get()), (2, 1));
 }
 
 struct Damaged {

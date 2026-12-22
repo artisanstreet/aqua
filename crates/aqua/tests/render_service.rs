@@ -16,6 +16,7 @@ const INTERVAL: Duration = Duration::from_millis(4);
 #[derive(Default)]
 struct Probe {
     presents: AtomicU32,
+    trims: AtomicU32,
     unshown: AtomicU32,
     frame_waits: AtomicU32,
     invalidations: AtomicU32,
@@ -70,6 +71,11 @@ impl FrameTarget for Fake {
         }
     }
 
+    fn trim(&mut self) -> Vec<Feedback> {
+        self.probe.trims.fetch_add(1, Relaxed);
+        Vec::new()
+    }
+
     fn startup_pending(&self) -> bool {
         self.probe.startup_left.load(Relaxed) > 0
     }
@@ -79,7 +85,7 @@ impl FrameTarget for Fake {
         self.probe.startup_done.fetch_add(1, Relaxed);
     }
 
-    fn maintenance_in(&self) -> Option<Duration> {
+    fn maintenance_in(&mut self) -> Option<Duration> {
         self.probe
             .maintenance_at
             .lock()
@@ -486,7 +492,7 @@ fn an_arriving_image_forces_one_full_repaint() {
 }
 
 #[test]
-fn a_trim_request_runs_without_a_scene_change() {
+fn a_trim_request_runs_once_without_presenting() {
     let service = RenderService::new().unwrap();
     let probe = Arc::new(Probe::default());
     let mut link = settled_link(&service, &probe);
@@ -496,11 +502,12 @@ fn a_trim_request_runs_without_a_scene_change() {
     std::thread::sleep(Duration::from_millis(50));
     let before = probe.presents.load(Relaxed);
     link.request_trim();
-    wait_until("the trim frame", || probe.presents.load(Relaxed) > before);
-    wait_until("the trim flag to clear", || {
-        !stats_of(&link).trim.load(Relaxed)
-    });
-    std::thread::sleep(Duration::from_millis(80));
+    wait_until("the trim", || probe.trims.load(Relaxed) > 0);
+    assert!(!stats_of(&link).trim.load(Relaxed));
+    presented_events(&mut link);
+    link.push_scene(&mut scene_with("#996633"));
+    wait_until("the next scene", || presented_events(&mut link) == 1);
+    assert_eq!(probe.trims.load(Relaxed), 1);
     assert_eq!(probe.presents.load(Relaxed), before + 1);
 }
 

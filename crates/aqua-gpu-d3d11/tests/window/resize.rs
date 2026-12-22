@@ -71,7 +71,7 @@ fn stepped_resize(preference: AdapterPreference, label: &str) {
         peak = peak.max(swapchain_bytes(&backend));
     }
     assert!(peak > exact_start);
-    backend.settle_surfaces().expect("settle");
+    backend.settle_surface(id).expect("settle");
     assert_eq!(swapchain_bytes(&backend), exact_start);
     let (client_width, client_height) = window.client();
     let settled = Extent {

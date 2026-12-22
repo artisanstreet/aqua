@@ -87,6 +87,7 @@ pub struct Archive {
     source: Source,
     output: Output,
     rewritten: bool,
+    revision: u64,
 }
 
 pub struct Contents {
@@ -162,6 +163,7 @@ impl Archive {
                 source: Source::Nothing,
                 output: Output::Refused,
                 rewritten: false,
+                revision: 0,
             };
         }
         let Some(bytes) = saved.filter(|bytes| !bytes.is_empty()) else {
@@ -169,6 +171,7 @@ impl Archive {
                 source: Source::Nothing,
                 output: Output::Outdated(Vec::new()),
                 rewritten: false,
+                revision: 0,
             };
         };
         let (source, output) = match open(device, bytes) {
@@ -182,6 +185,7 @@ impl Archive {
             source,
             output,
             rewritten: false,
+            revision: 0,
         }
     }
 
@@ -288,21 +292,28 @@ impl Archive {
         self.output = match std::mem::replace(&mut self.output, Output::Refused) {
             Output::Writing {
                 writer, outdated, ..
-            } => match (
-                writer
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
-                outdated,
-            ) {
-                (Ok(bytes), false) => Output::Current(bytes),
-                (Ok(bytes), true) => Output::Outdated(bytes),
-                (Err(error), _) => {
-                    eprintln!("aqua: the Metal pipelines are not saved: {error}");
-                    Output::Refused
+            } => {
+                self.revision += 1;
+                match (
+                    writer
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+                    outdated,
+                ) {
+                    (Ok(bytes), false) => Output::Current(bytes),
+                    (Ok(bytes), true) => Output::Outdated(bytes),
+                    (Err(error), _) => {
+                        eprintln!("aqua: the Metal pipelines are not saved: {error}");
+                        Output::Refused
+                    }
                 }
-            },
+            }
             settled => settled,
         };
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn bytes(&self) -> &[u8] {

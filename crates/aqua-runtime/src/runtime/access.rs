@@ -1,6 +1,15 @@
-use super::*;
-use aqua_protocol::{A11yLink, A11yRunContent, A11yText, A11yTextRun};
+use std::collections::HashSet;
+
+use aqua_core::{NodeId, Point, Rect};
+use aqua_protocol::{
+    A11yAction, A11yActionData, A11yActionRequest, A11yLink, A11yNode, A11yRunContent, A11yText,
+    A11yTextRun,
+};
+use aqua_text::Selection;
+use aqua_ui::tree::{AccessibilityRequest, ActionEvent, ActionKind, NodeKind, TextBacking};
 use unicode_segmentation::UnicodeSegmentation;
+
+use super::Runtime;
 
 struct AccessLink {
     index: usize,
@@ -52,7 +61,331 @@ impl AccessRuns {
     }
 }
 
+const PAGE: f32 = 0.875;
+
 impl Runtime {
+    #[must_use]
+    pub fn access_revision(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        self.tree.access_revision().hash(&mut hasher);
+        self.scale.to_bits().hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[must_use]
+    pub fn a11y_nodes(&self) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
+        let root = self.tree.root()?;
+        let focused = self.tree.focused().unwrap_or(root);
+        let items = self
+            .tree
+            .emit_semantics()
+            .into_iter()
+            .map(|semantic| {
+                let bounds = self.tree.visual_rect(semantic.node).map(|bounds| Rect {
+                    x: bounds.x * self.scale,
+                    y: bounds.y * self.scale,
+                    w: bounds.w * self.scale,
+                    h: bounds.h * self.scale,
+                });
+                let children = semantic.children.clone();
+                let scroll = self.tree.scroll_offset(semantic.node).unwrap_or_default();
+                A11yNode {
+                    text: self.text_accessibility(semantic.node),
+                    semantic,
+                    bounds,
+                    scroll: Point::new(scroll.x * self.scale, scroll.y * self.scale),
+                    children,
+                }
+            })
+            .collect();
+        Some((root, focused, items))
+    }
+
+    pub(super) fn press(&mut self, node: NodeId) {
+        let _ = self.tree.set_focused(Some(node));
+        let kind = if self
+            .tree
+            .has_action(node, ActionKind::AccessibilityActivate)
+        {
+            ActionKind::AccessibilityActivate
+        } else {
+            ActionKind::Activate
+        };
+        self.tree.fire_action(ActionEvent {
+            source: None,
+            node,
+            kind,
+            text: None,
+            focused: None,
+            request: None,
+        });
+    }
+
+    pub(super) fn apply_access(&mut self, request: &A11yActionRequest) {
+        if self.tree.get(request.node).is_none()
+            || self.tree.is_disabled(request.node)
+            || !self.text_node_allowed(request.node)
+        {
+            return;
+        }
+        if request.action == A11yAction::ShowContextMenu
+            && self
+                .tree
+                .has_action(request.node, ActionKind::ShowContextMenu)
+        {
+            self.tree.fire_action(ActionEvent {
+                source: None,
+                node: request.node,
+                kind: ActionKind::ShowContextMenu,
+                text: None,
+                focused: None,
+                request: None,
+            });
+            return;
+        }
+        if let Some(custom) = self.custom_access_request(request) {
+            self.tree.fire_action(ActionEvent {
+                source: None,
+                node: request.node,
+                kind: ActionKind::AccessibilityRequest,
+                text: None,
+                focused: None,
+                request: Some(custom),
+            });
+            return;
+        }
+        match (&request.action, &request.data) {
+            (A11yAction::ScrollIntoView, _) => {
+                self.tree.scroll_into_view(request.node);
+                return;
+            }
+            (A11yAction::Scroll(direction), _) => {
+                self.scroll_page(request.node, *direction);
+                return;
+            }
+            (A11yAction::SetScrollOffset, A11yActionData::ScrollOffset { x, y }) => {
+                let scale = f64::from(self.scale.max(f32::MIN_POSITIVE));
+                self.tree.scroll_to(
+                    request.node,
+                    Point::new((x / scale) as f32, (y / scale) as f32),
+                );
+                return;
+            }
+            _ => {}
+        }
+        if let Some(control) = self.tree.control(request.node) {
+            let numeric = match control {
+                aqua_ui::controls::Control::Slider(control) => Some((control.value, control.range)),
+                aqua_ui::controls::Control::Resize(control) => Some((control.value, control.range)),
+                _ => None,
+            };
+            if let Some((value, range)) = numeric {
+                let next = match (&request.action, &request.data) {
+                    (A11yAction::SetValue, A11yActionData::Numeric(value)) => Some(*value),
+                    (A11yAction::SetValue, A11yActionData::Value(value)) => value.parse().ok(),
+                    (A11yAction::Increment, _) => Some(value + range.step),
+                    (A11yAction::Decrement, _) => Some(value - range.step),
+                    _ => None,
+                };
+                if let Some(next) = next.filter(|value| value.is_finite()) {
+                    self.tree.set_control_value(request.node, next);
+                    return;
+                }
+            }
+        }
+        match request.action {
+            A11yAction::Expand | A11yAction::Collapse => {
+                let expand = request.action == A11yAction::Expand;
+                if self.tree.control(request.node).is_some() {
+                    self.tree.set_control_expanded(request.node, expand);
+                    self.process_control_requests();
+                } else if self.tree.interaction_semantics(request.node).expanded == Some(!expand)
+                    && !self.tree.is_disabled(request.node)
+                {
+                    self.press(request.node);
+                }
+            }
+            A11yAction::Focus => match request.data {
+                A11yActionData::Custom(index) => {
+                    if let Ok(index) = usize::try_from(index) {
+                        self.tree.focus_link(request.node, index);
+                    }
+                }
+                _ => {
+                    let _ = self.tree.set_focused(Some(request.node));
+                }
+            },
+            A11yAction::Press if !self.tree.is_disabled(request.node) => match request.data {
+                A11yActionData::Custom(index) => {
+                    if let Ok(index) = usize::try_from(index) {
+                        self.tree.focus_link(request.node, index);
+                        self.activate_link(request.node, index);
+                    }
+                }
+                _ => self.press(request.node),
+            },
+            A11yAction::SetValue | A11yAction::ReplaceSelectedText => {
+                if let A11yActionData::Value(value) = &request.data {
+                    if request.action == A11yAction::SetValue
+                        && self.tree.control(request.node).is_some()
+                    {
+                        if let Ok(number) = value.parse::<f64>() {
+                            self.tree.set_control_value(request.node, number);
+                        }
+                        return;
+                    }
+                    let replace_all = request.action == A11yAction::SetValue;
+                    let normalized: String = value
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n")
+                        .chars()
+                        .filter(|character| {
+                            !character.is_control() || matches!(character, '\n' | '\t')
+                        })
+                        .collect();
+                    let external =
+                        self.tree
+                            .get(request.node)
+                            .and_then(|record| match &record.kind {
+                                NodeKind::Text(text) if text.external_text_input => {
+                                    Some(text.native_text_model.clone())
+                                }
+                                _ => None,
+                            });
+                    match external {
+                        Some(Some(model)) if replace_all => return model.replace_all(&normalized),
+                        Some(Some(model)) => return model.replace_utf16(&normalized, None),
+                        Some(None) => return,
+                        None => {}
+                    }
+                    let changed = self
+                        .tree
+                        .edit_text(request.node, |text| {
+                            if let TextBacking::Editable(editor) = &mut text.backing {
+                                if replace_all {
+                                    editor.select_all();
+                                }
+                                editor.insert_paste(&normalized);
+                                true
+                            } else {
+                                false
+                            }
+                        })
+                        .unwrap_or(false);
+                    if changed {
+                        let text =
+                            self.tree
+                                .get(request.node)
+                                .and_then(|record| match &record.kind {
+                                    NodeKind::Text(text) => Some(text.text().to_owned()),
+                                    _ => None,
+                                });
+                        self.tree.fire_action(ActionEvent {
+                            source: None,
+                            node: request.node,
+                            kind: ActionKind::TextChanged,
+                            text,
+                            focused: None,
+                            request: None,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let A11yActionData::TextSelection {
+            focus_node,
+            focus_index,
+            anchor_index,
+            ..
+        } = &request.data
+        {
+            self.apply_access_selection(request.node, *focus_node, *anchor_index, *focus_index);
+        }
+        if let A11yActionData::TextByteSelection {
+            anchor_node,
+            anchor_byte,
+            focus_node,
+            focus_byte,
+        } = request.data
+            && request.node == anchor_node
+        {
+            self.apply_access_byte_selection(anchor_node, focus_node, anchor_byte, focus_byte);
+        }
+    }
+
+    fn custom_access_request(&self, request: &A11yActionRequest) -> Option<AccessibilityRequest> {
+        if !self
+            .tree
+            .has_action(request.node, ActionKind::AccessibilityRequest)
+        {
+            return None;
+        }
+        let ranged = self.tree.control(request.node).is_none()
+            && self
+                .tree
+                .get(request.node)
+                .is_some_and(|record| record.semantics.numeric_range.is_some());
+        match (&request.action, &request.data) {
+            (A11yAction::ShowContextMenu, _) => Some(AccessibilityRequest::ShowContextMenu),
+            (A11yAction::Increment, _) if ranged => Some(AccessibilityRequest::Increment),
+            (A11yAction::Decrement, _) if ranged => Some(AccessibilityRequest::Decrement),
+            (A11yAction::SetValue, A11yActionData::Numeric(value)) if ranged => {
+                Some(AccessibilityRequest::SetValue(*value))
+            }
+            (A11yAction::SetValue, A11yActionData::Value(value)) if ranged => value
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .map(AccessibilityRequest::SetValue),
+            _ => None,
+        }
+    }
+
+    fn scroll_page(&mut self, node: NodeId, direction: aqua_protocol::A11yScroll) {
+        let (Some(offset), Some(view)) = (self.tree.scroll_offset(node), self.tree.rect(node))
+        else {
+            return;
+        };
+        let (dx, dy) = match direction {
+            aqua_protocol::A11yScroll::Up => (0.0, -view.h),
+            aqua_protocol::A11yScroll::Down => (0.0, view.h),
+            aqua_protocol::A11yScroll::Left => (-view.w, 0.0),
+            aqua_protocol::A11yScroll::Right => (view.w, 0.0),
+        };
+        self.tree
+            .scroll_to(node, Point::new(offset.x + dx * PAGE, offset.y + dy * PAGE));
+    }
+
+    pub(super) fn apply_access_selection(
+        &mut self,
+        node: NodeId,
+        focus_node: NodeId,
+        anchor_index: usize,
+        focus_index: usize,
+    ) {
+        if focus_node != node {
+            return;
+        }
+        let Some(NodeKind::Text(text)) = self.tree.get(node).map(|r| &r.kind) else {
+            return;
+        };
+        if !text.is_editable() && !text.selectable {
+            return;
+        }
+        let display = text.display_text();
+        let to_byte = |char_index: usize| {
+            display
+                .char_indices()
+                .nth(char_index)
+                .map_or(display.len(), |(b, _)| b)
+        };
+        let selection = Selection::new(to_byte(anchor_index), to_byte(focus_index));
+        self.selection_from_access(node, selection);
+    }
+
     pub(super) fn text_accessibility(&self, node: NodeId) -> Option<A11yText> {
         let NodeKind::Text(text) = &self.tree.get(node)?.kind else {
             return None;

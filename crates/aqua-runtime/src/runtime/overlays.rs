@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use aqua_core::{NodeId, Point, Role};
+use aqua_core::{Insets, NodeId, Point, Rect, Role};
 use aqua_ui::{
     binding::View,
     controls::{Control, ControlRequest},
@@ -92,6 +92,44 @@ pub(super) struct BoundPopup {
 }
 
 impl Runtime {
+    #[must_use]
+    pub fn overlay_area(&self) -> Rect {
+        self.inside(self.overlay_insets)
+    }
+
+    fn inside(&self, insets: Insets) -> Rect {
+        let Insets {
+            left,
+            right,
+            top,
+            bottom,
+        } = insets;
+        Rect {
+            x: left,
+            y: top,
+            w: (self.viewport.w - left - right).max(0.0),
+            h: (self.viewport.h - top - bottom).max(0.0),
+        }
+    }
+
+    pub fn set_overlay_insets(&mut self, insets: Insets) {
+        self.set_overlay_insets_beside(insets, None);
+    }
+
+    pub fn set_overlay_insets_beside(&mut self, insets: Insets, beside: Option<Insets>) {
+        if insets != self.overlay_insets || beside != self.overlay_beside {
+            self.overlay_insets = insets;
+            self.overlay_beside = beside;
+            self.place_overlay_areas();
+        }
+    }
+
+    pub(super) fn place_overlay_areas(&mut self) {
+        let area = self.overlay_area();
+        let beside = self.overlay_beside.map(|insets| self.inside(insets));
+        self.host.set_areas(&mut self.tree, area, beside);
+    }
+
     pub fn set_popup_uncontained(
         &mut self,
         overlay: OverlayId,

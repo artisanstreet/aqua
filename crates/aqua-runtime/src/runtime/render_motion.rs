@@ -4,12 +4,14 @@ use aqua_core::{DisplayItem, NodeId, Point, Transform2D};
 use aqua_motion::{Binding, MotionCommand, MotionValue, Property, TrackId};
 use aqua_protocol::{RenderCommand, RenderEvent};
 use aqua_ui::{
+    motion::ReducedMotion,
     overlay::OverlayId,
     overlay_host::PopupMotion,
     tree::{MotionPresentation, NodeKind},
 };
 
-use super::{Runtime, SceneKey};
+use super::frame::SceneKey;
+use super::Runtime;
 
 const OPACITY_SLOT: u8 = 0;
 const TRANSLATE_SLOT: u8 = 1;
@@ -100,6 +102,19 @@ fn accepts_motion(item: &DisplayItem, property: Property) -> bool {
 }
 
 impl Runtime {
+    pub fn set_motion_policy(&mut self, reduced: bool) {
+        let mode = if reduced {
+            ReducedMotion::Reduce
+        } else {
+            ReducedMotion::Full
+        };
+        self.host.set_reduced_motion(mode, 0.0);
+    }
+
+    pub fn apply_startup_motion_policy(&mut self, reduced: bool) {
+        self.set_motion_policy(reduced);
+    }
+
     pub(super) fn reconcile_motion(&mut self) {
         let key = (
             self.tree.content_version(),
@@ -125,17 +140,6 @@ impl Runtime {
             self.viewport.w.to_bits(),
             self.viewport.h.to_bits(),
         ));
-    }
-
-    pub fn set_selection_background(&mut self, background: Option<aqua_core::BackgroundPaint>) {
-        if self.selection_background != background {
-            self.selection_background = background;
-            self.mark_selection_backgrounds_dirty();
-        }
-    }
-
-    pub fn set_selection_ink(&mut self, ink: Option<aqua_core::Hsla>) {
-        self.selection_ink = ink;
     }
 
     pub fn set_motion_theme(&mut self, theme: aqua_ui::motion::MotionTheme) {

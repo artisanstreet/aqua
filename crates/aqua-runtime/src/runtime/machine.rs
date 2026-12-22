@@ -14,7 +14,8 @@ use aqua_ui::input::{ClipboardPaste, ExternalFileDragEvent};
 use aqua_ui::tree::{NodeKind, TextBacking};
 
 use super::interaction::{PrimaryPaste, SelectionKey};
-use super::{emit_scene_diff, Runtime};
+use super::Runtime;
+use crate::emitter::emit_scene_diff;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ImeProbe {
@@ -203,6 +204,20 @@ fn clipboard_intent(
 }
 
 impl Runtime {
+    #[must_use]
+    pub fn last_input_consumed(&self) -> bool {
+        self.bridge.input_consumed
+    }
+
+    #[must_use]
+    pub fn chrome_regions(&self) -> Option<&DragRegions> {
+        self.chrome_regions.as_ref()
+    }
+
+    pub fn set_chrome_regions(&mut self, regions: Option<DragRegions>) {
+        self.chrome_regions = regions;
+    }
+
     pub fn open_window(&mut self, spec: WindowSpec) -> WindowId {
         let raw = self.bridge.next_window;
         self.bridge.next_window += 1;

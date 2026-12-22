@@ -1,4 +1,8 @@
-use super::{DisplayItem, NodeId, NodeKind, Runtime, SceneKey};
+use aqua_core::{DisplayItem, NodeId};
+use aqua_ui::tree::NodeKind;
+
+use super::frame::SceneKey;
+use super::Runtime;
 
 #[derive(Clone, Copy)]
 pub(super) struct FillSlot {

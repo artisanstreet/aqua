@@ -91,6 +91,16 @@ pub(crate) struct BrowserKey<'a> {
     pub(crate) key_code: u32,
 }
 
+impl BrowserKey<'_> {
+    pub(crate) fn pastes(&self, platform: KeyboardPlatform) -> bool {
+        let primary = match platform {
+            KeyboardPlatform::Apple => self.held.meta && !self.held.control,
+            KeyboardPlatform::Other => self.held.control && !self.held.meta,
+        };
+        self.code == "KeyV" && primary && !self.held.alt && !self.held.shift
+    }
+}
+
 const IME_PROCESS_KEY_CODE: u32 = 229;
 
 #[derive(Debug, Clone, PartialEq)]

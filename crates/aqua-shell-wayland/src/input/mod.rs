@@ -71,7 +71,7 @@ pub(crate) fn attach_tablets(shell: &mut Shell, qh: &QueueHandle<Shell>) {
 
 pub(crate) fn fire_repeats(shell: &mut Shell, now: Instant) {
     if let Some(keyboard) = shell.seat.keyboard.as_mut() {
-        keyboard.fire_repeats(now);
+        keyboard.fire_repeats(&shell.capture, now);
     }
 }
 

@@ -329,3 +329,28 @@ fn native_fields_deliver_altgr_even_when_control_blocks_the_browser_text_event()
         TextDelivery::KeyOnly
     );
 }
+
+#[test]
+fn only_the_browsers_own_paste_chord_is_left_to_the_browser() {
+    let held = |control, meta, shift| HeldModifiers {
+        control,
+        meta,
+        shift,
+        ..HeldModifiers::default()
+    };
+    let chord = |code, held| BrowserKey {
+        key: "v",
+        code,
+        held,
+        repeat: false,
+        composing: false,
+        key_code: 0,
+    };
+    let windows = KeyboardPlatform::Other;
+    let mac = KeyboardPlatform::Apple;
+    assert!(chord("KeyV", held(true, false, false)).pastes(windows));
+    assert!(!chord("KeyV", held(true, false, false)).pastes(mac));
+    assert!(chord("KeyV", held(false, true, false)).pastes(mac));
+    assert!(!chord("KeyV", held(true, false, true)).pastes(windows));
+    assert!(!chord("KeyC", held(true, false, false)).pastes(windows));
+}

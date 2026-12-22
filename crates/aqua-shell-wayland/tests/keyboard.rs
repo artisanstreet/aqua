@@ -181,3 +181,49 @@ fn holding_a_key_repeats_at_the_compositor_rate_after_the_delay() {
     );
     assert_eq!(typed(&log).len(), downs.len());
 }
+
+#[test]
+fn a_captured_keyboard_names_physical_keys_and_stops_when_released() {
+    use aqua_core::{KeyChange, KeyboardCapture};
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    const APP: &str = "com.aqua.test.capture";
+    let window = Window::create(&options(APP, (300.0, 200.0))).unwrap();
+    window.capture_keyboard(KeyboardCapture::Held);
+    let keyboard = VirtualKeyboard::with_layout(&compositor, "no", "").unwrap();
+    let log = script(
+        compositor.clone(),
+        APP,
+        window,
+        keyboard,
+        move |keyboard| {
+            keyboard.press(VirtualKeyboard::KEY_RIGHTALT).unwrap();
+            keyboard.tap(VirtualKeyboard::KEY_2).unwrap();
+            keyboard.release(VirtualKeyboard::KEY_RIGHTALT).unwrap();
+        },
+        |context| {
+            context.saw(|event| {
+                matches!(event, ShellEvent::HardwareKey(key)
+                    if key.usage.get() == 0xE6 && key.change == KeyChange::Up)
+            })
+        },
+    );
+    let keys: Vec<_> = log
+        .iter()
+        .filter_map(|(_, event, _)| match event {
+            ShellEvent::HardwareKey(key) => Some((key.usage.get(), key.change)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            (0xE6, KeyChange::Down),
+            (0x1F, KeyChange::Down),
+            (0x1F, KeyChange::Up),
+            (0xE6, KeyChange::Up),
+        ]
+    );
+    assert_eq!(typed(&log), vec!["@".to_string()]);
+}

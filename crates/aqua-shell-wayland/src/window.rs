@@ -333,6 +333,10 @@ impl Window {
         followed
     }
 
+    pub fn capture_keyboard(self, capture: aqua_core::KeyboardCapture) {
+        state::try_with(|shell| crate::keyboard_capture::set(shell, self.id, capture));
+    }
+
     pub fn set_topmost(self, topmost: bool) -> Result<(), Unsupported> {
         match topmost {
             true => Err(Unsupported::Topmost),
@@ -542,6 +546,7 @@ impl Window {
 
     pub fn destroy(self) {
         let remaining = state::try_with(|shell| {
+            crate::keyboard_capture::set(shell, self.id, aqua_core::KeyboardCapture::Released);
             shell.seat.forget(self.id);
             shell.text_input.forget(self.id);
             shell.external.forget(self.id);

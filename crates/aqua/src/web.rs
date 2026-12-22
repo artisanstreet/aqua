@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_core::{
-    Gesture, InputEvent, Key, KeyEvent, Modifiers, NamedKey, Phase, PointerButton, PointerEvent,
-    PointerKind, ScrollPhase,
+    Gesture, HardwareKey, InputEvent, Key, KeyChange, KeyEvent, KeyboardCapture, Modifiers,
+    NamedKey, Phase, PointerButton, PointerEvent, PointerKind, ScrollPhase,
 };
 use aqua_gpu_webgpu::Submissions;
 use aqua_graph::Extent;
@@ -595,6 +595,27 @@ impl<A: Application> State<A> {
         if let Some(field) = self.session.borrow_mut().settle() {
             self.mirror.show_field(&editor.control, &field);
         }
+    }
+
+    fn captured_key(
+        &self,
+        browser: &BrowserKey<'_>,
+        direction: KeyDirection,
+    ) -> Option<HardwareKey> {
+        if self.surface.keyboard.get() == KeyboardCapture::Released
+            || browser.composing
+            || browser.pastes(self.platform)
+        {
+            return None;
+        }
+        Some(HardwareKey {
+            usage: aqua_shell::hardware_keys::from_browser_code(browser.code)?,
+            change: match (direction, browser.repeat) {
+                (KeyDirection::Down, true) => KeyChange::Repeat,
+                (KeyDirection::Down, false) => KeyChange::Down,
+                (KeyDirection::Up, _) => KeyChange::Up,
+            },
+        })
     }
 
     fn edits_natively(&self, event: &Event) -> bool {
@@ -1361,6 +1382,16 @@ fn input_listeners<A: Application + 'static>(
                     key_code: event.key_code(),
                 };
                 state.sync_modifiers(held.modifiers());
+                let native_field = state.edits_natively(&event);
+                if let Some(key) = state.captured_key(&browser, direction) {
+                    if !native_field {
+                        event.prevent_default();
+                    }
+                    let id = state.id;
+                    state.flush_pointer();
+                    let State { aqua, app, .. } = &mut *state;
+                    aqua.dispatch_hardware_key(app, id, key);
+                }
                 let platform = state.platform;
                 match state.keyboard.deliver(direction, &browser, platform) {
                     KeyDelivery::Down { event: key, .. } | KeyDelivery::Up(key)

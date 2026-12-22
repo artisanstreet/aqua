@@ -416,6 +416,12 @@ impl Window {
         material::set_dark(self.hwnd(), dark)
     }
 
+    pub fn capture_keyboard(self, capture: aqua_core::KeyboardCapture) {
+        let focused =
+            unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == self.hwnd();
+        crate::keyboard_capture::set(self.hwnd, capture, focused);
+    }
+
     pub fn set_topmost(self, topmost: bool) -> Result<(), ShellError> {
         let order = match topmost {
             true => HWND_TOPMOST,

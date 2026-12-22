@@ -3,11 +3,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use aqua_core::Rect;
-use aqua_core::{ClickSettings, CursorIcon};
+use aqua_core::{ClickSettings, CursorIcon, KeyboardCapture};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
 use aqua_protocol::{BadgeError, LogicalSize, TaskbarBadge};
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{HtmlCanvasElement, HtmlElement, Window};
 
 use super::Viewport;
@@ -16,6 +16,7 @@ use crate::native_window::NativeWindow;
 pub(super) struct Surface {
     pub(super) viewport: Cell<Viewport>,
     pub(super) refresh: Cell<Option<Duration>>,
+    pub(super) keyboard: Cell<KeyboardCapture>,
 }
 
 impl Surface {
@@ -23,8 +24,31 @@ impl Surface {
         Self {
             viewport: Cell::new(viewport),
             refresh: Cell::new(refresh),
+            keyboard: Cell::new(KeyboardCapture::Released),
         }
     }
+}
+
+fn lock_system_keys(browser: &Window, capture: KeyboardCapture) -> Result<(), JsValue> {
+    let keyboard = js_sys::Reflect::get(&browser.navigator(), &JsValue::from_str("keyboard"))?;
+    if keyboard.is_undefined() {
+        return Ok(());
+    }
+    let method = match capture {
+        KeyboardCapture::Held => "lock",
+        KeyboardCapture::Released => "unlock",
+    };
+    let answer = js_sys::Reflect::get(&keyboard, &JsValue::from_str(method))?
+        .dyn_into::<js_sys::Function>()?
+        .call0(&keyboard)?;
+    if let Ok(locked) = answer.dyn_into::<js_sys::Promise>() {
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Err(error) = wasm_bindgen_futures::JsFuture::from(locked).await {
+                web_sys::console::warn_1(&error);
+            }
+        });
+    }
+    Ok(())
 }
 
 pub(super) struct BrowserWindow {
@@ -168,6 +192,14 @@ impl NativeWindow for BrowserWindow {
         let next = css_cursor(cursor);
         if style.get_property_value("cursor").ok().as_deref() != Some(next)
             && let Err(error) = style.set_property("cursor", next)
+        {
+            web_sys::console::warn_1(&error);
+        }
+    }
+
+    fn capture_keyboard(&self, capture: KeyboardCapture) {
+        if self.surface.keyboard.replace(capture) != capture
+            && let Err(error) = lock_system_keys(&self.browser, capture)
         {
             web_sys::console::warn_1(&error);
         }

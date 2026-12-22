@@ -17,6 +17,7 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::NSObjectProtocol;
 use objc2::runtime::ProtocolObject;
+use objc2::DefinedClass;
 use objc2::{AnyThread, ClassType, MainThreadOnly};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
@@ -537,6 +538,12 @@ impl Window {
                 true
             }
             None => false,
+        }
+    }
+
+    pub fn capture_keyboard(self, capture: aqua_core::KeyboardCapture) {
+        if let Some(view) = state::window(self.id, |window| window.view.clone()) {
+            view.ivars().capture.set(capture);
         }
     }
 

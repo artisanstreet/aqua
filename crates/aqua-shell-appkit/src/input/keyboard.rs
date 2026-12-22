@@ -1,11 +1,12 @@
 use crate::input::{layout, text};
 use crate::looping::emit;
 use crate::model::keys::{
-    key_equivalent as equivalent, key_outcome, resolve_key, Equivalent, Interpretation, KeyOutcome,
+    key_equivalent as equivalent, key_outcome, modifier_change, resolve_key, Equivalent,
+    Interpretation, KeyOutcome,
 };
 use crate::view::AquaView;
-use aqua_core::{InputEvent, KeyEvent, Modifiers};
-use aqua_shell::ShellEvent;
+use aqua_core::{HardwareKey, InputEvent, KeyChange, KeyEvent, KeyboardCapture, Modifiers};
+use aqua_shell::{hardware_keys, ShellEvent};
 use objc2::DefinedClass;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_foundation::{MainThreadMarker, NSArray};
@@ -44,6 +45,32 @@ fn press(view: &AquaView, key: KeyEvent) {
     emit(view.id(), ShellEvent::Input(InputEvent::KeyDown(key)));
 }
 
+fn captured(view: &AquaView) -> bool {
+    view.ivars().capture.get() == KeyboardCapture::Held
+}
+
+fn hardware(view: &AquaView, code: u16, changes: &[KeyChange]) {
+    let Some(usage) = hardware_keys::from_mac_key_code(code).filter(|_| captured(view)) else {
+        return;
+    };
+    for change in changes {
+        emit(
+            view.id(),
+            ShellEvent::HardwareKey(HardwareKey {
+                usage,
+                change: *change,
+            }),
+        );
+    }
+}
+
+fn pressed(event: &NSEvent) -> KeyChange {
+    match event.isARepeat() {
+        true => KeyChange::Repeat,
+        false => KeyChange::Down,
+    }
+}
+
 pub(crate) fn key_equivalent(view: &AquaView, event: &NSEvent) -> bool {
     let mtm = MainThreadMarker::from(view);
     let ours = event.r#type() == NSEventType::KeyDown
@@ -55,6 +82,10 @@ pub(crate) fn key_equivalent(view: &AquaView, event: &NSEvent) -> bool {
         return false;
     }
     let key = key_event(event, event.isARepeat());
+    if captured(view) && key.modifiers.contains(Modifiers::LOGO) {
+        hardware(view, event.keyCode(), &[KeyChange::Down, KeyChange::Up]);
+        return true;
+    }
     if crate::menu::claims(key) {
         return false;
     }
@@ -68,6 +99,7 @@ pub(crate) fn key_equivalent(view: &AquaView, event: &NSEvent) -> bool {
 }
 
 pub(crate) fn key_down(view: &AquaView, event: &NSEvent) {
+    hardware(view, event.keyCode(), &[pressed(event)]);
     let key = key_event(event, event.isARepeat());
     if key.modifiers.contains(Modifiers::LOGO) {
         press(view, key);
@@ -105,6 +137,7 @@ pub(crate) fn key_down(view: &AquaView, event: &NSEvent) {
 
 pub(crate) fn key_up(view: &AquaView, event: &NSEvent) {
     let code = event.keyCode();
+    hardware(view, code, &[KeyChange::Up]);
     if view.ivars().consumed.get() == Some(code) {
         view.ivars().consumed.set(None);
         return;
@@ -116,6 +149,8 @@ pub(crate) fn key_up(view: &AquaView, event: &NSEvent) {
 }
 
 pub(crate) fn flags_changed(view: &AquaView, event: &NSEvent) {
+    let code = event.keyCode();
+    hardware(view, code, modifier_change(code, event.modifierFlags().0));
     emit(
         view.id(),
         ShellEvent::Input(InputEvent::ModifiersChanged(modifiers_of(

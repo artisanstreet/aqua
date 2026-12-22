@@ -1,5 +1,5 @@
 use crate::AppId;
-use aqua_core::{InputEvent, Point};
+use aqua_core::{HardwareKey, InputEvent, Point};
 use aqua_protocol::{CaptionControl, Posture, ViewInsets, WindowId, WindowMaterial};
 use std::path::PathBuf;
 
@@ -44,6 +44,7 @@ pub enum ShellEvent {
     Maximized(bool),
     Fullscreen(bool),
     Input(InputEvent),
+    HardwareKey(HardwareKey),
     FileDrag(FileDrag),
     ContentDropped {
         content: crate::services::DroppedContent,

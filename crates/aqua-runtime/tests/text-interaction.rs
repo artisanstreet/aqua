@@ -221,9 +221,9 @@ fn raw_inline_glyph_tracks_shaped_slot_and_replaces_on_command() {
 }
 
 #[test]
-fn inline_image_stands_on_the_baseline_as_tall_as_capitals_with_its_rings() {
-    use aqua_core::{DisplayItem, Hsla, ImageId, RawId, Rect};
-    use aqua_text::{FontFamily, StyledSpan, TextStyle};
+fn inline_image_keeps_its_size_and_centers_on_the_line_with_its_rings() {
+    use aqua_core::{DisplayItem, Hsla, ImageId, RawId};
+    use aqua_text::{StyledSpan, TextStyle};
     use aqua_ui::tree::{TextInlinePaint, TextInlinePaintContent, TextInlineRing};
     let image = ImageId::from_raw(RawId {
         index: 7,
@@ -244,32 +244,15 @@ fn inline_image_stands_on_the_baseline_as_tall_as_capitals_with_its_rings() {
             a: 0.5,
         },
     };
-    let fixture = include_bytes!("../../aqua-fonts-system/tests/fonts/spline-sans-variable.ttf");
-    let table_count = usize::from(u16::from_be_bytes([fixture[4], fixture[5]]));
-    let table = fixture[12..]
-        .as_chunks::<16>()
-        .0
-        .iter()
-        .take(table_count)
-        .find(|record| &record[..4] == b"OS/2")
-        .unwrap();
-    let os2 = u32::from_be_bytes(table[8..12].try_into().unwrap()) as usize;
-    let mut legacy = fixture.to_vec();
-    legacy[os2..os2 + 2].copy_from_slice(&1u16.to_be_bytes());
-    let mut unset = fixture.to_vec();
-    unset[os2 + 88..os2 + 90].fill(0);
-    let shown = |font: &[u8], before: &str, size_px: f32| {
+    let shown = |before: &str, size_px: f32| {
         let text = format!("{before}\u{fffc} b");
         let cell = before.len()..before.len() + '\u{fffc}'.len_utf8();
         let style = TextStyle {
-            families: vec![FontFamily::Named("Spline Sans".to_owned())],
             size_px,
             line_height_px: size_px * 1.5,
             ..TextStyle::default()
         };
-        let fonts = SharedFonts::without_system_fonts();
-        fonts.lock().load_font_bytes(font.to_vec());
-        let mut runtime = Runtime::new(fonts, SharedRuns::new());
+        let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
         runtime
             .mount(|_| {
                 UiText::new(text.clone())
@@ -278,7 +261,7 @@ fn inline_image_stands_on_the_baseline_as_tall_as_capitals_with_its_rings() {
                     .spans(vec![
                         StyledSpan::new(before, style.clone()),
                         StyledSpan::new("\u{fffc}", style.clone())
-                            .inline_cell(size_px)
+                            .inline_cell(size_px * 1.25)
                             .unwrap(),
                         StyledSpan::new(" b", style.clone()),
                     ])
@@ -286,6 +269,7 @@ fn inline_image_stands_on_the_baseline_as_tall_as_capitals_with_its_rings() {
                         bytes: cell.clone(),
                         content: TextInlinePaintContent::Image {
                             image: image.into(),
+                            size: size_px,
                             roundness: 0.25,
                             rings: vec![ring].into(),
                         },
@@ -310,22 +294,15 @@ fn inline_image_stands_on_the_baseline_as_tall_as_capitals_with_its_rings() {
         let (bounds, layer) = picture.unwrap();
         (bounds, layer, rings)
     };
-    let (small, layer, rings) = shown(fixture, "a", 14.0);
-    let (large, _, _) = shown(fixture, "a", 28.0);
-    let (far, _, _) = shown(fixture, "a longer line", 14.0);
-    for font in [legacy, unset] {
-        let (fallback, _, borders) = shown(&font, "a", 14.0);
-        assert_eq!(fallback, small);
-        assert_eq!(borders, rings);
-        assert_eq!(shown(&font, "a", 28.0).0, large);
-    }
+    let (small, layer, rings) = shown("a", 14.0);
+    let (large, _, _) = shown("a", 28.0);
+    let (far, _, _) = shown("a longer line", 14.0);
     assert_eq!(layer, aqua_core::scene::media_layer(image));
     assert_eq!(rings, vec![small]);
-    let square = |bounds: Rect| (bounds.w - bounds.h).abs() < 0.01;
-    assert!(square(small) && square(large));
-    assert!(small.h > 14.0 * 0.6 && small.h < 14.0 * 0.8);
-    assert!((large.h - 2.0 * small.h).abs() <= 1.0);
-    assert!(small.y + small.h > 14.0 * 1.5 / 2.0);
+    for (bounds, size) in [(small, 14.0), (large, 28.0)] {
+        assert!((bounds.w - size).abs() < 0.01 && (bounds.h - size).abs() < 0.01);
+        assert!((bounds.y + size / 2.0 - size * 1.5 / 2.0).abs() <= 0.5);
+    }
     assert!(far.x > small.x + small.w);
 }
 

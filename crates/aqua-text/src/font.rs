@@ -185,7 +185,6 @@ pub struct FontEntry {
     units_per_em: f32,
     ascent: f32,
     descent: f32,
-    cap_height: f32,
     max_width: f32,
     pub(crate) vertical_reach_em: f32,
     space: f32,
@@ -256,21 +255,12 @@ impl FontEntry {
                 *slot = glyph.to_u32() as u16;
             }
         }
-        let glyph_metrics = font.glyph_metrics(skrifa::instance::Size::unscaled(), &location);
-        let cap_height = metrics
-            .cap_height
-            .filter(|height| *height > 0.0)
-            .or_else(|| {
-                ['H', 'I', 'E', 'T'].into_iter().find_map(|capital| {
-                    let glyph = charmap.map(capital)?;
-                    let bounds = glyph_metrics.bounds(glyph)?;
-                    (bounds.y_max > 0.0).then_some(bounds.y_max)
-                })
-            })
-            .unwrap_or(metrics.ascent);
         let space = charmap
             .map(' ')
-            .and_then(|glyph| glyph_metrics.advance_width(glyph))
+            .and_then(|glyph| {
+                font.glyph_metrics(skrifa::instance::Size::unscaled(), &location)
+                    .advance_width(glyph)
+            })
             .map_or(0.25, |advance| advance / units_per_em);
         let color = aqua_fonts_system::has_color_tables(&font);
         let emoji = color
@@ -304,7 +294,6 @@ impl FontEntry {
             units_per_em,
             ascent: metrics.ascent / units_per_em,
             descent: -metrics.descent / units_per_em,
-            cap_height: cap_height / units_per_em,
             max_width: metrics.max_width.unwrap_or(0.0) / units_per_em,
             vertical_reach_em: metrics.bounds.map_or(2.0, |bounds| {
                 (bounds.y_min.abs().max(bounds.y_max.abs()) / units_per_em).max(2.0)
@@ -363,10 +352,6 @@ impl FontEntry {
 
     pub fn descent_em(&self) -> f32 {
         self.descent
-    }
-
-    pub fn cap_height_em(&self) -> f32 {
-        self.cap_height
     }
 
     pub fn max_width_em(&self) -> f32 {

@@ -4,8 +4,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use aqua_core::{
-    Direction, EditCommand, EditMenu, InputEvent, InputEvent as CoreInputEvent, Key, KeyEvent,
-    Modifiers, Motion, NamedKey, NodeId, Point, PointerButton, Rect, TextExit, TouchTarget,
+    Direction, EditCommand, EditMenu, InputEvent, Key, KeyEvent, Modifiers, Motion, NamedKey,
+    NodeId, Point, PointerButton, Rect, TextExit, TouchTarget,
 };
 use aqua_protocol::FrameReason;
 use aqua_text::{
@@ -313,13 +313,13 @@ impl Runtime {
         result.handled || result.default_prevented || self.tree.content_version() != before
     }
 
-    pub fn handle_input(&mut self, event: &CoreInputEvent) -> bool {
+    pub fn handle_input(&mut self, event: &InputEvent) -> bool {
         self.handle_input_with_default(event, |_| None)
     }
 
     pub fn step_input_with_default_outcome(
         &mut self,
-        event: &CoreInputEvent,
+        event: &InputEvent,
         default: impl FnOnce(&mut Self) -> Option<bool>,
     ) -> InputDispatchOutcome {
         let mut default_redraw = None;
@@ -337,21 +337,21 @@ impl Runtime {
 
     pub fn handle_input_with_default(
         &mut self,
-        event: &CoreInputEvent,
+        event: &InputEvent,
         default: impl FnOnce(&mut Self) -> Option<bool>,
     ) -> bool {
         if matches!(
             event,
-            CoreInputEvent::PointerDown(..)
-                | CoreInputEvent::PointerMove(..)
-                | CoreInputEvent::PointerUp(..)
-                | CoreInputEvent::Scroll { .. }
+            InputEvent::PointerDown(..)
+                | InputEvent::PointerMove(..)
+                | InputEvent::PointerUp(..)
+                | InputEvent::Scroll { .. }
         ) {
             self.present_motion();
         }
         if matches!(
             event,
-            CoreInputEvent::PointerDown(..) | CoreInputEvent::Scroll { .. }
+            InputEvent::PointerDown(..) | InputEvent::Scroll { .. }
         ) {
             self.catch_coast();
         }
@@ -368,18 +368,18 @@ impl Runtime {
 
     fn handle_input_with_default_inner(
         &mut self,
-        event: &CoreInputEvent,
+        event: &InputEvent,
         default: impl FnOnce(&mut Self) -> Option<bool>,
     ) -> bool {
         if self.disposed {
             return false;
         }
-        if matches!(event, CoreInputEvent::Focused(false)) {
+        if matches!(event, InputEvent::Focused(false)) {
             self.blur_text_interaction();
         }
         if matches!(
             event,
-            CoreInputEvent::PointerDown(..) | CoreInputEvent::Focused(false)
+            InputEvent::PointerDown(..) | InputEvent::Focused(false)
         ) {
             self.dismiss_tooltip();
         }
@@ -391,7 +391,7 @@ impl Runtime {
         }
         if matches!(
             event,
-            CoreInputEvent::KeyDown(key)
+            InputEvent::KeyDown(key)
                 if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
         ) {
             self.cancel_armed_tooltip();
@@ -428,21 +428,21 @@ impl Runtime {
             return true;
         }
         let consumed = match event {
-            CoreInputEvent::TextInput { text } => {
+            InputEvent::TextInput { text } => {
                 if self.text_input_allowed() {
                     events::dispatch_text_input(&mut self.tree, text)
                 } else {
                     true
                 }
             }
-            CoreInputEvent::Ime(ime) => {
+            InputEvent::Ime(ime) => {
                 if self.text_input_allowed() {
                     events::dispatch_ime(&mut self.tree, ime)
                 } else {
                     true
                 }
             }
-            CoreInputEvent::ImeReplace { .. } | CoreInputEvent::ImeSelect { .. } => {
+            InputEvent::ImeReplace { .. } | InputEvent::ImeSelect { .. } => {
                 if self.text_input_allowed() {
                     events::dispatch_default(&mut self.tree, event)
                 } else {

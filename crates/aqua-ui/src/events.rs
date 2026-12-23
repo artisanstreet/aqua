@@ -622,7 +622,7 @@ pub fn text_is_composing(tree: &UiTree) -> bool {
 }
 
 pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
-    tree.pending_keyboard_activation = None;
+    tree.semantics.pending_keyboard_activation = None;
     if !matches!(event.key, Key::Named(NamedKey::Tab))
         && tree
             .focused()
@@ -688,8 +688,8 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
                         matches!(event.key, Key::Named(NamedKey::Enter) | Key::Char(' '))
                             && event.modifiers.is_empty()
                             && tree.has_action(id, ActionKind::Activate);
-                    tree.pending_keyboard_activation =
-                        activation.then_some((id, tree.focus_generation));
+                    tree.semantics.pending_keyboard_activation =
+                        activation.then_some((id, tree.semantics.focus_generation));
                     return activation;
                 }
                 if tree.is_disabled(id) {
@@ -792,7 +792,7 @@ impl VerticalNavigation {
             unreachable!("editable keyboard target {id:?} is a text node");
         };
         let style = text.effective_text_style_scaled(tree.text_scale());
-        let Some(profile) = &tree.shaping_profile else {
+        let Some(profile) = &tree.text.shaping_profile else {
             let line_height = style.line_height_px.max(style.size_px).max(1.0);
             return Self::Logical {
                 page_lines: (viewport.h / line_height).floor().max(1.0) as usize,
@@ -970,7 +970,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             {
                 tree.set_focused(Some(hit));
             }
-            tree.press_sources.insert(pe.contact, (*pe, *btn));
+            tree.commands.press_sources.insert(pe.contact, (*pe, *btn));
             tree.arm_press(pe.contact, target);
             true
         }
@@ -978,7 +978,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             if *btn != PointerButton::Primary {
                 return false;
             }
-            let source = tree.press_sources.remove(&pe.contact);
+            let source = tree.commands.press_sources.remove(&pe.contact);
             let Some(armed) = tree.take_press(pe.contact) else {
                 return false;
             };
@@ -1021,7 +1021,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
         }
         InputEvent::PointerMove(_) => false,
         InputEvent::PointerCancel { contact } => {
-            tree.press_sources.remove(contact);
+            tree.commands.press_sources.remove(contact);
             tree.take_press(*contact);
             true
         }
@@ -1038,12 +1038,12 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
         } => tree.with_scroll_phase(*phase, |tree| dispatch_scroll(tree, *at, *delta, *source)),
         InputEvent::KeyDown(k) => dispatch_key(tree, k),
         InputEvent::KeyUp(key) => {
-            let pending = tree.pending_keyboard_activation.take();
+            let pending = tree.semantics.pending_keyboard_activation.take();
             let Some((node, generation)) = pending else {
                 return false;
             };
             if tree.focused() != Some(node)
-                || tree.focus_generation != generation
+                || tree.semantics.focus_generation != generation
                 || tree.is_disabled(node)
                 || !key.modifiers.is_empty()
                 || !matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' '))

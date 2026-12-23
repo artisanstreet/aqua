@@ -156,3 +156,26 @@ fn a_drawn_frame_names_every_distinct_cause_once() {
     assert_eq!(causes.len(), 1);
     assert_eq!(causes[0].kind, CauseKind::Timer);
 }
+
+#[test]
+fn a_timer_that_is_not_due_is_no_cause_of_an_earlier_frame() {
+    let window = WindowId::new(1).unwrap();
+    let now = Instant::ZERO;
+    let due = now + Duration::from_millis(40);
+    let mut scheduler = Scheduler::new();
+    let kinds = |scheduler: &Scheduler| -> Vec<CauseKind> {
+        let causes = scheduler.drawn_causes(window);
+        causes.iter().map(|cause| cause.kind).collect()
+    };
+    scheduler.request_animation_deadline(window, due);
+    scheduler.request_frame(window, FrameReason::INPUT);
+    scheduler.mark_produced(&[window], now);
+    assert_eq!(kinds(&scheduler), [CauseKind::Input]);
+
+    for deadline in [due + Duration::from_secs(60), due] {
+        scheduler.request_animation_deadline(window, deadline);
+    }
+    scheduler.request_frame(window, FrameReason::INPUT);
+    scheduler.mark_produced(&[window], due);
+    assert_eq!(kinds(&scheduler), [CauseKind::Timer, CauseKind::Input]);
+}

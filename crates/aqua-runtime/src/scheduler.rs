@@ -50,23 +50,34 @@ fn kind_of(reason: FrameReason) -> CauseKind {
         .map_or(CauseKind::Request, |(_, kind)| kind)
 }
 
+struct PendingCause {
+    cause: FrameCause,
+    due: Option<Instant>,
+}
+
 #[derive(Default)]
 struct WindowCauses {
-    pending: Vec<FrameCause>,
+    pending: Vec<PendingCause>,
     drawn: Vec<FrameCause>,
 }
 
 impl WindowCauses {
-    fn note(&mut self, cause: FrameCause) {
-        if !self.pending.contains(&cause) {
-            self.pending.push(cause);
+    fn note(&mut self, cause: FrameCause, due: Option<Instant>) {
+        match self.pending.iter_mut().find(|noted| noted.cause == cause) {
+            Some(noted) => noted.due = noted.due.zip(due).map(|(noted, due)| noted.min(due)),
+            None => self.pending.push(PendingCause { cause, due }),
         }
     }
 
-    fn draw(&mut self, pulse: bool, requested: bool) {
+    fn draw(&mut self, now: Instant, pulse: bool, requested: bool) {
         self.drawn.clear();
         if requested {
-            std::mem::swap(&mut self.pending, &mut self.drawn);
+            self.drawn.extend(
+                self.pending
+                    .drain(..)
+                    .filter(|noted| noted.due.is_none_or(|due| now >= due))
+                    .map(|noted| noted.cause),
+            );
         }
         if pulse {
             self.drawn.push(FrameCause {
@@ -199,7 +210,7 @@ impl Scheduler {
 
     pub fn request_frame_for(&mut self, window: WindowId, cause: FrameCause) {
         let reason = cause.reason;
-        self.causes.entry(window).or_default().note(cause);
+        self.causes.entry(window).or_default().note(cause, None);
         self.stats.requested += 1;
         match self.pending.get_mut(&window) {
             Some(p) => {
@@ -221,11 +232,14 @@ impl Scheduler {
 
     #[track_caller]
     pub fn request_animation_deadline(&mut self, window: WindowId, deadline: Instant) {
-        self.causes.entry(window).or_default().note(FrameCause {
-            reason: FrameReason::ANIMATION,
-            kind: CauseKind::Timer,
-            at: Some(Location::caller()),
-        });
+        self.causes.entry(window).or_default().note(
+            FrameCause {
+                reason: FrameReason::ANIMATION,
+                kind: CauseKind::Timer,
+                at: Some(Location::caller()),
+            },
+            Some(deadline),
+        );
         self.stats.requested += 1;
         match self.pending.get_mut(&window) {
             Some(p) => {
@@ -341,7 +355,7 @@ impl Scheduler {
             self.causes
                 .entry(*id)
                 .or_default()
-                .draw(pulse_ready, normal_ready);
+                .draw(now, pulse_ready, normal_ready);
             *self.in_flight.entry(*id).or_insert(0) += 1;
             if let Some(dt) = interval {
                 self.pacing_gate.insert(*id, now + dt);

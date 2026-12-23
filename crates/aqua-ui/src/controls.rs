@@ -5,6 +5,7 @@ use std::rc::Rc;
 use aqua_core::{
     InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, Role,
 };
+use aqua_reactive::Origin;
 
 use crate::events::hit_test;
 use crate::input::visual_bounds;
@@ -828,7 +829,8 @@ pub fn dispatch(tree: &mut UiTree, event: &InputEvent) -> bool {
                         tree.command_sink(),
                         decrease_label,
                         increase_label,
-                    );
+                    )
+                    .generated_for(tree, capture.node);
                     let mut options = crate::popup::PopupOptions::menu();
                     options.kind = crate::overlay::OverlayKind::Popover;
                     tree.control_router.request(ControlRequest::OpenPopup {
@@ -1004,13 +1006,16 @@ fn resize_step_popup(
 }
 
 pub struct ResizeHandle {
+    origin: Origin,
     style: crate::style::Style,
     control: ResizeControl,
 }
 
 impl ResizeHandle {
+    #[track_caller]
     pub fn new(axis: Axis, value: f64, min: f64, max: f64) -> Self {
         Self {
+            origin: Origin::here(),
             style: match axis {
                 Axis::Row => crate::style::Style::new()
                     .width(crate::style::px(24.0))
@@ -1051,6 +1056,7 @@ impl ResizeHandle {
             .style(self.style)
             .control(Control::Resize(self.control))
             .build()
+            .declared_at(self.origin)
             .role(Role::Separator)
             .cursor(cursor)
     }

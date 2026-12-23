@@ -178,12 +178,14 @@ impl<T> ColumnBuilder<T> {
         self
     }
 
+    #[track_caller]
     pub fn build(self) -> Column<T> {
+        let origin = Origin::here();
         Column {
             id: self.id,
             header: self
                 .header
-                .unwrap_or_else(|| Box::new(|| Text::builder().arg("").build())),
+                .unwrap_or_else(|| Box::new(move || Text::new("").build().declared_at(origin))),
             cell: self.cell,
             width: self.width,
             min_width: self.min_width,
@@ -771,6 +773,7 @@ impl<T> List<T> {
         T: 'static,
     {
         let source: Rc<dyn CollectionSource> = Rc::new(ListSource {
+            origin: self.origin,
             snapshot: self.snapshot,
             row_fn: self.row_fn,
             prepared_row_fn: self.prepared_row_fn,
@@ -806,6 +809,7 @@ impl<T> Default for List<T> {
 }
 
 pub struct ListSource<T> {
+    origin: Origin,
     snapshot: Snapshot<T>,
     row_fn: Option<ElementFactory<T>>,
     prepared_row_fn: Option<PreparedFactory<T>>,
@@ -880,7 +884,9 @@ impl<T> CollectionSource for ListSource<T> {
     fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
         let body = match (&self.row_fn, self.snapshot.items.get(index)) {
             (Some(f), Some(item)) => f(item),
-            _ => Text::builder().arg("[aqua] List::row(..) missing").build(),
+            _ => Text::new("[aqua] List::row(..) missing")
+                .build()
+                .declared_at(self.origin),
         };
         list_item(body)
     }
@@ -1328,9 +1334,9 @@ impl<T> CollectionSource for TableSource<T> {
             let width = layout.column_widths.get(i).copied().unwrap_or(0.0);
             let inner = match (&col.cell, self.snapshot.items.get(index)) {
                 (Some(f), Some(item)) => f(item),
-                _ => Text::builder()
-                    .arg("[aqua] Column::cell(..) missing")
-                    .build(),
+                _ => Text::new("[aqua] Column::cell(..) missing")
+                    .build()
+                    .declared_at(self.origin),
             };
             let cell = self.cell_box(i, width, inner).role(Role::Cell);
             row = row.child(cell);

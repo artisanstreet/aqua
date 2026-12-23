@@ -517,6 +517,7 @@ impl Dropdown {
         if !self.label.is_empty() || !self.options.is_empty() {
             synth.push(Text::builder().arg(self.label.clone()).build());
         }
+        stamp_origin(&mut synth, self.origin);
         Element {
             origin: self.origin,
             kind: ElementKind::Dropdown(std::boxed::Box::new(self)),

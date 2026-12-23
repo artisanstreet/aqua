@@ -663,7 +663,8 @@ impl Runtime {
                         .children(items)
                         .build()
                         .popup_defaults(aqua_ui::overlay::OverlayKind::Menu)
-                        .role(Role::ListBox);
+                        .role(Role::ListBox)
+                        .generated_for(&self.tree, owner);
                     match self.open_bound_popup(
                         owner,
                         content,

@@ -1,10 +1,12 @@
 use aqua_core::{NodeId, Size};
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
-use aqua_ui::collection::List;
-use aqua_ui::element::{Container, Element, Key, Tabs, Text};
+use aqua_ui::collection::{ColumnBuilder, List, Table};
+use aqua_ui::controls::ResizeHandle;
+use aqua_ui::element::{Container, Dropdown, Element, Key, Tabs, Text};
 use aqua_ui::layout::NaiveMeasurer;
-use aqua_ui::style::px;
+use aqua_ui::region::When;
+use aqua_ui::style::{px, Axis, Style};
 use aqua_ui::{UiDiagnostic, UiTree};
 
 fn show(tree: &mut UiTree, view: &mut View, content: Element) {
@@ -100,4 +102,54 @@ fn generated_nodes_point_at_the_code_that_asked_for_them() {
     assert_eq!(declared_line(&tree, list), row - 4);
     let first_row = tree.get(list).unwrap().children[0];
     assert_eq!(declared_line(&tree, first_row), row);
+}
+
+#[test]
+fn every_node_of_a_generated_subtree_points_at_its_builder() {
+    type Build = fn(&aqua_reactive::Scope) -> Element;
+    let built: [(u32, Build, u32); 4] = [
+        (line!(), |_| Dropdown::new("pick").build(), line!()),
+        (
+            line!(),
+            |_| ResizeHandle::new(Axis::Row, 5.0, 0.0, 9.0).build(),
+            line!(),
+        ),
+        (
+            line!(),
+            |scope| {
+                let (shown, _) = scope.signal(true);
+                When::new(shown, |_| Text::new("yes"), |_| Text::new("no"))
+            },
+            line!(),
+        ),
+        (
+            line!(),
+            |_| {
+                let id =
+                    ColumnBuilder::new("id").cell(|id: &u64| Text::new(id.to_string()).build());
+                Table::new()
+                    .items(0..50)
+                    .key(|id| *id)
+                    .columns([id.build()])
+                    .style(Style::new().height(px(60.0)))
+                    .virtualize()
+                    .build()
+            },
+            line!(),
+        ),
+    ];
+    for (first, build, last) in built {
+        let runtime = Runtime::new();
+        let scope = runtime.create_scope();
+        let mut tree = UiTree::new();
+        let mut view = View::new(runtime.create_scope(), tree.command_sink());
+        show(&mut tree, &mut view, build(&scope));
+        for node in tree.traverse() {
+            let at = tree
+                .origin(node)
+                .expect("invariant: debug builds keep origins");
+            assert_eq!(at.file(), file!(), "{at}");
+            assert!((first..=last).contains(&at.line()), "{at}");
+        }
+    }
 }

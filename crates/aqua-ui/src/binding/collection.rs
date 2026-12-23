@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use aqua_core::{CollectionSemantics, NodeId, Point, RawId, Role, Size};
+use aqua_reactive::Origin;
 
 use super::{bind_new, subtree_ids, MountError, View};
 use crate::collection_runtime::{
@@ -168,7 +169,12 @@ fn same_snapshot(state: &CollectionState, next: &CollectionDescriptor) -> bool {
         && same_callback(&previous.initial_height, &next.initial_height)
 }
 
-fn table_host_specs() -> Vec<NodeSpec> {
+fn generated(origin: Origin, mut spec: NodeSpec) -> NodeSpec {
+    spec.origin = origin;
+    spec
+}
+
+fn table_host_specs(origin: Origin) -> Vec<NodeSpec> {
     use taffy::style::{AlignItems, AlignSelf};
 
     let clip_style = LayoutStyle {
@@ -200,7 +206,7 @@ fn table_host_specs() -> Vec<NodeSpec> {
         body_style,
     );
     body.collection_managed = true;
-    vec![clip, body]
+    vec![generated(origin, clip), generated(origin, body)]
 }
 
 fn slot_spec() -> NodeSpec {
@@ -281,6 +287,10 @@ fn place_in_table(tree: &mut UiTree, node: NodeId, role: Option<Role>, placement
 }
 
 impl CollectionMount {
+    fn origin(&self) -> Origin {
+        self.state.descriptor().origin
+    }
+
     fn role(&self) -> CollectionRole {
         self.state.descriptor().source.role()
     }
@@ -303,7 +313,7 @@ impl CollectionMount {
             (CollectionRole::Table, _) => {
                 self.header = None;
                 match tree
-                    .sync_children(self.container, table_host_specs())
+                    .sync_children(self.container, table_host_specs(self.origin()))
                     .as_slice()
                 {
                     [clip, body] => Some((*body, Some(*clip))),
@@ -469,7 +479,7 @@ impl CollectionMount {
                 node
             }
             None => {
-                let node = tree.build_row(spacer_spec(height));
+                let node = tree.build_row(generated(self.origin(), spacer_spec(height)));
                 self.spacers.truncate(at);
                 self.spacers.push(node);
                 node
@@ -484,7 +494,7 @@ impl CollectionMount {
         }
         let node = match self.probe.filter(|node| tree.get(*node).is_some()) {
             Some(node) => node,
-            None => tree.build_row(spacer_spec(0.0)),
+            None => tree.build_row(generated(self.origin(), spacer_spec(0.0))),
         };
         restyle(tree, node, |style| {
             style.width = fixed_extent(self.probe_width);
@@ -508,13 +518,14 @@ impl CollectionMount {
             0.0
         };
         let role = self.role();
+        let origin = self.origin();
         let row = self
             .rows
             .get_mut(&key)
             .expect("invariant: a placed collection row is mounted");
         if shown < 1.0 {
             let slot = *row.slot.get_or_insert_with(|| {
-                let slot = tree.build_row(slot_spec());
+                let slot = tree.build_row(generated(origin, slot_spec()));
                 tree.adopt_child(slot, row.node);
                 slot
             });

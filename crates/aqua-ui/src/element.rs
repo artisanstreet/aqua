@@ -76,6 +76,14 @@ impl Element {
         self
     }
 
+    #[must_use]
+    pub fn generated_for(mut self, tree: &UiTree, owner: NodeId) -> Self {
+        if let Some(owner) = tree.get(owner) {
+            stamp_origin(std::slice::from_mut(&mut self), owner.origin);
+        }
+        self
+    }
+
     pub fn select_option(self) -> Self {
         self.part(Part::Option).role(Role::Option)
     }

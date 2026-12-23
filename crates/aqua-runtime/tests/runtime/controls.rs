@@ -1804,3 +1804,30 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
         .iter()
         .all(|node| node.role != Role::ListBox));
 }
+
+#[test]
+fn popups_that_controls_open_point_at_the_code_that_built_the_control() {
+    let built = [
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .build(),
+        ui::ResizeHandle::new(Axis::Row, 200.0, 190.0, 215.0).build(),
+    ];
+    for control in built {
+        let mut runtime = mounted(control);
+        let owner = runtime.tree().root().unwrap();
+        let declared = runtime.tree().origin(owner).unwrap();
+        let before = runtime.tree().traverse().len();
+        let rect = runtime.tree().rect(owner).unwrap();
+        let at = Point::new(rect.x + 12.0, rect.y + 12.0);
+        runtime.handle_input(&pointer(at, true, 1));
+        runtime.handle_input(&pointer(at, false, 1));
+        runtime.build_frame().unwrap();
+        let nodes = runtime.tree().traverse();
+        assert!(nodes.len() > before);
+        assert_eq!(declared.file(), file!());
+        for node in nodes {
+            assert_eq!(runtime.tree().origin(node), Some(declared));
+        }
+    }
+}

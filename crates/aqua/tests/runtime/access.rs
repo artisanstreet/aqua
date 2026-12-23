@@ -42,8 +42,11 @@ impl Application for Revisioned {
         Some((root, root, Vec::new()))
     }
 
-    fn a11y_revision_for(&self, _id: AquaWindowId) -> Option<u64> {
-        Some(self.revision.get())
+    fn a11y_revision_for(&self, _id: AquaWindowId) -> Option<AccessRevision> {
+        Some(AccessRevision {
+            values: self.revision.get(),
+            geometry: 0,
+        })
     }
 }
 
@@ -169,8 +172,11 @@ impl Application for Labelled {
         Some((root, root, vec![node]))
     }
 
-    fn a11y_revision_for(&self, _id: AquaWindowId) -> Option<u64> {
-        Some(self.revision.get())
+    fn a11y_revision_for(&self, _id: AquaWindowId) -> Option<AccessRevision> {
+        Some(AccessRevision {
+            values: self.revision.get(),
+            geometry: 0,
+        })
     }
 }
 

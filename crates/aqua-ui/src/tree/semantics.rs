@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aqua_core::{CollectionSemantics, NodeId, Role, SemanticNode};
 
@@ -88,22 +89,27 @@ pub(crate) struct SemanticsState {
     pub(super) link_focus: Option<(NodeId, usize)>,
 }
 
+fn revision_of(parts: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    parts.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl UiTree {
     #[must_use]
-    pub fn access_revision(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::hash::DefaultHasher::new();
-        (
-            self.dirty.content_version,
+    pub fn access_values_revision(&self) -> u64 {
+        revision_of((
+            self.scene_version(),
             self.semantics.version,
-            self.layout.version,
             self.semantics.focus_generation,
             self.semantics.focused,
-            self.scroll_revision(),
             self.commands.sink.invalidation_counter.get(),
-        )
-            .hash(&mut hasher);
-        hasher.finish()
+        ))
+    }
+
+    #[must_use]
+    pub fn access_geometry_revision(&self) -> u64 {
+        revision_of((self.layout.version, self.scroll_revision()))
     }
 
     /// Currently focused node.

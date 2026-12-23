@@ -418,14 +418,14 @@ mod scoped {
             InteractionSemantic::Expanded(Some(true)),
             InteractionSemantic::Level(Some(3)),
         ] {
-            let before = tree.access_revision();
+            let before = tree.access_values_revision();
             tree.command_sink()
                 .interaction(InteractionCommand::Semantics {
                     node,
                     value: semantic,
                 });
             tree.drain_commands();
-            assert_ne!(tree.access_revision(), before);
+            assert_ne!(tree.access_values_revision(), before);
         }
     }
 
@@ -476,12 +476,12 @@ mod scoped {
         tree.get_mut(children[0]).unwrap().tab_index = -1;
         assert!(tree.set_focused(Some(children[1])));
 
-        let rev_before = tree.access_revision();
+        let rev_before = tree.access_values_revision();
         assert!(dispatch(&mut tree, &key(NamedKey::Right)));
         assert_eq!(tree.focused(), Some(children[3]));
         assert_eq!(tree.get(children[3]).unwrap().tab_index, 0);
         assert_eq!(tree.get(children[1]).unwrap().tab_index, -1);
-        assert_ne!(tree.access_revision(), rev_before);
+        assert_ne!(tree.access_values_revision(), rev_before);
 
         assert!(dispatch(&mut tree, &key(NamedKey::Home)));
         assert_eq!(tree.focused(), Some(children[1]));

@@ -1,9 +1,10 @@
 use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use aqua_core::{NodeId, Point, Rect};
 use aqua_protocol::{
     A11yAction, A11yActionData, A11yActionRequest, A11yLink, A11yNode, A11yRunContent, A11yText,
-    A11yTextRun,
+    A11yTextRun, AccessRevision,
 };
 use aqua_text::Selection;
 use aqua_ui::tree::{AccessibilityRequest, ActionEvent, ActionKind, NodeKind, TextBacking};
@@ -65,12 +66,14 @@ const PAGE: f32 = 0.875;
 
 impl Runtime {
     #[must_use]
-    pub fn access_revision(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::hash::DefaultHasher::new();
-        self.tree.access_revision().hash(&mut hasher);
-        self.scale.to_bits().hash(&mut hasher);
-        hasher.finish()
+    pub fn access_revision(&self) -> AccessRevision {
+        let mut geometry = DefaultHasher::new();
+        self.tree.access_geometry_revision().hash(&mut geometry);
+        self.scale.to_bits().hash(&mut geometry);
+        AccessRevision {
+            values: self.tree.access_values_revision(),
+            geometry: geometry.finish(),
+        }
     }
 
     #[must_use]

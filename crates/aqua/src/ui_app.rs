@@ -3,8 +3,8 @@ use std::ops::{Deref, DerefMut};
 
 use aqua_core::{ClipboardCommand, InputEvent as CoreInputEvent};
 use aqua_protocol::{
-    A11yActionRequest, AquaWindowId, Instant, Machine, ObservedWindowState, PixelSize, Recorded,
-    RuntimeInput, RuntimeOutput, ShellEvent, WindowEvent, WindowSpec,
+    A11yActionRequest, AccessRevision, AquaWindowId, Instant, Machine, ObservedWindowState,
+    PixelSize, Recorded, RuntimeInput, RuntimeOutput, ShellEvent, WindowEvent, WindowSpec,
 };
 use aqua_reactive::{DepTuple, Runtime as ReactiveRuntime, Scope};
 use aqua_runtime::Runtime;
@@ -452,7 +452,7 @@ impl Application for UiApp {
         self.slot(id).and_then(|slot| slot.runtime.a11y_nodes())
     }
 
-    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<u64> {
+    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<AccessRevision> {
         self.slot(id).map(|slot| slot.runtime.access_revision())
     }
 

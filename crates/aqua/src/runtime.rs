@@ -11,9 +11,9 @@ use aqua_graph::Extent;
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::prefs::{prefers_opaque_frame, SystemPrefs as OsPreferences};
 use aqua_protocol::{
-    A11yActionRequest, A11yNode, AccessTreeUpdate, DialogOutcome, DialogSpec, GpuEvent, ImeCommand,
-    ImeEvent, Instant, MotionCommand, MotionEvent, RenderCommand, RenderEvent, RequestId,
-    RuntimeInput, RuntimeOutput, ShellCommand, ThemePreference, WindowOp,
+    A11yActionRequest, A11yNode, AccessRevision, AccessTreeUpdate, DialogOutcome, DialogSpec,
+    GpuEvent, ImeCommand, ImeEvent, Instant, MotionCommand, MotionEvent, RenderCommand,
+    RenderEvent, RequestId, RuntimeInput, RuntimeOutput, ShellCommand, ThemePreference, WindowOp,
 };
 use aqua_protocol::{
     AquaWindowId, FrameReason, ObservedWindowState, WindowError, WindowEvent, WindowOptions,
@@ -152,7 +152,7 @@ pub(crate) struct WindowRecord {
     pub(crate) presented: u64,
     pub(crate) access_connected: bool,
     pub(crate) access_epoch: u64,
-    pub(crate) access_published: Option<(u64, u64)>,
+    pub(crate) access_published: Option<(AccessRevision, u64)>,
     pub(crate) zoom: Zoom,
     pub(crate) chrome: Option<NativeChrome>,
     pub(crate) touch: crate::touch::TouchGestures,
@@ -525,7 +525,7 @@ pub trait Application {
         self.a11y_nodes()
     }
 
-    fn a11y_revision_for(&self, _id: AquaWindowId) -> Option<u64> {
+    fn a11y_revision_for(&self, _id: AquaWindowId) -> Option<AccessRevision> {
         None
     }
     fn chrome_regions(&self, _window: &ObservedWindowState) -> Option<DragRegions> {

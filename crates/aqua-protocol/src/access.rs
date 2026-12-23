@@ -2,6 +2,12 @@ use std::sync::Arc;
 
 use aqua_core::{NodeId, Point, Rect, SemanticNode};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AccessRevision {
+    pub values: u64,
+    pub geometry: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct A11yNode {
     pub text: Option<A11yText>,

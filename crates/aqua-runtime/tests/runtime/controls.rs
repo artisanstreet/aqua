@@ -1733,9 +1733,9 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
     assert_eq!(initial.active_descendant, None);
 
     runtime.tree_mut().set_focused(Some(owner));
-    let before_open = runtime.tree().access_revision();
+    let before_open = runtime.tree().access_values_revision();
     runtime.handle_input(&key(NamedKey::Enter));
-    assert_ne!(runtime.tree().access_revision(), before_open);
+    assert_ne!(runtime.tree().access_values_revision(), before_open);
     runtime.build_frame().unwrap();
 
     let open_semantics = runtime.tree().emit_semantics();
@@ -1761,10 +1761,10 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
     assert_eq!(listbox.active_descendant, Some(options[0].node));
     assert_eq!(combo.active_descendant, Some(options[0].node));
 
-    let before_highlight = runtime.tree().access_revision();
+    let before_highlight = runtime.tree().access_values_revision();
     runtime.handle_input(&key(NamedKey::Down));
     runtime.build_frame().unwrap();
-    assert_ne!(runtime.tree().access_revision(), before_highlight);
+    assert_ne!(runtime.tree().access_values_revision(), before_highlight);
 
     let moved_semantics = runtime.tree().emit_semantics();
     let listbox_moved = moved_semantics
@@ -1788,9 +1788,9 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
     assert_eq!(listbox_moved.active_descendant, Some(gamma.node));
     assert_eq!(combo_moved.active_descendant, Some(gamma.node));
 
-    let before_close = runtime.tree().access_revision();
+    let before_close = runtime.tree().access_values_revision();
     runtime.handle_input(&key(NamedKey::Escape));
-    assert_ne!(runtime.tree().access_revision(), before_close);
+    assert_ne!(runtime.tree().access_values_revision(), before_close);
     runtime.build_frame().unwrap();
 
     let closed_semantics = runtime.tree().emit_semantics();

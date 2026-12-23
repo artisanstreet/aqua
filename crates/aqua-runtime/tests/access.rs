@@ -1086,3 +1086,43 @@ mod links {
         assert_eq!(runtime.tree().link_focus(), Some((paragraph, 0)));
     }
 }
+
+#[test]
+fn scrolling_moves_access_geometry_and_keeps_its_values() {
+    use aqua_core::Point;
+    use aqua_ui::element::ui::{Container, Scroll};
+    use aqua_ui::style::{px, Style};
+
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime.set_viewport(200.0, 100.0, 1.0);
+    runtime
+        .mount(|_| {
+            Scroll::new()
+                .style(Style::new().width(px(200.0)).height(px(100.0)))
+                .child(
+                    Container::new()
+                        .style(Style::new().height(px(1000.0)).flex_shrink(0.0))
+                        .child(Text::new("Departures").build())
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    runtime.build_frame().unwrap();
+    let scroll = runtime
+        .tree()
+        .traverse()
+        .into_iter()
+        .find(|id| matches!(runtime.tree().get(*id).unwrap().kind, NodeKind::Scroll(_)))
+        .unwrap();
+    let settled = runtime.access_revision();
+    assert!(runtime.tree_mut().scroll_to(scroll, Point::new(0.0, 10.0)));
+    runtime.build_frame().unwrap();
+    let scrolled = runtime.access_revision();
+    assert_eq!(scrolled.values, settled.values);
+    assert_ne!(scrolled.geometry, settled.geometry);
+    let node = field(&runtime);
+    runtime.tree_mut().set_text(node, "Arrivals");
+    runtime.build_frame().unwrap();
+    assert_ne!(runtime.access_revision().values, scrolled.values);
+}

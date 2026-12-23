@@ -307,9 +307,9 @@ pub mod prelude {
         PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,
     };
     pub use aqua_protocol::{
-        A11yAction, A11yActionRequest, A11yNode, AquaWindowId, BadgeError, DisplayInfo,
-        FrameReason, MaterialCapability, ObservedWindowState, TaskbarBadge, WindowEvent,
-        WindowMaterial, WindowOptions, WindowRequest,
+        A11yAction, A11yActionRequest, A11yNode, AccessRevision, AquaWindowId, BadgeError,
+        DisplayInfo, FrameReason, MaterialCapability, ObservedWindowState, TaskbarBadge,
+        WindowEvent, WindowMaterial, WindowOptions, WindowRequest,
     };
     pub use aqua_protocol::{Instant, RuntimeInput, RuntimeOutput};
     pub use aqua_reactive::{FlushReport, Runtime as ReactiveRuntime};

@@ -1981,8 +1981,9 @@ impl Aqua {
                     let Some(reactive) = self.flushers.get(&id) else {
                         continue;
                     };
-                    if reactive.flush().ran > 0 {
-                        match reactive.last_write() {
+                    let report = reactive.flush();
+                    if report.ran > 0 {
+                        match report.cause {
                             Some(write) => self.scheduler.request_frame_for(
                                 id,
                                 FrameCause {
@@ -2739,6 +2740,7 @@ mod tests {
         aqua.bind_app_reactive(&app, id);
         let scope = app.runtime.create_scope();
         let (value, set_value) = scope.signal(0i32);
+        let (_, set_unread) = scope.signal(0u64);
         let seen = Rc::new(Cell::new(-1i32));
         let seen_fx = seen.clone();
         let _fx = scope.subscribe(&value, move |v| seen_fx.set(v));
@@ -2751,10 +2753,17 @@ mod tests {
             .collect();
         aqua.scheduler.mark_produced(&ids, now);
         assert!(!aqua.scheduler.has_pending());
+        app.runtime.flush();
         set_value.set(7);
+        set_unread.set(7);
         aqua.pump_inbox(&mut app);
         assert_eq!(seen.get(), 7);
         assert!(aqua.scheduler.has_pending());
+        aqua.scheduler.mark_produced(&[id], now);
+        let [cause] = aqua.scheduler.drawn_causes(id) else {
+            panic!("one write asked for the frame");
+        };
+        assert!(matches!(cause.kind, CauseKind::Signal(write) if write.type_name == "i32"));
     }
 
     #[test]

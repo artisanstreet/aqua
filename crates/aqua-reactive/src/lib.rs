@@ -8,6 +8,7 @@ pub mod read_check;
 mod resource;
 mod runtime;
 mod signals;
+mod trail;
 
 pub use diagnostic::{GraphDiagnostic, Origin, WriteSite};
 pub use graph::NodeId;

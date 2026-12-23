@@ -27,7 +27,9 @@ use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
 
 use crate::diagnostic::{GraphDiagnostic, Origin, WriteSite};
-use crate::graph::{EdgeOp, Inner, NodeId, NodeKind, ScopeId, Slot};
+use crate::graph::{
+    EdgeOp, EffectState, Inner, NodeId, NodeKind, QueuedEffect, ScopeId, Slot, Trigger,
+};
 use crate::resource::{Resource, ResourceShared, ResourceState};
 use crate::signals::{
     Change, DepTuple, Deps, EffectHandle, ReadSignal, Stored, ValueCell, WriteSignal,
@@ -84,19 +86,13 @@ pub enum GraphError {
     DerivedWrite(String),
 }
 
-/// Outcome of [`Runtime::flush`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlushReport {
-    /// Effects whose callbacks actually ran.
     pub ran: usize,
-    /// Queued effects skipped (disposed, inputs unchanged, or no thunk).
     pub skipped: usize,
-    /// True when the iteration bound stopped the flush; remaining work stays
-    /// queued. Indicates a feedback loop, not a silent drop.
     pub truncated: bool,
-    /// True when `flush` was called reentrantly from inside an effect; the
-    /// outer flush owns the queue and the inner call did nothing.
     pub reentered: bool,
+    pub cause: Option<WriteSite>,
 }
 
 /// Point-in-time inspector counts. Reading stats never mutates the graph, so
@@ -145,37 +141,6 @@ type EffectThunk = Box<dyn FnMut() -> bool>;
 pub(crate) enum Thunk {
     Derive(DeriveThunk),
     Effect(EffectThunk, Origin),
-}
-
-#[derive(Default)]
-struct FlushTrail {
-    #[cfg(debug_assertions)]
-    runs: HashMap<NodeId, usize>,
-    #[cfg(debug_assertions)]
-    last: Option<(NodeId, Origin)>,
-}
-
-impl FlushTrail {
-    #[cfg(debug_assertions)]
-    fn note(&mut self, id: NodeId, origin: Origin) {
-        *self.runs.entry(id).or_default() += 1;
-        self.last = Some((id, origin));
-    }
-
-    #[cfg(not(debug_assertions))]
-    fn note(&mut self, _: NodeId, _: Origin) {}
-
-    #[cfg(debug_assertions)]
-    fn repeated(&self, waiting: &std::collections::VecDeque<NodeId>) -> Option<Origin> {
-        let (last, origin) = self.last?;
-        let ran_again = |id: &NodeId| self.runs.get(id).is_some_and(|runs| *runs > 1);
-        (ran_again(&last) && waiting.iter().any(ran_again)).then_some(origin)
-    }
-
-    #[cfg(not(debug_assertions))]
-    fn repeated(&self, _: &std::collections::VecDeque<NodeId>) -> Option<Origin> {
-        None
-    }
 }
 
 struct Slots<T>(Vec<Option<(NodeId, T)>>);
@@ -295,9 +260,8 @@ impl GraphRef {
         let Some((inner, thunks, edge_ops, _)) = self.upgrade_all() else {
             return;
         };
-        inner.borrow_mut().last_write = Some(write);
         let mut order = inner.borrow_mut().take_order_buffer();
-        inner.borrow_mut().topo_into(start, &mut order);
+        inner.borrow_mut().propagate_into(start, &mut order);
         for slot in order.iter().copied() {
             Self::run_derive(&inner, &thunks, slot);
             if !edge_ops.borrow().is_empty() {
@@ -308,7 +272,7 @@ impl GraphRef {
         {
             let mut guard = inner.borrow_mut();
             for slot in &order {
-                if !matches!(guard.kind_of(*slot), Some(NodeKind::Effect { .. })) {
+                if !matches!(guard.kind_of(*slot), Some(NodeKind::Effect(_))) {
                     continue;
                 }
                 if let Some(counter) = guard
@@ -318,18 +282,7 @@ impl GraphRef {
                 {
                     counter.set(counter.get().wrapping_add(1));
                 }
-                let already = matches!(
-                    guard.kind_of(*slot),
-                    Some(NodeKind::Effect { queued: true })
-                );
-                if already {
-                    continue;
-                }
-                guard.set_queued(*slot, true);
-                if let Some(id) = guard.id_of(*slot) {
-                    guard.queue.push_back(id);
-                    newly_queued += 1;
-                }
+                newly_queued += usize::from(guard.queue_written(*slot, write));
             }
         }
         drop(inner);
@@ -404,8 +357,12 @@ impl GraphRef {
             id,
             thunk: Some(thunk),
         };
-        if restore.thunk.as_mut().is_some_and(|run| run().is_some()) {
-            inner.borrow_mut().work.derives_run += 1;
+        if let Some(change) = restore.thunk.as_mut().and_then(|run| run()) {
+            let mut guard = inner.borrow_mut();
+            guard.work.derives_run += 1;
+            if change == Change::Changed {
+                guard.mark_changed(slot);
+            }
         }
     }
 
@@ -626,20 +583,13 @@ impl Runtime {
         result
     }
 
-    /// Run all queued effects. Effects queued by effects also run, in queue
-    /// order, until the queue drains or the flush limit is reached.
-    /// Reentrant `flush` from inside an effect is a documented no-op
-    /// (`reentered: true`).
     pub fn flush(&self) -> FlushReport {
+        let mut report = FlushReport::default();
         {
             let mut guard = self.shared.inner.borrow_mut();
             if guard.flushing {
-                return FlushReport {
-                    ran: 0,
-                    skipped: 0,
-                    truncated: false,
-                    reentered: true,
-                };
+                report.reentered = true;
+                return report;
             }
             guard.flushing = true;
         }
@@ -647,51 +597,27 @@ impl Runtime {
             inner: Rc::downgrade(&self.shared.inner),
         };
         let limit = self.shared.config.borrow().flush_limit;
-        let mut report = FlushReport {
-            ran: 0,
-            skipped: 0,
-            truncated: false,
-            reentered: false,
-        };
-        let mut trail = FlushTrail::default();
         loop {
             if report.ran + report.skipped >= limit {
-                let mut guard = self.shared.inner.borrow_mut();
-                if !guard.queue.is_empty() {
-                    report.truncated = true;
-                    guard.flush_truncations += 1;
-                    let looping = trail.repeated(&guard.queue).and_then(Origin::at);
-                    if let (Some(effect_at), Some(write)) = (looping, guard.last_write) {
-                        guard
-                            .diagnostics
-                            .push(GraphDiagnostic::EffectLoop { effect_at, write });
-                    }
+                report.truncated = !self.shared.inner.borrow().queue.is_empty();
+                if report.truncated {
+                    self.shared.inner.borrow_mut().flush_truncations += 1;
+                    self.report_loops();
                 }
                 break;
             }
-            let next: Option<(NodeId, Slot)> = {
-                let mut guard = self.shared.inner.borrow_mut();
-                loop {
-                    let Some(id) = guard.queue.pop_front() else {
-                        break None;
-                    };
-                    let Some(slot) = guard.slot_of(id) else {
-                        report.skipped += 1;
-                        continue;
-                    };
-                    if !guard.handle_live(id, slot) {
-                        report.skipped += 1;
-                        continue;
-                    }
-                    guard.set_queued(slot, false);
-                    break Some((id, slot));
-                }
+            let popped = self.shared.inner.borrow_mut().pop_effect();
+            let Some(QueuedEffect { id, trigger, .. }) = popped else {
+                break;
             };
-            let Some((id, slot)) = next else { break };
+            let Some(slot) = self.shared.inner.borrow().slot_of(id) else {
+                report.skipped += 1;
+                continue;
+            };
             let live = self.shared.inner.borrow().handle_live(id, slot)
                 && matches!(
                     self.shared.inner.borrow().kind_of(slot),
-                    Some(NodeKind::Effect { .. })
+                    Some(NodeKind::Effect(_))
                 );
             if !live {
                 report.skipped += 1;
@@ -723,7 +649,7 @@ impl Runtime {
                     let still_live = {
                         let guard = self.inner.borrow();
                         guard.handle_live(self.id, self.slot)
-                            && matches!(guard.kind_of(self.slot), Some(NodeKind::Effect { .. }))
+                            && matches!(guard.kind_of(self.slot), Some(NodeKind::Effect(_)))
                     };
                     if still_live && let Some(thunk) = self.thunk.take() {
                         self.thunks.borrow_mut().insert(
@@ -742,27 +668,60 @@ impl Runtime {
                 thunk: Some(thunk),
                 origin,
             };
+            {
+                let mut guard = self.shared.inner.borrow_mut();
+                let run = guard.trail.begin(id, trigger.and_then(Trigger::during));
+                guard.running = run;
+            }
             let ran = restore.thunk.as_mut().is_some_and(|f| f());
             drop(restore);
+            self.shared.inner.borrow_mut().running = None;
             if ran {
                 report.ran += 1;
+                report.cause = report.cause.or(trigger.and_then(Trigger::site));
                 self.shared.inner.borrow_mut().work.effects_run += 1;
-                trail.note(id, origin);
             } else {
                 report.skipped += 1;
             }
         }
+        let mut guard = self.shared.inner.borrow_mut();
+        if guard.queue.is_empty() {
+            guard.trail.clear();
+        }
         report
+    }
+
+    fn report_loops(&self) {
+        let mut guard = self.shared.inner.borrow_mut();
+        let thunks = self.shared.thunks.borrow();
+        let loops: Vec<GraphDiagnostic> = guard
+            .queue
+            .iter()
+            .filter_map(|queued| {
+                let Some(Trigger::Written { site, during }) = queued.trigger else {
+                    return None;
+                };
+                if !guard.trail.requeued_itself_again(queued.id, during) {
+                    return None;
+                }
+                match thunks.get(guard.slot_of(queued.id)?, queued.id)? {
+                    Thunk::Effect(_, origin) => Some(GraphDiagnostic::EffectLoop {
+                        effect_at: origin.at()?,
+                        write: site,
+                    }),
+                    Thunk::Derive(_) => None,
+                }
+            })
+            .collect();
+        if !loops.is_empty() {
+            guard.trail.clear();
+            guard.diagnostics.extend(loops);
+        }
     }
 
     #[must_use]
     pub fn work(&self) -> GraphWork {
         self.shared.inner.borrow().work
-    }
-
-    #[must_use]
-    pub fn last_write(&self) -> Option<WriteSite> {
-        self.shared.inner.borrow().last_write
     }
 
     #[must_use]
@@ -812,7 +771,7 @@ impl Runtime {
             match rec.kind {
                 NodeKind::Source => stats.sources += 1,
                 NodeKind::Derived => stats.derived += 1,
-                NodeKind::Effect { .. } => stats.effects += 1,
+                NodeKind::Effect(_) => stats.effects += 1,
             }
         }
         stats
@@ -881,7 +840,9 @@ struct FlushGuard {
 impl Drop for FlushGuard {
     fn drop(&mut self) {
         if let Some(inner) = self.inner.upgrade() {
-            inner.borrow_mut().flushing = false;
+            let mut guard = inner.borrow_mut();
+            guard.flushing = false;
+            guard.running = None;
         }
     }
 }
@@ -1218,18 +1179,14 @@ impl Scope {
             }),
             Origin::here(),
         );
-        let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
+        let (node, slot) = self.alloc_member(NodeKind::Effect(EffectState::Idle), None);
         for dep in dep_ids {
             self.link(dep, node, "Scope::effect");
         }
         let graph = self.graph.clone();
         if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
             thunks.borrow_mut().insert(slot, node, thunk);
-            {
-                let mut guard = inner.borrow_mut();
-                guard.set_queued(slot, true);
-                guard.queue.push_back(node);
-            }
+            inner.borrow_mut().queue_created(slot);
             drop(inner);
             graph.maybe_flush_or_wake(1);
         }
@@ -1404,18 +1361,14 @@ impl Scope {
             }),
             Origin::here(),
         );
-        let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
+        let (node, slot) = self.alloc_member(NodeKind::Effect(EffectState::Idle), None);
         for dep in dep_ids {
             self.link(dep, node, "Scope::effect");
         }
         let graph = self.graph.clone();
         if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
             thunks.borrow_mut().insert(slot, node, thunk);
-            {
-                let mut guard = inner.borrow_mut();
-                guard.set_queued(slot, true);
-                guard.queue.push_back(node);
-            }
+            inner.borrow_mut().queue_created(slot);
             drop(inner);
             graph.maybe_flush_or_wake(1);
         }
@@ -1484,16 +1437,13 @@ impl Scope {
             }),
             Origin::here(),
         );
-        let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
+        let (node, slot) = self.alloc_member(NodeKind::Effect(EffectState::Idle), None);
         self.link(dependency, node, "Scope::bind");
         let graph = self.graph.clone();
         if let Some((inner, thunks, _, _)) = graph.upgrade_all() {
             thunks.borrow_mut().insert(slot, node, thunk);
             if needs_initial {
-                let mut guard = inner.borrow_mut();
-                guard.set_queued(slot, true);
-                guard.queue.push_back(node);
-                drop(guard);
+                inner.borrow_mut().queue_created(slot);
                 graph.maybe_flush_or_wake(1);
             }
         }

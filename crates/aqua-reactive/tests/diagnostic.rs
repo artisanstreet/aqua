@@ -19,11 +19,95 @@ fn a_loop_between_effects_is_reported_with_the_effect_and_the_write_that_feed_it
     let [GraphDiagnostic::EffectLoop { effect_at, write }] = rt.take_diagnostics()[..] else {
         panic!("the cut off flush reports one loop");
     };
-    assert_eq!(effect_at.line(), write.at.line());
-    assert!([to_right, to_left].contains(&effect_at.line()));
+    let mut places = [effect_at.line(), write.at.line()];
+    places.sort_unstable();
+    assert_eq!(places, [to_right, to_left]);
     assert_eq!(effect_at.file(), file!());
     assert_eq!(write.type_name, "u32");
     assert!(rt.take_diagnostics().is_empty());
+}
+
+#[test]
+fn a_loop_is_charged_to_the_effect_that_feeds_itself_and_not_to_its_readers() {
+    for readers in [5, 40] {
+        let rt = Runtime::new();
+        rt.set_auto_flush(false);
+        rt.set_flush_limit(32);
+        let scope = rt.create_scope();
+        let (count, set_count) = scope.signal(0u32);
+        let (log, set_log) = scope.signal(String::new());
+        let looping = line!() + 1;
+        scope.effect1(&count, move |value| {
+            set_count.set(value + 1);
+            set_log.set(value.to_string());
+        });
+        for _ in 0..readers {
+            scope.effect1(&count, |_| {});
+            scope.effect1(&log, |_| {});
+        }
+        let mut reported = Vec::new();
+        for _ in 0..8 {
+            assert!(rt.flush().truncated);
+            reported.extend(rt.take_diagnostics());
+        }
+        assert!(!reported.is_empty(), "{readers} readers hid the loop");
+        for diagnostic in reported {
+            let GraphDiagnostic::EffectLoop { effect_at, write } = diagnostic else {
+                panic!("expected a loop, got {diagnostic:?}");
+            };
+            assert_eq!(effect_at.line(), looping);
+            assert_eq!((write.type_name, write.at.line()), ("u32", looping + 1));
+        }
+    }
+}
+
+#[test]
+fn a_value_corrected_once_is_not_a_loop_when_the_flush_is_cut_off() {
+    let rt = Runtime::new();
+    rt.set_auto_flush(false);
+    let scope = rt.create_scope();
+    let (level, set_level) = scope.signal(9u32);
+    scope.effect1(&level, move |value| {
+        if value > 5 {
+            set_level.set(5);
+        }
+    });
+    for _ in 0..4 {
+        scope.effect1(&level, |_| {});
+    }
+    rt.set_flush_limit(1);
+    while rt.flush().truncated {}
+    assert_eq!(level.get(), 5);
+    assert!(rt.take_diagnostics().is_empty());
+}
+
+#[test]
+fn a_flush_names_the_write_that_ran_an_effect() {
+    let rt = Runtime::new();
+    rt.set_auto_flush(false);
+    let scope = rt.create_scope();
+    let (shown, set_shown) = scope.signal(0u32);
+    let (hidden, set_hidden) = scope.signal(0u64);
+    let parity = scope.derive1(&hidden, |value| value % 2);
+    scope.effect1(&shown, |_| {});
+    scope.effect_tuple((shown, parity), |_| {});
+    let created = rt.flush();
+    assert_eq!((created.ran, created.cause), (2, None));
+
+    set_hidden.set(2);
+    let written = line!() + 1;
+    set_shown.set(1);
+    set_hidden.set(4);
+    let report = rt.flush();
+    let cause = report.cause.expect("a write ran the effects");
+    assert_eq!((report.ran, cause.type_name), (2, "u32"));
+    assert_eq!(cause.at.line(), written);
+
+    set_hidden.set(6);
+    assert_eq!(rt.flush().cause, None);
+    scope.effect1(&shown, |_| {});
+    let created = rt.flush();
+    assert_eq!((created.ran, created.cause), (1, None));
 }
 
 #[test]
@@ -79,6 +163,4 @@ fn work_counts_the_computations_that_ran_and_not_the_ones_skipped() {
     set_count.set(4);
     assert_eq!(rt.work().derives_run - before.derives_run, 3);
     assert_eq!(rt.work().effects_run - before.effects_run, 1);
-    let write = rt.last_write().expect("a signal was written");
-    assert_eq!(write.at.line(), line!() - 4);
 }

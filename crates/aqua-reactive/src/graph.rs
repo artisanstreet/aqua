@@ -17,6 +17,7 @@ use std::collections::{HashMap, VecDeque};
 use crate::diagnostic::{GraphDiagnostic, WriteSite};
 use crate::indexed_set::IndexedSet;
 use crate::runtime::GraphWork;
+use crate::trail::{RunId, Trail};
 
 /// Stable identity for a graph node (source, derived value, or effect).
 ///
@@ -34,7 +35,46 @@ pub(crate) type Slot = u32;
 pub(crate) enum NodeKind {
     Source,
     Derived,
-    Effect { queued: bool },
+    Effect(EffectState),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EffectState {
+    Idle,
+    Uncaused { ticket: u64 },
+    Caused,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Trigger {
+    Created {
+        during: Option<RunId>,
+    },
+    Written {
+        site: WriteSite,
+        during: Option<RunId>,
+    },
+}
+
+impl Trigger {
+    pub fn site(self) -> Option<WriteSite> {
+        match self {
+            Self::Written { site, .. } => Some(site),
+            Self::Created { .. } => None,
+        }
+    }
+
+    pub fn during(self) -> Option<RunId> {
+        match self {
+            Self::Created { during } | Self::Written { during, .. } => during,
+        }
+    }
+}
+
+pub(crate) struct QueuedEffect {
+    ticket: u64,
+    pub id: NodeId,
+    pub trigger: Option<Trigger>,
 }
 
 pub(crate) struct NodeRecord {
@@ -50,6 +90,7 @@ pub(crate) struct NodeRecord {
     /// Type-erased callback that marks the node's typed cell disposed.
     pub on_dispose: Option<Box<dyn Fn()>>,
     pub kind: NodeKind,
+    changed_in: u64,
 }
 
 pub(crate) struct ScopeRecord {
@@ -82,7 +123,11 @@ pub(crate) struct Inner {
     free: Vec<Slot>,
     id_to_slot: HashMap<NodeId, Slot>,
     pub scopes: HashMap<ScopeId, ScopeRecord>,
-    pub queue: VecDeque<NodeId>,
+    pub queue: VecDeque<QueuedEffect>,
+    next_ticket: u64,
+    propagation: u64,
+    pub running: Option<RunId>,
+    pub trail: Trail,
     pub batch_depth: u32,
     pub batch_marks: Vec<usize>,
     pub flushing: bool,
@@ -92,7 +137,6 @@ pub(crate) struct Inner {
     /// disposed). Inspected via `stats().stale_completions`.
     pub stale_completions: u64,
     pub work: GraphWork,
-    pub last_write: Option<WriteSite>,
     pub diagnostics: Vec<GraphDiagnostic>,
     /// Positive while a derived computation is evaluating. Signal writes are
     /// rejected in that window since derived values must stay pure and
@@ -119,6 +163,10 @@ impl Inner {
             id_to_slot: HashMap::new(),
             scopes: HashMap::new(),
             queue: VecDeque::new(),
+            next_ticket: 0,
+            propagation: 0,
+            running: None,
+            trail: Trail::default(),
             batch_depth: 0,
             batch_marks: Vec::new(),
             flushing: false,
@@ -126,7 +174,6 @@ impl Inner {
             flush_truncations: 0,
             stale_completions: 0,
             work: GraphWork::default(),
-            last_write: None,
             diagnostics: Vec::new(),
             derive_depth: 0,
             ranks_dirty: true,
@@ -165,13 +212,83 @@ impl Inner {
         self.record(slot).map(|r| r.id)
     }
 
-    /// Set an effect slot's queued flag.
-    pub fn set_queued(&mut self, slot: Slot, queued: bool) {
+    fn set_effect_state(&mut self, slot: Slot, state: EffectState) {
         if let Some(rec) = self.record_mut(slot)
-            && matches!(rec.kind, NodeKind::Effect { .. })
+            && matches!(rec.kind, NodeKind::Effect(_))
         {
-            rec.kind = NodeKind::Effect { queued };
+            rec.kind = NodeKind::Effect(state);
         }
+    }
+
+    pub fn mark_changed(&mut self, slot: Slot) {
+        let propagation = self.propagation;
+        if let Some(rec) = self.record_mut(slot) {
+            rec.changed_in = propagation;
+        }
+    }
+
+    fn input_changed(&self, slot: Slot) -> bool {
+        self.record(slot).is_some_and(|rec| {
+            rec.dependencies
+                .iter()
+                .any(|dep| self.records[*dep as usize].changed_in == self.propagation)
+        })
+    }
+
+    fn push_effect(&mut self, slot: Slot, trigger: Option<Trigger>) {
+        let Some(id) = self.id_of(slot) else { return };
+        let ticket = self.next_ticket;
+        self.next_ticket += 1;
+        self.set_effect_state(
+            slot,
+            match trigger {
+                Some(_) => EffectState::Caused,
+                None => EffectState::Uncaused { ticket },
+            },
+        );
+        self.queue.push_back(QueuedEffect {
+            ticket,
+            id,
+            trigger,
+        });
+    }
+
+    pub fn queue_created(&mut self, slot: Slot) {
+        let during = self.running;
+        self.push_effect(slot, Some(Trigger::Created { during }));
+    }
+
+    pub fn queue_written(&mut self, slot: Slot, site: WriteSite) -> bool {
+        let during = self.running;
+        let trigger = Trigger::Written { site, during };
+        match self.kind_of(slot) {
+            Some(NodeKind::Effect(EffectState::Idle)) => {
+                let trigger = self.input_changed(slot).then_some(trigger);
+                self.push_effect(slot, trigger);
+                true
+            }
+            Some(NodeKind::Effect(EffectState::Uncaused { ticket })) => {
+                if self.input_changed(slot) {
+                    let at = self
+                        .queue
+                        .binary_search_by_key(&ticket, |queued| queued.ticket)
+                        .expect("invariant: an uncaused effect waits in the queue");
+                    self.queue[at].trigger = Some(trigger);
+                    self.set_effect_state(slot, EffectState::Caused);
+                }
+                false
+            }
+            Some(NodeKind::Effect(EffectState::Caused) | NodeKind::Source | NodeKind::Derived)
+            | None => false,
+        }
+    }
+
+    pub fn pop_effect(&mut self) -> Option<QueuedEffect> {
+        let queued = self.queue.pop_front()?;
+        if let Some(slot) = self.slot_of(queued.id) {
+            self.set_effect_state(slot, EffectState::Idle);
+        }
+        Some(queued)
     }
 
     fn record_mut(&mut self, slot: Slot) -> Option<&mut NodeRecord> {
@@ -204,6 +321,7 @@ impl Inner {
                     rank: 0,
                     on_dispose: None,
                     kind: NodeKind::Source,
+                    changed_in: 0,
                 });
                 self.stamps.push(0);
                 s
@@ -219,6 +337,7 @@ impl Inner {
             rank: 0,
             on_dispose,
             kind,
+            changed_in: 0,
         };
         self.id_to_slot.insert(id, slot);
         // An isolated node has rank 0; existing ranks are unaffected.
@@ -340,14 +459,16 @@ impl Inner {
         self.ranks_dirty = false;
     }
 
-    pub fn topo_into(&mut self, start: NodeId, out: &mut Vec<Slot>) {
+    pub fn propagate_into(&mut self, start: NodeId, out: &mut Vec<Slot>) {
         out.clear();
+        self.propagation += 1;
         if self.ranks_dirty {
             self.recompute_ranks();
         }
         let Some(&root) = self.id_to_slot.get(&start) else {
             return;
         };
+        self.mark_changed(root);
         self.stamp_cur = self.stamp_cur.wrapping_add(1);
         if self.stamp_cur == 0 {
             self.stamps.fill(0);
@@ -420,7 +541,10 @@ impl Inner {
         let dependencies = rec.dependencies.take();
         let on_dispose = rec.on_dispose.take();
         let scope = rec.scope;
-        let was_queued_effect = matches!(rec.kind, NodeKind::Effect { queued: true });
+        let was_queued_effect = matches!(
+            rec.kind,
+            NodeKind::Effect(EffectState::Uncaused { .. } | EffectState::Caused)
+        );
         for dep in &dependencies {
             if let Some(r) = self.records.get_mut(*dep as usize).filter(|r| r.occupied) {
                 r.dependents.remove(&slot);
@@ -432,7 +556,7 @@ impl Inner {
             }
         }
         if was_queued_effect {
-            self.queue.retain(|q| *q != id);
+            self.queue.retain(|queued| queued.id != id);
         }
         if let Some(scope_rec) = self.scopes.get_mut(&scope) {
             scope_rec.members.remove(&id);
@@ -503,17 +627,12 @@ impl Inner {
         changed
     }
 
-    /// Drop queued effects past `mark` (used when a batch unwinds), clearing
-    /// their queued flags so a later queueing works normally.
     pub fn truncate_queue(&mut self, mark: usize) {
         while self.queue.len() > mark {
-            if let Some(id) = self.queue.pop_back()
-                && let Some(s) = self.slot_of(id)
-                && let Some(rec) = self.record_mut(s)
-                && rec.id == id
-                && matches!(rec.kind, NodeKind::Effect { .. })
+            if let Some(queued) = self.queue.pop_back()
+                && let Some(slot) = self.slot_of(queued.id)
             {
-                rec.kind = NodeKind::Effect { queued: false };
+                self.set_effect_state(slot, EffectState::Idle);
             }
         }
     }

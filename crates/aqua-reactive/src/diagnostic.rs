@@ -87,9 +87,10 @@ impl fmt::Display for GraphDiagnostic {
             ),
             Self::EffectLoop { effect_at, write } => write!(
                 f,
-                "{effect_at}: this effect keeps queueing itself, because it depends on the {} it \
-                 writes at {}, and the flush stopped before the value settled. Compute the value \
-                 with scope.derive(..), or write it only when it differs.",
+                "{effect_at}: this effect keeps queueing itself: each of its runs leads to the write \
+                 of the {} at {}, which makes it run again, and the flush stopped before the value \
+                 settled. Compute the value with scope.derive(..), or write it only when it \
+                 differs.",
                 write.type_name, write.at
             ),
         }

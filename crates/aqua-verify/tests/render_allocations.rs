@@ -90,7 +90,10 @@ fn glide_frames_on_the_render_side_do_not_allocate() {
     for index in 5..40 {
         let secs = start + f64::from(index) / 240.0;
         let (wake, counts) = measure(|| step(&mut render, Vec::new(), secs));
-        assert_eq!(wake, RenderWake::NextFrame, "frame {index} is mid-glide");
+        assert!(
+            matches!(wake, RenderWake::NextFrame(_)),
+            "frame {index} is mid-glide"
+        );
         worst = worst.max(counts.heap_events());
         frames += 1;
     }

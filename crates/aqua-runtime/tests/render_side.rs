@@ -1,7 +1,9 @@
 use aqua_core::{DisplayItem, NodeId, Oklch, Rect};
-use aqua_motion::{AppMotion, Binding, Easing, MotionKind, MotionValue, Property, SpringParams};
+use aqua_motion::{
+    AppMotion, Binding, Easing, MotionKind, MotionValue, Property, SpringParams, TrackId,
+};
 use aqua_protocol::{
-    Feedback, Instant, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake,
+    Feedback, Instant, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake, WakeCause,
 };
 use aqua_runtime::{emit_scene_diff, RenderSide};
 use aqua_scene::Scene;
@@ -136,6 +138,13 @@ fn scene_diff_mirrors_the_app_scene_in_order() {
     assert_eq!(mirrored, vec![4.0, 0.0, 2.0, 33.0]);
 }
 
+fn moving(track: TrackId, node: NodeId) -> RenderWake {
+    RenderWake::NextFrame(WakeCause::Track {
+        track,
+        node: Some(node),
+    })
+}
+
 #[test]
 fn quiet_steps_submit_no_frame_and_report_idle() {
     let mut pair = Pair::new();
@@ -175,7 +184,7 @@ fn bound_fill_animates_on_the_render_side_while_the_app_scene_is_untouched() {
         assert_eq!(pair.app_scene.revision(), revision);
         assert_eq!(fill_of(pair.app_scene.get(id).unwrap()), red());
         assert!(output.frame.is_some());
-        assert_eq!(output.wake, RenderWake::NextFrame);
+        assert_eq!(output.wake, moving(track, id));
         let shown = fill_of(pair.render.presented(id).unwrap());
         let expected = red().lerp(blue(), (secs as f32).min(1.0));
         assert!(
@@ -215,8 +224,8 @@ fn wake_follows_the_tracks_through_start_cancel_and_settle() {
     pair.app
         .set_target(track, MotionValue::Color(blue()), 0.0)
         .unwrap();
-    assert_eq!(pair.sync(0.1).wake, RenderWake::NextFrame);
-    assert_eq!(pair.render.wake(), RenderWake::NextFrame);
+    assert_eq!(pair.sync(0.1).wake, moving(track, id));
+    assert_eq!(pair.render.wake(), moving(track, id));
     pair.app.cancel(track);
     assert_eq!(pair.sync(0.2).wake, RenderWake::Idle);
     assert_eq!(pair.render.wake(), RenderWake::Idle);

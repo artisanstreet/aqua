@@ -11,8 +11,8 @@ impl WakeTally {
     pub fn record(&mut self, wake: RenderWake) {
         match wake {
             RenderWake::Idle => self.idle += 1,
-            RenderWake::NextFrame => self.next_frame += 1,
-            RenderWake::At(_) => self.timed += 1,
+            RenderWake::NextFrame(_) => self.next_frame += 1,
+            RenderWake::At(..) => self.timed += 1,
         }
     }
 

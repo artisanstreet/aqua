@@ -1,17 +1,19 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::time::Duration;
+
+use aqua_protocol::WakeCause;
 use web_time::Instant;
 
 const REPORT_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RunCause {
     pub arrived: bool,
     pub forced: bool,
     pub trim: bool,
     pub repaint: bool,
-    pub wake_due: bool,
+    pub wake: Option<WakeCause>,
     pub inbox: bool,
     pub feedback: bool,
     pub visibility: bool,
@@ -22,7 +24,7 @@ pub struct RunCause {
 struct Ledger {
     window: Instant,
     baseline: [u64; 3],
-    runs: BTreeMap<RunCause, u32>,
+    runs: HashMap<RunCause, u32>,
 }
 
 thread_local! {
@@ -32,24 +34,38 @@ thread_local! {
 pub fn enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| crate::switches::var_os("AQUA_WAKE_STATS").is_some_and(|value| value == "1"))
+    *ENABLED.get_or_init(|| {
+        crate::switches::var_os("AQUA_WAKE_STATS").is_some_and(|value| value == "1")
+    })
+}
+
+fn wake_name(cause: WakeCause) -> String {
+    match cause {
+        WakeCause::FirstFrame => "wake:first-frame".to_owned(),
+        WakeCause::Track { track, node: None } => format!("wake:{track:?}"),
+        WakeCause::Track {
+            track,
+            node: Some(node),
+        } => format!("wake:{track:?}@{node:?}"),
+    }
 }
 
 fn flags(cause: &RunCause) -> String {
+    let named = |set: bool, name: &str| set.then(|| name.to_owned());
     [
-        (cause.arrived, "arrived"),
-        (cause.forced, "forced"),
-        (cause.trim, "trim"),
-        (cause.repaint, "repaint"),
-        (cause.wake_due, "wake_due"),
-        (cause.inbox, "inbox"),
-        (cause.feedback, "feedback"),
-        (cause.visibility, "visibility"),
-        (cause.framed, "framed"),
-        (cause.presented, "presented"),
+        named(cause.arrived, "arrived"),
+        named(cause.forced, "forced"),
+        named(cause.trim, "trim"),
+        named(cause.repaint, "repaint"),
+        cause.wake.map(wake_name),
+        named(cause.inbox, "inbox"),
+        named(cause.feedback, "feedback"),
+        named(cause.visibility, "visibility"),
+        named(cause.framed, "framed"),
+        named(cause.presented, "presented"),
     ]
     .into_iter()
-    .filter_map(|(set, name)| set.then_some(name))
+    .flatten()
     .collect::<Vec<_>>()
     .join("+")
 }
@@ -63,7 +79,7 @@ pub fn record(cause: RunCause, totals: [u64; 3]) {
         let ledger = slot.get_or_insert_with(|| Ledger {
             window: Instant::now(),
             baseline: totals,
-            runs: BTreeMap::new(),
+            runs: HashMap::new(),
         });
         *ledger.runs.entry(cause).or_default() += 1;
         let elapsed = ledger.window.elapsed();
@@ -71,11 +87,12 @@ pub fn record(cause: RunCause, totals: [u64; 3]) {
             return;
         }
         let secs = elapsed.as_secs_f64();
-        let causes: Vec<String> = ledger
+        let mut causes: Vec<String> = ledger
             .runs
             .iter()
             .map(|(cause, count)| format!("{}={:.1}", flags(cause), f64::from(*count) / secs))
             .collect();
+        causes.sort_unstable();
         eprintln!("aqua-render-runs: secs={secs:.2} [{}]", causes.join(" "));
         let [full, partial, culled] = [0, 1, 2].map(|i| totals[i] - ledger.baseline[i]);
         eprintln!("aqua-render-damage: full={full} partial={partial} culled_commands={culled}");

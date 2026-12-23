@@ -46,7 +46,7 @@ pub use monitor::DisplayInfo;
 pub use posture::{Band, BarEdge, Bend, ControlBar, Fold, Posture};
 pub use render::{
     Feedback, FrameId, GpuEvent, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake,
-    SceneDiff,
+    SceneDiff, WakeCause,
 };
 pub use shell::{
     ClipboardImage, ColorScheme, DialogFilter, DialogKind, DialogOutcome, DialogSpec,

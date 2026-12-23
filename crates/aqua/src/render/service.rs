@@ -10,7 +10,7 @@ use std::{cell::RefCell, rc::Rc};
 use web_time::Instant as WallInstant;
 
 use aqua_protocol::{
-    Feedback, FrameId, Instant, RenderCommand, RenderEvent, RenderInput, RenderWake,
+    Feedback, FrameId, Instant, RenderCommand, RenderEvent, RenderInput, RenderWake, WakeCause,
 };
 use aqua_runtime::RenderSide;
 use aqua_transport::{Notify, Receiver, RecvError, Sender};
@@ -336,7 +336,7 @@ impl Slot {
             interval: new.interval,
             stats: new.stats,
             inbox: Vec::new(),
-            wake: RenderWake::NextFrame,
+            wake: RenderWake::NextFrame(WakeCause::FirstFrame),
             pending: Pending::Settled,
             polls: 0,
             quiet: false,
@@ -382,8 +382,8 @@ impl Slot {
     fn wake_deadline(&self, now: WallInstant) -> Option<WallInstant> {
         match self.wake {
             RenderWake::Idle => None,
-            RenderWake::NextFrame => Some(now),
-            RenderWake::At(at) => Some(now + at.saturating_duration_since(self.present_time())),
+            RenderWake::NextFrame(_) => Some(now),
+            RenderWake::At(at, _) => Some(now + at.saturating_duration_since(self.present_time())),
         }
     }
 
@@ -491,7 +491,7 @@ impl Slot {
         let cause = super::runs::RunCause {
             arrived: arrived || uncovered,
             repaint: due(deadlines.repaint, now),
-            wake_due: due(deadlines.wake, now),
+            wake: self.wake.cause().filter(|_| due(deadlines.wake, now)),
             inbox: !self.inbox.is_empty(),
             visibility,
             ..super::runs::RunCause::default()
@@ -499,7 +499,7 @@ impl Slot {
         let urgent = maintenance
             || cause.arrived
             || cause.repaint
-            || cause.wake_due
+            || cause.wake.is_some()
             || cause.inbox
             || cause.visibility;
         let held = self.not_before.filter(|at| urgent && *at > now);

@@ -1,5 +1,5 @@
 use aqua_core::{DisplayItem, FillPatch, NodeId, Size, SrgbaFillBatch};
-use aqua_motion::{MotionCommand, MotionEvent};
+use aqua_motion::{MotionCommand, MotionEvent, TrackId};
 
 use crate::gpu::FrameReport;
 use crate::time::Instant;
@@ -53,11 +53,30 @@ pub struct RenderInput {
     pub present_at: Instant,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WakeCause {
+    FirstFrame,
+    Track {
+        track: TrackId,
+        node: Option<NodeId>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RenderWake {
     Idle,
-    NextFrame,
-    At(Instant),
+    NextFrame(WakeCause),
+    At(Instant, WakeCause),
+}
+
+impl RenderWake {
+    #[must_use]
+    pub fn cause(self) -> Option<WakeCause> {
+        match self {
+            Self::Idle => None,
+            Self::NextFrame(cause) | Self::At(_, cause) => Some(cause),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

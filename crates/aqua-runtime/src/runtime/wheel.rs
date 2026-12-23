@@ -43,7 +43,7 @@ impl Runtime {
             .scroll_offset(node)
             .map_or(Point::ZERO, |after| moved_by(before, after));
         if moved && applied != Point::ZERO {
-            self.glides.push(node, applied, glide::kind());
+            self.motion.glides.push(node, applied, glide::kind());
             self.extend_selection_after_scroll();
         }
         true
@@ -54,14 +54,14 @@ impl Runtime {
             let Some(view) = self.tree.rect(node) else {
                 continue;
             };
-            let tracks = &self.presented_tracks;
-            let shift = self.glides.shift(node, |track| tracks.value(track));
+            let tracks = &self.motion.presented_tracks;
+            let shift = self.motion.glides.shift(node, |track| tracks.value(track));
             let push = Point::new(
                 -scroll_gesture::band(-shift.x, excess.x, view.w),
                 -scroll_gesture::band(-shift.y, excess.y, view.h),
             );
             if push != Point::ZERO {
-                self.glides.push(node, push, glide::kind());
+                self.motion.glides.push(node, push, glide::kind());
             }
         }
     }
@@ -70,15 +70,15 @@ impl Runtime {
         let Some(node) = self.tree.stop_coasting() else {
             return;
         };
-        let tracks = &self.presented_tracks;
-        let shift = self.glides.shift(node, |track| tracks.value(track));
+        let tracks = &self.motion.presented_tracks;
+        let shift = self.motion.glides.shift(node, |track| tracks.value(track));
         let Some(offset) = self.tree.scroll_offset(node) else {
             return;
         };
         if shift != Point::ZERO {
             self.tree
                 .scroll_to(node, Point::new(offset.x - shift.x, offset.y - shift.y));
-            self.glides.push(
+            self.motion.glides.push(
                 node,
                 Point::new(-shift.x, -shift.y),
                 aqua_motion::MotionKind::Instant,
@@ -102,7 +102,9 @@ impl Runtime {
             .scroll_offset(fling.node)
             .map_or(Point::ZERO, |after| moved_by(before, after));
         if moved && applied != Point::ZERO {
-            self.glides.push(fling.node, applied, glide::fling_kind());
+            self.motion
+                .glides
+                .push(fling.node, applied, glide::fling_kind());
             self.extend_selection_after_scroll();
         }
         moved

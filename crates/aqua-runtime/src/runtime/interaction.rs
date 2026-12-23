@@ -7,6 +7,7 @@ use aqua_core::{
     Direction, EditCommand, EditMenu, InputEvent, Key, KeyEvent, Modifiers, Motion, NamedKey,
     NodeId, Point, PointerButton, Rect, TextExit, TouchTarget,
 };
+use aqua_protocol::FrameReason;
 use aqua_text::{
     document::{
         SelectionDocument, SelectionDocumentId, SelectionSource, SelectionSourceError,
@@ -17,7 +18,7 @@ use aqua_text::{
 };
 use aqua_ui::{
     collection_runtime::{CollectionRowRegistration, SelectionBatchOwner},
-    events::hit_test,
+    events::{self, hit_test},
     navigation::{self, RowFocus},
     tree::{ActionEvent, ActionKind, NodeKind, TextBacking},
 };
@@ -269,17 +270,246 @@ impl TextInteraction {
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputDispatchOutcome {
+    pub consumed: bool,
+    pub redraw: FrameReason,
+}
+
 impl Runtime {
+    pub fn cursor(&self) -> aqua_core::CursorIcon {
+        self.inline_cursor().unwrap_or_else(|| self.tree.cursor())
+    }
+
+    pub fn drop_files(&mut self, paths: Vec<std::path::PathBuf>) -> bool {
+        self.drop_files_at(paths, None)
+    }
+
+    pub fn drop_files_at(&mut self, paths: Vec<std::path::PathBuf>, at: Option<Point>) -> bool {
+        if self.disposed {
+            return false;
+        }
+        let host = &self.host;
+        let routed = aqua_ui::input::route_files(&mut self.tree, paths, at, |tree, node| {
+            host.input_allowed(tree, node)
+        });
+        self.tree.drain_commands();
+        self.host.sync_lifecycle(&mut self.tree);
+        routed.handled || routed.default_prevented
+    }
+
+    pub fn external_file_drag(&mut self, event: aqua_ui::input::ExternalFileDragEvent) -> bool {
+        if self.disposed {
+            return false;
+        }
+        let before = self.tree.content_version();
+        let host = &self.host;
+        let result =
+            aqua_ui::input::route_external_file_drag(&mut self.tree, event, |tree, node| {
+                host.input_allowed(tree, node)
+            });
+        self.tree.drain_commands();
+        self.host.sync_lifecycle(&mut self.tree);
+        result.handled || result.default_prevented || self.tree.content_version() != before
+    }
+
+    pub fn handle_input(&mut self, event: &InputEvent) -> bool {
+        self.handle_input_with_default(event, |_| None)
+    }
+
+    pub fn step_input_with_default_outcome(
+        &mut self,
+        event: &InputEvent,
+        default: impl FnOnce(&mut Self) -> Option<bool>,
+    ) -> InputDispatchOutcome {
+        let mut default_redraw = None;
+        let consumed = self.handle_input_with_default(event, |runtime| {
+            default(runtime).map(|redraw| {
+                default_redraw = Some(redraw);
+                true
+            })
+        });
+        InputDispatchOutcome {
+            consumed,
+            redraw: self.input_redraw(consumed && default_redraw.unwrap_or(true)),
+        }
+    }
+
+    pub fn handle_input_with_default(
+        &mut self,
+        event: &InputEvent,
+        default: impl FnOnce(&mut Self) -> Option<bool>,
+    ) -> bool {
+        if matches!(
+            event,
+            InputEvent::PointerDown(..)
+                | InputEvent::PointerMove(..)
+                | InputEvent::PointerUp(..)
+                | InputEvent::Scroll { .. }
+        ) {
+            self.present_motion();
+        }
+        if matches!(
+            event,
+            InputEvent::PointerDown(..) | InputEvent::Scroll { .. }
+        ) {
+            self.catch_coast();
+        }
+        let consumed = self.handle_input_with_default_inner(event, default);
+        self.settle_overscroll();
+        if let Some(view) = self.content.view.as_mut() {
+            view.observe_collection_scrolls(&self.tree);
+        }
+        for popup in self.overlays.bound_popups.values_mut() {
+            popup.view.observe_collection_scrolls(&self.tree);
+        }
+        consumed
+    }
+
+    fn handle_input_with_default_inner(
+        &mut self,
+        event: &InputEvent,
+        default: impl FnOnce(&mut Self) -> Option<bool>,
+    ) -> bool {
+        if self.disposed {
+            return false;
+        }
+        if matches!(event, InputEvent::Focused(false)) {
+            self.blur_text_interaction();
+        }
+        if matches!(
+            event,
+            InputEvent::PointerDown(..) | InputEvent::Focused(false)
+        ) {
+            self.dismiss_tooltip();
+        }
+        if self.host.prepare_input(&mut self.tree, event) {
+            self.cancel_text_interaction();
+            self.tree.drain_commands();
+            self.process_control_requests();
+            return true;
+        }
+        if matches!(
+            event,
+            InputEvent::KeyDown(key)
+                if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+        ) {
+            self.cancel_armed_tooltip();
+        }
+        let host = &self.host;
+        aqua_ui::controls::cancel_blocked(&mut self.tree, |tree, node| {
+            host.input_allowed(tree, node)
+        });
+        self.tree
+            .cancel_blocked_presses(|tree, node| host.input_allowed(tree, node));
+        let routed = aqua_ui::input::route_input(&mut self.tree, event, |tree, node| {
+            host.input_allowed(tree, node)
+        });
+        if routed.default_prevented {
+            self.cancel_text_interaction();
+            self.tree.drain_commands();
+            self.host.sync_lifecycle(&mut self.tree);
+            self.process_control_requests();
+            return true;
+        }
+        if let Some(consumed) = default(self) {
+            self.tree.drain_commands();
+            self.host.sync_lifecycle(&mut self.tree);
+            self.process_control_requests();
+            return consumed || routed.handled;
+        }
+        if self.handle_inline_input(event) || self.handle_text_interaction(event) {
+            self.tree.drain_commands();
+            self.process_control_requests();
+            return true;
+        }
+        if self.begin_wheel(event) {
+            self.tree.drain_commands();
+            return true;
+        }
+        let consumed = match event {
+            InputEvent::TextInput { text } => {
+                if self.text_input_allowed() {
+                    events::dispatch_text_input(&mut self.tree, text)
+                } else {
+                    true
+                }
+            }
+            InputEvent::Ime(ime) => {
+                if self.text_input_allowed() {
+                    events::dispatch_ime(&mut self.tree, ime)
+                } else {
+                    true
+                }
+            }
+            InputEvent::ImeReplace { .. } | InputEvent::ImeSelect { .. } => {
+                if self.text_input_allowed() {
+                    events::dispatch_default(&mut self.tree, event)
+                } else {
+                    true
+                }
+            }
+            _ => self.host.handle_prepared_input(&mut self.tree, event),
+        };
+        self.host.sync_lifecycle(&mut self.tree);
+        let selected = self.begin_text_interaction(event);
+        self.tree.drain_commands();
+        self.host.sync_lifecycle(&mut self.tree);
+        self.process_control_requests();
+        consumed || selected || routed.handled
+    }
+
+    pub(super) fn text_input_allowed(&self) -> bool {
+        self.tree
+            .focused()
+            .is_some_and(|node| self.text_node_allowed(node) && !self.tree.is_disabled(node))
+    }
+
+    pub(super) fn text_node_allowed(&self, mut node: NodeId) -> bool {
+        let Some(modal) = self.host.service().modal_blocker() else {
+            return true;
+        };
+        loop {
+            let parent = self.tree.get(node).and_then(|r| r.parent);
+            match parent {
+                None => return false,
+                Some(p) if Some(p) == self.tree.root() => break,
+                Some(p) => node = p,
+            }
+        }
+        let Some(overlay) = self.host.overlay_of_root(node) else {
+            return false;
+        };
+        let stack = self.host.service().stack();
+        let modal_pos = stack.iter().position(|o| *o == modal).unwrap_or(0);
+        stack
+            .iter()
+            .position(|o| *o == overlay)
+            .is_some_and(|pos| pos >= modal_pos)
+    }
+
+    pub(super) fn input_redraw(&self, consumed: bool) -> FrameReason {
+        let input = match consumed {
+            true => FrameReason::INPUT,
+            false => FrameReason::empty(),
+        };
+        let motion = match self.host.motion_deadline(self.clock) {
+            Some(_) => FrameReason::ANIMATION,
+            None => FrameReason::empty(),
+        };
+        input | motion
+    }
+
     pub(super) fn focus_collection_row(&mut self, focus: RowFocus) {
-        let revealed = self.view.as_mut().is_some_and(|view| {
+        let revealed = self.content.view.as_mut().is_some_and(|view| {
             view.reveal_collection_index(&mut self.tree, focus.container, focus.index)
-        }) || self.bound_popups.values_mut().any(|popup| {
+        }) || self.overlays.bound_popups.values_mut().any(|popup| {
             popup
                 .view
                 .reveal_collection_index(&mut self.tree, focus.container, focus.index)
         });
         if revealed && let Err(error) = self.layout() {
-            self.last_build_error = Some(error);
+            self.frame.last_build_error = Some(error);
             return;
         }
         let target = navigation::mounted_row(&self.tree, focus.container, focus.index)
@@ -375,7 +605,7 @@ impl Runtime {
             return None;
         }
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         let byte = layout.word_hit(point.x, point.y)?;
@@ -1074,7 +1304,7 @@ impl Runtime {
         self.sync_text_runs_for(Some(node));
         let transform = self.tree.visual_transform(node)?;
         let padding = self.tree.padding(node)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let handle = guard.resolve(entry.run)?;
         let caret = handle.layout.caret_position(CaretPosition {
@@ -1107,7 +1337,7 @@ impl Runtime {
         let Some(padding) = self.tree.padding(node) else {
             return Vec::new();
         };
-        let Some(entry) = self.text_runs.get(&node) else {
+        let Some(entry) = self.text.entries.get(&node) else {
             return Vec::new();
         };
         let guard = self.runs.lock();
@@ -1657,7 +1887,7 @@ impl Runtime {
 
     fn hit_text_position(&self, node: NodeId, at: Point) -> Option<CaretPosition> {
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         layout.hit_position(point.x, point.y)
@@ -1665,7 +1895,7 @@ impl Runtime {
 
     fn hit_text_word(&self, node: NodeId, at: Point) -> Option<usize> {
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         layout.word_hit(point.x, point.y)
@@ -2138,7 +2368,7 @@ impl Runtime {
         if motion == VisualMotion::Character && !selection.is_caret() && !extend {
             return false;
         }
-        let Some(entry) = self.text_runs.get(&node) else {
+        let Some(entry) = self.text.entries.get(&node) else {
             return false;
         };
         let guard = self.runs.lock();

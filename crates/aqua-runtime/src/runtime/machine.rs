@@ -14,7 +14,8 @@ use aqua_ui::input::{ClipboardPaste, ExternalFileDragEvent};
 use aqua_ui::tree::{NodeKind, TextBacking};
 
 use super::interaction::{PrimaryPaste, SelectionKey};
-use super::{emit_scene_diff, Runtime};
+use super::Runtime;
+use crate::emitter::emit_scene_diff;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ImeProbe {
@@ -120,6 +121,7 @@ pub(super) struct Bridge {
     pointer: Option<Point>,
     drag: DragState,
     cursor: Option<CursorIcon>,
+    chrome_regions: Option<DragRegions>,
     regions: Option<DragRegions>,
     viewport: Option<(Size, f32)>,
     ime: ImeState,
@@ -150,6 +152,7 @@ impl Bridge {
             pointer: None,
             drag: DragState::Idle,
             cursor: None,
+            chrome_regions: None,
             regions: None,
             viewport: None,
             ime: ImeState::Off,
@@ -203,6 +206,20 @@ fn clipboard_intent(
 }
 
 impl Runtime {
+    #[must_use]
+    pub fn last_input_consumed(&self) -> bool {
+        self.bridge.input_consumed
+    }
+
+    #[must_use]
+    pub fn chrome_regions(&self) -> Option<&DragRegions> {
+        self.bridge.chrome_regions.as_ref()
+    }
+
+    pub fn set_chrome_regions(&mut self, regions: Option<DragRegions>) {
+        self.bridge.chrome_regions = regions;
+    }
+
     pub fn open_window(&mut self, spec: WindowSpec) -> WindowId {
         let raw = self.bridge.next_window;
         self.bridge.next_window += 1;
@@ -548,7 +565,8 @@ impl Runtime {
         let deadline = match self.build_frame() {
             Ok(deadline) => deadline,
             Err(error) => {
-                self.diagnostics
+                self.work
+                    .diagnostics
                     .push(format!("aqua: build failed: {error}"));
                 None
             }
@@ -569,7 +587,7 @@ impl Runtime {
                 scale: viewport.1,
             });
         }
-        let diff = emit_scene_diff(&mut self.scene);
+        let diff = emit_scene_diff(&mut self.frame.scene);
         if !diff.is_empty() {
             out.render.push(RenderCommand::Scene(diff));
         }
@@ -618,7 +636,7 @@ impl Runtime {
             caret: selection.caret,
             composing: editor.is_composing(),
             area: self.ime_anchor(),
-            layout: self.text_runs.get(&node).map(|entry| LayoutKey {
+            layout: self.text.entries.get(&node).map(|entry| LayoutKey {
                 run: entry.run,
                 revision: entry.registry_rev,
                 scroll_bits: entry.scroll_x.to_bits(),
@@ -669,9 +687,10 @@ impl Runtime {
         let NodeKind::Text(text) = &record.kind else {
             return empty;
         };
-        let (Some(entry), Some(transform)) =
-            (self.text_runs.get(&node), self.tree.visual_transform(node))
-        else {
+        let (Some(entry), Some(transform)) = (
+            self.text.entries.get(&node),
+            self.tree.visual_transform(node),
+        ) else {
             return empty;
         };
         let guard = self.runs.lock();
@@ -835,8 +854,8 @@ impl Runtime {
                 icon: cursor,
             });
         }
-        if self.bridge.regions != self.chrome_regions {
-            self.bridge.regions = self.chrome_regions.clone();
+        if self.bridge.regions != self.bridge.chrome_regions {
+            self.bridge.regions = self.bridge.chrome_regions.clone();
             if let Some(regions) = self.bridge.regions.clone() {
                 out.shell
                     .push(ShellCommand::SetDragRegions { window, regions });

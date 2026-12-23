@@ -32,7 +32,7 @@ impl Runtime {
             })
             .collect();
         let mut previous = None;
-        for (key, id) in &self.scene_order {
+        for (key, id) in &self.frame.scene_order {
             let node = key.node();
             let index = match previous {
                 Some((seen, index)) if seen == node => index,
@@ -44,6 +44,7 @@ impl Runtime {
             if let Some(index) = index {
                 let popup = &mut popups[index];
                 let item = self
+                    .frame
                     .scene
                     .get(*id)
                     .expect("invariant: the current scene order contains live items");

@@ -1,8 +1,9 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 
-use aqua_core::{NodeId, Point, Role};
+use aqua_core::{Insets, NodeId, Point, Rect, Role};
 use aqua_ui::{
     binding::View,
     controls::{Control, ControlRequest},
@@ -91,7 +92,54 @@ pub(super) struct BoundPopup {
     pending: aqua_ui::popup::PendingPopup,
 }
 
+#[derive(Default)]
+pub(super) struct OverlayState {
+    pub(super) tooltip: TooltipState,
+    pub(super) bound_popups: HashMap<OverlayId, BoundPopup>,
+    pub(super) select_popups: HashMap<NodeId, OverlayId>,
+    insets: Insets,
+    beside: Option<Insets>,
+}
+
 impl Runtime {
+    #[must_use]
+    pub fn overlay_area(&self) -> Rect {
+        self.inside(self.overlays.insets)
+    }
+
+    fn inside(&self, insets: Insets) -> Rect {
+        let Insets {
+            left,
+            right,
+            top,
+            bottom,
+        } = insets;
+        Rect {
+            x: left,
+            y: top,
+            w: (self.viewport.w - left - right).max(0.0),
+            h: (self.viewport.h - top - bottom).max(0.0),
+        }
+    }
+
+    pub fn set_overlay_insets(&mut self, insets: Insets) {
+        self.set_overlay_insets_beside(insets, None);
+    }
+
+    pub fn set_overlay_insets_beside(&mut self, insets: Insets, beside: Option<Insets>) {
+        if insets != self.overlays.insets || beside != self.overlays.beside {
+            self.overlays.insets = insets;
+            self.overlays.beside = beside;
+            self.place_overlay_areas();
+        }
+    }
+
+    pub(super) fn place_overlay_areas(&mut self) {
+        let area = self.overlay_area();
+        let beside = self.overlays.beside.map(|insets| self.inside(insets));
+        self.host.set_areas(&mut self.tree, area, beside);
+    }
+
     pub fn set_popup_uncontained(
         &mut self,
         overlay: OverlayId,
@@ -247,7 +295,7 @@ impl Runtime {
             }
         }
         if let Some(enter) = options.presence.enter_motion() {
-            let kind = self.motion_rt.theme().resolve(enter).kind();
+            let kind = self.motion.runtime.theme().resolve(enter).kind();
             self.animate_popup(
                 overlay,
                 aqua_ui::overlay_host::PopupMotion {
@@ -270,7 +318,7 @@ impl Runtime {
             }
         }
         if let Some(exit) = options.presence.exit_motion() {
-            let kind = self.motion_rt.theme().resolve(exit).kind();
+            let kind = self.motion.runtime.theme().resolve(exit).kind();
             self.host.set_popup_exit(
                 overlay,
                 aqua_ui::overlay_host::PopupExit {
@@ -283,7 +331,7 @@ impl Runtime {
         if let Some(reactive) = options.reactive {
             reactive.attach(view.scope(), pending.clone());
         }
-        self.bound_popups.insert(
+        self.overlays.bound_popups.insert(
             overlay,
             BoundPopup {
                 view,
@@ -304,7 +352,7 @@ impl Runtime {
         if self.disposed {
             return Err(PopupError::Disposed);
         }
-        let Some(popup) = self.bound_popups.get_mut(&overlay) else {
+        let Some(popup) = self.overlays.bound_popups.get_mut(&overlay) else {
             return Err(PopupError::Content("popup is closed".to_owned()));
         };
         let specs =
@@ -336,6 +384,7 @@ impl Runtime {
 
     pub(super) fn refresh_reactive_popups(&mut self) -> Result<(), String> {
         let updates: Vec<_> = self
+            .overlays
             .bound_popups
             .iter()
             .filter_map(|(overlay, popup)| {
@@ -373,9 +422,9 @@ impl Runtime {
     pub(super) fn sync_bound_popups(&mut self) {
         self.host.sync_lifecycle(&mut self.tree);
         for closed in self.host.take_closed() {
-            if let Some(popup) = self.bound_popups.remove(&closed.id) {
+            if let Some(popup) = self.overlays.bound_popups.remove(&closed.id) {
                 popup.view.dispose();
-                match self.tooltip_state {
+                match self.overlays.tooltip {
                     TooltipState::Open {
                         owner,
                         overlay,
@@ -389,12 +438,12 @@ impl Runtime {
                         ..
                     } if overlay == closed.id => {
                         self.tree.remove_described_by(owner, root);
-                        self.tooltip_state = TooltipState::Idle;
+                        self.overlays.tooltip = TooltipState::Idle;
                     }
                     _ => {}
                 }
                 if let Some(owner) = popup.owner {
-                    self.select_popups.remove(&owner);
+                    self.overlays.select_popups.remove(&owner);
                     self.tree.close_control_select(owner);
                 }
                 if let Some(callback) = popup.on_close {
@@ -418,14 +467,14 @@ impl Runtime {
                         && !self.tree.is_disabled(owner)
                         && let Err(error) = self.open_popup(owner, *content, options)
                     {
-                        self.last_build_error = Some(error.to_string());
+                        self.frame.last_build_error = Some(error.to_string());
                     }
                 }
                 ControlRequest::ArmTooltip {
                     owner,
                     tooltip,
                     trigger,
-                } => match &mut self.tooltip_state {
+                } => match &mut self.overlays.tooltip {
                     TooltipState::Armed {
                         owner: current,
                         source,
@@ -444,7 +493,7 @@ impl Runtime {
                         ..
                     } if *current == owner => {
                         source.set(trigger, true);
-                        self.tooltip_state = TooltipState::Open {
+                        self.overlays.tooltip = TooltipState::Open {
                             owner,
                             overlay: *overlay,
                             root: *root,
@@ -460,7 +509,7 @@ impl Runtime {
                         };
                         let mut source = TooltipSources::default();
                         source.set(trigger, true);
-                        self.tooltip_state = TooltipState::Armed {
+                        self.overlays.tooltip = TooltipState::Armed {
                             owner,
                             show_at: self.clock + delay,
                             tooltip,
@@ -468,25 +517,27 @@ impl Runtime {
                         };
                     }
                 },
-                ControlRequest::HideTooltip { owner, trigger } => match &mut self.tooltip_state {
-                    TooltipState::Armed {
-                        owner: current,
-                        source,
-                        ..
-                    }
-                    | TooltipState::Open {
-                        owner: current,
-                        source,
-                        ..
-                    } if *current == owner => {
-                        source.set(trigger, false);
-                        if !source.active() {
-                            self.finish_tooltip_trigger(trigger);
+                ControlRequest::HideTooltip { owner, trigger } => {
+                    match &mut self.overlays.tooltip {
+                        TooltipState::Armed {
+                            owner: current,
+                            source,
+                            ..
                         }
+                        | TooltipState::Open {
+                            owner: current,
+                            source,
+                            ..
+                        } if *current == owner => {
+                            source.set(trigger, false);
+                            if !source.active() {
+                                self.finish_tooltip_trigger(trigger);
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
-                ControlRequest::TooltipPortalEnter { owner } => match &mut self.tooltip_state {
+                }
+                ControlRequest::TooltipPortalEnter { owner } => match &mut self.overlays.tooltip {
                     TooltipState::Closing {
                         owner: current,
                         overlay,
@@ -501,7 +552,7 @@ impl Runtime {
                         source,
                     } if *current == owner => {
                         source.portal = true;
-                        self.tooltip_state = TooltipState::Open {
+                        self.overlays.tooltip = TooltipState::Open {
                             owner,
                             overlay: *overlay,
                             root: *root,
@@ -515,7 +566,7 @@ impl Runtime {
                         owner: current,
                         source,
                         ..
-                    } = &mut self.tooltip_state
+                    } = &mut self.overlays.tooltip
                         && *current == owner
                     {
                         source.portal = false;
@@ -525,7 +576,7 @@ impl Runtime {
                     }
                 }
                 ControlRequest::OpenSelect { owner } => {
-                    if self.select_popups.contains_key(&owner) {
+                    if self.overlays.select_popups.contains_key(&owner) {
                         continue;
                     }
                     let Some(select) = self.tree.select_options(owner) else {
@@ -621,19 +672,19 @@ impl Runtime {
                         false,
                     ) {
                         Ok(overlay) => {
-                            self.select_popups.insert(owner, overlay);
+                            self.overlays.select_popups.insert(owner, overlay);
                             if let Some(index) = highlighted {
                                 self.highlight_select(owner, index);
                             }
                         }
                         Err(error) => {
-                            self.last_build_error = Some(error.to_string());
+                            self.frame.last_build_error = Some(error.to_string());
                             self.tree.close_control_select(owner);
                         }
                     }
                 }
                 ControlRequest::CloseSelect { owner } => {
-                    if let Some(overlay) = self.select_popups.get(&owner).copied() {
+                    if let Some(overlay) = self.overlays.select_popups.get(&owner).copied() {
                         self.close_popup(overlay);
                     }
                 }
@@ -648,7 +699,7 @@ impl Runtime {
     }
 
     pub(super) fn dismiss_tooltip(&mut self) {
-        match std::mem::take(&mut self.tooltip_state) {
+        match std::mem::take(&mut self.overlays.tooltip) {
             TooltipState::Idle | TooltipState::Armed { .. } => {}
             TooltipState::Open {
                 owner,
@@ -669,8 +720,8 @@ impl Runtime {
     }
 
     pub(super) fn cancel_armed_tooltip(&mut self) {
-        if matches!(self.tooltip_state, TooltipState::Armed { .. }) {
-            self.tooltip_state = TooltipState::Idle;
+        if matches!(self.overlays.tooltip, TooltipState::Armed { .. }) {
+            self.overlays.tooltip = TooltipState::Idle;
         }
     }
 
@@ -681,9 +732,9 @@ impl Runtime {
                 overlay,
                 root,
                 source,
-            } = self.tooltip_state
+            } = self.overlays.tooltip
         {
-            self.tooltip_state = TooltipState::Closing {
+            self.overlays.tooltip = TooltipState::Closing {
                 owner,
                 overlay,
                 root,
@@ -696,14 +747,14 @@ impl Runtime {
     }
 
     fn advance_tooltip(&mut self) {
-        match &self.tooltip_state {
+        match &self.overlays.tooltip {
             TooltipState::Armed { show_at, .. } if *show_at <= self.clock => {
                 let TooltipState::Armed {
                     owner,
                     tooltip,
                     source,
                     ..
-                } = std::mem::take(&mut self.tooltip_state)
+                } = std::mem::take(&mut self.overlays.tooltip)
                 else {
                     unreachable!()
                 };
@@ -736,7 +787,7 @@ impl Runtime {
                             }
                             if let Some(root) = self.host.popup_root(overlay) {
                                 self.tree.add_described_by(owner, root);
-                                self.tooltip_state = TooltipState::Open {
+                                self.overlays.tooltip = TooltipState::Open {
                                     owner,
                                     overlay,
                                     root,
@@ -744,7 +795,7 @@ impl Runtime {
                                 };
                             }
                         }
-                        Err(error) => self.last_build_error = Some(error.to_string()),
+                        Err(error) => self.frame.last_build_error = Some(error.to_string()),
                     }
                 }
             }
@@ -756,7 +807,7 @@ impl Runtime {
     }
 
     pub(super) fn tooltip_deadline(&self) -> Option<f64> {
-        match &self.tooltip_state {
+        match &self.overlays.tooltip {
             TooltipState::Armed { show_at, .. } => Some(*show_at),
             TooltipState::Closing { close_at, .. } => Some(*close_at),
             TooltipState::Idle | TooltipState::Open { .. } => None,
@@ -765,6 +816,7 @@ impl Runtime {
 
     fn highlight_select(&mut self, owner: NodeId, index: usize) {
         let Some(root) = self
+            .overlays
             .select_popups
             .get(&owner)
             .and_then(|overlay| self.host.popup_root(*overlay))

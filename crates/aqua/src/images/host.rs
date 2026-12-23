@@ -185,7 +185,7 @@ impl ManagedUiApp {
             now,
         );
         self.ui.flush_scene_for(window.id);
-        let next = next.into_iter().chain(frames.next).min();
+        let next = next.into_iter().chain(frames.next.deadline(now)).min();
         (next, frames.updates)
     }
 }

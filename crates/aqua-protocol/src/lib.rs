@@ -53,7 +53,7 @@ pub use shell::{
     FileDropEvent, OsPreferences, PixelSize, RequestId, ShellCommand, ShellEvent, TitlebarMode,
     WindowKind, WindowMaterial, WindowOp, WindowSpec,
 };
-pub use time::Instant;
+pub use time::{Instant, Next};
 pub use window::{
     FrameReason, ObservedWindowState, ThemePreference, Titlebar, ViewInsets, WindowError,
     WindowEvent, WindowId, WindowOptions, WindowRequest,

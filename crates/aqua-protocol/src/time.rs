@@ -40,6 +40,33 @@ impl Instant {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Idle,
+    NextFrame,
+    At(Instant),
+}
+
+impl Next {
+    #[must_use]
+    pub fn due(deadline: Option<Instant>, now: Instant) -> Self {
+        match deadline {
+            None => Self::Idle,
+            Some(at) if at <= now => Self::NextFrame,
+            Some(at) => Self::At(at),
+        }
+    }
+
+    #[must_use]
+    pub fn deadline(self, now: Instant) -> Option<Instant> {
+        match self {
+            Self::Idle => None,
+            Self::NextFrame => Some(now),
+            Self::At(at) => Some(at),
+        }
+    }
+}
+
 fn duration_nanos(d: Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }

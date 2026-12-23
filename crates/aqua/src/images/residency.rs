@@ -6,7 +6,7 @@ use aqua_core::DisplayItem;
 use aqua_core::{ImageId, NodeId, Rect};
 use aqua_media::decode::animation::{stored::Animation, AnimationLoops};
 use aqua_media::decode::Detail;
-use aqua_protocol::{AquaWindowId, Instant};
+use aqua_protocol::{AquaWindowId, Instant, Next};
 use aqua_runtime::Runtime;
 
 use super::{Admission, Data, Extent, ImageAssetError, ImageAssets, ImageSubscription};
@@ -628,7 +628,7 @@ impl ImageUpdates {
 
 pub(super) struct ImageFrames {
     pub(super) updates: ImageUpdates,
-    pub(super) next: Option<Instant>,
+    pub(super) next: Next,
     pub(super) windows_to_wake: Vec<AquaWindowId>,
 }
 
@@ -662,7 +662,7 @@ impl ImageResidency {
         match pass {
             ImagePass::Wake { window } => ImageFrames {
                 updates: ImageUpdates::none(),
-                next: None,
+                next: Next::Idle,
                 windows_to_wake: vec![window],
             },
             ImagePass::Build {
@@ -680,7 +680,7 @@ impl ImageResidency {
             }
             ImagePass::Upload { window, runtime } => {
                 let uploads = self.upload(window, runtime, now);
-                self.frames(window, uploads, None)
+                self.frames(window, uploads, Next::Idle)
             }
         }
     }
@@ -717,7 +717,7 @@ impl ImageResidency {
         &mut self,
         window: WindowKey,
         uploads: Result<Vec<Upload>, ImageAssetError>,
-        next: Option<Instant>,
+        next: Next,
     ) -> ImageFrames {
         let released = std::mem::take(&mut self.states.entry(window).or_default().released);
         ImageFrames {
@@ -733,7 +733,7 @@ impl ImageResidency {
         rt: &mut Runtime,
         focused: bool,
         now: Instant,
-    ) -> Option<Instant> {
+    ) -> Next {
         let Self { images, states, .. } = self;
         let reduced = matches!(
             rt.host().motion().reduced_motion(),
@@ -752,7 +752,7 @@ impl ImageResidency {
                 next = Some(next.map_or(deadline, |old| old.min(deadline)));
             }
         }
-        next
+        Next::due(next, now)
     }
 
     fn upload(

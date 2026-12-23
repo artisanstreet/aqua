@@ -14,7 +14,9 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use crate::diagnostic::{GraphDiagnostic, WriteSite};
 use crate::indexed_set::IndexedSet;
+use crate::runtime::GraphWork;
 
 /// Stable identity for a graph node (source, derived value, or effect).
 ///
@@ -89,6 +91,9 @@ pub(crate) struct Inner {
     /// Completions rejected as stale (superseded, cancelled, duplicate, or
     /// disposed). Inspected via `stats().stale_completions`.
     pub stale_completions: u64,
+    pub work: GraphWork,
+    pub last_write: Option<WriteSite>,
+    pub diagnostics: Vec<GraphDiagnostic>,
     /// Positive while a derived computation is evaluating. Signal writes are
     /// rejected in that window since derived values must stay pure and
     /// read-only, and the running thunk is temporarily checked out.
@@ -120,6 +125,9 @@ impl Inner {
             cycle_rejections: 0,
             flush_truncations: 0,
             stale_completions: 0,
+            work: GraphWork::default(),
+            last_write: None,
+            diagnostics: Vec::new(),
             derive_depth: 0,
             ranks_dirty: true,
             order: Vec::new(),

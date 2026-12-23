@@ -26,9 +26,12 @@ use std::marker::PhantomData;
 use std::panic::{resume_unwind, AssertUnwindSafe};
 use std::rc::{Rc, Weak};
 
+use crate::diagnostic::{GraphDiagnostic, Origin, WriteSite};
 use crate::graph::{EdgeOp, Inner, NodeId, NodeKind, ScopeId, Slot};
 use crate::resource::{Resource, ResourceShared, ResourceState};
-use crate::signals::{DepTuple, Deps, EffectHandle, ReadSignal, Stored, ValueCell, WriteSignal};
+use crate::signals::{
+    Change, DepTuple, Deps, EffectHandle, ReadSignal, Stored, ValueCell, WriteSignal,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct RuntimeId(u64);
@@ -112,6 +115,12 @@ pub struct GraphStats {
     pub stale_completions: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GraphWork {
+    pub derives_run: u64,
+    pub effects_run: u64,
+}
+
 /// Strong-reference counts for leak auditing. Handles and scopes hold only
 /// [`Weak`] pointers, so after the `Runtime` and all user values/closures
 /// are dropped these must all reach zero — a nonzero count after teardown
@@ -130,11 +139,43 @@ pub(crate) struct Config {
     pub wake: Option<Box<dyn Fn()>>,
 }
 
-/// User callbacks live here, keyed by node — never inside [`Inner`], so they
-/// can be executed without holding any graph borrow.
+type DeriveThunk = Box<dyn FnMut() -> Option<Change>>;
+type EffectThunk = Box<dyn FnMut() -> bool>;
+
 pub(crate) enum Thunk {
-    Derive(Box<dyn FnMut() -> bool>),
-    Effect(Box<dyn FnMut() -> bool>),
+    Derive(DeriveThunk),
+    Effect(EffectThunk, Origin),
+}
+
+#[derive(Default)]
+struct FlushTrail {
+    #[cfg(debug_assertions)]
+    runs: HashMap<NodeId, usize>,
+    #[cfg(debug_assertions)]
+    last: Option<(NodeId, Origin)>,
+}
+
+impl FlushTrail {
+    #[cfg(debug_assertions)]
+    fn note(&mut self, id: NodeId, origin: Origin) {
+        *self.runs.entry(id).or_default() += 1;
+        self.last = Some((id, origin));
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn note(&mut self, _: NodeId, _: Origin) {}
+
+    #[cfg(debug_assertions)]
+    fn repeated(&self, waiting: &std::collections::VecDeque<NodeId>) -> Option<Origin> {
+        let (last, origin) = self.last?;
+        let ran_again = |id: &NodeId| self.runs.get(id).is_some_and(|runs| *runs > 1);
+        (ran_again(&last) && waiting.iter().any(ran_again)).then_some(origin)
+    }
+
+    #[cfg(not(debug_assertions))]
+    fn repeated(&self, _: &std::collections::VecDeque<NodeId>) -> Option<Origin> {
+        None
+    }
 }
 
 struct Slots<T>(Vec<Option<(NodeId, T)>>);
@@ -250,13 +291,11 @@ impl GraphRef {
         }
     }
 
-    /// Eager, glitch-free propagation: recompute every dependent derive in
-    /// topological order, then queue dependent effects. Called after every
-    /// committed source write and after every effect-driven write.
-    pub fn note_changed(&self, start: NodeId) {
+    pub fn note_changed(&self, start: NodeId, write: WriteSite) {
         let Some((inner, thunks, edge_ops, _)) = self.upgrade_all() else {
             return;
         };
+        inner.borrow_mut().last_write = Some(write);
         let mut order = inner.borrow_mut().take_order_buffer();
         inner.borrow_mut().topo_into(start, &mut order);
         for slot in order.iter().copied() {
@@ -340,7 +379,7 @@ impl GraphRef {
             thunks: &'a RefCell<Thunks>,
             slot: Slot,
             id: NodeId,
-            thunk: Option<Box<dyn FnMut() -> bool>>,
+            thunk: Option<DeriveThunk>,
         }
         impl Drop for DeriveRestore<'_> {
             fn drop(&mut self) {
@@ -365,8 +404,8 @@ impl GraphRef {
             id,
             thunk: Some(thunk),
         };
-        if let Some(f) = restore.thunk.as_mut() {
-            f();
+        if restore.thunk.as_mut().is_some_and(|run| run().is_some()) {
+            inner.borrow_mut().work.derives_run += 1;
         }
     }
 
@@ -614,11 +653,19 @@ impl Runtime {
             truncated: false,
             reentered: false,
         };
+        let mut trail = FlushTrail::default();
         loop {
             if report.ran + report.skipped >= limit {
-                if !self.shared.inner.borrow().queue.is_empty() {
+                let mut guard = self.shared.inner.borrow_mut();
+                if !guard.queue.is_empty() {
                     report.truncated = true;
-                    self.shared.inner.borrow_mut().flush_truncations += 1;
+                    guard.flush_truncations += 1;
+                    let looping = trail.repeated(&guard.queue).and_then(Origin::at);
+                    if let (Some(effect_at), Some(write)) = (looping, guard.last_write) {
+                        guard
+                            .diagnostics
+                            .push(GraphDiagnostic::EffectLoop { effect_at, write });
+                    }
                 }
                 break;
             }
@@ -651,8 +698,8 @@ impl Runtime {
                 continue;
             }
             let thunk = self.shared.thunks.borrow_mut().remove(slot, id);
-            let thunk = match thunk {
-                Some(Thunk::Effect(f)) => f,
+            let (thunk, origin) = match thunk {
+                Some(Thunk::Effect(run, origin)) => (run, origin),
                 Some(other) => {
                     self.shared.thunks.borrow_mut().insert(slot, id, other);
                     report.skipped += 1;
@@ -668,7 +715,8 @@ impl Runtime {
                 thunks: &'a RefCell<Thunks>,
                 slot: Slot,
                 id: NodeId,
-                thunk: Option<Box<dyn FnMut() -> bool>>,
+                thunk: Option<EffectThunk>,
+                origin: Origin,
             }
             impl Drop for EffectRestore<'_> {
                 fn drop(&mut self) {
@@ -678,9 +726,11 @@ impl Runtime {
                             && matches!(guard.kind_of(self.slot), Some(NodeKind::Effect { .. }))
                     };
                     if still_live && let Some(thunk) = self.thunk.take() {
-                        self.thunks
-                            .borrow_mut()
-                            .insert(self.slot, self.id, Thunk::Effect(thunk));
+                        self.thunks.borrow_mut().insert(
+                            self.slot,
+                            self.id,
+                            Thunk::Effect(thunk, self.origin),
+                        );
                     }
                 }
             }
@@ -690,16 +740,34 @@ impl Runtime {
                 slot,
                 id,
                 thunk: Some(thunk),
+                origin,
             };
             let ran = restore.thunk.as_mut().is_some_and(|f| f());
             drop(restore);
             if ran {
                 report.ran += 1;
+                self.shared.inner.borrow_mut().work.effects_run += 1;
+                trail.note(id, origin);
             } else {
                 report.skipped += 1;
             }
         }
         report
+    }
+
+    #[must_use]
+    pub fn work(&self) -> GraphWork {
+        self.shared.inner.borrow().work
+    }
+
+    #[must_use]
+    pub fn last_write(&self) -> Option<WriteSite> {
+        self.shared.inner.borrow().last_write
+    }
+
+    #[must_use]
+    pub fn take_diagnostics(&self) -> Vec<GraphDiagnostic> {
+        std::mem::take(&mut self.shared.inner.borrow_mut().diagnostics)
     }
 
     /// Number of effects currently queued.
@@ -1084,20 +1152,20 @@ impl Scope {
         let mut scratch = Vec::new();
         let thunk = Thunk::Derive(Box::new(move || {
             if !deps.push_versions(&mut scratch) {
-                return false;
+                return None;
             }
             if scratch == last {
-                return false;
+                return None;
             }
             let computed = compute();
             std::mem::swap(&mut last, &mut scratch);
             let mut guard = out.borrow_mut();
             if guard.value == computed {
-                return false;
+                return Some(Change::Same);
             }
             guard.value = computed;
             guard.version = guard.version.wrapping_add(1);
-            true
+            Some(Change::Changed)
         }));
         let cell_clone = cell.clone();
         let (node, slot) = self.alloc_member(
@@ -1122,6 +1190,7 @@ impl Scope {
         }
     }
 
+    #[track_caller]
     pub fn effect<Setup, Run>(&self, setup: Setup) -> EffectHandle
     where
         Setup: FnOnce(&mut Deps) -> Run,
@@ -1134,18 +1203,21 @@ impl Scope {
         let mut last = Vec::new();
         let mut scratch = Vec::new();
         let mut armed = false;
-        let thunk = Thunk::Effect(Box::new(move || {
-            if !deps.push_versions(&mut scratch) {
-                return false;
-            }
-            if armed && scratch == last {
-                return false;
-            }
-            run();
-            std::mem::swap(&mut last, &mut scratch);
-            armed = true;
-            true
-        }));
+        let thunk = Thunk::Effect(
+            Box::new(move || {
+                if !deps.push_versions(&mut scratch) {
+                    return false;
+                }
+                if armed && scratch == last {
+                    return false;
+                }
+                run();
+                std::mem::swap(&mut last, &mut scratch);
+                armed = true;
+                true
+            }),
+            Origin::here(),
+        );
         let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
         for dep in dep_ids {
             self.link(dep, node, "Scope::effect");
@@ -1227,12 +1299,12 @@ impl Scope {
         let mut scratch = Vec::new();
         let thunk = Thunk::Derive(Box::new(move || {
             if !deps.all_live() {
-                return false;
+                return None;
             }
             scratch.clear();
             deps.push_versions(&mut scratch);
             if scratch == last {
-                return false;
+                return None;
             }
             let values = deps.snapshot();
             let computed = f(values);
@@ -1242,11 +1314,11 @@ impl Scope {
             std::mem::swap(&mut last, &mut scratch);
             let mut guard = out.borrow_mut();
             if eq(&guard.value, &computed) {
-                return false;
+                return Some(Change::Same);
             }
             guard.value = computed;
             guard.version = guard.version.wrapping_add(1);
-            true
+            Some(Change::Changed)
         }));
         let cell_clone = cell.clone();
         let (node, slot) = self.alloc_member(
@@ -1302,6 +1374,7 @@ impl Scope {
     /// coalesced so multiple writes before a flush run the effect once with
     /// the latest values. May write signals; those writes queue further
     /// effects processed in the same flush, bounded by the flush limit.
+    #[track_caller]
     pub fn effect_tuple<D, F>(&self, deps: D, mut f: F) -> EffectHandle
     where
         D: DepTuple,
@@ -1313,21 +1386,24 @@ impl Scope {
         let mut last: Vec<u64> = Vec::new();
         let mut scratch: Vec<u64> = Vec::new();
         let mut armed = false;
-        let thunk = Thunk::Effect(Box::new(move || {
-            if !deps.all_live() {
-                return false;
-            }
-            scratch.clear();
-            deps.push_versions(&mut scratch);
-            if armed && scratch == last {
-                return false;
-            }
-            let values = deps.snapshot();
-            f(values);
-            std::mem::swap(&mut last, &mut scratch);
-            armed = true;
-            true
-        }));
+        let thunk = Thunk::Effect(
+            Box::new(move || {
+                if !deps.all_live() {
+                    return false;
+                }
+                scratch.clear();
+                deps.push_versions(&mut scratch);
+                if armed && scratch == last {
+                    return false;
+                }
+                let values = deps.snapshot();
+                f(values);
+                std::mem::swap(&mut last, &mut scratch);
+                armed = true;
+                true
+            }),
+            Origin::here(),
+        );
         let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
         for dep in dep_ids {
             self.link(dep, node, "Scope::effect");
@@ -1350,6 +1426,7 @@ impl Scope {
         }
     }
 
+    #[track_caller]
     pub fn bind<T: Clone + 'static, S: crate::BindingSink<T>>(
         &self,
         source: &ReadSignal<T>,
@@ -1358,6 +1435,7 @@ impl Scope {
         self.bind_sink(source, sink, None)
     }
 
+    #[track_caller]
     pub fn bind_at_version<T: Clone + 'static, S: crate::BindingSink<T>>(
         &self,
         source: &ReadSignal<T>,
@@ -1367,6 +1445,7 @@ impl Scope {
         self.bind_sink(source, sink, Some(delivered))
     }
 
+    #[track_caller]
     fn bind_sink<T, S>(
         &self,
         source: &ReadSignal<T>,
@@ -1383,25 +1462,28 @@ impl Scope {
         let dependency = source.node_id();
         let source = Rc::downgrade(&source.cell().expect("the binding source is live"));
         let mut last = delivered;
-        let thunk = Thunk::Effect(Box::new(move || {
-            let Some(cell) = source.upgrade() else {
-                return false;
-            };
-            let cell = cell.borrow();
-            let version = cell.version;
-            if cell.disposed || last == Some(version) {
-                return false;
-            }
-            sink.write(
-                &cell.value,
-                crate::BindingCause {
-                    source: dependency,
-                    version,
-                },
-            );
-            last = Some(version);
-            true
-        }));
+        let thunk = Thunk::Effect(
+            Box::new(move || {
+                let Some(cell) = source.upgrade() else {
+                    return false;
+                };
+                let cell = cell.borrow();
+                let version = cell.version;
+                if cell.disposed || last == Some(version) {
+                    return false;
+                }
+                sink.write(
+                    &cell.value,
+                    crate::BindingCause {
+                        source: dependency,
+                        version,
+                    },
+                );
+                last = Some(version);
+                true
+            }),
+            Origin::here(),
+        );
         let (node, slot) = self.alloc_member(NodeKind::Effect { queued: false }, None);
         self.link(dependency, node, "Scope::bind");
         let graph = self.graph.clone();
@@ -1437,6 +1519,7 @@ impl Scope {
     /// The fetch itself never runs in the graph: no implicit async tracking,
     /// no speculative execution. Moving the call into a helper cannot change
     /// the dependency set.
+    #[track_caller]
     pub fn resource<D, T, E, P, F>(&self, deps: D, mut params_of: F) -> Resource<T, E, P>
     where
         D: DepTuple,
@@ -1468,6 +1551,7 @@ impl Scope {
 
     /// Single-input [`effect`](Self::effect): the subscription primitive the
     /// UI layer uses to bind a value to a property or callback.
+    #[track_caller]
     pub fn effect1<A, F>(&self, a: &ReadSignal<A>, mut f: F) -> EffectHandle
     where
         A: Clone + 'static,
@@ -1478,6 +1562,7 @@ impl Scope {
 
     /// Alias for [`effect1`](Self::effect1) with binding intent: connect a
     /// source value to an external sink (UI property, logger, native API).
+    #[track_caller]
     pub fn subscribe<A, F>(&self, source: &ReadSignal<A>, f: F) -> EffectHandle
     where
         A: Clone + 'static,
@@ -1558,7 +1643,7 @@ impl Scope {
         let graph_check = self.graph.clone();
         let thunk = Thunk::Derive(Box::new(move || {
             if key_cell.borrow().disposed {
-                return false;
+                return None;
             }
             let key_version = key_cell.borrow().version;
             if key_version != key_seen {
@@ -1584,21 +1669,21 @@ impl Scope {
                 }
             }
             if cur_cell.borrow().disposed {
-                return false;
+                return None;
             }
             let tv = cur_cell.borrow().version;
             if last_target_version == Some(tv) {
-                return false;
+                return None;
             }
             let value = cur_cell.borrow().value.clone();
             last_target_version = Some(tv);
             let mut guard = out.borrow_mut();
             if eq(&guard.value, &value) {
-                return false;
+                return Some(Change::Same);
             }
             guard.value = value;
             guard.version = guard.version.wrapping_add(1);
-            true
+            Some(Change::Changed)
         }));
         let cell_clone = cell.clone();
         let (node, slot) = self.alloc_member(

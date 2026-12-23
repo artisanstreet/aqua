@@ -11,7 +11,7 @@ use aqua_core::image::ImagePlacement;
 use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer};
 use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transform2D};
 use aqua_graph::{
-    plan_repaint, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
+    plan_repaint_parts, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Repaint,
     Shadow, SlugInstance, SlugRun, SlugShimmer, TextInk, ToneCurve,
 };
@@ -92,7 +92,7 @@ pub struct LowerReport {
     pub curves: u32,
     pub cached_text_runs: u32,
     pub approximated: u32,
-    pub pending: u32,
+    pub visible_pending: u32,
     pub atlas_created: u32,
     pub atlas_upload_bytes: u64,
     pub glyph_rasterized: u32,
@@ -115,7 +115,7 @@ impl LowerReport {
     #[must_use]
     pub fn last_lowering(&self) -> LastLowering<'_> {
         LastLowering {
-            settled: self.pending == 0,
+            settled: self.visible_pending == 0,
             moving_shapes: &self.moving_shapes,
             lifted: &[],
             refreshed: &[],
@@ -873,7 +873,7 @@ pub struct Lowering {
     clear: Oklch,
     last_now: Instant,
     last_report: LowerReport,
-    repaint: Option<Repaint>,
+    repaints: Vec<Repaint>,
     shown: Shown,
     frame_region: Option<Rect>,
     spare_commands: Vec<PaintCommand>,
@@ -892,8 +892,16 @@ pub struct Lowering {
     liftable: HashMap<LayerKey, super::lift::Lifted>,
     lift_cache: Option<LiftCache>,
     layers: Vec<MotionLayer>,
-    shimmer_cache: Option<(u64, Size, f32, Option<Repaint>, u64)>,
+    shimmer_cache: Option<ShimmerKey>,
     reduced_motion: bool,
+}
+
+struct ShimmerKey {
+    scene: u64,
+    size: Size,
+    scale: f32,
+    repaints: Vec<Repaint>,
+    fonts: u64,
 }
 
 fn residency_config() -> ResidencyConfig {
@@ -1103,7 +1111,7 @@ impl Lowering {
             clear: Oklch::TRANSPARENT,
             last_now: Instant::ZERO,
             last_report: LowerReport::default(),
-            repaint: None,
+            repaints: Vec::new(),
             shown: Shown::Unknown,
             frame_region: None,
             spare_commands: Vec::new(),
@@ -1387,15 +1395,19 @@ impl Lowering {
     }
 
     pub fn set_cull(&mut self, region: Option<Rect>) {
-        self.set_repaint(region.map(Repaint::exactly));
+        self.set_repaints(region.map(Repaint::exactly).as_slice());
     }
 
-    pub fn set_repaint(&mut self, repaint: Option<Repaint>) {
-        self.repaint = repaint;
+    pub fn set_repaints(&mut self, parts: &[Repaint]) {
+        self.repaints.clear();
+        self.repaints.extend_from_slice(parts);
     }
 
     fn cull(&self) -> Option<Rect> {
-        self.repaint.map(|repaint| repaint.drawn)
+        self.repaints
+            .iter()
+            .map(|repaint| repaint.drawn)
+            .reduce(Rect::union)
     }
 
     pub fn at(&mut self, now: Instant) -> &mut Self {
@@ -1592,7 +1604,7 @@ impl Lowering {
             self.recycle(replaced);
         }
         if let Some(region) = self.cull() {
-            walk.report.culled += super::cull::cull(&mut walk.out, region);
+            walk.report.culled += super::cull::cull(&mut walk.out, &[region]);
             if let Some(stats) = &self.stats {
                 stats
                     .culled_commands
@@ -1662,16 +1674,16 @@ impl Lowering {
         let can_cache_shimmer = walk.report.shimmering
             && !walk.report.animated()
             && !walk.report.cpu_shimmer
-            && walk.report.pending == 0
+            && walk.report.visible_pending == 0
             && !self.transition_active()
             && uploads.textures.is_empty();
-        self.shimmer_cache = can_cache_shimmer.then_some((
-            scene.revision(),
+        self.shimmer_cache = can_cache_shimmer.then(|| ShimmerKey {
+            scene: scene.revision(),
             size,
             scale,
-            self.repaint,
-            self.fonts.revision(),
-        ));
+            repaints: self.repaints.clone(),
+            fonts: self.fonts.revision(),
+        });
         if let Some(stats) = &self.stats {
             record_lowering(stats, &walk.report, started.elapsed());
             let resident = self.residency.stats();
@@ -1908,7 +1920,7 @@ impl Lowering {
                 let (_, item) = scene.item_at(position + relative)?;
                 self.emit(item, &mut temporary);
             }
-            let clean = temporary.report.pending == 0
+            let clean = temporary.report.visible_pending == 0
                 && temporary.report.approximated == 0
                 && temporary.report.unsupported() == 0
                 && !temporary.report.animated()
@@ -2094,7 +2106,7 @@ impl Lowering {
             paths_start: self.path_keys_now.len(),
             images_start: self.images_now.len(),
             marks: Marks {
-                pending: walk.report.pending,
+                pending: walk.report.visible_pending,
                 approximated: walk.report.approximated,
                 unsupported,
                 glyphs: walk.report.glyphs,
@@ -2129,7 +2141,7 @@ impl Lowering {
         let clean = !recording.tainted
             && walk.open.len() == recording.environment.open
             && self.text.is_balanced()
-            && walk.report.pending == recording.marks.pending
+            && walk.report.visible_pending == recording.marks.pending
             && walk.report.approximated == recording.marks.approximated
             && walk.report.unsupported() == recording.marks.unsupported
             && walk.report.animated() == recording.marks.pulsing
@@ -2147,7 +2159,7 @@ impl Lowering {
                 walk.open.len(),
                 recording.environment.open,
                 self.text.is_balanced(),
-                walk.report.pending != recording.marks.pending,
+                walk.report.visible_pending != recording.marks.pending,
                 walk.report.approximated != recording.marks.approximated,
                 walk.report.unsupported() != recording.marks.unsupported,
                 walk.report.animated() != recording.marks.pulsing,
@@ -2240,11 +2252,11 @@ impl Lowering {
     ) -> Result<Lowered, PlanError> {
         let now = self.last_now;
         let (commands, uploads, report) = self.commands(scene, size, scale, now);
-        let planned = plan_repaint(
+        let planned = plan_repaint_parts(
             physical_extent(size, scale),
             self.clear,
             &commands,
-            self.repaint,
+            &self.repaints,
             limits,
         );
         self.retain_frame(commands);
@@ -2291,7 +2303,7 @@ impl Lowering {
             && walk.out.len() > start
         {
             let mut painted = walk.out[start..].to_vec();
-            super::cull::cull(&mut painted, walk.seen());
+            super::cull::cull(&mut painted, &[walk.seen()]);
             walk.report.pulsing |= !painted.is_empty();
             if factor < 1.0 {
                 walk.out.insert(start, PaintCommand::PushOpacity(factor));
@@ -2670,7 +2682,7 @@ impl Lowering {
                     }
                     (true, _) | (_, Visibility::Clipped) => return,
                 }
-                let pending = walk.report.pending;
+                let pending = walk.report.visible_pending;
                 let transition = match walk.reduced_motion {
                     true => aqua_core::shape::ShapeTransition {
                         duration: std::time::Duration::ZERO,
@@ -2694,7 +2706,7 @@ impl Lowering {
                         self.emit(&command, walk);
                     }
                 }
-                if morphing || animating || walk.report.pending > pending {
+                if morphing || animating || walk.report.visible_pending > pending {
                     walk.report.moving_shapes.push(walk.node());
                 }
             }
@@ -2802,7 +2814,7 @@ impl Lowering {
             DisplayItem::PopSpin => match (walk.transforms.pop(), walk.spins.pop()) {
                 (Some(_), Some(Spinning::Turning { start })) => {
                     let mut painted = walk.out[start..].to_vec();
-                    super::cull::cull(&mut painted, walk.seen());
+                    super::cull::cull(&mut painted, &[walk.seen()]);
                     walk.report.spinning |= !painted.is_empty();
                 }
                 (Some(_), Some(_)) => {}
@@ -2896,7 +2908,7 @@ impl Lowering {
             })
         };
         let Some((laid, run_scale, overhang)) = shared else {
-            walk.report.pending += 1;
+            walk.report.visible_pending += 1;
             return;
         };
         if !walk.recordings.is_empty() {
@@ -3382,7 +3394,7 @@ impl Lowering {
         walk: &mut Walk,
     ) {
         let Some(image) = self.retained.get(&layer).cloned() else {
-            walk.report.pending += 1;
+            walk.report.visible_pending += 1;
             return;
         };
         if walk.hidden(bounds, 0.0) {
@@ -3428,7 +3440,7 @@ impl Lowering {
             reduce(&pixels, image.width, image.height, level).pixels
         });
         let Ok(Slot::Resident(placement)) = slot else {
-            walk.report.pending += 1;
+            walk.report.visible_pending += 1;
             return;
         };
         let overflow = clipped
@@ -4425,7 +4437,6 @@ impl aqua_transport::Lowering for Lowering {
             self.commands(scene, context.size, context.scale, context.now);
         Commands {
             commands,
-            repaint: self.repaint,
             uploads,
             unsupported: report.unsupported(),
             approximated: report.approximated,
@@ -4435,20 +4446,24 @@ impl aqua_transport::Lowering for Lowering {
         }
     }
 
+    fn repaints(&self) -> &[Repaint] {
+        &self.repaints
+    }
+
     fn advance_shimmer(
         &mut self,
         scene: &Scene,
         context: &LowerContext,
         plan: &mut FramePlan,
     ) -> bool {
-        let key = (
-            scene.revision(),
-            context.size,
-            context.scale,
-            self.repaint,
-            self.fonts.revision(),
-        );
-        if self.shimmer_cache != Some(key) || self.transition_active() {
+        let unchanged = self.shimmer_cache.as_ref().is_some_and(|key| {
+            key.scene == scene.revision()
+                && key.size == context.size
+                && key.scale == context.scale
+                && key.repaints == self.repaints
+                && key.fonts == self.fonts.revision()
+        });
+        if !unchanged || self.transition_active() {
             return false;
         }
         let has_shimmer = plan.passes.iter().any(|pass| {

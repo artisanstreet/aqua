@@ -992,7 +992,7 @@ fn culling_while_walking_matches_culling_the_finished_commands() {
     };
     let early = walk(true);
     let mut late = walk(false);
-    aqua::render::cull::cull(&mut late, region);
+    aqua::render::cull::cull(&mut late, &[region]);
     assert_eq!(early, late);
     assert!(!early.is_empty());
     assert!(early.len() < walk(false).len());

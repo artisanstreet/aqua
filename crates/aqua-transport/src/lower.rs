@@ -7,7 +7,6 @@ use aqua_scene::Scene;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lowered {
     pub commands: Vec<PaintCommand>,
-    pub repaint: Option<Repaint>,
     pub uploads: UploadBatch,
     pub unsupported: u32,
     pub approximated: u32,
@@ -63,6 +62,10 @@ pub trait Lowering: 'static {
     }
 
     fn lower(&mut self, scene: &Scene, context: &LowerContext) -> Lowered;
+
+    fn repaints(&self) -> &[Repaint] {
+        &[]
+    }
 
     fn advance_shimmer(
         &mut self,

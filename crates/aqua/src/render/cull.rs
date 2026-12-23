@@ -72,9 +72,14 @@ fn reach(command: &PaintCommand) -> Option<Rect> {
     }
 }
 
-fn judge(command: &PaintCommand, region: Rect) -> Verdict {
+fn meets(rect: Rect, parts: &[Rect]) -> bool {
+    let grown = grown(rect, EDGE_PAD);
+    parts.iter().any(|part| overlaps(grown, *part))
+}
+
+fn judge(command: &PaintCommand, parts: &[Rect]) -> Verdict {
     match (command, reach(command)) {
-        (_, Some(rect)) => match overlaps(grown(rect, EDGE_PAD), region) {
+        (_, Some(rect)) => match meets(rect, parts) {
             true => Verdict::Keep,
             false => Verdict::Drop,
         },
@@ -127,7 +132,7 @@ fn collapse_empty_scopes(commands: &mut Vec<PaintCommand>) {
     commands.truncate(kept);
 }
 
-pub fn cull(commands: &mut Vec<PaintCommand>, region: Rect) -> u32 {
+pub fn cull(commands: &mut Vec<PaintCommand>, parts: &[Rect]) -> u32 {
     let before = commands.len();
     let mut layers = 0usize;
     commands.retain_mut(|command| {
@@ -136,13 +141,12 @@ pub fn cull(commands: &mut Vec<PaintCommand>, region: Rect) -> u32 {
             (_, true) => layers = layers.saturating_sub(1),
             _ => {}
         }
-        match (layers > 0, judge(command, region)) {
+        match (layers > 0, judge(command, parts)) {
             (true, _) | (_, Verdict::Keep) => true,
             (_, Verdict::Drop) => false,
             (_, Verdict::Thin) => match command {
                 PaintCommand::Glyphs(run) => {
-                    run.glyphs
-                        .retain(|glyph| overlaps(grown(glyph.bounds, EDGE_PAD), region));
+                    run.glyphs.retain(|glyph| meets(glyph.bounds, parts));
                     !run.glyphs.is_empty()
                 }
                 _ => true,

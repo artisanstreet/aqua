@@ -58,7 +58,7 @@ fn store(cache: &mut RetainedPlan, commands: &[PaintCommand]) {
     )
     .unwrap();
     cache.store(
-        fingerprint_commands(commands, None),
+        fingerprint_commands(commands, &[]),
         plan,
         PlanLimits::default(),
     );
@@ -73,7 +73,7 @@ fn reuse<'a>(
         Oklch::BLACK,
         ToneCurve::default(),
         PlanLimits::default(),
-        &fingerprint_commands(commands, None),
+        &fingerprint_commands(commands, &[]),
     )
 }
 
@@ -182,7 +182,7 @@ fn resizing_theme_text_tone_and_backend_limits_invalidate_retained_plans() {
                 clear,
                 tone,
                 limits,
-                &fingerprint_commands(&commands, None)
+                &fingerprint_commands(&commands, &[])
             )
             .is_none());
     }

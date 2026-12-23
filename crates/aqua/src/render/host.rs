@@ -57,7 +57,7 @@ impl Repaint {
         match (
             report.animated() || report.shimmering,
             transition,
-            report.pending > 0,
+            report.visible_pending > 0,
             still,
         ) {
             (true, true, _, _) => Repaint::NextFrame,
@@ -564,7 +564,7 @@ impl<B: GpuBackend<Error = GpuError> + 'static, C: HostClock> GpuFrames<B, C> {
                 rects.iter().copied().reduce(Rect::union)
             ),
         });
-        self.host.lowering_mut().set_repaint(repaint);
+        self.host.lowering_mut().set_repaints(repaint.as_slice());
         *stage.slot.borrow_mut() = match plan {
             Plan::Full => None,
             Plan::Regions(rects) => Some(rects),

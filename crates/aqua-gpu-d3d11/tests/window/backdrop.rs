@@ -3,8 +3,8 @@ use aqua_gpu_d3d11::hal::selection::AdapterPreference;
 use aqua_gpu_d3d11::scene::{OffscreenBackend, SurfaceFormat};
 use aqua_graph::blur::reach;
 use aqua_graph::{
-    plan_paint, plan_repaint, BackdropBlur, Extent, FramePlan, PaintCommand, PlanLimits, Quad,
-    Repaint,
+    plan_paint, plan_repaint_parts, BackdropBlur, Extent, FramePlan, PaintCommand, PlanLimits,
+    Quad, Repaint,
 };
 use aqua_protocol::{FrameInputs, GpuBackend, GpuReadback, PresentHint, SurfaceTarget};
 
@@ -238,14 +238,8 @@ fn hovering_over_a_blurred_window(preference: AdapterPreference) {
             drawn: shown.inflate(reach(DIALOG_BLUR)).intersect(extent.bounds()),
         };
         partial += usize::from(repaint.drawn != extent.bounds());
-        let plan = plan_repaint(
-            extent,
-            dark,
-            &commands,
-            Some(repaint),
-            PlanLimits::default(),
-        )
-        .unwrap();
+        let plan =
+            plan_repaint_parts(extent, dark, &commands, &[repaint], PlanLimits::default()).unwrap();
         backend
             .execute_damaged(&plan, &FrameInputs::new(surface), &damage)
             .unwrap();

@@ -1,8 +1,8 @@
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::{
-    depth_for, plan_paint, validate, BackdropBlur, Barrier, Blend, BlurDepth, BlurMask,
-    ColorMatrix, Coverage, Extent, Glyph, GlyphRun, LoadOp, PaintCommand, PassKind, PlanError,
-    Quad, ResourceState, ShaderId, TextureHandle, TextureRef,
+    depth_for, plan_paint, plan_repaint_parts, validate, BackdropBlur, Barrier, Blend, BlurDepth,
+    BlurMask, ColorMatrix, Coverage, Extent, Glyph, GlyphRun, LoadOp, PaintCommand, PassKind,
+    PlanError, PlanLimits, Quad, Repaint, ResourceState, ShaderId, TextureHandle, TextureRef,
 };
 
 const EXTENT: Extent = Extent {
@@ -404,6 +404,31 @@ fn clips_intersect_into_instances() {
     let first = instances[0].clip.unwrap();
     assert_eq!((first.x, first.right()), (10.0, 30.0));
     assert_eq!(instances[1].clip.unwrap().right(), 30.0);
+}
+
+#[test]
+fn several_repainted_parts_restore_everything_between_them_and_nothing_outside() {
+    let commands = [quad(), quad_at(20.0, 0.0), quad_at(50.0, 50.0)];
+    let part = |x: f32| Repaint {
+        shown: rect(x, 0.0, 10.0, 10.0),
+        drawn: rect(x, 0.0, 12.0, 12.0),
+    };
+    let planned = |parts: &[Repaint]| {
+        plan_repaint_parts(
+            EXTENT,
+            Oklch::BLACK,
+            &commands,
+            parts,
+            PlanLimits::default(),
+        )
+        .unwrap()
+    };
+    let together = Repaint {
+        shown: rect(0.0, 0.0, 30.0, 10.0),
+        drawn: rect(0.0, 0.0, 32.0, 12.0),
+    };
+    assert_eq!(planned(&[part(0.0), part(20.0)]), planned(&[together]));
+    assert_ne!(planned(&[together]), planned(&[]));
 }
 
 #[test]

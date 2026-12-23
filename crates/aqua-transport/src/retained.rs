@@ -231,19 +231,22 @@ pub(crate) struct FingerprintedCommands<'a> {
     shader_params: Vec<Fingerprint>,
 }
 
-pub(crate) fn fingerprint_commands(
-    commands: &[PaintCommand],
-    repaint: Option<Repaint>,
-) -> FingerprintedCommands<'_> {
+pub(crate) fn fingerprint_commands<'a>(
+    commands: &'a [PaintCommand],
+    parts: &[Repaint],
+) -> FingerprintedCommands<'a> {
     let mut h = Hasher128::default();
     let mut shaders = Vec::new();
-    match repaint.filter(|repaint| repaint.drawn != repaint.shown) {
-        Some(repaint) => {
+    match parts.iter().any(|part| part.drawn != part.shown) {
+        true => {
             h.write_bool(true);
-            h.write_rect(repaint.shown);
-            h.write_rect(repaint.drawn);
+            h.write_u64(parts.len() as u64);
+            for part in parts {
+                h.write_rect(part.shown);
+                h.write_rect(part.drawn);
+            }
         }
-        None => h.write_bool(false),
+        false => h.write_bool(false),
     }
     h.write_u64(commands.len() as u64);
     for command in commands {

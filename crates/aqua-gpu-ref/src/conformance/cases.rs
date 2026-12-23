@@ -1,7 +1,7 @@
 use aqua_core::{geometry::Rect, Oklch};
 use aqua_graph::blur::reach;
 use aqua_graph::{
-    plan_paint, plan_repaint, BackdropBlur, Extent, FramePlan, Glyph, GlyphRun, Gradient,
+    plan_paint, plan_repaint_parts, BackdropBlur, Extent, FramePlan, Glyph, GlyphRun, Gradient,
     GradientQuad, GradientStop, Image, PaintCommand, PassKind, PlanLimits, Quad, Repaint, Shadow,
     ShadowCast,
 };
@@ -848,11 +848,11 @@ fn part_of_a_blurred_frame() -> Case {
         shown,
         drawn: shown.inflate(reach(RADIUS)).intersect(STANDARD.bounds()),
     };
-    let plan = plan_repaint(
+    let plan = plan_repaint_parts(
         STANDARD,
         hex("#101418", 1.0),
         &commands,
-        Some(repaint),
+        &[repaint],
         PlanLimits::default(),
     )
     .expect("invariant: the repainted part of a blurred frame plans");

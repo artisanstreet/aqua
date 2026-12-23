@@ -1572,7 +1572,7 @@ pub fn plan_paint_with(
     commands: &[PaintCommand],
     limits: PlanLimits,
 ) -> Result<FramePlan, PlanError> {
-    plan_repaint(extent, clear, commands, None, limits)
+    plan_repaint_parts(extent, clear, commands, &[], limits)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1586,6 +1586,14 @@ impl Repaint {
         Self {
             shown: region,
             drawn: region,
+        }
+    }
+
+    #[must_use]
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            shown: self.shown.union(other.shown),
+            drawn: self.drawn.union(other.drawn),
         }
     }
 }
@@ -1622,11 +1630,11 @@ fn around_effects(drawn: Rect, nodes: &[Node]) -> Rect {
     covered
 }
 
-pub fn plan_repaint(
+pub fn plan_repaint_parts(
     extent: Extent,
     clear: Oklch,
     commands: &[PaintCommand],
-    repaint: Option<Repaint>,
+    parts: &[Repaint],
     limits: PlanLimits,
 ) -> Result<FramePlan, PlanError> {
     let tree = parse(commands)?;
@@ -1638,7 +1646,10 @@ pub fn plan_repaint(
         extent,
         behind: None,
     };
-    let part = repaint
+    let part = parts
+        .iter()
+        .copied()
+        .reduce(Repaint::union)
         .filter(|repaint| repaint.drawn != repaint.shown)
         .and_then(|repaint| {
             let drawn = intersect(around_effects(repaint.drawn, &tree), extent.bounds())?;

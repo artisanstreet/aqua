@@ -21,8 +21,8 @@ pub use ink::TextInk;
 pub use layers::{LayerCache, LayerFrame};
 pub use linear::Linear2;
 pub use paint::{
-    plan_paint, plan_paint_with, plan_repaint, BackdropBlur, BlurMask, Glyph, GlyphList, GlyphRun,
-    GradientQuad, Image, PaintCommand, Quad, Repaint, Shadow, SlugList, SlugRun,
+    plan_paint, plan_paint_with, plan_repaint_parts, BackdropBlur, BlurMask, Glyph, GlyphList,
+    GlyphRun, GradientQuad, Image, PaintCommand, Quad, Repaint, Shadow, SlugList, SlugRun,
 };
 pub use plan::{
     Barrier, Blend, ColorMatrix, CompiledShader, CopySampling, Coverage, CustomPassSpec,

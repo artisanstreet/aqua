@@ -1295,7 +1295,7 @@ mod differential {
     use aqua_core::geometry::Transform2D;
     use aqua_core::{DisplayItem, NodeId, Oklch, Rect, Size};
     use aqua_gpu_ref::RefBackend;
-    use aqua_graph::{plan_paint, plan_repaint, Extent, PlanLimits, Repaint};
+    use aqua_graph::{plan_paint, plan_repaint_parts, Extent, PlanLimits, Repaint};
     use aqua_protocol::{FrameInputs, GpuBackend, GpuReadback, PresentHint, SurfaceTarget};
     use aqua_scene::Scene;
     use aqua_text::SharedRuns;
@@ -1498,14 +1498,21 @@ mod differential {
             )
             .commands;
         if let Some(repaint) = repaint {
-            aqua::render::cull::cull(&mut commands, repaint.drawn);
+            aqua::render::cull::cull(&mut commands, &[repaint.drawn]);
         }
         let extent = Extent {
             width: WIDTH,
             height: HEIGHT,
         };
         let clear = Oklch::from_hex("#101418").unwrap();
-        let plan = plan_repaint(extent, clear, &commands, repaint, PlanLimits::default()).unwrap();
+        let plan = plan_repaint_parts(
+            extent,
+            clear,
+            &commands,
+            repaint.as_slice(),
+            PlanLimits::default(),
+        )
+        .unwrap();
         let surface = backend
             .create_surface(SurfaceTarget::Offscreen(extent))
             .unwrap();

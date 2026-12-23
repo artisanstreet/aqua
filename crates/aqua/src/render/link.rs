@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_core::Size;
-use aqua_protocol::{RenderCommand, RenderEvent, SceneDiff};
+use aqua_graph::Extent;
+use aqua_protocol::{RenderCommand, RenderEvent, SceneDiff, TextureRegion};
 use aqua_runtime::{emit_scene_diff, RenderSide};
 use aqua_scene::Scene;
 use aqua_transport::{channel_with_notify, Notify, Sender as RingSender};
@@ -22,6 +23,7 @@ pub enum ExternalUpdate {
         layer: u64,
         width: u32,
         height: u32,
+        region: TextureRegion,
         rgba: Arc<[u8]>,
     },
     Monochrome {
@@ -38,6 +40,27 @@ pub enum ExternalUpdate {
     MonitorChanged,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     DesktopText(aqua_protocol::prefs::DesktopText),
+}
+
+pub(super) fn whole_region(width: u32, height: u32) -> TextureRegion {
+    TextureRegion {
+        x: 0,
+        y: 0,
+        extent: Extent::new(width, height),
+    }
+}
+
+impl ExternalUpdate {
+    #[must_use]
+    pub fn whole_image(layer: u64, width: u32, height: u32, rgba: Arc<[u8]>) -> Self {
+        Self::Image {
+            layer,
+            width,
+            height,
+            region: whole_region(width, height),
+            rgba,
+        }
+    }
 }
 
 pub type CompositionSink = Arc<dyn Fn(Box<dyn Any + Send>) + Send + Sync>;

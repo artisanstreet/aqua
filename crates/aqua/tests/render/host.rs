@@ -528,11 +528,13 @@ fn a_refreshed_image_is_repainted_in_the_frame_it_arrives_in() {
             rounded_clip: 0.0,
         },
     ]);
-    let image = |shade: u8| aqua::render::link::ExternalUpdate::Image {
-        layer: 5,
-        width: 4,
-        height: 4,
-        rgba: std::sync::Arc::from([shade, 40, 40, 255].repeat(16)),
+    let image = |shade: u8| {
+        aqua::render::link::ExternalUpdate::whole_image(
+            5,
+            4,
+            4,
+            std::sync::Arc::from([shade, 40, 40, 255].repeat(16)),
+        )
     };
     rig.externals.send(image(30)).unwrap();
     rig.present();

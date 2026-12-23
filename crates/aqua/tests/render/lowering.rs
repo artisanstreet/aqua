@@ -1469,27 +1469,61 @@ fn retained_uploads_share_opaque_pixels_and_recover_translucent_masks() {
                 if data.windows(expected.len()).any(|pixels| pixels == expected))
         }));
     };
-    lowering.apply_external(ExternalUpdate::Image {
-        layer: 7,
-        width: 2,
-        height: 1,
-        rgba: original,
-    });
+    lowering.apply_external(ExternalUpdate::whole_image(7, 2, 1, original));
     assert!(retained.upgrade().is_some());
     upload(&mut lowering, &[255, 0, 0, 255, 0, 255, 0, 255]);
     let mask: Arc<[u8]> = Arc::from([90, 50, 20, 0, 240, 80, 10, 128]);
     let released = Arc::downgrade(&mask);
-    lowering.apply_external(ExternalUpdate::Image {
-        layer: 7,
-        width: 2,
-        height: 1,
-        rgba: mask,
-    });
+    lowering.apply_external(ExternalUpdate::whole_image(7, 2, 1, mask));
     assert!(retained.upgrade().is_none());
     assert!(released.upgrade().is_none());
     upload(&mut lowering, &[0, 0, 0, 0, 120, 40, 5, 128]);
     aqua_transport::Lowering::device_recovered(&mut lowering);
     upload(&mut lowering, &[0, 0, 0, 0, 120, 40, 5, 128]);
+}
+
+#[test]
+fn a_changed_part_of_an_image_replaces_only_its_own_pixels() {
+    use aqua::render::link::ExternalUpdate;
+
+    let part = |y: u32, rgba: [u8; 4]| ExternalUpdate::Image {
+        layer: 7,
+        width: 2,
+        height: 2,
+        region: aqua_protocol::TextureRegion {
+            x: 1,
+            y,
+            extent: aqua_graph::Extent::new(1, 1),
+        },
+        rgba: Arc::from(rgba),
+    };
+    let scene = scene_of(vec![image_item(rect(0.0, 0.0, 2.0, 2.0))]);
+    let red = [255, 0, 0, 255];
+    let whole = |pixels: [[u8; 4]; 4]| {
+        ExternalUpdate::whole_image(7, 2, 2, Arc::from(pixels.as_flattened()))
+    };
+    let uploaded = |updates: Vec<ExternalUpdate>| {
+        let mut lowering = Lowering::new(SharedFonts::new(), SharedRuns::new());
+        for update in updates {
+            lowering.apply_external(update);
+            lowered(&mut lowering, &scene);
+        }
+        aqua_transport::Lowering::device_recovered(&mut lowering);
+        lowered(&mut lowering, &scene).uploads
+    };
+    assert_eq!(
+        uploaded(vec![
+            whole([red; 4]),
+            part(0, [0, 255, 0, 255]),
+            part(1, [240, 80, 10, 128]),
+        ]),
+        uploaded(vec![whole([
+            red,
+            [0, 255, 0, 255],
+            red,
+            [240, 80, 10, 128],
+        ])]),
+    );
 }
 
 fn painted(frame: &Frame) -> usize {

@@ -20,7 +20,7 @@ use aqua_media::reduce::{reduce, reduction_level};
 use aqua_media::residency::{GlyphSlot, Residency, ResidencyConfig, VectorKey, VectorMode};
 use aqua_media::upload::texture_handle;
 use aqua_motion::CycleSet;
-use aqua_protocol::{Instant, UploadBatch};
+use aqua_protocol::{Instant, TextureRegion, UploadBatch};
 use aqua_scene::Scene;
 use aqua_text::layout::LaidOut;
 use aqua_text::raster::{quantize_size, quantize_x, raster_key, Ink, TextBlend, SUBPIXEL_STEPS};
@@ -36,7 +36,7 @@ use super::affine::Affine;
 use super::color;
 use super::damage::{LastLowering, Motion};
 use super::host::RenderStats;
-use super::link::ExternalUpdate;
+use super::link::{whole_region, ExternalUpdate};
 use super::mesh;
 use super::shape::{self, Border, Fidelity, Paint, Radii, ShadowSpec, Sides};
 use super::shape_motion::paints_motion;
@@ -169,6 +169,36 @@ struct RetainedImage {
     width: u32,
     height: u32,
     pixels: ImagePixels,
+}
+
+impl RetainedImage {
+    fn patch(&mut self, region: TextureRegion, rgba: &[u8]) {
+        let TextureRegion { x, y, extent } = region;
+        assert!(
+            x + extent.width <= self.width
+                && y + extent.height <= self.height
+                && rgba.len() as u64 == extent.texels() * 4,
+            "invariant: {} bytes for {region:?} fit an image of {}x{}",
+            rgba.len(),
+            self.width,
+            self.height,
+        );
+        if extent.is_empty() {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        let row = extent.width as usize * 4;
+        let start = y as usize * stride + x as usize * 4;
+        let mut pixels = match &self.pixels {
+            ImagePixels::Premultiplied(pixels) => Arc::clone(pixels),
+            ImagePixels::Monochrome(image) => image.expand_arc(premultiply_pixel(&image.ink)),
+        };
+        Arc::make_mut(&mut pixels)[start..]
+            .chunks_mut(stride)
+            .zip(premultiply(rgba).chunks_exact(row))
+            .for_each(|(shown, patch)| shown[..row].copy_from_slice(patch));
+        self.pixels = ImagePixels::Premultiplied(pixels);
+    }
 }
 
 #[derive(Clone)]
@@ -1224,6 +1254,17 @@ impl Lowering {
             height,
             pixels: ImagePixels::retain_rgba(width, height, rgba, share),
         });
+    }
+
+    fn patch_image(&mut self, layer: u64, region: TextureRegion, rgba: &[u8]) {
+        let mut image = self
+            .retained
+            .get(&layer)
+            .unwrap_or_else(|| panic!("invariant: layer {layer} is sent whole before its parts"))
+            .clone();
+        self.release_image(layer);
+        image.patch(region, rgba);
+        self.retained.insert(layer, image);
     }
 
     fn retain_image(&mut self, layer: u64, image: impl FnOnce() -> RetainedImage) {
@@ -3844,8 +3885,12 @@ impl Lowering {
                 layer,
                 width,
                 height,
+                region,
                 rgba,
-            } => self.register_rgba(layer, width, height, &rgba, || Arc::clone(&rgba)),
+            } => match region == whole_region(width, height) {
+                true => self.register_rgba(layer, width, height, &rgba, || Arc::clone(&rgba)),
+                false => self.patch_image(layer, region, &rgba),
+            },
             ExternalUpdate::Monochrome { layer, image } => self.retain_image(layer, || {
                 let (width, height) = image.dimensions();
                 RetainedImage {

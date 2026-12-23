@@ -474,12 +474,12 @@ fn an_arriving_image_forces_one_full_repaint() {
     wait_until("the first present", || probe.presents.load(Relaxed) > first);
     std::thread::sleep(Duration::from_millis(50));
     let before = probe.presents.load(Relaxed);
-    link.external(ExternalUpdate::Image {
-        layer: 1,
-        width: 1,
-        height: 1,
-        rgba: Arc::from(vec![255u8; 4]),
-    });
+    link.external(ExternalUpdate::whole_image(
+        1,
+        1,
+        1,
+        Arc::from(vec![255u8; 4]),
+    ));
     wait_until("the repaint", || probe.presents.load(Relaxed) > before);
     std::thread::sleep(Duration::from_millis(80));
     assert_eq!(probe.presents.load(Relaxed), before + 1);

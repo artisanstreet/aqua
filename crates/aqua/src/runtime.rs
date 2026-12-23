@@ -85,12 +85,7 @@ impl ExternalFrame<'_> {
     }
 
     pub fn register_image(&mut self, layer: u64, width: u32, height: u32, rgba: Arc<[u8]>) {
-        (self.register)(ExternalUpdate::Image {
-            layer,
-            width,
-            height,
-            rgba,
-        });
+        (self.register)(ExternalUpdate::whole_image(layer, width, height, rgba));
     }
 
     pub(crate) fn register_monochrome(

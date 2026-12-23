@@ -1,15 +1,17 @@
 use aqua_core::Size;
+use aqua_reactive::collection::Collection;
 use aqua_reactive::Runtime;
 use aqua_ui::binding::View;
 use aqua_ui::collection::List;
 use aqua_ui::element::{Container, Element, Text};
 use aqua_ui::incremental::FullLayout;
 use aqua_ui::layout::NaiveMeasurer;
+use aqua_ui::live::LiveList;
 use aqua_ui::style::{px, Style};
 use aqua_ui::{TreeWork, UiTree};
 
 struct Screen {
-    _runtime: Runtime,
+    runtime: Runtime,
     tree: UiTree,
     view: View,
 }
@@ -20,7 +22,7 @@ impl Screen {
         let tree = UiTree::new();
         let view = View::new(runtime.create_scope(), tree.command_sink());
         Self {
-            _runtime: runtime,
+            runtime,
             tree,
             view,
         }
@@ -102,4 +104,30 @@ fn a_list_counts_its_reads_and_only_the_rows_it_builds() {
     let changed = screen.show(rows(1_000, 1), 50.0);
     assert_eq!(changed.rows_built, 2);
     assert!(changed.items_compared >= 1_000);
+}
+
+#[test]
+fn an_append_to_a_live_list_counts_every_pass_over_its_keys() {
+    const ROWS: usize = 1_000;
+    let mut screen = Screen::new();
+    let scope = screen.runtime.create_scope();
+    let ids = Collection::new(&scope, (0..ROWS as u64).map(|id| (id, id))).unwrap();
+    let list = LiveList::new(ids, |_, id, _| {
+        Text::new(id.to_string()).height(10.0).build()
+    })
+    .style(Style::new().height(px(50.0)));
+    screen.show(list.build(), 50.0);
+    ids.insert(ROWS as u64, None, ROWS as u64).unwrap();
+    screen.tree.drain_commands();
+    screen
+        .view
+        .compute_layout(&mut screen.tree, Size::new(200.0, 50.0), &NaiveMeasurer)
+        .unwrap();
+    let appended = screen.tree.take_work();
+    let copied_and_looked_up = 2 * (ROWS + 1);
+    assert!(
+        appended.keys_read > copied_and_looked_up,
+        "{} keys were counted",
+        appended.keys_read
+    );
 }

@@ -232,14 +232,17 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> MountedRegion for Mounted
             return Ok(());
         }
         let keys = (self.keys)();
+        let mut keys_read = keys.len();
         let incarnations = keys
             .iter()
             .map(|key| {
+                keys_read += 1;
                 self.collection
                     .incarnation(key)
                     .expect("live collection keys must exist")
             })
             .collect();
+        tree.count_work(|work| work.keys_read += keys_read);
         let mut descriptor = CollectionDescriptor::new(
             Rc::new(Source {
                 collection: self.collection,

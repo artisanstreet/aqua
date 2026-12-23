@@ -292,22 +292,17 @@ impl GraphRef {
         }
     }
 
-    /// Run user code with the derivation purity guard held. Used for initial
-    /// computations (which run before any node exists) as well as thunks:
-    /// without this, a write during setup-time derivation would succeed.
-    fn guarded_eval<R>(&self, f: impl FnOnce() -> R) -> R {
-        let inner = self.upgraded();
-        if let Some(ref i) = inner {
-            i.borrow_mut().derive_depth += 1;
-        }
-        let result = std::panic::catch_unwind(AssertUnwindSafe(f));
-        if let Some(ref i) = inner {
-            i.borrow_mut().derive_depth -= 1;
-        }
-        match result {
-            Ok(v) => v,
-            Err(payload) => resume_unwind(payload),
-        }
+    fn first_derivation<R>(&self, compute: impl FnOnce() -> R) -> R {
+        let inner = self
+            .upgraded()
+            .expect("invariant: the scope of a derivation is live");
+        inner.borrow_mut().derive_depth += 1;
+        let result = std::panic::catch_unwind(AssertUnwindSafe(compute));
+        let mut guard = inner.borrow_mut();
+        guard.derive_depth -= 1;
+        guard.work.derives_run += 1;
+        drop(guard);
+        result.unwrap_or_else(|payload| resume_unwind(payload))
     }
 
     fn run_derive(inner: &RefCell<Inner>, thunks: &RefCell<Thunks>, slot: Slot) {
@@ -1100,7 +1095,7 @@ impl Scope {
         self.graph.ensure_scope(self.id, "Scope::derive");
         let mut deps = Deps::new(self.graph.runtime_id);
         let mut compute = setup(&mut deps);
-        let initial = self.graph.guarded_eval(&mut compute);
+        let initial = self.graph.first_derivation(&mut compute);
         let mut last = Vec::new();
         deps.push_versions(&mut last);
         let dep_ids = deps.ids.clone();
@@ -1243,7 +1238,7 @@ impl Scope {
     {
         self.graph.ensure_scope(self.id, "Scope::derive");
         self.ensure_inputs(&deps, "Scope::derive");
-        let initial = self.graph.guarded_eval(|| f(deps.snapshot()));
+        let initial = self.graph.first_derivation(|| f(deps.snapshot()));
         let mut last = Vec::new();
         deps.push_versions(&mut last);
         let dep_ids = deps.ids();
@@ -1572,7 +1567,7 @@ impl Scope {
         let key_cell = key.cell().expect("key signal live");
         let key_node = key.node;
         let key_value = key.get();
-        let initial_target = self.graph.guarded_eval(|| resolve(&key_value));
+        let initial_target = self.graph.first_derivation(|| resolve(&key_value));
         if !initial_target.same_graph(&self.graph) {
             panic!("aqua-reactive: Scope::select resolved a foreign Runtime handle (rejected)");
         }

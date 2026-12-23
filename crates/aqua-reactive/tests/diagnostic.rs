@@ -157,6 +157,7 @@ fn work_counts_the_computations_that_ran_and_not_the_ones_skipped() {
     let label = scope.derive1(&parity, |value| value.to_string());
     scope.effect1(&label, |_| {});
     let before = rt.work();
+    assert_eq!((before.derives_run, before.effects_run), (2, 1));
     set_count.set(3);
     assert_eq!(rt.work().derives_run - before.derives_run, 1);
     assert_eq!(rt.work().effects_run - before.effects_run, 0);

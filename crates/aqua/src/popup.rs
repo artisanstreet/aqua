@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use aqua_core::{CursorIcon, DisplayItem, Rect};
 use aqua_motion::{MotionCommand, TrackId};
-use aqua_protocol::{AquaWindowId, FrameReason, RenderCommand, RenderEvent};
+use aqua_protocol::{AquaWindowId, FrameReason, RenderCommand, RenderEvent, RuntimeInput};
 use aqua_runtime::DetachedPopup;
 use aqua_ui::overlay::{OverlayId, PopupSurface};
 
@@ -288,10 +288,15 @@ impl Aqua {
             popup.stage = Stage::Presented;
             self.submit(app, owner, Vec::new());
         }
-        if events
+        let lost = events
             .iter()
-            .any(|event| matches!(event, RenderEvent::DeviceLost))
-        {
+            .any(|event| matches!(event, RenderEvent::DeviceLost));
+        for event in events {
+            if let RenderEvent::Diagnostic(_) = event {
+                app.step_input(owner, RuntimeInput::Render(event));
+            }
+        }
+        if lost {
             self.render_errors += 1;
             self.with_ctx(|ctx| app.on_render_error(ctx, owner, "popup device lost"));
             self.clamp_popups(app, owner);

@@ -482,6 +482,8 @@ impl UiTree {
     }
 
     fn build_detached(&mut self, spec: NodeSpec) -> NodeId {
+        let origin = spec.origin;
+        self.count_work(|work| work.keys_read += spec.keys_read as usize);
         let control = spec.control;
         let key = spec.key;
         let style = spec.style;
@@ -525,6 +527,7 @@ impl UiTree {
             _ => None,
         };
         let id = NodeId::from_raw(self.nodes.insert(NodeRecord {
+            origin,
             bounds: None,
             plain_bindings: false,
             style_identity: None,
@@ -705,17 +708,9 @@ impl UiTree {
     /// Insert a node, optionally under `parent` (appends to paint order).
     /// Prefer [`UiTree::mount_spec`]/[`UiTree::sync_children`] for
     /// descriptor-driven use.
+    #[track_caller]
     pub fn insert(&mut self, parent: Option<NodeId>, kind: NodeKind, style: LayoutStyle) -> NodeId {
-        let id = self.build_detached(NodeSpec {
-            kind,
-            style,
-            paint: Paint::default(),
-            key: None,
-            collection_managed: false,
-            preserve_scroll_offset: false,
-            control: None,
-            children: Vec::new(),
-        });
+        let id = self.build_detached(NodeSpec::new(kind, style));
         if let Some(p) = parent {
             self.attach(p, id);
         } else if self.root.is_none() {

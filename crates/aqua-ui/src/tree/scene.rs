@@ -7,7 +7,7 @@ use aqua_core::{
 
 use super::canvas::CanvasPainter;
 use super::{CanvasPaintContext, MotionPresentation, NodeKind, NodeRecord, UiTree};
-use crate::incremental::CachedEmissionContext;
+use crate::incremental::{CachedEmissionContext, FullEmission, SceneFragments};
 use crate::style::Paint;
 
 #[derive(Clone, Copy, Debug)]
@@ -425,6 +425,7 @@ impl UiTree {
         if !self.observe.prepaints.is_empty() {
             for node in self.traverse() {
                 if let Some(callback) = self.observe.prepaints.get(&node.raw()) {
+                    self.count_work(|work| work.observers_run += 1);
                     callback(self, node);
                 }
             }
@@ -466,13 +467,21 @@ impl UiTree {
         out
     }
 
-    pub fn emit_dirty_fragments(&mut self) -> Option<crate::incremental::SceneFragments> {
-        if self.dirty.paint_coverage == crate::incremental::PaintCoverage::Full
-            || !self.observe.prepaints.is_empty()
-            || self.dirty.paint_changes.is_empty()
-        {
-            return None;
+    pub fn emit_dirty_fragments(&mut self) -> Result<SceneFragments, FullEmission> {
+        if self.dirty.paint_coverage == crate::incremental::PaintCoverage::Full {
+            return Err(FullEmission::MostNodesChanged);
         }
+        if !self.observe.prepaints.is_empty() {
+            return Err(FullEmission::PrepaintCallbacks);
+        }
+        if self.dirty.paint_changes.is_empty() {
+            return Err(FullEmission::ChangeWithoutPaintMark);
+        }
+        self.emit_changed_nodes()
+            .ok_or(FullEmission::NodeNotInScene)
+    }
+
+    fn emit_changed_nodes(&mut self) -> Option<SceneFragments> {
         let dirty = &self.dirty.paint_changes;
         let mut roots = Vec::new();
         for node in dirty.iter().copied() {
@@ -535,7 +544,7 @@ impl UiTree {
         }
         self.dirty.paint_changes.clear();
         self.dirty.own_paint_changes.clear();
-        Some(crate::incremental::SceneFragments {
+        Some(SceneFragments {
             nodes,
             roots: replacements,
             items: out,

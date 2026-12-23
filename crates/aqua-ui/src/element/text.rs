@@ -1,5 +1,5 @@
 use aqua_core::{NodeId, Oklch};
-use aqua_reactive::{ReadSignal, WriteSignal};
+use aqua_reactive::{Origin, ReadSignal, WriteSignal};
 use aqua_text::document::{SelectionBinding, SelectionDocumentId, SourceSlice};
 use aqua_text::{Selection, StyledSpan, TextStyle};
 
@@ -41,6 +41,7 @@ impl TextSource for ReadSignal<String> {
 
 /// Text builder: labels, read-only bound text, and editable fields.
 pub struct Text {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -78,8 +79,10 @@ pub struct Text {
 }
 
 impl Default for Text {
+    #[track_caller]
     fn default() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
@@ -120,10 +123,12 @@ impl Default for Text {
 
 impl Text {
     /// Start a text builder.
+    #[track_caller]
     pub fn builder() -> Self {
         Self::default()
     }
 
+    #[track_caller]
     pub fn input() -> Self {
         let mut field = Self::builder();
         field.input = true;
@@ -135,6 +140,7 @@ impl Text {
         )
     }
 
+    #[track_caller]
     pub fn new(content: impl TextSource) -> Self {
         Self::builder().arg(content)
     }
@@ -458,6 +464,7 @@ impl Text {
         let children = std::mem::take(&mut self.children);
         let bindings = std::mem::take(&mut self.pending);
         Element {
+            origin: self.origin,
             part: self.input.then_some(Part::Field),
             kind: ElementKind::Text(std::boxed::Box::new(self)),
             key: None,

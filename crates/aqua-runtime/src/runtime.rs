@@ -11,6 +11,7 @@ use aqua_ui::{
 mod access;
 mod content;
 mod detached;
+mod diagnostic;
 mod frame;
 mod incremental;
 mod interaction;
@@ -19,18 +20,21 @@ mod machine;
 mod overlays;
 mod paint;
 mod render_motion;
+mod settle;
 mod text;
 mod wheel;
 mod work;
 
 pub use detached::DetachedPopup;
+pub use diagnostic::{Diagnostic, LocatedRender};
 pub use interaction::InputDispatchOutcome;
 pub use machine::{GpuState, ImeRequestError};
 pub use overlays::{PopupError, PopupFocus, PopupOptions};
 pub use text::{NativeTextService, TextFrontier};
-pub use work::FrameWork;
+pub use work::{FrameWork, Work};
 
 use content::ContentState;
+use diagnostic::Diagnostics;
 use frame::FrameState;
 use incremental::FragmentState;
 use interaction::TextInteraction;
@@ -87,6 +91,7 @@ pub struct Runtime {
     interaction: TextInteraction,
     overlays: OverlayState,
     work: WorkState,
+    diagnostics: Diagnostics,
     bridge: Bridge,
 }
 
@@ -116,6 +121,7 @@ impl Runtime {
             interaction: TextInteraction::default(),
             overlays: OverlayState::default(),
             work: WorkState::new(),
+            diagnostics: Diagnostics::default(),
             bridge: Bridge::new(),
         }
     }

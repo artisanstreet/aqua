@@ -1,9 +1,10 @@
 use aqua_core::{DisplayItem, Oklch, Point, Rect};
+use aqua_reactive::Origin;
 
 use super::typography::{default_via_builder, layout_sugar, stylable};
 use super::{
-    Canvas, Container, Element, ElementBinding, ElementKind, NumberArg, Stylable, StyleArg, Text,
-    TextSource, TypoChain,
+    stamp_origin, Canvas, Container, Element, ElementBinding, ElementKind, NumberArg, Stylable,
+    StyleArg, Text, TextSource, TypoChain,
 };
 use crate::controls::{SelectOption, SliderRange};
 use crate::input::Shortcut;
@@ -15,6 +16,7 @@ use crate::tree::{ActionCallback, ActionEvent, ActionKind};
 /// retained button primitive — changing visuals never drops activation,
 /// focus, or accessibility because those live in bindings, not in the kind.
 pub struct Button {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -24,8 +26,10 @@ pub struct Button {
 }
 
 impl Button {
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
@@ -48,6 +52,7 @@ impl Button {
     }
 
     /// Alias for [`Button::builder`].
+    #[track_caller]
     pub fn new(label: impl TextSource) -> Self {
         Self::builder().child(Text::new(label))
     }
@@ -105,6 +110,7 @@ impl Button {
             });
         }
         Element {
+            origin: self.origin,
             kind: ElementKind::Button(std::boxed::Box::new(self)),
             key: None,
             role: None,
@@ -147,6 +153,7 @@ pub(crate) fn checkmark(bounds: Rect, color: Oklch) -> Vec<DisplayItem> {
 /// state; `on_toggle` notifies the host, which owns the state and re-syncs.
 /// No hidden retained value lives in the tree.
 pub struct Checkbox {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -159,8 +166,10 @@ pub struct Checkbox {
 impl Checkbox {
     /// Start a checkbox builder. The row gap defaults to 8px (set once
     /// here, so an explicit `gap(0)` or style gap stays exactly as set).
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
@@ -178,6 +187,7 @@ impl Checkbox {
     }
 
     /// Start a checkbox builder with its label: `Checkbox::new("done")`.
+    #[track_caller]
     pub fn new(label: impl Into<String>) -> Self {
         Self::builder().arg(label)
     }
@@ -263,11 +273,13 @@ impl Checkbox {
         if self.typo.wrap == Some(true) {
             label = label.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)));
         }
-        let synth = vec![
+        let mut synth = vec![
             indicator.build().part(Part::Check(self.checked)),
             label.build(),
         ];
+        stamp_origin(&mut synth, self.origin);
         Element {
+            origin: self.origin,
             kind: ElementKind::Checkbox(std::boxed::Box::new(self)),
             key: None,
             role: None,
@@ -281,6 +293,7 @@ impl Checkbox {
 }
 
 pub struct Slider {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -291,8 +304,10 @@ pub struct Slider {
 }
 
 impl Slider {
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle {
                 width: crate::style::Extent::Length(Length::Px(160.0)),
                 height: crate::style::Extent::Length(Length::Px(24.0)),
@@ -309,6 +324,7 @@ impl Slider {
         }
     }
 
+    #[track_caller]
     pub fn new(value: impl NumberArg) -> Self {
         Self::builder().arg(value)
     }
@@ -375,20 +391,24 @@ impl Slider {
             .child(fill)
             .build()
             .part(Part::Track);
+        let mut synth = vec![track];
+        stamp_origin(&mut synth, self.origin);
         Element {
+            origin: self.origin,
             kind: ElementKind::Slider(std::boxed::Box::new(self)),
             key: None,
             role: None,
             part: Some(Part::Slider),
             collection_semantics: None,
             children,
-            synth: vec![track],
+            synth,
             bindings: vec![ElementBinding::Focusable],
         }
     }
 }
 
 pub struct Dropdown {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -401,8 +421,10 @@ pub struct Dropdown {
 }
 
 impl Dropdown {
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle {
                 min_width: Length::Px(24.0),
                 min_height: Length::Px(24.0),
@@ -426,6 +448,7 @@ impl Dropdown {
         }
     }
 
+    #[track_caller]
     pub fn new(label: impl Into<String>) -> Self {
         Self::builder().arg(label)
     }
@@ -495,6 +518,7 @@ impl Dropdown {
             synth.push(Text::builder().arg(self.label.clone()).build());
         }
         Element {
+            origin: self.origin,
             kind: ElementKind::Dropdown(std::boxed::Box::new(self)),
             key: None,
             role: None,
@@ -508,6 +532,7 @@ impl Dropdown {
 }
 
 pub struct Tabs {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -520,8 +545,10 @@ pub struct Tabs {
 }
 
 impl Tabs {
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle {
                 height: crate::style::Extent::Length(Length::Px(32.0)),
                 padding: aqua_core::Insets::uniform(3.0).into(),
@@ -541,6 +568,7 @@ impl Tabs {
         }
     }
 
+    #[track_caller]
     pub fn new() -> Self {
         Self::builder()
     }
@@ -614,7 +642,9 @@ impl Tabs {
                     .part(Part::Tab(i == self.selected)),
             );
         }
+        stamp_origin(&mut synth, self.origin);
         Element {
+            origin: self.origin,
             kind: ElementKind::Tabs(std::boxed::Box::new(self)),
             key: None,
             role: None,

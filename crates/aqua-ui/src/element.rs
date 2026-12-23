@@ -28,6 +28,7 @@ pub(crate) use controls::checkmark;
 pub(crate) use lower::lower_specs_in;
 
 use aqua_core::{CollectionSemantics, NodeId, Role};
+use aqua_reactive::Origin;
 use aqua_text::LineMode;
 
 use crate::collection_runtime::{CollectionDescriptor, CollectionRole};
@@ -38,6 +39,7 @@ use boxes::BoxProperties;
 use lower::check_paint;
 
 pub struct Element {
+    pub(crate) origin: Origin,
     pub(crate) part: Option<Part>,
     kind: ElementKind,
     key: Option<Key>,
@@ -57,7 +59,23 @@ pub struct Element {
     bindings: Vec<ElementBinding>,
 }
 
+pub(crate) fn stamp_origin(elements: &mut [Element], origin: Origin) {
+    if origin.at().is_none() {
+        return;
+    }
+    for element in elements {
+        element.origin = origin;
+        stamp_origin(&mut element.synth, origin);
+        stamp_origin(&mut element.children, origin);
+    }
+}
+
 impl Element {
+    pub(crate) fn declared_at(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
+    }
+
     pub fn select_option(self) -> Self {
         self.part(Part::Option).role(Role::Option)
     }
@@ -99,8 +117,13 @@ impl Element {
     }
 
     /// Convenience: a fragment from parts (hosts driving `sync_children`).
+    #[track_caller]
     pub fn fragment(children: Vec<Element>) -> Self {
-        Fragment { children }.build()
+        Fragment {
+            origin: Origin::here(),
+            children,
+        }
+        .build()
     }
 
     /// Wrap a collection descriptor as an element. Lowers into ordinary
@@ -109,6 +132,7 @@ impl Element {
     /// window in sync on every `compute_layout`.
     pub fn collection(desc: CollectionDescriptor) -> Self {
         Element {
+            origin: desc.origin,
             kind: ElementKind::Collection(std::boxed::Box::new(desc)),
             key: None,
             role: None,
@@ -261,6 +285,10 @@ impl Element {
         }
     }
 
+    pub(crate) fn key(&self) -> Option<&Key> {
+        self.key.as_ref()
+    }
+
     pub(crate) fn key_hash(&self) -> Option<crate::tree::KeyHash> {
         self.key.clone().map(hash_key)
     }
@@ -368,7 +396,8 @@ impl Element {
         let ElementKind::Box(properties) = &self.kind else {
             unreachable!()
         };
-        tree.refresh_plain_box(id, properties.paint.fill(), &properties.style);
+        tree.refresh_plain_box(id, properties.paint.fill(), &properties.style, self.origin);
+        tree.count_work(|work| work.elements_built += 1);
         for (index, child) in self.children.iter().enumerate() {
             let child_id = tree.get(id).unwrap().children[index];
             child.refresh_plain_boxes(tree, child_id);
@@ -405,6 +434,7 @@ impl Element {
             }
         }
         let rec_style = rec.style.clone();
+        let before = tree.content_version();
         if let Some(style) = self.style_opt()
             && rec.style != *style
         {
@@ -504,10 +534,12 @@ impl Element {
                     tree.set_style(id, layout);
                 }
                 tree.set_paint(id, paint);
+                tree.finish_refresh(id, self.origin, before);
                 return Ok(true);
             }
             ElementKind::Fragment => {}
         }
+        tree.finish_refresh(id, self.origin, before);
         let child_specs = match children {
             Some(specs) => specs,
             None => {

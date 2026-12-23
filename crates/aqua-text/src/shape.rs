@@ -55,6 +55,7 @@ pub(crate) fn shape_run(
     if text.is_empty() {
         return Vec::new();
     }
+    fonts.count_shaped(text.len());
     let mut buffer = fonts.take_buffer();
     if text.contains('\t') {
         buffer.push_str(&text.replace('\t', " "));

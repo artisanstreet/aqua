@@ -1,5 +1,5 @@
 use aqua_core::Oklch;
-use aqua_reactive::ReadSignal;
+use aqua_reactive::{Origin, ReadSignal};
 
 use super::typography::{default_via_builder, layout_sugar, stylable};
 use super::{
@@ -11,6 +11,7 @@ use crate::style::{Axis, LayoutStyle, Length, Paint, PaintValue, Style};
 /// Box (container) builder. `Container::builder()` starts it; `.build()` finishes.
 /// `Container::new()` is the same starting point (canonical builders stay).
 pub struct Container {
+    origin: Origin,
     control: Option<std::boxed::Box<Control>>,
     style: LayoutStyle,
     paint: Paint,
@@ -42,6 +43,7 @@ impl From<Container> for BoxProperties {
 impl BoxProperties {
     pub(super) fn apply(&mut self, style: &dyn StyleArg) {
         let mut builder = Container {
+            origin: Origin::here(),
             control: self.control.take(),
             style: self.style.as_ref().clone(),
             paint: std::mem::take(&mut self.paint).into(),
@@ -55,19 +57,23 @@ impl BoxProperties {
 }
 
 impl Container {
+    #[track_caller]
     #[inline]
     pub fn column() -> Self {
         Self::new().layout(Axis::Column)
     }
 
+    #[track_caller]
     #[inline]
     pub fn row() -> Self {
         Self::new().layout(Axis::Row)
     }
 
+    #[track_caller]
     #[inline]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             control: None,
             style: LayoutStyle::default(),
             paint: Paint::default(),
@@ -78,6 +84,7 @@ impl Container {
     }
 
     /// Alias for [`Box::builder`].
+    #[track_caller]
     #[inline]
     pub fn new() -> Self {
         Self::builder()
@@ -122,6 +129,7 @@ impl Container {
         let children = std::mem::take(&mut self.children);
         let bindings = std::mem::take(&mut self.bindings);
         Element {
+            origin: self.origin,
             kind: ElementKind::Box(std::boxed::Box::new(self.into())),
             key: None,
             role: None,
@@ -135,6 +143,7 @@ impl Container {
 }
 
 pub struct Dynamic {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -143,8 +152,10 @@ pub struct Dynamic {
 }
 
 impl Dynamic {
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
@@ -153,6 +164,7 @@ impl Dynamic {
         }
     }
 
+    #[track_caller]
     pub fn new(source: ReadSignal<String>) -> Self {
         Self::builder().value(source)
     }
@@ -202,6 +214,7 @@ impl Dynamic {
             bindings.push(ElementBinding::SubscribeText(*source));
         }
         Element {
+            origin: self.origin,
             kind: ElementKind::Dynamic(std::boxed::Box::new(self)),
             key: None,
             role: None,
@@ -215,16 +228,20 @@ impl Dynamic {
 }
 
 pub struct Fragment {
+    pub(super) origin: Origin,
     pub(super) children: Vec<Element>,
 }
 
 impl Fragment {
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             children: Vec::new(),
         }
     }
 
+    #[track_caller]
     pub fn new() -> Self {
         Self::builder()
     }
@@ -245,18 +262,21 @@ impl Fragment {
         self
     }
 
+    #[track_caller]
     pub fn from_nodes<I, E>(iter: I) -> Fragment
     where
         I: IntoIterator<Item = E>,
         E: Into<Element>,
     {
         Fragment {
+            origin: Origin::here(),
             children: iter.into_iter().map(Into::into).collect(),
         }
     }
 
     pub fn build(self) -> Element {
         Element {
+            origin: self.origin,
             kind: ElementKind::Fragment,
             key: None,
             role: None,

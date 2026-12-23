@@ -1,4 +1,5 @@
 use aqua_core::{DisplayItem, Oklch, Rect, ViewportId};
+use aqua_reactive::Origin;
 
 use super::typography::{default_via_builder, layout_sugar, stylable};
 use super::{Element, ElementBinding, ElementKind, NumberArg, Stylable, StyleArg, TypoChain};
@@ -9,6 +10,7 @@ use crate::tree::CanvasPaintCallback;
 /// The painter receives committed bounds and returns scene ops; it cannot
 /// reach back into the tree (no reentrancy by signature).
 pub struct Canvas {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -22,8 +24,10 @@ pub struct Canvas {
 
 impl Canvas {
     /// Start a canvas builder.
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
@@ -37,6 +41,7 @@ impl Canvas {
     }
 
     /// Alias for [`Canvas::builder`].
+    #[track_caller]
     pub fn new() -> Self {
         Self::builder()
     }
@@ -127,6 +132,7 @@ impl Canvas {
             bindings.push(ElementBinding::Observe(observer));
         }
         Element {
+            origin: self.origin,
             kind: ElementKind::Canvas(std::boxed::Box::new(self)),
             key: None,
             role: None,
@@ -143,6 +149,7 @@ impl Canvas {
 /// Custom renderers plug in through the render extension contract (media3d
 /// owner); this builder only names the viewport and external layer.
 pub struct Viewport3D {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -153,8 +160,10 @@ pub struct Viewport3D {
 
 impl Viewport3D {
     /// Start a viewport builder.
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
@@ -165,6 +174,7 @@ impl Viewport3D {
     }
 
     /// Alias for [`Viewport3D::builder`].
+    #[track_caller]
     pub fn new() -> Self {
         Self::builder()
     }
@@ -215,6 +225,7 @@ impl Viewport3D {
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
         Element {
+            origin: self.origin,
             kind: ElementKind::Viewport3D(std::boxed::Box::new(self)),
             key: None,
             role: None,

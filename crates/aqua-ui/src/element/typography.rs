@@ -432,6 +432,7 @@ macro_rules! stylable {
 macro_rules! default_via_builder {
     ($t:ty) => {
         impl Default for $t {
+            #[track_caller]
             fn default() -> Self {
                 Self::builder()
             }

@@ -70,6 +70,13 @@ pub(super) struct CollectionMount {
     realized: Option<RealizedInputs>,
     rows_built: u64,
     rows_measured: u64,
+    counted: SourceReads,
+}
+
+#[derive(Clone, Copy, Default)]
+struct SourceReads {
+    keys: u64,
+    comparisons: usize,
 }
 
 #[derive(Default)]
@@ -341,7 +348,24 @@ impl CollectionMount {
         self.realized.is_none() || (resized && self.state.descriptor().source.width_sensitive())
     }
 
-    fn adopt(&mut self, desc: CollectionDescriptor, typo: TypoChain) -> Result<(), LowerError> {
+    fn count_reads(&mut self, tree: &UiTree) {
+        let total = SourceReads {
+            keys: self.state.keys_read(),
+            comparisons: self.state.items_compared(),
+        };
+        let before = std::mem::replace(&mut self.counted, total);
+        tree.count_work(|work| {
+            work.keys_read += (total.keys - before.keys) as usize;
+            work.items_compared += total.comparisons - before.comparisons;
+        });
+    }
+
+    fn adopt(
+        &mut self,
+        tree: &UiTree,
+        desc: CollectionDescriptor,
+        typo: TypoChain,
+    ) -> Result<(), LowerError> {
         let previous = self.state.descriptor();
         let restyled = self.typo != typo
             || previous.virtualized != desc.virtualized
@@ -355,7 +379,10 @@ impl CollectionMount {
                 self.departing.insert(key, row);
                 continue;
             };
-            let outdated = || row.revision.is_none() || source.row_revision(index) != row.revision;
+            let outdated = || {
+                tree.count_work(|work| work.items_compared += 1);
+                row.revision.is_none() || source.row_revision(index) != row.revision
+            };
             row.stale |= restyled
                 || match &revised {
                     Revised::Everything => true,
@@ -1047,6 +1074,7 @@ impl View {
                 }
                 let realized =
                     self.realize(&mut mount, tree, viewport, measurer, register, &mut learned);
+                mount.count_reads(tree);
                 self.collections.insert(raw, mount);
                 if realized? {
                     self.reopen_enclosing_rows(tree, raw, &mut learned);
@@ -1091,6 +1119,7 @@ impl View {
                         .source
                         .probe_row(index, &mount.built_plan)
                         .map_err(|error| error.to_string())?;
+                    tree.count_work(|work| work.rows_built += 1);
                     let specs =
                         lower_specs_in(&row, &mount.typo).map_err(|error| error.to_string())?;
                     let [spec]: [NodeSpec; 1] = specs.try_into().map_err(|specs: Vec<_>| {
@@ -1353,6 +1382,7 @@ impl View {
         drop(previous);
         fill.fresh.push(key);
         mount.rows_built += 1;
+        tree.count_work(|work| work.rows_built += 1);
         bind_new(
             &self.scope,
             &self.sink,
@@ -1514,8 +1544,9 @@ pub(super) fn bind_collection(
         }
         mount.state.withhold_reports();
         mount.ingest_scroll(tree);
-        mount.adopt(desc, typo)?;
-        return Ok(());
+        let adopted = mount.adopt(tree, desc, typo);
+        mount.count_reads(tree);
+        return adopted.map_err(MountError::Lower);
     }
     let state = CollectionState::new(desc).map_err(LowerError::Collection)?;
     let mut mount = CollectionMount {
@@ -1535,7 +1566,9 @@ pub(super) fn bind_collection(
         realized: None,
         rows_built: 0,
         rows_measured: 0,
+        counted: SourceReads::default(),
     };
+    mount.count_reads(tree);
     if let Some((body, _)) = mount.hosts(tree)
         && mount.state.descriptor().virtualized
     {

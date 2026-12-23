@@ -64,6 +64,7 @@ impl UiTree {
         // clobber the live scroll, and the spec's first-paint children must
         // never replace the realized window.
         let managed = spec.collection_managed;
+        let before = self.dirty.content_version;
         // Style first (marks layout dirty through the ancestor chain).
         self.set_style(id, spec.style);
         self.set_paint(id, spec.paint);
@@ -218,6 +219,8 @@ impl UiTree {
             }
             rec.control = next;
         }
+        self.finish_refresh(id, spec.origin, before);
+        self.count_work(|work| work.keys_read += spec.keys_read as usize);
         if managed {
             // Window-managed: children and scroll stay with the driver.
             return;
@@ -412,7 +415,9 @@ impl UiTree {
         id: NodeId,
         fill: Option<Oklch>,
         style: &Rc<LayoutStyle>,
+        origin: aqua_reactive::Origin,
     ) {
+        let before = self.dirty.content_version;
         let Some(record) = self.nodes.get_mut(id.raw()) else {
             return;
         };
@@ -436,6 +441,7 @@ impl UiTree {
                 _ => self.touch_paint(id),
             }
         }
+        self.finish_refresh(id, origin, before);
     }
 
     pub fn set_style(&mut self, id: NodeId, style: LayoutStyle) -> bool {
@@ -450,7 +456,7 @@ impl UiTree {
             return true;
         }
         if self.layout.boundaries.contains(&id) {
-            self.layout.full = true;
+            self.require_full_layout(crate::incremental::FullLayout::BoundaryResized);
         }
         self.layout
             .taffy

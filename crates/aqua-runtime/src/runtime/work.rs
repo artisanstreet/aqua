@@ -1,5 +1,10 @@
+use aqua_core::NodeId;
 use aqua_protocol::probe::{self, Metric};
+use aqua_reactive::{GraphWork, Origin};
+use aqua_ui::incremental::{FullEmission, FullLayout};
 use aqua_ui::motion::Seconds;
+use aqua_ui::program::NodeProperty;
+use aqua_ui::{UiDiagnostic, UiTree};
 
 use super::Runtime;
 
@@ -74,49 +79,92 @@ impl FrameWorkWindow {
 
 const PAINT_REBUILD_STREAK: u32 = 30;
 
+#[derive(Clone, Copy)]
+struct PaintRebuild {
+    node: NodeId,
+    origin: Origin,
+}
+
 #[derive(Default)]
 pub(super) struct PaintRebuilds {
-    pending: Option<String>,
+    pending: Option<PaintRebuild>,
     streak: u32,
 }
 
 impl PaintRebuilds {
-    pub(super) fn before(&self, tree: &aqua_ui::tree::UiTree) -> (u64, u64) {
+    pub(super) fn before(&self, tree: &UiTree) -> (u64, u64) {
         (tree.layout_version(), tree.content_version())
     }
 
     pub(super) fn after(
         &mut self,
-        tree: &aqua_ui::tree::UiTree,
+        tree: &UiTree,
         (layout, content): (u64, u64),
-        what: &str,
+        node: NodeId,
+        origin: Origin,
     ) {
         if tree.layout_version() == layout && tree.content_version() != content {
-            self.pending.get_or_insert_with(|| what.to_owned());
+            self.pending.get_or_insert(PaintRebuild { node, origin });
         }
     }
 
-    pub(super) fn frame(&mut self) -> Option<String> {
-        let Some(what) = self.pending.take() else {
+    pub(super) fn frame(&mut self) -> Option<UiDiagnostic> {
+        let Some(PaintRebuild { node, origin }) = self.pending.take() else {
             self.streak = 0;
             return None;
         };
         self.streak += 1;
-        (self.streak == PAINT_REBUILD_STREAK).then(|| {
-            format!(
-                "aqua: {what} was rebuilt on {PAINT_REBUILD_STREAK} frames in a row only to change paint; \
-                 animate it with a Timeline instead of rebuilding each frame"
-            )
-        })
+        origin
+            .at()
+            .filter(|_| self.streak == PAINT_REBUILD_STREAK)
+            .map(|at| UiDiagnostic::AnimatedByRebuild {
+                node,
+                property: NodeProperty::Paint,
+                at,
+            })
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    pub elements_built: usize,
+    pub elements_unchanged: usize,
+    pub specs_changed: usize,
+    pub rows_built: usize,
+    pub keys_read: usize,
+    pub items_compared: usize,
+    pub nodes_bound: usize,
+    pub nodes_visited: usize,
+    pub nodes_measured: usize,
+    pub nodes_committed: usize,
+    pub text_bytes_shaped: usize,
+    pub ops_emitted: usize,
+    pub ops_sent: usize,
+    pub scene_entries_touched: usize,
+    pub semantics_nodes: usize,
+    pub observers_run: usize,
+    pub derives_run: usize,
+    pub effects_run: usize,
+    pub full_emission: Option<FullEmission>,
+    pub full_layout: Option<FullLayout>,
+}
+
+pub(super) struct WorkStart {
+    semantics_nodes: usize,
+    text_bytes_shaped: usize,
 }
 
 pub(super) struct WorkState {
     pub(super) frame: FrameWork,
     pub(super) window: Option<FrameWorkWindow>,
     pub(super) footprint_report: Option<Seconds>,
-    pub(super) diagnostics: Vec<String>,
+    pub(super) reports: Vec<String>,
     pub(super) paint_rebuilds: PaintRebuilds,
+    pub(super) scene_entries_touched: usize,
+    pub(super) full_emission: Option<FullEmission>,
+    last: Work,
+    graph: GraphWork,
+    ops_sent: usize,
 }
 
 impl WorkState {
@@ -127,8 +175,13 @@ impl WorkState {
             footprint_report: std::env::var_os("AQUA_MEMORY_REPORT")
                 .is_some_and(|value| value == "1")
                 .then_some(0.0),
-            diagnostics: Vec::new(),
+            reports: Vec::new(),
             paint_rebuilds: PaintRebuilds::default(),
+            scene_entries_touched: 0,
+            full_emission: None,
+            last: Work::default(),
+            graph: GraphWork::default(),
+            ops_sent: 0,
         }
     }
 }
@@ -138,8 +191,61 @@ impl Runtime {
         self.work.window = enabled.then(FrameWorkWindow::default);
     }
 
-    pub fn take_diagnostics(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.work.diagnostics)
+    pub fn take_reports(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.work.reports)
+    }
+
+    #[must_use]
+    pub fn last_work(&self) -> Work {
+        let mut work = self.work.last;
+        work.semantics_nodes += self.tree.work().semantics_nodes;
+        work.ops_sent = self.frame.scene.ops_drained() - self.work.ops_sent;
+        work
+    }
+
+    pub(super) fn begin_work(&mut self) -> WorkStart {
+        self.tree.take_visited();
+        self.tree.take_layout_visited();
+        self.work.frame = FrameWork::default();
+        self.work.scene_entries_touched = 0;
+        self.work.full_emission = None;
+        WorkStart {
+            semantics_nodes: self.tree.work().semantics_nodes,
+            text_bytes_shaped: self.fonts.lock().bytes_shaped(),
+        }
+    }
+
+    pub(super) fn finish_work(&mut self, start: WorkStart) {
+        self.work.frame.tree_nodes_visited = self.tree.take_visited();
+        self.work.frame.layout_nodes_visited = self.tree.take_layout_visited();
+        self.report_work();
+        let tree = self.tree.take_work();
+        let frame = self.work.frame;
+        let graph = self.runtime.work();
+        let before = std::mem::replace(&mut self.work.graph, graph);
+        self.work.ops_sent = self.frame.scene.ops_drained();
+        self.work.last = Work {
+            elements_built: tree.elements_built,
+            elements_unchanged: tree.elements_unchanged,
+            specs_changed: tree.specs_changed,
+            rows_built: tree.rows_built,
+            keys_read: tree.keys_read,
+            items_compared: tree.items_compared,
+            nodes_bound: tree.nodes_bound,
+            nodes_visited: frame.tree_nodes_visited + frame.layout_nodes_visited,
+            nodes_measured: frame.layout_nodes_measured,
+            nodes_committed: frame.layout_nodes_committed,
+            text_bytes_shaped: self.fonts.lock().bytes_shaped() - start.text_bytes_shaped,
+            ops_emitted: frame.tree_scene_ops_emitted,
+            ops_sent: 0,
+            scene_entries_touched: self.work.scene_entries_touched,
+            semantics_nodes: tree.semantics_nodes - start.semantics_nodes,
+            observers_run: tree.observers_run,
+            derives_run: (graph.derives_run - before.derives_run) as usize,
+            effects_run: (graph.effects_run - before.effects_run) as usize,
+            full_emission: self.work.full_emission,
+            full_layout: tree.full_layout,
+        };
     }
 
     pub(super) fn report_work(&self) {

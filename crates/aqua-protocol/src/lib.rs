@@ -4,6 +4,7 @@ pub mod access;
 pub mod badge;
 pub mod chrome;
 pub mod control;
+mod diagnostic;
 pub mod geometry;
 pub mod gpu;
 pub mod ime;
@@ -26,6 +27,7 @@ pub use aqua_motion::{MotionCommand, MotionEvent};
 pub use badge::{BadgeError, TaskbarBadge};
 pub use chrome::{CaptionControl, CaptionRegion, ChromeError, DragRegions};
 pub use control::{Pace, Timeline};
+pub use diagnostic::{LayerItem, RenderDiagnostic, RenderDiagnosticKind, VectorFeature};
 pub use geometry::{AquaWindowId, LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 pub use gpu::{
     DeviceStatus, FeatureTier, Features, FrameInputs, FrameReport, GpuBackend, GpuCapabilities,

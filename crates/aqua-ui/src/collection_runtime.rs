@@ -4,6 +4,8 @@ use std::fmt;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use aqua_reactive::Origin;
+
 use crate::element::{Element, Key};
 use crate::style::{Axis, LayoutStyle, Length, Paint, Style};
 use crate::tree::{BoxContent, NodeKind, NodeSpec};
@@ -358,6 +360,7 @@ pub struct CollectionWork {
 }
 
 pub struct CollectionDescriptor {
+    pub origin: Origin,
     pub source: Rc<dyn CollectionSource>,
     pub styles: Vec<Style>,
     pub virtualized: bool,
@@ -373,6 +376,7 @@ pub struct CollectionDescriptor {
 }
 
 impl CollectionDescriptor {
+    #[track_caller]
     pub fn new(
         source: Rc<dyn CollectionSource>,
         styles: Vec<Style>,
@@ -386,6 +390,7 @@ impl CollectionDescriptor {
             virtualized,
             estimated_row_height,
             overscan,
+            origin: Origin::here(),
             overscan_pixels: None,
             on_viewport: None,
             initial_height: None,
@@ -400,6 +405,7 @@ impl CollectionDescriptor {
 impl Clone for CollectionDescriptor {
     fn clone(&self) -> Self {
         Self {
+            origin: self.origin,
             source: Rc::clone(&self.source),
             styles: self.styles.clone(),
             virtualized: self.virtualized,
@@ -428,14 +434,14 @@ impl fmt::Debug for CollectionDescriptor {
     }
 }
 
-pub fn validate_snapshot(source: &dyn CollectionSource) -> Result<(), CollectionError> {
+pub fn validate_snapshot(source: &dyn CollectionSource) -> Result<usize, CollectionError> {
     source.validate()?;
     if source.stable_indexed() {
-        return Ok(());
+        return Ok(0);
     }
     let len = source.len();
     if len == 0 {
-        return Ok(());
+        return Ok(0);
     }
     let mut seen = std::collections::HashSet::with_capacity(len);
     for i in 0..len {
@@ -444,7 +450,7 @@ pub fn validate_snapshot(source: &dyn CollectionSource) -> Result<(), Collection
             return Err(CollectionError::DuplicateKey);
         }
     }
-    Ok(())
+    Ok(len)
 }
 
 pub fn validate_descriptor(desc: &CollectionDescriptor) -> Result<(), CollectionError> {
@@ -963,6 +969,11 @@ impl CollectionState {
     #[must_use]
     pub(crate) fn keys_read(&self) -> u64 {
         self.keys_read
+    }
+
+    #[must_use]
+    pub(crate) fn items_compared(&self) -> usize {
+        self.table.compared()
     }
 
     #[must_use]

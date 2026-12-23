@@ -1,4 +1,5 @@
 use aqua_core::{Oklch, Point};
+use aqua_reactive::Origin;
 
 use super::typography::{default_via_builder, layout_sugar, stylable};
 use super::{Element, ElementKind, NumberArg, Stylable, StyleArg, TypoChain};
@@ -6,6 +7,7 @@ use crate::style::{Axis, LayoutStyle, Length, Paint, Style};
 
 /// Scroll builder: scrollable viewport with offset, clipping, interaction.
 pub struct Scroll {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -16,8 +18,10 @@ pub struct Scroll {
 
 impl Scroll {
     /// Start a scroll builder.
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
@@ -28,6 +32,7 @@ impl Scroll {
     }
 
     /// Alias for [`Scroll::builder`].
+    #[track_caller]
     pub fn new() -> Self {
         Self::builder()
     }
@@ -75,6 +80,7 @@ impl Scroll {
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
         Element {
+            origin: self.origin,
             kind: ElementKind::Scroll(std::boxed::Box::new(self)),
             key: None,
             role: None,

@@ -7,7 +7,9 @@ use aqua::render::host::{Clock, FrameTarget, RenderStats, Repaint, TargetInit};
 use aqua::render::link::{CompositionSink, ExternalUpdate, InitFactory, RenderLink};
 use aqua::render::service::RenderService;
 use aqua_core::{DisplayItem, Oklch, Rect, Size};
-use aqua_protocol::{Feedback, FrameId, Instant, RenderEvent};
+use aqua_protocol::{
+    Feedback, FrameId, Instant, RenderDiagnostic, RenderDiagnosticKind, RenderEvent, VectorFeature,
+};
 use aqua_runtime::RenderSide;
 use aqua_scene::Scene;
 
@@ -29,6 +31,7 @@ struct Probe {
     maintenance_at: Mutex<Option<WallInstant>>,
     maintenance_done: AtomicU32,
     maintenance_changes: AtomicBool,
+    diagnostics: Mutex<Vec<RenderDiagnostic>>,
 
     native_pacing: AtomicBool,
 }
@@ -69,6 +72,10 @@ impl FrameTarget for Fake {
                 Vec::new()
             }
         }
+    }
+
+    fn diagnostics(&mut self) -> Vec<RenderDiagnostic> {
+        std::mem::take(&mut *self.probe.diagnostics.lock().unwrap())
     }
 
     fn trim(&mut self) -> Vec<Feedback> {
@@ -215,6 +222,40 @@ fn scheduled_maintenance_repaints_once_without_trimming() {
     assert_eq!(probe.maintenance_done.load(Relaxed), 1);
     assert_eq!(stats_of(&link).trims.load(Relaxed), 0);
     assert!(probe.invalidations.load(Relaxed) > invalidations);
+}
+
+#[test]
+fn a_slow_drawing_found_by_the_renderer_reaches_the_application_once() {
+    let service = RenderService::new().unwrap();
+    let probe = Arc::new(Probe::default());
+    let mut link = settled_link(&service, &probe);
+    let mut scene = scene_with("#336699");
+    let node = scene.ordered().next().unwrap().0;
+    let slow = RenderDiagnostic {
+        node,
+        kind: RenderDiagnosticKind::VectorRasterized {
+            feature: VectorFeature::Filter,
+        },
+    };
+    *probe.diagnostics.lock().unwrap() = vec![slow];
+    let mut received = Vec::new();
+    link.push_scene(&mut scene);
+    wait_until("the frame that found it", || {
+        let events = link.poll();
+        let presented = events
+            .iter()
+            .any(|event| matches!(event, RenderEvent::Presented(_)));
+        received.extend(events.into_iter().filter_map(|event| match event {
+            RenderEvent::Diagnostic(diagnostic) => Some(diagnostic),
+            _ => None,
+        }));
+        presented
+    });
+    received.extend(link.poll().into_iter().filter_map(|event| match event {
+        RenderEvent::Diagnostic(diagnostic) => Some(diagnostic),
+        _ => None,
+    }));
+    assert_eq!(received, vec![slow]);
 }
 
 #[test]

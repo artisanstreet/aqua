@@ -168,8 +168,9 @@ fn lower_collection(
         return Err(LowerError::CollectionChildren);
     }
     validate_descriptor(desc).map_err(LowerError::Collection)?;
+    let mut keys_read = 0;
     if desc.shape_epoch.is_none() && desc.source.snapshot().is_none() {
-        validate_snapshot(desc.source.as_ref()).map_err(LowerError::Collection)?;
+        keys_read = validate_snapshot(desc.source.as_ref()).map_err(LowerError::Collection)?;
     }
     let (layout, paint) = shell_style(desc);
     check_paint(&paint)?;
@@ -191,6 +192,9 @@ fn lower_collection(
     // everything else through the generic seam.
     root.paint = paint;
     root.key = key;
+    root.origin = el.origin;
+    root.keys_read =
+        u32::try_from(keys_read).expect("invariant: a collection holds fewer than 2^32 rows");
     root.collection_managed = true;
     Ok(vec![root])
 }
@@ -346,6 +350,7 @@ fn lower_one(el: &Element, inherited: &TypoChain) -> Result<NodeSpec, LowerError
     spec.paint = paint;
     spec.collection_managed = el.bindings.iter().any(|binding| matches!(binding, ElementBinding::Install(installation) if installation.owns_children()));
     spec.key = el.key.clone().map(hash_key);
+    spec.origin = el.origin;
     Ok(spec)
 }
 

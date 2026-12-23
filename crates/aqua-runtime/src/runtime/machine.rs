@@ -546,6 +546,9 @@ impl Runtime {
         if self.deliver_motion_event(&event) {
             self.request_frame(out, FrameReason::DAMAGE);
         }
+        if let RenderEvent::Diagnostic(diagnostic) = event {
+            self.report_render(diagnostic);
+        }
         self.bridge.render_events.push(event);
     }
 
@@ -566,7 +569,7 @@ impl Runtime {
             Ok(deadline) => deadline,
             Err(error) => {
                 self.work
-                    .diagnostics
+                    .reports
                     .push(format!("aqua: build failed: {error}"));
                 None
             }

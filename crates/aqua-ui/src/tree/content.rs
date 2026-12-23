@@ -3,6 +3,7 @@ use std::hash::Hash;
 use std::rc::Rc;
 
 use aqua_core::{Oklch, Point, Rect, ViewportId};
+use aqua_reactive::Origin;
 use aqua_text::document::SelectionBinding;
 use aqua_text::{LineMode, Selection, StyledSpan, TextEditor, TextModel, TextStyle};
 
@@ -668,14 +669,19 @@ pub struct NodeSpec {
     /// lowering for container/header/body nodes; plain nodes leave it false.
     pub collection_managed: bool,
     pub preserve_scroll_offset: bool,
+    pub origin: Origin,
+    pub(crate) keys_read: u32,
     /// Children in paint order.
     pub children: Vec<NodeSpec>,
 }
 
 impl NodeSpec {
     /// Bare descriptor.
+    #[track_caller]
     pub fn new(kind: NodeKind, style: LayoutStyle) -> Self {
         Self {
+            origin: Origin::here(),
+            keys_read: 0,
             kind,
             style,
             paint: Paint::default(),

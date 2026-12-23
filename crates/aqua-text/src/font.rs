@@ -619,6 +619,7 @@ pub struct FontManager {
     shape_buffer: Option<harfrust::UnicodeBuffer>,
     fallback_index: Option<FallbackIndex>,
     shapes: ShapeCache,
+    bytes_shaped: usize,
     revision_mirror: Arc<AtomicU64>,
 }
 
@@ -659,6 +660,7 @@ impl FontManager {
             shape_buffer: None,
             fallback_index: None,
             shapes: ShapeCache::default(),
+            bytes_shaped: 0,
             revision_mirror: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -834,6 +836,15 @@ impl FontManager {
         self.database
             .face(id)
             .map(|face| face.post_script_name.as_str())
+    }
+
+    #[must_use]
+    pub fn bytes_shaped(&self) -> usize {
+        self.bytes_shaped
+    }
+
+    pub(crate) fn count_shaped(&mut self, bytes: usize) {
+        self.bytes_shaped += bytes;
     }
 
     pub(crate) fn take_buffer(&mut self) -> harfrust::UnicodeBuffer {

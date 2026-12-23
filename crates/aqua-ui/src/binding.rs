@@ -20,6 +20,7 @@ use std::rc::Rc;
 use aqua_core::{NodeId, Point, RawId, Size};
 use aqua_reactive::{ReadSignal, Scope, WriteSignal};
 
+use crate::diagnostic::UiDiagnostic;
 use crate::element::{
     lower_specs_in, splice_top_level, Element, ElementBinding, LowerError, TypoChain,
 };
@@ -273,6 +274,7 @@ impl View {
         } else {
             let kids = tree.content_children(root);
             debug_assert_eq!(kids.len(), content.len());
+            report_duplicate_keys(tree, content.iter());
             for (kid, el) in kids.iter().zip(content.iter_mut()) {
                 bind_new(scope, sink, bound, collections, tree, *kid, el, inherited)?;
             }
@@ -473,6 +475,7 @@ fn bind_new(
     el: &mut Element,
     inherited: &TypoChain,
 ) -> Result<(), MountError> {
+    tree.count_work(|work| work.elements_built += 1);
     if let Some(part) = el.part {
         let mut paint = el.base_paint();
         let skin = part.skin(&paint);
@@ -501,6 +504,7 @@ fn bind_new(
     let empty = bindings.is_empty();
     let reuse = empty && tree.reusable_plain_bindings(id) && !bound.contains_key(&id.raw());
     if !reuse {
+        tree.count_work(|work| work.nodes_bound += 1);
         let actions: Vec<_> = bindings
             .iter()
             .filter_map(|binding| match binding {
@@ -590,6 +594,7 @@ fn bind_new(
         kids.len(),
         flat.len()
     );
+    report_duplicate_keys(tree, flat.iter().map(|child| &**child));
     for (kid, child) in kids.iter().zip(flat.iter_mut()) {
         bind_new(scope, sink, bound, collections, tree, *kid, child, &own)?;
     }
@@ -598,6 +603,25 @@ fn bind_new(
         tree.tint_check(id);
     }
     Ok(())
+}
+
+fn report_duplicate_keys<'a>(tree: &mut UiTree, children: impl Iterator<Item = &'a Element>) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    let mut seen = HashMap::new();
+    for child in children {
+        let (Some(key), Some(second)) = (child.key(), child.origin.at()) else {
+            continue;
+        };
+        if let Some(first) = seen.insert(key, second) {
+            tree.report(UiDiagnostic::DuplicateKey {
+                key: key.clone(),
+                first,
+                second,
+            });
+        }
+    }
 }
 
 fn is_effect(binding: &ElementBinding) -> bool {

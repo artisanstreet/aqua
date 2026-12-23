@@ -88,6 +88,7 @@ impl UiTree {
             .unwrap_or_default();
         for node in ordered {
             if let Some(callback) = self.observe.observers.get(&node.raw()) {
+                self.count_work(|work| work.observers_run += 1);
                 callback(self, node);
             }
         }

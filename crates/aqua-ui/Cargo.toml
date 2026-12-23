@@ -21,3 +21,7 @@ taffy = { workspace = true }
 [[test]]
 name = "element-children"
 path = "tests/element/children.rs"
+
+[[test]]
+name = "tree-work"
+path = "tests/tree/work.rs"

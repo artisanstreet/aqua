@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aqua_core::{NodeId, Point};
-use aqua_reactive::{DepTuple, Scope};
+use aqua_reactive::{DepTuple, Origin, Scope};
 use aqua_ui::{binding::View, element::Element};
 
 use super::{Runtime, RuntimeError};
@@ -372,6 +372,7 @@ impl Runtime {
         self.refresh(vec![element])
     }
 
+    #[track_caller]
     pub fn refresh(&mut self, elements: Vec<Element>) -> Result<(), RuntimeError> {
         if self.disposed {
             return Err(RuntimeError::Disposed);
@@ -379,16 +380,19 @@ impl Runtime {
         let Some(view) = self.content.view.as_mut() else {
             return Err(RuntimeError::NoViewMounted);
         };
+        let origin = Origin::here();
         let before = self.work.paint_rebuilds.before(&self.tree);
         view.set_content(&mut self.tree, elements)
             .map_err(RuntimeError::Mount)?;
         self.tree.drain_commands();
+        let root = view.root().expect("invariant: a refreshed view has a root");
         self.work
             .paint_rebuilds
-            .after(&self.tree, before, "the root");
+            .after(&self.tree, before, root, origin);
         Ok(())
     }
 
+    #[track_caller]
     pub fn refresh_subtree(
         &mut self,
         key: impl Into<aqua_ui::element::Key>,
@@ -401,17 +405,19 @@ impl Runtime {
             return Err(RuntimeError::NoViewMounted);
         };
         let key = key.into();
-        let label = format!("subtree {key:?}");
         let hash = aqua_ui::tree::hash_key(key);
         let Some(node) = self.tree.sole_node_with_key(hash) else {
             return Ok(false);
         };
+        let origin = Origin::here();
         let before = self.work.paint_rebuilds.before(&self.tree);
         let refreshed = view
             .refresh_subtree(&mut self.tree, node, element)
             .map_err(RuntimeError::Mount)?;
         self.tree.drain_commands();
-        self.work.paint_rebuilds.after(&self.tree, before, &label);
+        self.work
+            .paint_rebuilds
+            .after(&self.tree, before, node, origin);
         Ok(refreshed)
     }
 

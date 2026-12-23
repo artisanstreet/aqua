@@ -4,10 +4,12 @@ use aqua_core::{DisplayItem, NodeId, Oklch, Point, Rect, Size, TextRun};
 use aqua_protocol::probe::{self, Phase};
 use aqua_scene::Scene;
 use aqua_text::{CaretAffinity, CaretPosition};
-use aqua_ui::{layout::ProfiledMeasurer, motion::Seconds, tree::NodeKind};
+use aqua_ui::{
+    incremental::FullEmission, layout::ProfiledMeasurer, motion::Seconds, tree::NodeKind,
+};
 
 use super::text::inline_ring;
-use super::{FrameWork, Runtime, RuntimeError};
+use super::{Runtime, RuntimeError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum SceneKey {
@@ -176,17 +178,15 @@ impl Runtime {
     }
 
     pub fn build_frame(&mut self) -> Result<Option<Seconds>, RuntimeError> {
-        self.tree.take_visited();
-        self.tree.take_layout_visited();
+        let start = self.begin_work();
         let built = self.build_frame_inner();
-        self.work.frame.tree_nodes_visited = self.tree.take_visited();
-        self.work.frame.layout_nodes_visited = self.tree.take_layout_visited();
-        self.report_work();
+        self.finish_work(start);
+        self.collect_diagnostics();
         let now = self.clock;
         if self.work.footprint_report.is_some_and(|next| now >= next) {
             self.work.footprint_report = Some(now + 1.0);
             self.work
-                .diagnostics
+                .reports
                 .push(format!("aqua-tree-footprint: {:?}", self.tree.footprint()));
         }
         let work = self.work.frame;
@@ -196,7 +196,7 @@ impl Runtime {
             .as_mut()
             .and_then(|window| window.record(now, work))
         {
-            self.work.diagnostics.push(line);
+            self.work.reports.push(line);
         }
         self.frame.last_build_error = built.as_ref().err().map(ToString::to_string);
         built
@@ -206,7 +206,6 @@ impl Runtime {
         if self.disposed {
             return Err(RuntimeError::Disposed);
         }
-        self.work.frame = FrameWork::default();
         self.frame.patched_topology = false;
         {
             let _span = probe::span(Phase::Reactive);
@@ -227,25 +226,14 @@ impl Runtime {
                 self.tree.sync_text_leaf(node);
             }
         }
-        {
-            let _span = probe::span(Phase::Layout);
-            self.layout().map_err(RuntimeError::Build)?;
-        }
-        aqua_core::checkpoint::reach();
-        if self.advance_text_selection() | self.lift_scroll() {
-            let _span = probe::span(Phase::Layout);
-            self.layout().map_err(RuntimeError::Build)?;
-            if let Some(view) = self.content.view.as_mut() {
-                view.observe_collection_scrolls(&self.tree);
-            }
-        }
+        self.settle()?;
         self.follow_external_text_carets();
         self.host.reanchor_all(&mut self.tree);
         self.reconcile_motion();
         let reduced = self.host.motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let timelines = self.tree.advance_timelines(self.clock, reduced);
-        if let Some(line) = self.work.paint_rebuilds.frame() {
-            self.work.diagnostics.push(line);
+        if let Some(diagnostic) = self.work.paint_rebuilds.frame() {
+            self.tree.report(diagnostic);
         }
         let version = (
             self.tree.scene_version(),
@@ -265,7 +253,11 @@ impl Runtime {
         if fill_patched {
             self.frame.cached_version = Some(version);
         }
-        let patched = fill_patched || (content_changed && self.patch_dirty_scene(version));
+        let emission = match content_changed && !fill_patched {
+            true => self.patch_dirty_scene(version),
+            false => Ok(()),
+        };
+        let patched = content_changed && emission.is_ok();
         if content_changed && !patched {
             self.sync_cached_fills();
         }
@@ -299,7 +291,9 @@ impl Runtime {
         let rebuilt = full_rebuild || scroll_changed;
         if rebuilt {
             let _span = probe::span(Phase::Build);
+            self.work.full_emission = Some(emission.err().unwrap_or(FullEmission::CaretScrolled));
             let emitted = self.emit_keyed();
+            self.work.scene_entries_touched += emitted.len();
             let same_topology = self.frame.scene_structure == Some(self.tree.structure_epoch())
                 && emitted.len() == self.frame.cached_scene.len()
                 && emitted.iter().zip(&self.frame.cached_scene).all(
@@ -398,9 +392,11 @@ impl Runtime {
                 {
                     self.frame.scene.update(*id, item.clone());
                 }
+                self.work.scene_entries_touched += self.frame.cached_scene.len();
                 self.work.frame.scene_items_reconciled = self.frame.cached_scene.len();
             } else {
                 let items = self.interleave_dynamic(dynamic);
+                self.work.scene_entries_touched += items.len();
                 self.work.frame.scene_items_reconciled = items.len();
                 self.reconcile(items);
             }
@@ -438,7 +434,9 @@ impl Runtime {
         self.frame.scroll_revision = self.tree.scroll_revision();
         for (node, item) in self.tree.scroll_translations() {
             let key = SceneKey::ScrollOffset { node };
-            let Some(slot) = self.frame.cached_scene.iter_mut().find(|(k, _)| *k == key) else {
+            let entries = self.frame.cached_scene.iter_mut();
+            let touched = &mut self.work.scene_entries_touched;
+            let Some(slot) = entries.inspect(|_| *touched += 1).find(|(k, _)| *k == key) else {
                 continue;
             };
             slot.1 = item.clone();
@@ -888,6 +886,7 @@ impl Runtime {
     }
 
     fn reconcile(&mut self, items: Vec<(SceneKey, DisplayItem)>) {
+        self.work.scene_entries_touched += items.len();
         if self.same_order(&items) {
             for ((_, item), (_, id)) in items.into_iter().zip(&self.frame.scene_order) {
                 self.frame.scene.update(*id, item);

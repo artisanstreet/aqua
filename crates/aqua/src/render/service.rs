@@ -743,7 +743,17 @@ impl Slot {
                 if invalidate {
                     target.invalidate();
                 }
-                target.present(&mut self.side, frame)
+                let feedback = target.present(&mut self.side, frame);
+                for diagnostic in target.diagnostics() {
+                    if self
+                        .events
+                        .send(RenderEvent::Diagnostic(diagnostic))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+                feedback
             }
             (Stage::Dead { reported }, _) => match std::mem::replace(reported, true) {
                 true => Vec::new(),

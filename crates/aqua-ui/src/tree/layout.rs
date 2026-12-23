@@ -7,7 +7,7 @@ use taffy::{AvailableSpace, TaffyTree};
 
 use super::text::leaf_measure;
 use super::{LeafCtx, NodeKind, NodeSpec, UiTree};
-use crate::incremental::LayoutWork;
+use crate::incremental::{FullLayout, LayoutWork};
 use crate::layout::TextMeasurer;
 use crate::region::Regions;
 
@@ -52,7 +52,7 @@ pub(super) struct LayoutState {
     pub(super) content: HashMap<RawId, Size>,
     pub(super) pixel_scale: Option<f32>,
     styles_dirty: bool,
-    pub(super) full: bool,
+    pub(super) full: Option<FullLayout>,
     pub(super) boundaries: HashSet<NodeId>,
     pub(super) pending_boundaries: HashSet<NodeId>,
     work: LayoutWork,
@@ -78,7 +78,7 @@ impl Default for LayoutState {
             content: HashMap::new(),
             pixel_scale: None,
             styles_dirty: false,
-            full: true,
+            full: Some(FullLayout::FirstLayout),
             boundaries: HashSet::new(),
             pending_boundaries: HashSet::new(),
             work: LayoutWork::default(),
@@ -147,7 +147,7 @@ impl UiTree {
             return false;
         }
         self.layout.pixel_scale = scale;
-        self.layout.full = true;
+        self.require_full_layout(FullLayout::ScaleChanged);
         self.layout.styles_dirty = true;
         if scale.is_some() {
             self.layout.taffy.disable_rounding();
@@ -166,8 +166,12 @@ impl UiTree {
         true
     }
 
+    pub(super) fn require_full_layout(&mut self, reason: FullLayout) {
+        self.layout.full.get_or_insert(reason);
+    }
+
     pub fn invalidate_layout_cache(&mut self) {
-        self.layout.full = true;
+        self.require_full_layout(FullLayout::CacheInvalidated);
         for &node in self.layout.tmap.values() {
             let _ = self.layout.taffy.mark_dirty(node);
         }
@@ -381,7 +385,7 @@ impl UiTree {
                 Some(parent) => id = parent,
                 None => {
                     if self.root == Some(id) || self.topology.portal_roots.contains(&id) {
-                        self.layout.full = true;
+                        self.require_full_layout(FullLayout::ChangeReachedRoot);
                     }
                     return;
                 }
@@ -413,7 +417,7 @@ impl UiTree {
             paint.opacity = Some(1.0);
             self.set_paint(id, paint);
         }
-        self.layout.full = true;
+        self.require_full_layout(FullLayout::BoundaryResized);
         true
     }
 
@@ -688,7 +692,7 @@ impl UiTree {
         let Some(&troot) = self.layout.tmap.get(&root.raw()) else {
             return Err("root has no taffy node".into());
         };
-        if !self.layout.full
+        if self.layout.full.is_none()
             && !self.layout.styles_dirty
             && self.layout.last_viewport == Some(viewport)
             && !self.layout.pending_boundaries.is_empty()
@@ -724,9 +728,15 @@ impl UiTree {
             .visited
             .set(self.layout.visited.get() + commit_visited);
         self.layout.committed_version = self.layout.version;
-        self.layout.last_viewport = Some(viewport);
         self.layout.pending_boundaries.clear();
-        self.layout.full = false;
+        let resized = self.layout.last_viewport.replace(viewport) != Some(viewport);
+        let reason = self.layout.full.take().unwrap_or(match resized {
+            true => FullLayout::ViewportChanged,
+            false => FullLayout::ChangeOutsideRoot,
+        });
+        self.count_work(|work| {
+            work.full_layout.get_or_insert(reason);
+        });
         self.layout.work.passes += 1;
         self.layout.work.measured += nodes_measured;
         self.layout.work.committed += committed;

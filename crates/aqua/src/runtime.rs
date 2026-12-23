@@ -2146,6 +2146,7 @@ impl Aqua {
                     self.with_ctx(|ctx| app.on_motion_event(ctx, id, &motion));
                     self.scheduler.request_frame(id, FrameReason::ANIMATION);
                 }
+                RenderEvent::Diagnostic(_) => app.step_input(id, RuntimeInput::Render(event)),
             }
         }
         self.flush_output(app, id);

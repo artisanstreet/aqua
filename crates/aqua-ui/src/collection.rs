@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use aqua_core::Role;
+use aqua_reactive::Origin;
 use taffy::style::{AlignSelf, JustifyContent};
 
 use crate::element::{self, Element, Key, NumberArg, Text};
@@ -531,6 +532,7 @@ fn outer_cell(
 }
 
 pub struct List<T> {
+    origin: Origin,
     snapshot: Snapshot<T>,
     row_fn: Option<ElementFactory<T>>,
     prepared_row_fn: Option<PreparedFactory<T>>,
@@ -551,8 +553,10 @@ pub struct List<T> {
 }
 
 impl<T> List<T> {
+    #[track_caller]
     pub fn new() -> Self {
         Self {
+            origin: Origin::here(),
             snapshot: Snapshot::new(),
             row_fn: None,
             prepared_row_fn: None,
@@ -783,6 +787,7 @@ impl<T> List<T> {
             height_f32(self.estimated_row_height),
             self.overscan,
         );
+        descriptor.origin = self.origin;
         descriptor.overscan_pixels = self.overscan_pixels;
         descriptor.on_viewport = self.on_viewport;
         descriptor.initial_height = self.initial_height;
@@ -794,6 +799,7 @@ impl<T> List<T> {
 }
 
 impl<T> Default for List<T> {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
@@ -811,9 +817,11 @@ pub struct ListSource<T> {
 }
 
 fn list_item(row: Element) -> Element {
+    let origin = row.origin;
     element::Container::new()
         .child(row)
         .build()
+        .declared_at(origin)
         .role(Role::ListItem)
 }
 
@@ -983,6 +991,7 @@ impl<T> CollectionSource for ListSource<T> {
 }
 
 pub struct Table<T> {
+    origin: Origin,
     snapshot: Snapshot<T>,
     columns: Vec<Column<T>>,
     styles: Vec<Style>,
@@ -999,8 +1008,10 @@ pub struct Table<T> {
 }
 
 impl<T> Table<T> {
+    #[track_caller]
     pub fn new() -> Self {
         Self {
+            origin: Origin::here(),
             snapshot: Snapshot::new(),
             columns: Vec::new(),
             styles: Vec::new(),
@@ -1175,6 +1186,7 @@ impl<T> Table<T> {
         T: 'static,
     {
         let source: Rc<dyn CollectionSource> = Rc::new(TableSource {
+            origin: self.origin,
             snapshot: self.snapshot,
             columns: self.columns,
             header_styles: self.header_styles,
@@ -1190,6 +1202,7 @@ impl<T> Table<T> {
             height_f32(self.estimated_row_height),
             self.overscan,
         );
+        descriptor.origin = self.origin;
         descriptor.overscan_pixels = self.overscan_pixels;
         descriptor.on_viewport = self.on_viewport;
         descriptor.initial_height = self.initial_height;
@@ -1206,12 +1219,14 @@ impl<T> Table<T> {
 }
 
 impl<T> Default for Table<T> {
+    #[track_caller]
     fn default() -> Self {
         Self::new()
     }
 }
 
 pub struct TableSource<T> {
+    origin: Origin,
     snapshot: Snapshot<T>,
     columns: Vec<Column<T>>,
     header_styles: Vec<Style>,
@@ -1262,7 +1277,8 @@ impl<T> TableSource<T> {
         {
             cell = cell.padding(8).align(crate::style::Align::Center);
         }
-        cell.child(inner).build()
+        let origin = inner.origin;
+        cell.child(inner).build().declared_at(origin)
     }
 }
 
@@ -1319,7 +1335,10 @@ impl<T> CollectionSource for TableSource<T> {
             let cell = self.cell_box(i, width, inner).role(Role::Cell);
             row = row.child(cell);
         }
-        row.build().part(crate::theme::Part::Row).role(Role::Row)
+        row.build()
+            .declared_at(self.origin)
+            .part(crate::theme::Part::Row)
+            .role(Role::Row)
     }
 
     fn header(&self, layout: &CollectionLayout) -> Option<Element> {
@@ -1334,7 +1353,12 @@ impl<T> CollectionSource for TableSource<T> {
                 .role(Role::ColumnHeader);
             bar = bar.child(cell);
         }
-        Some(bar.build().part(crate::theme::Part::Header).role(Role::Row))
+        Some(
+            bar.build()
+                .declared_at(self.origin)
+                .part(crate::theme::Part::Header)
+                .role(Role::Row),
+        )
     }
 
     fn role(&self) -> CollectionRole {

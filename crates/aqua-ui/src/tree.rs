@@ -47,7 +47,9 @@ mod text;
 mod timeline;
 mod topology;
 mod update;
+mod work;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
@@ -86,10 +88,12 @@ pub use semantics::NodeSemantics;
 pub use text::{LeafCtx, LeafText, MeasureMemo};
 pub use timeline::{MotionGroups, MotionPresentation};
 pub use topology::{hash_key, KeyHash};
+pub use work::TreeWork;
 
 /// One retained node.
 #[repr(C)]
 pub struct NodeRecord {
+    pub(crate) origin: aqua_reactive::Origin,
     pub key: Option<KeyHash>,
     pub paint_rev: u64,
     pub dirty_paint: bool,
@@ -190,6 +194,8 @@ pub struct TreeFootprint {
 pub struct UiTree {
     nodes: Arena<NodeRecord>,
     root: Option<NodeId>,
+    work: Cell<TreeWork>,
+    diagnostics: Vec<crate::UiDiagnostic>,
     canvas: CanvasState,
     pub(crate) commands: CommandState,
     pub(crate) dirty: DirtyState,
@@ -224,6 +230,8 @@ impl UiTree {
         Self {
             nodes: Arena::new(),
             root: None,
+            work: Cell::new(TreeWork::default()),
+            diagnostics: Vec::new(),
             canvas: CanvasState::default(),
             commands: CommandState::default(),
             dirty: DirtyState::default(),
@@ -261,6 +269,19 @@ impl UiTree {
     #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&NodeRecord> {
         self.nodes.get(id.raw())
+    }
+
+    #[must_use]
+    pub fn origin(&self, id: NodeId) -> Option<&'static std::panic::Location<'static>> {
+        self.get(id)?.origin.at()
+    }
+
+    pub fn report(&mut self, diagnostic: crate::UiDiagnostic) {
+        self.diagnostics.push(diagnostic);
+    }
+
+    pub fn take_diagnostics(&mut self) -> Vec<crate::UiDiagnostic> {
+        std::mem::take(&mut self.diagnostics)
     }
 
     /// Exclusive node access; marks paint dirty. Callers that change layout

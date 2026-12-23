@@ -320,6 +320,7 @@ pub(crate) struct RowTable {
     gap: f32,
     width: u32,
     scaled: HashSet<RowSlot>,
+    compared: usize,
 }
 
 impl RowTable {
@@ -340,6 +341,7 @@ impl RowTable {
             gap,
             width: 0,
             scaled: HashSet::new(),
+            compared: 0,
         }
     }
 
@@ -352,6 +354,10 @@ impl RowTable {
 
     pub(crate) fn is_indexed(&self) -> bool {
         matches!(self.identity, Identity::Indexed(_))
+    }
+
+    pub(crate) fn compared(&self) -> usize {
+        self.compared
     }
 
     pub(crate) fn writes(&self) -> u64 {
@@ -615,7 +621,7 @@ impl RowTable {
     }
 
     pub(crate) fn difference(
-        &self,
+        &mut self,
         len: usize,
         mut key_of: impl FnMut(usize) -> u64,
     ) -> (Edit, Vec<u64>) {
@@ -625,6 +631,7 @@ impl RowTable {
         let mut old_rest = Vec::new();
         while before < len {
             let key = key_of(before);
+            self.compared += 1;
             match listed.next() {
                 Some((_, row)) if row.id == key => before += 1,
                 row => {
@@ -644,7 +651,10 @@ impl RowTable {
             .iter()
             .rev()
             .zip(keys.iter().rev())
-            .take_while(|(old, new)| old == new)
+            .take_while(|(old, new)| {
+                self.compared += 1;
+                old == new
+            })
             .count();
         keys.truncate(keys.len() - after);
         (
@@ -693,6 +703,7 @@ impl RowTable {
                     updated: true,
                 } => {
                     for (index, (_, row)) in (at..at + len).zip(self.rows.iter_from(*from)) {
+                        self.compared += 1;
                         if row.id != key_of(index) {
                             return Err(CollectionError::ChangedKey { index });
                         }

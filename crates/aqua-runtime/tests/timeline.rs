@@ -1,11 +1,13 @@
 use std::time::Duration;
 
 use aqua_motion::Easing;
-use aqua_runtime::Runtime;
+use aqua_runtime::{Diagnostic, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::ui::Container;
+use aqua_ui::program::NodeProperty;
 use aqua_ui::style::timeline::{Key, Timeline};
 use aqua_ui::style::{px, Style};
+use aqua_ui::UiDiagnostic;
 
 fn fade() -> Timeline {
     Timeline::new(Duration::from_secs(1)).opacity([
@@ -106,21 +108,22 @@ fn rebuilding_every_frame_only_to_change_paint_is_reported() {
         .mount(move |_| Container::new().child(element(0.0)).build())
         .unwrap();
     runtime.build_frame().unwrap();
-    let mut reports = Vec::new();
+    let mut reported = Vec::new();
+    let mut rebuild_line = 0;
     for frame in 1..=40 {
         runtime.advance_clock(f64::from(frame) / 60.0);
-        runtime
-            .refresh_subtree("pulsing", element(frame as f32 / 40.0))
-            .unwrap();
+        rebuild_line = line!() + 1;
+        let refreshed = runtime.refresh_subtree("pulsing", element(frame as f32 / 40.0));
+        assert!(refreshed.unwrap());
         runtime.build_frame().unwrap();
-        reports.extend(runtime.take_diagnostics());
+        reported.extend(runtime.take_diagnostics());
     }
-    let reported: Vec<_> = reports
-        .iter()
-        .filter(|line| line.contains("Timeline"))
-        .collect();
-    assert_eq!(reported.len(), 1);
-    assert!(reported[0].contains("pulsing"));
+    let [Diagnostic::Ui(UiDiagnostic::AnimatedByRebuild { property, at, .. })] = &reported[..]
+    else {
+        panic!("expected one animated rebuild, got {reported:?}");
+    };
+    assert_eq!(*property, NodeProperty::Paint);
+    assert_eq!((at.file(), at.line()), (file!(), rebuild_line));
 }
 
 #[test]

@@ -9,7 +9,8 @@ pub mod scheduler;
 pub use emitter::emit_scene_diff;
 pub use render::RenderSide;
 pub use runtime::{
-    DetachedPopup, FrameWork, GpuState, ImeRequestError, InputDispatchOutcome, NativeTextService,
-    PopupError, PopupFocus, PopupOptions, Runtime, RuntimeError, TextFrontier,
+    DetachedPopup, Diagnostic, FrameWork, GpuState, ImeRequestError, InputDispatchOutcome,
+    LocatedRender, NativeTextService, PopupError, PopupFocus, PopupOptions, Runtime, RuntimeError,
+    TextFrontier, Work,
 };
 pub use scheduler::{FrameStats, Scheduler};

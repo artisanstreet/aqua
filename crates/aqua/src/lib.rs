@@ -146,8 +146,8 @@ pub mod state {
     pub use crate::Scope;
     pub use aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query};
     pub use aqua_reactive::{
-        Deps, EffectHandle, FlushReport, ReadSignal, Resource, ResourceState, Stored, Tracked,
-        WriteSignal,
+        Change, Deps, EffectHandle, FlushReport, ReadSignal, Resource, ResourceState, Stored,
+        Tracked, WriteSignal,
     };
 }
 

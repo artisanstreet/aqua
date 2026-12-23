@@ -27,6 +27,33 @@ pub struct SceneFragments {
     pub items: Vec<(aqua_core::NodeId, aqua_core::DisplayItem)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FullLayout {
+    FirstLayout,
+    ViewportChanged,
+    ScaleChanged,
+    CacheInvalidated,
+    BoundaryResized,
+    ChangeReachedRoot,
+    ChangeOutsideRoot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FullEmission {
+    NoCachedScene,
+    ViewportChanged,
+    ScaleChanged,
+    FontsChanged,
+    ScrollMoved,
+    CaretScrolled,
+    MostNodesChanged,
+    PrepaintCallbacks,
+    ChangeWithoutPaintMark,
+    NodeNotInScene,
+    FillWithoutSlot,
+    SpansOverlap,
+}
+
 #[derive(Default)]
 pub(crate) struct TextIndex {
     pub candidates: std::collections::HashSet<aqua_core::NodeId>,

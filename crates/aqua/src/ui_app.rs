@@ -604,10 +604,12 @@ impl Application for UiApp {
             window: window.id,
             presentation: now,
         }));
-        slot.runtime
-            .take_diagnostics()
-            .iter()
-            .for_each(|line| eprintln!("{line}"));
+        for report in slot.runtime.take_reports() {
+            eprintln!("{report}");
+        }
+        for diagnostic in slot.runtime.take_diagnostics() {
+            eprintln!("aqua: {diagnostic}");
+        }
         wake
     }
 

@@ -8,7 +8,9 @@ use web_time::Instant as WallInstant;
 
 use aqua_core::{Rect, Size};
 use aqua_graph::Extent;
-use aqua_protocol::{Feedback, FrameId, GpuBackend, GpuError, Instant, PresentHint, SurfaceId};
+use aqua_protocol::{
+    Feedback, FrameId, GpuBackend, GpuError, Instant, PresentHint, RenderDiagnostic, SurfaceId,
+};
 use aqua_runtime::RenderSide;
 use aqua_text::SharedRuns;
 use aqua_transport::{
@@ -88,6 +90,9 @@ pub trait FrameTarget {
     }
     fn wait_frame(&mut self);
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback>;
+    fn diagnostics(&mut self) -> Vec<RenderDiagnostic> {
+        Vec::new()
+    }
     fn invalidate(&mut self) {}
     fn startup_pending(&self) -> bool {
         false

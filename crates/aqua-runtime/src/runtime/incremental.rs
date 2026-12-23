@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use aqua_core::{DisplayItem, NodeId};
+use aqua_ui::incremental::FullEmission;
 use aqua_ui::tree::NodeKind;
 
 use super::Runtime;
@@ -15,6 +16,7 @@ impl Runtime {
     pub(super) fn index_fragments(&mut self) {
         self.fragments.slots.clear();
         self.fragments.spans.clear();
+        self.work.scene_entries_touched += self.frame.cached_scene.len();
         for (index, (key, _)) in self.frame.cached_scene.iter().enumerate() {
             self.fragments
                 .slots
@@ -42,23 +44,29 @@ impl Runtime {
         }
     }
 
-    pub(super) fn patch_dirty_scene(&mut self, version: (u64, u32, u32, u32, u64)) -> bool {
-        let Some(previous) = self.frame.cached_version else {
-            return false;
-        };
-        if previous.1 != version.1
-            || previous.2 != version.2
-            || previous.3 != version.3
-            || previous.4 != version.4
-            || self.frame.scroll_revision != self.tree.scroll_revision()
-        {
-            return false;
+    pub(super) fn patch_dirty_scene(
+        &mut self,
+        version: (u64, u32, u32, u32, u64),
+    ) -> Result<(), FullEmission> {
+        let previous = self
+            .frame
+            .cached_version
+            .ok_or(FullEmission::NoCachedScene)?;
+        if previous.1 != version.1 {
+            return Err(FullEmission::ScaleChanged);
         }
-        let Some(fragments) = self.tree.emit_dirty_fragments() else {
-            return false;
-        };
+        if previous.2 != version.2 || previous.3 != version.3 {
+            return Err(FullEmission::ViewportChanged);
+        }
+        if previous.4 != version.4 {
+            return Err(FullEmission::FontsChanged);
+        }
+        if self.frame.scroll_revision != self.tree.scroll_revision() {
+            return Err(FullEmission::ScrollMoved);
+        }
+        let fragments = self.tree.emit_dirty_fragments()?;
         if !self.apply_pending_fills() {
-            return false;
+            return Err(FullEmission::FillWithoutSlot);
         }
         for node in &fragments.nodes {
             if self
@@ -95,14 +103,15 @@ impl Runtime {
                 .iter()
                 .any(|(key, _)| !self.frame.scene_map.contains_key(key))
         {
-            let Some(root_nodes) = root_nodes else {
-                return false;
-            };
+            let root_nodes = root_nodes.ok_or(FullEmission::NodeNotInScene)?;
             let mut replacements = Vec::new();
             for ((root, _), nodes) in fragments.roots.iter().zip(&root_nodes) {
-                let Some(range) = self.fragments.spans.get(root).cloned() else {
-                    return false;
-                };
+                let range = self
+                    .fragments
+                    .spans
+                    .get(root)
+                    .cloned()
+                    .ok_or(FullEmission::NodeNotInScene)?;
                 let replacement: Vec<_> = items
                     .iter()
                     .filter(|(key, _)| nodes.contains(&key.node()))
@@ -113,7 +122,7 @@ impl Runtime {
             replacements.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
             for pair in replacements.windows(2) {
                 if pair[1].0.end > pair[0].0.start {
-                    return false;
+                    return Err(FullEmission::SpansOverlap);
                 }
             }
             for (range, replacement) in replacements {
@@ -131,6 +140,7 @@ impl Runtime {
                 }
                 self.frame.cached_scene.splice(range, replacement);
             }
+            self.work.scene_entries_touched += self.frame.cached_scene.len();
             let unwrapped = std::mem::take(&mut self.frame.cached_scene)
                 .into_iter()
                 .filter(|(key, _)| !key.wraps_motion())
@@ -154,7 +164,7 @@ impl Runtime {
                 self.tree
                     .trace_work(key.node(), aqua_ui::program::WorkStage::ScenePatched);
             }
-            return true;
+            return Ok(());
         }
         for (key, item) in &items {
             let Some(slot) = self.fragments.slots.get(&key.node()).and_then(|slots| {
@@ -163,7 +173,7 @@ impl Runtime {
                     .copied()
                     .find(|index| self.frame.cached_scene[*index].0 == *key)
             }) else {
-                return false;
+                return Err(FullEmission::NodeNotInScene);
             };
             self.frame.cached_scene[slot].1 = item.clone();
             self.frame
@@ -175,6 +185,7 @@ impl Runtime {
         self.work.frame.tree_scene_ops_emitted += items.len();
         self.work.frame.scene_items_reconciled += items.len();
         self.frame.cached_version = Some(version);
-        true
+        self.work.scene_entries_touched += items.len();
+        Ok(())
     }
 }

@@ -20,6 +20,7 @@ pub(super) struct FillState {
 impl Runtime {
     pub(super) fn rebuild_fill_slots(&mut self) {
         self.fills.slots.clear();
+        self.work.scene_entries_touched += self.frame.cached_scene.len();
         for (cached, (key, item)) in self.frame.cached_scene.iter().enumerate() {
             let SceneKey::Tree { node, op: 0 } = *key else {
                 continue;
@@ -128,6 +129,7 @@ impl Runtime {
             return;
         }
         for slot in self.fills.slots.iter().flatten() {
+            self.work.scene_entries_touched += 1;
             if let Some(item) = self.frame.scene.get(slot.scene) {
                 self.frame.cached_scene[slot.cached as usize].1 = item.clone();
             }

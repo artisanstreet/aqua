@@ -511,6 +511,7 @@ impl UiTree {
             let Some(rec) = self.nodes.get(id.raw()) else {
                 continue;
             };
+            self.count_work(|work| work.semantics_nodes += 1);
             let mut label = rec.semantics.label.clone();
             let mut value_text = rec.semantics.value_text.clone();
             if label.is_empty() {

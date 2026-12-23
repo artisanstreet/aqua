@@ -1,10 +1,12 @@
 use aqua_core::{Oklch, Point, Rect};
+use aqua_reactive::Origin;
 
 use super::typography::{layout_sugar, stylable};
 use super::{Element, ElementKind, NumberArg, Stylable, StyleArg, TypoChain};
 use crate::style::{Axis, LayoutStyle, Length, Paint, Style};
 
 pub struct Media {
+    origin: Origin,
     pub(super) style: LayoutStyle,
     pub(super) paint: Paint,
     pub(super) typo: TypoChain,
@@ -17,8 +19,10 @@ pub struct Media {
 }
 
 impl Media {
+    #[track_caller]
     pub fn builder() -> Self {
         Self {
+            origin: Origin::here(),
             style: LayoutStyle::default(),
             paint: Paint::default(),
             typo: TypoChain::default(),
@@ -31,6 +35,7 @@ impl Media {
         }
     }
 
+    #[track_caller]
     pub fn new(image: impl Into<aqua_core::ImageRef>) -> Self {
         Self::builder().arg(image)
     }
@@ -81,6 +86,7 @@ impl Media {
     pub fn build(mut self) -> Element {
         let children = std::mem::take(&mut self.children);
         Element {
+            origin: self.origin,
             kind: ElementKind::Media(std::boxed::Box::new(self)),
             key: None,
             role: None,

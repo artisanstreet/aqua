@@ -20,7 +20,8 @@ use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::NativeSurface;
 use aqua_protocol::{
     Feedback, FrameId, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError,
-    PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfaceTarget, UploadBatch, WindowId,
+    PresentHint, PresentTimes, RecoveryReport, RenderDiagnostic, SurfaceId, SurfaceTarget,
+    UploadBatch, WindowId,
 };
 use aqua_runtime::RenderSide;
 use aqua_text::{SharedFonts, SharedRuns};
@@ -1170,6 +1171,10 @@ impl FrameTarget for WindowTarget {
 
     fn wait_frame(&mut self) {
         self.frames.wait_frame();
+    }
+
+    fn diagnostics(&mut self) -> Vec<RenderDiagnostic> {
+        self.frames.diagnostics()
     }
 
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {

@@ -312,8 +312,9 @@ pub mod prelude {
         WindowEvent, WindowMaterial, WindowOptions, WindowRequest,
     };
     pub use aqua_protocol::{Instant, RuntimeInput, RuntimeOutput};
-    pub use aqua_reactive::{FlushReport, Runtime as ReactiveRuntime};
-    pub use aqua_runtime::Scheduler;
+    pub use aqua_protocol::{LayerItem, RenderDiagnostic, RenderDiagnosticKind, VectorFeature};
+    pub use aqua_reactive::{FlushReport, GraphDiagnostic, Runtime as ReactiveRuntime, WriteSite};
+    pub use aqua_runtime::{Diagnostic, FrameCause, LocatedRender, Scheduler, Work};
     pub use aqua_scene::Scene;
     pub use aqua_shell::notifications::{
         AppIdentity, Notification, NotificationAction, NotificationError, NotificationResponse,
@@ -340,6 +341,7 @@ pub mod prelude {
         TextEdit,
     };
     pub use aqua_ui::popup::{PopupFocus, PopupOptions};
+    pub use aqua_ui::{CauseKind, UiDiagnostic};
 }
 
 host_export!(images::{

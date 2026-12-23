@@ -19,10 +19,11 @@ use aqua_protocol::{
     AquaWindowId, FrameReason, ObservedWindowState, WindowError, WindowEvent, WindowOptions,
     WindowRequest,
 };
-use aqua_reactive::{FlushReport, Runtime as ReactiveRuntime};
-use aqua_runtime::{emit_scene_diff, Scheduler};
+use aqua_reactive::Runtime as ReactiveRuntime;
+use aqua_runtime::{emit_scene_diff, FrameCause, Scheduler};
 use aqua_scene::Scene;
 use aqua_shell::services::{Clipboard, ClipboardBackend};
+use aqua_ui::CauseKind;
 
 use crate::config::AquaConfig;
 use crate::inbox::{AquaUserEvent, Inbox};
@@ -205,7 +206,7 @@ pub struct AppCtx<'a> {
     scheduler: &'a mut Scheduler,
     quit_requested: &'a mut bool,
     inbox: Inbox,
-    flushers: &'a mut HashMap<AquaWindowId, Box<dyn FnMut() -> FlushReport>>,
+    flushers: &'a mut HashMap<AquaWindowId, ReactiveRuntime>,
     windows: &'a HashMap<AquaWindowId, WindowRecord>,
     clipboard: &'a mut Box<dyn Clipboard>,
     window_requests: &'a mut VecDeque<WindowRequest>,
@@ -214,6 +215,12 @@ pub struct AppCtx<'a> {
     prefs: &'a OsPreferences,
     motion_preference: &'a mut MotionPreference,
     force_reduced_motion: bool,
+}
+
+fn causes_of(scheduler: &Scheduler, window: AquaWindowId) -> String {
+    let causes = scheduler.drawn_causes(window);
+    let named: Vec<String> = causes.iter().map(ToString::to_string).collect();
+    named.join(", ")
 }
 
 impl AppCtx<'_> {
@@ -340,7 +347,11 @@ impl AppCtx<'_> {
     }
 
     pub fn capture_keyboard(&self, id: AquaWindowId, capture: aqua_core::KeyboardCapture) {
-        if let Some(native) = self.windows.get(&id).and_then(|record| record.native.as_ref()) {
+        if let Some(native) = self
+            .windows
+            .get(&id)
+            .and_then(|record| record.native.as_ref())
+        {
             native.capture_keyboard(capture);
         }
     }
@@ -351,9 +362,7 @@ impl AppCtx<'_> {
 
     pub fn bind_reactive(&mut self, window: AquaWindowId, rt: &ReactiveRuntime) {
         rt.set_auto_flush(false);
-        let flusher = rt.clone();
-        self.flushers
-            .insert(window, Box::new(move || flusher.flush()));
+        self.flushers.insert(window, rt.clone());
         let inbox = self.inbox.clone();
         rt.set_wake_callback(move || {
             inbox.post(AquaUserEvent::ReactiveWake(window));
@@ -724,7 +733,7 @@ pub struct Aqua {
     pub(crate) inbox: Inbox,
     inbox_scratch: Vec<AquaUserEvent>,
     window_scratch: Vec<AquaWindowId>,
-    pub(crate) flushers: HashMap<AquaWindowId, Box<dyn FnMut() -> FlushReport>>,
+    pub(crate) flushers: HashMap<AquaWindowId, ReactiveRuntime>,
     fonts: aqua_text::SharedFonts,
     runs: aqua_text::SharedRuns,
     pub(crate) prefs: OsPreferences,
@@ -1969,13 +1978,21 @@ impl Aqua {
                 AquaUserEvent::Messages(id) => self.dispatch_wake(app, id),
                 AquaUserEvent::ReactiveWake(id) => {
                     let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Reactive);
-                    let ran = self
-                        .flushers
-                        .get_mut(&id)
-                        .map(|flusher| flusher().ran)
-                        .unwrap_or(0);
-                    if ran > 0 {
-                        self.scheduler.request_frame(id, FrameReason::INPUT);
+                    let Some(reactive) = self.flushers.get(&id) else {
+                        continue;
+                    };
+                    if reactive.flush().ran > 0 {
+                        match reactive.last_write() {
+                            Some(write) => self.scheduler.request_frame_for(
+                                id,
+                                FrameCause {
+                                    reason: FrameReason::INPUT,
+                                    kind: CauseKind::Signal(write),
+                                    at: Some(write.at),
+                                },
+                            ),
+                            None => self.scheduler.request_frame(id, FrameReason::INPUT),
+                        }
                     }
                 }
                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -2192,7 +2209,8 @@ impl Aqua {
         self.scheduler.mark_produced(&ids, now);
         for (id, reasons) in ready {
             if self.frame_stats.is_some() {
-                eprintln!("aqua-reason: {reasons:?}");
+                let causes = causes_of(&self.scheduler, id);
+                eprintln!("aqua-reason: {reasons:?} because of {causes}");
             }
             let slot = self
                 .windows
@@ -2206,6 +2224,7 @@ impl Aqua {
                 None => crate::profile::begin_frame(),
             }
             crate::profile::note(|| format!("rebuild_reason={reasons:?}"));
+            crate::profile::note(|| format!("rebuild_causes={}", causes_of(&self.scheduler, id)));
             if reasons.intersects(FrameReason::ANIMATION | FrameReason::QUAD_PULSE) {
                 zone!("aqua.on_animation_frame");
                 self.with_ctx(|ctx| app.on_animation_frame(ctx, id, now));
@@ -2245,9 +2264,9 @@ impl Aqua {
             self.note_missed_access(app, id);
             return;
         }
-        if let Some(flusher) = self.flushers.get_mut(&id) {
+        if let Some(reactive) = self.flushers.get(&id) {
             let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Reactive);
-            let _report = flusher();
+            reactive.flush();
         }
         let Some(observed) = self.windows.get(&id).map(|r| r.observed.clone()) else {
             return;

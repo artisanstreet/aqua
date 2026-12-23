@@ -13,4 +13,4 @@ pub use runtime::{
     LocatedRender, NativeTextService, PopupError, PopupFocus, PopupOptions, Runtime, RuntimeError,
     TextFrontier, Work,
 };
-pub use scheduler::{FrameStats, Scheduler};
+pub use scheduler::{FrameCause, FrameStats, Scheduler};

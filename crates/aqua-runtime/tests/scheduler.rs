@@ -1,5 +1,7 @@
 use aqua_protocol::{FrameReason, Instant, WindowId};
-use aqua_runtime::Scheduler;
+use aqua_reactive::WriteSite;
+use aqua_runtime::{FrameCause, Scheduler};
+use aqua_ui::CauseKind;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -120,4 +122,37 @@ fn removing_a_window_clears_its_resize_gate() {
     scheduler.remove_window(window);
     scheduler.request_frame(window, FrameReason::RESIZE);
     assert_eq!(scheduler.ready_windows(now).len(), 1);
+}
+
+#[test]
+fn a_drawn_frame_names_every_distinct_cause_once() {
+    let window = WindowId::new(1).unwrap();
+    let now = Instant::ZERO;
+    let mut scheduler = Scheduler::new();
+    let requested = line!() + 2;
+    for _ in 0..3 {
+        scheduler.request_frame(window, FrameReason::INPUT);
+    }
+    let write = WriteSite::here::<u32>();
+    scheduler.request_frame_for(
+        window,
+        FrameCause {
+            reason: FrameReason::INPUT,
+            kind: CauseKind::Signal(write),
+            at: Some(write.at),
+        },
+    );
+    assert!(scheduler.drawn_causes(window).is_empty());
+    scheduler.mark_produced(&[window], now);
+    let causes = scheduler.drawn_causes(window);
+    assert_eq!(causes.len(), 2);
+    assert_eq!(causes[0].kind, CauseKind::Input);
+    assert_eq!(causes[0].at.unwrap().line(), requested);
+    assert_eq!(causes[1].kind, CauseKind::Signal(write));
+
+    scheduler.request_animation_deadline(window, now + Duration::from_millis(40));
+    scheduler.mark_produced(&[window], now + Duration::from_millis(40));
+    let causes = scheduler.drawn_causes(window);
+    assert_eq!(causes.len(), 1);
+    assert_eq!(causes[0].kind, CauseKind::Timer);
 }

@@ -9,11 +9,12 @@ use aqua_media::decode::animation::{decode_animation, stored::Animation, Animati
 
 static NEXT_IMAGE_INDEX: AtomicU32 = AtomicU32::new(0x8000_0000);
 
-mod application;
+mod host;
 mod monochrome;
 mod playback;
+mod residency;
 mod spill;
-pub use application::ManagedUiApp;
+pub use host::ManagedUiApp;
 use aqua_media::decode::animation::stream::Preview;
 use aqua_media::decode::Detail;
 pub use aqua_media::decode::{DecodedImage, MediaError};

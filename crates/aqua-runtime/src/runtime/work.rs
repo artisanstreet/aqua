@@ -22,6 +22,8 @@ pub struct FrameWork {
     pub layout_nodes_measured: usize,
     pub layout_nodes_committed: usize,
     pub layout_nodes_visited: usize,
+    pub selection_order_updates: usize,
+    pub selection_paints: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -53,10 +55,12 @@ impl FrameWorkWindow {
         total.layout_nodes_measured += work.layout_nodes_measured;
         total.layout_nodes_committed += work.layout_nodes_committed;
         total.layout_nodes_visited += work.layout_nodes_visited;
+        total.selection_order_updates += work.selection_order_updates;
+        total.selection_paints += work.selection_paints;
         let total = *total;
         (now - self.started >= 1.0).then(|| {
             let line = format!(
-                "aqua-work: builds={} scene_reused={} nodes_visited={} max_visited={} layouts={} measured={} committed={} layout_visited={} text_checked={} shaped={} src_bytes={} ops_emitted={} reconciled={}",
+                "aqua-work: builds={} scene_reused={} nodes_visited={} max_visited={} layouts={} measured={} committed={} layout_visited={} text_checked={} shaped={} src_bytes={} ops_emitted={} reconciled={} selection_orders={} selection_paints={}",
                 self.builds,
                 self.reused,
                 total.tree_nodes_visited,
@@ -70,6 +74,8 @@ impl FrameWorkWindow {
                 total.text_source_bytes,
                 total.tree_scene_ops_emitted,
                 total.scene_items_reconciled,
+                total.selection_order_updates,
+                total.selection_paints,
             );
             *self = Self::default();
             line
@@ -218,6 +224,9 @@ impl Runtime {
     pub(super) fn finish_work(&mut self, start: WorkStart) {
         self.work.frame.tree_nodes_visited = self.tree.take_visited();
         self.work.frame.layout_nodes_visited = self.tree.take_layout_visited();
+        let selection = self.interaction.take_work();
+        self.work.frame.selection_order_updates = selection.order_updates;
+        self.work.frame.selection_paints = selection.paints;
         self.report_work();
         let tree = self.tree.take_work();
         let frame = self.work.frame;

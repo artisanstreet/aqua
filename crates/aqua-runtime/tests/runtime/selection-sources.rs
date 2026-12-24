@@ -7,13 +7,18 @@ use aqua_core::{
 use aqua_runtime::{Runtime, RuntimeError};
 use aqua_text::{
     document::{
-        CopySubstitution, SelectionDocumentId, SelectionSource, SelectionSourceId, SourceSlice,
+        CopySubstitution, SelectionDocumentId, SelectionSource, SelectionSourceId, SourcePosition,
+        SourceSelection, SourceSlice,
     },
-    SharedFonts, SharedRuns,
+    Selection, SharedFonts, SharedRuns,
 };
 use aqua_ui::{
-    element::ui::Text,
-    style::{px, Style},
+    element::{
+        ui::{Container, Text},
+        Element,
+    },
+    style::{px, Axis, Style},
+    tree::NodeKind,
 };
 
 #[test]
@@ -251,4 +256,310 @@ fn shared_batches_retry_atomically_and_reregister_after_removal() {
     app.build_frame().unwrap();
     assert!(app.unregister_selection_source_in(SelectionDocumentId(21), SelectionSourceId(1)));
     app.release_selection_batch_owner(SelectionDocumentId(22), second_owner);
+}
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % bound
+    }
+}
+
+fn two_line_source(id: u64) -> SelectionSource {
+    SelectionSource {
+        id: SelectionSourceId(id),
+        order: vec![id % 3, id],
+        text: Arc::from(format!("upper {id:02} lower {id:02}")),
+        separator: Arc::from("\n"),
+        copies: Vec::new(),
+    }
+}
+
+fn split_source_leaves(document: SelectionDocumentId, id: u64) -> [Element; 2] {
+    let source = two_line_source(id);
+    [0..9, 9..17].map(|range| {
+        Text::builder()
+            .arg(&source.text[range.clone()])
+            .selection_source_in(
+                document,
+                SourceSlice {
+                    source: source.id,
+                    range,
+                },
+            )
+            .style(Style::new().width(px(300.0)).height(px(20.0)))
+            .build()
+    })
+}
+
+fn two_document_page(sources: u64) -> Runtime {
+    let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    let documents = [SelectionDocumentId(1), SelectionDocumentId(2)];
+    for document in documents {
+        app.register_selection_sources_in(document, (0..sources).map(two_line_source))
+            .unwrap();
+    }
+    app.mount(move |_| {
+        Container::new()
+            .style(Style::new().axis(Axis::Row))
+            .children(documents.map(|document| {
+                Container::new()
+                    .style(Style::new().axis(Axis::Column))
+                    .children((0..sources).flat_map(|id| split_source_leaves(document, id)))
+                    .build()
+            }))
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(600.0, sources as f32 * 40.0, 1.0);
+    app.build_frame().unwrap();
+    app
+}
+
+fn drag(app: &mut Runtime, from: Point, to: Point, time: f64) {
+    let pointer = |position, buttons| PointerEvent {
+        contact: 0,
+        kind: PointerKind::Mouse,
+        position,
+        buttons,
+        detail: PointerDetail::NOT_REPORTED,
+    };
+    app.advance_clock(time);
+    app.handle_input(&InputEvent::PointerDown(
+        pointer(from, 1),
+        PointerButton::Primary,
+    ));
+    app.handle_input(&InputEvent::PointerMove(pointer(to, 1)));
+    app.handle_input(&InputEvent::PointerUp(
+        pointer(to, 0),
+        PointerButton::Primary,
+    ));
+}
+
+fn painted(app: &Runtime) -> Vec<Option<Selection>> {
+    app.tree()
+        .traverse()
+        .into_iter()
+        .filter_map(|node| match &app.tree().get(node).unwrap().kind {
+            NodeKind::Text(text) => Some(text.selection),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_same_selection(left: &Runtime, right: &Runtime) {
+    assert_eq!(left.source_selection(), right.source_selection());
+    assert_eq!(left.selected_text(), right.selected_text());
+    assert_eq!(painted(left), painted(right));
+}
+
+#[test]
+fn releasing_sources_together_paints_and_copies_like_releasing_them_one_at_a_time() {
+    const SOURCES: usize = 12;
+    let mut random = Lcg(5);
+    let mut together = two_document_page(SOURCES as u64);
+    let mut separate = two_document_page(SOURCES as u64);
+    let (mut lost, mut kept) = (0, 0);
+    for round in 1..120 {
+        let column = random.below(2);
+        let document = SelectionDocumentId(1 + column as u64);
+        let mut point = || {
+            Point::new(
+                column as f32 * 300.0 + random.below(80) as f32,
+                random.below(SOURCES * 40) as f32,
+            )
+        };
+        let (from, to) = (point(), point());
+        for app in [&mut together, &mut separate] {
+            drag(app, from, to, f64::from(round) * 2.0);
+        }
+        assert_same_selection(&together, &separate);
+        let selected_before = together.source_selection().is_some();
+
+        let released: Vec<_> = (0..random.below(6))
+            .map(|_| SelectionSourceId(random.below(SOURCES + 2) as u64))
+            .collect();
+        let removed = released
+            .iter()
+            .filter(|id| separate.unregister_selection_source_in(document, **id))
+            .count();
+        assert_eq!(
+            together.unregister_selection_sources_in(document, released.iter().copied()),
+            removed
+        );
+        assert_same_selection(&together, &separate);
+        if selected_before {
+            match together.source_selection() {
+                Some(_) => kept += 1,
+                None => lost += 1,
+            }
+        }
+        for app in [&mut together, &mut separate] {
+            app.build_frame().unwrap();
+        }
+        assert_same_selection(&together, &separate);
+        for app in [&mut together, &mut separate] {
+            app.register_selection_sources_in(
+                document,
+                released
+                    .iter()
+                    .filter(|id| id.0 < SOURCES as u64)
+                    .map(|id| two_line_source(id.0)),
+            )
+            .unwrap();
+            app.build_frame().unwrap();
+        }
+        assert_same_selection(&together, &separate);
+    }
+    assert!(lost > 10 && kept > 10, "lost {lost}, kept {kept}");
+}
+
+#[test]
+fn releasing_many_sources_orders_and_paints_as_often_as_releasing_one() {
+    let work_of_releasing = |count: u64| {
+        let mut app = two_document_page(200);
+        app.build_frame().unwrap();
+        let document = SelectionDocumentId(1);
+        let released = (0..count).map(SelectionSourceId);
+        assert_eq!(
+            app.unregister_selection_sources_in(document, released),
+            count as usize
+        );
+        app.build_frame().unwrap();
+        let work = app.frame_work();
+        (work.selection_order_updates, work.selection_paints)
+    };
+    let one = work_of_releasing(1);
+    assert_eq!(one.0, 1);
+    assert_eq!(work_of_releasing(150), one);
+    assert_eq!(work_of_releasing(200), one);
+}
+
+#[test]
+fn source_selection_reports_its_ends_in_reading_order_only_while_it_is_what_copy_uses() {
+    let mut app = two_document_page(4);
+    assert_eq!(app.source_selection(), None);
+    let (first, last) = (Point::new(0.0, 10.0), Point::new(290.0, 110.0));
+    let expected = SourceSelection {
+        document: SelectionDocumentId(1),
+        start: SourcePosition {
+            source: SelectionSourceId(0),
+            offset: 0,
+        },
+        end: SourcePosition {
+            source: SelectionSourceId(2),
+            offset: 17,
+        },
+    };
+    drag(&mut app, first, last, 1.0);
+    let selected = app.selected_text();
+    assert_eq!(app.source_selection(), Some(expected));
+    drag(&mut app, last, first, 3.0);
+    assert_eq!(app.selected_text(), selected);
+    assert_eq!(app.source_selection(), Some(expected));
+    app.unregister_selection_sources_in(SelectionDocumentId(1), [SelectionSourceId(2)]);
+    assert_eq!(app.source_selection(), None);
+}
+
+#[test]
+fn rows_mounted_in_one_frame_order_their_sources_once_and_remounted_rows_not_at_all() {
+    use aqua_ui::collection::{List, PreparedCollectionRow};
+
+    let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        List::new()
+            .items(0..1000u64)
+            .key(|index| *index)
+            .try_row(|index| {
+                Ok(PreparedCollectionRow {
+                    element: Text::builder()
+                        .arg(format!("row {index}"))
+                        .style(Style::new().height(px(20.0)))
+                        .build(),
+                    selection_sources: vec![(SelectionDocumentId(1), two_line_source(*index))],
+                })
+            })
+            .virtualize()
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(200.0, 400.0, 1.0);
+    app.build_frame().unwrap();
+    let root = app.tree().root().unwrap();
+    let mut updates_at = |offset: f32| {
+        assert!(app.tree_mut().scroll_to(root, Point::new(0.0, offset)));
+        app.build_frame().unwrap();
+        app.frame_work().selection_order_updates
+    };
+    assert_eq!(updates_at(10000.0), 1);
+    assert_eq!(updates_at(0.0), 0);
+}
+
+#[test]
+fn a_batch_released_in_bulk_registers_again_and_its_sources_can_change_owner() {
+    use aqua_ui::collection::{
+        BatchedCollectionRow, List, SelectionBatchOwner, SelectionSourceBatch,
+    };
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    let document = SelectionDocumentId(31);
+    let batch = |owner, revision, ids: std::ops::Range<u64>| {
+        Arc::new(SelectionSourceBatch::new(
+            document,
+            owner,
+            revision,
+            ids.map(two_line_source).collect(),
+        ))
+    };
+    let (first, second) = (SelectionBatchOwner::new(), SelectionBatchOwner::new());
+    let batches = Rc::new(RefCell::new(vec![batch(first, 1, 0..20)]));
+    let row_batches = Rc::clone(&batches);
+    let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(move |_| {
+        List::new()
+            .items(0..4000usize)
+            .key(|index| *index)
+            .try_batched_row(move |index| {
+                Ok(BatchedCollectionRow {
+                    element: Text::builder().arg(format!("row-{index}")).build(),
+                    batches: row_batches.borrow().clone(),
+                })
+            })
+            .virtualize()
+            .build()
+    })
+    .unwrap();
+    app.set_viewport(200.0, 100.0, 1.0);
+    app.build_frame().unwrap();
+    let root = app.tree().root().unwrap();
+    let mut offset = 0.0;
+    let mut mount_rows = |app: &mut Runtime| {
+        offset += 5000.0;
+        assert!(app.tree_mut().scroll_to(root, Point::new(0.0, offset)));
+        app.build_frame().is_ok()
+    };
+    let release = |app: &mut Runtime, ids: std::ops::Range<u64>| {
+        app.unregister_selection_sources_in(document, ids.map(SelectionSourceId))
+    };
+
+    assert_eq!(release(&mut app, 0..15), 15);
+    assert!(mount_rows(&mut app));
+    assert_eq!(release(&mut app, 0..15), 15);
+    assert!(mount_rows(&mut app));
+
+    *batches.borrow_mut() = vec![batch(second, 1, 10..30)];
+    assert!(!mount_rows(&mut app));
+    *batches.borrow_mut() = vec![batch(first, 2, 0..10), batch(second, 1, 10..30)];
+    assert!(mount_rows(&mut app));
+    *batches.borrow_mut() = vec![batch(first, 3, 5..15)];
+    assert!(!mount_rows(&mut app));
+    app.release_selection_batch_owner(document, second);
+    assert!(mount_rows(&mut app));
+    assert_eq!(release(&mut app, 0..30), 30);
 }

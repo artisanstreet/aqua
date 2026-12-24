@@ -326,8 +326,9 @@ pub mod prelude {
     #[cfg(windows)]
     pub use aqua_shell_win32::notifications::NotificationCenter;
     pub use aqua_text::document::{
-        CopySubstitution, SelectionBinding, SelectionDocument, SelectionDocumentId,
-        SelectionSource, SelectionSourceError, SelectionSourceId, SourcePosition, SourceSlice,
+        CheckedSources, CopySubstitution, SelectionBinding, SelectionDocument, SelectionDocumentId,
+        SelectionSource, SelectionSourceError, SelectionSourceId, SourcePosition, SourceSelection,
+        SourceSlice,
     };
     pub use aqua_text::{
         FontFamily, FontSlant, FontStretch, FontWeight, InlineCellError, Selection, SharedFonts,

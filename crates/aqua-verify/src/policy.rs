@@ -266,6 +266,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
         &[
             "PopupPlacement",
             "fallback",
+            "hardware_keys",
             "icon",
             "input",
             "notifications",
@@ -461,6 +462,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "picker",
             "prefs",
             "pressure",
+            "push",
             "regions",
             "services",
             "timing",

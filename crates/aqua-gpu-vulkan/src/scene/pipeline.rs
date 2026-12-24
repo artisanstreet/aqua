@@ -29,10 +29,11 @@ pub enum Kind {
     ColorMatrix,
     Solid,
     Srgba,
+    OpaqueAlpha,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 14] = [
+    pub const ALL: [Kind; 15] = [
         Kind::Quad,
         Kind::Shadow,
         Kind::GlyphSubpixel,
@@ -47,6 +48,7 @@ impl Kind {
         Kind::ColorMatrix,
         Kind::Solid,
         Kind::Srgba,
+        Kind::OpaqueAlpha,
     ];
 }
 
@@ -63,6 +65,7 @@ pub(super) enum Layout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Blending {
     Opaque,
+    AlphaOnly,
     Over,
     Dual,
 }
@@ -89,6 +92,10 @@ fn shaders(kind: Kind) -> Shaders {
         blend,
     };
     match kind {
+        Kind::OpaqueAlpha => Shaders {
+            blend: Blending::AlphaOnly,
+            ..instanced("vs_srgba", "ps_solid", Layout::Srgba)
+        },
         Kind::Srgba => instanced("vs_srgba", "ps_solid", Layout::Srgba),
         Kind::Solid => instanced("vs_solid", "ps_solid", Layout::Solid),
         Kind::Quad => instanced("vs_quad", "ps_quad", floats(10, QUAD_STRIDE)),
@@ -173,20 +180,23 @@ fn blend_attachment(blending: Blending) -> vk::PipelineColorBlendAttachmentState
             vk::BlendFactor::ONE_MINUS_SRC1_COLOR,
             vk::BlendFactor::ONE_MINUS_SRC1_ALPHA,
         ),
-        Blending::Opaque | Blending::Over => (
+        Blending::Opaque | Blending::Over | Blending::AlphaOnly => (
             vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
             vk::BlendFactor::ONE_MINUS_SRC_ALPHA,
         ),
     };
     vk::PipelineColorBlendAttachmentState {
-        blend_enable: (blending != Blending::Opaque).into(),
+        blend_enable: matches!(blending, Blending::Over | Blending::Dual).into(),
         src_color_blend_factor: vk::BlendFactor::ONE,
         dst_color_blend_factor: destination,
         color_blend_op: vk::BlendOp::ADD,
         src_alpha_blend_factor: vk::BlendFactor::ONE,
         dst_alpha_blend_factor: destination_alpha,
         alpha_blend_op: vk::BlendOp::ADD,
-        color_write_mask: vk::ColorComponentFlags::RGBA,
+        color_write_mask: match blending {
+            Blending::AlphaOnly => vk::ColorComponentFlags::A,
+            Blending::Over | Blending::Dual | Blending::Opaque => vk::ColorComponentFlags::RGBA,
+        },
     }
 }
 
@@ -325,7 +335,7 @@ pub struct PipelineStats {
     pub late: u32,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Usage {
     used: bool,
     first_frame: bool,
@@ -343,6 +353,8 @@ pub struct Pipelines {
     startup_open: bool,
     late: Vec<Kind>,
     hint: Option<BTreeSet<String>>,
+    library_loaded: bool,
+    revision: u64,
     custom: Custom,
 }
 
@@ -382,8 +394,31 @@ impl Pipelines {
             startup_open: true,
             late: Vec::new(),
             hint: hint.filter(|names| names.iter().all(|name| is_own_label(name))),
+            library_loaded: !initial.is_empty(),
+            revision: 0,
             custom: Custom::new(device, compiler),
         })
+    }
+
+    fn remembered(&self, kind: Kind, first_frame: bool) -> bool {
+        self.hint.as_ref().is_some_and(|hint| {
+            hint.contains(&first_frame_label(kind)) || (!first_frame && hint.contains(&label(kind)))
+        })
+    }
+
+    fn note_use(&mut self, kind: Kind) {
+        let known = self.usage.get(&kind).copied().unwrap_or_default();
+        let noted = Usage {
+            used: true,
+            first_frame: known.first_frame || self.startup_open,
+        };
+        if known == noted {
+            return;
+        }
+        self.usage.insert(kind, noted);
+        if !self.remembered(kind, noted.first_frame) {
+            self.revision += 1;
+        }
     }
 
     fn module(&mut self, name: &'static str) -> Result<vk::ShaderModule, Error> {
@@ -438,14 +473,12 @@ impl Pipelines {
                     self.stats.late += 1;
                     self.late.push(kind);
                 }
+                self.revision += 1;
                 self.built.insert((kind, format.as_raw()), pipeline);
                 pipeline
             }
         };
-        let startup_open = self.startup_open;
-        let usage = self.usage.entry(kind).or_default();
-        usage.used = true;
-        usage.first_frame |= startup_open;
+        self.note_use(kind);
         Ok(pipeline)
     }
 
@@ -462,6 +495,7 @@ impl Pipelines {
             layouts.compute(),
         )?;
         self.stats.compiled += 1;
+        self.revision += 1;
         self.compute = Some(pipeline);
         Ok(pipeline)
     }
@@ -476,7 +510,10 @@ impl Pipelines {
         format: vk::Format,
         layouts: &Layouts,
     ) -> Result<vk::Pipeline, Error> {
-        self.custom.graphics(self.cache, spec, format, layouts)
+        let before = self.custom.built();
+        let pipeline = self.custom.graphics(self.cache, spec, format, layouts)?;
+        self.revision += (self.custom.built() - before) as u64;
+        Ok(pipeline)
     }
 
     pub fn register_compute(
@@ -493,7 +530,10 @@ impl Pipelines {
         id: CustomShaderId,
         layouts: &Layouts,
     ) -> Result<Option<vk::Pipeline>, Error> {
-        self.custom.registered(self.cache, id, layouts)
+        let before = self.custom.built();
+        let pipeline = self.custom.registered(self.cache, id, layouts)?;
+        self.revision += (self.custom.built() - before) as u64;
+        Ok(pipeline)
     }
 
     pub fn warm(&mut self, format: vk::Format, layouts: &Layouts) -> Result<(), Error> {
@@ -510,6 +550,9 @@ impl Pipelines {
         for kind in wanted {
             let pipeline = self.build(kind, format, layouts)?;
             self.built.insert((kind, format.as_raw()), pipeline);
+            if !self.library_loaded {
+                self.revision += 1;
+            }
         }
         self.warmed = true;
         Ok(())
@@ -550,6 +593,10 @@ impl Pipelines {
                 false => name,
             })
             .collect()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn serialize(&self) -> Result<Vec<u8>, Error> {

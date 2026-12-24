@@ -359,6 +359,92 @@ fn curve_paints_match_raster_gradients_through_transforms_and_alpha() {
 }
 
 #[test]
+fn a_large_outline_skips_the_empty_interior_without_changing_the_edges() {
+    use std::cell::Cell;
+
+    use aqua_core::vector::{LineJoin, Stroke};
+    use aqua_graph::slug::{coverage, pack_glyph};
+    use aqua_media::vector::curve_outline;
+
+    let mut stroke = Stroke::new(Brush::Solid(Oklch::WHITE), 1.25);
+    stroke.join = LineJoin::Round;
+    let path = PaintedPath::stroke(rectangle(5.5, 2.75, 245.0, 180.0), stroke);
+    let outline = curve_outline(&path, 256.0).unwrap().unwrap();
+    let base = 731;
+    let packed = pack_glyph(&outline, base);
+    let reads = Cell::new(0);
+    let fetch = |index: u32| {
+        reads.set(reads.get() + 1);
+        packed[(index - base) as usize]
+    };
+    let mut interior_reads = 0;
+    let mut interior_pixels = 0;
+    for y in 0..192 {
+        for x in 0..256 {
+            let em = [(x as f32 + 0.5) / 256.0, (y as f32 + 0.5) / 256.0];
+            reads.set(0);
+            let actual = coverage(fetch, base, em, 256.0);
+            assert_eq!(actual, outline.coverage(em[0], em[1], 256.0), "{x}, {y}");
+            if (9..247).contains(&x) && (7..179).contains(&y) {
+                interior_reads += reads.get();
+                interior_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        interior_reads <= 3 * interior_pixels,
+        "{interior_reads} texture reads for {interior_pixels} empty pixels"
+    );
+}
+
+#[test]
+fn nested_paths_keep_their_winding_and_curves_that_cross_the_hole() {
+    use aqua_graph::slug::{coverage, pack_glyph};
+    use aqua_media::vector::curve_outline;
+
+    let mut ring = rectangle(1.0, 1.0, 126.0, 94.0);
+    ring.extend(rectangle(6.0, 5.0, 115.0, 84.0));
+    let mut crossed = ring.clone();
+    crossed.extend([
+        PathCommand::Move(Point::new(3.0, 10.0)),
+        PathCommand::Quadratic {
+            control: Point::new(65.0, 78.0),
+            to: Point::new(125.0, 24.0),
+        },
+        PathCommand::Line(Point::new(125.0, 32.0)),
+        PathCommand::Quadratic {
+            control: Point::new(65.0, 86.0),
+            to: Point::new(3.0, 18.0),
+        },
+        PathCommand::Close,
+    ]);
+    for (commands, rule, center) in [
+        (ring.clone(), FillRule::EvenOdd, 0.0),
+        (ring, FillRule::NonZero, 1.0),
+        (crossed, FillRule::EvenOdd, 1.0),
+    ] {
+        let mut path = PaintedPath::fill(commands, Brush::Solid(Oklch::WHITE));
+        path.fill_rule = rule;
+        let curve = curve_outline(&path, 128.0).unwrap().unwrap();
+        let packed = pack_glyph(&curve, 0);
+        let sample = |em, scale| coverage(|i| packed[i as usize], 0, em, scale);
+        assert_eq!(sample([0.5, 0.375], 128.0), center);
+        for scale in [24.0, 128.0, 192.0] {
+            for y in 0..96 {
+                for x in 0..128 {
+                    let em = [(x as f32 + 0.25) / 128.0, (y as f32 + 0.75) / 128.0];
+                    assert_eq!(
+                        sample(em, scale),
+                        curve.coverage(em[0], em[1], scale),
+                        "{rule:?} at {x}, {y} and {scale} pixels per em"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn even_odd_curves_preserve_nested_holes_and_islands() {
     use aqua_graph::slug::{coverage, pack_glyph};
     use aqua_media::vector::curve_outline;

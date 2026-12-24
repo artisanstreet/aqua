@@ -7,31 +7,34 @@ use std::time::{Duration, Instant};
 
 use std::cell::{Cell, RefCell};
 
-use aqua_a11y_uia::{Connection, UiaAdapter, UiaRouter};
+use aqua_a11y_uia::{
+    A11yBridge, BridgeActionHandler, BridgeActivationHandler, Connection, UiaAdapter, UiaRouter,
+};
 use aqua_core::NumericRangeSemantics;
 use aqua_core::{NodeId, RawId, Rect, Role, SemanticNode};
 use aqua_protocol::{
-    A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yText, A11yTextRun,
+    A11yAction, A11yActionData, A11yActionRequest, A11yNode, A11yRunContent, A11yText, A11yTextRun,
     AccessTreeUpdate,
 };
-use windows::core::w;
+use windows::core::{w, Interface, BSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
-    IUIAutomationRangeValuePattern, IUIAutomationTextPattern, IUIAutomationTextRange,
-    IUIAutomationTogglePattern, IUIAutomationValuePattern, TextPatternRangeEndpoint_End,
-    TextPatternRangeEndpoint_Start, TextUnit_Character, ToggleState_Off, ToggleState_On,
-    TreeScope_Descendants, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_InvokePatternId,
-    UIA_RangeValuePatternId, UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId,
-    UIA_ValuePatternId,
+    CUIAutomation8, IRawElementProviderSimple, IUIAutomation, IUIAutomationElement,
+    IUIAutomationInvokePattern, IUIAutomationRangeValuePattern, IUIAutomationTextPattern,
+    IUIAutomationTextRange, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    ToggleState_Off, ToggleState_On, TreeScope_Descendants, UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_InvokePatternId, UIA_LevelPropertyId, UIA_RangeValuePatternId,
+    UIA_TextControlTypeId, UIA_TextPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+    UiaRootObjectId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_WNDPROC, MSG, SW_SHOWNA, WINDOW_EX_STYLE,
-    WM_APP, WNDPROC, WS_POPUP,
+    SendMessageTimeoutW, SetWindowLongPtrW, ShowWindow, TranslateMessage, GWLP_WNDPROC, MSG,
+    SMTO_ABORTIFHUNG, SW_SHOWNA, WINDOW_EX_STYLE, WM_APP, WM_GETOBJECT, WNDPROC, WS_POPUP,
 };
 
 thread_local! {
@@ -100,19 +103,22 @@ fn tree(version: usize) -> AccessTreeUpdate {
         links: vec![],
         selection: Some((0, 0)),
         runs: vec![A11yTextRun {
-            text: "héllo".into(),
-            byte_start: 0,
             bounds: Rect {
                 x: 10.0,
                 y: 130.0,
                 w: 100.0,
                 h: 24.0,
             },
-            word_starts: vec![0],
-            character_lengths: vec![1, 2, 1, 1, 1],
-            character_positions: vec![0.0, 10.0, 20.0, 30.0, 40.0],
-            character_widths: vec![10.0; 5],
-            rtl: false,
+            content: A11yRunContent {
+                text: "héllo".into(),
+                byte_start: 0,
+                word_starts: vec![0],
+                character_lengths: vec![1, 2, 1, 1, 1],
+                character_positions: vec![0.0, 10.0, 20.0, 30.0, 40.0],
+                character_widths: vec![10.0; 5],
+                rtl: false,
+            }
+            .into(),
         }],
     });
     let mut slider = item(5, Role::Slider, "Volume", vec![]);
@@ -124,6 +130,8 @@ fn tree(version: usize) -> AccessTreeUpdate {
     });
     let mut locked = item(6, Role::Button, "Locked", vec![]);
     locked.semantic.disabled = true;
+    let mut heading = item(7, Role::Heading(2), "Section", vec![]);
+    heading.semantic.level = Some(2);
     AccessTreeUpdate {
         root: id(0),
         focus: id(1),
@@ -132,7 +140,7 @@ fn tree(version: usize) -> AccessTreeUpdate {
                 0,
                 Role::Group,
                 "Aqua test",
-                vec![id(1), id(2), id(3), id(4), id(5), id(6)],
+                vec![id(1), id(2), id(3), id(4), id(5), id(6), id(7)],
             ),
             item(1, Role::Button, run_label, vec![]),
             item(2, Role::Text, "Status ready", vec![]),
@@ -140,7 +148,302 @@ fn tree(version: usize) -> AccessTreeUpdate {
             field,
             slider,
             locked,
+            heading,
         ],
+    }
+}
+
+fn provider(
+    nodes: Vec<A11yNode>,
+) -> (
+    accesskit_windows::Adapter,
+    Arc<A11yBridge>,
+    IRawElementProviderSimple,
+) {
+    let bridge = A11yBridge::new(Arc::new(|| {}));
+    let root = nodes[0].semantic.node;
+    let initial = AccessTreeUpdate {
+        root,
+        focus: root,
+        nodes,
+    };
+    assert!(bridge.snapshot(&initial).is_none());
+    let mut adapter = accesskit_windows::Adapter::new(
+        HWND::default(),
+        true,
+        BridgeActionHandler::new(bridge.clone()),
+    );
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    let result = adapter
+        .handle_wm_getobject(WPARAM(0), LPARAM(UiaRootObjectId as isize), &mut activation)
+        .unwrap();
+    (adapter, bridge, result.as_ref().clone())
+}
+
+fn header_name(array: *mut windows::Win32::System::Com::SAFEARRAY) -> String {
+    use windows::core::IUnknown;
+    use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetUBound};
+    use windows::Win32::UI::Accessibility::UIA_NamePropertyId;
+    unsafe {
+        assert_eq!(SafeArrayGetUBound(array, 1).unwrap(), 0);
+        let mut header: Option<IUnknown> = None;
+        SafeArrayGetElement(array, &0, std::ptr::from_mut(&mut header).cast()).unwrap();
+        SafeArrayDestroy(array).unwrap();
+        let header: IRawElementProviderSimple = header.unwrap().cast().unwrap();
+        let name = header.GetPropertyValue(UIA_NamePropertyId).unwrap();
+        BSTR::try_from(&name).unwrap().to_string()
+    }
+}
+
+#[test]
+fn uia_provider_navigates_a_virtual_table_by_logical_coordinates_and_headers() {
+    use windows::Win32::UI::Accessibility::{
+        IGridItemProvider, IGridProvider, ITableItemProvider, ITableProvider,
+        UIA_GridItemPatternId, UIA_GridPatternId, UIA_TableItemPatternId, UIA_TablePatternId,
+    };
+    let rows = [
+        (0, Role::Table, "People", vec![id(1), id(2)], None, None),
+        (1, Role::ColumnHeader, "Name", vec![], None, Some(1)),
+        (2, Role::Row, "Person", vec![id(3)], Some(7), None),
+        (3, Role::Cell, "Ada", vec![], Some(7), Some(1)),
+    ];
+    let nodes = rows
+        .into_iter()
+        .map(|(index, role, name, children, row_index, column_index)| {
+            let mut node = item(index, role, name, children);
+            node.semantic.collection = Some(aqua_core::CollectionSemantics {
+                row_count: Some(42),
+                column_count: Some(2),
+                row_index,
+                column_index,
+                ..Default::default()
+            });
+            node
+        })
+        .collect();
+    let (_adapter, _bridge, root) = provider(nodes);
+    unsafe {
+        let grid: IGridProvider = root
+            .GetPatternProvider(UIA_GridPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(grid.RowCount().unwrap(), 42);
+        assert_eq!(grid.ColumnCount().unwrap(), 2);
+        assert!(grid.GetItem(-1, 1).is_err());
+        assert!(grid.GetItem(42, 1).is_err());
+        assert!(grid.GetItem(0, 1).is_err());
+        let cell = grid.GetItem(7, 1).unwrap();
+        let position: IGridItemProvider = cell
+            .GetPatternProvider(UIA_GridItemPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(position.ContainingGrid().unwrap(), root);
+        assert_eq!(position.Row().unwrap(), 7);
+        assert_eq!(position.Column().unwrap(), 1);
+        assert_eq!(position.RowSpan().unwrap(), 1);
+        assert_eq!(position.ColumnSpan().unwrap(), 1);
+        let table: ITableProvider = root
+            .GetPatternProvider(UIA_TablePatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        let entry: ITableItemProvider = cell
+            .GetPatternProvider(UIA_TableItemPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(header_name(table.GetColumnHeaders().unwrap()), "Name");
+        assert_eq!(header_name(entry.GetColumnHeaderItems().unwrap()), "Name");
+    }
+}
+
+#[test]
+fn uia_provider_scrolls_in_percentages_pages_and_small_steps_without_moving_the_other_axis() {
+    use windows::Win32::UI::Accessibility::{
+        IScrollProvider, ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement,
+        ScrollAmount_NoAmount, ScrollAmount_SmallIncrement, UIA_ScrollPatternId,
+        UIA_ScrollPatternNoScroll,
+    };
+    let mut region = item(0, Role::ScrollRegion, "Messages", vec![]);
+    region.semantic.scroll = Some(aqua_core::ScrollSemantics {
+        x: 60.0,
+        y: 18.0,
+        x_max: 120.0,
+        y_max: 72.0,
+    });
+    let (_adapter, bridge, root) = provider(vec![region]);
+    let check = |x, y| {
+        assert_eq!(
+            bridge.drain_actions(),
+            [A11yActionRequest {
+                node: id(0),
+                action: A11yAction::SetScrollOffset,
+                data: A11yActionData::ScrollOffset { x, y },
+            }]
+        );
+    };
+    unsafe {
+        let scroll: IScrollProvider = root
+            .GetPatternProvider(UIA_ScrollPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert_eq!(scroll.HorizontalScrollPercent().unwrap(), 50.0);
+        assert_eq!(scroll.VerticalScrollPercent().unwrap(), 25.0);
+        assert_eq!(scroll.HorizontalViewSize().unwrap(), 50.0);
+        assert_eq!(scroll.VerticalViewSize().unwrap(), 25.0);
+        scroll
+            .SetScrollPercent(UIA_ScrollPatternNoScroll, 75.0)
+            .unwrap();
+        check(60.0, 54.0);
+        scroll
+            .Scroll(ScrollAmount_SmallIncrement, ScrollAmount_LargeIncrement)
+            .unwrap();
+        check(72.0, 42.0);
+        scroll
+            .Scroll(ScrollAmount_LargeIncrement, ScrollAmount_LargeDecrement)
+            .unwrap();
+        check(120.0, 0.0);
+        assert!(scroll.SetScrollPercent(30.0, f64::NAN).is_err());
+        assert!(scroll.SetScrollPercent(101.0, 20.0).is_err());
+        scroll
+            .Scroll(ScrollAmount_NoAmount, ScrollAmount_NoAmount)
+            .unwrap();
+        assert!(bridge.drain_actions().is_empty());
+    }
+}
+
+#[test]
+fn uia_provider_reports_a_fixed_axis_and_rejects_partial_scroll_requests() {
+    use windows::Win32::UI::Accessibility::{
+        IScrollProvider, ScrollAmount_LargeIncrement, UIA_ScrollPatternId,
+        UIA_ScrollPatternNoScroll,
+    };
+    let mut region = item(0, Role::ScrollRegion, "Messages", vec![]);
+    region.semantic.scroll = Some(aqua_core::ScrollSemantics {
+        x: 0.0,
+        y: 12.0,
+        x_max: 0.0,
+        y_max: 36.0,
+    });
+    let (_adapter, bridge, root) = provider(vec![region]);
+    unsafe {
+        let scroll: IScrollProvider = root
+            .GetPatternProvider(UIA_ScrollPatternId)
+            .unwrap()
+            .cast()
+            .unwrap();
+        assert!(!scroll.HorizontallyScrollable().unwrap().as_bool());
+        assert!(scroll.VerticallyScrollable().unwrap().as_bool());
+        assert_eq!(scroll.HorizontalViewSize().unwrap(), 100.0);
+        assert_eq!(
+            scroll.HorizontalScrollPercent().unwrap(),
+            UIA_ScrollPatternNoScroll
+        );
+        assert!(scroll.SetScrollPercent(0.0, 75.0).is_err());
+        assert!(scroll
+            .Scroll(ScrollAmount_LargeIncrement, ScrollAmount_LargeIncrement)
+            .is_err());
+        assert!(bridge.drain_actions().is_empty());
+    }
+}
+
+#[test]
+fn uia_provider_alerts_readers_when_existing_children_move_or_disappear() {
+    use windows::Win32::UI::Accessibility::{
+        IRawElementProviderFragment, NavigateDirection_FirstChild, UIA_NamePropertyId,
+    };
+    let mut nodes = vec![
+        item(0, Role::Group, "Actions", vec![id(1), id(2)]),
+        item(1, Role::Button, "First", vec![]),
+        item(2, Role::Button, "Last", vec![]),
+    ];
+    let (mut adapter, bridge, root) = provider(nodes.clone());
+    let first_name = || unsafe {
+        let first = root
+            .cast::<IRawElementProviderFragment>()
+            .unwrap()
+            .Navigate(NavigateDirection_FirstChild)
+            .unwrap();
+        let name = first
+            .cast::<IRawElementProviderSimple>()
+            .unwrap()
+            .GetPropertyValue(UIA_NamePropertyId)
+            .unwrap();
+        BSTR::try_from(&name).unwrap().to_string()
+    };
+    let mut apply = |nodes: &[A11yNode]| {
+        let snapshot = bridge
+            .snapshot(&AccessTreeUpdate {
+                root: id(0),
+                focus: id(0),
+                nodes: nodes.to_vec(),
+            })
+            .unwrap();
+        let events = adapter.update_if_active(|| snapshot).unwrap();
+        assert!(
+            !events.is_empty(),
+            "changing child order alone must refresh the client's cached tree"
+        );
+        events.raise();
+    };
+    assert_eq!(first_name(), "First");
+    nodes[0].children.reverse();
+    apply(&nodes);
+    assert_eq!(first_name(), "Last");
+    nodes[0].children.remove(0);
+    nodes.pop();
+    apply(&nodes);
+    assert_eq!(first_name(), "First");
+}
+
+#[test]
+fn uia_provider_routes_context_menus_only_to_enabled_handlers() {
+    use windows::Win32::UI::Accessibility::IRawElementProviderSimple2;
+    for (has_menu, disabled) in [(true, false), (true, true), (false, false)] {
+        let mut button = item(8, Role::Button, "Attachment", vec![]);
+        button.semantic.context_menu = has_menu;
+        button.semantic.disabled = disabled;
+        let (_adapter, bridge, root) = provider(vec![button]);
+        let menu: IRawElementProviderSimple2 = root
+            .cast()
+            .expect("the UIA client can request a context menu");
+        let result = unsafe { menu.ShowContextMenu() };
+        if has_menu && !disabled {
+            result.unwrap();
+            assert_eq!(
+                bridge.drain_actions(),
+                [A11yActionRequest {
+                    node: id(8),
+                    action: A11yAction::ShowContextMenu,
+                    data: A11yActionData::None,
+                }]
+            );
+        } else {
+            assert!(result.is_err());
+            assert!(bridge.drain_actions().is_empty());
+        }
+    }
+}
+
+#[test]
+fn uia_provider_exposes_the_same_heading_depth_in_level_and_aria_properties() {
+    use windows::Win32::UI::Accessibility::UIA_AriaPropertiesPropertyId;
+    for depth in [1, 2, 6] {
+        let mut heading = item(1, Role::Heading(depth), "Inbox", vec![]);
+        heading.semantic.level = Some(depth.into());
+        let (_adapter, _bridge, root) = provider(vec![heading]);
+        let level = unsafe { root.GetPropertyValue(UIA_LevelPropertyId) }.unwrap();
+        let aria = unsafe { root.GetPropertyValue(UIA_AriaPropertiesPropertyId) }.unwrap();
+        let level = unsafe { &level.Anonymous.Anonymous };
+        assert_eq!(level.vt, windows::Win32::System::Variant::VT_I4);
+        assert_eq!(unsafe { level.Anonymous.lVal }, i32::from(depth));
+        assert_eq!(
+            BSTR::try_from(&aria).unwrap().to_string(),
+            format!("level={depth}")
+        );
     }
 }
 
@@ -214,10 +517,13 @@ fn spawn_host() -> Host {
                 },
             }
         }
-        drop(adapter);
+        assert_eq!(adapter.epoch(), 1);
+        assert_eq!(adapter.connection(), Connection::Connected);
         unsafe {
-            let _ = DestroyWindow(hwnd);
+            DestroyWindow(hwnd).expect("the routed window can be destroyed");
         }
+        assert_eq!(adapter.connection(), Connection::Dormant);
+        ROUTER.with(|slot| assert!(slot.borrow().as_ref().unwrap().retired()));
     });
     let (hwnd, initial) = ready_rx.recv().unwrap();
     Host {
@@ -291,6 +597,27 @@ fn stop(host: Host) {
         .unwrap();
     }
     host.join.join().unwrap();
+}
+
+#[test]
+fn repeated_provider_queries_share_a_session_until_the_window_is_destroyed() {
+    let host = spawn_host();
+    assert_eq!(host.initial, Connection::Dormant);
+    for _ in 0..2 {
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                HWND(host.hwnd as *mut _),
+                WM_GETOBJECT,
+                WPARAM(0),
+                LPARAM(UiaRootObjectId as isize),
+                SMTO_ABORTIFHUNG,
+                5000,
+                None,
+            )
+        };
+        assert_ne!(sent.0, 0, "the provider query returned within five seconds");
+    }
+    stop(host);
 }
 
 #[test]
@@ -473,7 +800,10 @@ fn uia_exposes_hierarchy_focusability_and_enabled_state() {
         "Status ready"
     );
     let last = unsafe { walker.GetLastChildElement(&parent) }.unwrap();
-    assert_eq!(unsafe { last.CurrentName() }.unwrap().to_string(), "Locked");
+    assert_eq!(
+        unsafe { last.CurrentName() }.unwrap().to_string(),
+        "Section"
+    );
     let children = unsafe {
         parent.FindAll(
             windows::Win32::UI::Accessibility::TreeScope_Children,
@@ -481,7 +811,7 @@ fn uia_exposes_hierarchy_focusability_and_enabled_state() {
         )
     }
     .unwrap();
-    assert_eq!(unsafe { children.Length() }.unwrap(), 6);
+    assert_eq!(unsafe { children.Length() }.unwrap(), 7);
 
     assert!(unsafe { button.CurrentIsEnabled() }.unwrap().as_bool());
     assert!(!unsafe { locked.CurrentIsEnabled() }.unwrap().as_bool());
@@ -502,6 +832,16 @@ fn uia_exposes_hierarchy_focusability_and_enabled_state() {
             .any(|action| action.node == id(4) && action.action == A11yAction::Focus)
             .then_some(())
     });
+    stop(host);
+}
+
+#[test]
+fn uia_reports_the_heading_level_the_app_declared() {
+    let host = spawn_host();
+    let client = automation();
+    let heading = element_named(&client, &host, "Section");
+    let level = unsafe { heading.GetCurrentPropertyValue(UIA_LevelPropertyId) }.unwrap();
+    assert_eq!(i32::try_from(&level).unwrap(), 2);
     stop(host);
 }
 

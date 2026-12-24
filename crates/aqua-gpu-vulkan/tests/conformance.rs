@@ -2,11 +2,13 @@
 
 mod support;
 
-use aqua_gpu_ref::conformance::{run_suite, Outcome, SuiteConfig, Tolerance};
+use aqua_gpu_ref::conformance::suite::UNSUPPORTED_MARKER;
+use aqua_gpu_ref::conformance::{all_cases, run_suite, Outcome, SuiteConfig, Tolerance};
 use aqua_gpu_ref::RefBackend;
 use aqua_gpu_vulkan::hal::Binding;
 use aqua_gpu_vulkan::scene::{
-    AdapterPreference, Descriptors, OffscreenBackend, OffscreenOptions, SurfaceFormat,
+    AdapterPreference, Descriptors, LoadError, OffscreenBackend, OffscreenOptions, ShaderCompiler,
+    SurfaceFormat,
 };
 
 const EIGHT_BIT: Tolerance = Tolerance {
@@ -100,5 +102,86 @@ fn hardware_eight_bit_surface_matches_reference() {
         .and_then(support::compiling)
     {
         run(backend, EIGHT_BIT);
+    }
+}
+
+fn shipped(preference: AdapterPreference, format: SurfaceFormat) -> Option<OffscreenBackend> {
+    let backend = support::open_with(OffscreenOptions {
+        device: support::options(preference, Descriptors::Automatic),
+        format,
+        compiler: ShaderCompiler::Disabled,
+        ..OffscreenOptions::default()
+    })?;
+    assert!(
+        matches!(
+            backend.runtime_compiler().error(),
+            Some(LoadError::Disabled)
+        ),
+        "the shipped configuration loads no runtime compiler"
+    );
+    Some(backend)
+}
+
+fn run_shipped(mut backend: OffscreenBackend, tolerance: Tolerance) {
+    let mut reference = RefBackend::new();
+    let config = SuiteConfig {
+        tolerance,
+        fuzz_count: fuzz_count(),
+        tolerate_unsupported: true,
+        ..SuiteConfig::default()
+    };
+    let runtime_custom: Vec<_> = all_cases(&config)
+        .into_iter()
+        .filter(|case| case.needs_runtime_shader())
+        .map(|case| {
+            (
+                case.name,
+                format!("backend: {UNSUPPORTED_MARKER}: custom passes"),
+            )
+        })
+        .collect();
+    let report = run_suite(&mut reference, &mut backend, &config);
+    eprintln!("{report}");
+    let unsupported: Vec<(String, String)> = report
+        .cases
+        .iter()
+        .filter_map(|case| match &case.outcome {
+            Outcome::Unsupported(reason) => Some((case.name.clone(), reason.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unsupported, runtime_custom,
+        "without the runtime compiler exactly the runtime HLSL custom passes are unsupported"
+    );
+    assert!(report.passed(), "{}", report.failures().join("\n"));
+    support::assert_clean(&backend);
+}
+
+#[test]
+fn shipped_software_float_surface_matches_reference_without_the_runtime_compiler() {
+    if let Some(backend) = shipped(AdapterPreference::Software, SurfaceFormat::Rgba16Float) {
+        run_shipped(backend, Tolerance::default());
+    }
+}
+
+#[test]
+fn shipped_software_eight_bit_surface_matches_reference_without_the_runtime_compiler() {
+    if let Some(backend) = shipped(AdapterPreference::Software, SurfaceFormat::Bgra8Unorm) {
+        run_shipped(backend, EIGHT_BIT);
+    }
+}
+
+#[test]
+fn shipped_hardware_float_surface_matches_reference_without_the_runtime_compiler() {
+    if let Some(backend) = shipped(AdapterPreference::Hardware, SurfaceFormat::Rgba16Float) {
+        run_shipped(backend, Tolerance::default());
+    }
+}
+
+#[test]
+fn shipped_hardware_eight_bit_surface_matches_reference_without_the_runtime_compiler() {
+    if let Some(backend) = shipped(AdapterPreference::Hardware, SurfaceFormat::Bgra8Unorm) {
+        run_shipped(backend, EIGHT_BIT);
     }
 }

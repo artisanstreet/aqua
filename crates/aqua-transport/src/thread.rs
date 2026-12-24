@@ -2,7 +2,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use aqua_protocol::{
-    Feedback, FrameId, Instant, RenderCommand, RenderEvent, RenderInput, RenderWake,
+    Feedback, FrameId, Instant, RenderCommand, RenderEvent, RenderInput, RenderWake, WakeCause,
 };
 use aqua_runtime::RenderSide;
 
@@ -71,7 +71,7 @@ pub fn spawn_render_thread_with<H: RenderHost>(
         let mut host = build();
         let mut side = RenderSide::new();
         let mut feedback: Vec<Feedback> = Vec::new();
-        let mut wake = RenderWake::NextFrame;
+        let mut wake = RenderWake::NextFrame(WakeCause::FirstFrame);
         loop {
             let mut commands = command_rx.drain(DRAIN_LIMIT);
             let idle = commands.is_empty() && feedback.is_empty();
@@ -81,7 +81,7 @@ pub fn spawn_render_thread_with<H: RenderHost>(
                     Err(RecvError::Disconnected) => break,
                     Err(_) => continue,
                 },
-                (true, RenderWake::At(at)) => {
+                (true, RenderWake::At(at, _)) => {
                     let remaining = at.saturating_duration_since(host.present_time());
                     match command_rx.recv_timeout(Some(remaining)) {
                         Ok(command) => commands.push(command),
@@ -89,7 +89,7 @@ pub fn spawn_render_thread_with<H: RenderHost>(
                         Err(_) => {}
                     }
                 }
-                (true, RenderWake::NextFrame) | (false, _) => {}
+                (true, RenderWake::NextFrame(_)) | (false, _) => {}
             }
             host.wait_frame();
             commands.extend(command_rx.drain(DRAIN_LIMIT));

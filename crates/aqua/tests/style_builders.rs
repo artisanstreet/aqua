@@ -70,18 +70,21 @@ fn unset_leaves_target_alone() {
 fn later_wins_per_field_only() {
     let s = Style::compose(&[BASE, OVERRIDE]);
     let layout = s.resolve_layout();
-    assert_eq!(layout.width, aqua::Length::Px(120.0));
+    assert_eq!(
+        layout.width,
+        aqua::style::Extent::Length(aqua::Length::Px(120.0))
+    );
     // Untouched by OVERRIDE: BASE padding survives.
     assert_eq!(
-        layout.padding,
-        Insets {
+        layout.padding.fixed(),
+        Some(Insets {
             top: 8.0,
             bottom: 8.0,
             left: 8.0,
             right: 8.0
-        }
+        })
     );
-    assert_eq!(s.resolve_paint().radius, 6.0);
+    assert_eq!(s.resolve_paint().radius, aqua::Radius::Px(6.0));
     assert_eq!(s.text_color_opt(), Some(PAPER));
     assert_eq!(s.font_size_opt(), Some(14.0));
 }
@@ -107,48 +110,63 @@ fn repeated_builder_styles_calls_mix_direct_setters() {
     let specs = aqua_ui::element::lower_specs(&el).unwrap();
     assert_eq!(specs.len(), 1);
     // OVERRIDE's width (120) beats the earlier direct `.width(50)`.
-    assert_eq!(specs[0].style.width, aqua::Length::Px(120.0));
+    assert_eq!(
+        specs[0].style.width,
+        aqua::style::Extent::Length(aqua::Length::Px(120.0))
+    );
     // Direct `.gap(4)` survives: no style entry sets it.
-    assert_eq!(specs[0].style.gap, 4.0);
+    assert_eq!(specs[0].style.gap, aqua::Spacing::Px(4.0));
     // Last radius entry wins over BASE's 6.0.
     let paint = match &specs[0].kind {
         aqua_ui::tree::NodeKind::Box(b) => b.paint().clone(),
         other => panic!("expected Box, got {other:?}"),
     };
-    assert_eq!(paint.radius, 2.0);
+    assert_eq!(paint.radius, aqua::Radius::Px(2.0));
 
     // The other direction: a direct setter after `.styles` wins.
     let el = Container::builder().styles([OVERRIDE]).width(77).build();
     let specs = aqua_ui::element::lower_specs(&el).unwrap();
-    assert_eq!(specs[0].style.width, aqua::Length::Px(77.0));
+    assert_eq!(
+        specs[0].style.width,
+        aqua::style::Extent::Length(aqua::Length::Px(77.0))
+    );
     // And a legacy `style:` single still merges in call order.
     let el = Container::builder().styles([BASE]).style(OVERRIDE).build();
     let specs = aqua_ui::element::lower_specs(&el).unwrap();
-    assert_eq!(specs[0].style.width, aqua::Length::Px(120.0));
+    assert_eq!(
+        specs[0].style.width,
+        aqua::style::Extent::Length(aqua::Length::Px(120.0))
+    );
 }
 
 #[test]
 fn const_proof_resolves() {
     let layout = PROOF.resolve_layout();
-    assert_eq!(layout.width, aqua::Length::Pct(50.0));
-    assert_eq!(layout.height, aqua::Length::Auto);
     assert_eq!(
-        layout.padding,
-        Insets {
+        layout.width,
+        aqua::style::Extent::Length(aqua::Length::Pct(50.0))
+    );
+    assert_eq!(
+        layout.height,
+        aqua::style::Extent::Length(aqua::Length::Auto)
+    );
+    assert_eq!(
+        layout.padding.fixed(),
+        Some(Insets {
             top: 1.0,
             bottom: 2.0,
             left: 3.0,
             right: 4.0
-        }
+        })
     );
     assert_eq!(
-        layout.margin,
-        Insets {
+        layout.margin.fixed(),
+        Some(Insets {
             top: 4.0,
             bottom: 4.0,
             left: 4.0,
             right: 4.0
-        }
+        })
     );
     assert_eq!(PROOF.resolve_paint().border, None);
 }
@@ -162,7 +180,10 @@ fn builders_accept_shared_style_arrays() {
         .build();
     let specs = aqua_ui::element::lower_specs(&el).unwrap();
     assert_eq!(specs.len(), 1);
-    assert_eq!(specs[0].style.width, aqua::Length::Px(120.0));
+    assert_eq!(
+        specs[0].style.width,
+        aqua::style::Extent::Length(aqua::Length::Px(120.0))
+    );
     assert_eq!(specs[0].children.len(), 1);
 }
 
@@ -184,7 +205,7 @@ fn button_paint_needs_no_wrapper_box() {
     match &specs[0].children[0].kind {
         aqua_ui::tree::NodeKind::Box(b) => {
             assert_eq!(b.paint().fill, Some(PAPER));
-            assert_eq!(b.paint().radius, 6.0);
+            assert_eq!(b.paint().radius, aqua::Radius::Px(6.0));
         }
         other => panic!("expected Box, got {other:?}"),
     }
@@ -299,7 +320,7 @@ fn keyed_refresh_retains_node_focus_and_input() {
     assert!(after.iter().any(|(_, t)| t == "row-b"));
     assert_eq!(
         app.tree().get(field).unwrap().style.width,
-        aqua::Length::Px(120.0),
+        aqua::style::Extent::Length(aqua::Length::Px(120.0)),
         "restyle applies in place on the retained node"
     );
     app.set_viewport(800.0, 600.0, 1.0);

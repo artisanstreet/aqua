@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_core::Size;
-use aqua_protocol::{RenderCommand, RenderEvent, SceneDiff};
+use aqua_graph::Extent;
+use aqua_protocol::{RenderCommand, RenderEvent, SceneDiff, TextureRegion};
 use aqua_runtime::{emit_scene_diff, RenderSide};
 use aqua_scene::Scene;
 use aqua_transport::{channel_with_notify, Notify, Sender as RingSender};
@@ -22,6 +23,7 @@ pub enum ExternalUpdate {
         layer: u64,
         width: u32,
         height: u32,
+        region: TextureRegion,
         rgba: Arc<[u8]>,
     },
     Monochrome {
@@ -36,8 +38,29 @@ pub enum ExternalUpdate {
     ReducedMotion(bool),
     #[cfg(windows)]
     MonitorChanged,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     DesktopText(aqua_protocol::prefs::DesktopText),
+}
+
+pub(super) fn whole_region(width: u32, height: u32) -> TextureRegion {
+    TextureRegion {
+        x: 0,
+        y: 0,
+        extent: Extent::new(width, height),
+    }
+}
+
+impl ExternalUpdate {
+    #[must_use]
+    pub fn whole_image(layer: u64, width: u32, height: u32, rgba: Arc<[u8]>) -> Self {
+        Self::Image {
+            layer,
+            width,
+            height,
+            region: whole_region(width, height),
+            rgba,
+        }
+    }
 }
 
 pub type CompositionSink = Arc<dyn Fn(Box<dyn Any + Send>) + Send + Sync>;
@@ -60,7 +83,6 @@ pub struct RenderLink {
     externals: Sender<ExternalUpdate>,
     viewport: Option<(Size, f32)>,
     stats: Arc<RenderStats>,
-    submitted: u64,
     scenes_queued: u64,
 }
 
@@ -106,7 +128,6 @@ impl RenderLink {
             externals,
             viewport: None,
             stats,
-            submitted: 0,
             scenes_queued: 0,
         }
     }
@@ -149,7 +170,7 @@ impl RenderLink {
     }
 
     pub fn submitted(&self) -> u64 {
-        self.submitted
+        self.scenes_queued
     }
 
     pub fn scenes_queued(&self) -> u64 {
@@ -175,7 +196,6 @@ impl RenderLink {
             true => false,
             false => {
                 self.backlog.push_back(vec![RenderCommand::Scene(diff)]);
-                self.submitted += 1;
                 self.scenes_queued += 1;
                 self.flush();
                 true
@@ -186,7 +206,6 @@ impl RenderLink {
     pub fn push_diff(&mut self, diff: SceneDiff) {
         if !diff.is_empty() {
             self.backlog.push_back(vec![RenderCommand::Scene(diff)]);
-            self.submitted += 1;
             self.scenes_queued += 1;
         }
         self.flush();

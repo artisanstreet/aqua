@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use aqua_graph::{Extent, FramePlan, LoadOp, Pass, PassKind, ShaderId, TextureRef, TransientId};
+use aqua_graph::{
+    Extent, FramePlan, LayerFrame, LoadOp, Pass, PassKind, ShaderId, TextureRef, TransientId,
+};
 use aqua_protocol::GpuError;
 
 use crate::filter::{blur_down, blur_up, color_matrix};
@@ -105,8 +107,21 @@ impl<'a> Frame<'a> {
         pass.reads.iter().map(|read| self.read(*read)).collect()
     }
 
-    pub fn run(mut self) -> Result<Layer, GpuError> {
+    pub fn run(self) -> Result<Layer, GpuError> {
+        self.run_retained(&LayerFrame::default(), &mut HashMap::new())
+    }
+
+    pub(crate) fn run_retained(
+        mut self,
+        layers: &LayerFrame,
+        retained: &mut HashMap<TransientId, Layer>,
+    ) -> Result<Layer, GpuError> {
+        self.transients = std::mem::take(retained);
+        self.transients.retain(|id, _| layers.reuses(*id));
         for pass in &self.plan.passes {
+            if layers.skips(pass) {
+                continue;
+            }
             let [target_ref] = pass.writes.as_slice() else {
                 return Err(GpuError::Unsupported(
                     "passes with several or no render targets",
@@ -124,6 +139,8 @@ impl<'a> Frame<'a> {
             self.restore(*target_ref, target);
             outcome?;
         }
+        self.transients.retain(|id, _| layers.retains(*id));
+        *retained = self.transients;
         self.surface.ok_or_else(|| failure("surface was lost"))
     }
 

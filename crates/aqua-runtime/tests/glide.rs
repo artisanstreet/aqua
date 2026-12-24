@@ -2,20 +2,42 @@ use aqua_core::ScrollDelta;
 use aqua_motion::{MotionKind, Track};
 use aqua_runtime::glide::{self, NOTCH_PIXELS};
 
-fn delta(x: f32, y: f32) -> ScrollDelta {
-    ScrollDelta { x, y }
+fn lines(x: f32, y: f32) -> ScrollDelta {
+    ScrollDelta::Lines { x, y }
 }
 
 #[test]
-fn whole_line_deltas_are_notches_and_fractions_are_precise() {
-    assert_eq!(glide::notch_pixels(delta(0.0, 16.0)), Some(NOTCH_PIXELS));
+fn wheel_line_travel_is_proportional_on_both_axes() {
+    use aqua_core::Point;
     assert_eq!(
-        glide::notch_pixels(delta(0.0, -32.0)),
-        Some(-2.0 * NOTCH_PIXELS)
+        glide::notch_pixels(lines(0.0, 1.0)),
+        Some(Point::new(0.0, NOTCH_PIXELS))
     );
-    assert_eq!(glide::notch_pixels(delta(0.0, 5.3)), None);
-    assert_eq!(glide::notch_pixels(delta(4.0, 16.0)), None);
-    assert_eq!(glide::notch_pixels(delta(0.0, 0.0)), None);
+    assert_eq!(
+        glide::notch_pixels(lines(0.0, -2.0)),
+        Some(Point::new(0.0, -2.0 * NOTCH_PIXELS))
+    );
+    assert_eq!(
+        glide::notch_pixels(lines(1.0, 0.0)),
+        Some(Point::new(NOTCH_PIXELS, 0.0))
+    );
+    assert_eq!(
+        glide::notch_pixels(lines(0.0, 0.33)),
+        Some(Point::new(0.0, 0.33 * NOTCH_PIXELS))
+    );
+    assert_eq!(
+        glide::notch_pixels(lines(0.25, 1.0)),
+        Some(Point::new(0.25 * NOTCH_PIXELS, NOTCH_PIXELS))
+    );
+    assert_eq!(glide::notch_pixels(lines(0.0, 0.0)), None);
+    assert_eq!(glide::notch_pixels(lines(f32::MAX, 1.0)), None);
+}
+
+#[test]
+fn precise_pixel_deltas_never_glide_even_on_the_line_grid() {
+    for y in [16.0, -32.0, 48.0] {
+        assert_eq!(glide::notch_pixels(ScrollDelta::Pixels { x: 0.0, y }), None);
+    }
 }
 
 #[test]

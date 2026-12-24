@@ -1,7 +1,10 @@
 pub mod animation;
+pub mod browser;
+pub mod color;
 pub mod still;
 
-pub use still::{decode_still, Detail, Still, StillFormat};
+pub use color::ColorSpace;
+pub use still::{decode_still, decode_still_in, Detail, Still, StillFormat};
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Seek};
@@ -11,7 +14,10 @@ use aqua_core::id::{ImageId, RawId};
 use aqua_core::scene::LAYER_MAX_GENERATION;
 
 pub const MAX_IMAGE_DIM: u32 = 8192;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub const MAX_IMAGE_PIXELS: u64 = 64 * 1024 * 1024;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub const MAX_IMAGE_PIXELS: u64 = 16 * 1024 * 1024;
 pub const MAX_SVG_SOURCE_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_SVG_NODES: usize = 100_000;
 
@@ -77,7 +83,8 @@ impl std::fmt::Display for MediaError {
             MediaError::Empty => write!(f, "media: empty input"),
             MediaError::UnsupportedFormat => {
                 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-                let enabled = "png, jpeg, webp, gif, bmp, tiff, ico, heic";
+                let enabled =
+                    "png, jpeg, webp, gif, bmp, tiff, ico, heic, and avif through the browser";
                 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
                 let enabled = "png, jpeg, webp, gif, bmp, tiff, ico, avif, heic";
                 write!(f, "media: unsupported format (enabled: {enabled})")
@@ -102,6 +109,7 @@ pub struct DecodedImage {
     width: u32,
     height: u32,
     pixels: Arc<[u8]>,
+    space: ColorSpace,
 }
 
 pub fn pixel_count(width: u32, height: u32) -> Result<usize, MediaError> {
@@ -129,6 +137,7 @@ impl DecodedImage {
             width,
             height,
             pixels: Arc::from(pixels),
+            space: ColorSpace::Srgb,
         })
     }
 
@@ -146,7 +155,16 @@ impl DecodedImage {
             width,
             height,
             pixels,
+            space: ColorSpace::Srgb,
         })
+    }
+
+    pub fn in_space(self, space: ColorSpace) -> Self {
+        Self { space, ..self }
+    }
+
+    pub fn color_space(&self) -> ColorSpace {
+        self.space
     }
 
     pub fn width(&self) -> u32 {
@@ -454,6 +472,7 @@ impl MediaCache {
             width: 0,
             height: 0,
             pixels: Arc::from([]),
+            space: ColorSpace::Srgb,
         };
         if let Some(next) = next_generation(slot.generation) {
             slot.generation = next;

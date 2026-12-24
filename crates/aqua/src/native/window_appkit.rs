@@ -2,6 +2,7 @@ use aqua_a11y_ax::{AxAdapter, Connection};
 use aqua_core::{ClickSettings, CursorIcon, Rect};
 use aqua_protocol::chrome::DragRegions;
 use aqua_protocol::monitor::DisplayInfo;
+use aqua_protocol::window::WindowError;
 use aqua_protocol::{A11yActionRequest, AccessTreeUpdate, BadgeError, TaskbarBadge, WindowRequest};
 use aqua_shell_appkit::{Unsupported, Window};
 use aqua_transport::Inspector;
@@ -60,6 +61,31 @@ impl NativeWindow for AppKitWindow {
             .set_min_logical_size(size.map(|size| (size.width, size.height)));
     }
 
+    fn set_max_logical_size(
+        &self,
+        size: Option<aqua_protocol::LogicalSize>,
+    ) -> Result<(), WindowError> {
+        self.window
+            .set_max_logical_size(size.map(|size| (size.width, size.height)));
+        Ok(())
+    }
+
+    fn set_closable(&self, closable: bool) -> Result<(), WindowError> {
+        self.window.set_closable(closable);
+        Ok(())
+    }
+
+    fn set_fullscreen(&self, fullscreen: bool) -> Result<(), WindowError> {
+        self.window
+            .set_fullscreen(fullscreen)
+            .map_err(|unsupported| WindowError::Unsupported(unsupported.reason()))
+    }
+
+    fn set_always_on_top(&self, on_top: bool) -> Result<(), WindowError> {
+        self.window.set_topmost(on_top);
+        Ok(())
+    }
+
     fn set_visible(&self, visible: bool) {
         match visible {
             true => {
@@ -102,6 +128,10 @@ impl NativeWindow for AppKitWindow {
 
     fn set_cursor(&self, cursor: CursorIcon) {
         self.window.set_cursor(cursor);
+    }
+
+    fn capture_keyboard(&self, capture: aqua_core::KeyboardCapture) {
+        self.window.capture_keyboard(capture);
     }
 
     fn set_drag_regions(&self, regions: &DragRegions) {
@@ -155,6 +185,10 @@ impl AccessSink for AxSink {
         self.adapter.epoch()
     }
 
+    fn missed_change(&mut self) {
+        self.adapter.missed_change();
+    }
+
     fn apply(&mut self, update: &AccessTreeUpdate) {
         let started = std::time::Instant::now();
         let _span = aqua_protocol::probe::span(aqua_protocol::probe::Phase::Build);
@@ -178,5 +212,9 @@ impl AccessSink for AxSink {
 
     fn window_focus(&mut self, focused: bool) {
         self.adapter.focus(focused);
+    }
+
+    fn window_title(&mut self, title: &str) {
+        self.adapter.set_window_title(title);
     }
 }

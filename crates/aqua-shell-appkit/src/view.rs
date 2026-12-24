@@ -1,12 +1,14 @@
-use crate::input::{keyboard, pointer, scroll, text};
+use crate::input::{gesture, keyboard, pointer, scroll, text};
+use crate::menu::Standard;
 use crate::model::keys::Interpretation;
+use aqua_core::KeyboardCapture;
 use aqua_protocol::WindowId;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSResponder,
-    NSTextInputClient, NSView,
+    NSTextInputClient, NSTextInputTraitType, NSTextInputTraits, NSView,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSObject,
@@ -21,6 +23,7 @@ pub(crate) struct ViewIvars {
     pub pass: RefCell<Option<Interpretation>>,
     pub marked: RefCell<Option<String>>,
     pub consumed: Cell<Option<u16>>,
+    pub capture: Cell<KeyboardCapture>,
 }
 
 define_class!(
@@ -85,6 +88,36 @@ define_class!(
             let handled = keyboard::key_equivalent(self, event);
             crate::looping::callback_done();
             handled
+        }
+
+        #[unsafe(method(undo:))]
+        fn undo(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Undo);
+        }
+
+        #[unsafe(method(redo:))]
+        fn redo(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Redo);
+        }
+
+        #[unsafe(method(cut:))]
+        fn cut(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Cut);
+        }
+
+        #[unsafe(method(copy:))]
+        fn copy_selection(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Copy);
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::Paste);
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            crate::menu::edit(self, Standard::SelectAll);
         }
 
         #[unsafe(method(mouseDown:))]
@@ -171,7 +204,21 @@ define_class!(
         }
 
         #[unsafe(method(magnifyWithEvent:))]
-        fn magnify(&self, _event: &NSEvent) {}
+        fn magnify(&self, event: &NSEvent) {
+            gesture::magnified(self, event);
+            crate::looping::callback_done();
+        }
+
+        #[unsafe(method(rotateWithEvent:))]
+        fn rotate(&self, event: &NSEvent) {
+            gesture::rotated(self, event);
+            crate::looping::callback_done();
+        }
+
+        #[unsafe(method(tabletProximity:))]
+        fn tablet_proximity(&self, event: &NSEvent) {
+            pointer::proximity(event);
+        }
 
         #[unsafe(method_id(accessibilityChildren))]
         fn accessibility_children(&self) -> Option<Retained<AnyObject>> {
@@ -239,7 +286,7 @@ define_class!(
 
         #[unsafe(method_id(validAttributesForMarkedText))]
         fn valid_attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
-            NSArray::new()
+            text::marked_attributes()
         }
 
         #[unsafe(method(firstRectForCharacterRange:actualRange:))]
@@ -250,6 +297,48 @@ define_class!(
         #[unsafe(method(characterIndexForPoint:))]
         fn character_index(&self, point: NSPoint) -> NSUInteger {
             text::character_index(self, point)
+        }
+    }
+
+    unsafe impl NSTextInputTraits for AquaView {
+        #[unsafe(method(autocorrectionType))]
+        fn autocorrection_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(spellCheckingType))]
+        fn spell_checking_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(grammarCheckingType))]
+        fn grammar_checking_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(smartQuotesType))]
+        fn smart_quotes_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(smartDashesType))]
+        fn smart_dashes_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(textReplacementType))]
+        fn text_replacement_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(textCompletionType))]
+        fn text_completion_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
+        }
+
+        #[unsafe(method(inlinePredictionType))]
+        fn inline_prediction_type(&self) -> NSTextInputTraitType {
+            text::assistance(self)
         }
     }
 
@@ -290,6 +379,7 @@ impl AquaView {
             pass: RefCell::new(None),
             marked: RefCell::new(None),
             consumed: Cell::new(None),
+            capture: Cell::new(KeyboardCapture::Released),
         });
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }

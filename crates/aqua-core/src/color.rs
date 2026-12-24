@@ -4,22 +4,12 @@ pub mod memo;
 pub mod srgba;
 pub use srgba::Srgba8;
 
-/// Authored UI color: OKLCH + alpha.
-///
-/// Ranges: `l` 0..=1 (perceptual lightness), `c` >= 0 (chroma),
-/// `h` degrees 0..360 (hue angle), `alpha` 0..=1.
-///
-/// `Eq` is deliberately absent: hue is meaningless at near-zero chroma, so
-/// bitwise equality would reject visually identical colors.
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Oklch {
-    /// Perceptual lightness, 0 (black) .. 1 (white).
     pub l: f32,
-    /// Chroma, >= 0.
     pub c: f32,
-    /// Hue angle in degrees, normalized to 0..360.
     pub h: f32,
-    /// Opacity, 0 (transparent) .. 1 (opaque).
     pub alpha: f32,
 }
 

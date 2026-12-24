@@ -1,3 +1,6 @@
+use aqua_core::PreeditClause;
+use aqua_protocol::ImeTraits;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Utf16Range {
     pub start: usize,
@@ -25,6 +28,7 @@ pub struct ScreenRect {
 }
 
 pub trait TextInputClient {
+    fn traits(&self) -> ImeTraits;
     fn key_pressed(&mut self);
     fn deactivated(&mut self);
     fn marked_range(&self) -> Option<Utf16Range>;
@@ -32,6 +36,7 @@ pub trait TextInputClient {
     fn set_marked_text(
         &mut self,
         text: &str,
+        clauses: Vec<PreeditClause>,
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     );

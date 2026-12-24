@@ -71,6 +71,11 @@ impl TrackSet {
     }
 
     #[must_use]
+    pub fn first_active(&self) -> Option<TrackId> {
+        self.active.first().map(|key| self.slots[key].id)
+    }
+
+    #[must_use]
     pub fn value(&self, track: TrackId) -> Option<MotionValue> {
         self.slots.get(&track.key()).map(|slot| slot.track.value())
     }

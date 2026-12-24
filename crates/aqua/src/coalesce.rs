@@ -1,9 +1,14 @@
-use aqua_core::{InputEvent, Point, PointerEvent, ScrollDelta};
+use aqua_core::{InputEvent, Point, PointerEvent, ScrollDelta, ScrollPhase, ScrollSource};
 use aqua_protocol::AquaWindowId;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Coalescible {
-    Scroll { at: Point, delta: ScrollDelta },
+    Scroll {
+        at: Point,
+        delta: ScrollDelta,
+        phase: ScrollPhase,
+        source: ScrollSource,
+    },
     Move(PointerEvent),
 }
 
@@ -22,9 +27,16 @@ pub enum Merge {
 impl Coalescible {
     pub fn classify(input: &InputEvent) -> Option<Self> {
         match input {
-            InputEvent::Scroll { at, delta } => Some(Self::Scroll {
+            InputEvent::Scroll {
+                at,
+                delta,
+                phase,
+                source,
+            } => Some(Self::Scroll {
                 at: *at,
                 delta: *delta,
+                phase: *phase,
+                source: *source,
             }),
             InputEvent::PointerMove(event) => Some(Self::Move(*event)),
             _ => None,
@@ -33,7 +45,17 @@ impl Coalescible {
 
     pub fn into_input(self) -> InputEvent {
         match self {
-            Self::Scroll { at, delta } => InputEvent::Scroll { at, delta },
+            Self::Scroll {
+                at,
+                delta,
+                phase,
+                source,
+            } => InputEvent::Scroll {
+                at,
+                delta,
+                phase,
+                source,
+            },
             Self::Move(event) => InputEvent::PointerMove(event),
         }
     }
@@ -42,13 +64,25 @@ impl Coalescible {
 pub fn merge(held: Held, next: Held) -> Merge {
     let input = match (held.input, next.input) {
         _ if held.window != next.window => None,
-        (Coalescible::Scroll { delta: first, .. }, Coalescible::Scroll { at, delta: second }) => {
-            Some(Coalescible::Scroll {
+        (
+            Coalescible::Scroll {
+                delta: first,
+                phase: held_phase,
+                source: held_source,
+                ..
+            },
+            Coalescible::Scroll {
                 at,
-                delta: ScrollDelta {
-                    x: first.x + second.x,
-                    y: first.y + second.y,
-                },
+                delta,
+                phase,
+                source,
+            },
+        ) if held_source == source && held_phase.coalesces_with(phase) => {
+            first.combined(delta).map(|delta| Coalescible::Scroll {
+                at,
+                delta,
+                phase,
+                source,
             })
         }
         (Coalescible::Move(first), Coalescible::Move(second))

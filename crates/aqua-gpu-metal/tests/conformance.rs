@@ -1,8 +1,12 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "macos", target_os = "ios"))]
 
 mod support;
 
+#[cfg(target_os = "macos")]
+use aqua_gpu_metal::scene::{LoadError, OffscreenOptions, ShaderCompiler};
 use aqua_gpu_metal::scene::{OffscreenBackend, SurfaceFormat};
+#[cfg(target_os = "macos")]
+use aqua_gpu_ref::conformance::{all_cases, suite::UNSUPPORTED_MARKER};
 use aqua_gpu_ref::conformance::{run_suite, Outcome, SuiteConfig, Tolerance};
 use aqua_gpu_ref::RefBackend;
 
@@ -54,16 +58,102 @@ fn run(mut backend: OffscreenBackend, tolerance: Tolerance) {
     support::assert_clean(&backend);
 }
 
+#[cfg(target_os = "macos")]
+fn check(format: SurfaceFormat, tolerance: Tolerance) {
+    if let Some(backend) = support::open(format).and_then(support::compiling) {
+        run(backend, tolerance);
+    }
+}
+
+#[cfg(target_os = "ios")]
+fn check(format: SurfaceFormat, tolerance: Tolerance) {
+    use aqua_gpu_metal::scene::{OffscreenOptions, ShaderCompiler};
+
+    let backend = OffscreenBackend::new(OffscreenOptions {
+        format,
+        compiler: ShaderCompiler::Disabled,
+        ..OffscreenOptions::default()
+    })
+    .expect("the iOS conformance suite requires a Metal device");
+    run(backend, tolerance);
+}
+
 #[test]
 fn a_float_surface_matches_the_reference() {
-    if let Some(backend) = support::open(SurfaceFormat::Rgba16Float).and_then(support::compiling) {
-        run(backend, Tolerance::default());
-    }
+    check(SurfaceFormat::Rgba16Float, Tolerance::default());
 }
 
 #[test]
 fn an_eight_bit_surface_matches_the_reference() {
-    if let Some(backend) = support::open(SurfaceFormat::Bgra8Unorm).and_then(support::compiling) {
-        run(backend, EIGHT_BIT);
+    check(SurfaceFormat::Bgra8Unorm, EIGHT_BIT);
+}
+
+#[cfg(target_os = "macos")]
+fn shipped(format: SurfaceFormat) -> Option<OffscreenBackend> {
+    let backend = support::open_with(OffscreenOptions {
+        format,
+        compiler: ShaderCompiler::Disabled,
+        ..OffscreenOptions::default()
+    })?;
+    assert!(
+        matches!(
+            backend.runtime_compiler().error(),
+            Some(LoadError::Disabled)
+        ),
+        "the shipped configuration loads no runtime compiler"
+    );
+    Some(backend)
+}
+
+#[cfg(target_os = "macos")]
+fn run_shipped(mut backend: OffscreenBackend, tolerance: Tolerance) {
+    let mut reference = RefBackend::new();
+    let config = SuiteConfig {
+        tolerance,
+        fuzz_count: fuzz_count(),
+        tolerate_unsupported: true,
+        ..SuiteConfig::default()
+    };
+    let runtime_custom: Vec<_> = all_cases(&config)
+        .into_iter()
+        .filter(|case| case.needs_runtime_shader())
+        .map(|case| {
+            (
+                case.name,
+                format!("backend: {UNSUPPORTED_MARKER}: custom passes"),
+            )
+        })
+        .collect();
+    let report = run_suite(&mut reference, &mut backend, &config);
+    eprintln!("{report}");
+    let unsupported: Vec<(String, String)> = report
+        .cases
+        .iter()
+        .filter_map(|case| match &case.outcome {
+            Outcome::Unsupported(reason) => Some((case.name.clone(), reason.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        unsupported, runtime_custom,
+        "without the runtime compiler exactly the runtime HLSL custom passes are unsupported"
+    );
+    assert!(report.passed(), "{}", report.failures().join("\n"));
+    support::assert_clean(&backend);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_shipped_float_surface_matches_the_reference_without_the_runtime_compiler() {
+    if let Some(backend) = shipped(SurfaceFormat::Rgba16Float) {
+        run_shipped(backend, Tolerance::default());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_shipped_eight_bit_surface_matches_the_reference_without_the_runtime_compiler() {
+    if let Some(backend) = shipped(SurfaceFormat::Bgra8Unorm) {
+        run_shipped(backend, EIGHT_BIT);
     }
 }

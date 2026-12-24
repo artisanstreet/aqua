@@ -5,21 +5,19 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use windows::core::{implement, Error, Interface, Ref, Result, BOOL, GUID, HRESULT, PWSTR};
-use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, HWND, POINT, RECT, S_OK,
-};
+use windows::Win32::Foundation::{E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, HWND, POINT, RECT, S_OK};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{IDataObject, FORMATETC};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::TextServices::{
     ITextStoreACP, ITextStoreACPSink, ITextStoreACP_Impl, ITfCompositionView,
     ITfContextOwnerCompositionSink, ITfContextOwnerCompositionSink_Impl, ITfRange, ITfRangeACP,
-    GXFPF_NEAREST, GXFPF_ROUND_NEAREST, TEXT_STORE_LOCK_FLAGS, TEXT_STORE_TEXT_CHANGE_FLAGS,
-    TS_AE_END, TS_AE_START, TS_AS_LAYOUT_CHANGE, TS_AS_SEL_CHANGE, TS_AS_TEXT_CHANGE, TS_ATTRVAL,
-    TS_E_INVALIDPOINT, TS_E_INVALIDPOS, TS_E_NOLAYOUT, TS_E_NOLOCK, TS_E_NOSELECTION,
-    TS_E_READONLY, TS_E_SYNCHRONOUS, TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_SYNC, TS_RT_PLAIN,
-    TS_RUNINFO, TS_SELECTIONSTYLE, TS_SELECTION_ACP, TS_SS_NOHIDDENTEXT, TS_STATUS, TS_S_ASYNC,
-    TS_TEXTCHANGE,
+    GUID_PROP_INPUTSCOPE, GXFPF_NEAREST, GXFPF_ROUND_NEAREST, TEXT_STORE_LOCK_FLAGS,
+    TEXT_STORE_TEXT_CHANGE_FLAGS, TS_AE_END, TS_AE_START, TS_AS_ATTR_CHANGE, TS_AS_LAYOUT_CHANGE,
+    TS_AS_SEL_CHANGE, TS_AS_STATUS_CHANGE, TS_AS_TEXT_CHANGE, TS_ATTRVAL, TS_E_INVALIDPOINT,
+    TS_E_INVALIDPOS, TS_E_NOLAYOUT, TS_E_NOLOCK, TS_E_NOSELECTION, TS_E_READONLY, TS_E_SYNCHRONOUS,
+    TS_IAS_QUERYONLY, TS_LC_CHANGE, TS_LF_SYNC, TS_RT_PLAIN, TS_RUNINFO, TS_SELECTIONSTYLE,
+    TS_SELECTION_ACP, TS_STATUS, TS_S_ASYNC, TS_TEXTCHANGE,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
 
@@ -42,6 +40,7 @@ pub(crate) struct Shared {
     lock: Cell<Lock>,
     pending_lock: Cell<u32>,
     deferred: RefCell<Notify>,
+    scope_requested: Cell<bool>,
     hwnd: HWND,
 }
 
@@ -54,6 +53,7 @@ impl Shared {
             lock: Cell::new(Lock::None),
             pending_lock: Cell::new(0),
             deferred: RefCell::new(Notify::default()),
+            scope_requested: Cell::new(false),
             hwnd,
         })
     }
@@ -81,6 +81,13 @@ impl Shared {
         };
         deferred.selection |= notify.selection;
         deferred.layout |= notify.layout;
+        deferred.traits |= notify.traits;
+    }
+
+    fn report(&self, operation: &'static str, result: Result<()>) {
+        if let Err(error) = result {
+            eprintln!("aqua: TSF {operation} for {:?}: {error}", self.hwnd);
+        }
     }
 
     fn deliver(&self, notify: Notify) {
@@ -90,13 +97,29 @@ impl Shared {
         let mask = self.mask.get();
         if let (Some(change), true) = (notify.text, mask & TS_AS_TEXT_CHANGE != 0) {
             let change = ts_change(change);
-            let _ = unsafe { sink.OnTextChange(TEXT_STORE_TEXT_CHANGE_FLAGS(0), &change) };
+            self.report("OnTextChange", unsafe {
+                sink.OnTextChange(TEXT_STORE_TEXT_CHANGE_FLAGS(0), &change)
+            });
         }
         if notify.selection && mask & TS_AS_SEL_CHANGE != 0 {
-            let _ = unsafe { sink.OnSelectionChange() };
+            self.report("OnSelectionChange", unsafe { sink.OnSelectionChange() });
         }
         if notify.layout && mask & TS_AS_LAYOUT_CHANGE != 0 {
-            let _ = unsafe { sink.OnLayoutChange(TS_LC_CHANGE, 0) };
+            self.report("OnLayoutChange", unsafe {
+                sink.OnLayoutChange(TS_LC_CHANGE, 0)
+            });
+        }
+        if notify.traits && mask & TS_AS_ATTR_CHANGE != 0 {
+            let end = self.model.borrow().total_len() as i32;
+            self.report("OnAttrsChange", unsafe {
+                sink.OnAttrsChange(0, end, &[GUID_PROP_INPUTSCOPE])
+            });
+        }
+        if notify.traits && mask & TS_AS_STATUS_CHANGE != 0 {
+            let status = crate::scope::status(self.model.borrow().traits());
+            self.report("OnStatusChange", unsafe {
+                sink.OnStatusChange(status.dwDynamicFlags)
+            });
         }
     }
 
@@ -132,12 +155,19 @@ impl Shared {
         }
     }
 
+    fn request_attrs(&self, count: u32, attrs: *const GUID) {
+        let requested = match attrs.is_null() || count == 0 {
+            true => &[][..],
+            false => unsafe { std::slice::from_raw_parts(attrs, count as usize) },
+        };
+        self.scope_requested
+            .set(requested.contains(&GUID_PROP_INPUTSCOPE));
+    }
+
     fn client_frame(&self) -> Result<(POINT, f32)> {
         let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96) as f32 / 96.0;
         let mut origin = POINT { x: 0, y: 0 };
-        unsafe { ClientToScreen(self.hwnd, &mut origin) }
-            .ok()
-            .map_err(|_| Error::from_hresult(E_FAIL))?;
+        unsafe { ClientToScreen(self.hwnd, &mut origin) }.ok()?;
         Ok((origin, dpi))
     }
 
@@ -173,13 +203,21 @@ fn position(value: i32) -> Result<u32> {
     u32::try_from(value).map_err(|_| Error::from_hresult(TS_E_INVALIDPOS))
 }
 
-fn extent(range: &ITfRange) -> Option<Range<u32>> {
-    let acp = range.cast::<ITfRangeACP>().ok()?;
+pub(crate) fn extent(range: &ITfRange) -> Result<Range<u32>> {
+    let acp = range.cast::<ITfRangeACP>()?;
     let (mut anchor, mut count) = (0i32, 0i32);
-    unsafe { acp.GetExtent(&mut anchor, &mut count) }.ok()?;
-    let start = u32::try_from(anchor).ok()?;
-    let len = u32::try_from(count).ok()?;
-    Some(start..start + len)
+    unsafe { acp.GetExtent(&mut anchor, &mut count) }?;
+    if anchor < 0 || count < 0 {
+        return Err(Error::from_hresult(TS_E_INVALIDPOS));
+    }
+    let start = anchor.cast_unsigned();
+    Ok(start..start + count.cast_unsigned())
+}
+
+fn composition_extent(view: Ref<ITfCompositionView>) -> Result<Option<Range<u32>>> {
+    view.as_ref()
+        .map(|view| extent(&unsafe { view.GetRange() }?))
+        .transpose()
 }
 
 #[implement(ITextStoreACP, ITfContextOwnerCompositionSink)]
@@ -240,10 +278,7 @@ impl ITextStoreACP_Impl for Store_Impl {
     }
 
     fn GetStatus(&self) -> Result<TS_STATUS> {
-        Ok(TS_STATUS {
-            dwDynamicFlags: 0,
-            dwStaticFlags: TS_SS_NOHIDDENTEXT,
-        })
+        Ok(crate::scope::status(self.shared.model.borrow().traits()))
     }
 
     fn QueryInsert(
@@ -466,17 +501,19 @@ impl ITextStoreACP_Impl for Store_Impl {
         Err(Error::from_hresult(E_NOTIMPL))
     }
 
-    fn RequestSupportedAttrs(&self, _flags: u32, _count: u32, _attrs: *const GUID) -> Result<()> {
+    fn RequestSupportedAttrs(&self, _flags: u32, count: u32, attrs: *const GUID) -> Result<()> {
+        self.shared.request_attrs(count, attrs);
         Ok(())
     }
 
     fn RequestAttrsAtPosition(
         &self,
         _pos: i32,
-        _count: u32,
-        _attrs: *const GUID,
+        count: u32,
+        attrs: *const GUID,
         _flags: u32,
     ) -> Result<()> {
+        self.shared.request_attrs(count, attrs);
         Ok(())
     }
 
@@ -511,11 +548,23 @@ impl ITextStoreACP_Impl for Store_Impl {
 
     fn RetrieveRequestedAttrs(
         &self,
-        _count: u32,
-        _values: *mut TS_ATTRVAL,
+        count: u32,
+        values: *mut TS_ATTRVAL,
         fetched: *mut u32,
     ) -> Result<()> {
         unsafe { *fetched = 0 };
+        if count == 0 || values.is_null() || !self.shared.scope_requested.replace(false) {
+            return Ok(());
+        }
+        let traits = self.shared.model.borrow().traits();
+        unsafe {
+            values.write(TS_ATTRVAL {
+                idAttr: GUID_PROP_INPUTSCOPE,
+                dwOverlapId: 0,
+                varValue: crate::scope::unknown_variant(crate::scope::Scopes::of(traits)),
+            });
+            *fetched = 1;
+        }
         Ok(())
     }
 
@@ -571,8 +620,7 @@ impl ITextStoreACP_Impl for Store_Impl {
             return Err(Error::from_hresult(TS_E_INVALIDPOS));
         }
         let bounds = model
-            .geometry()
-            .range_bounds(Utf16Range::new(start, end))
+            .extent(Utf16Range::new(start, end))
             .ok_or_else(|| Error::from_hresult(TS_E_NOLAYOUT))?;
         drop(model);
         let screen = self.shared.screen_rect(bounds.rect)?;
@@ -586,9 +634,8 @@ impl ITextStoreACP_Impl for Store_Impl {
     fn GetScreenExt(&self, _view: u32) -> Result<RECT> {
         let hwnd = self.shared.hwnd;
         let mut client = RECT::default();
-        unsafe { GetClientRect(hwnd, &mut client) }.map_err(|_| Error::from_hresult(E_FAIL))?;
-        let mut origin = POINT { x: 0, y: 0 };
-        let _ = unsafe { ClientToScreen(hwnd, &mut origin) };
+        unsafe { GetClientRect(hwnd, &mut client) }?;
+        let (origin, _) = self.shared.client_frame()?;
         Ok(RECT {
             left: origin.x,
             top: origin.y,
@@ -611,12 +658,10 @@ fn slice_of<'a>(text: &windows::core::PCWSTR, cch: u32) -> &'a [u16] {
 
 impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
     fn OnStartComposition(&self, composition: Ref<ITfCompositionView>) -> Result<BOOL> {
-        let range = composition
-            .as_ref()
-            .and_then(|view| unsafe { view.GetRange() }.ok())
-            .and_then(|range| extent(&range));
-        self.shared.model.borrow_mut().start_composition(range);
-        Ok(BOOL(1))
+        let range = composition_extent(composition)?;
+        Ok(BOOL::from(
+            self.shared.model.borrow_mut().start_composition(range),
+        ))
     }
 
     fn OnUpdateComposition(
@@ -624,13 +669,10 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
         composition: Ref<ITfCompositionView>,
         range: Ref<ITfRange>,
     ) -> Result<()> {
-        let from_new = range.as_ref().and_then(extent);
-        let range = from_new.or_else(|| {
-            composition
-                .as_ref()
-                .and_then(|view| unsafe { view.GetRange() }.ok())
-                .and_then(|range| extent(&range))
-        });
+        let range = match range.as_ref() {
+            Some(range) => Some(extent(range)?),
+            None => composition_extent(composition)?,
+        };
         if let Some(range) = range {
             self.shared.model.borrow_mut().update_composition(range);
         }

@@ -1,5 +1,5 @@
-use aqua_core::ImeEvent as Composition;
-use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect, TextPurpose};
+use aqua_protocol::{ImeBounds, ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Utf16Range};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,11 +20,12 @@ pub struct Notify {
     pub text: Option<TextChange>,
     pub selection: bool,
     pub layout: bool,
+    pub traits: bool,
 }
 
 impl Notify {
     pub fn is_empty(&self) -> bool {
-        self.text.is_none() && !self.selection && !self.layout
+        self.text.is_none() && !self.selection && !self.layout && !self.traits
     }
 }
 
@@ -53,10 +54,18 @@ pub struct Model {
     replaced: Range<u32>,
     area: Area,
     geometry: ImeGeometry,
+    traits: ImeTraits,
     events: Vec<ImeEvent>,
-    last_marked: Option<(Vec<u16>, Selection)>,
+    last_marked: Option<Marked>,
     app_selection: Range<u32>,
     last_edit: Option<LastEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Marked {
+    units: Vec<u16>,
+    selection: Selection,
+    clauses: Vec<PreeditClause>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +104,7 @@ impl Model {
                 h: 0.0,
             },
             geometry: ImeGeometry::UNAVAILABLE,
+            traits: document.traits,
             events: Vec::new(),
             last_marked: None,
             app_selection: 0..0,
@@ -107,7 +117,10 @@ impl Model {
     fn load(&mut self, document: &ImeDocument) {
         self.window_start = document.window_start;
         self.total_len = document.total_len;
-        self.view = document.text.encode_utf16().collect();
+        self.view = match document.traits.purpose {
+            TextPurpose::Password => vec!['•' as u16; document.text.encode_utf16().count()],
+            _ => document.text.encode_utf16().collect(),
+        };
         let end = self.window_start + to_u32(self.view.len());
         self.total_len = self.total_len.max(end);
         self.selection = Selection {
@@ -117,6 +130,7 @@ impl Model {
         };
         self.area = area_of(document);
         self.geometry = document.geometry.clone();
+        self.traits = document.traits;
         self.app_selection = self.selection.start..self.selection.end;
         self.last_edit = None;
     }
@@ -127,6 +141,35 @@ impl Model {
 
     pub fn geometry(&self) -> &ImeGeometry {
         &self.geometry
+    }
+
+    pub fn extent(&self, range: Utf16Range) -> Option<ImeBounds> {
+        let area = Rect {
+            x: self.area.x,
+            y: self.area.y,
+            w: self.area.w,
+            h: self.area.h,
+        };
+        let placed = [area.x, area.y, area.w, area.h]
+            .iter()
+            .all(|value| value.is_finite())
+            && (area.w > 0.0 || area.h > 0.0);
+        self.geometry
+            .range_bounds(range)
+            .or_else(|| {
+                self.geometry
+                    .range_bounds(Utf16Range::new(range.start, range.start))
+            })
+            .or_else(|| {
+                placed.then_some(ImeBounds {
+                    rect: area,
+                    clipped: false,
+                })
+            })
+    }
+
+    pub fn traits(&self) -> ImeTraits {
+        self.traits
     }
 
     pub fn total_len(&self) -> u32 {
@@ -209,7 +252,15 @@ impl Model {
         let inserted = to_u32(text.len());
         let removed = end - start;
         let at_selection = start == self.selection.start && end == self.selection.end;
-        self.view.splice(local, text.iter().copied());
+        match self.traits.purpose {
+            TextPurpose::Password => {
+                self.view
+                    .splice(local, std::iter::repeat_n('•' as u16, text.len()));
+            }
+            _ => {
+                self.view.splice(local, text.iter().copied());
+            }
+        }
         self.total_len = self.total_len - removed + inserted;
         let change = TextChange {
             start,
@@ -287,9 +338,12 @@ impl Model {
         Ok((change.start, change.new_end, change))
     }
 
-    pub fn start_composition(&mut self, range: Option<Range<u32>>) {
+    pub fn start_composition(&mut self, range: Option<Range<u32>>) -> bool {
+        if self.traits.purpose == TextPurpose::Password {
+            return false;
+        }
         if self.composition.is_some() {
-            return;
+            return true;
         }
         let range = range.unwrap_or(self.selection.start..self.selection.start);
         let retracted = match self.last_edit.take() {
@@ -316,6 +370,7 @@ impl Model {
         if retracted.is_some() {
             self.publish_marked();
         }
+        true
     }
 
     pub fn update_composition(&mut self, range: Range<u32>) {
@@ -339,24 +394,68 @@ impl Model {
     }
 
     fn publish_marked(&mut self) {
+        let units = self.marked_units();
+        let clauses = self
+            .last_marked
+            .as_ref()
+            .filter(|marked| marked.units == units)
+            .map_or_else(Vec::new, |marked| marked.clauses.clone());
+        self.publish(Marked {
+            units,
+            selection: self.selection,
+            clauses,
+        });
+    }
+
+    pub fn style_composition(&mut self, spans: &[(Range<u32>, PreeditUnderline)]) {
         let Some(range) = self.composition.clone() else {
             return;
         };
         let units = self.marked_units();
-        let snapshot = (units.clone(), self.selection);
-        if self.last_marked.as_ref() == Some(&snapshot) {
+        let byte = |at: u32| utf16_to_byte_offset(&units, at.saturating_sub(range.start) as usize);
+        let clauses = spans
+            .iter()
+            .map(|(span, underline)| PreeditClause {
+                range: byte(span.start)..byte(span.end),
+                underline: *underline,
+            })
+            .filter(|clause| !clause.range.is_empty())
+            .collect();
+        self.publish(Marked {
+            units,
+            selection: self.selection,
+            clauses,
+        });
+    }
+
+    fn publish(&mut self, marked: Marked) {
+        let Some(range) = self.composition.clone() else {
+            return;
+        };
+        if self.last_marked.as_ref() == Some(&marked) {
             return;
         }
-        self.last_marked = Some(snapshot);
-        let cursor = {
-            let relative =
-                |at: u32| utf16_to_byte_offset(&units, at.saturating_sub(range.start) as usize);
-            Some((relative(self.selection.start), relative(self.selection.end)))
-        };
-        self.events.push(ImeEvent::Composition(Composition::Update {
-            marked: String::from_utf16_lossy(&units),
-            cursor,
-        }));
+        let relative =
+            |at: u32| utf16_to_byte_offset(&marked.units, at.saturating_sub(range.start) as usize);
+        let update = ImeEvent::Composition(Composition::Update {
+            marked: String::from_utf16_lossy(&marked.units),
+            cursor: Some((
+                relative(marked.selection.start),
+                relative(marked.selection.end),
+            )),
+            clauses: marked.clauses.clone(),
+        });
+        let restyled = self
+            .last_marked
+            .as_ref()
+            .is_some_and(|last| last.units == marked.units && last.selection == marked.selection);
+        match self.events.last_mut() {
+            Some(last @ ImeEvent::Composition(Composition::Update { .. })) if restyled => {
+                *last = update;
+            }
+            _ => self.events.push(update),
+        }
+        self.last_marked = Some(marked);
     }
 
     pub fn end_composition(&mut self) {
@@ -380,6 +479,18 @@ impl Model {
                 text: String::from_utf16_lossy(&units),
             })),
         }
+    }
+
+    pub fn event_mark(&self) -> usize {
+        self.events.len()
+    }
+
+    pub fn abandon_composition(&mut self, mark: usize) {
+        self.events.truncate(mark);
+        self.composition = None;
+        self.last_marked = None;
+        self.replaced = 0..0;
+        self.last_edit = None;
     }
 
     pub fn discard_composition(&mut self) -> Option<TextChange> {
@@ -410,13 +521,19 @@ impl Model {
     pub fn apply_document(&mut self, document: &ImeDocument) -> Notify {
         let area = area_of(document);
         let layout = area != self.area || document.geometry != self.geometry;
+        let traits = document.traits != self.traits;
+        if self.composition.is_some() && document.traits.purpose == TextPurpose::Password {
+            self.abandon_composition(self.event_mark());
+        }
         if self.composition.is_some() {
             self.area = area;
             self.geometry = document.geometry.clone();
+            self.traits = document.traits;
             return Notify {
                 text: None,
                 selection: false,
                 layout,
+                traits,
             };
         }
         let old_units = std::mem::take(&mut self.view);
@@ -428,6 +545,7 @@ impl Model {
             text,
             selection: old_selection != self.selection,
             layout,
+            traits,
         }
     }
 }

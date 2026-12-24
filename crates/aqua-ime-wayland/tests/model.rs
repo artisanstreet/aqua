@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Rect};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect};
 use aqua_ime_wayland::model::{Batch, Excerpt, Link, Outgoing, Session, SURROUNDING_LIMIT};
 use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
 
@@ -68,6 +68,162 @@ fn preedit(text: &str, serial: u32) -> Batch {
     }
 }
 
+#[test]
+fn v1_styled_preedit_clamps_cursor_and_commits_the_input_methods_fallback_on_blur() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    session
+        .command(
+            ImeCommand::Enable(document("A", 70, (71, 71), false)),
+            &mut wire,
+        )
+        .unwrap();
+    let clauses = vec![PreeditClause {
+        range: 0..3,
+        underline: PreeditUnderline::Thick,
+    }];
+    session.preedit_v1(
+        wire.commits,
+        "にほ".into(),
+        "日本".into(),
+        Some(5),
+        clauses.clone(),
+    );
+    assert_eq!(
+        drained(&mut session),
+        [
+            ImeEvent::Composition(Composition::Start),
+            ImeEvent::Composition(Composition::Update {
+                marked: "にほ".into(),
+                cursor: Some((3, 3)),
+                clauses
+            }),
+        ]
+    );
+    session.left();
+    assert_eq!(
+        drained(&mut session),
+        [ImeEvent::Composition(Composition::Commit {
+            text: "日本".into()
+        })]
+    );
+    session.entered(&mut wire);
+    session.commit_v1(wire.commits - 1, "日本".into(), None, None);
+    assert!(drained(&mut session).is_empty());
+}
+
+#[test]
+fn v1_signed_deletions_and_selection_use_utf8_offsets_relative_to_insertion() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    session
+        .command(
+            ImeCommand::Enable(document("a😀猫z", 40, (44, 44), false)),
+            &mut wire,
+        )
+        .unwrap();
+    session.commit_v1(wire.commits, "犬".into(), Some((-3, 3)), Some((-4, 1)));
+    assert_eq!(
+        drained(&mut session),
+        [
+            ImeEvent::Replace {
+                range: Utf16Range::new(43, 44),
+                text: "犬".into()
+            },
+            ImeEvent::Select {
+                range: Utf16Range::new(41, 45),
+                reversed: true
+            },
+        ]
+    );
+}
+
+#[test]
+fn v1_delete_outside_the_caret_does_not_overwrite_the_intervening_text() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    session
+        .command(
+            ImeCommand::Enable(document("a😀also", 9, (16, 16), false)),
+            &mut wire,
+        )
+        .unwrap();
+    session.commit_v1(wire.commits, "!".into(), Some((-8, 4)), None);
+    assert_eq!(
+        drained(&mut session),
+        [
+            ImeEvent::Replace {
+                range: Utf16Range::new(10, 12),
+                text: String::new()
+            },
+            ImeEvent::Replace {
+                range: Utf16Range::new(14, 14),
+                text: "!".into()
+            },
+        ]
+    );
+}
+
+#[test]
+fn v1_does_not_expose_a_marked_or_fallback_value_in_a_password_field() {
+    let mut wire = Wire::default();
+    let mut session = Session::new(true);
+    let mut field = document("••", 0, (2, 2), false);
+    field.traits.purpose = aqua_core::TextPurpose::Password;
+    session
+        .command(ImeCommand::Enable(field), &mut wire)
+        .unwrap();
+    session.preedit_v1(wire.commits, "x".into(), "y".into(), Some(1), Vec::new());
+    session.left();
+    assert!(drained(&mut session).is_empty());
+}
+
+#[test]
+fn v1_clause_edges_expand_to_scalars_and_discard_ranges_outside_the_text() {
+    let (mut session, wire) = composing("に");
+    session.preedit_v1(
+        wire.commits,
+        "に😀".into(),
+        String::new(),
+        None,
+        vec![
+            PreeditClause {
+                range: 1..1,
+                underline: PreeditUnderline::Dashed,
+            },
+            PreeditClause {
+                range: 10..19,
+                underline: PreeditUnderline::Dashed,
+            },
+            PreeditClause {
+                range: 4..6,
+                underline: PreeditUnderline::Dotted,
+            },
+            PreeditClause {
+                range: 0..3,
+                underline: PreeditUnderline::Thin,
+            },
+        ],
+    );
+    assert_eq!(
+        drained(&mut session),
+        [ImeEvent::Composition(Composition::Update {
+            marked: "に😀".into(),
+            cursor: None,
+            clauses: vec![
+                PreeditClause {
+                    range: 0..3,
+                    underline: PreeditUnderline::Thin
+                },
+                PreeditClause {
+                    range: 3..7,
+                    underline: PreeditUnderline::Dotted
+                },
+            ],
+        })]
+    );
+}
+
 fn composing(text: &str) -> (Session, Wire) {
     let mut wire = Wire::default();
     let mut session = Session::new(true);
@@ -80,6 +236,68 @@ fn composing(text: &str) -> (Session, Wire) {
     session.done(preedit(text, wire.commits));
     drained(&mut session);
     (session, wire)
+}
+
+#[test]
+fn switching_to_password_resets_the_cached_context_and_ignores_a_late_commit() {
+    let (mut session, mut wire) = composing("か");
+    let mut field = document("••", 0, (2, 2), false);
+    field.traits.purpose = aqua_core::TextPurpose::Password;
+    session
+        .command(ImeCommand::Update(field), &mut wire)
+        .unwrap();
+    assert_eq!(wire.sent, ["enable", "disable", "enable"]);
+    session.done(commit("か", wire.commits));
+    session.done(preedit("bad", wire.commits));
+    assert!(!session.is_composing());
+    assert!(drained(&mut session).is_empty());
+}
+
+#[test]
+fn candidate_rectangle_follows_the_preedit_caret_instead_of_the_document_selection() {
+    let mut field = document("ab", 0, (2, 2), false);
+    field.geometry = ImeGeometry {
+        clip: field.area,
+        lines: vec![aqua_protocol::ImeLine {
+            top: 20.0,
+            bottom: 36.0,
+            stops: vec![aqua_protocol::ImeStop { offset: 2, x: 27.0 }],
+        }],
+    };
+    assert_eq!(aqua_ime_wayland::model::caret_box(&field).unwrap().x, 10);
+    field.area.h = 0.0;
+    assert_eq!(aqua_ime_wayland::model::caret_box(&field).unwrap().x, 27);
+}
+
+#[test]
+fn a_reversed_multibyte_candidate_selection_highlights_only_the_selected_clause() {
+    let (mut session, wire) = composing("か");
+    session.done(Batch {
+        preedit: Some(("か😀な".into(), Some((8, 3)))),
+        serial: wire.commits,
+        ..Batch::default()
+    });
+    assert_eq!(
+        drained(&mut session),
+        [ImeEvent::Composition(Composition::Update {
+            marked: "か😀な".into(),
+            cursor: Some((3, 7)),
+            clauses: vec![
+                PreeditClause {
+                    range: 0..3,
+                    underline: PreeditUnderline::Thin
+                },
+                PreeditClause {
+                    range: 3..7,
+                    underline: PreeditUnderline::Thick
+                },
+                PreeditClause {
+                    range: 7..10,
+                    underline: PreeditUnderline::Thin
+                },
+            ],
+        })],
+    );
 }
 
 #[test]
@@ -226,6 +444,7 @@ fn cancelling_the_composition_ignores_a_late_commit_of_the_discarded_preedit() {
             ImeEvent::Composition(Composition::Update {
                 marked: "か".into(),
                 cursor: Some((3, 3)),
+                clauses: Vec::new()
             }),
         ]
     );
@@ -319,4 +538,26 @@ fn an_unchanged_document_sends_nothing_so_in_flight_input_method_commits_stay_va
         )
         .unwrap();
     assert_eq!(wire.sent[sent..], ["update"]);
+}
+
+#[test]
+fn moving_to_another_field_mid_composition_drops_the_input_methods_late_commit() {
+    let (mut session, mut wire) = composing("かな");
+    session
+        .command(
+            ImeCommand::Enable(document("cd", 0, (0, 0), false)),
+            &mut wire,
+        )
+        .unwrap();
+    assert!(drained(&mut session).is_empty());
+    session.done(commit("かな", wire.commits));
+    assert!(drained(&mut session).is_empty());
+    session.done(commit("z", wire.commits));
+    assert_eq!(
+        drained(&mut session),
+        vec![ImeEvent::Replace {
+            range: Utf16Range::new(0, 0),
+            text: "z".into(),
+        }]
+    );
 }

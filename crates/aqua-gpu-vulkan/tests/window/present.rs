@@ -3,13 +3,14 @@ use std::time::Duration;
 use aqua_core::geometry::Rect;
 use aqua_core::Oklch;
 use aqua_gpu_vulkan::scene::{OffscreenBackend, OffscreenOptions, SurfaceFormat};
-use aqua_gpu_vulkan::window::Alpha;
+use aqua_gpu_vulkan::window::{composition, present_mode_for, Alpha};
 use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::{
     FrameInputs, GpuBackend, GpuError, GpuReadback, MetalSurface, PresentHint, SurfaceTarget,
     WindowId,
 };
 use aqua_shell_wayland::testing::capture;
+use ash::vk::PresentModeKHR;
 
 use super::support::{
     self, bgr, close, device_options, drive, extent_of, mapped, painted, quad, shown, srgb, Flow,
@@ -106,7 +107,7 @@ fn a_presented_window_shows_the_offscreen_render_on_screen() {
     );
     assert_eq!(
         mode,
-        Some(ash::vk::PresentModeKHR::MAILBOX),
+        Some(PresentModeKHR::MAILBOX),
         "the pacer throttles, so MAILBOX is preferred"
     );
     let probe = compositor.clone();
@@ -226,4 +227,189 @@ fn a_metal_layer_target_is_refused_as_unsupported() {
     })
     .expect("the offscreen backend starts where the window one does");
     assert_eq!(offscreen.create_surface(target), refused);
+}
+
+#[test]
+fn present_hints_pick_tearing_latest_or_queued_modes_from_what_the_surface_offers() {
+    let all = [
+        PresentModeKHR::FIFO,
+        PresentModeKHR::MAILBOX,
+        PresentModeKHR::IMMEDIATE,
+    ];
+    assert_eq!(
+        present_mode_for(PresentHint::Immediate, &all),
+        PresentModeKHR::IMMEDIATE
+    );
+    assert_eq!(
+        present_mode_for(PresentHint::Vsync, &all),
+        PresentModeKHR::MAILBOX
+    );
+    let without_tearing = [PresentModeKHR::FIFO, PresentModeKHR::MAILBOX];
+    assert_eq!(
+        present_mode_for(PresentHint::Immediate, &without_tearing),
+        PresentModeKHR::MAILBOX
+    );
+    let without_mailbox = [PresentModeKHR::IMMEDIATE, PresentModeKHR::FIFO];
+    assert_eq!(
+        present_mode_for(PresentHint::Vsync, &without_mailbox),
+        PresentModeKHR::FIFO,
+        "vsync never tears, even when only FIFO avoids it"
+    );
+    assert_eq!(
+        present_mode_for(PresentHint::Immediate, &[PresentModeKHR::FIFO]),
+        PresentModeKHR::FIFO
+    );
+}
+
+#[test]
+fn switching_the_present_hint_rebuilds_the_swapchain_in_the_matching_mode() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let Some(gpu) = RenderThread::start() else {
+        return;
+    };
+    let app = "com.aqua.test.vulkan.hint";
+    let window = support::window(&compositor, app, (200.0, 120.0), (30, 30));
+    let surface = gpu.attach(window, Alpha::Opaque);
+    let extent = extent_of(window);
+    let offered = gpu
+        .run(move |backend| backend.offered_present_modes(surface))
+        .expect("a live surface");
+    let modes = gpu.run(move |backend| {
+        [
+            (PresentHint::Immediate, srgb(200, 60, 40)),
+            (PresentHint::Vsync, srgb(40, 160, 80)),
+            (PresentHint::Immediate, srgb(30, 70, 190)),
+        ]
+        .map(|(hint, color)| {
+            support::frame(backend, surface, &support::solid(extent, color), hint, None);
+            (hint, backend.present_mode(surface))
+        })
+    });
+    for (hint, mode) in modes {
+        assert_eq!(
+            mode,
+            Some(present_mode_for(hint, &offered)),
+            "{hint:?} with {offered:?}"
+        );
+    }
+    let probe = compositor.clone();
+    drive(Duration::from_secs(10), move |_| {
+        let Some(rect) = mapped(&probe, app).filter(|_| shown(&gpu, surface) >= 1) else {
+            return Flow::Wait(Duration::from_millis(10));
+        };
+        let capture = capture(&probe, false).expect("screencopy");
+        let seen = bgr(&capture, rect.x + 20, rect.y + 20);
+        if !close(seen, [30, 70, 190], 1) {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        gpu.assert_clean();
+        Flow::Done
+    });
+}
+
+#[test]
+fn a_frame_without_a_free_image_stays_owed_until_the_compositor_returns_one() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let Some(gpu) = RenderThread::start() else {
+        return;
+    };
+    let app = "com.aqua.test.vulkan.starved";
+    let window = support::window(&compositor, app, (200.0, 120.0), (30, 30));
+    let surface = gpu.attach(window, Alpha::Opaque);
+    let extent = extent_of(window);
+    let old = support::solid(extent, srgb(200, 60, 40));
+    let new = support::solid(extent, srgb(30, 70, 190));
+    let hint = PresentHint::Immediate;
+    let first = old.clone();
+    gpu.run(move |backend| support::frame(backend, surface, &first, hint, None));
+    let probe = compositor.clone();
+    let mut starved = false;
+    drive(Duration::from_secs(15), move |_| {
+        let Some(rect) = mapped(&probe, app).filter(|_| shown(&gpu, surface) >= 1) else {
+            return Flow::Wait(Duration::from_millis(10));
+        };
+        if !starved {
+            let held = probe.hold().expect("sway stops");
+            let plan = old.clone();
+            let deferred = gpu.run(move |backend| {
+                (0..12).any(|_| {
+                    backend
+                        .wait_for_frame_slot_with_hint(surface, hint)
+                        .expect("a frame slot");
+                    let deferred = backend.defer_unavailable_frame(surface);
+                    if !deferred {
+                        backend
+                            .execute(&plan, &FrameInputs::new(surface))
+                            .expect("execute");
+                        backend.present(surface, hint).expect("present");
+                    }
+                    deferred
+                })
+            });
+            assert!(
+                deferred,
+                "a frame is deferred once the stopped compositor holds every image"
+            );
+            let owed = gpu.run(move |backend| backend.owed_frame_in(surface));
+            assert!(matches!(owed, Ok(Some(_))), "{owed:?}");
+            drop(held);
+            starved = true;
+        }
+        let plan = new.clone();
+        let owed = gpu.run(move |backend| {
+            support::frame(backend, surface, &plan, hint, None);
+            backend.owed_frame_in(surface).expect("a live surface")
+        });
+        if owed.is_some() {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        let capture = capture(&probe, false).expect("screencopy");
+        if !close(bgr(&capture, rect.x + 20, rect.y + 20), [30, 70, 190], 1) {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        gpu.assert_clean();
+        Flow::Done
+    });
+}
+
+#[test]
+fn a_transparent_window_falls_back_to_a_mode_the_surface_offers_instead_of_failing() {
+    use ash::vk::CompositeAlphaFlagsKHR as Mode;
+    let shown = |requested: Alpha, supported: Mode| {
+        composition(requested, supported).map(|chosen| (chosen.mode, chosen.shown))
+    };
+    let everything = Mode::OPAQUE | Mode::PRE_MULTIPLIED | Mode::POST_MULTIPLIED | Mode::INHERIT;
+    assert_eq!(
+        shown(Alpha::Premultiplied, everything),
+        Some((Mode::PRE_MULTIPLIED, Alpha::Premultiplied))
+    );
+    assert_eq!(
+        shown(Alpha::Premultiplied, Mode::OPAQUE | Mode::INHERIT),
+        Some((Mode::INHERIT, Alpha::Premultiplied)),
+        "Wayland buffers with alpha are premultiplied, so INHERIT keeps the glass"
+    );
+    assert_eq!(
+        shown(Alpha::Premultiplied, Mode::OPAQUE | Mode::POST_MULTIPLIED),
+        Some((Mode::OPAQUE, Alpha::Opaque)),
+        "premultiplied pixels are never composited as straight alpha"
+    );
+    assert_eq!(
+        shown(Alpha::Premultiplied, Mode::POST_MULTIPLIED),
+        Some((Mode::POST_MULTIPLIED, Alpha::Opaque)),
+        "the renderer can force opaque pixels for a straight-alpha-only surface"
+    );
+    assert_eq!(
+        shown(Alpha::Opaque, Mode::PRE_MULTIPLIED),
+        Some((Mode::PRE_MULTIPLIED, Alpha::Opaque)),
+        "opaque content looks the same under any blend"
+    );
+    assert_eq!(
+        shown(Alpha::Opaque, everything),
+        Some((Mode::OPAQUE, Alpha::Opaque))
+    );
+    assert_eq!(shown(Alpha::Premultiplied, Mode::empty()), None);
 }

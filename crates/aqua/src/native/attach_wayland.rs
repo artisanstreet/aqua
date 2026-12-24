@@ -2,19 +2,23 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::render::link::InitFactory;
 use aqua_a11y_atspi::{AtspiAdapter, WakeFn};
 use aqua_core::{ClickSettings, Oklch};
 use aqua_graph::Extent;
 use aqua_ime_wayland::WaylandIme;
 use aqua_protocol::prefs::{DesktopText, SystemPrefs};
-use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions};
-use aqua_shell::AppId;
+use aqua_protocol::window::WindowError;
+use aqua_protocol::{AquaWindowId, ObservedWindowState, WindowOptions, WindowRequest};
+use aqua_shell::{AppId, ShellError};
 
 use super::gpu;
 use super::inspector::HostInspector;
 use super::looping::Host;
+use super::platform::shell::capability::{text_input_capability, TextInputCapability};
+use super::platform::shell::failures::{self, Failure};
 use super::platform::shell::{prefs, Window};
-use super::window_wayland::{AtspiSink, Badge, WaylandWindow};
+use super::window_wayland::{AtspiSink, Badge, TitleText, WaylandWindow};
 use crate::inbox::AquaUserEvent;
 use crate::native_window::NativeWindow;
 use crate::runtime::Application;
@@ -25,10 +29,10 @@ pub(super) struct Desktop {
 }
 
 impl Desktop {
-    pub(super) fn new(app_id: Option<AppId>) -> Desktop {
+    pub(super) fn new(app_id: Option<AppId>, initial: SystemPrefs) -> Desktop {
         Desktop {
             badge: Badge::new(app_id),
-            seen: (prefs::query(), prefs::click_settings(), prefs::text()),
+            seen: (initial, prefs::click_settings(), prefs::text()),
         }
     }
 
@@ -56,6 +60,44 @@ impl<A: Application + 'static> Host<A> {
         })
     }
 
+    pub(super) fn report_failures(&mut self) {
+        for failure in failures::take() {
+            match failure {
+                Failure::Desktop(failure) => self.app.on_desktop_failure(&failure),
+                Failure::Badge {
+                    window,
+                    badge,
+                    error,
+                } => self.app.on_window_request_error(
+                    &WindowRequest::SetBadge(window, badge),
+                    &WindowError::Native(error.to_string()),
+                ),
+            }
+        }
+    }
+
+    pub(super) fn popup_render(
+        &self,
+        popup: Window,
+    ) -> Result<(InitFactory, Duration), ShellError> {
+        popup.show()?;
+        let lease = popup.surface_lease().ok_or_else(|| {
+            ShellError::Wayland(
+                "surface_lease",
+                format!("popup {} was destroyed", popup.id().raw()),
+            )
+        })?;
+        let factory = gpu::factory(
+            popup.id(),
+            lease,
+            physical(popup),
+            self.aqua.fonts().clone(),
+            self.aqua.runs().clone(),
+            Oklch::TRANSPARENT,
+        );
+        Ok((factory, popup.refresh_interval().unwrap_or(Duration::ZERO)))
+    }
+
     pub(super) fn attach(
         &mut self,
         id: AquaWindowId,
@@ -63,6 +105,11 @@ impl<A: Application + 'static> Host<A> {
         observed: &ObservedWindowState,
         options: &WindowOptions,
     ) {
+        self.aqua
+            .windows
+            .get_mut(&id)
+            .expect("invariant: a Wayland window is registered before attachment")
+            .frame_theme = options.theme;
         prefs::follow_changes(window.waker());
         let inbox = self.aqua.inbox();
         let wake: WakeFn = Arc::new(move || {
@@ -84,10 +131,13 @@ impl<A: Application + 'static> Host<A> {
             }),
         );
         super::startup_mark("ime_begin");
-        match WaylandIme::new(window) {
-            Ok(ime) => self.aqua.attach_ime(id, Box::new(ime)),
-            Err(error) => eprintln!("aqua: text input unavailable: {error}"),
+        if text_input_capability() != TextInputCapability::Unavailable {
+            match WaylandIme::new(window) {
+                Ok(ime) => self.aqua.attach_ime(id, Box::new(ime)),
+                Err(error) => eprintln!("aqua: text input unavailable: {error}"),
+            }
         }
+        window.set_title_raster(TitleText::new(self.aqua.fonts().clone()));
         super::startup_mark("window_shown");
         if let Err(error) = window.show() {
             eprintln!("aqua: window {} did not map: {error}", id.raw());

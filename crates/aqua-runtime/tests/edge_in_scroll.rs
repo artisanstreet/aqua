@@ -74,7 +74,7 @@ impl Rig {
         let content = self.runtime.tree().get(root).unwrap().children[0];
         let spacer = self.runtime.tree().get(content).unwrap().children[0];
         let mut style = self.runtime.tree().get(spacer).unwrap().style.clone();
-        style.height = px(height);
+        style.height = aqua_ui::style::Extent::Length(px(height));
         self.runtime.tree_mut().set_style(spacer, style);
     }
 
@@ -106,7 +106,9 @@ impl Rig {
                 window: support::window(),
                 event: InputEvent::Scroll {
                     at: Point::new(20.0, 20.0),
-                    delta: ScrollDelta { x: 0.0, y: 16.0 },
+                    delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
+                    phase: aqua_core::ScrollPhase::NotReported,
+                    source: aqua_core::ScrollSource::Wheel,
                 },
             }));
         self.app_frame(secs);

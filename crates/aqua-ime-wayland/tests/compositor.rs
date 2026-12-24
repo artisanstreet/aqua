@@ -1,13 +1,15 @@
 #![cfg(target_os = "linux")]
 
-use aqua_core::{ImeEvent as Composition, Rect};
+use aqua_core::{ImeEvent as Composition, Rect, TextPurpose};
 use aqua_ime_wayland::{WaylandIme, WaylandImeError};
 use aqua_protocol::{
-    ImeBackend, ImeCommand, ImeDocument, ImeEvent, ImeGeometry, Instant, Utf16Range,
+    ImeBackend, ImeCommand, ImeDocument, ImeEvent, ImeGeometry, ImeTraits, Instant, Utf16Range,
 };
 use aqua_shell::AppId;
+use aqua_shell_wayland::capability::{text_input_capability, TextInputCapability};
 use aqua_shell_wayland::testing::{
-    capture, Compositor, Edit, InputMethod, Observed, VirtualKeyboard, POPUP_BGRA,
+    capture, Compositor, ContentHint, ContentPurpose, Edit, InputMethod, Observed, VirtualKeyboard,
+    POPUP_BGRA,
 };
 use aqua_shell_wayland::{now, quit, run, Handler, ShellEvent, Window, WindowOptions};
 use std::cell::RefCell;
@@ -23,6 +25,7 @@ struct Field {
     caret: u32,
     marked: Option<String>,
     log: Vec<ImeEvent>,
+    traits: ImeTraits,
 }
 
 fn byte(text: &str, units: u32) -> usize {
@@ -67,7 +70,7 @@ impl Field {
             text: self.text.clone(),
             selection: Utf16Range::new(self.caret, self.caret),
             selection_reversed: false,
-            traits: aqua_protocol::ImeTraits::default(),
+            traits: self.traits,
             area: Rect {
                 x: 40.0 + 10.0 * self.caret as f32,
                 y: 60.0,
@@ -114,10 +117,15 @@ struct Rig {
 }
 
 fn rig(app: &str, scale: Option<&str>) -> Option<Rig> {
+    rig_with(app, scale, Field::default())
+}
+
+fn rig_with(app: &str, scale: Option<&str>, field: Field) -> Option<Rig> {
     let compositor = Compositor::start()?;
     compositor
         .attach()
         .expect("the shell connects to the headless compositor");
+    assert_eq!(text_input_capability(), TextInputCapability::V3);
     if let Some(scale) = scale {
         compositor
             .command(&format!("output HEADLESS-1 scale {scale}"))
@@ -133,7 +141,6 @@ fn rig(app: &str, scale: Option<&str>) -> Option<Rig> {
     })
     .unwrap();
     let mut ime = WaylandIme::new(window).unwrap();
-    let field = Field::default();
     ime.command(ImeCommand::Enable(field.document())).unwrap();
     Some(Rig {
         compositor,
@@ -142,6 +149,26 @@ fn rig(app: &str, scale: Option<&str>) -> Option<Rig> {
         editor: Editor { ime, field },
         _keyboard: keyboard,
     })
+}
+
+#[test]
+fn the_application_can_detect_a_compositor_without_text_input_protocols() {
+    let Some(compositor) = Compositor::start_with(aqua_shell_wayland::testing::Options {
+        hidden_globals: vec![
+            "zwp_text_input_manager_v1".into(),
+            "zwp_text_input_manager_v3".into(),
+        ],
+        ..Default::default()
+    }) else {
+        return;
+    };
+    compositor.attach().unwrap();
+    let window = Window::create(&WindowOptions::default()).unwrap();
+    assert_eq!(text_input_capability(), TextInputCapability::Unavailable);
+    assert!(matches!(
+        WaylandIme::new(window),
+        Err(WaylandImeError::Attach { .. })
+    ));
 }
 
 enum Flow {
@@ -262,11 +289,69 @@ fn a_preedit_then_commit_from_the_input_method_inserts_the_committed_text_once()
             ImeEvent::Composition(Composition::Update {
                 marked: "にほん".into(),
                 cursor: Some((9, 9)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit {
                 text: "日本".into()
             }),
         ]
+    );
+}
+
+#[test]
+fn a_password_field_hides_its_text_and_takes_no_preedit_from_the_input_method() {
+    let field = Field {
+        text: "hunter2".into(),
+        caret: 7,
+        traits: ImeTraits {
+            purpose: TextPurpose::Password,
+            multiline: false,
+        },
+        ..Field::default()
+    };
+    let Some(rig) = rig_with("com.aqua.test.ime.password", None, field) else {
+        return;
+    };
+    let mut phase = 0;
+    let rig = drive(rig, move |rig, observed| {
+        phase = match phase {
+            0 if observed.active && observed.content.is_some() => {
+                send(
+                    rig,
+                    Edit {
+                        preedit: Some(("ka", 2, 2)),
+                        ..Edit::default()
+                    },
+                );
+                send(
+                    rig,
+                    Edit {
+                        commit: Some("x"),
+                        ..Edit::default()
+                    },
+                );
+                1
+            }
+            1 if rig.editor.field.text == "hunter2x" => return Flow::Done,
+            phase => phase,
+        };
+        Flow::Wait
+    });
+    let observed = rig.method.observed();
+    assert_eq!(observed.surrounding, None);
+    assert_eq!(
+        observed.content,
+        Some((
+            ContentHint::HiddenText | ContentHint::SensitiveData,
+            ContentPurpose::Password
+        ))
+    );
+    assert_eq!(
+        rig.editor.field.log,
+        vec![ImeEvent::Replace {
+            range: Utf16Range::new(7, 7),
+            text: "x".into()
+        }]
     );
 }
 
@@ -454,4 +539,55 @@ fn a_hidden_then_shown_window_composes_again() {
     });
     assert_eq!(rig.editor.field.text, "ok");
     drop(rig.compositor);
+}
+
+#[test]
+fn a_field_tells_the_input_method_what_it_is_for() {
+    let field = Field {
+        text: "me@".into(),
+        caret: 3,
+        traits: ImeTraits {
+            purpose: TextPurpose::Email,
+            multiline: false,
+        },
+        ..Field::default()
+    };
+    let Some(rig) = rig_with("com.aqua.test.ime.purpose", None, field) else {
+        return;
+    };
+    let email = Rc::new(RefCell::new(None));
+    let first = email.clone();
+    let rig = drive(rig, move |rig, observed| {
+        let seen = *first.borrow();
+        match (seen, observed.content) {
+            (None, Some(content)) if observed.active => {
+                *first.borrow_mut() = Some(content);
+                rig.editor.field.traits = ImeTraits {
+                    purpose: TextPurpose::Prose,
+                    multiline: true,
+                };
+                rig.editor
+                    .ime
+                    .command(ImeCommand::Update(rig.editor.field.document()))
+                    .unwrap();
+            }
+            (Some(_), Some((_, ContentPurpose::Normal))) => return Flow::Done,
+            _ => {}
+        }
+        Flow::Wait
+    });
+    assert_eq!(
+        *email.borrow(),
+        Some((ContentHint::Latin, ContentPurpose::Email))
+    );
+    assert_eq!(
+        rig.method.observed().content,
+        Some((
+            ContentHint::Completion
+                | ContentHint::Spellcheck
+                | ContentHint::AutoCapitalization
+                | ContentHint::Multiline,
+            ContentPurpose::Normal
+        ))
+    );
 }

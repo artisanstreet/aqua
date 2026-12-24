@@ -149,15 +149,27 @@ fn moving_the_window_to_a_hidden_workspace_reports_covered() {
 }
 
 #[test]
-fn positioning_is_reported_as_unsupported() {
+fn requests_the_compositor_cannot_honour_are_reported_as_unsupported() {
     let Some(_compositor) = support::compositor() else {
         return;
     };
     let window = Window::create(&options("com.aqua.test.position", (200.0, 200.0))).unwrap();
     assert_eq!(window.set_position(10, 10), Err(Unsupported::Position));
     assert_eq!(window.outer_rect(), Err(Unsupported::Position));
-    assert_eq!(window.restore_minimized(), Err(Unsupported::Unminimize));
+    assert_eq!(window.minimize(), Err(Unsupported::Minimize));
+    assert_eq!(
+        window.set_closable(false),
+        Err(Unsupported::CloseButton),
+        "sway draws this title bar"
+    );
     assert_eq!(window.set_topmost(true), Err(Unsupported::Topmost));
+    let blur = window.set_material(aqua_protocol::WindowMaterial::Acrylic);
+    assert_eq!(
+        (blur.supported, blur.active),
+        (false, aqua_protocol::WindowMaterial::Solid),
+        "sway blurs nothing: {}",
+        blur.reason
+    );
 }
 
 #[test]

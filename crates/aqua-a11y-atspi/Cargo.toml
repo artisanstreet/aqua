@@ -11,7 +11,7 @@ aqua-protocol = { path = "../aqua-protocol" }
 aqua-a11y = { path = "../aqua-a11y" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-accesskit_unix = { version = "0.24.1", default-features = false, features = ["async-io"] }
+accesskit_unix = { version = "0.24.1", path = "../../vendor/accesskit_unix", default-features = false, features = ["async-io"] }
 
 [dev-dependencies]
 aqua-core = { path = "../aqua-core" }

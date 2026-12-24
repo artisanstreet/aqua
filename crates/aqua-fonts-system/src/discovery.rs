@@ -2,9 +2,15 @@ use std::path::{Path, PathBuf};
 
 use crate::Generic;
 
+#[cfg(any(target_vendor = "apple", windows))]
+pub(crate) const SCRIPT_SAMPLES: [char; 31] = [
+    'あ', 'ア', '中', '한', 'ع', 'ے', 'א', 'क', 'ক', 'ਕ', 'ક', 'କ', 'த', 'క', 'ಕ', 'ക', 'ක', 'ก',
+    'ກ', 'ཀ', 'က', 'ក', 'ሀ', 'ᐁ', 'Ա', 'ა', '★', '→', '∑', '⌘', '♪',
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FaceRef {
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
     Indexed { path: PathBuf, index: u32 },
     #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
     Named {
@@ -20,7 +26,7 @@ impl FaceRef {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn into_path(self) -> PathBuf {
         match self {
             FaceRef::Indexed { path, .. } | FaceRef::Named { path, .. } => path,
@@ -29,6 +35,10 @@ impl FaceRef {
 }
 
 pub(crate) struct Discovery {
+    #[cfg(target_os = "linux")]
+    pub(crate) fontconfig_error: Option<crate::FontconfigError>,
+    #[cfg(windows)]
+    pub(crate) direct_write_error: Option<crate::DirectWriteError>,
     pub(crate) directories: Vec<PathBuf>,
     pub(crate) files: Vec<PathBuf>,
     pub(crate) sorted: Vec<(Generic, Vec<FaceRef>)>,
@@ -126,9 +136,19 @@ pub(crate) fn discover() -> Discovery {
         .iter()
         .flat_map(|directory| flat_files(directory))
         .collect();
+    #[cfg(windows)]
+    let (sorted, direct_write_error) = match crate::dwrite::sorted() {
+        Ok(sorted) => (sorted, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
     Discovery {
         directories,
         files,
+        #[cfg(windows)]
+        sorted,
+        #[cfg(windows)]
+        direct_write_error,
+        #[cfg(not(windows))]
         sorted: Vec::new(),
     }
 }
@@ -155,9 +175,6 @@ fn xdg_directories() -> Vec<PathBuf> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn discover() -> Discovery {
-    use std::sync::Once;
-
-    static REPORTED: Once = Once::new();
     let configured = configured_directories();
     let extra = nested_files(&configured);
     match crate::fontconfig::snapshot() {
@@ -167,18 +184,17 @@ pub(crate) fn discover() -> Discovery {
             let mut files = snapshot.files;
             files.extend(extra.into_iter().filter(|path| !listed.contains(path)));
             Discovery {
+                fontconfig_error: None,
                 directories: snapshot.directories.into_iter().chain(configured).collect(),
                 files,
                 sorted: snapshot.sorted,
             }
         }
         Err(error) => {
-            REPORTED.call_once(|| {
-                eprintln!("aqua: fontconfig is unavailable ({error}); scanning the XDG font directories instead");
-            });
             let directories: Vec<PathBuf> =
                 xdg_directories().into_iter().chain(configured).collect();
             Discovery {
+                fontconfig_error: Some(error),
                 files: nested_files(&directories),
                 directories,
                 sorted: Vec::new(),

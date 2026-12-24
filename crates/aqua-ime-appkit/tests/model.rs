@@ -67,6 +67,7 @@ fn update(marked: &str, cursor: (usize, usize)) -> ImeEvent {
     composition(Composition::Update {
         marked: marked.into(),
         cursor: Some(cursor),
+        clauses: Vec::new(),
     })
 }
 
@@ -295,6 +296,30 @@ fn a_requested_range_outside_the_excerpt_is_not_found() {
 }
 
 #[test]
+fn candidate_and_hit_testing_use_the_laid_out_preedit_without_rebasing_it_twice() {
+    let mut session = enabled("ab", range(1, 1));
+    session.set_marked_text("xyz", range(2, 2), None);
+    let mut update = document("ab", range(1, 1));
+    update.geometry.lines = vec![line(10.0, 30.0, 0, 5, 4.0)];
+    session.command(ImeCommand::Update(update)).unwrap();
+    let map = ScreenMap {
+        left: 100.0,
+        top: 800.0,
+    };
+    assert_eq!(
+        session.first_rect(range(1, 4), map),
+        Some(((112.0, 770.0, 24.0, 20.0), range(1, 4)))
+    );
+    assert_eq!(session.character_index((129.0, 780.0), map), Some(3));
+    assert_eq!(session.nearest(aqua_core::Point::new(27.0, 15.0)), Some(3));
+    assert_eq!(session.caret(3), Some(rect(28.0, 10.0, 0.0, 20.0)));
+    assert_eq!(
+        session.line_rects(range(1, 4)),
+        [rect(12.0, 10.0, 24.0, 20.0)]
+    );
+}
+
+#[test]
 fn the_caret_rect_is_in_screen_coordinates_with_a_bottom_left_origin() {
     let session = enabled("hello", range(2, 2));
     let map = ScreenMap {
@@ -334,7 +359,7 @@ fn a_range_across_lines_reports_only_its_first_line() {
 }
 
 #[test]
-fn disabling_while_composing_commits_and_removes_the_client() {
+fn disabling_while_composing_leaves_the_commit_to_the_runtime_and_removes_the_client() {
     let mut session = enabled("", range(0, 0));
     session.set_marked_text("\u{304b}", range(1, 1), None);
     drained(&mut session);
@@ -342,7 +367,7 @@ fn disabling_while_composing_commits_and_removes_the_client() {
         .command(ImeCommand::Disable)
         .expect("disabling is never refused");
     assert_eq!(effects, vec![Effect::Discard, Effect::Remove]);
-    assert_eq!(drained(&mut session), vec![commit("\u{304b}")]);
+    assert!(drained(&mut session).is_empty());
     assert_eq!(session.insert_text("a", None), Inserted::Typed);
     assert!(drained(&mut session).is_empty());
 }
@@ -355,4 +380,75 @@ fn the_app_cannot_start_a_reconversion() {
         Err(Refusal::Reconversion)
     );
     assert!(session.is_active());
+}
+
+fn password(text: &str) -> ImeDocument {
+    let caret = text.encode_utf16().count() as u32;
+    ImeDocument {
+        traits: aqua_protocol::ImeTraits {
+            purpose: aqua_core::TextPurpose::Password,
+            multiline: false,
+        },
+        ..document(text, range(caret, caret))
+    }
+}
+
+#[test]
+fn password_edits_are_masked_before_the_runtime_syncs_the_next_document() {
+    let mut session = enabled("hello", range(5, 5));
+    session.set_marked_text("ka", range(2, 2), None);
+    drained(&mut session);
+    let effects = session
+        .command(ImeCommand::Update(password("a🔑")))
+        .unwrap();
+    assert!(effects.contains(&Effect::Discard));
+    session.set_marked_text("bad", range(3, 3), None);
+    assert_eq!(session.marked_range(), None);
+    assert!(drained(&mut session).is_empty());
+    assert_eq!(session.insert_text("b😀", None), Inserted::Typed);
+    assert_eq!(
+        session.attributed_substring(range(0, 6)),
+        Some(("••••••".into(), range(0, 6)))
+    );
+    assert_eq!(session.selected_range(), Some(range(6, 6)));
+}
+
+#[test]
+fn secure_input_is_held_exactly_while_a_password_field_is_focused() {
+    let mut session = enabled("ab", range(2, 2));
+    let into_password = session
+        .command(ImeCommand::Enable(password("\u{2022}\u{2022}")))
+        .unwrap();
+    assert_eq!(
+        into_password,
+        vec![Effect::Invalidate, Effect::Secure(true)]
+    );
+    let typed = session
+        .command(ImeCommand::Update(password("\u{2022}\u{2022}\u{2022}")))
+        .unwrap();
+    assert!(!typed.contains(&Effect::Secure(true)), "{typed:?}");
+    let back = session
+        .command(ImeCommand::Enable(document("ab", range(2, 2))))
+        .unwrap();
+    assert_eq!(back, vec![Effect::Secure(false), Effect::Invalidate]);
+    session
+        .command(ImeCommand::Enable(password("\u{2022}")))
+        .unwrap();
+    let blurred = session.command(ImeCommand::Disable).unwrap();
+    assert_eq!(blurred, vec![Effect::Secure(false), Effect::Remove]);
+}
+
+#[test]
+fn moving_to_another_field_mid_composition_swallows_the_input_methods_late_commit() {
+    let mut session = enabled("ab", range(2, 2));
+    session.set_marked_text("\u{304b}", range(1, 1), None);
+    drained(&mut session);
+    let effects = session
+        .command(ImeCommand::Enable(document("cd", range(0, 0))))
+        .expect("enabling is never refused");
+    assert_eq!(effects, vec![Effect::Discard, Effect::Invalidate]);
+    assert_eq!(session.marked_range(), None);
+    assert_eq!(session.insert_text("\u{304b}", None), Inserted::Taken);
+    assert!(drained(&mut session).is_empty());
+    assert_eq!(session.insert_text("x", None), Inserted::Typed);
 }

@@ -11,24 +11,30 @@ mod portal;
 
 #[cfg(target_os = "linux")]
 mod wayland {
+    use std::cell::Cell;
+    use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpStream;
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+    use std::rc::Rc;
     use std::sync::mpsc::{channel, Receiver};
     use std::time::{Duration, Instant};
 
     use aqua::config::{AquaConfig, Titlebar};
+    use aqua::platform::drag_out::{self, DragContent, DragOutcome};
+    use aqua::platform::instance::{self, Claim};
+    use aqua::platform::{ClipboardImage, DroppedContent};
     use aqua::runtime::{AppCtx, Application};
     use aqua::{px, AppId, Aqua, Context, IntoView};
-    use aqua_core::InputEvent;
+    use aqua_core::{InputEvent, PointerButton};
     use aqua_fonts_system::testing::{FixtureFont, FontconfigFixture};
     use aqua_fonts_system::Generic;
     use aqua_portal::testing::{find_binary, scratch_dir, unavailable, PrivateBus};
     use aqua_protocol::{
         AquaWindowId, DialogKind, DialogOutcome, DialogSpec, Instant as AquaInstant,
-        ObservedWindowState, RequestId, WindowEvent,
+        ObservedWindowState, RequestId, ThemePreference, WindowEvent, WindowRequest,
     };
     use aqua_shell_wayland::testing::{
         capture, Compositor, DataControl, Edit, Importer, InputMethod, Rect, Selection,
@@ -44,6 +50,9 @@ mod wayland {
     const APP_ID: &str = "org.aqua.HostWayland";
     const RECORDER_ID: &str = "org.aqua.HostWayland.Recorder";
     const SERVICES_ID: &str = "org.aqua.HostWayland.Services";
+    const LINKS_ID: &str = "org.aqua.HostWayland.Links";
+    const DRAG_ID: &str = "org.aqua.HostWayland.Drag";
+    const HOVER_ID: &str = "org.aqua.HostWayland.Hover";
     const OPENED_URL: &str = "https://example.com/aqua?from=host-wayland";
     const CHOSEN: &str = "/tmp/aqua-host-wayland-chosen.txt";
     const APPEARANCE: &str = "org.freedesktop.appearance";
@@ -73,9 +82,21 @@ mod wayland {
 
     pub fn main() {
         match std::env::var(CHILD).as_deref() {
-            Ok("recorder") => recorder(),
+            Ok("recorder") => recorder(ThemePreference::Unknown),
+            Ok("frame") => {
+                client_frame();
+                child(Titlebar::Native);
+            }
+            Ok("dark_frame") => {
+                client_frame();
+                recorder(ThemePreference::Dark);
+            }
             Ok("services") => services(),
-            Ok(_) => child(),
+            Ok("links") => links(),
+            Ok("drag") => drag(DragContent::text("Review the ").unwrap()),
+            Ok("drag_image") => drag(DragContent::image(dragged_image(), "drop.png")),
+            Ok("hover") => hover(),
+            Ok(_) => child(Titlebar::Hidden),
             Err(_) => parent(),
         }
     }
@@ -105,7 +126,12 @@ mod wayland {
             .build()
     }
 
-    fn child() {
+    fn client_frame() {
+        let display = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY").unwrap());
+        Compositor::attach_to(display, vec!["zxdg_decoration_manager_v1".into()]).unwrap();
+    }
+
+    fn child(titlebar: Titlebar) {
         let app_id = AppId::new(APP_ID).expect("the test app id is valid");
         let result = aqua::App::new()
             .config(
@@ -113,7 +139,7 @@ mod wayland {
                     aqua::Window::new()
                         .title(TITLE)
                         .size(px(480.0), px(320.0))
-                        .titlebar(Titlebar::Hidden),
+                        .titlebar(titlebar),
                 ),
             )
             .run_with_context(app);
@@ -125,7 +151,22 @@ mod wayland {
 
     struct Recorder;
 
+    fn dragged_image() -> ClipboardImage {
+        ClipboardImage::new(2, 1, vec![10, 20, 30, 127, 60, 70, 80, 0]).unwrap()
+    }
+
     impl Application for Recorder {
+        fn on_content_dropped(
+            &mut self,
+            _ctx: &mut AppCtx,
+            _id: AquaWindowId,
+            content: DroppedContent,
+            at: aqua_core::Point,
+        ) {
+            assert_eq!(content, DroppedContent::Image(dragged_image()));
+            report(&format!("image {} {}", at.x, at.y));
+        }
+
         fn on_window_event(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, event: &WindowEvent) {
             let line = match event {
                 WindowEvent::ThemeChanged(_, scheme) => format!("theme {scheme:?}"),
@@ -138,7 +179,15 @@ mod wayland {
             let _ = out.flush();
         }
 
-        fn on_input(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &InputEvent) {}
+        fn on_input(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &InputEvent) {
+            let preference = match event {
+                InputEvent::PointerDown(_, PointerButton::Primary) => ThemePreference::Light,
+                InputEvent::PointerDown(_, PointerButton::Secondary) => ThemePreference::Unknown,
+                _ => return,
+            };
+            ctx.request_window(WindowRequest::SetAppearance(id, preference))
+                .unwrap();
+        }
 
         fn build_scene(
             &mut self,
@@ -149,17 +198,122 @@ mod wayland {
         }
     }
 
-    fn recorder() {
+    fn recorder(theme: ThemePreference) {
         let mut config = AquaConfig {
             app_id: Some(AppId::new(RECORDER_ID).expect("the recorder app id is valid")),
             ..AquaConfig::default()
         };
         config.window.title = "aqua host wayland recorder".into();
+        config.window.theme = theme;
         let result = Aqua::new(config).and_then(|aqua| aqua.run(Recorder));
         if let Err(error) = result {
             eprintln!("host_wayland: the recorder failed: {error}");
             std::process::exit(1);
         }
+    }
+
+    #[derive(Default)]
+    struct Links(Rc<Cell<Option<AquaWindowId>>>);
+
+    impl Application for Links {
+        fn on_start(&mut self, _ctx: &mut AppCtx, id: AquaWindowId) {
+            self.0.set(Some(id));
+        }
+
+        fn on_window_event(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &WindowEvent) {}
+
+        fn on_input(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &InputEvent) {}
+
+        fn on_open_url(&mut self, ctx: &mut AppCtx, id: AquaWindowId, url: &str) {
+            assert_eq!(self.0.get(), Some(id));
+            report(url);
+            if url == "artisan://desktop" {
+                ctx.quit();
+            }
+        }
+
+        fn build_scene(
+            &mut self,
+            _window: &ObservedWindowState,
+            _now: AquaInstant,
+        ) -> Option<AquaInstant> {
+            None
+        }
+    }
+
+    fn links() {
+        let app = Links::default();
+        let target = app.0.clone();
+        let id = AppId::new(LINKS_ID).unwrap();
+        let claim = instance::claim(
+            &id,
+            ["artisan://secondary".into()],
+            Box::new(move |launch| {
+                let window = target
+                    .get()
+                    .expect("on_start precedes the first launch callback");
+                instance::activate(window, &launch).unwrap();
+                for arg in launch.arguments() {
+                    instance::open_url(window, arg.into_string().unwrap());
+                }
+            }),
+        )
+        .unwrap();
+        match claim {
+            Claim::Done => report("forwarded"),
+            Claim::First(_owner) => {
+                let queued = instance::claim(
+                    &id,
+                    ["artisan://queued".into()],
+                    Box::new(|_| panic!("the second claim cannot take over")),
+                )
+                .unwrap();
+                assert!(matches!(queued, Claim::Done));
+                let config = AquaConfig {
+                    app_id: Some(id),
+                    ..AquaConfig::default()
+                };
+                Aqua::new(config).unwrap().run(app).unwrap();
+            }
+        }
+    }
+
+    struct Drag(DragContent);
+
+    impl Application for Drag {
+        fn on_window_event(&mut self, _ctx: &mut AppCtx, _id: AquaWindowId, _event: &WindowEvent) {}
+
+        fn on_input(&mut self, _ctx: &mut AppCtx, id: AquaWindowId, event: &InputEvent) {
+            match event {
+                InputEvent::PointerMove(..) => report("hover"),
+                InputEvent::PointerDown(..) => drag_out::start(
+                    id,
+                    self.0.clone(),
+                    Box::new(|done| match done.unwrap() {
+                        DragOutcome::Copied => report("copied"),
+                        DragOutcome::Cancelled => report("cancelled"),
+                    }),
+                ),
+                InputEvent::PointerCancel { .. } => report("dragging"),
+                _ => {}
+            }
+        }
+
+        fn build_scene(
+            &mut self,
+            _window: &ObservedWindowState,
+            _now: AquaInstant,
+        ) -> Option<AquaInstant> {
+            None
+        }
+    }
+
+    fn drag(content: DragContent) {
+        let config = AquaConfig {
+            app_id: Some(AppId::new(DRAG_ID).unwrap()),
+            ..AquaConfig::default()
+        };
+        Aqua::new(config).unwrap().run(Drag(content)).unwrap();
     }
 
     #[derive(Default)]
@@ -231,6 +385,28 @@ mod wayland {
         let result = Aqua::new(config).and_then(|aqua| aqua.run(Services::default()));
         if let Err(error) = result {
             eprintln!("host_wayland: the services app failed: {error}");
+            std::process::exit(1);
+        }
+    }
+
+    fn hover() {
+        let app_id = AppId::new(HOVER_ID).expect("the hover app id is valid");
+        let result = aqua::App::new()
+            .config(
+                aqua::Config::default()
+                    .app_id(app_id)
+                    .window(aqua::Window::new().title("aqua host wayland hover")),
+            )
+            .run_with_context(|_cx: &Context| {
+                aqua::ui::Container::new()
+                    .styles([aqua::style::Style::new()
+                        .width(aqua::pct(100.0))
+                        .height(aqua::pct(100.0))])
+                    .build()
+                    .on_hover_change(|hovered| report(&format!("hover {hovered}")))
+            });
+        if let Err(error) = result {
+            eprintln!("host_wayland: the hover app failed: {error}");
             std::process::exit(1);
         }
     }
@@ -803,7 +979,7 @@ mod wayland {
         );
     }
 
-    fn system_theme_resize_and_scale_changes_reach_a_running_app(desktop: &Desktop) {
+    fn light_desktop(desktop: &Desktop) -> portal::Service {
         let (settings, _) = portal::desktop(
             &desktop.bus,
             portal::Desktop {
@@ -815,13 +991,10 @@ mod wayland {
                 ..portal::Desktop::default()
             },
         );
-        let recorder = format!("[app_id=\"^{RECORDER_ID}$\"]");
-        desktop
-            .compositor
-            .command(&format!("for_window {recorder} floating enable"))
-            .expect("sway accepts the floating rule");
-        let (mut app, lines) = desktop.spawn_recorder();
-        desktop.mapped(RECORDER_ID, 1);
+        settings
+    }
+
+    fn switch_theme(settings: &portal::Service, value: u32) {
         settings.emit(
             portal::PORTAL_PATH,
             "org.freedesktop.portal.Settings",
@@ -829,9 +1002,71 @@ mod wayland {
             &(
                 APPEARANCE,
                 "color-scheme",
-                portal::Setting::Unsigned(1).value(),
+                portal::Setting::Unsigned(value).value(),
             ),
         );
+    }
+
+    fn titlebar_follows_live_desktop_changes_and_respects_window_overrides(desktop: &Desktop) {
+        let settings = light_desktop(desktop);
+        let bar = |rect: Rect| {
+            let frame = capture(&desktop.compositor, false).unwrap();
+            frame
+                .bgra_at((rect.x + 40) as u32, (rect.y + 19) as u32)
+                .unwrap()[0]
+        };
+        let light = |rect| within("a light title bar", || (bar(rect) > 200).then_some(()));
+        let dark = |rect| within("a dark title bar", || (bar(rect) < 80).then_some(()));
+        let mut system = desktop.spawn_test_app(&[(CHILD, "frame")]);
+        let rect = desktop.mapped(APP_ID, 1)[0].1;
+        desktop.rendered(rect);
+        light(rect);
+        switch_theme(&settings, 1);
+        dark(rect);
+        switch_theme(&settings, 2);
+        light(rect);
+        desktop.kill(&format!("[app_id=\"^{APP_ID}$\"]"));
+        assert!(system.exit().success());
+
+        let pointer = VirtualPointer::new(&desktop.compositor).unwrap();
+        let (mut pinned, lines) = desktop.spawn_reporting("dark_frame", "the themed recorder");
+        let rect = desktop.mapped(RECORDER_ID, 1)[0].1;
+        desktop.rendered(rect);
+        dark(rect);
+        switch_theme(&settings, 1);
+        lines.expect("the dark desktop", |line| line == "theme Dark");
+        switch_theme(&settings, 2);
+        lines.expect("the light desktop", |line| line == "theme Light");
+        assert!(bar(rect) < 80, "a window opened dark stays dark");
+
+        pointer
+            .move_to((rect.x + 100) as u32, (rect.y + 100) as u32)
+            .unwrap();
+        pointer.press(VirtualPointer::LEFT).unwrap();
+        pointer.release(VirtualPointer::LEFT).unwrap();
+        light(rect);
+        switch_theme(&settings, 1);
+        lines.expect("the next dark desktop", |line| line == "theme Dark");
+        assert!(bar(rect) > 200, "a window switched to light stays light");
+        pointer.press(VirtualPointer::RIGHT).unwrap();
+        pointer.release(VirtualPointer::RIGHT).unwrap();
+        dark(rect);
+        switch_theme(&settings, 2);
+        light(rect);
+        desktop.kill(&format!("[app_id=\"^{RECORDER_ID}$\"]"));
+        assert!(pinned.exit().success());
+    }
+
+    fn system_theme_resize_and_scale_changes_reach_a_running_app(desktop: &Desktop) {
+        let settings = light_desktop(desktop);
+        let recorder = format!("[app_id=\"^{RECORDER_ID}$\"]");
+        desktop
+            .compositor
+            .command(&format!("for_window {recorder} floating enable"))
+            .expect("sway accepts the floating rule");
+        let (mut app, lines) = desktop.spawn_recorder();
+        desktop.mapped(RECORDER_ID, 1);
+        switch_theme(&settings, 1);
         lines.expect("the dark system theme", |line| line == "theme Dark");
         desktop
             .compositor
@@ -945,6 +1180,115 @@ mod wayland {
         );
     }
 
+    fn press_drag_source(desktop: &Desktop, pointer: &VirtualPointer, lines: &Lines) {
+        let from = desktop.mapped(DRAG_ID, 1)[0].1;
+        pointer
+            .move_to((from.x + 100) as u32, (from.y + 100) as u32)
+            .unwrap();
+        lines.expect("the pointer over the source", |line| line == "hover");
+        pointer.press(VirtualPointer::LEFT).unwrap();
+        lines.expect("the compositor taking over the drag", |line| {
+            line == "dragging"
+        });
+    }
+
+    fn image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer(
+        desktop: &Desktop,
+    ) {
+        let pointer = VirtualPointer::new(&desktop.compositor).unwrap();
+        let (mut target, received) = desktop.spawn_recorder();
+        desktop.mapped(RECORDER_ID, 1);
+        let (mut source, sent) = desktop.spawn_reporting("drag_image", "the image source");
+        press_drag_source(desktop, &pointer, &sent);
+        let to = desktop.mapped(RECORDER_ID, 1)[0].1;
+        pointer
+            .move_to((to.x + 70) as u32, (to.y + 90) as u32)
+            .unwrap();
+        capture(&desktop.compositor, false).unwrap();
+        pointer.release(VirtualPointer::LEFT).unwrap();
+        received.expect("the image and its position", |line| line == "image 70 90");
+        sent.expect("the destination finishing the copy", |line| {
+            line == "copied"
+        });
+        desktop.kill(&format!("[app_id=\"^{DRAG_ID}$\"]"));
+        desktop.kill(&format!("[app_id=\"^{RECORDER_ID}$\"]"));
+        assert!(source.exit().success());
+        assert!(target.exit().success());
+    }
+
+    fn text_dragged_between_processes_lands_at_the_drop_point_without_changing_the_clipboard(
+        desktop: &Desktop,
+    ) {
+        let pointer = VirtualPointer::new(&desktop.compositor).unwrap();
+        let peer = Clipboard(DataControl::connect(&desktop.compositor).unwrap());
+        let port = free_port().to_string();
+        let mut target = desktop.spawn_test_app(&[("AQUA_INSPECTOR", port.as_str())]);
+        let inspector = Inspector(port.parse().unwrap());
+        inspector.await_value("the original editable text", "draft");
+        let (mut source, lines) = desktop.spawn_reporting("drag", "the drag source");
+        press_drag_source(desktop, &pointer, &lines);
+        let to = desktop.mapped(APP_ID, 1)[0].1;
+        desktop.rendered(to);
+        let clipboard = peer.text(Selection::Clipboard);
+        pointer
+            .move_to((to.x + 90) as u32, (to.y + 56) as u32)
+            .unwrap();
+        pointer
+            .move_to((to.x + 1) as u32, (to.y + 56) as u32)
+            .unwrap();
+        inspector.await_value("hover leaving the text unchanged", "draft");
+        pointer.release(VirtualPointer::LEFT).unwrap();
+        lines.expect("the destination finishing the copy", |line| {
+            line == "copied"
+        });
+        inspector.await_value("the text inserted at the pointer", "Review the draft");
+        assert_eq!(peer.text(Selection::Clipboard), clipboard);
+        desktop.kill(&format!("[app_id=\"^{DRAG_ID}$\"]"));
+        desktop.kill(&format!("[app_id=\"^{APP_ID}$\"]"));
+        assert!(source.exit().success());
+        assert!(target.exit().success());
+    }
+
+    fn links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window(
+        desktop: &Desktop,
+    ) {
+        let (mut app, lines) = desktop.spawn_reporting("links", "the link receiver");
+        lines.expect("the launch queued during startup", |line| {
+            line == "artisan://queued"
+        });
+        let window = desktop.mapped(LINKS_ID, 1)[0].0;
+        let (mut second, other) = desktop.spawn_reporting("links", "the second instance");
+        other.expect("the second process handing over its launch", |line| {
+            line == "forwarded"
+        });
+        assert!(second.exit().success());
+        lines.expect("the link forwarded by the second process", |line| {
+            line == "artisan://secondary"
+        });
+        assert_eq!(desktop.views(LINKS_ID)[0].0, window);
+        let client = zbus::block_on(
+            zbus::connection::Builder::address(desktop.bus.address())
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        zbus::block_on(client.call_method(
+            Some(LINKS_ID),
+            "/org/aqua/HostWayland/Links",
+            Some("org.freedesktop.Application"),
+            "Open",
+            &(
+                vec!["artisan://desktop"],
+                HashMap::<&str, Variant<'_>>::new(),
+            ),
+        ))
+        .unwrap();
+        lines.expect("the link opened by the desktop", |line| {
+            line == "artisan://desktop"
+        });
+        assert!(app.exit().success());
+    }
+
     fn exported_handle(parent: &str) -> &str {
         parent
             .strip_prefix("wayland:")
@@ -1034,10 +1378,51 @@ mod wayland {
         );
     }
 
-    fn button_pixels(desktop: &Desktop, window: Rect) -> Vec<[u8; 4]> {
+    fn moving_the_pointer_to_another_window_ends_hover(desktop: &Desktop) {
+        let pointer = VirtualPointer::new(&desktop.compositor).expect("the virtual pointer binds");
+        let (mut neighbour, _) = desktop.spawn_recorder();
+        desktop.mapped(RECORDER_ID, 1);
+        let (mut app, lines) = desktop.spawn_reporting("hover", "the hover app");
+        let (_, rect) = desktop.mapped(HOVER_ID, 1)[0];
+        let (_, beside) = desktop.mapped(RECORDER_ID, 1)[0];
+        let mut nudge = 0;
+        within("the app to report hover", || {
+            nudge = (nudge + 1) % 16;
+            pointer
+                .move_to(
+                    (rect.x + 16 + nudge) as u32,
+                    (rect.y + rect.height - 16) as u32,
+                )
+                .expect("the pointer moves over the window");
+            lines
+                .saw_within(TICK * 10, |line| line == "hover true")
+                .then_some(())
+        });
+        pointer
+            .move_to(
+                (beside.x + beside.width / 2) as u32,
+                (beside.y + beside.height / 2) as u32,
+            )
+            .expect("the pointer moves over the neighbouring window");
+        lines.expect("hover ending when the pointer left", |line| {
+            line == "hover false"
+        });
+        desktop.kill(&format!("[app_id=\"^{HOVER_ID}$\"]"));
+        desktop.kill(&format!("[app_id=\"^{RECORDER_ID}$\"]"));
+        assert!(
+            app.exit().success(),
+            "the hover app quits when its window closes"
+        );
+        assert!(
+            neighbour.exit().success(),
+            "the recorder quits when its window closes"
+        );
+    }
+
+    fn button_interior(desktop: &Desktop, window: Rect) -> Vec<[u8; 4]> {
         let shot = capture(&desktop.compositor, false).expect("sway captures the output");
-        (window.y..window.y + 40)
-            .flat_map(|y| (window.x..window.x + 160).map(move |x| (x, y)))
+        (window.y + 4..window.y + 36)
+            .flat_map(|y| (window.x + 20..window.x + 140).map(move |x| (x, y)))
             .map(|(x, y)| {
                 shot.bgra_at(x as u32, y as u32)
                     .expect("the button lies inside the output")
@@ -1064,16 +1449,13 @@ mod wayland {
             ("XDG_DATA_DIRS", elsewhere.as_ref()),
         ]);
         let (_, rect) = desktop.mapped(APP_ID, 1)[0];
-        let inked = within("the Press label to paint the fixture font", || {
-            let pixels = button_pixels(desktop, rect);
+        let (inked, area) = within("the Press label to paint the fixture font", || {
+            let pixels = button_interior(desktop, rect);
             let ground = pixels[0];
             let inked = pixels.iter().filter(|pixel| **pixel != ground).count();
-            (inked > 150).then_some(inked)
+            (inked > 150).then_some((inked, pixels.len()))
         });
-        assert!(
-            inked < 160 * 40 / 2,
-            "only the label is inked: {inked} pixels"
-        );
+        assert!(inked < area / 2, "only the label is inked: {inked} pixels");
         desktop.kill(&format!("[app_id=\"^{APP_ID}$\"]"));
         assert!(
             app.exit().success(),
@@ -1126,6 +1508,22 @@ mod wayland {
         };
         let cases: &[Case] = &[
             (
+                "titlebar_follows_live_desktop_changes_and_respects_window_overrides",
+                titlebar_follows_live_desktop_changes_and_respects_window_overrides,
+            ),
+            (
+                "image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer",
+                image_dragged_to_an_application_without_a_scene_delivers_pixels_at_the_pointer,
+            ),
+            (
+                "text_dragged_between_processes_lands_at_the_drop_point_without_changing_the_clipboard",
+                text_dragged_between_processes_lands_at_the_drop_point_without_changing_the_clipboard,
+            ),
+            (
+                "links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window",
+                links_before_start_and_from_a_second_process_and_the_desktop_reach_one_window,
+            ),
+            (
                 "a_real_app_types_composes_copies_pastes_and_is_read_by_a_screen_reader",
                 a_real_app_types_composes_copies_pastes_and_is_read_by_a_screen_reader,
             ),
@@ -1144,6 +1542,10 @@ mod wayland {
             (
                 "opening_a_url_and_a_file_dialog_hand_the_portal_the_window_and_an_activation_token",
                 opening_a_url_and_a_file_dialog_hand_the_portal_the_window_and_an_activation_token,
+            ),
+            (
+                "moving_the_pointer_to_another_window_ends_hover",
+                moving_the_pointer_to_another_window_ends_hover,
             ),
             (
                 "text_renders_with_fonts_found_through_fontconfig_alone",

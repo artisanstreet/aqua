@@ -1,0 +1,10 @@
+[package]
+name = "accesskit_navigation"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "BSD-3-Clause"
+
+[dependencies]
+accesskit = "0.25.2"
+accesskit_consumer = "0.39.3"

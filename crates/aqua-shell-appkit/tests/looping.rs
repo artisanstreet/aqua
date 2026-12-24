@@ -12,6 +12,7 @@ fn main() {
 mod cases {
     use super::support::{self, case, Case};
     use aqua_protocol::{Instant, WindowId};
+    use aqua_shell_appkit::testing;
     use aqua_shell_appkit::{now, quit, run, schedule, Handler, ShellError, ShellEvent, Window};
     use objc2_core_foundation::{
         kCFRunLoopDefaultMode, CFAbsoluteTimeGetCurrent, CFRunLoop, CFRunLoopTimer,
@@ -20,7 +21,7 @@ mod cases {
     use std::rc::Rc;
     use std::time::Duration;
 
-    pub const ALL: [Case; 6] = [
+    pub const ALL: [Case; 7] = [
         case(
             "a_wake_from_another_thread_runs_woken_once_even_when_sent_twice",
             wake_dedup,
@@ -39,6 +40,7 @@ mod cases {
             quit_and_rerun,
         ),
         case("run_refuses_to_start_twice", refuses_reentry),
+        case("app_nap_is_held_off_only_while_animating", app_nap),
     ];
 
     struct Counting {
@@ -342,5 +344,48 @@ mod cases {
         })
         .expect("the outer loop runs");
         assert_eq!(answer.take(), Some(Err(ShellError::LoopAlreadyRunning)));
+    }
+
+    struct Animating {
+        frames: u32,
+        seen: Rc<Cell<bool>>,
+    }
+
+    impl Handler for Animating {
+        fn window_event(&mut self, _: WindowId, _: ShellEvent) {}
+
+        fn tick(&mut self, at: Instant) -> Option<Instant> {
+            self.frames += 1;
+            match self.frames {
+                1..10 => Some(at + Duration::from_millis(16)),
+                10 => {
+                    self.seen.set(testing::opted_out_of_app_nap());
+                    Some(at + Duration::from_secs(3))
+                }
+                _ => {
+                    quit();
+                    None
+                }
+            }
+        }
+    }
+
+    fn app_nap() {
+        if !support::appkit() {
+            return;
+        }
+        testing::activate();
+        let seen = Rc::new(Cell::new(false));
+        schedule(now());
+        run(Animating {
+            frames: 0,
+            seen: seen.clone(),
+        })
+        .expect("the loop runs");
+        assert!(seen.get(), "ten frames in a row hold App Nap off");
+        assert!(
+            !testing::opted_out_of_app_nap(),
+            "a quiet app may nap again"
+        );
     }
 }

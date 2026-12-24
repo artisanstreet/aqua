@@ -1,9 +1,14 @@
+mod wake;
+
+use wake::Signal;
+pub use wake::Waker;
+
 use crate::state;
 use crate::wake_trace::{self, Source};
 use aqua_protocol::{Instant, WindowId};
 use aqua_shell::timing::{self, TimerPlan};
 use aqua_shell::{Handler, ShellError, ShellEvent};
-use rustix::event::{eventfd, poll, EventfdFlags, PollFd, PollFlags};
+use rustix::event::{poll, PollFd, PollFlags};
 use rustix::time::{
     timerfd_create, timerfd_settime, Itimerspec, TimerfdClockId, TimerfdFlags, TimerfdTimerFlags,
     Timespec,
@@ -12,13 +17,15 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 pub(crate) enum Queued {
     Window(WindowId, ShellEvent),
     Waitable(usize),
+    DragEnded(
+        crate::drag_out::DragHandler,
+        Result<crate::drag_out::DragOutcome, crate::drag_out::DragError>,
+    ),
     Wake,
 }
 
@@ -35,45 +42,6 @@ thread_local! {
     static LOOP: RefCell<LoopState> = RefCell::new(LoopState::default());
     static RUNNING: Cell<bool> = const { Cell::new(false) };
     static LAST_PUMP: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
-}
-
-static WAKE_FD: OnceLock<Option<OwnedFd>> = OnceLock::new();
-static WAKE_PENDING: AtomicBool = AtomicBool::new(false);
-
-fn wake_fd() -> Option<&'static OwnedFd> {
-    WAKE_FD
-        .get_or_init(|| eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC).ok())
-        .as_ref()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Waker {
-    _private: (),
-}
-
-impl Waker {
-    pub(crate) fn new() -> Self {
-        Self { _private: () }
-    }
-
-    pub fn wake(&self) {
-        if WAKE_PENDING.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        let written = wake_fd()
-            .map(|fd| rustix::io::write(fd, &1u64.to_ne_bytes()).is_ok())
-            .unwrap_or(false);
-        if !written {
-            WAKE_PENDING.store(false, Ordering::Release);
-        }
-    }
-}
-
-fn drain_wake() -> bool {
-    let mut buffer = [0u8; 8];
-    let read = wake_fd().is_some_and(|fd| rustix::io::read(fd, &mut buffer).is_ok());
-    WAKE_PENDING.store(false, Ordering::Release);
-    read
 }
 
 pub fn now() -> Instant {
@@ -100,6 +68,18 @@ pub(crate) fn wake_turn() {
 
 pub(crate) fn emit(id: WindowId, event: ShellEvent) {
     LOOP.with_borrow_mut(|state| state.queue.push_back(Queued::Window(id, event)));
+}
+
+pub(crate) fn drag_ended(
+    handler: crate::drag_out::DragHandler,
+    result: Result<crate::drag_out::DragOutcome, crate::drag_out::DragError>,
+) {
+    LOOP.with_borrow_mut(|state| state.queue.push_back(Queued::DragEnded(handler, result)));
+}
+
+pub fn open_url(window: WindowId, url: String) {
+    emit(window, ShellEvent::OpenUrl(url));
+    Waker::current().wake();
 }
 
 const PUMP_SPACING: Duration = Duration::from_micros(300);
@@ -210,6 +190,7 @@ fn work_pending() -> bool {
 fn turn(handler: &mut dyn Handler) {
     let current = now();
     state::try_with(|shell| {
+        shell.drag.deliver();
         crate::input::fire_repeats(shell, current);
         crate::occlusion::step(shell, current);
     });
@@ -221,6 +202,7 @@ fn turn(handler: &mut dyn Handler) {
                 wake_trace::timed("window", || handler.window_event(id, event))
             }
             Queued::Waitable(index) => wake_trace::timed("waitable", || handler.waitable(index)),
+            Queued::DragEnded(done, result) => done(result),
             Queued::Wake => wake_trace::timed("woken", || handler.woken()),
         }
     }
@@ -329,7 +311,12 @@ const WAKER: usize = 1;
 const TIMER: usize = 2;
 const WAITABLES: usize = 3;
 
-fn block(timer: &mut Timer, wait: Wait, current: Instant) -> Result<(), ShellError> {
+fn block(
+    signal: &Signal,
+    timer: &mut Timer,
+    wait: Wait,
+    current: Instant,
+) -> Result<(), ShellError> {
     let Some(guard) = state::prepare_read() else {
         return Ok(());
     };
@@ -353,8 +340,7 @@ fn block(timer: &mut Timer, wait: Wait, current: Instant) -> Result<(), ShellErr
         }
     };
     let ready = LOOP.with_borrow(|state| {
-        let waker = wake_fd().expect("the waker eventfd exists while the loop runs");
-        let mut fds: Vec<PollFd<'_>> = [guard.connection_fd(), waker.as_fd(), timer.fd.as_fd()]
+        let mut fds: Vec<PollFd<'_>> = [guard.connection_fd(), signal.fd.as_fd(), timer.fd.as_fd()]
             .into_iter()
             .map(|fd| PollFd::from_borrowed_fd(fd, PollFlags::IN))
             .chain(
@@ -385,7 +371,11 @@ fn block(timer: &mut Timer, wait: Wait, current: Instant) -> Result<(), ShellErr
         }
         false => drop(guard),
     }
-    if fired(WAKER) && drain_wake() {
+    if fired(WAKER)
+        && signal
+            .drain()
+            .map_err(|error| wayland("read(eventfd)", error))?
+    {
         wake_trace::record(Source::Waker);
         LOOP.with_borrow_mut(|state| state.queue.push_back(Queued::Wake));
     }
@@ -436,10 +426,13 @@ impl Drop for Running {
 pub fn run<H: Handler>(mut handler: H) -> Result<(), ShellError> {
     let _running = Running::enter()?;
     state::ensure()?;
-    if wake_fd().is_none() {
-        return Err(wayland("eventfd", "the waker could not be created"));
+    let signal = Signal::local().map_err(|error| wayland("eventfd", error))?;
+    if signal
+        .drain()
+        .map_err(|error| wayland("read(eventfd)", error))?
+    {
+        wake_turn();
     }
-    drain_wake();
     wake_trace::enable_from_env();
     let mut timer = Timer::new()?;
     loop {
@@ -462,6 +455,6 @@ pub fn run<H: Handler>(mut handler: H) -> Result<(), ShellError> {
         .into_iter()
         .flatten()
         .min();
-        block(&mut timer, plan(current, deadline), current)?;
+        block(&signal, &mut timer, plan(current, deadline), current)?;
     }
 }

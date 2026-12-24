@@ -175,10 +175,29 @@ pub const ADAPTER_PORT_IMPLS: &[(&str, &str)] = &[
 ];
 
 pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
-    ("aqua-gpu-webgpu", &["WebGpu"]),
+    (
+        "aqua-gpu-webgpu",
+        &[
+            "DeviceEvent",
+            "SubmissionWaker",
+            "Submissions",
+            "Blending",
+            "WebGpu",
+        ],
+    ),
     (
         "aqua-avif",
-        &["decode", "dimensions", "sequence", "AvifError", "Rgba"],
+        &[
+            "decode",
+            "dimensions",
+            "sequence",
+            "AvifError",
+            "Cicp",
+            "Color",
+            "Loops",
+            "Rgba",
+            "Samples",
+        ],
     ),
     (
         "aqua-gpu-d3d11",
@@ -245,7 +264,9 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell",
         &[
+            "PopupPlacement",
             "fallback",
+            "hardware_keys",
             "icon",
             "input",
             "notifications",
@@ -270,9 +291,12 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
         &[
             "capability",
             "dialog_protocol",
+            "drag_out",
             "hooks",
             "icon",
             "input",
+            "instance",
+            "manipulation",
             "notifications",
             "occlusion",
             "open",
@@ -299,6 +323,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "local_time",
             "prefs",
             "taskbar",
+            "Activation",
             "NativeHandle",
             "now",
             "pump_sent_messages",
@@ -315,7 +340,10 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-wayland",
         &[
+            "TitleMask",
+            "TitleRaster",
             "capability",
+            "drag_out",
             "picker",
             "regions",
             "services",
@@ -335,6 +363,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "SurfaceGeometry",
             "SurfaceLease",
             "now",
+            "open_url",
             "pump_sent_messages",
             "quit",
             "run",
@@ -358,9 +387,11 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-appkit",
         &[
+            "menu",
             "capability",
             "dialogs",
             "dock",
+            "drag_out",
             "icon",
             "model",
             "notifications",
@@ -403,6 +434,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-apple",
         &[
+            "marked",
             "lease",
             "looping",
             "notifications",
@@ -416,9 +448,11 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-shell-uikit",
         &[
+            "Unsupported",
             "badge",
             "capability",
             "dialogs",
+            "drag_out",
             "icon",
             "model",
             "notifications",
@@ -428,6 +462,7 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "picker",
             "prefs",
             "pressure",
+            "push",
             "regions",
             "services",
             "timing",
@@ -478,10 +513,26 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
         &["model", "WaylandIme", "WaylandImeError"],
     ),
     ("aqua-ime-appkit", &["model", "AppKitIme", "AppKitImeError"]),
-    ("aqua-ime-uikit", &["UiKitIme", "UiKitImeError"]),
+    ("aqua-ime-uikit", &["document", "UiKitIme", "UiKitImeError"]),
     (
         "aqua-a11y",
         &[
+            "dom_action_for_click",
+            "dom_inline_child_count",
+            "dom_node_id",
+            "dom_node_key",
+            "dom_tag",
+            "dom_tag_with_options",
+            "parse_dom_node_key",
+            "project_dom_node",
+            "project_dom_node_with_options",
+            "DomElementSpec",
+            "DomLinkSpec",
+            "DomProjectionOptions",
+            "DOM_LINK_ATTRIBUTE",
+            "DOM_NODE_ATTRIBUTE",
+            "MANAGED_ATTRIBUTES",
+            "Frame",
             "accesskit",
             "A11yBridge",
             "BridgeActionHandler",
@@ -531,11 +582,19 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     ),
     (
         "aqua-a11y-uikit",
-        &["UiAccessAdapter", "Connection", "WakeFn"],
+        &[
+            "LinkChange",
+            "LinkEvent",
+            "TextLink",
+            "UiAccessAdapter",
+            "Connection",
+            "WakeFn",
+        ],
     ),
     (
         "aqua-portal",
         &[
+            "instance",
             "notifications",
             "open",
             "prefs",
@@ -550,6 +609,13 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
     (
         "aqua-fonts-system",
         &[
+            "FontPreloadError",
+            "FontconfigError",
+            "DirectWriteError",
+            "normalize_locale",
+            "system_locale",
+            "segment",
+            "has_color_tables",
             "ID",
             "Style",
             "Weight",
@@ -643,7 +709,6 @@ pub const ADAPTER_ROOT_ITEMS: &[(&str, &[&str])] = &[
             "SharedClock",
             "SurfaceKind",
             "TrimAction",
-            "TrimHandle",
             "TrimInput",
             "TrimPolicy",
             "TrimRequest",

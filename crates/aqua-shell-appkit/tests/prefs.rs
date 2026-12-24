@@ -11,16 +11,21 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod cases {
     use super::support::{self, case, wait_for, Case};
-    use aqua_protocol::prefs::{PrefState, PreferenceSource};
+    use aqua_protocol::prefs::{FontSmoothing, PrefState, PreferenceSource};
     use aqua_protocol::shell::ColorScheme;
     use aqua_shell_appkit::prefs;
     use aqua_shell_appkit::testing::desktop::{post_distributed, set_app_appearance};
+    use objc2_foundation::{ns_string, NSUserDefaults};
     use std::process::Command;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
 
-    pub const ALL: [Case; 3] = [
+    pub const ALL: [Case; 5] = [
+        case(
+            "font_smoothing_changes_wake_the_renderer_without_a_theme_change",
+            smoothing,
+        ),
         case(
             "the_dark_appearance_is_reported_as_dark_and_each_change_wakes_once",
             app_appearance,
@@ -28,6 +33,10 @@ mod cases {
         case(
             "a_system_appearance_change_reaches_the_app_through_the_notification",
             system_appearance,
+        ),
+        case(
+            "the_accent_colour_chosen_in_system_settings_is_reported",
+            accent,
         ),
         case(
             "reduce_motion_follows_the_accessibility_display_option",
@@ -53,6 +62,42 @@ mod cases {
             .args(args)
             .status()
             .is_ok_and(|status| status.success())
+    }
+
+    fn accent() {
+        if !support::appkit() {
+            return;
+        }
+        let accent = prefs::query().accent.reported();
+        let opaque = accent.is_some_and(|color| color.0[3] == 255);
+        assert!(opaque, "{accent:?}");
+    }
+
+    fn smoothing() {
+        if !support::appkit() {
+            return;
+        }
+        aqua_shell_appkit::testing::activate();
+        let defaults = NSUserDefaults::standardUserDefaults();
+        let key = ns_string!("AppleFontSmoothing");
+        defaults.setInteger_forKey(1, key);
+        let (wakes, wake) = counter();
+        prefs::follow_changes(wake);
+        let before = prefs::query();
+        defaults.setInteger_forKey(0, key);
+        let off = prefs::text().smoothing;
+        let theme = prefs::query().theme;
+        let off_wakes = wakes.load(Ordering::SeqCst);
+        defaults.setInteger_forKey(0, key);
+        defaults.setInteger_forKey(1, key);
+        let on = prefs::text().smoothing;
+        let total = wakes.load(Ordering::SeqCst);
+        defaults.removeObjectForKey(key);
+        assert_eq!(theme, before.theme);
+        assert_eq!(off, FontSmoothing::Grayscale);
+        assert_eq!(on, FontSmoothing::Unknown);
+        assert_eq!(off_wakes, 1);
+        assert_eq!(total, 2);
     }
 
     fn app_appearance() {

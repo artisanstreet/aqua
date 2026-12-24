@@ -19,6 +19,7 @@ mod native {
     use aqua_scene::Scene;
 
     const WARM_FRAMES: u64 = 90;
+    const RESTING_FRAMES: u64 = 30;
     const WINDOWS: usize = 3;
 
     fn block(x: f32, y: f32, color: &str) -> DisplayItem {
@@ -99,11 +100,13 @@ mod native {
     struct Mark {
         frames: u64,
         attached: u64,
+        recoveries: u64,
     }
 
     enum Phase {
         Warm,
         Trimming(Vec<(AquaWindowId, u64)>),
+        Resting { until: u64 },
         Recovering(Vec<(AquaWindowId, Mark)>),
         Done,
     }
@@ -207,8 +210,15 @@ mod native {
 
         fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant> {
             let canvas = self.canvases.entry(window.id).or_insert_with(Canvas::new);
-            canvas.advance();
-            Some(now + Duration::from_millis(8))
+            let resting = matches!(self.phase, Phase::Resting { .. } | Phase::Recovering(_))
+                && self.started.first() != Some(&window.id);
+            match resting {
+                true => None,
+                false => {
+                    canvas.advance();
+                    Some(now + Duration::from_millis(8))
+                }
+            }
         }
 
         fn scene_mut(&mut self, id: AquaWindowId) -> Option<&mut Scene> {
@@ -245,38 +255,59 @@ mod native {
                         match self.warm_verdict(&stats) {
                             Ok(lines) => {
                                 println!("{lines}\ntrim requests executed on every window");
-                                let marks = stats
-                                    .iter()
-                                    .map(|(id, s)| {
-                                        (
-                                            *id,
-                                            Mark {
-                                                frames: s.frames.load(Relaxed),
-                                                attached: s.attached.load(Relaxed),
-                                            },
-                                        )
-                                    })
-                                    .collect();
-                                ctx.inject_device_loss(self.started[0]);
-                                self.phase = Phase::Recovering(marks);
+                                let completed = self.completed[&self.started[0]];
+                                self.phase = Phase::Resting {
+                                    until: completed + RESTING_FRAMES,
+                                };
                             }
                             Err(message) => self.finish(ctx, Err(message)),
                         }
                     }
                 }
+                Phase::Resting { until } if self.completed[&self.started[0]] >= *until => {
+                    let marks = stats
+                        .iter()
+                        .map(|(id, s)| {
+                            (
+                                *id,
+                                Mark {
+                                    frames: s.frames.load(Relaxed),
+                                    attached: s.attached.load(Relaxed),
+                                    recoveries: s.recoveries.load(Relaxed),
+                                },
+                            )
+                        })
+                        .collect();
+                    ctx.inject_device_loss(self.started[0]);
+                    self.phase = Phase::Recovering(marks);
+                }
                 Phase::Recovering(marks) => {
-                    let moving = marks.iter().all(|(id, mark)| {
+                    let redrawn = marks.iter().all(|(id, mark)| {
+                        let animating = *id == self.started[0];
+                        let frames = mark.frames + if animating { 20 } else { 0 };
                         stats
                             .iter()
                             .find(|(other, _)| other == id)
-                            .is_some_and(|(_, s)| s.frames.load(Relaxed) > mark.frames + 20)
+                            .is_some_and(|(_, s)| {
+                                s.frames.load(Relaxed) > frames
+                                    && s.recoveries.load(Relaxed) > mark.recoveries
+                            })
                     });
                     let recoveries: u64 =
                         stats.iter().map(|(_, s)| s.recoveries.load(Relaxed)).sum();
                     let attached_now: u64 =
                         stats.iter().map(|(_, s)| s.attached.load(Relaxed)).sum();
                     let attached_before: u64 = marks.iter().map(|(_, m)| m.attached).sum();
-                    if moving && recoveries > 0 {
+                    let repeated = marks.iter().find_map(|(id, mark)| {
+                        let (_, s) = stats.iter().find(|(other, _)| other == id)?;
+                        let losses = s.recoveries.load(Relaxed) - mark.recoveries;
+                        (losses > 1)
+                            .then(|| format!("window {} lost one device {losses} times", id.raw()))
+                    });
+                    if let Some(message) = repeated {
+                        return self.finish(ctx, Err(message));
+                    }
+                    if redrawn {
                         let verdict = match (cfg!(windows), attached_now > attached_before) {
                         (false, _) => Ok(format!(
                             "device loss recovered on {recoveries} windows"

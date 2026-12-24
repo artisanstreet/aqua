@@ -6,12 +6,13 @@ use aqua_shell_wayland::{
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WaylandImeError {
-    #[error("text input for window {window:?}: {reason}")]
+    #[error("text input for window {window:?}: {source}")]
     Attach {
         window: aqua_protocol::WindowId,
-        reason: String,
+        #[source]
+        source: aqua_shell_wayland::ShellError,
     },
-    #[error("{0} is not supported by text-input-v3 on Wayland")]
+    #[error("{0} is not supported by Wayland text input")]
     Unsupported(&'static str),
 }
 
@@ -19,10 +20,10 @@ struct Wire<'a>(&'a TextInput);
 
 fn state(outgoing: &Outgoing) -> TextInputState {
     TextInputState {
-        surrounding: Some(Surrounding {
-            text: outgoing.surrounding.text.clone(),
-            cursor: outgoing.surrounding.cursor,
-            anchor: outgoing.surrounding.anchor,
+        surrounding: outgoing.surrounding.as_ref().map(|excerpt| Surrounding {
+            text: excerpt.text.clone(),
+            cursor: excerpt.cursor,
+            anchor: excerpt.anchor,
         }),
         cursor: outgoing.caret.map(|caret| CursorRect {
             x: caret.x,
@@ -31,6 +32,7 @@ fn state(outgoing: &Outgoing) -> TextInputState {
             height: caret.height,
         }),
         changed_by_input_method: outgoing.changed_by_input_method,
+        traits: outgoing.traits,
     }
 }
 
@@ -56,9 +58,9 @@ pub struct WaylandIme {
 
 impl WaylandIme {
     pub fn new(window: Window) -> Result<Self, WaylandImeError> {
-        let input = TextInput::attach(window).map_err(|error| WaylandImeError::Attach {
+        let input = TextInput::attach(window).map_err(|source| WaylandImeError::Attach {
             window: window.id(),
-            reason: error.to_string(),
+            source,
         })?;
         let session = Session::new(input.is_focused());
         Ok(Self {
@@ -79,6 +81,24 @@ impl WaylandIme {
             match event {
                 TextInputEvent::Entered => self.session.entered(&mut wire),
                 TextInputEvent::Left => self.session.left(),
+                TextInputEvent::PreeditV1 {
+                    serial,
+                    text,
+                    commit,
+                    cursor,
+                    clauses,
+                } => {
+                    self.session
+                        .preedit_v1(serial, text, commit, cursor, clauses);
+                }
+                TextInputEvent::CommitV1 {
+                    serial,
+                    text,
+                    delete,
+                    selection,
+                } => {
+                    self.session.commit_v1(serial, text, delete, selection);
+                }
                 TextInputEvent::Done(batch) => self.session.done(Batch {
                     preedit: batch.preedit.map(|preedit| (preedit.text, preedit.cursor)),
                     commit: batch.commit,

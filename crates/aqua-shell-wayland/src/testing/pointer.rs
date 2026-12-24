@@ -81,6 +81,28 @@ impl VirtualPointer {
         self.client.flush()
     }
 
+    pub fn fingers(&self, horizontal: f64, vertical: f64) -> Result<(), HarnessError> {
+        self.device.axis_source(AxisSource::Finger);
+        for (axis, value) in [
+            (Axis::HorizontalScroll, horizontal),
+            (Axis::VerticalScroll, vertical),
+        ] {
+            if value != 0.0 {
+                self.device.axis(self.time(), axis, value);
+            }
+        }
+        self.device.frame();
+        self.client.flush()
+    }
+
+    pub fn lift_fingers(&self) -> Result<(), HarnessError> {
+        self.device.axis_source(AxisSource::Finger);
+        self.device.axis_stop(self.time(), Axis::HorizontalScroll);
+        self.device.axis_stop(self.time(), Axis::VerticalScroll);
+        self.device.frame();
+        self.client.flush()
+    }
+
     pub fn wheel(&self, vertical: bool, notches: i32) -> Result<(), HarnessError> {
         let axis = match vertical {
             true => Axis::VerticalScroll,

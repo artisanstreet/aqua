@@ -1,3 +1,7 @@
+mod geometry;
+
+pub use geometry::TextGeometry;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -140,6 +144,7 @@ pub struct TextLayout {
     reshapes: u64,
     last_key: Option<InputKey>,
     cached: Option<Arc<LaidOut>>,
+    vertical_overhang: f32,
     fonts_rev_seen: u64,
     display_text: String,
     para_starts: Vec<usize>,
@@ -192,6 +197,7 @@ struct FinishedSlice {
     y_offset: f32,
     height: f32,
     max_width: f32,
+    vertical_overhang: f32,
 }
 
 struct PlacedParagraph {
@@ -263,7 +269,8 @@ fn finish_paragraph_into(
     needs_background_metrics: bool,
     lines_out: &mut Vec<LaidLine>,
     first_baseline_y: &mut Option<f32>,
-) -> (f32, f32) {
+) -> (f32, f32, f32) {
+    let mut vertical_overhang = 0.0f32;
     let mut max_w = 0.0f32;
     let mut total_h = 0.0f32;
     for line in pending {
@@ -287,22 +294,27 @@ fn finish_paragraph_into(
             let run = &paragraph.runs[cluster.run()];
             let Some(entry) = &run.entry else { continue };
             let glyph = &run.glyphs[placed_glyph.glyph];
-            if glyph.glyph_id == 3 && entry.is_emoji() {
+            if glyph.glyph_id == 3 && entry.is_emoji {
                 continue;
             }
             let (src_start, src_end) =
                 display_range_to_source(cluster_map, cluster.start(), cluster.end());
             let (color_srgb, color_hsla, source_color_hsla) = colors.at(src_start);
+            let ink = entry.vertical_reach_em * run.size_px;
+            let pen = local_baseline_y - local_y_top - glyph.y_offset;
+            vertical_overhang = vertical_overhang
+                .max(ink - pen)
+                .max(pen + ink - line.height);
             glyphs.push(LaidGlyph {
                 display_byte_start: cluster.start(),
                 display_byte_end: cluster.end(),
                 src_byte_start: src_start,
                 src_byte_end: src_end,
-                font_id: entry.id(),
-                font_weight: entry.weight(),
-                font_stretch: entry.stretch(),
-                synthetic_italic: entry.fake_italic(),
-                font_optical_size: entry.optical_size(),
+                font_id: entry.id,
+                font_weight: entry.weight,
+                font_stretch: entry.stretch,
+                synthetic_italic: entry.fake_italic,
+                font_optical_size: entry.optical_size,
                 glyph_id: glyph.glyph_id,
                 font_size_px: run.size_px,
                 x: offset + placed_glyph.x,
@@ -315,7 +327,7 @@ fn finish_paragraph_into(
                 color_hsla,
                 source_color_hsla,
                 font_max_width: needs_background_metrics
-                    .then(|| entry.max_width_em() * run.size_px)
+                    .then_some(entry.max_width_em * run.size_px)
                     .filter(|width| *width > 0.0),
             });
         }
@@ -339,7 +351,7 @@ fn finish_paragraph_into(
             glyphs,
         });
     }
-    (total_h, max_w)
+    (total_h, max_w, vertical_overhang)
 }
 
 fn color_signature(colors: &SpanColors, start: usize, end: usize) -> u64 {
@@ -438,8 +450,8 @@ fn line_metrics(paragraph: &ShapedParagraph, range: &std::ops::Range<usize>) -> 
         let run = &paragraph.runs[cluster.run()];
         height = height.max(run.line_height);
         if let Some(entry) = &run.entry {
-            ascent = ascent.max(entry.ascent_em() * run.size_px);
-            descent = descent.max(entry.descent_em() * run.size_px);
+            ascent = ascent.max(entry.ascent_em * run.size_px);
+            descent = descent.max(entry.descent_em * run.size_px);
         }
     }
     (height, ascent, descent)
@@ -496,6 +508,7 @@ impl TextLayout {
             reshapes: 0,
             last_key: None,
             cached: None,
+            vertical_overhang: 0.0,
             fonts_rev_seen: 0,
             display_text: String::new(),
             para_starts: vec![0],
@@ -600,6 +613,10 @@ impl TextLayout {
 
     pub fn laid_out(&self) -> Option<&LaidOut> {
         self.cached.as_deref()
+    }
+
+    pub fn vertical_overhang(&self) -> f32 {
+        self.vertical_overhang
     }
 
     pub fn laid_out_shared(&self) -> Option<Arc<LaidOut>> {
@@ -763,7 +780,8 @@ impl TextLayout {
         {
             return Arc::clone(cached);
         }
-        if let Some(hit) = cache.map.get(&key) {
+        if let Some((hit, overhang)) = cache.map.get(&key) {
+            self.vertical_overhang = *overhang;
             cache.hits += 1;
             let laid = Arc::clone(hit);
             self.display_text = display;
@@ -787,7 +805,7 @@ impl TextLayout {
             source_len,
             fonts_rev,
         );
-        cache.insert(key, Arc::clone(&laid));
+        cache.insert(key, Arc::clone(&laid), self.vertical_overhang);
         laid
     }
 
@@ -967,6 +985,7 @@ impl TextLayout {
             && self.wrap != WrapMode::None
             && width_px.is_some();
         let store_finished = retain_placed && cacheable && !pixel_wrap_active;
+        let mut vertical_overhang = 0.0f32;
         let previous_cached = self.cached.as_deref();
         for (paragraph_index, entry) in placed_paragraphs.iter_mut().enumerate() {
             let key = finish_key(&entry.paragraph);
@@ -978,11 +997,11 @@ impl TextLayout {
                 .and_then(|slice| {
                     previous_cached
                         .and_then(|laid| laid.lines.get(slice.line_range.clone()))
-                        .map(|lines| (slice.y_offset, slice.height, slice.max_width, lines))
+                        .map(|lines| (slice, lines))
                 });
-            let (para_h, para_w) = match reused_slice {
-                Some((old_y_offset, height, max_width, cached_lines)) => {
-                    let dy = total_h - old_y_offset;
+            let (para_h, para_w, overhang) = match reused_slice {
+                Some((slice, cached_lines)) => {
+                    let dy = total_h - slice.y_offset;
                     for cached_line in cached_lines {
                         let mut line = cached_line.clone();
                         line.paragraph = paragraph_index;
@@ -993,7 +1012,7 @@ impl TextLayout {
                         first_baseline_y.get_or_insert(line.baseline_y);
                         lines_out.push(line);
                     }
-                    (height, max_width)
+                    (slice.height, slice.max_width, slice.vertical_overhang)
                 }
                 None => finish_paragraph_into(
                     &entry.paragraph,
@@ -1015,7 +1034,9 @@ impl TextLayout {
                 y_offset: total_h,
                 height: para_h,
                 max_width: para_w,
+                vertical_overhang: overhang,
             });
+            vertical_overhang = vertical_overhang.max(overhang);
             max_w = max_w.max(para_w);
             total_h += para_h;
         }
@@ -1055,6 +1076,7 @@ impl TextLayout {
             lines,
             first_baseline_y,
         });
+        self.vertical_overhang = vertical_overhang;
         self.display_text = display;
         self.display_len = self.display_text.len();
         self.source_len = source_len;
@@ -1636,48 +1658,13 @@ impl TextLayout {
         let mut out = Vec::new();
         for line in &laid.lines {
             let mut spans: Vec<(f32, f32)> = Vec::new();
-            for glyph in &line.glyphs {
-                let from = start.max(glyph.display_byte_start);
-                let to = end.min(glyph.display_byte_end);
-                if from >= to {
-                    continue;
-                }
-                let Some(cluster) = self
-                    .display_text
-                    .get(glyph.display_byte_start..glyph.display_byte_end)
-                else {
-                    continue;
-                };
-                let count = cluster.graphemes(true).count().max(1) as f32;
-                let start_count = cluster[..from - glyph.display_byte_start]
-                    .graphemes(true)
-                    .count() as f32;
-                let end_count = cluster[..to - glyph.display_byte_start]
-                    .graphemes(true)
-                    .count() as f32;
-                let (leading, trailing) = if glyph.bidi_level % 2 == 1 {
-                    (glyph.x + glyph.w, glyph.x)
-                } else {
-                    (glyph.x, glyph.x + glyph.w)
-                };
-                let left = leading + (trailing - leading) * start_count / count;
-                let right = leading + (trailing - leading) * end_count / count;
-                spans.push((left.min(right), left.max(right)));
-            }
+            spans.extend(
+                line.glyphs
+                    .iter()
+                    .filter_map(|glyph| selection_span(&self.display_text, glyph, start, end)),
+            );
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut merged: Vec<(f32, f32)> = Vec::new();
-            for (left, right) in spans {
-                match merged.last_mut() {
-                    Some(last) if left <= last.1 + 0.1 => last.1 = last.1.max(right),
-                    _ => merged.push((left, right)),
-                }
-            }
-            out.extend(merged.into_iter().map(|(left, right)| Rect {
-                x: left,
-                y: line.y_top,
-                w: right - left,
-                h: line.height,
-            }));
+            append_rects(&mut out, line, spans);
         }
         out
     }
@@ -1745,7 +1732,7 @@ pub fn measure_text(
 }
 
 pub struct SharedLayoutCache {
-    map: HashMap<InputKey, Arc<LaidOut>>,
+    map: HashMap<InputKey, (Arc<LaidOut>, f32)>,
     order: VecDeque<InputKey>,
     capacity: usize,
     pub hits: u64,
@@ -1782,7 +1769,7 @@ impl SharedLayoutCache {
         self.order.clear();
     }
 
-    fn insert(&mut self, key: InputKey, laid: Arc<LaidOut>) {
+    fn insert(&mut self, key: InputKey, laid: Arc<LaidOut>, vertical_overhang: f32) {
         if self.map.contains_key(&key) {
             return;
         }
@@ -1795,7 +1782,7 @@ impl SharedLayoutCache {
             }
         }
         self.order.push_back(key.clone());
-        self.map.insert(key, laid);
+        self.map.insert(key, (laid, vertical_overhang));
     }
 }
 
@@ -2079,6 +2066,58 @@ fn line_end_x(line: &LaidLine) -> f32 {
         .fold(f32::NEG_INFINITY, f32::max)
 }
 
+fn selection_span(text: &str, glyph: &LaidGlyph, start: usize, end: usize) -> Option<(f32, f32)> {
+    let from = start.max(glyph.display_byte_start);
+    let to = end.min(glyph.display_byte_end);
+    if from >= to {
+        return None;
+    }
+    let cluster = text.get(glyph.display_byte_start..glyph.display_byte_end)?;
+    if from == glyph.display_byte_start && to == glyph.display_byte_end {
+        let opposite = glyph.x + glyph.w;
+        return Some((glyph.x.min(opposite), glyph.x.max(opposite)));
+    }
+    let count = cluster.graphemes(true).count().max(1) as f32;
+    let start_count = cluster[..from - glyph.display_byte_start]
+        .graphemes(true)
+        .count() as f32;
+    let end_count = cluster[..to - glyph.display_byte_start]
+        .graphemes(true)
+        .count() as f32;
+    let (leading, trailing) = if glyph.bidi_level % 2 == 1 {
+        (glyph.x + glyph.w, glyph.x)
+    } else {
+        (glyph.x, glyph.x + glyph.w)
+    };
+    let left = leading + (trailing - leading) * start_count / count;
+    let right = leading + (trailing - leading) * end_count / count;
+    Some((left.min(right), left.max(right)))
+}
+
+fn append_rects(out: &mut Vec<Rect>, line: &LaidLine, spans: impl IntoIterator<Item = (f32, f32)>) {
+    let mut spans = spans.into_iter();
+    if let Some((mut left, mut right)) = spans.next() {
+        let mut emit = |left: f32, right: f32| {
+            out.push(Rect {
+                x: left,
+                y: line.y_top,
+                w: right - left,
+                h: line.height,
+            });
+        };
+        for (start, end) in spans {
+            if start <= right + 0.1 {
+                right = right.max(end);
+            } else {
+                emit(left, right);
+                left = start;
+                right = end;
+            }
+        }
+        emit(left, right);
+    }
+}
+
 fn empty_line_x(line: &LaidLine, constrained_width: Option<f32>) -> f32 {
     let _ = constrained_width;
     let _ = line;
@@ -2229,7 +2268,6 @@ mod tests {
         assert!(layout.caret(0).is_some());
     }
 
-    #[cfg(windows)]
     #[test]
     fn ascii_measures_positive_width() {
         let mut fonts = manager();
@@ -2241,7 +2279,6 @@ mod tests {
         assert!(!laid.lines[0].glyphs.is_empty());
     }
 
-    #[cfg(windows)]
     #[test]
     fn combining_marks_shape() {
         let mut fonts = manager();
@@ -2254,7 +2291,6 @@ mod tests {
         assert!(c3.x >= c0.x);
     }
 
-    #[cfg(windows)]
     #[test]
     fn emoji_shapes() {
         let mut fonts = manager();
@@ -2279,7 +2315,6 @@ mod tests {
         assert!(laid.lines.len() >= 2);
     }
 
-    #[cfg(windows)]
     #[test]
     fn wrap_constrains_width() {
         let mut fonts = manager();
@@ -2299,7 +2334,6 @@ mod tests {
         assert!(laid.lines.len() > 1);
     }
 
-    #[cfg(windows)]
     #[test]
     fn word_wrap_keeps_long_word_intact() {
         let mut fonts = manager();
@@ -2323,7 +2357,6 @@ mod tests {
         assert!(laid.lines.iter().any(|l| l.rtl));
     }
 
-    #[cfg(windows)]
     #[test]
     fn scale_changes_size_and_invalidates() {
         let mut fonts = manager();
@@ -2335,7 +2368,6 @@ mod tests {
         assert!(w2 > w1 * 1.5);
     }
 
-    #[cfg(windows)]
     #[test]
     fn masked_layout_maps_source_coords() {
         let mut fonts = manager();
@@ -2389,7 +2421,6 @@ mod tests {
         assert_eq!(cache.misses, 2, "font load reshapes identical text");
     }
 
-    #[cfg(windows)]
     #[test]
     fn hit_roundtrip_ltr() {
         let mut fonts = manager();

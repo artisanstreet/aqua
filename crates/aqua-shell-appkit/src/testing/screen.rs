@@ -71,3 +71,18 @@ pub fn windows_of(pid: u32) -> Vec<OnScreen> {
         .map(|(_, window)| window)
         .collect()
 }
+
+pub fn front_to_back(pid: u32) -> Vec<isize> {
+    let options =
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list) = CGWindowListCopyWindowInfo(options, 0) else {
+        return Vec::new();
+    };
+    let list: &NSArray<Info> = unsafe {
+        &*(objc2_core_foundation::CFRetained::as_ptr(&list).as_ptr() as *const NSArray<Info>)
+    };
+    list.iter()
+        .filter(|info| number(info, "kCGWindowOwnerPID").is_some_and(|owner| owner as u32 == pid))
+        .filter_map(|info| number(&info, "kCGWindowNumber").map(|number| number as isize))
+        .collect()
+}

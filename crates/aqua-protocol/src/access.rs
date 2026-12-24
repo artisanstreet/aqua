@@ -1,4 +1,12 @@
+use std::sync::Arc;
+
 use aqua_core::{NodeId, Point, Rect, SemanticNode};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AccessRevision {
+    pub values: u64,
+    pub geometry: u64,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct A11yNode {
@@ -84,11 +92,23 @@ pub struct A11yLink {
     pub focused: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct A11yTextRun {
+    pub bounds: Rect,
+    pub content: Arc<A11yRunContent>,
+}
+
+impl PartialEq for A11yTextRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.bounds == other.bounds
+            && (Arc::ptr_eq(&self.content, &other.content) || self.content == other.content)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct A11yRunContent {
     pub text: String,
     pub byte_start: usize,
-    pub bounds: Rect,
     pub character_lengths: Vec<u8>,
     pub word_starts: Vec<u8>,
     pub character_positions: Vec<f32>,

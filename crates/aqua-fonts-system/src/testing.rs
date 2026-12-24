@@ -6,11 +6,55 @@ use crate::Generic;
 const UNITS: u16 = 1000;
 const ADVANCE: u16 = 600;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaletteBackground {
+    Unspecified,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Debug)]
+pub struct FixturePalette {
+    pub background: PaletteBackground,
+    pub colors: Vec<[u8; 4]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ClipBox {
+    pub x_min: i16,
+    pub y_min: i16,
+    pub x_max: i16,
+    pub y_max: i16,
+}
+
+#[derive(Clone, Debug)]
+pub enum ColorPaint {
+    Svg(Vec<u8>),
+    Layers {
+        entries: Vec<u16>,
+    },
+    Shifted {
+        entry: u16,
+        dx: i16,
+        dy: i16,
+        clip: Option<ClipBox>,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct FixtureColor {
+    pub palettes: Vec<FixturePalette>,
+    pub paint: ColorPaint,
+}
+
+pub const FOREGROUND_ENTRY: u16 = 0xFFFF;
+
 #[derive(Clone, Debug)]
 pub struct FixtureFont {
     family: String,
     weight: u16,
     codepoints: Vec<u32>,
+    color: Option<FixtureColor>,
 }
 
 impl FixtureFont {
@@ -19,7 +63,13 @@ impl FixtureFont {
             family: family.to_owned(),
             weight: 400,
             codepoints: Vec::new(),
+            color: None,
         }
+    }
+
+    pub fn color(mut self, color: FixtureColor) -> FixtureFont {
+        self.color = Some(color);
+        self
     }
 
     pub fn weight(mut self, weight: u16) -> FixtureFont {
@@ -54,7 +104,21 @@ impl FixtureFont {
         codepoints.sort_unstable();
         codepoints.dedup();
         let glyphs = codepoints.len() as u16 + 1;
-        let tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
+        let color_tables = self.color.iter().flat_map(|color| {
+            let glyph_table = match &color.paint {
+                ColorPaint::Layers { entries } => (b"COLR", layered_colr(entries, glyphs)),
+                ColorPaint::Shifted {
+                    entry,
+                    dx,
+                    dy,
+                    clip,
+                } => (b"COLR", shifted_colr(*entry, *dx, *dy, *clip, glyphs)),
+                ColorPaint::Svg(document) => (b"SVG ", svg(document, glyphs)),
+            };
+            std::iter::once(glyph_table)
+                .chain((!color.palettes.is_empty()).then(|| (b"CPAL", cpal(&color.palettes))))
+        });
+        let mut tables: Vec<(&[u8; 4], Vec<u8>)> = vec![
             (b"OS/2", self.os2(&codepoints)),
             (b"cmap", cmap(&codepoints)),
             (b"glyf", glyf(glyphs)),
@@ -66,6 +130,8 @@ impl FixtureFont {
             (b"name", self.name()),
             (b"post", post()),
         ];
+        tables.extend(color_tables);
+        tables.sort_by_key(|(tag, _)| **tag);
         sfnt(&tables)
     }
 
@@ -248,6 +314,127 @@ fn cmap(codepoints: &[u32]) -> Vec<u8> {
     push16(&mut table, 10);
     push32(&mut table, 12);
     table.extend_from_slice(&subtable);
+    table
+}
+
+fn push24(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_be_bytes()[1..]);
+}
+
+fn layered_colr(entries: &[u16], glyphs: u16) -> Vec<u8> {
+    let bases = glyphs - 1;
+    let layers = entries.len() as u16;
+    let mut table = Vec::new();
+    push16(&mut table, 0);
+    push16(&mut table, bases);
+    push32(&mut table, 14);
+    push32(&mut table, 14 + 6 * u32::from(bases));
+    push16(&mut table, bases * layers);
+    for base in 0..bases {
+        push16(&mut table, base + 1);
+        push16(&mut table, base * layers);
+        push16(&mut table, layers);
+    }
+    for base in 0..bases {
+        for &entry in entries {
+            push16(&mut table, base + 1);
+            push16(&mut table, entry);
+        }
+    }
+    table
+}
+
+fn shifted_colr(entry: u16, dx: i16, dy: i16, clip: Option<ClipBox>, glyphs: u16) -> Vec<u8> {
+    let bases = u32::from(glyphs - 1);
+    let mut paints = Vec::new();
+    push32(&mut paints, bases);
+    let first_paint = 4 + 6 * bases;
+    for base in 0..bases {
+        push16(&mut paints, base as u16 + 1);
+        push32(&mut paints, first_paint + 19 * base);
+    }
+    for base in 0..bases {
+        paints.push(14);
+        push24(&mut paints, 8);
+        push16(&mut paints, dx as u16);
+        push16(&mut paints, dy as u16);
+        paints.push(10);
+        push24(&mut paints, 6);
+        push16(&mut paints, base as u16 + 1);
+        paints.push(2);
+        push16(&mut paints, entry);
+        push16(&mut paints, 0x4000);
+    }
+    let mut table = Vec::new();
+    push16(&mut table, 1);
+    push16(&mut table, 0);
+    push32(&mut table, 0);
+    push32(&mut table, 0);
+    push16(&mut table, 0);
+    push32(&mut table, 34);
+    push32(&mut table, 0);
+    push32(&mut table, clip.map_or(0, |_| 34 + paints.len() as u32));
+    push32(&mut table, 0);
+    push32(&mut table, 0);
+    table.extend_from_slice(&paints);
+    if let Some(clip) = clip {
+        table.push(1);
+        push32(&mut table, 1);
+        push16(&mut table, 1);
+        push16(&mut table, glyphs - 1);
+        push24(&mut table, 12);
+        table.push(1);
+        for edge in [clip.x_min, clip.y_min, clip.x_max, clip.y_max] {
+            push16(&mut table, edge as u16);
+        }
+    }
+    table
+}
+
+fn svg(document: &[u8], glyphs: u16) -> Vec<u8> {
+    let mut table = Vec::new();
+    push16(&mut table, 0);
+    push32(&mut table, 10);
+    push32(&mut table, 0);
+    push16(&mut table, 1);
+    push16(&mut table, 1);
+    push16(&mut table, glyphs - 1);
+    push32(&mut table, 14);
+    push32(&mut table, document.len() as u32);
+    table.extend_from_slice(document);
+    table
+}
+
+fn cpal(palettes: &[FixturePalette]) -> Vec<u8> {
+    let entries = palettes.first().map_or(0, |palette| palette.colors.len()) as u16;
+    let count = palettes.len() as u16;
+    let types = 12 + 2 * u32::from(count) + 12;
+    let records = types + 4 * u32::from(count);
+    let mut table = Vec::new();
+    push16(&mut table, 1);
+    push16(&mut table, entries);
+    push16(&mut table, count);
+    push16(&mut table, count * entries);
+    push32(&mut table, records);
+    for index in 0..count {
+        push16(&mut table, index * entries);
+    }
+    push32(&mut table, types);
+    push32(&mut table, 0);
+    push32(&mut table, 0);
+    for palette in palettes {
+        push32(
+            &mut table,
+            match palette.background {
+                PaletteBackground::Unspecified => 0,
+                PaletteBackground::Light => 1,
+                PaletteBackground::Dark => 2,
+            },
+        );
+    }
+    for [red, green, blue, alpha] in palettes.iter().flat_map(|palette| palette.colors.iter()) {
+        table.extend_from_slice(&[*blue, *green, *red, *alpha]);
+    }
     table
 }
 

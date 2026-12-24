@@ -1,5 +1,5 @@
 use aqua::{AppCtx, Application, Aqua, AquaConfig, Instant};
-use aqua_core::{InputEvent, Point, PointerEvent, PointerKind, ScrollDelta};
+use aqua_core::{InputEvent, Point, PointerDetail, PointerEvent, PointerKind, ScrollDelta};
 use aqua_protocol::geometry::{AquaWindowId, LogicalSize};
 use aqua_protocol::window::{ObservedWindowState, WindowError, WindowEvent, WindowRequest};
 
@@ -28,7 +28,7 @@ impl Application for Probe {
                 }
             }
             InputEvent::PointerMove(pointer) => self.pointer = Some(pointer.position),
-            InputEvent::Scroll { at, delta } => self.scroll = Some((*at, *delta)),
+            InputEvent::Scroll { at, delta, .. } => self.scroll = Some((*at, *delta)),
             _ => {}
         }
     }
@@ -62,6 +62,7 @@ fn pointer_at(x: f32, y: f32) -> InputEvent {
         kind: PointerKind::Mouse,
         position: Point::new(x, y),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     })
 }
 
@@ -93,6 +94,7 @@ fn zooming_a_window_shrinks_its_logical_size_and_pointer_positions_but_keeps_whe
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     });
     let mut probe = Probe::default();
 
@@ -109,12 +111,17 @@ fn zooming_a_window_shrinks_its_logical_size_and_pointer_positions_but_keeps_whe
         id,
         &InputEvent::Scroll {
             at: Point::new(250.0, 125.0),
-            delta: ScrollDelta { x: 0.0, y: 16.0 },
+            delta: ScrollDelta::Pixels { x: 0.0, y: 16.0 },
+            phase: aqua_core::ScrollPhase::NotReported,
+            source: aqua_core::ScrollSource::Wheel,
         },
     );
     assert_eq!(
         probe.scroll,
-        Some((Point::new(200.0, 100.0), ScrollDelta { x: 0.0, y: 16.0 }))
+        Some((
+            Point::new(200.0, 100.0),
+            ScrollDelta::Pixels { x: 0.0, y: 16.0 }
+        ))
     );
 
     aqua.dispatch_window_event(
@@ -144,6 +151,7 @@ fn a_zoom_that_is_not_a_positive_factor_is_refused_and_leaves_the_window_alone()
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     });
     let mut probe = Probe::default();
 

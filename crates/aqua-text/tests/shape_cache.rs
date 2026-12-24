@@ -1,5 +1,3 @@
-#![cfg(windows)]
-
 use aqua_text::{
     FontManager, FontWeight, LaidOut, LineMode, StyledSpan, TextLayout, TextStyle, WrapMode,
 };

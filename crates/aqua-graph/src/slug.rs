@@ -14,6 +14,7 @@ const MAX_CUBIC_PIECES: usize = 16;
 const BAND_TARGET_CURVES: usize = 4;
 const MAX_BANDS: usize = 32;
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlugShimmer {
     pub key: u64,
@@ -61,6 +62,7 @@ impl SlugShimmer {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SlugInstance {
     pub origin: [f32; 2],
@@ -197,11 +199,11 @@ fn winding(mut value: Accumulator, even_odd: bool) -> Accumulator {
 fn scan(
     fetch: &impl Fn(u32) -> [f32; 4],
     glyph: u32,
+    lists_at: u32,
     sample: [f32; 2],
     pixels_per_em: f32,
     horizontal: bool,
 ) -> Accumulator {
-    let lists_at = fetch(glyph + 3)[0] as u32;
     let (origin, per_em, count, ranges_at, coordinate) = match horizontal {
         true => {
             let a = fetch(glyph + 1);
@@ -248,9 +250,18 @@ pub fn coverage(
     sample: [f32; 2],
     pixels_per_em: f32,
 ) -> f32 {
-    let across_x = scan(&fetch, glyph, sample, pixels_per_em, true);
-    let across_y = scan(&fetch, glyph, sample, pixels_per_em, false);
-    let even_odd = fetch(glyph + 3)[2] > 0.5;
+    let [lists_at, _, rule, hole_at] = fetch(glyph + 3);
+    if hole_at > 0.0 {
+        let [left, top, right, bottom] = fetch(hole_at as u32);
+        let margin = 1.0 / pixels_per_em.max(1.0e-4);
+        let [x, y] = sample;
+        if x > left + margin && x < right - margin && y > top + margin && y < bottom - margin {
+            return 0.0;
+        }
+    }
+    let across_x = scan(&fetch, glyph, lists_at as u32, sample, pixels_per_em, true);
+    let across_y = scan(&fetch, glyph, lists_at as u32, sample, pixels_per_em, false);
+    let even_odd = rule > 0.5;
     combine(winding(across_x, even_odd), winding(across_y, even_odd))
 }
 
@@ -477,6 +488,42 @@ fn build_bands(
 }
 
 impl SlugGlyph {
+    fn center_hole(&self) -> Option<[f32; 4]> {
+        let [mut left, mut top, mut right, mut bottom] = self.bounds;
+        let (width, height) = (right - left, bottom - top);
+        let [x, y] = midpoint([left, top], [right, bottom]);
+        let mut winding = 0;
+        for curve in &self.curves {
+            let (x0, x1) = (curve.min_x(), curve.max_x());
+            let (y0, y1) = (curve.min_y(), curve.max_y());
+            let gap_x = (x0 - x).max(x - x1);
+            let gap_y = (y0 - y).max(y - y1);
+            if gap_x <= 0.0 && gap_y <= 0.0 {
+                return None;
+            }
+            if x0 > x {
+                winding += i32::from(curve.p3[1] > y) - i32::from(curve.p1[1] > y);
+            }
+            if gap_x * height > gap_y * width {
+                if x0 > x {
+                    right = right.min(x0);
+                } else {
+                    left = left.max(x1);
+                }
+            } else if y0 > y {
+                bottom = bottom.min(y0);
+            } else {
+                top = top.max(y1);
+            }
+        }
+        let empty = match self.fill_rule {
+            aqua_core::vector::FillRule::EvenOdd => winding % 2 == 0,
+            aqua_core::vector::FillRule::NonZero => winding == 0,
+        };
+        let area = (right - left) * (bottom - top);
+        (empty && area > width * height * 0.25).then_some([left, top, right, bottom])
+    }
+
     pub fn from_path(commands: &[PathCommand]) -> Option<Self> {
         let curves = flatten(commands);
         if curves.is_empty() {
@@ -625,6 +672,10 @@ pub fn pack_glyph(glyph: &SlugGlyph, base: u32) -> Vec<[f32; 4]> {
     if let Some(paint) = &glyph.paint {
         texels[3][1] = (base as usize + texels.len()) as f32;
         texels.extend(paint.texels());
+        if let Some(hole) = glyph.center_hole() {
+            texels[3][3] = (base as usize + texels.len()) as f32;
+            texels.push(hole);
+        }
     }
     texels
 }

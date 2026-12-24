@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use aqua_core::{NodeId, Size};
-use aqua_reactive::{BindingCause, BindingSink, ReadSignal, Scope};
+use aqua_reactive::{BindingCause, BindingSink, Origin, ReadSignal, Scope};
 
 use crate::binding::View;
 use crate::element::{lower_specs_in, Element, TypoChain};
@@ -58,6 +58,7 @@ struct MountedConditional {
     pending: Rc<Cell<bool>>,
 }
 
+#[track_caller]
 pub fn when(
     source: ReadSignal<bool>,
     yes: impl Fn(&Scope) -> Element + 'static,
@@ -66,6 +67,7 @@ pub fn when(
     crate::element::ui::Container::new()
         .style(crate::style::Style::new().opacity(1.0))
         .build()
+        .declared_at(Origin::here())
         .install(Conditional {
             source,
             yes: Rc::new(yes),
@@ -188,6 +190,7 @@ impl When {
         clippy::new_ret_no_self,
         reason = "When constructs a conditional Element directly"
     )]
+    #[track_caller]
     pub fn new<Y, N>(
         source: ReadSignal<bool>,
         yes: impl Fn(&Scope) -> Y + 'static,

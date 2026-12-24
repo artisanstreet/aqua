@@ -1,6 +1,6 @@
 use aqua_core::{
-    DisplayItem, InputEvent, Key, KeyEvent, Modifiers, Point, PointerButton, PointerEvent,
-    PointerKind,
+    DisplayItem, InputEvent, Key, KeyEvent, Modifiers, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind,
 };
 use aqua_protocol::{
     first_divergence, replay, FrameReason, ImeCommand, ImeEvent, Instant, Machine, PixelSize,
@@ -8,7 +8,7 @@ use aqua_protocol::{
     Utf16Range,
 };
 use aqua_protocol::{RenderInput, RenderWake};
-use aqua_runtime::{RenderSide, Runtime};
+use aqua_runtime::{ImeRequestError, RenderSide, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::element::ui::{Container, Text as UiText};
 use aqua_ui::motion::{Easing, MotionKind, MotionValue};
@@ -40,6 +40,7 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: at,
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -317,6 +318,276 @@ fn ime_follows_the_focused_editor() {
     runtime.tree_mut().set_focused(None);
     let blurred = runtime.step(frame_input(0.2));
     assert_eq!(blurred.ime, vec![ImeCommand::Disable]);
+}
+
+fn mounted_password() -> Runtime {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            Container::new()
+                .child(
+                    UiText::builder()
+                        .arg("hunter2🔑")
+                        .editable(true)
+                        .password(true)
+                        .style(Style::new().width(px(200.0)).height(px(32.0)))
+                        .build(),
+                )
+                .build()
+        })
+        .unwrap();
+    runtime
+}
+
+#[test]
+fn a_password_field_never_hands_its_plaintext_or_a_composition_to_the_ime() {
+    let mut runtime = mounted_password();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    let focused = runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let Some(ImeCommand::Enable(document)) = focused.ime.first() else {
+        panic!("focus enables the ime");
+    };
+    assert_eq!(document.traits.purpose, aqua_core::TextPurpose::Password);
+    assert_eq!(document.text, "\u{2022}".repeat(9));
+    assert_eq!(document.total_len, 9);
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Start,
+    )));
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Update {
+            marked: "ka".to_string(),
+            cursor: None,
+            clauses: Vec::new(),
+        },
+    )));
+    let field = runtime.tree().focused().unwrap();
+    assert!(runtime
+        .tree()
+        .editor_snapshot(field)
+        .is_some_and(|editor| !editor.composing));
+    let committed = runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Commit {
+            text: "x".to_string(),
+        },
+    )));
+    let Some(ImeCommand::Update(document)) = committed.ime.first() else {
+        panic!("the commit updates the ime, got {:?}", committed.ime);
+    };
+    assert_eq!(document.text, "\u{2022}".repeat(10));
+    let text = runtime.tree().editor_snapshot(field).unwrap().text;
+    assert_eq!(text.replacen('x', "", 1), "hunter2🔑");
+}
+
+fn mounted_pair() -> Runtime {
+    let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+    runtime
+        .mount(|_| {
+            let field = |text: &str| {
+                UiText::builder()
+                    .arg(text)
+                    .editable(true)
+                    .style(Style::new().width(px(200.0)).height(px(32.0)))
+                    .build()
+            };
+            Container::new()
+                .child(field("ab"))
+                .child(field("cd"))
+                .build()
+        })
+        .unwrap();
+    runtime
+}
+
+fn composing(runtime: &mut Runtime, marked: &str) {
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Start,
+    )));
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Update {
+            marked: marked.to_string(),
+            cursor: None,
+            clauses: Vec::new(),
+        },
+    )));
+}
+
+fn field_state(runtime: &Runtime, node: aqua_core::NodeId) -> (String, bool) {
+    let editor = runtime.tree().editor_snapshot(node).unwrap();
+    (editor.text, editor.composing)
+}
+
+#[test]
+fn changing_only_the_purpose_resets_the_input_method_before_the_next_edit() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let node = runtime.tree().focused().unwrap();
+    runtime
+        .tree_mut()
+        .edit_text(node, |text| text.purpose = aqua_core::TextPurpose::Password);
+    let update = runtime.step(RuntimeInput::Tick(Instant::ZERO));
+    let [ImeCommand::Enable(document)] = update.ime.as_slice() else {
+        panic!("switching to a password starts a fresh input context");
+    };
+    assert_eq!(document.text, "••");
+    assert_eq!(
+        runtime.reconvert_selection(),
+        Err(ImeRequestError::SecureInput)
+    );
+    composing(&mut runtime, "ka");
+    assert_eq!(field_state(&runtime, node), ("ab".into(), false));
+}
+
+#[test]
+fn moving_focus_to_another_field_commits_the_composition_where_it_was_typed() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let first = runtime.tree().focused().unwrap();
+    composing(&mut runtime, "にほん");
+    runtime.step(frame_input(0.1));
+    aqua_ui::events::focus_next(runtime.tree_mut());
+    let moved = runtime.step(frame_input(0.2));
+    let second = runtime.tree().focused().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        field_state(&runtime, first),
+        ("abにほん".to_string(), false)
+    );
+    let Some(ImeCommand::Enable(document)) = moved.ime.first() else {
+        panic!("the second field takes the ime, got {:?}", moved.ime);
+    };
+    assert_eq!(document.text, "cd");
+    let late = runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Cancel,
+    )));
+    assert!(late.ime.is_empty(), "{:?}", late.ime);
+    assert_eq!(field_state(&runtime, second), ("cd".to_string(), false));
+}
+
+#[test]
+fn blurring_a_composing_field_commits_its_composition() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let field = runtime.tree().focused().unwrap();
+    composing(&mut runtime, "かな");
+    runtime.tree_mut().set_focused(None);
+    let blurred = runtime.step(frame_input(0.1));
+    assert_eq!(blurred.ime, vec![ImeCommand::Disable]);
+    assert_eq!(field_state(&runtime, field), ("abかな".to_string(), false));
+}
+
+#[test]
+fn a_composition_the_app_drops_is_cancelled_on_the_platform_too() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    let field = runtime.tree().focused().unwrap();
+    composing(&mut runtime, "かな");
+    runtime.step(frame_input(0.1));
+    let clicked = runtime.step(shell_input(press(Point::new(2.0, 10.0))));
+    assert_eq!(field_state(&runtime, field), ("ab".to_string(), false));
+    assert!(
+        clicked.ime.contains(&ImeCommand::CancelComposition),
+        "{:?}",
+        clicked.ime
+    );
+}
+
+#[test]
+fn the_app_can_ask_the_platform_to_commit_cancel_or_reconvert() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    assert_eq!(
+        runtime.reconvert_selection(),
+        Err(ImeRequestError::NoTextInput)
+    );
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    assert_eq!(
+        runtime.commit_composition(),
+        Err(ImeRequestError::NoComposition)
+    );
+    assert_eq!(runtime.reconvert_selection(), Ok(()));
+    let reconverting = runtime.step(frame_input(0.05));
+    assert_eq!(reconverting.ime, vec![ImeCommand::Reconvert]);
+    composing(&mut runtime, "かな");
+    runtime.step(frame_input(0.1));
+    assert_eq!(runtime.commit_composition(), Ok(()));
+    assert_eq!(runtime.cancel_composition(), Ok(()));
+    let asked = runtime.step(frame_input(0.15));
+    assert_eq!(
+        asked.ime,
+        vec![ImeCommand::CommitComposition, ImeCommand::CancelComposition]
+    );
+}
+
+#[test]
+fn a_request_for_a_composition_the_runtime_already_committed_on_blur_is_dropped() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    composing(&mut runtime, "かな");
+    runtime.step(frame_input(0.1));
+    assert_eq!(runtime.commit_composition(), Ok(()));
+    aqua_ui::events::focus_next(runtime.tree_mut());
+    let moved = runtime.step(frame_input(0.2));
+    assert!(
+        !moved.ime.contains(&ImeCommand::CommitComposition),
+        "{:?}",
+        moved.ime
+    );
+}
+
+#[test]
+fn candidate_geometry_during_a_composition_covers_the_marked_text() {
+    let mut runtime = mounted_pair();
+    runtime.step(resized_input());
+    runtime.step(frame_input(0.0));
+    runtime.step(shell_input(press(Point::new(190.0, 10.0))));
+    composing(&mut runtime, "kan");
+    let laid_out = runtime.step(frame_input(0.1));
+    let Some(ImeCommand::Update(document)) = laid_out.ime.first() else {
+        panic!("the composition updates the ime, got {:?}", laid_out.ime);
+    };
+    let offsets: Vec<u32> = document
+        .geometry
+        .lines
+        .iter()
+        .flat_map(|line| line.stops.iter().map(|stop| stop.offset))
+        .collect();
+    assert_eq!(offsets, vec![0, 1, 2, 3, 4, 5]);
+    let committed = document
+        .geometry
+        .range_bounds(Utf16Range::new(0, 2))
+        .unwrap();
+    let marked = document
+        .geometry
+        .range_bounds(Utf16Range::new(2, 5))
+        .unwrap();
+    assert!(marked.rect.x >= committed.rect.right() - 0.01);
+    assert!(marked.rect.w > committed.rect.w);
+    assert!((document.area.x - marked.rect.right()).abs() < 0.01);
+    runtime.step(RuntimeInput::Ime(ImeEvent::Composition(
+        aqua_core::ImeEvent::Update {
+            marked: "kan".into(),
+            cursor: Some((1, 1)),
+            clauses: Vec::new(),
+        },
+    )));
+    runtime.step(frame_input(0.2));
+    let inside = document
+        .geometry
+        .range_bounds(Utf16Range::new(3, 3))
+        .unwrap();
+    assert!((runtime.ime_anchor().unwrap().x - inside.rect.x).abs() < 0.01);
 }
 
 #[test]
@@ -624,7 +895,13 @@ mod selection_sources;
 #[path = "runtime/controls.rs"]
 mod controls;
 
+#[path = "runtime/interaction.rs"]
+mod interaction;
+
 #[path = "runtime/incremental.rs"]
 mod incremental;
 #[path = "runtime/paint.rs"]
 mod paint;
+
+#[path = "runtime/work.rs"]
+mod work;

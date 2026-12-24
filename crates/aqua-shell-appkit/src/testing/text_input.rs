@@ -87,3 +87,37 @@ pub fn character_index(window: Window, screen: (f64, f64)) -> Option<usize> {
         unsafe { msg_send![&*view, characterIndexForPoint: NSPoint::new(screen.0, screen.1)] };
     (index != NSNotFound as NSUInteger).then_some(index)
 }
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn IsSecureEventInputEnabled() -> u8;
+}
+
+pub fn secure_event_input() -> bool {
+    unsafe { IsSecureEventInputEnabled() != 0 }
+}
+
+pub fn allowed_input_sources(window: Window) -> Option<Vec<String>> {
+    let view = view(window);
+    let context = view.inputContext()?;
+    context
+        .allowedInputSourceLocales()
+        .map(|locales| locales.iter().map(|locale| locale.to_string()).collect())
+}
+
+pub fn input_assistance(window: Window) -> [isize; 8] {
+    let view = view(window);
+    let view: &AnyObject = &view;
+    unsafe {
+        [
+            msg_send![view, autocorrectionType],
+            msg_send![view, spellCheckingType],
+            msg_send![view, grammarCheckingType],
+            msg_send![view, smartQuotesType],
+            msg_send![view, smartDashesType],
+            msg_send![view, textReplacementType],
+            msg_send![view, textCompletionType],
+            msg_send![view, inlinePredictionType],
+        ]
+    }
+}

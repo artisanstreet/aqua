@@ -264,6 +264,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         Ok(scope.derive_tuple((record,), move |(record,)| project(&record)))
     }
 
+    #[track_caller]
     pub fn update_field<V: PartialEq>(
         &self,
         key: &K,
@@ -313,6 +314,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         }
     }
 
+    #[track_caller]
     pub fn insert(&self, key: K, before: Option<K>, value: T) -> Result<(), CollectionError> {
         self.ensure_live()?;
         let cell = self.state.get();
@@ -333,6 +335,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         Ok(())
     }
 
+    #[track_caller]
     pub fn update(&self, key: &K, value: T) -> Result<(), CollectionError>
     where
         T: PartialEq,
@@ -353,6 +356,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         Ok(())
     }
 
+    #[track_caller]
     pub fn remove(&self, key: &K) -> Result<(), CollectionError> {
         self.ensure_live()?;
         let cell = self.state.get();
@@ -374,6 +378,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         Ok(())
     }
 
+    #[track_caller]
     pub fn move_before(&self, key: &K, before: Option<K>) -> Result<(), CollectionError> {
         self.ensure_live()?;
         let cell = self.state.get();
@@ -584,6 +589,7 @@ impl<K: Ord + Clone + 'static, T: 'static> Collection<K, T> {
         }
     }
 
+    #[track_caller]
     fn publish(&self, delta: Delta<K, T>) {
         let cell = self.state.get();
         let delta = Rc::new(delta);

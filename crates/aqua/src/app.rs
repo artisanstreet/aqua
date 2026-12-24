@@ -236,6 +236,7 @@ impl App {
         let images = crate::images::ImageAssets::default();
         images.set_fonts(aqua.fonts().clone());
         ui.scope().provide(ui.scope().stored(images.clone()));
+        ui.scope().provide(ui.scope().stored(aqua.fonts().clone()));
         let view = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let ctx = Context {
                 scope: ui.scope(),
@@ -260,6 +261,35 @@ impl App {
             resolved,
             images,
         })
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+impl App {
+    pub async fn run_in_browser<E>(
+        self,
+        canvas: web_sys::HtmlCanvasElement,
+        setup: impl FnOnce(&crate::Scope) -> E,
+    ) -> Result<crate::web::BrowserApp<crate::images::ManagedUiApp>, wasm_bindgen::JsValue>
+    where
+        E: Into<Element>,
+    {
+        let surface = crate::web::prepare(canvas).await?;
+        let prefs = query_preferences();
+        let Prepared {
+            aqua,
+            ui,
+            resolved,
+            images,
+        } = Self::prepare(self.config.unwrap_or_default(), &prefs, |cx| {
+            cx.program(|scope| setup(&crate::Scope(scope.clone())).into())
+        })
+        .map_err(|error| wasm_bindgen::JsValue::from_str(&error.to_string()))?;
+        surface.run(
+            aqua,
+            crate::images::ManagedUiApp::new(ui, images),
+            resolved.runtime.window.title.clone(),
+        )
     }
 }
 
@@ -643,6 +673,54 @@ mod tests {
     }
 
     #[test]
+    fn desktop_failures_reach_the_platform_signal_even_when_they_repeat() {
+        use crate::desktop::{DesktopFailure, DesktopRequest};
+        use crate::runtime::Application;
+        use aqua_protocol::window::{WindowError, WindowRequest};
+
+        let mut prepared = App::prepare(
+            Config::default().window(test_window()),
+            &OsPreferences::fallback(),
+            |_| hello_box("failures"),
+        )
+        .expect("prepare succeeds");
+        let failure = prepared
+            .ui
+            .scope()
+            .context::<crate::services::Platform>()
+            .expect("platform service installed")
+            .failure();
+        let id = prepared.aqua.alloc_id();
+        let mut managed = crate::images::ManagedUiApp::new(prepared.ui, prepared.images);
+        assert_eq!(failure.get(), None);
+
+        let request = DesktopRequest::Open {
+            target: "https://example.com".into(),
+        };
+        managed.on_desktop_failure(&DesktopFailure::new(request.clone(), "no browser"));
+        let first = failure.get().expect("the failure is published");
+        assert_eq!(
+            (&first.request, first.reason.as_str()),
+            (&request, "no browser")
+        );
+        managed.on_desktop_failure(&DesktopFailure::new(request, "no browser"));
+        assert_ne!(
+            failure.get(),
+            Some(first),
+            "the same failure twice is two failures"
+        );
+
+        managed.on_window_request_error(
+            &WindowRequest::SetBadge(id, None),
+            &WindowError::Native("no session bus".into()),
+        );
+        assert_eq!(
+            failure.get().map(|failure| failure.request),
+            Some(DesktopRequest::Badge)
+        );
+    }
+
+    #[test]
     fn preferences_changed_updates_signals_text_scale_and_motion_policy() {
         use aqua_protocol::prefs::{PreferenceSource, TextScale};
         use aqua_protocol::{ColorScheme, LogicalSize, ObservedWindowState, WindowEvent};
@@ -657,6 +735,7 @@ mod tests {
                 .preferences();
             assert!(!prefs.high_contrast().get());
             assert!(!prefs.forced_colors().get());
+            assert_eq!(prefs.accent().get(), aqua_core::Reading::NotReported);
             assert!(!prefs.reduce_motion().get());
             assert_eq!(prefs.text_scale().get(), TextScale::NORMAL);
             hello_box("prefs-live")
@@ -677,11 +756,28 @@ mod tests {
         ));
         let mut managed = crate::images::ManagedUiApp::new(prepared.ui, prepared.images);
 
+        let accent = aqua_core::Srgba8::new(0, 120, 212, 255);
+        let black = aqua_core::Srgba8::new(0, 0, 0, 255);
+        let white = aqua_core::Srgba8::new(255, 255, 255, 255);
+        let palette = aqua_protocol::prefs::SystemColors {
+            canvas: black,
+            canvas_text: white,
+            link_text: aqua_core::Srgba8::new(255, 255, 0, 255),
+            gray_text: aqua_core::Srgba8::new(63, 242, 63, 255),
+            highlight: aqua_core::Srgba8::new(26, 235, 255, 255),
+            highlight_text: black,
+            button_face: black,
+            button_text: white,
+        };
         let updated = OsPreferences {
             reduce_motion: PrefState::On,
             reduce_transparency: PrefState::Off,
             high_contrast: PrefState::On,
-            forced_colors: PrefState::On,
+            forced_colors: aqua_protocol::prefs::ForcedColors::On {
+                theme: aqua_core::Reading::Reported("High Contrast Black".into()),
+                palette: aqua_core::Reading::Reported(palette),
+            },
+            accent: aqua_core::Reading::Reported(accent),
             text_scale: TextScale::from_percent(200),
             theme: ColorScheme::Dark,
             source: PreferenceSource::Browser,
@@ -696,6 +792,14 @@ mod tests {
         assert!(prepared.aqua.motion_reduced());
         assert!(prefs_handle.high_contrast().get());
         assert!(prefs_handle.forced_colors().get());
+        assert_eq!(
+            prefs_handle.forced_palette().get(),
+            aqua_core::Reading::Reported(palette)
+        );
+        assert_eq!(
+            prefs_handle.accent().get(),
+            aqua_core::Reading::Reported(accent)
+        );
         assert!(prefs_handle.reduce_motion().get());
         assert_eq!(prefs_handle.text_scale().get().percent(), 200);
         assert_eq!(prefs_handle.appearance().get(), crate::Appearance::Dark);

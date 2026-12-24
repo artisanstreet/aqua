@@ -10,11 +10,13 @@ mod peer;
 mod pointer;
 mod screencopy;
 
-pub use compositor::{Compositor, Options, Rect};
+pub use compositor::{Compositor, Held, Options, Rect};
 pub use data_control::{DataControl, Reply, Selection};
 pub use drag_source::{DragReport, DragSource};
 pub use importer::{Import, Importer};
-pub use input_method::{Edit, InputMethod, Observed, POPUP, POPUP_BGRA};
+pub use input_method::{
+    ContentHint, ContentPurpose, Edit, InputMethod, Observed, POPUP, POPUP_BGRA,
+};
 pub use ipc::IpcError;
 pub use keyboard::VirtualKeyboard;
 pub use pointer::VirtualPointer;

@@ -1,4 +1,3 @@
-#![cfg_attr(not(windows), allow(unused))]
 use aqua_text::style::FontFeature;
 use aqua_text::{FontManager, StyledSpan, TextLayout, TextStyle};
 
@@ -14,7 +13,6 @@ fn font_features_change_cache_identity() {
     assert_ne!(style.cache_key(), TextStyle::default().cache_key());
 }
 
-#[cfg(windows)]
 #[test]
 fn raw_base_color_yields_to_explicit_span_colors() {
     let base = [0.31, 0.7, 0.4, 0.8];

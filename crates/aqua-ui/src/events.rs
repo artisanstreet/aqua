@@ -1,7 +1,8 @@
+use crate::scroll_gesture::Overscroll;
 use crate::tree::{ActionEvent, ActionKind, NodeKind, UiTree, VisualSpace};
 use aqua_core::{
     DeletionUnit, Direction, EditCommand, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, Motion,
-    NamedKey, NodeId, Point, PointerButton, Rect, ScrollDelta,
+    NamedKey, NodeId, Point, PointerButton, Rect, ScrollDelta, ScrollSource,
 };
 
 #[must_use]
@@ -14,12 +15,12 @@ fn find_target(tree: &UiTree, at: Point) -> Option<NodeId> {
         if hit_test_excluded(tree, portal) {
             continue;
         }
-        if let Some(hit) = hit_node(tree, portal, at, None, VisualSpace::ROOT) {
+        if let Some(hit) = hit_node(tree, portal, at, VisualSpace::presented(tree)) {
             return Some(hit);
         }
     }
     let root = tree.root()?;
-    hit_node(tree, root, at, None, VisualSpace::ROOT)
+    hit_node(tree, root, at, VisualSpace::presented(tree))
 }
 
 fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
@@ -27,7 +28,7 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
         let Some(record) = tree.get(node) else {
             return true;
         };
-        if record.hit_test_excluded {
+        if record.hit_test_excluded || tree.presented_transparent(node) {
             return true;
         }
         match record.parent {
@@ -37,40 +38,137 @@ fn hit_test_excluded(tree: &UiTree, mut node: NodeId) -> bool {
     }
 }
 
-fn hit_node(
-    tree: &UiTree,
-    id: NodeId,
-    at: Point,
-    clip: Option<Rect>,
-    mut space: VisualSpace,
-) -> Option<NodeId> {
+fn hit_node(tree: &UiTree, id: NodeId, at: Point, mut space: VisualSpace<'_>) -> Option<NodeId> {
     let record = tree.get(id)?;
-    if record.hit_test_excluded {
+    if record.hit_test_excluded || tree.presented_transparent(id) {
         return None;
     }
     let bounds = record.bounds?;
-    let (transform, clips) = space.enter(record, bounds);
-    let local = Rect::from_edges(0.0, 0.0, bounds.w, bounds.h);
-    let child_clip = if clips {
-        let rect = local.transform(transform);
-        let visible = clip.map_or(rect, |parent| parent.intersect(rect));
-        if !visible.contains(at) {
-            return None;
-        }
-        Some(visible)
-    } else {
-        clip
-    };
+    let (transform, clips) = space.enter(id, record, bounds);
+    let local = crate::input::unproject(transform, at);
+    let shape = HitShape::of(record, bounds.size(), clips);
+    let inside = local.is_some_and(|local| shape.contains(local));
+    if clips && !inside {
+        return None;
+    }
     for &child in record.children.iter().rev() {
         if !tree.is_portal(child)
-            && let Some(hit) = hit_node(tree, child, at, child_clip, space)
+            && let Some(hit) = hit_node(tree, child, at, space)
         {
             return Some(hit);
         }
     }
-    local
-        .contains(crate::input::unproject(transform, at)?)
-        .then_some(id)
+    inside.then_some(id)
+}
+
+enum HitShape<'a> {
+    Rect(aqua_core::Size),
+    Rounded(aqua_core::Size, aqua_core::CornerRadii),
+    Path(aqua_core::Size, &'a crate::style::ClipPath),
+}
+
+impl<'a> HitShape<'a> {
+    fn of(record: &'a crate::tree::NodeRecord, size: aqua_core::Size, clips: bool) -> Self {
+        let paint = record.paint();
+        let corners = paint
+            .corners
+            .unwrap_or_else(|| aqua_core::CornerRadii::uniform(paint.radius.resolve(size)))
+            .clamp_to(Rect::from_edges(0.0, 0.0, size.w, size.h));
+        match (&paint.clip_path, clips) {
+            (Some(path), true) => Self::Path(size, path),
+            _ if corners == aqua_core::CornerRadii::default() => Self::Rect(size),
+            _ => Self::Rounded(size, corners),
+        }
+    }
+
+    fn contains(&self, at: Point) -> bool {
+        use kurbo::Shape;
+        let point = kurbo::Point::new(f64::from(at.x), f64::from(at.y));
+        let rect = |size: aqua_core::Size| {
+            kurbo::Rect::new(0.0, 0.0, f64::from(size.w), f64::from(size.h))
+        };
+        match self {
+            Self::Rect(size) => Rect::from_edges(0.0, 0.0, size.w, size.h).contains(at),
+            Self::Rounded(size, corners) => kurbo::RoundedRect::from_rect(
+                rect(*size),
+                kurbo::RoundedRectRadii::new(
+                    f64::from(corners.top_left),
+                    f64::from(corners.top_right),
+                    f64::from(corners.bottom_right),
+                    f64::from(corners.bottom_left),
+                ),
+            )
+            .contains(point),
+            Self::Path(size, path) => {
+                Rect::from_edges(0.0, 0.0, size.w, size.h).contains(at)
+                    && clip_outline(&path.fitted(*size)).winding(point) != 0
+            }
+        }
+    }
+}
+
+fn clip_outline(commands: &[aqua_core::vector::PathCommand]) -> kurbo::BezPath {
+    use aqua_core::vector::PathCommand;
+    let at = |point: Point| kurbo::Point::new(f64::from(point.x), f64::from(point.y));
+    let mut outline = kurbo::BezPath::new();
+    let mut open = false;
+    let mut current = kurbo::Point::ZERO;
+    let mut start = kurbo::Point::ZERO;
+    for command in commands {
+        match command {
+            PathCommand::Move(to) => {
+                if open {
+                    outline.close_path();
+                }
+                current = at(*to);
+                start = current;
+                outline.move_to(current);
+                open = true;
+            }
+            PathCommand::Line(to) => {
+                current = at(*to);
+                outline.line_to(current);
+            }
+            PathCommand::Quadratic { control, to } => {
+                current = at(*to);
+                outline.quad_to(at(*control), current);
+            }
+            PathCommand::Cubic { first, second, to } => {
+                current = at(*to);
+                outline.curve_to(at(*first), at(*second), current);
+            }
+            PathCommand::Arc {
+                radii,
+                rotation_radians,
+                large,
+                sweep,
+                to,
+            } => {
+                let arc = kurbo::SvgArc {
+                    from: current,
+                    to: at(*to),
+                    radii: kurbo::Vec2::new(f64::from(radii.x), f64::from(radii.y)),
+                    x_rotation: f64::from(*rotation_radians),
+                    large_arc: *large,
+                    sweep: *sweep,
+                };
+                match kurbo::Arc::from_svg_arc(&arc) {
+                    Some(arc) => outline.extend(arc.append_iter(0.05)),
+                    None => outline.line_to(at(*to)),
+                }
+                current = at(*to);
+            }
+            PathCommand::Close => {
+                outline.close_path();
+                current = start;
+                open = false;
+            }
+        }
+    }
+    if open {
+        outline.close_path();
+    }
+    outline
 }
 
 #[must_use]
@@ -100,46 +198,49 @@ fn focus_position(tree: &UiTree, order: &[NodeId]) -> Option<usize> {
     order.iter().position(|node| *node == focused)
 }
 
-pub fn focus_next(tree: &mut UiTree) -> Option<NodeId> {
-    let order = focusable_nodes(tree);
-    if order.is_empty() {
-        tree.set_focused(None);
-        return None;
-    }
-    let next = match focus_position(tree, &order) {
-        None => order[0],
-        Some(pos) => order[(pos + 1) % order.len()],
+#[must_use]
+pub fn tab_target(tree: &UiTree, reverse: bool) -> Option<NodeId> {
+    let order = crate::navigation::tab_stops(tree, focusable_nodes(tree));
+    let last = order.len().checked_sub(1)?;
+    let index = match (focus_position(tree, &order), reverse) {
+        (None, false) => 0,
+        (None, true) => last,
+        (Some(pos), false) => (pos + 1) % order.len(),
+        (Some(pos), true) => (pos + last) % order.len(),
     };
-    tree.set_focused(Some(next));
-    Some(next)
+    Some(order[index])
+}
+
+pub fn focus_next(tree: &mut UiTree) -> Option<NodeId> {
+    let next = tab_target(tree, false);
+    tree.set_focused(next);
+    next
 }
 
 pub fn focus_prev(tree: &mut UiTree) -> Option<NodeId> {
-    let order = focusable_nodes(tree);
-    if order.is_empty() {
-        tree.set_focused(None);
-        return None;
-    }
-    let prev = match focus_position(tree, &order) {
-        None => order[order.len() - 1],
-        Some(pos) => order[(pos + order.len() - 1) % order.len()],
+    let prev = tab_target(tree, true);
+    tree.set_focused(prev);
+    prev
+}
+
+fn scroll_target_moves(tree: &UiTree, id: NodeId, delta: Point) -> bool {
+    let Some(offset) = tree.scroll_offset(id) else {
+        return false;
     };
-    tree.set_focused(Some(prev));
-    Some(prev)
+    let max = tree.scroll_limit(id);
+    let moves = |current: f32, change: f32, limit: f32| {
+        change != 0.0 && (current + change).clamp(0.0, limit) != current
+    };
+    moves(offset.x, delta.x, max.x) || moves(offset.y, delta.y, max.y)
 }
 
 #[must_use]
 pub fn scroll_target(tree: &UiTree, at: Point, delta: ScrollDelta) -> Option<NodeId> {
+    let delta = delta.logical();
     let mut target = hit_test(tree, at);
     while let Some(id) = target {
-        if let Some(offset) = tree.scroll_offset(id) {
-            let max = tree.scroll_limit(id);
-            let moves = |current: f32, change: f32, limit: f32| {
-                change != 0.0 && (current + change).clamp(0.0, limit) != current
-            };
-            if moves(offset.x, delta.x, max.x) || moves(offset.y, delta.y, max.y) {
-                return Some(id);
-            }
+        if scroll_target_moves(tree, id, delta) {
+            return Some(id);
         }
         if tree.is_portal(id) {
             break;
@@ -149,19 +250,52 @@ pub fn scroll_target(tree: &UiTree, at: Point, delta: ScrollDelta) -> Option<Nod
     None
 }
 
-pub fn dispatch_scroll(tree: &mut UiTree, at: Point, delta: ScrollDelta) -> bool {
+fn scroll_by(tree: &mut UiTree, node: NodeId, requested: Point, source: ScrollSource) -> bool {
+    let Some(before) = tree.scroll_offset(node) else {
+        return false;
+    };
+    let moved = tree.scroll_to(
+        node,
+        Point::new(before.x + requested.x, before.y + requested.y),
+    );
+    let after = tree.scroll_offset(node).unwrap_or(before);
+    tree.note_scroll(node, source, requested);
+    if source != ScrollSource::Wheel {
+        tree.queue_overscroll(
+            node,
+            Point::new(
+                requested.x - (after.x - before.x),
+                requested.y - (after.y - before.y),
+            ),
+        );
+    }
+    moved
+}
+
+pub fn dispatch_scroll(
+    tree: &mut UiTree,
+    at: Point,
+    delta: ScrollDelta,
+    source: ScrollSource,
+) -> bool {
+    let requested = delta.logical();
+    if delta.is_zero() {
+        return tree.latched_scroller().is_some();
+    }
+    if let Some(node) = tree.latched_scroller() {
+        scroll_by(tree, node, requested, source);
+        return true;
+    }
+    let mut elastic = None;
     let mut target = hit_test(tree, at);
     while let Some(id) = target {
-        let is_scroll = matches!(tree.get(id).map(|r| &r.kind), Some(NodeKind::Scroll(_)));
-        if is_scroll {
-            let cur = match tree.get(id) {
-                Some(rec) => match rec.kind {
-                    NodeKind::Scroll(ref s) => s.offset,
-                    _ => unreachable!(),
-                },
-                None => return false,
-            };
-            if tree.scroll_to(id, Point::new(cur.x + delta.x, cur.y + delta.y)) {
+        if tree.scroll_offset(id).is_some() {
+            let range = tree.scroll_limit(id);
+            if (requested.x != 0.0 && range.x > 0.0) || (requested.y != 0.0 && range.y > 0.0) {
+                elastic.get_or_insert(id);
+            }
+            if scroll_target_moves(tree, id, requested) {
+                scroll_by(tree, id, requested, source);
                 return true;
             }
             let contains_prompt = tree.get(id).is_some_and(|record| record.children.iter().any(|child| {
@@ -181,7 +315,16 @@ pub fn dispatch_scroll(tree: &mut UiTree, at: Point, delta: ScrollDelta) -> bool
         }
         target = tree.get(id).and_then(|r| r.parent);
     }
-    false
+    match elastic {
+        Some(node)
+            if source != ScrollSource::Wheel
+                && tree.scroll_physics().overscroll == Overscroll::Elastic =>
+        {
+            scroll_by(tree, node, requested, source);
+            true
+        }
+        _ => false,
+    }
 }
 
 pub fn dispatch_text_input(tree: &mut UiTree, text: &str) -> bool {
@@ -275,6 +418,17 @@ pub struct ImeSurroundings {
 
 const IME_WINDOW_UNITS: u32 = 4096;
 
+fn concealed(text: &str) -> String {
+    "\u{2022}".repeat(text.encode_utf16().count())
+}
+
+fn focused_password(tree: &UiTree, id: NodeId) -> bool {
+    tree.get(id).is_some_and(|record| {
+        matches!(&record.kind, NodeKind::Text(text)
+            if text.password || text.purpose == aqua_core::TextPurpose::Password)
+    })
+}
+
 pub fn ime_surroundings(tree: &UiTree) -> Option<ImeSurroundings> {
     let node = focused_editable(tree)?;
     let NodeKind::Text(content) = &tree.get(node)?.kind else {
@@ -293,11 +447,15 @@ pub fn ime_surroundings(tree: &UiTree) -> Option<ImeSurroundings> {
     let want_end = end_unit.saturating_add(IME_WINDOW_UNITS).min(total_len);
     let window_start = utf16_to_byte_ceil(text, want_start);
     let window_end = utf16_to_byte_ceil(text, want_end);
+    let window = &text[window_start..window_end];
     Some(ImeSurroundings {
         node,
         window_start: byte_to_utf16(text, window_start),
         total_len,
-        text: text[window_start..window_end].to_owned(),
+        text: match focused_password(tree, node) {
+            true => concealed(window),
+            false => window.to_owned(),
+        },
         selection: (start_unit, end_unit),
         reversed: selection.caret < selection.anchor,
     })
@@ -366,10 +524,14 @@ pub fn dispatch_ime(tree: &mut UiTree, event: &ImeEvent) -> bool {
         return false;
     };
     match event {
+        ImeEvent::Start | ImeEvent::Update { .. } if focused_password(tree, id) => false,
         ImeEvent::Start => true,
-        ImeEvent::Update { marked, cursor } => {
+        ImeEvent::Update {
+            marked,
+            cursor,
+            clauses,
+        } => {
             let range = cursor.unwrap_or((marked.len(), marked.len()));
-            let marked = marked.clone();
             tree.edit_text(id, |tc| {
                 if let crate::tree::TextBacking::Editable(ref mut ed) = tc.backing {
                     if marked.is_empty() {
@@ -378,7 +540,7 @@ pub fn dispatch_ime(tree: &mut UiTree, event: &ImeEvent) -> bool {
                         ed.break_typing_group();
                         let end = marked.len();
                         let range = range.0.min(end)..range.1.min(end).max(range.0.min(end));
-                        ed.set_composition(&marked, range);
+                        ed.set_styled_composition(marked, range, clauses);
                     }
                 }
             });
@@ -428,6 +590,31 @@ pub fn dispatch_ime(tree: &mut UiTree, event: &ImeEvent) -> bool {
     }
 }
 
+pub fn commit_composition(tree: &mut UiTree, id: NodeId) -> bool {
+    let committed = tree
+        .edit_text(id, |tc| match tc.backing {
+            crate::tree::TextBacking::Editable(ref mut ed) => ed.commit_composition(),
+            crate::tree::TextBacking::Static(_) => false,
+        })
+        .unwrap_or(false);
+    if committed {
+        tree.sync_text_leaf(id);
+        let text = tree.get(id).and_then(|r| match r.kind {
+            NodeKind::Text(ref t) => Some(t.text().to_string()),
+            _ => None,
+        });
+        tree.fire_action(ActionEvent {
+            source: None,
+            node: id,
+            kind: ActionKind::TextChanged,
+            text,
+            focused: None,
+            request: None,
+        });
+    }
+    committed
+}
+
 pub fn text_is_composing(tree: &UiTree) -> bool {
     tree.focused().is_some_and(|id| !tree.is_disabled(id) && tree.get(id).is_some_and(|record| {
         matches!(&record.kind, NodeKind::Text(text) if matches!(&text.backing, crate::tree::TextBacking::Editable(editor) if editor.is_composing()))
@@ -435,7 +622,7 @@ pub fn text_is_composing(tree: &UiTree) -> bool {
 }
 
 pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
-    tree.pending_keyboard_activation = None;
+    tree.semantics.pending_keyboard_activation = None;
     if !matches!(event.key, Key::Named(NamedKey::Tab))
         && tree
             .focused()
@@ -458,14 +645,24 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
         Key::Named(NamedKey::Tab) => {
             let reverse = event.modifiers.contains(Modifiers::SHIFT);
             if tree.step_link_focus(reverse) {
+                if let Some(focused) = tree.focused() {
+                    tree.scroll_into_view(focused);
+                }
                 return true;
             }
-            if reverse {
-                focus_prev(tree);
-            } else {
-                focus_next(tree);
+            let to = tab_target(tree, reverse);
+            match crate::navigation::unmounted_row_between(tree, tree.focused(), to, reverse) {
+                Some(row) => tree
+                    .control_router
+                    .request(crate::controls::ControlRequest::FocusCollectionRow(row)),
+                None => {
+                    tree.set_focused(to);
+                    tree.enter_link_focus(reverse);
+                    if let Some(focused) = tree.focused() {
+                        tree.scroll_into_view(focused);
+                    }
+                }
             }
-            tree.enter_link_focus(reverse);
             true
         }
         _ => {
@@ -480,6 +677,9 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
                 .map(|r| matches!(r.kind, NodeKind::Text(ref t) if t.is_editable()))
                 .unwrap_or(false);
             if !is_editable {
+                if crate::navigation::navigate(tree, event) {
+                    return true;
+                }
                 if tree
                     .get(id)
                     .is_some_and(|record| record.keyboard_release_activation)
@@ -488,8 +688,8 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
                         matches!(event.key, Key::Named(NamedKey::Enter) | Key::Char(' '))
                             && event.modifiers.is_empty()
                             && tree.has_action(id, ActionKind::Activate);
-                    tree.pending_keyboard_activation =
-                        activation.then_some((id, tree.focus_generation));
+                    tree.semantics.pending_keyboard_activation =
+                        activation.then_some((id, tree.semantics.focus_generation));
                     return activation;
                 }
                 if tree.is_disabled(id) {
@@ -539,9 +739,15 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
                     let Some(command) = tree.editing_conventions().edit_command(event) else {
                         return false;
                     };
-                    let result = tree
-                        .edit_editor(id, |editor| apply_edit(editor, command))
-                        .flatten();
+                    let navigation = match command {
+                        EditCommand::Move {
+                            motion: Motion::Line | Motion::Page,
+                            ..
+                        } => VerticalNavigation::for_node(tree, id),
+                        _ => VerticalNavigation::Logical { page_lines: 1 },
+                    };
+                    let result =
+                        tree.edit_editor(id, |editor| apply_edit(editor, command, navigation));
                     let Some(changed) = result else {
                         return false;
                     };
@@ -567,9 +773,101 @@ pub fn dispatch_key(tree: &mut UiTree, event: &KeyEvent) -> bool {
     }
 }
 
-fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Option<bool> {
+enum VerticalNavigation {
+    Logical {
+        page_lines: usize,
+    },
+    Visual {
+        layout: Box<aqua_text::TextLayout>,
+        page_height: f32,
+    },
+}
+
+impl VerticalNavigation {
+    fn for_node(tree: &UiTree, id: NodeId) -> Self {
+        let Some(viewport) = tree.text_viewport(id) else {
+            return Self::Logical { page_lines: 1 };
+        };
+        let Some(NodeKind::Text(text)) = tree.get(id).map(|record| &record.kind) else {
+            unreachable!("editable keyboard target {id:?} is a text node");
+        };
+        let style = text.effective_text_style_scaled(tree.text_scale());
+        let Some(profile) = &tree.text.shaping_profile else {
+            let line_height = style.line_height_px.max(style.size_px).max(1.0);
+            return Self::Logical {
+                page_lines: (viewport.h / line_height).floor().max(1.0) as usize,
+            };
+        };
+        let spans = text.shaping_spans_scaled(tree.text_scale());
+        let page_height = viewport.h * profile.scale;
+        if !text.password
+            && let Some(layout) = profile.take_measured_layout(
+                text.text(),
+                &style,
+                &spans,
+                Some(viewport.w),
+                text.multiline(),
+            )
+        {
+            return Self::Visual {
+                layout: Box::new(layout),
+                page_height,
+            };
+        }
+        let mut layout = Box::new(aqua_text::TextLayout::new());
+        layout.set_rounded_line_height(profile.rounded_line_height);
+        layout.set_pixel_wrap(profile.pixel_wrap);
+        if spans.is_empty() {
+            layout.set_text(text.text(), &style);
+        } else {
+            layout.set_spans(spans);
+        }
+        if text.multiline() {
+            layout.set_line_mode(aqua_text::LineMode::Multi);
+            layout.set_wrap(aqua_text::WrapMode::Word);
+            layout.set_max_width(Some(viewport.w));
+        } else {
+            layout.set_line_mode(aqua_text::LineMode::Single);
+            layout.set_wrap(aqua_text::WrapMode::None);
+        }
+        layout.set_scale(profile.scale);
+        layout.set_mask(text.password.then_some('•'));
+        layout.layout(&mut profile.fonts.lock());
+        Self::Visual {
+            layout,
+            page_height,
+        }
+    }
+
+    fn apply(self, editor: &mut aqua_text::TextEditor, page: bool, up: bool, extend: bool) {
+        match self {
+            Self::Logical { page_lines } => {
+                editor.move_lines(up, extend, if page { page_lines } else { 1 })
+            }
+            Self::Visual {
+                layout,
+                page_height,
+            } => {
+                let moved = if page {
+                    editor.move_page(&layout, up, extend, page_height)
+                } else {
+                    editor.move_visual_line(&layout, up, extend)
+                };
+                if !moved {
+                    editor.move_vertical(up, extend);
+                }
+            }
+        }
+    }
+}
+
+fn apply_edit(
+    editor: &mut aqua_text::TextEditor,
+    command: EditCommand,
+    navigation: VerticalNavigation,
+) -> bool {
     let backward = |direction: Direction| direction == Direction::Backward;
-    Some(match command {
+    match command {
         EditCommand::Move {
             motion,
             direction,
@@ -580,12 +878,13 @@ fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Optio
                 (Motion::Character, false) => editor.move_right(extend),
                 (Motion::Word, true) => editor.move_word_left(extend),
                 (Motion::Word, false) => editor.move_word_right(extend),
-                (Motion::Line, up) => editor.move_vertical(up, extend),
+                (Motion::Line, up) => navigation.apply(editor, false, up, extend),
                 (Motion::Paragraph, up) => editor.move_paragraph(!up, extend),
                 (Motion::LineBoundary, start) => editor.move_line_boundary(!start, extend),
+                (Motion::ParagraphBoundary, start) => editor.move_line_boundary(!start, extend),
                 (Motion::Document, true) => editor.move_to_start(extend),
                 (Motion::Document, false) => editor.move_to_end(extend),
-                (Motion::Page, _) => return None,
+                (Motion::Page, up) => navigation.apply(editor, true, up, extend),
             }
             false
         }
@@ -602,7 +901,11 @@ fn apply_edit(editor: &mut aqua_text::TextEditor, command: EditCommand) -> Optio
         }
         EditCommand::Undo => editor.undo(),
         EditCommand::Redo => editor.redo(),
-    })
+        EditCommand::KillToParagraphEnd => editor.kill_to_paragraph_end(),
+        EditCommand::Yank => editor.yank(),
+        EditCommand::Transpose => editor.transpose(),
+        EditCommand::OpenLine => editor.open_line(),
+    }
 }
 
 pub fn activatable_ancestor(tree: &UiTree, mut id: NodeId) -> Option<NodeId> {
@@ -667,7 +970,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             {
                 tree.set_focused(Some(hit));
             }
-            tree.press_sources.insert(pe.contact, (*pe, *btn));
+            tree.commands.press_sources.insert(pe.contact, (*pe, *btn));
             tree.arm_press(pe.contact, target);
             true
         }
@@ -675,7 +978,7 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
             if *btn != PointerButton::Primary {
                 return false;
             }
-            let source = tree.press_sources.remove(&pe.contact);
+            let source = tree.commands.press_sources.remove(&pe.contact);
             let Some(armed) = tree.take_press(pe.contact) else {
                 return false;
             };
@@ -718,23 +1021,29 @@ pub fn dispatch_default(tree: &mut UiTree, event: &InputEvent) -> bool {
         }
         InputEvent::PointerMove(_) => false,
         InputEvent::PointerCancel { contact } => {
-            tree.press_sources.remove(contact);
+            tree.commands.press_sources.remove(contact);
             tree.take_press(*contact);
             true
         }
         InputEvent::Focused(false) => {
+            tree.scroll_gesture = crate::scroll_gesture::ScrollGesture::Idle;
             tree.clear_presses();
             false
         }
-        InputEvent::Scroll { at, delta } => dispatch_scroll(tree, *at, *delta),
+        InputEvent::Scroll {
+            at,
+            delta,
+            source,
+            phase,
+        } => tree.with_scroll_phase(*phase, |tree| dispatch_scroll(tree, *at, *delta, *source)),
         InputEvent::KeyDown(k) => dispatch_key(tree, k),
         InputEvent::KeyUp(key) => {
-            let pending = tree.pending_keyboard_activation.take();
+            let pending = tree.semantics.pending_keyboard_activation.take();
             let Some((node, generation)) = pending else {
                 return false;
             };
             if tree.focused() != Some(node)
-                || tree.focus_generation != generation
+                || tree.semantics.focus_generation != generation
                 || tree.is_disabled(node)
                 || !key.modifiers.is_empty()
                 || !matches!(key.key, Key::Named(NamedKey::Enter) | Key::Char(' '))
@@ -777,8 +1086,8 @@ mod tests {
     fn col(children: Vec<NodeSpec>) -> NodeSpec {
         let style = LayoutStyle {
             axis: Axis::Row,
-            width: Length::Px(300.0),
-            height: Length::Px(300.0),
+            width: crate::style::Extent::Length(Length::Px(300.0)),
+            height: crate::style::Extent::Length(Length::Px(300.0)),
             ..Default::default()
         };
         let mut root = NodeSpec::new(NodeKind::Box(BoxContent::default()), style);
@@ -800,6 +1109,7 @@ mod tests {
             kind: aqua_core::PointerKind::Mouse,
             position: Point::new(x, y),
             buttons: 1,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         }
     }
 
@@ -819,8 +1129,8 @@ mod tests {
         use std::sync::{Arc, Mutex};
         let mut tree = UiTree::new();
         let bstyle = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let root = tree.mount_spec(col(vec![NodeSpec::new(
@@ -993,6 +1303,7 @@ mod tests {
             &ImeEvent::Update {
                 marked: "に".into(),
                 cursor: Some((0, 1)),
+                clauses: Vec::new()
             }
         ));
         assert!(dispatch_ime(
@@ -1066,6 +1377,7 @@ mod tests {
             &ImeEvent::Update {
                 marked: "に".into(),
                 cursor: Some((0, 3)),
+                clauses: Vec::new()
             }
         ));
         assert!(!dispatch_default(
@@ -1098,8 +1410,8 @@ mod tests {
     fn hit_test_respects_paint_order_and_clips() {
         let style = LayoutStyle {
             axis: Axis::Row,
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let (tree, root) = laid_out(vec![
@@ -1115,13 +1427,13 @@ mod tests {
     #[test]
     fn scroll_gesture_scrolls_innermost_scroller() {
         let rs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let cs = LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(400.0),
+            width: crate::style::Extent::Length(Length::Px(100.0)),
+            height: crate::style::Extent::Length(Length::Px(400.0)),
             ..Default::default()
         };
         let (mut tree, root) = laid_out(vec![NodeSpec::new(
@@ -1135,7 +1447,8 @@ mod tests {
         assert!(dispatch_scroll(
             &mut tree,
             Point::new(10.0, 10.0),
-            ScrollDelta { x: 0.0, y: 50.0 }
+            ScrollDelta::Pixels { x: 0.0, y: 50.0 },
+            aqua_core::ScrollSource::Wheel
         ));
         let off = match tree.get(scroller).unwrap().kind {
             NodeKind::Scroll(s) => s.offset,

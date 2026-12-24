@@ -7,21 +7,27 @@ use aqua_core::{
     Direction, EditCommand, EditMenu, InputEvent, Key, KeyEvent, Modifiers, Motion, NamedKey,
     NodeId, Point, PointerButton, Rect, TextExit, TouchTarget,
 };
+use aqua_protocol::FrameReason;
 use aqua_text::{
     document::{
-        SelectionDocument, SelectionDocumentId, SelectionSource, SelectionSourceError,
-        SelectionSourceId, SourcePosition, SourceSlice,
+        CheckedSources, SelectionDocument, SelectionDocumentId, SelectionSource,
+        SelectionSourceError, SelectionSourceId, SourcePosition, SourceSelection, SourceSlice,
     },
     navigation::SelectionUnit,
     CaretAffinity, CaretPosition, Selection,
 };
 use aqua_ui::{
     collection_runtime::{CollectionRowRegistration, SelectionBatchOwner},
-    events::hit_test,
+    events::{self, hit_test},
+    navigation::{self, RowFocus},
     tree::{ActionEvent, ActionKind, NodeKind, TextBacking},
 };
 
 use super::Runtime;
+
+mod batches;
+
+use batches::CommittedBatches;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TextPosition {
@@ -141,13 +147,14 @@ pub(super) struct TextInteraction {
     binding_version: Option<u64>,
     source_slices: HashMap<NodeId, SourceSlice>,
     source_owner: Option<NodeId>,
-    committed_batches: HashMap<(SelectionDocumentId, SelectionBatchOwner), CommittedBatch>,
+    committed_batches: CommittedBatches,
+    work: SelectionWork,
 }
 
-struct CommittedBatch {
-    identity: u64,
-    revision: u64,
-    sources: HashSet<SelectionSourceId>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct SelectionWork {
+    pub(super) order_updates: usize,
+    pub(super) paints: usize,
 }
 
 impl TextInteraction {
@@ -156,7 +163,9 @@ impl TextInteraction {
         registration: CollectionRowRegistration,
     ) -> Result<(), String> {
         let mut groups: HashMap<SelectionDocumentId, Vec<SelectionSource>> = HashMap::new();
+        let mut unbatched = HashSet::new();
         for (document, source) in registration.sources {
+            unbatched.insert((document, source.id));
             groups.entry(document).or_default().push(source);
         }
         let mut pending = HashMap::new();
@@ -169,9 +178,7 @@ impl TextInteraction {
             {
                 return Err("conflicting selection batches for one owner".into());
             }
-            if self.committed_batches.get(&key).is_some_and(|existing| {
-                existing.identity == batch.identity() && existing.revision == batch.revision()
-            }) {
+            if self.committed_batches.holds(&batch) {
                 continue;
             }
             if let Some(existing) = pending.get(&key) {
@@ -196,18 +203,13 @@ impl TextInteraction {
             }
         }
         for ((document, source), owner) in &ownership {
-            if groups
-                .get(document)
-                .is_some_and(|sources| sources.iter().any(|item| item.id == *source))
-                || self.committed_batches.iter().any(
-                    |((existing_document, existing_owner), batch)| {
-                        existing_document == document
-                            && existing_owner != owner
-                            && !pending.contains_key(&(*existing_document, *existing_owner))
-                            && batch.sources.contains(source)
-                    },
-                )
-            {
+            let taken = self
+                .committed_batches
+                .owner(*document, *source)
+                .is_some_and(|existing| {
+                    existing != *owner && !pending.contains_key(&(*document, existing))
+                });
+            if taken || unbatched.contains(&(*document, *source)) {
                 return Err("selection source belongs to multiple batch owners".into());
             }
         }
@@ -217,58 +219,322 @@ impl TextInteraction {
                 .or_default()
                 .extend(batch.sources().iter().cloned());
         }
-        for sources in groups.values() {
-            SelectionDocument::new()
-                .register_many(sources.iter().cloned())
-                .map_err(|error| error.to_string())?;
+        let checked = groups
+            .into_iter()
+            .map(|(document, sources)| Ok((document, CheckedSources::new(sources)?)))
+            .collect::<Result<Vec<_>, SelectionSourceError>>()
+            .map_err(|error| error.to_string())?;
+        for (document, sources) in checked {
+            self.committed_batches.invalidate(document, sources.ids());
+            self.edit_document(document, |target| target.register_checked(sources));
         }
-        let invalidated: HashMap<_, HashSet<_>> = groups
-            .iter()
-            .map(|(document, sources)| {
-                (*document, sources.iter().map(|source| source.id).collect())
-            })
-            .collect();
-        for (document, sources) in groups {
-            let target = if document == self.source_document_id {
-                &mut self.source_document
-            } else {
-                self.source_documents.entry(document).or_default()
-            };
-            target
-                .register_many(sources)
-                .map_err(|error| error.to_string())?;
-        }
-        self.committed_batches.retain(|(document, _), batch| {
-            invalidated
-                .get(document)
-                .is_none_or(|changed| batch.sources.is_disjoint(changed))
-        });
-        for (key, batch) in pending {
-            self.committed_batches.insert(
-                key,
-                CommittedBatch {
-                    identity: batch.identity(),
-                    revision: batch.revision(),
-                    sources: batch.sources().iter().map(|source| source.id).collect(),
-                },
-            );
+        for batch in pending.values() {
+            self.committed_batches.commit(batch);
         }
         self.binding_version = None;
         Ok(())
     }
 
-    fn invalidate_batch_source(
+    fn edit_document<R>(
         &mut self,
         document: SelectionDocumentId,
-        source: SelectionSourceId,
-    ) {
-        self.committed_batches.retain(|(owner_document, _), batch| {
-            *owner_document != document || !batch.sources.contains(&source)
-        });
+        edit: impl FnOnce(&mut SelectionDocument) -> R,
+    ) -> R {
+        let active = document == self.source_document_id;
+        let target = if active {
+            &mut self.source_document
+        } else {
+            self.source_documents.entry(document).or_default()
+        };
+        let result = edit(target);
+        self.work.order_updates += target.take_order_updates();
+        if target.source_ids().is_empty() {
+            if active {
+                self.source_document = SelectionDocument::default();
+            } else {
+                self.source_documents.remove(&document);
+            }
+        }
+        result
+    }
+
+    pub(super) fn take_work(&mut self) -> SelectionWork {
+        std::mem::take(&mut self.work)
     }
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputDispatchOutcome {
+    pub consumed: bool,
+    pub redraw: FrameReason,
+}
+
 impl Runtime {
+    pub fn cursor(&self) -> aqua_core::CursorIcon {
+        self.inline_cursor().unwrap_or_else(|| self.tree.cursor())
+    }
+
+    pub fn drop_files(&mut self, paths: Vec<std::path::PathBuf>) -> bool {
+        self.drop_files_at(paths, None)
+    }
+
+    pub fn drop_files_at(&mut self, paths: Vec<std::path::PathBuf>, at: Option<Point>) -> bool {
+        if self.disposed {
+            return false;
+        }
+        let host = &self.host;
+        let routed = aqua_ui::input::route_files(&mut self.tree, paths, at, |tree, node| {
+            host.input_allowed(tree, node)
+        });
+        self.tree.drain_commands();
+        self.host.sync_lifecycle(&mut self.tree);
+        routed.handled || routed.default_prevented
+    }
+
+    pub fn external_file_drag(&mut self, event: aqua_ui::input::ExternalFileDragEvent) -> bool {
+        if self.disposed {
+            return false;
+        }
+        let before = self.tree.content_version();
+        let host = &self.host;
+        let result =
+            aqua_ui::input::route_external_file_drag(&mut self.tree, event, |tree, node| {
+                host.input_allowed(tree, node)
+            });
+        self.tree.drain_commands();
+        self.host.sync_lifecycle(&mut self.tree);
+        result.handled || result.default_prevented || self.tree.content_version() != before
+    }
+
+    pub fn handle_input(&mut self, event: &InputEvent) -> bool {
+        self.handle_input_with_default(event, |_| None)
+    }
+
+    pub fn step_input_with_default_outcome(
+        &mut self,
+        event: &InputEvent,
+        default: impl FnOnce(&mut Self) -> Option<bool>,
+    ) -> InputDispatchOutcome {
+        let mut default_redraw = None;
+        let consumed = self.handle_input_with_default(event, |runtime| {
+            default(runtime).map(|redraw| {
+                default_redraw = Some(redraw);
+                true
+            })
+        });
+        InputDispatchOutcome {
+            consumed,
+            redraw: self.input_redraw(consumed && default_redraw.unwrap_or(true)),
+        }
+    }
+
+    pub fn handle_input_with_default(
+        &mut self,
+        event: &InputEvent,
+        default: impl FnOnce(&mut Self) -> Option<bool>,
+    ) -> bool {
+        if matches!(
+            event,
+            InputEvent::PointerDown(..)
+                | InputEvent::PointerMove(..)
+                | InputEvent::PointerUp(..)
+                | InputEvent::Scroll { .. }
+        ) {
+            self.present_motion();
+        }
+        if matches!(
+            event,
+            InputEvent::PointerDown(..) | InputEvent::Scroll { .. }
+        ) {
+            self.catch_coast();
+        }
+        let consumed = self.handle_input_with_default_inner(event, default);
+        self.settle_overscroll();
+        if let Some(view) = self.content.view.as_mut() {
+            view.observe_collection_scrolls(&self.tree);
+        }
+        for popup in self.overlays.bound_popups.values_mut() {
+            popup.view.observe_collection_scrolls(&self.tree);
+        }
+        consumed
+    }
+
+    fn handle_input_with_default_inner(
+        &mut self,
+        event: &InputEvent,
+        default: impl FnOnce(&mut Self) -> Option<bool>,
+    ) -> bool {
+        if self.disposed {
+            return false;
+        }
+        if matches!(event, InputEvent::Focused(false)) {
+            self.blur_text_interaction();
+        }
+        if matches!(
+            event,
+            InputEvent::PointerDown(..) | InputEvent::Focused(false)
+        ) {
+            self.dismiss_tooltip();
+        }
+        if self.host.prepare_input(&mut self.tree, event) {
+            self.cancel_text_interaction();
+            self.tree.drain_commands();
+            self.process_control_requests();
+            return true;
+        }
+        if matches!(
+            event,
+            InputEvent::KeyDown(key)
+                if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
+        ) {
+            self.cancel_armed_tooltip();
+        }
+        let host = &self.host;
+        aqua_ui::controls::cancel_blocked(&mut self.tree, |tree, node| {
+            host.input_allowed(tree, node)
+        });
+        self.tree
+            .cancel_blocked_presses(|tree, node| host.input_allowed(tree, node));
+        let routed = aqua_ui::input::route_input(&mut self.tree, event, |tree, node| {
+            host.input_allowed(tree, node)
+        });
+        if routed.default_prevented {
+            self.cancel_text_interaction();
+            self.tree.drain_commands();
+            self.host.sync_lifecycle(&mut self.tree);
+            self.process_control_requests();
+            return true;
+        }
+        if let Some(consumed) = default(self) {
+            self.tree.drain_commands();
+            self.host.sync_lifecycle(&mut self.tree);
+            self.process_control_requests();
+            return consumed || routed.handled;
+        }
+        if self.handle_inline_input(event) || self.handle_text_interaction(event) {
+            self.tree.drain_commands();
+            self.process_control_requests();
+            return true;
+        }
+        if self.begin_wheel(event) {
+            self.tree.drain_commands();
+            return true;
+        }
+        let consumed = match event {
+            InputEvent::TextInput { text } => {
+                if self.text_input_allowed() {
+                    events::dispatch_text_input(&mut self.tree, text)
+                } else {
+                    true
+                }
+            }
+            InputEvent::Ime(ime) => {
+                if self.text_input_allowed() {
+                    events::dispatch_ime(&mut self.tree, ime)
+                } else {
+                    true
+                }
+            }
+            InputEvent::ImeReplace { .. } | InputEvent::ImeSelect { .. } => {
+                if self.text_input_allowed() {
+                    events::dispatch_default(&mut self.tree, event)
+                } else {
+                    true
+                }
+            }
+            _ => self.host.handle_prepared_input(&mut self.tree, event),
+        };
+        self.host.sync_lifecycle(&mut self.tree);
+        let selected = self.begin_text_interaction(event);
+        self.tree.drain_commands();
+        self.host.sync_lifecycle(&mut self.tree);
+        self.process_control_requests();
+        consumed || selected || routed.handled
+    }
+
+    pub(super) fn text_input_allowed(&self) -> bool {
+        self.tree
+            .focused()
+            .is_some_and(|node| self.text_node_allowed(node) && !self.tree.is_disabled(node))
+    }
+
+    pub(super) fn text_node_allowed(&self, mut node: NodeId) -> bool {
+        let Some(modal) = self.host.service().modal_blocker() else {
+            return true;
+        };
+        loop {
+            let parent = self.tree.get(node).and_then(|r| r.parent);
+            match parent {
+                None => return false,
+                Some(p) if Some(p) == self.tree.root() => break,
+                Some(p) => node = p,
+            }
+        }
+        let Some(overlay) = self.host.overlay_of_root(node) else {
+            return false;
+        };
+        let stack = self.host.service().stack();
+        let modal_pos = stack.iter().position(|o| *o == modal).unwrap_or(0);
+        stack
+            .iter()
+            .position(|o| *o == overlay)
+            .is_some_and(|pos| pos >= modal_pos)
+    }
+
+    pub(super) fn input_redraw(&self, consumed: bool) -> FrameReason {
+        let input = match consumed {
+            true => FrameReason::INPUT,
+            false => FrameReason::empty(),
+        };
+        let motion = match self.host.motion_deadline(self.clock) {
+            Some(_) => FrameReason::ANIMATION,
+            None => FrameReason::empty(),
+        };
+        input | motion
+    }
+
+    pub(super) fn focus_collection_row(&mut self, focus: RowFocus) {
+        let revealed = self.content.view.as_mut().is_some_and(|view| {
+            view.reveal_collection_index(&mut self.tree, focus.container, focus.index)
+        }) || self.overlays.bound_popups.values_mut().any(|popup| {
+            popup
+                .view
+                .reveal_collection_index(&mut self.tree, focus.container, focus.index)
+        });
+        if revealed && let Err(error) = self.layout() {
+            self.frame.last_build_error = Some(error);
+            return;
+        }
+        let target = navigation::mounted_row(&self.tree, focus.container, focus.index)
+            .and_then(|row| navigation::row_focus_target(&self.tree, row, focus.edge))
+            .or(focus.fallback);
+        if let Some(target) = target
+            && self.tree.set_focused(Some(target))
+        {
+            self.tree.scroll_into_view(target);
+        }
+    }
+
+    pub(super) fn close_submenu(&mut self, item: NodeId) {
+        let service = self.host.service();
+        let nested = self.overlay_for_node(item).and_then(|submenu| {
+            let trigger = service.owner_of(submenu)?;
+            navigation::in_menu(&self.tree, trigger).then_some((submenu, trigger))
+        });
+        let Some((submenu, trigger)) = nested else {
+            return;
+        };
+        self.host.close_popup(
+            &mut self.tree,
+            submenu,
+            aqua_ui::overlay::CloseReason::Requested,
+        );
+        self.sync_bound_popups();
+        if self.tree.set_focused(Some(trigger)) {
+            self.tree.scroll_into_view(trigger);
+        }
+    }
+
     pub fn drag_snapshot(&self) -> Option<aqua_ui::input::DragSnapshot> {
         self.tree.drag_snapshot()
     }
@@ -332,7 +598,7 @@ impl Runtime {
             return None;
         }
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         let byte = layout.word_hit(point.x, point.y)?;
@@ -533,7 +799,11 @@ impl Runtime {
                 return None;
             }
             if let TextBacking::Editable(editor) = &text.backing {
-                return editor.selected_text().map(str::to_owned);
+                let selected = editor.selected_text()?;
+                return Some(match &text.native_text_model {
+                    Some(model) => model.clipboard_text(selected),
+                    None => selected.to_owned(),
+                });
             }
         }
         if self.interaction.source_document.selection().is_some() {
@@ -626,29 +896,20 @@ impl Runtime {
         }
     }
 
-    fn selection_document_mut(&mut self, document: SelectionDocumentId) -> &mut SelectionDocument {
-        if document == self.interaction.source_document_id {
-            &mut self.interaction.source_document
-        } else {
-            self.interaction
-                .source_documents
-                .entry(document)
-                .or_default()
-        }
-    }
-
     fn activate_selection_document(&mut self, document: SelectionDocumentId) {
         if self.interaction.source_document_id != document {
             self.clear_document_selection();
-            let previous = std::mem::take(&mut self.interaction.source_document);
-            self.interaction
-                .source_documents
-                .insert(self.interaction.source_document_id, previous);
-            self.interaction.source_document = self
+            let target = self
                 .interaction
                 .source_documents
                 .remove(&document)
                 .unwrap_or_default();
+            let previous = std::mem::replace(&mut self.interaction.source_document, target);
+            if !previous.source_ids().is_empty() {
+                self.interaction
+                    .source_documents
+                    .insert(self.interaction.source_document_id, previous);
+            }
             self.interaction.source_document_id = document;
         }
     }
@@ -665,12 +926,7 @@ impl Runtime {
         document: SelectionDocumentId,
         source: SelectionSource,
     ) -> Result<(), SelectionSourceError> {
-        let id = source.id;
-        self.selection_document_mut(document).register(source)?;
-        self.interaction.invalidate_batch_source(document, id);
-        self.interaction.binding_version = None;
-        self.paint_source_selection();
-        Ok(())
+        self.register_selection_sources_in(document, [source])
     }
 
     pub fn register_selection_sources(
@@ -685,13 +941,12 @@ impl Runtime {
         document: SelectionDocumentId,
         sources: impl IntoIterator<Item = SelectionSource>,
     ) -> Result<(), SelectionSourceError> {
-        let sources: Vec<_> = sources.into_iter().collect();
-        let ids: Vec<_> = sources.iter().map(|source| source.id).collect();
-        self.selection_document_mut(document)
-            .register_many(sources)?;
-        for id in ids {
-            self.interaction.invalidate_batch_source(document, id);
-        }
+        let sources = CheckedSources::new(sources)?;
+        self.interaction
+            .committed_batches
+            .invalidate(document, sources.ids());
+        self.interaction
+            .edit_document(document, |target| target.register_checked(sources));
         self.interaction.binding_version = None;
         self.paint_source_selection();
         Ok(())
@@ -706,10 +961,39 @@ impl Runtime {
         document: SelectionDocumentId,
         source: SelectionSourceId,
     ) -> bool {
-        let removed = self.selection_document_mut(document).unregister(source);
-        self.interaction.invalidate_batch_source(document, source);
+        let removed = self
+            .interaction
+            .edit_document(document, |target| target.unregister(source));
+        self.release_source_bindings(document, &HashSet::from([source]));
+        removed
+    }
+
+    pub fn unregister_selection_sources_in(
+        &mut self,
+        document: SelectionDocumentId,
+        sources: impl IntoIterator<Item = SelectionSourceId>,
+    ) -> usize {
+        let sources: HashSet<_> = sources.into_iter().collect();
+        if sources.is_empty() {
+            return 0;
+        }
+        let removed = self.interaction.edit_document(document, |target| {
+            target.unregister_many(sources.iter().copied())
+        });
+        self.release_source_bindings(document, &sources);
+        removed
+    }
+
+    fn release_source_bindings(
+        &mut self,
+        document: SelectionDocumentId,
+        sources: &HashSet<SelectionSourceId>,
+    ) {
+        self.interaction
+            .committed_batches
+            .invalidate(document, sources.iter().copied());
         self.interaction.source_slices.retain(|node, slice| {
-            slice.source != source
+            !sources.contains(&slice.source)
                 || self
                     .interaction
                     .source_scopes
@@ -720,7 +1004,22 @@ impl Runtime {
         });
         self.interaction.binding_version = None;
         self.paint_source_selection();
-        removed
+    }
+
+    pub fn source_selection(&self) -> Option<SourceSelection> {
+        match self.selection_key()? {
+            SelectionKey::Source(..) => {
+                self.interaction
+                    .source_document
+                    .ordered_selection()
+                    .map(|(start, end)| SourceSelection {
+                        document: self.interaction.source_document_id,
+                        start,
+                        end,
+                    })
+            }
+            SelectionKey::Editable { .. } | SelectionKey::Document(_) => None,
+        }
     }
 
     pub fn release_selection_batch_owner(
@@ -728,9 +1027,7 @@ impl Runtime {
         document: SelectionDocumentId,
         owner: SelectionBatchOwner,
     ) {
-        self.interaction
-            .committed_batches
-            .remove(&(document, owner));
+        self.interaction.committed_batches.release(document, owner);
     }
 
     fn valid_source_binding(
@@ -879,6 +1176,7 @@ impl Runtime {
     }
 
     fn paint_source_selection(&mut self) {
+        self.interaction.work.paints += 1;
         self.interaction
             .source_slices
             .retain(|node, _| self.tree.get(*node).is_some());
@@ -1026,15 +1324,14 @@ impl Runtime {
         }
         self.sync_text_runs_for(Some(node));
         let transform = self.tree.visual_transform(node)?;
-        let record = self.tree.get(node)?;
-        let entry = self.text_runs.get(&node)?;
+        let padding = self.tree.padding(node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let handle = guard.resolve(entry.run)?;
         let caret = handle.layout.caret_position(CaretPosition {
             byte,
             affinity: CaretAffinity::Downstream,
         })?;
-        let padding = record.style.padding;
         let start = transform.apply(Point::new(
             padding.left - entry.scroll_x + caret.x / self.scale,
             padding.top + caret.y_top / self.scale,
@@ -1058,17 +1355,16 @@ impl Runtime {
         let Some(transform) = self.tree.visual_transform(node) else {
             return Vec::new();
         };
-        let Some(record) = self.tree.get(node) else {
+        let Some(padding) = self.tree.padding(node) else {
             return Vec::new();
         };
-        let Some(entry) = self.text_runs.get(&node) else {
+        let Some(entry) = self.text.entries.get(&node) else {
             return Vec::new();
         };
         let guard = self.runs.lock();
         let Some(run) = guard.resolve(entry.run) else {
             return Vec::new();
         };
-        let padding = record.style.padding;
         run.layout
             .selection_rects(range)
             .into_iter()
@@ -1102,6 +1398,25 @@ impl Runtime {
         });
         self.tree.drain_commands();
         Some(outcome.handled || outcome.default_prevented)
+    }
+
+    pub fn drop_content_at(&mut self, content: aqua_ui::input::ClipboardPaste, at: Point) -> bool {
+        if self.disposed {
+            return false;
+        }
+        if let Some(text) = &content.text
+            && let Some(caret) = self.primary_paste_at(at)
+        {
+            return self.paste_primary_selection(caret, text);
+        }
+        let host = &self.host;
+        let routed =
+            aqua_ui::input::route_dropped_content(&mut self.tree, content, at, |tree, node| {
+                host.input_allowed(tree, node)
+            });
+        self.tree.drain_commands();
+        self.process_control_requests();
+        routed.handled || routed.default_prevented
     }
 
     pub fn paste_clipboard(&mut self, content: aqua_ui::input::ClipboardPaste) -> bool {
@@ -1389,7 +1704,11 @@ impl Runtime {
         };
         let editable = text.is_editable();
         let external_text_input = text.external_text_input;
-        let initial = unit.range_at(text.text(), byte);
+        let initial = unit.range_at(
+            text.text(),
+            byte,
+            aqua_text::navigation::WordBehavior::for_conventions(self.tree.editing_conventions()),
+        );
         let shift = self.interaction.modifiers.contains(Modifiers::SHIFT);
         let anchor_byte = match &text.backing {
             TextBacking::Editable(editor) if shift => editor.selection().anchor,
@@ -1589,7 +1908,7 @@ impl Runtime {
 
     fn hit_text_position(&self, node: NodeId, at: Point) -> Option<CaretPosition> {
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         layout.hit_position(point.x, point.y)
@@ -1597,7 +1916,7 @@ impl Runtime {
 
     fn hit_text_word(&self, node: NodeId, at: Point) -> Option<usize> {
         let point = self.text_local_point(node, at)?;
-        let entry = self.text_runs.get(&node)?;
+        let entry = self.text.entries.get(&node)?;
         let guard = self.runs.lock();
         let layout = guard.resolve(entry.run)?.layout;
         layout.word_hit(point.x, point.y)
@@ -1832,7 +2151,11 @@ impl Runtime {
         let Some(NodeKind::Text(text)) = self.tree.get(node).map(|record| &record.kind) else {
             return;
         };
-        let range = gesture.unit.drag_range_at(text.text(), byte);
+        let range = gesture.unit.drag_range_at(
+            text.text(),
+            byte,
+            aqua_text::navigation::WordBehavior::for_conventions(self.tree.editing_conventions()),
+        );
         let source_focus = self.source_position(TextPosition { node, byte });
         let ordering = if let (Some(focus), Some(anchor)) = (source_focus, gesture.source_anchor) {
             self.interaction
@@ -1924,7 +2247,7 @@ impl Runtime {
         }
         let node = gesture.scroll?;
         let bounds = self.tree.rect(node)?;
-        let padding = self.tree.get(node)?.style.padding;
+        let padding = self.tree.padding(node)?;
         let rect = Rect::from_edges(
             padding.left,
             padding.top,
@@ -2043,6 +2366,9 @@ impl Runtime {
         if external_text_input && motion == VisualMotion::Page {
             return false;
         }
+        if !external_text_input && editor.cursor_count() > 1 {
+            return false;
+        }
         if editor.is_composing() && !external_text_input {
             return false;
         }
@@ -2063,7 +2389,7 @@ impl Runtime {
         if motion == VisualMotion::Character && !selection.is_caret() && !extend {
             return false;
         }
-        let Some(entry) = self.text_runs.get(&node) else {
+        let Some(entry) = self.text.entries.get(&node) else {
             return false;
         };
         let guard = self.runs.lock();
@@ -2179,7 +2505,7 @@ impl VisualMotion {
             Motion::Paragraph => Some(Self::Paragraph),
             Motion::LineBoundary => Some(Self::LineBoundary),
             Motion::Page => Some(Self::Page),
-            Motion::Word | Motion::Document => None,
+            Motion::Word | Motion::ParagraphBoundary | Motion::Document => None,
         }
     }
 }

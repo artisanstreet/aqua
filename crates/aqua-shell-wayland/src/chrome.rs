@@ -1,4 +1,4 @@
-use crate::decoration::Frame;
+use crate::decoration::{Style, NATIVE_FALLBACK_BAND};
 use crate::state::WindowState;
 use aqua_core::CursorIcon;
 use aqua_protocol::chrome::{hit_test_chrome, ht, HitInput, RectI};
@@ -54,10 +54,16 @@ fn from_code(code: i32) -> Hit {
 }
 
 pub(crate) fn hit(window: &WindowState, at: (f64, f64)) -> Hit {
-    let Frame::Client { band } = window.frame else {
-        return Hit::Client;
-    };
     let scale = window.scale.value;
+    let (band, top) = match window.frame.style() {
+        Style::Server => return Hit::Client,
+        Style::App => (0.0, 0),
+        Style::Band => (NATIVE_FALLBACK_BAND, 0),
+        Style::Drawn => (
+            0.0,
+            -(crate::titlebar::extra_height(window) as f64 * scale).round() as i32,
+        ),
+    };
     let (width, height) = window.physical();
     let constrained = window.states.constrained();
     let border = match window.spec.resizable && !constrained {
@@ -68,14 +74,14 @@ pub(crate) fn hit(window: &WindowState, at: (f64, f64)) -> Hit {
         point: ((at.0 * scale).floor() as i32, (at.1 * scale).floor() as i32),
         window: RectI {
             left: 0,
-            top: 0,
+            top,
             right: width as i32,
             bottom: height as i32,
         },
         client_origin: (0, 0),
         border,
         buttons: None,
-        drag_band: band.map_or(0, |band| (band * scale).round() as u32),
+        drag_band: (band * scale).round() as u32,
         drag: &window.rects,
         maximized: constrained,
         resizable: window.spec.resizable,

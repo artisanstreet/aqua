@@ -22,9 +22,10 @@ thiserror = "2"
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }
 wayland-cursor = "0.31"
 xkbcommon = { version = "0.8", default-features = false }
-rustix = { version = "1", features = ["event", "fs", "pipe", "thread", "time"] }
+rustix = { version = "1", features = ["event", "fs", "pipe", "process", "thread", "time"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"], optional = true }
 wayland-protocols-misc = { version = "0.3", features = ["client"], optional = true }
 serde_json = { version = "1", optional = true }

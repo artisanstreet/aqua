@@ -1,2355 +1,45 @@
+mod bindings;
+mod boxes;
+mod canvas;
+mod children;
+mod controls;
 pub(crate) mod interaction;
+mod key;
 mod layout;
+mod lower;
+mod media;
+mod scroll;
+mod text;
+mod typography;
 
+pub use bindings::ElementBinding;
+pub use boxes::{Container, Dynamic, Fragment};
+pub use canvas::{Canvas, Viewport3D};
+pub use controls::{Button, Checkbox, Dropdown, Slider, Tabs};
+pub use key::Key;
+pub use lower::{lower_specs, LowerError};
+pub use media::Media;
+pub use scroll::Scroll;
+pub use text::{Text, TextSource};
+pub use typography::{NumberArg, Stylable, StyleArg, TypoChain};
+
+pub(crate) use children::splice_top_level;
+pub(crate) use controls::checkmark;
+pub(crate) use lower::lower_specs_in;
+
+use aqua_core::{CollectionSemantics, NodeId, Role};
+use aqua_reactive::Origin;
+use aqua_text::LineMode;
+
+use crate::collection_runtime::{CollectionDescriptor, CollectionRole};
+use crate::style::{LayoutStyle, Length, Paint, Style};
 use crate::theme::{ControlTheme, Part};
-use std::hash::Hash;
-
-use aqua_core::{CollectionSemantics, DisplayItem, NodeId, Oklch, Point, Rect, Role, ViewportId};
-use aqua_reactive::{ReadSignal, WriteSignal};
-
-use crate::collection_runtime::{
-    validate_descriptor, validate_snapshot, CollectionDescriptor, CollectionError, CollectionRole,
-};
-use crate::controls::{
-    Control, SelectControl, SelectOption, SliderControl, SliderRange, TabsControl,
-};
-use crate::input::{EventPhase, InputCallback, InputKind, InputResponse, RoutedEvent, Shortcut};
-use crate::style::{
-    Align, Axis, Justify, LayoutStyle, Length, Paint, PaintValue, Style, Typography,
-};
-use crate::tree::{
-    hash_key, ActionCallback, ActionEvent, ActionKind, BoxContent, CanvasContent,
-    CanvasPaintCallback, MediaContent, NodeKind, NodeSpec, ScrollContent, TextAppearance,
-    TextBacking, TextContent, TextInlineGlyph, UiTree, ViewportContent,
-};
-use aqua_text::document::{SelectionBinding, SelectionDocumentId, SourceSlice};
-use aqua_text::{LineMode, Selection};
-use aqua_text::{StyledSpan, TextStyle};
-
-/// User key: hashed with a fixed seed at mount for keyed reconciliation.
-/// Anything the macro's `.with_key(expr)` accepts must convert into this.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Key {
-    /// String key.
-    Str(String),
-    /// Integer keys (stable `Display` mapping is NOT used; the value hashes).
-    U64(u64),
-    /// Integer keys.
-    U32(u32),
-    /// Integer keys.
-    Usize(usize),
-    /// Integer keys.
-    I32(i32),
-}
-
-impl From<&str> for Key {
-    fn from(v: &str) -> Self {
-        Key::Str(v.to_owned())
-    }
-}
-
-impl From<String> for Key {
-    fn from(v: String) -> Self {
-        Key::Str(v)
-    }
-}
-
-impl From<u64> for Key {
-    fn from(v: u64) -> Self {
-        Key::U64(v)
-    }
-}
-
-impl From<u32> for Key {
-    fn from(v: u32) -> Self {
-        Key::U32(v)
-    }
-}
-
-impl From<usize> for Key {
-    fn from(v: usize) -> Self {
-        Key::Usize(v)
-    }
-}
-
-impl From<i32> for Key {
-    fn from(v: i32) -> Self {
-        Key::I32(v)
-    }
-}
-
-/// Numeric property values: integer literals (`gap: 16`) and floats both work.
-pub trait NumberArg {
-    /// Convert to logical px / unitless float.
-    fn into_f32(self) -> f32;
-}
-
-impl NumberArg for i32 {
-    fn into_f32(self) -> f32 {
-        self as f32
-    }
-}
-
-impl NumberArg for u32 {
-    fn into_f32(self) -> f32 {
-        self as f32
-    }
-}
-
-impl NumberArg for usize {
-    fn into_f32(self) -> f32 {
-        self as f32
-    }
-}
-
-impl NumberArg for f32 {
-    fn into_f32(self) -> f32 {
-        self
-    }
-}
-
-impl NumberArg for f64 {
-    fn into_f32(self) -> f32 {
-        self as f32
-    }
-}
-
-/// Explicit typography overrides carried by every builder.
-///
-/// Only typography (font size, text color, static wrap) inherits down the
-/// element tree — never layout or paint. Each builder records exactly the
-/// fields the author set explicitly (via [`Style`] or the direct text
-/// setters); at lowering, a child's effective typography is its own
-/// overrides over its parent's, resolved against [`Typography::default()`].
-/// A builder that sets nothing inherits everything.
-///
-/// Sealed implementation detail (only constructed inside this module).
-#[doc(hidden)]
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct TypoChain {
-    text_style: Option<TextStyle>,
-    font_size: Option<f32>,
-    color: Option<Oklch>,
-    hsla_color: Option<Option<aqua_core::Hsla>>,
-    hsl_color: Option<Option<aqua_core::HslTextColor>>,
-    wrap: Option<bool>,
-}
-
-impl TypoChain {
-    /// Child chain: own explicit fields win, otherwise the parent's.
-    pub(crate) fn child(&self, own: &TypoChain) -> TypoChain {
-        TypoChain {
-            text_style: match (&own.text_style, &self.text_style) {
-                (Some(own_style), Some(parent_style)) if own_style.letter_spacing_em.is_none() => {
-                    Some(TextStyle {
-                        letter_spacing_em: parent_style.letter_spacing_em,
-                        ..own_style.clone()
-                    })
-                }
-                (Some(own_style), _) => Some(own_style.clone()),
-                (None, parent_style) => parent_style.clone(),
-            },
-            font_size: own.font_size.or(self.font_size),
-            color: own.color.or(self.color),
-            hsla_color: own.hsla_color.or(self.hsla_color),
-            hsl_color: own.hsl_color.or(self.hsl_color),
-            wrap: own.wrap.or(self.wrap),
-        }
-    }
-
-    /// Resolve against the tree defaults (14px / WHITE / no wrap).
-    fn resolve(&self) -> Typography {
-        let base = Typography::default();
-        let mut text_style = crate::style::with_root_letter_spacing(
-            self.text_style.clone().unwrap_or(base.text_style),
-        );
-        if let Some(color) = self.hsla_color {
-            text_style.hsla_color = color.map(|c| [c.h, c.s, c.l, c.a]);
-        }
-        if let Some(color) = self.hsl_color {
-            text_style.hsl_color =
-                color.map(|c| [c.hue_degrees, c.saturation, c.lightness, c.alpha]);
-        }
-        Typography {
-            text_style,
-            font_size: self.font_size.unwrap_or(base.font_size),
-            color: self.color.unwrap_or(base.color),
-            wrap: self.wrap.unwrap_or(base.wrap),
-        }
-    }
-}
-
-/// Mutable resolution targets for one builder: its resolved layout, its
-/// resolved paint (rendered for every node kind — no wrapper nodes, no
-/// dropped fields), and its explicit typography overrides (always present —
-/// every builder propagates inheritance).
-///
-/// Sealed implementation detail (all implementors live in this module).
-#[doc(hidden)]
-pub trait Stylable {
-    /// Borrow the resolved parts. Implemented by destructuring the
-    /// builder's fields so the three borrows are disjoint.
-    fn style_parts(&mut self) -> (&mut LayoutStyle, &mut Paint, &mut TypoChain);
-    /// Post-apply hook for builders whose rendered props live outside
-    /// `LayoutStyle`/`Paint` (text's own fields mirror its explicit type).
-    /// Default: none.
-    fn post_style(&mut self, _style: &Style) {}
-}
-
-/// Seal for [`StyleArg`]: only [`Style`] and [`LayoutStyle`] (by value or
-/// reference) are valid `.style(...)` arguments. External implementations
-/// are impossible by construction, so the public trait stays closed while
-/// [`Stylable`] remains a hidden implementation detail.
-mod private {
-    use crate::style::{LayoutStyle, Style};
-
-    pub trait Sealed {}
-    impl Sealed for Style {}
-    impl Sealed for &Style {}
-    impl Sealed for LayoutStyle {}
-    impl Sealed for &LayoutStyle {}
-}
-
-/// Argument accepted by every builder's `.style(...)`: a partial [`Style`]
-/// (explicitly-set fields merge in call order; unset fields never clobber)
-/// or a legacy total [`LayoutStyle`] (replaces the resolved layout, the
-/// historical theme-adapter behavior). Sealed: implementable only for the
-/// two style types above.
-pub trait StyleArg: private::Sealed {
-    /// Apply onto a builder's resolved parts.
-    fn apply(&self, target: &mut dyn Stylable);
-    /// Record onto a collection descriptor's ordered style list (same
-    /// merge semantics: partial styles merge, legacy layouts replace).
-    fn push_onto(&self, out: &mut Vec<Style>);
-}
-
-impl StyleArg for Style {
-    #[inline]
-    fn apply(&self, target: &mut dyn Stylable) {
-        {
-            let (layout, paint, typo) = target.style_parts();
-            // Every builder carries a real `Paint`; the tree renders it for
-            // every node kind (whole-node opacity, border-only, clip) with
-            // no wrapper nodes. Nothing is dropped here: per-corner radii
-            // are rejected loudly at lowering (see `LowerError`).
-            self.apply_to(layout, paint);
-            if let Some(style) = self.text_style_opt() {
-                if let Some([h, s, l, a]) = style.hsla_color {
-                    typo.hsla_color = Some(Some(aqua_core::Hsla { h, s, l, a }));
-                }
-                if let Some([hue_degrees, saturation, lightness, alpha]) = style.hsl_color {
-                    typo.hsl_color = Some(Some(aqua_core::HslTextColor {
-                        hue_degrees,
-                        saturation,
-                        lightness,
-                        alpha,
-                    }));
-                    typo.hsla_color = Some(None);
-                } else if style.hsla_color.is_some() {
-                    typo.hsl_color = Some(None);
-                }
-                typo.text_style = Some(style.clone());
-            }
-            if let Some(v) = self.font_size_opt() {
-                typo.font_size = Some(v);
-            }
-            if let Some(v) = self.text_color_opt() {
-                typo.color = Some(v);
-            }
-            if let Some(v) = self.hsla_text_color_opt() {
-                typo.hsla_color = Some(v);
-            }
-            if let Some(v) = self.hsl_text_color_opt() {
-                typo.hsl_color = Some(v);
-            }
-            if let Some(v) = self.text_wrap_opt() {
-                typo.wrap = Some(v);
-            }
-        }
-        target.post_style(self);
-    }
-
-    fn push_onto(&self, out: &mut Vec<Style>) {
-        out.push(self.clone());
-    }
-}
-
-impl StyleArg for &Style {
-    #[inline]
-    fn apply(&self, target: &mut dyn Stylable) {
-        (*self).apply(target);
-    }
-
-    fn push_onto(&self, out: &mut Vec<Style>) {
-        out.push((*self).clone());
-    }
-}
-
-impl StyleArg for LayoutStyle {
-    #[inline]
-    fn apply(&self, target: &mut dyn Stylable) {
-        let (layout, _, _) = target.style_parts();
-        *layout = self.clone();
-    }
-
-    fn push_onto(&self, out: &mut Vec<Style>) {
-        out.push(resolved_layout_style(self));
-    }
-}
-
-impl StyleArg for &LayoutStyle {
-    #[inline]
-    fn apply(&self, target: &mut dyn Stylable) {
-        (*self).apply(target);
-    }
-
-    fn push_onto(&self, out: &mut Vec<Style>) {
-        out.push(resolved_layout_style(self));
-    }
-}
-
-/// Convert a resolved [`LayoutStyle`] into an equivalent total [`Style`]:
-/// every layout field is set explicitly (later partial styles still merge
-/// over per field), paint fields stay unset (a legacy layout replaces the
-/// layout and leaves paint alone). Uses only public setters — no access to
-/// `Style` internals is required.
-fn resolved_layout_style(layout: &LayoutStyle) -> Style {
-    use taffy::style::{AlignItems, JustifyContent};
-    let mut s = Style::new()
-        .width(layout.width)
-        .height(layout.height)
-        .min_width(layout.min_width)
-        .min_height(layout.min_height)
-        .max_width(layout.max_width)
-        .max_height(layout.max_height)
-        .flex_grow(layout.flex_grow)
-        .flex_shrink(layout.flex_shrink)
-        .axis(layout.axis)
-        .wrap(layout.wrap)
-        .align(layout.align)
-        .justify(layout.justify)
-        .gap(layout.gap)
-        .padding_insets(layout.padding)
-        .margin_insets(layout.margin);
-    s = match layout.align_self {
-        Some(a) => s.align_self(a),
-        None => s.clear_align_self(),
-    };
-    s = match layout.column_gap {
-        Some(g) => s.column_gap(g),
-        None => s.clear_column_gap(),
-    };
-    s = match layout.row_gap {
-        Some(g) => s.row_gap(g),
-        None => s.clear_row_gap(),
-    };
-    s = match layout.grid_columns.clone() {
-        Some(t) => s.grid_columns(t),
-        None => s.clear_grid_columns(),
-    };
-    s = match layout.grid_rows.clone() {
-        Some(t) => s.grid_rows(t),
-        None => s.clear_grid_rows(),
-    };
-    s = match layout.absolute {
-        Some(a) => s.absolute(a),
-        None => s.clear_absolute(),
-    };
-    // Touch the imported names so refactors that drop a field mapping fail
-    // loudly at build time instead of silently changing semantics.
-    let _: AlignItems = layout.align;
-    let _: JustifyContent = layout.justify;
-    s
-}
-
-/// A value a text node can display: a literal (plain data) or an explicit
-/// [`ReadSignal`] (declares the dynamic input; the mount step snapshots the
-/// initial text and subscribes the update effect — no hidden tracking).
-pub trait TextSource {
-    /// Resolve into initial text, pushing a subscription binding when dynamic.
-    fn apply_to(self, initial: &mut String, bindings: &mut Vec<ElementBinding>);
-}
-
-impl TextSource for String {
-    fn apply_to(self, initial: &mut String, _bindings: &mut Vec<ElementBinding>) {
-        *initial = self;
-    }
-}
-
-impl TextSource for &str {
-    fn apply_to(self, initial: &mut String, _bindings: &mut Vec<ElementBinding>) {
-        *initial = self.to_owned();
-    }
-}
-
-impl TextSource for ReadSignal<String> {
-    fn apply_to(self, initial: &mut String, bindings: &mut Vec<ElementBinding>) {
-        // Explicit mount-time snapshot (documented, not a subscription).
-        *initial = self.try_get().unwrap_or_default();
-        bindings.push(ElementBinding::SubscribeText(self));
-    }
-}
-
-pub enum ElementBinding {
-    Install(std::rc::Rc<dyn crate::program::MountBinding>),
-    Popup {
-        options: crate::popup::PopupOptions,
-        content: std::rc::Rc<dyn Fn() -> Element>,
-    },
-    ContextMenu(std::rc::Rc<dyn Fn() -> Element>),
-    Tooltip(crate::popup::Tooltip),
-    Disabled(bool),
-    Focusability(bool),
-    KeyboardReleaseActivation,
-    TabIndex(i32),
-    Label(String),
-    Description(String),
-    DebugSelector(String),
-    ExcludeHitTest,
-    Selected(bool),
-    Checked(bool),
-    Expanded(bool),
-    Level(usize),
-    AccessHidden,
-    Live(aqua_core::LiveRegion),
-    Busy(bool),
-    Language(String),
-    NumericRange(aqua_core::NumericRangeSemantics),
-    ActiveDescendant,
-    ModalScope,
-    InteractionStyle {
-        kind: crate::tree::interaction::InteractionStyleKind,
-        style: std::boxed::Box<Style>,
-    },
-    InteractionBool {
-        property: crate::tree::interaction::InteractionBoolProperty,
-        source: ReadSignal<bool>,
-    },
-    InteractionValue(ReadSignal<String>),
-    ValueText(Option<String>),
-    OnInput {
-        kind: InputKind,
-        phase: EventPhase,
-        callback: InputCallback,
-    },
-    Cursor(aqua_core::CursorIcon),
-    Shortcut(Shortcut),
-    Accelerator(Shortcut),
-
-    SubscribeText(ReadSignal<String>),
-
-    SubscribeEdit {
-        read: ReadSignal<String>,
-
-        write: WriteSignal<String>,
-    },
-
-    OnAction {
-        kind: ActionKind,
-
-        callback: ActionCallback,
-    },
-
-    Focusable,
-
-    Painter(CanvasPaintCallback),
-    ContextPainter(crate::tree::ContextCanvasPaintCallback),
-    ScrollStablePainter(CanvasPaintCallback),
-    Observe(crate::tree::ObserveCallback),
-    Prepaint(crate::tree::PrepaintCallback),
-}
-
-/// Shared layout sugar implemented once per builder (each builder holds its
-/// own [`LayoutStyle`]).
-macro_rules! layout_sugar {
-    () => {
-        pub fn align(mut self, value: crate::style::Align) -> Self {
-            self.style.align = value.into();
-            self
-        }
-        pub fn justify(mut self, value: crate::style::Justify) -> Self {
-            self.style.justify = value.into();
-            self
-        }
-        pub fn layout_boundary(self, size: aqua_core::Size) -> Element {
-            self.build().layout_boundary(size)
-        }
-        /// Main axis (`"row"` / `"column"`, or an [`Axis`]).
-        pub fn layout(mut self, axis: impl Into<Axis>) -> Self {
-            self.style.axis = axis.into();
-            self
-        }
-
-        /// Gap between children, both axes.
-        pub fn gap(mut self, gap: impl Into<Length>) -> Self {
-            self.style.gap = crate::style::px_only(gap.into());
-            self
-        }
-
-        /// Fixed width (`200` → `Px(200)`).
-        pub fn width(mut self, width: impl Into<Length>) -> Self {
-            self.style.width = width.into();
-            self
-        }
-
-        /// Fixed height.
-        pub fn height(mut self, height: impl Into<Length>) -> Self {
-            self.style.height = height.into();
-            self
-        }
-
-        /// Uniform inner spacing in logical px.
-        pub fn padding(mut self, padding: impl Into<Length>) -> Self {
-            let p = crate::style::px_only(padding.into());
-            self.style.padding = aqua_core::Insets {
-                left: p,
-                right: p,
-                top: p,
-                bottom: p,
-            };
-            self
-        }
-
-        pub fn style(mut self, style: impl StyleArg) -> Self {
-            style.apply(&mut self);
-            self
-        }
-
-        /// Apply several styles in order: equivalent to calling
-        /// [`.style`](Self::style) once per entry. Fixed arrays, vecs, and
-        /// slices all work (`impl AsRef<[Style]>`).
-        pub fn styles(mut self, styles: impl AsRef<[Style]>) -> Self {
-            for s in styles.as_ref() {
-                s.apply(&mut self);
-            }
-            self
-        }
-
-        /// Background fill. Rendered for every node kind (no wrapper).
-        pub fn fill(mut self, color: Oklch) -> Self {
-            self.paint.fill = Some(color);
-            self
-        }
-
-        /// Uniform corner radius. Per-corner radii are not renderable and
-        /// are rejected loudly at lowering — use this, not `corners`.
-        pub fn radius(mut self, radius: impl NumberArg) -> Self {
-            self.paint.radius = radius.into_f32();
-            self
-        }
-
-        /// Uniform border: `(width, color)` tuple (single-expression friendly).
-        /// Border-only (no fill) still renders.
-        pub fn border(mut self, border: (impl NumberArg, Oklch)) -> Self {
-            self.paint.border = Some(crate::style::Border {
-                width: border.0.into_f32(),
-                color: border.1,
-            });
-            self
-        }
-
-        /// Clip children to this node's bounds.
-        pub fn clip(mut self, clip: bool) -> Self {
-            self.paint.clip = clip;
-            self
-        }
-
-        /// Group opacity multiplier 0..=1. Applies to the whole styled
-        /// node: background, content, and children.
-        pub fn opacity(mut self, opacity: impl NumberArg) -> Self {
-            self.paint.opacity = Some(opacity.into_f32());
-            self
-        }
-
-        /// Replace the whole paint block.
-        pub fn paint(mut self, paint: Paint) -> Self {
-            self.paint = paint;
-            self
-        }
-
-        pub fn animate(mut self, animate: aqua_style::motion::Animate) -> Self {
-            let spec = self.paint.motion.take().unwrap_or_default();
-            self.paint.motion = Some(spec.with_animate(animate));
-            self
-        }
-
-        pub fn presence(mut self, presence: aqua_style::motion::Presence) -> Self {
-            let spec = self.paint.motion.take().unwrap_or_default();
-            self.paint.motion = Some(spec.with_presence(presence));
-            self
-        }
-    };
-}
-
-/// Box (container) builder. `Container::builder()` starts it; `.build()` finishes.
-/// `Container::new()` is the same starting point (canonical builders stay).
-pub struct Container {
-    control: Option<std::boxed::Box<Control>>,
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    bindings: Vec<ElementBinding>,
-    children: Vec<Element>,
-}
-
-struct BoxProperties {
-    control: Option<std::boxed::Box<Control>>,
-    style: std::rc::Rc<LayoutStyle>,
-    paint: PaintValue,
-    typo: Option<std::boxed::Box<TypoChain>>,
-}
-
-impl From<Container> for BoxProperties {
-    #[inline]
-    fn from(builder: Container) -> Self {
-        Self {
-            control: builder.control,
-            style: layout::intern(builder.style),
-            paint: builder.paint.into(),
-            typo: (builder.typo != TypoChain::default())
-                .then(|| std::boxed::Box::new(builder.typo)),
-        }
-    }
-}
-
-impl BoxProperties {
-    fn apply(&mut self, style: &dyn StyleArg) {
-        let mut builder = Container {
-            control: self.control.take(),
-            style: self.style.as_ref().clone(),
-            paint: std::mem::take(&mut self.paint).into(),
-            typo: self.typo.take().map(|typo| *typo).unwrap_or_default(),
-            bindings: Vec::new(),
-            children: Vec::new(),
-        };
-        style.apply(&mut builder);
-        *self = builder.into();
-    }
-}
-
-impl Container {
-    #[inline]
-    pub fn column() -> Self {
-        Self::new().layout(Axis::Column)
-    }
-
-    #[inline]
-    pub fn row() -> Self {
-        Self::new().layout(Axis::Row)
-    }
-
-    #[inline]
-    pub fn builder() -> Self {
-        Self {
-            control: None,
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            bindings: Vec::new(),
-            children: Vec::new(),
-        }
-    }
-
-    /// Alias for [`Box::builder`].
-    #[inline]
-    pub fn new() -> Self {
-        Self::builder()
-    }
-
-    pub fn control(mut self, control: Control) -> Self {
-        self.control = Some(std::boxed::Box::new(control));
-        self
-    }
-
-    layout_sugar!();
-
-    pub fn bind<T: Clone + 'static, P: crate::program::Property<T>>(
-        mut self,
-        property: P,
-        source: ReadSignal<T>,
-    ) -> Self {
-        self.bindings.push(ElementBinding::Install(std::rc::Rc::new(
-            crate::program::Binding::new(source, property),
-        )));
-        self
-    }
-
-    /// Append a child element.
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        self.children.extend(children.into_iter().map(Into::into));
-        self
-    }
-
-    /// Finish as an [`Element`].
-    #[inline]
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let bindings = std::mem::take(&mut self.bindings);
-        Element {
-            kind: ElementKind::Box(std::boxed::Box::new(self.into())),
-            key: None,
-            role: None,
-            part: None,
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings,
-        }
-    }
-}
-
-/// Text builder: labels, read-only bound text, and editable fields.
-pub struct Text {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    initial: String,
-    spans: Vec<StyledSpan>,
-    inline_glyphs: Vec<TextInlineGlyph>,
-    inline_paints: Vec<crate::tree::TextInlinePaint>,
-    text_opacity: std::sync::Arc<[aqua_core::scene::TextOpacityRange]>,
-    selection_source: Option<SelectionBinding>,
-    interaction_ranges: Vec<aqua_text::TextInteractionRange>,
-    selection_auto_scroll: bool,
-    text_appearance: Option<TextAppearance>,
-    hsl_text_appearance: Option<crate::tree::HslTextAppearance>,
-    external_text_input: bool,
-    native_text_model: Option<std::rc::Rc<dyn crate::tree::NativeTextModel>>,
-    viewport_scroll_max: Option<(f32, f32)>,
-    initial_external_selection: Option<(Selection, Option<std::ops::Range<usize>>)>,
-    font_size: f32,
-    color: Oklch,
-    input: bool,
-    editable: bool,
-    multiline: bool,
-    wrap: bool,
-    selectable: bool,
-    password: bool,
-    purpose: aqua_core::TextPurpose,
-    placeholder: String,
-    overflow: Option<aqua_text::overflow::OverflowMode>,
-    placeholder_color: Option<Oklch>,
-    hsla_placeholder_color: Option<aqua_core::Hsla>,
-    hsl_placeholder_color: Option<aqua_core::HslTextColor>,
-    pending: Vec<ElementBinding>,
-    children: Vec<Element>,
-}
-
-impl Default for Text {
-    fn default() -> Self {
-        Self {
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            initial: String::new(),
-            spans: Vec::new(),
-            inline_glyphs: Vec::new(),
-            inline_paints: Vec::new(),
-            text_opacity: Default::default(),
-            selection_source: None,
-            interaction_ranges: Vec::new(),
-            selection_auto_scroll: true,
-            text_appearance: None,
-            hsl_text_appearance: None,
-            external_text_input: false,
-            native_text_model: None,
-            viewport_scroll_max: None,
-            initial_external_selection: None,
-            font_size: 14.0,
-            color: Oklch::WHITE,
-            input: false,
-            editable: false,
-            multiline: false,
-            wrap: false,
-            selectable: false,
-            password: false,
-            purpose: aqua_core::TextPurpose::Plain,
-            placeholder: String::new(),
-            overflow: None,
-            placeholder_color: None,
-            hsla_placeholder_color: None,
-            hsl_placeholder_color: None,
-            pending: Vec::new(),
-            children: Vec::new(),
-        }
-    }
-}
-
-impl Text {
-    /// Start a text builder.
-    pub fn builder() -> Self {
-        Self::default()
-    }
-
-    pub fn input() -> Self {
-        let mut field = Self::builder();
-        field.input = true;
-        field.style(
-            Style::new()
-                .height(Length::Px(32.0))
-                .radius(Length::Px(8.0))
-                .padding_insets(aqua_core::Insets::hv(10.0, 7.0)),
-        )
-    }
-
-    pub fn new(content: impl TextSource) -> Self {
-        Self::builder().arg(content)
-    }
-
-    layout_sugar!();
-
-    /// Positional content: `Text("hi")`, `Text(title)`, `Text(label_signal)`.
-    /// Literals set static text; a [`ReadSignal`] snapshots the initial text
-    /// and subscribes `SetText` updates at mount.
-    pub fn arg(mut self, value: impl TextSource) -> Self {
-        value.apply_to(&mut self.initial, &mut self.pending);
-        self
-    }
-
-    /// Named content: `Text(value: label)`. Same rules as [`Text::arg`]:
-    /// literals are static, signals are dynamic (snapshot + subscribe).
-    pub fn value(mut self, value: impl TextSource) -> Self {
-        value.apply_to(&mut self.initial, &mut self.pending);
-        self
-    }
-
-    /// Read-only dynamic text: snapshots now, subscribes `SetText` updates.
-    /// Equivalent to passing the signal to [`Text::value`]; kept as the
-    /// explicit spelled-out form.
-    pub fn value_signal(mut self, source: ReadSignal<String>) -> Self {
-        source.apply_to(&mut self.initial, &mut self.pending);
-        self
-    }
-
-    /// Canonical two-way editable binding: `(read, write)` tuple.
-    /// Mount snapshots `read`, subscribes `SetText` updates, enables editing,
-    /// and routes `TextChanged` back through `write` (`try_set`, infallible).
-    pub fn bind(mut self, editable: (ReadSignal<String>, WriteSignal<String>)) -> Self {
-        let (read, write) = editable;
-        self.initial = aqua_reactive::read_check::unchecked(|| read.try_get().unwrap_or_default());
-        self.editable = true;
-        self.pending
-            .push(ElementBinding::SubscribeEdit { read, write });
-        self
-    }
-
-    /// Font size in logical px. Explicit: wins over inherited styles,
-    /// and is itself inherited by descendant text.
-    pub fn text_style(mut self, style: TextStyle) -> Self {
-        self.font_size = style.size_px;
-        self.typo.font_size = Some(style.size_px);
-        if let Some([h, s, l, a]) = style.hsla_color {
-            self.typo.hsla_color = Some(Some(aqua_core::Hsla { h, s, l, a }));
-        }
-        if let Some([hue_degrees, saturation, lightness, alpha]) = style.hsl_color {
-            self.typo.hsl_color = Some(Some(aqua_core::HslTextColor {
-                hue_degrees,
-                saturation,
-                lightness,
-                alpha,
-            }));
-            self.typo.hsla_color = Some(None);
-        } else if style.hsla_color.is_some() {
-            self.typo.hsl_color = Some(None);
-        }
-        self.typo.text_style = Some(style);
-        self
-    }
-
-    pub fn initial_external_selection(
-        mut self,
-        selection: Selection,
-        marked: Option<std::ops::Range<usize>>,
-    ) -> Self {
-        self.initial_external_selection = Some((selection, marked));
-        self
-    }
-
-    pub fn viewport_scroll_max(mut self, share: f32, minimum: f32) -> Self {
-        self.viewport_scroll_max = Some((share, minimum));
-        self
-    }
-
-    pub fn external_text_input(mut self, enabled: bool) -> Self {
-        self.external_text_input = enabled;
-        self
-    }
-
-    pub fn native_text_model(
-        mut self,
-        model: std::rc::Rc<dyn crate::tree::NativeTextModel>,
-    ) -> Self {
-        self.native_text_model = Some(model);
-        self
-    }
-
-    pub fn text_appearance(mut self, appearance: TextAppearance) -> Self {
-        self.text_appearance = Some(appearance);
-        self
-    }
-
-    pub fn hsl_text_appearance(mut self, appearance: crate::tree::HslTextAppearance) -> Self {
-        self.hsl_text_appearance = Some(appearance);
-        self
-    }
-
-    pub fn selection_auto_scroll(mut self, enabled: bool) -> Self {
-        self.selection_auto_scroll = enabled;
-        self
-    }
-
-    pub fn interaction_range(mut self, id: u64, range: std::ops::Range<usize>) -> Self {
-        self.interaction_ranges
-            .push(aqua_text::TextInteractionRange { id, range });
-        self.selectable = true;
-        self
-    }
-
-    pub fn interaction_ranges(mut self, ranges: Vec<aqua_text::TextInteractionRange>) -> Self {
-        self.interaction_ranges = ranges;
-        self.selectable = true;
-        self
-    }
-
-    pub fn selection_source(self, slice: SourceSlice) -> Self {
-        self.selection_source_in(SelectionDocumentId::default(), slice)
-    }
-
-    pub fn selection_source_in(
-        mut self,
-        document: SelectionDocumentId,
-        slice: SourceSlice,
-    ) -> Self {
-        self.selection_source = Some(SelectionBinding { document, slice });
-        self.selectable = true;
-        self
-    }
-
-    pub fn inline_glyphs(mut self, glyphs: Vec<TextInlineGlyph>) -> Self {
-        self.inline_glyphs = glyphs;
-        self
-    }
-
-    pub fn inline_paints(mut self, paints: Vec<crate::tree::TextInlinePaint>) -> Self {
-        self.inline_paints = paints;
-        self
-    }
-
-    pub fn text_opacity(mut self, ranges: Vec<aqua_core::scene::TextOpacityRange>) -> Self {
-        self.text_opacity = ranges.into();
-        self
-    }
-
-    pub fn spans(mut self, spans: Vec<StyledSpan>) -> Self {
-        self.initial = spans.iter().map(|span| span.text.as_str()).collect();
-        self.selectable |= spans.iter().any(|span| span.interaction.is_some());
-        self.spans = spans;
-        self
-    }
-
-    pub fn font_size(mut self, size: impl NumberArg) -> Self {
-        let size = size.into_f32();
-        self.font_size = size;
-        self.typo.font_size = Some(size);
-        self
-    }
-
-    pub fn text_gradient(mut self, gradient: aqua_core::scene::TextGradient) -> Self {
-        self.paint.text_gradient = Some(gradient);
-        self
-    }
-
-    pub fn color(mut self, color: Oklch) -> Self {
-        self.color = color;
-        self.typo.color = Some(color);
-        self.typo.hsla_color = Some(None);
-        self.typo.hsl_color = Some(None);
-        self
-    }
-
-    pub fn hsla_color(mut self, color: aqua_core::Hsla) -> Self {
-        self.typo.hsla_color = Some(Some(color));
-        self.typo.hsl_color = Some(None);
-        self
-    }
-
-    pub fn hsl_color(mut self, color: aqua_core::HslTextColor) -> Self {
-        self.typo.hsla_color = Some(None);
-        self.typo.hsl_color = Some(Some(color));
-        self
-    }
-
-    /// Editable field (editor-backed, grapheme-safe).
-    pub fn editable(mut self, editable: bool) -> Self {
-        self.editable = editable;
-        self
-    }
-
-    /// Multiline editing/wrapping.
-    pub fn multiline(mut self, multiline: bool) -> Self {
-        if self.input && self.style.height == Length::Px(if self.multiline { 64.0 } else { 32.0 }) {
-            self.style.height = Length::Px(if multiline { 64.0 } else { 32.0 });
-        }
-        self.multiline = multiline;
-        self
-    }
-
-    /// Wrap static labels at the available width. Explicit: wins over
-    /// inherited styles, and is itself inherited by descendant text.
-    pub fn wrap(mut self, wrap: bool) -> Self {
-        self.wrap = wrap;
-        self.typo.wrap = Some(wrap);
-        self
-    }
-
-    /// Whether a static label can be selected.
-    pub fn selectable(mut self, selectable: bool) -> Self {
-        self.selectable = selectable;
-        self
-    }
-
-    /// Password masking (bullets for measure/display).
-    pub fn password(mut self, password: bool) -> Self {
-        self.password = password;
-        self
-    }
-
-    #[must_use]
-    pub fn purpose(mut self, purpose: aqua_core::TextPurpose) -> Self {
-        self.purpose = purpose;
-        self
-    }
-
-    /// Placeholder shown while an editable node is empty (display only —
-    /// committed text is unaffected). Ignored for static labels, matching
-    /// [`TextContent`](crate::tree::TextContent) semantics.
-    pub fn placeholder_color(mut self, color: Oklch) -> Self {
-        self.placeholder_color = Some(color);
-        self.hsla_placeholder_color = None;
-        self.hsl_placeholder_color = None;
-        self
-    }
-
-    pub fn overflow(mut self, mode: aqua_text::overflow::OverflowMode) -> Self {
-        self.overflow = Some(mode);
-        self.style.min_width = Length::Px(0.0);
-        self.style.flex_shrink = 1.0;
-        self.wrap = false;
-        self.typo.wrap = Some(false);
-        self
-    }
-
-    pub fn hsla_placeholder_color(mut self, color: aqua_core::Hsla) -> Self {
-        self.placeholder_color = None;
-        self.hsla_placeholder_color = Some(color);
-        self.hsl_placeholder_color = None;
-        self
-    }
-
-    pub fn hsl_placeholder_color(mut self, color: aqua_core::HslTextColor) -> Self {
-        self.placeholder_color = None;
-        self.hsla_placeholder_color = None;
-        self.hsl_placeholder_color = Some(color);
-        self
-    }
-
-    pub fn placeholder(mut self, placeholder: impl Into<String>) -> Self {
-        self.placeholder = placeholder.into();
-        self
-    }
-
-    /// Notify when this text field gains or loses keyboard focus.
-    pub fn on_focus(mut self, handler: impl Fn(bool) + 'static) -> Self {
-        self.pending.push(ElementBinding::OnAction {
-            kind: ActionKind::FocusChanged,
-            callback: std::boxed::Box::new(move |event| handler(event.focused.unwrap_or(false))),
-        });
-        self
-    }
-
-    /// Submit a single-line field with Enter. Pointer presses do not submit.
-    pub fn on_submit(mut self, handler: impl Fn() + 'static) -> Self {
-        self.pending.push(ElementBinding::OnAction {
-            kind: ActionKind::Submit,
-            callback: std::boxed::Box::new(move |_| handler()),
-        });
-        self
-    }
-
-    /// Append a child element (rare for text; supported for uniformity).
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    /// Append several children in call order (arrays, `Vec`s, and lazy
-    /// iterators all work). Repeated calls append; existing single-child
-    /// calls remain valid.
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    /// Finish as an [`Element`].
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let bindings = std::mem::take(&mut self.pending);
-        Element {
-            part: self.input.then_some(Part::Field),
-            kind: ElementKind::Text(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings,
-        }
-    }
-}
-
-pub struct Media {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    image: Option<aqua_core::ImageRef>,
-    opacity: f32,
-    fit: aqua_core::image::ImageFit,
-    position: Point,
-    source: Rect,
-    children: Vec<Element>,
-}
-
-impl Media {
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            image: None,
-            opacity: 1.0,
-            fit: aqua_core::image::ImageFit::Fill,
-            position: Point::new(0.5, 0.5),
-            source: Rect::from_edges(0.0, 0.0, 1.0, 1.0),
-            children: Vec::new(),
-        }
-    }
-
-    pub fn new(image: impl Into<aqua_core::ImageRef>) -> Self {
-        Self::builder().arg(image)
-    }
-
-    layout_sugar!();
-
-    pub fn arg(mut self, image: impl Into<aqua_core::ImageRef>) -> Self {
-        self.image = Some(image.into());
-        self
-    }
-
-    pub fn image(mut self, image: impl Into<aqua_core::ImageRef>) -> Self {
-        self.image = Some(image.into());
-        self
-    }
-
-    pub fn fit(mut self, fit: aqua_core::image::ImageFit) -> Self {
-        self.fit = fit;
-        self
-    }
-
-    pub fn position(mut self, position: Point) -> Self {
-        self.position = position;
-        self
-    }
-
-    pub fn source_rect(mut self, source: Rect) -> Self {
-        self.source = source;
-        self
-    }
-
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        Element {
-            kind: ElementKind::Media(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: None,
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings: Vec::new(),
-        }
-    }
-}
-
-/// Scroll builder: scrollable viewport with offset, clipping, interaction.
-pub struct Scroll {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    offset: Point,
-    preserve_offset: bool,
-    children: Vec<Element>,
-}
-
-impl Scroll {
-    /// Start a scroll builder.
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            offset: Point::ZERO,
-            preserve_offset: false,
-            children: Vec::new(),
-        }
-    }
-
-    /// Alias for [`Scroll::builder`].
-    pub fn new() -> Self {
-        Self::builder()
-    }
-
-    layout_sugar!();
-
-    /// Scroll offset as a [`Point`].
-    pub fn offset(mut self, offset: Point) -> Self {
-        self.offset = offset;
-        self
-    }
-
-    pub fn preserve_offset(mut self, preserve: bool) -> Self {
-        self.preserve_offset = preserve;
-        self
-    }
-
-    /// Scroll offset as an `(x, y)` tuple.
-    pub fn offset_xy(mut self, offset: (impl NumberArg, impl NumberArg)) -> Self {
-        self.offset = Point::new(offset.0.into_f32(), offset.1.into_f32());
-        self
-    }
-
-    /// Append a child element.
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    /// Append several children in call order (arrays, `Vec`s, and lazy
-    /// iterators all work). Repeated calls append; existing single-child
-    /// calls remain valid.
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    /// Finish as an [`Element`].
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        Element {
-            kind: ElementKind::Scroll(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: None,
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings: Vec::new(),
-        }
-    }
-}
-
-/// Canvas builder: application custom drawing integrated with layout.
-/// The painter receives committed bounds and returns scene ops; it cannot
-/// reach back into the tree (no reentrancy by signature).
-pub struct Canvas {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    painter: Option<CanvasPaintCallback>,
-    scroll_stable: bool,
-    context_painter: Option<crate::tree::ContextCanvasPaintCallback>,
-    prepaint: Option<crate::tree::PrepaintCallback>,
-    observer: Option<crate::tree::ObserveCallback>,
-    children: Vec<Element>,
-}
-
-impl Canvas {
-    /// Start a canvas builder.
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            painter: None,
-            scroll_stable: false,
-            context_painter: None,
-            prepaint: None,
-            observer: None,
-            children: Vec::new(),
-        }
-    }
-
-    /// Alias for [`Canvas::builder`].
-    pub fn new() -> Self {
-        Self::builder()
-    }
-
-    layout_sugar!();
-
-    /// Positional painter: `Canvas(|bounds| vec![...])`.
-    pub fn arg(mut self, painter: impl Fn(Rect) -> Vec<DisplayItem> + 'static) -> Self {
-        self.context_painter = None;
-        self.painter = Some(std::boxed::Box::new(painter));
-        self
-    }
-
-    /// Register the painter (`None` at the tree = reserve layout, emit nothing).
-    pub fn on_paint(mut self, painter: impl Fn(Rect) -> Vec<DisplayItem> + 'static) -> Self {
-        self.context_painter = None;
-        self.painter = Some(std::boxed::Box::new(painter));
-        self
-    }
-
-    pub fn on_observe(
-        mut self,
-        callback: impl Fn(&crate::tree::UiTree, aqua_core::NodeId) + 'static,
-    ) -> Self {
-        self.observer = Some(std::boxed::Box::new(callback));
-        self
-    }
-
-    pub fn scroll_stable(mut self) -> Self {
-        self.scroll_stable = true;
-        self
-    }
-
-    pub fn on_paint_context(
-        mut self,
-        painter: impl Fn(crate::tree::CanvasPaintContext<'_>) -> Vec<DisplayItem> + 'static,
-    ) -> Self {
-        self.painter = None;
-        self.context_painter = Some(std::boxed::Box::new(painter));
-        self
-    }
-
-    pub fn on_prepaint(
-        mut self,
-        callback: impl Fn(&crate::tree::UiTree, aqua_core::NodeId) + 'static,
-    ) -> Self {
-        self.prepaint = Some(std::boxed::Box::new(callback));
-        self
-    }
-
-    /// Append a child element.
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    /// Append several children in call order (arrays, `Vec`s, and lazy
-    /// iterators all work). Repeated calls append; existing single-child
-    /// calls remain valid.
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    /// Finish as an [`Element`].
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let mut bindings = Vec::new();
-        if let Some(painter) = self.painter.take() {
-            bindings.push(match self.scroll_stable {
-                true => ElementBinding::ScrollStablePainter(painter),
-                false => ElementBinding::Painter(painter),
-            });
-        }
-        if let Some(painter) = self.context_painter.take() {
-            bindings.push(ElementBinding::ContextPainter(painter));
-        }
-        if let Some(prepaint) = self.prepaint.take() {
-            bindings.push(ElementBinding::Prepaint(prepaint));
-        }
-        if let Some(observer) = self.observer.take() {
-            bindings.push(ElementBinding::Observe(observer));
-        }
-        Element {
-            kind: ElementKind::Canvas(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: None,
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings,
-        }
-    }
-}
-
-/// Viewport3D builder: programmable GPU content under ordinary UI layout.
-/// Custom renderers plug in through the render extension contract (media3d
-/// owner); this builder only names the viewport and external layer.
-pub struct Viewport3D {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    viewport: Option<ViewportId>,
-    layer: Option<u64>,
-    children: Vec<Element>,
-}
-
-impl Viewport3D {
-    /// Start a viewport builder.
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            viewport: None,
-            layer: None,
-            children: Vec::new(),
-        }
-    }
-
-    /// Alias for [`Viewport3D::builder`].
-    pub fn new() -> Self {
-        Self::builder()
-    }
-
-    layout_sugar!();
-
-    pub fn pass(mut self, pass: aqua_core::shader::CustomPass) -> Self {
-        let canvas = Canvas::new()
-            .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0)))
-            .on_paint(move |bounds| vec![pass.draw(bounds)]);
-        self.children.insert(0, canvas.into());
-        self
-    }
-
-    /// Viewport identity.
-    pub fn viewport(mut self, viewport: ViewportId) -> Self {
-        self.viewport = Some(viewport);
-        self
-    }
-
-    /// External layer key (`None` = nothing to composite yet).
-    pub fn layer(mut self, layer: u64) -> Self {
-        self.layer = Some(layer);
-        self
-    }
-
-    /// Append a child element (UI overlays above the viewport).
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    /// Append several children in call order (arrays, `Vec`s, and lazy
-    /// iterators all work). Repeated calls append; existing single-child
-    /// calls remain valid.
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    /// Finish as an [`Element`].
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        Element {
-            kind: ElementKind::Viewport3D(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: None,
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings: Vec::new(),
-        }
-    }
-}
-
-/// Button builder: a [`Box`] plus activation behavior. There is no separate
-/// retained button primitive — changing visuals never drops activation,
-/// focus, or accessibility because those live in bindings, not in the kind.
-pub struct Button {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    shortcuts: Vec<Shortcut>,
-    on_activate: Option<ActionCallback>,
-    children: Vec<Element>,
-}
-
-impl Button {
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle {
-                min_width: Length::Px(24.0),
-                min_height: Length::Px(24.0),
-                height: Length::Px(32.0),
-                padding: aqua_core::Insets::hv(10.0, 0.0),
-                align: Align::Center.into(),
-                justify: Justify::Center.into(),
-                gap: 6.0,
-                ..LayoutStyle::default()
-            },
-            paint: Paint {
-                radius: 8.0,
-                ..Paint::default()
-            },
-            typo: TypoChain::default(),
-            shortcuts: Vec::new(),
-            on_activate: None,
-            children: Vec::new(),
-        }
-    }
-
-    /// Alias for [`Button::builder`].
-    pub fn new(label: impl TextSource) -> Self {
-        Self::builder().child(Text::new(label))
-    }
-
-    layout_sugar!();
-
-    pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
-        self.shortcuts.push(shortcut);
-        self
-    }
-
-    /// Activation handler. Runs on pointer activation and on keyboard
-    /// Enter/Space while focused. Must be fast and non-blocking; route tree
-    /// mutations back through the [`CommandSink`](crate::tree::CommandSink).
-    pub fn on_activate(mut self, handler: impl Fn() + 'static) -> Self {
-        self.on_activate = Some(std::boxed::Box::new(move |_| handler()));
-        self
-    }
-
-    /// Activation handler with event data (source node, kind).
-    pub fn on_activate_event(mut self, handler: impl Fn(ActionEvent) + 'static) -> Self {
-        self.on_activate = Some(std::boxed::Box::new(handler));
-        self
-    }
-
-    /// Append a child element (usually a label [`Text`]).
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    /// Append several children in call order (arrays, `Vec`s, and lazy
-    /// iterators all work). Repeated calls append; existing single-child
-    /// calls remain valid.
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    /// Finish as an [`Element`].
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let mut bindings = vec![ElementBinding::Focusable];
-        bindings.extend(self.shortcuts.drain(..).map(ElementBinding::Accelerator));
-        if let Some(on_activate) = self.on_activate.take() {
-            bindings.push(ElementBinding::OnAction {
-                kind: ActionKind::Activate,
-                callback: on_activate,
-            });
-        }
-        Element {
-            kind: ElementKind::Button(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: Some(Part::Button),
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings,
-        }
-    }
-}
-
-pub(crate) fn checkmark(bounds: Rect, color: Oklch) -> Vec<DisplayItem> {
-    let drawing = aqua_core::vector::Drawing {
-        view_box: Rect::from_edges(0.0, 0.0, 12.0, 12.0),
-        paths: vec![aqua_core::vector::PaintedPath::stroke(
-            vec![
-                aqua_core::vector::PathCommand::Move(Point::new(2.0, 6.5)),
-                aqua_core::vector::PathCommand::Line(Point::new(4.8, 9.2)),
-                aqua_core::vector::PathCommand::Line(Point::new(10.0, 3.0)),
-            ],
-            aqua_core::vector::Stroke {
-                brush: aqua_core::vector::Brush::Solid(color),
-                width: 2.0,
-                cap: aqua_core::vector::LineCap::Round,
-                join: aqua_core::vector::LineJoin::Round,
-                dash: Vec::new(),
-                dash_offset: 0.0,
-            },
-        )],
-    };
-    vec![DisplayItem::Vector {
-        bounds,
-        source: aqua_core::vector::VectorSource::Drawing(std::sync::Arc::new(drawing)),
-        opacity: 1.0,
-    }]
-}
-
-/// Checkbox builder: stateless control. `checked` is a *prop* reflecting app
-/// state; `on_toggle` notifies the host, which owns the state and re-syncs.
-/// No hidden retained value lives in the tree.
-pub struct Checkbox {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    label: String,
-    checked: bool,
-    on_toggle: Option<ActionCallback>,
-    children: Vec<Element>,
-}
-
-impl Checkbox {
-    /// Start a checkbox builder. The row gap defaults to 8px (set once
-    /// here, so an explicit `gap(0)` or style gap stays exactly as set).
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle {
-                min_width: Length::Px(24.0),
-                min_height: Length::Px(24.0),
-                align: Align::Center.into(),
-                gap: 8.0,
-                ..LayoutStyle::default()
-            },
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            label: String::new(),
-            checked: false,
-            on_toggle: None,
-            children: Vec::new(),
-        }
-    }
-
-    /// Start a checkbox builder with its label: `Checkbox::new("done")`.
-    pub fn new(label: impl Into<String>) -> Self {
-        Self::builder().arg(label)
-    }
-
-    layout_sugar!();
-
-    /// Positional label.
-    pub fn arg(mut self, label: impl Into<String>) -> Self {
-        self.label = label.into();
-        self
-    }
-
-    /// Label text.
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = label.into();
-        self
-    }
-
-    /// Checked state (app-owned; re-sync to update).
-    pub fn checked(mut self, checked: bool) -> Self {
-        self.checked = checked;
-        self
-    }
-
-    /// Toggle notification (host flips its state and re-syncs).
-    pub fn on_toggle(mut self, handler: impl Fn() + 'static) -> Self {
-        self.on_toggle = Some(std::boxed::Box::new(move |_| handler()));
-        self
-    }
-
-    /// Append a child element (after the indicator + label).
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    /// Append several children in call order (arrays, `Vec`s, and lazy
-    /// iterators all work). Repeated calls append; existing single-child
-    /// calls remain valid.
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    /// Finish as an [`Element`]. The indicator + label become synthetic
-    /// children (real nodes, no bindings needed); `on_toggle` binds to the
-    /// row's `Activate` action.
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let mut bindings = vec![
-            ElementBinding::Focusable,
-            ElementBinding::Checked(self.checked),
-        ];
-        if let Some(on_toggle) = self.on_toggle.take() {
-            bindings.push(ElementBinding::OnAction {
-                kind: ActionKind::Activate,
-                callback: on_toggle,
-            });
-        }
-        let mut indicator = Container::builder()
-            .width(16)
-            .height(16)
-            .radius(4)
-            .align(Align::Center)
-            .justify(Justify::Center)
-            .style(Style::new().flex_shrink(0.0));
-        if self.checked {
-            indicator = indicator.child(
-                Canvas::builder()
-                    .width(12)
-                    .height(12)
-                    .on_paint(|bounds| checkmark(bounds, ControlTheme::Dark.on_primary()))
-                    .build(),
-            );
-        }
-        let mut label = Text::new(self.label.clone());
-        if self.typo.wrap == Some(true) {
-            label = label.style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)));
-        }
-        let synth = vec![
-            indicator.build().part(Part::Check(self.checked)),
-            label.build(),
-        ];
-        Element {
-            kind: ElementKind::Checkbox(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: Some(Part::Label),
-            collection_semantics: None,
-            children,
-            synth,
-            bindings,
-        }
-    }
-}
-
-pub struct Slider {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    value: f64,
-    range: SliderRange,
-    on_change: Option<std::rc::Rc<dyn Fn(f64)>>,
-    children: Vec<Element>,
-}
-
-impl Slider {
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle {
-                width: Length::Px(160.0),
-                height: Length::Px(24.0),
-                align: Align::Center.into(),
-                padding: aqua_core::Insets::hv(6.0, 0.0),
-                ..LayoutStyle::default()
-            },
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            value: 0.0,
-            range: SliderRange::default(),
-            on_change: None,
-            children: Vec::new(),
-        }
-    }
-
-    pub fn new(value: impl NumberArg) -> Self {
-        Self::builder().arg(value)
-    }
-
-    layout_sugar!();
-
-    pub fn arg(mut self, value: impl NumberArg) -> Self {
-        self.value = value.into_f32() as f64;
-        self
-    }
-
-    pub fn value(mut self, value: impl NumberArg) -> Self {
-        self.value = value.into_f32() as f64;
-        self
-    }
-
-    pub fn range(mut self, min: f64, max: f64, step: f64) -> Self {
-        self.range = SliderRange::new(min, max, step);
-        self
-    }
-
-    pub fn on_change(mut self, on_change: impl Fn(f64) + 'static) -> Self {
-        self.on_change = Some(std::rc::Rc::new(on_change));
-        self
-    }
-
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let value = self.range.fraction(self.value);
-        let thumb = Container::new()
-            .width(12)
-            .height(12)
-            .radius(6)
-            .style(Style::new().absolute_at(None, Some(-4.0), Some(-6.0), None))
-            .build()
-            .part(Part::Thumb);
-        let fill = Container::new()
-            .width(Length::Pct(value * 100.0))
-            .height(4)
-            .radius(2)
-            .child(thumb)
-            .build()
-            .part(Part::Progress);
-        let track = Container::new()
-            .width(Length::Pct(100.0))
-            .height(4)
-            .radius(2)
-            .child(fill)
-            .build()
-            .part(Part::Track);
-        Element {
-            kind: ElementKind::Slider(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: Some(Part::Slider),
-            collection_semantics: None,
-            children,
-            synth: vec![track],
-            bindings: vec![ElementBinding::Focusable],
-        }
-    }
-}
-
-pub struct Dropdown {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    label: String,
-    options: Vec<SelectOption>,
-    selected: Option<usize>,
-    on_select: Option<std::rc::Rc<dyn Fn(usize)>>,
-    on_open: Option<ActionCallback>,
-    children: Vec<Element>,
-}
-
-impl Dropdown {
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle {
-                min_width: Length::Px(24.0),
-                min_height: Length::Px(24.0),
-                height: Length::Px(32.0),
-                align: Align::Center.into(),
-                padding: aqua_core::Insets::hv(10.0, 0.0),
-                gap: 6.0,
-                ..LayoutStyle::default()
-            },
-            paint: Paint {
-                radius: 8.0,
-                ..Paint::default()
-            },
-            typo: TypoChain::default(),
-            label: String::new(),
-            options: Vec::new(),
-            selected: None,
-            on_select: None,
-            on_open: None,
-            children: Vec::new(),
-        }
-    }
-
-    pub fn new(label: impl Into<String>) -> Self {
-        Self::builder().arg(label)
-    }
-
-    layout_sugar!();
-
-    pub fn arg(mut self, label: impl Into<String>) -> Self {
-        self.label = label.into();
-        self
-    }
-
-    pub fn label(mut self, label: impl Into<String>) -> Self {
-        self.label = label.into();
-        self
-    }
-
-    pub fn options(mut self, options: Vec<SelectOption>) -> Self {
-        self.options = options;
-        self
-    }
-
-    pub fn selected(mut self, selected: usize) -> Self {
-        self.selected = Some(selected);
-        self
-    }
-
-    pub fn on_select(mut self, on_select: impl Fn(usize) + 'static) -> Self {
-        self.on_select = Some(std::rc::Rc::new(on_select));
-        self
-    }
-
-    pub fn on_open(mut self, handler: impl Fn() + 'static) -> Self {
-        self.on_open = Some(std::boxed::Box::new(move |_| handler()));
-        self
-    }
-
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let mut bindings = vec![ElementBinding::Focusable];
-        if let Some(on_open) = self.on_open.take() {
-            bindings.push(ElementBinding::OnAction {
-                kind: ActionKind::Activate,
-                callback: on_open,
-            });
-        }
-        let mut synth = Vec::new();
-        if let Some(option) = self.selected.and_then(|index| self.options.get(index)) {
-            self.label.clone_from(&option.label);
-        }
-        if !self.label.is_empty() || !self.options.is_empty() {
-            synth.push(Text::builder().arg(self.label.clone()).build());
-        }
-        Element {
-            kind: ElementKind::Dropdown(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: Some(Part::Field),
-            collection_semantics: None,
-            children,
-            synth,
-            bindings,
-        }
-    }
-}
-
-pub struct Tabs {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    tabs: Vec<String>,
-    tab_style: std::boxed::Box<Style>,
-    selected_tab_style: std::boxed::Box<Style>,
-    selected: usize,
-    on_select: Option<std::rc::Rc<dyn Fn(usize)>>,
-    children: Vec<Element>,
-}
-
-impl Tabs {
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle {
-                height: Length::Px(32.0),
-                padding: aqua_core::Insets::uniform(3.0),
-                ..LayoutStyle::default()
-            },
-            paint: Paint {
-                radius: 8.0,
-                ..Paint::default()
-            },
-            typo: TypoChain::default(),
-            tabs: Vec::new(),
-            tab_style: std::boxed::Box::new(Style::new()),
-            selected_tab_style: std::boxed::Box::new(Style::new()),
-            selected: 0,
-            on_select: None,
-            children: Vec::new(),
-        }
-    }
-
-    pub fn new() -> Self {
-        Self::builder()
-    }
-
-    layout_sugar!();
-
-    pub fn tab_style(mut self, style: Style) -> Self {
-        self.tab_style = std::boxed::Box::new(style);
-        self
-    }
-
-    pub fn selected_tab_style(mut self, style: Style) -> Self {
-        self.selected_tab_style = std::boxed::Box::new(style);
-        self
-    }
-
-    pub fn tabs(mut self, tabs: Vec<String>) -> Self {
-        self.tabs = tabs;
-        self
-    }
-
-    pub fn selected(mut self, selected: usize) -> Self {
-        self.selected = selected;
-        self
-    }
-
-    pub fn on_select(mut self, handler: impl Fn(usize) + 'static) -> Self {
-        self.on_select = Some(std::rc::Rc::new(handler));
-        self
-    }
-
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let mut synth = Vec::new();
-        for (i, label) in self.tabs.iter().enumerate() {
-            let mut tab = Button::builder()
-                .height(26)
-                .radius(6)
-                .style(
-                    Style::new()
-                        .flex_grow(1.0)
-                        .padding_insets(aqua_core::Insets::hv(6.0, 0.0)),
-                )
-                .style(self.tab_style.as_ref().clone());
-            if i == self.selected {
-                tab = tab.style(self.selected_tab_style.as_ref().clone());
-            }
-            if let Some(on_select) = &self.on_select {
-                let notify = std::rc::Rc::clone(on_select);
-                tab = tab.on_activate(move || notify(i));
-            }
-            synth.push(
-                tab.child(Text::builder().arg(label.clone()).build())
-                    .build()
-                    .part(Part::Tab(i == self.selected)),
-            );
-        }
-        Element {
-            kind: ElementKind::Tabs(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: Some(Part::Tabs),
-            collection_semantics: None,
-            children,
-            synth,
-            bindings: Vec::new(),
-        }
-    }
-}
-
-pub struct Dynamic {
-    style: LayoutStyle,
-    paint: Paint,
-    typo: TypoChain,
-    source: Option<ReadSignal<String>>,
-    children: Vec<Element>,
-}
-
-impl Dynamic {
-    pub fn builder() -> Self {
-        Self {
-            style: LayoutStyle::default(),
-            paint: Paint::default(),
-            typo: TypoChain::default(),
-            source: None,
-            children: Vec::new(),
-        }
-    }
-
-    pub fn new(source: ReadSignal<String>) -> Self {
-        Self::builder().value(source)
-    }
-
-    layout_sugar!();
-
-    pub fn value(mut self, source: ReadSignal<String>) -> Self {
-        self.source = Some(source);
-        self
-    }
-
-    pub fn font_size(mut self, size: impl NumberArg) -> Self {
-        self.typo.font_size = Some(size.into_f32());
-        self
-    }
-
-    pub fn text_color(mut self, color: Oklch) -> Self {
-        self.typo.color = Some(color);
-        self
-    }
-
-    pub fn text_wrap(mut self, wrap: bool) -> Self {
-        self.typo.wrap = Some(wrap);
-        self
-    }
-
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    pub fn build(mut self) -> Element {
-        let children = std::mem::take(&mut self.children);
-        let mut bindings = Vec::new();
-        if let Some(source) = &self.source {
-            bindings.push(ElementBinding::SubscribeText(*source));
-        }
-        Element {
-            kind: ElementKind::Dynamic(std::boxed::Box::new(self)),
-            key: None,
-            role: None,
-            part: None,
-            collection_semantics: None,
-            children,
-            synth: Vec::new(),
-            bindings,
-        }
-    }
-}
-
-pub struct Fragment {
-    children: Vec<Element>,
-}
-
-impl Fragment {
-    pub fn builder() -> Self {
-        Self {
-            children: Vec::new(),
-        }
-    }
-
-    pub fn new() -> Self {
-        Self::builder()
-    }
-
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
-    pub fn from_nodes<I, E>(iter: I) -> Fragment
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        Fragment {
-            children: iter.into_iter().map(Into::into).collect(),
-        }
-    }
-
-    pub fn build(self) -> Element {
-        Element {
-            kind: ElementKind::Fragment,
-            key: None,
-            role: None,
-            part: None,
-            collection_semantics: None,
-            children: self.children,
-            synth: Vec::new(),
-            bindings: Vec::new(),
-        }
-    }
-}
-
-impl From<Fragment> for Element {
-    fn from(f: Fragment) -> Self {
-        f.build()
-    }
-}
-
-macro_rules! impl_into_element {
-    ($($ty:ty),+ $(,)?) => {
-        $(
-            impl From<$ty> for Element {
-                fn from(builder: $ty) -> Self {
-                    builder.build()
-                }
-            }
-        )+
-    };
-}
-
-impl_into_element!(
-    Container, Text, Button, Scroll, Canvas, Viewport3D, Checkbox, Slider, Dropdown, Tabs, Dynamic,
-    Media,
-);
-
-macro_rules! stylable {
-    ($t:ty) => {
-        impl Stylable for $t {
-            #[inline]
-            fn style_parts(&mut self) -> (&mut LayoutStyle, &mut Paint, &mut TypoChain) {
-                (&mut self.style, &mut self.paint, &mut self.typo)
-            }
-        }
-    };
-}
-
-stylable!(Container);
-stylable!(Media);
-stylable!(Scroll);
-stylable!(Canvas);
-stylable!(Viewport3D);
-stylable!(Button);
-stylable!(Checkbox);
-stylable!(Slider);
-stylable!(Dropdown);
-stylable!(Tabs);
-stylable!(Dynamic);
-
-impl Stylable for Text {
-    fn style_parts(&mut self) -> (&mut LayoutStyle, &mut Paint, &mut TypoChain) {
-        (&mut self.style, &mut self.paint, &mut self.typo)
-    }
-
-    fn post_style(&mut self, style: &Style) {
-        if let Some(v) = style.font_size_opt() {
-            self.font_size = v;
-        }
-        if let Some(v) = style.text_color_opt() {
-            self.color = v;
-        }
-        if let Some(v) = style.text_wrap_opt() {
-            self.wrap = v;
-        }
-    }
-}
-
-macro_rules! default_via_builder {
-    ($t:ty) => {
-        impl Default for $t {
-            fn default() -> Self {
-                Self::builder()
-            }
-        }
-    };
-}
-
-default_via_builder!(Container);
-default_via_builder!(Scroll);
-default_via_builder!(Canvas);
-default_via_builder!(Viewport3D);
-default_via_builder!(Button);
-default_via_builder!(Tabs);
-default_via_builder!(Fragment);
+use crate::tree::{hash_key, NodeKind, NodeSpec, TextBacking, UiTree};
+use boxes::BoxProperties;
+use lower::check_paint;
 
 pub struct Element {
+    pub(crate) origin: Origin,
     pub(crate) part: Option<Part>,
     kind: ElementKind,
     key: Option<Key>,
@@ -2369,28 +59,33 @@ pub struct Element {
     bindings: Vec<ElementBinding>,
 }
 
+pub(crate) fn stamp_origin(elements: &mut [Element], origin: Origin) {
+    if origin.at().is_none() {
+        return;
+    }
+    for element in elements {
+        element.origin = origin;
+        stamp_origin(&mut element.synth, origin);
+        stamp_origin(&mut element.children, origin);
+    }
+}
+
 impl Element {
-    pub fn select_option(self) -> Self {
-        self.part(Part::Option).role(Role::Option)
+    pub(crate) fn declared_at(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
     }
 
-    pub(crate) fn typography_in(&self, parent: &TypoChain, local: &TypoChain) -> TypoChain {
-        let mut typography = parent.child(local);
-        if typography.text_style.is_none()
-            && matches!(
-                self.part,
-                Some(Part::Button | Part::Tab(_) | Part::Label | Part::Header)
-            )
-        {
-            typography.text_style = Some(TextStyle {
-                weight: aqua_text::FontWeight::MEDIUM,
-                ..Default::default()
-            });
+    #[must_use]
+    pub fn generated_for(mut self, tree: &UiTree, owner: NodeId) -> Self {
+        if let Some(owner) = tree.get(owner) {
+            stamp_origin(std::slice::from_mut(&mut self), owner.origin);
         }
-        if self.part == Some(Part::Tooltip) {
-            typography.font_size.get_or_insert(12.0);
-        }
-        typography
+        self
+    }
+
+    pub fn select_option(self) -> Self {
+        self.part(Part::Option).role(Role::Option)
     }
 
     pub(crate) fn part(mut self, part: Part) -> Self {
@@ -2403,10 +98,9 @@ impl Element {
         let tooltip = kind == OverlayKind::Tooltip;
         if self.part.is_none() && Part::Popup.skin(&self.base_paint()).fill {
             self.part = Some(if tooltip { Part::Tooltip } else { Part::Popup });
-            if self
-                .style_opt()
-                .is_some_and(|style| style.padding == aqua_core::Insets::default())
-            {
+            if self.style_opt().is_some_and(|style| {
+                style.padding == crate::style::Edges::<crate::style::Spacing>::ZERO
+            }) {
                 self = self.style(Style::new().padding_insets(if tooltip {
                     aqua_core::Insets::hv(12.0, 6.0)
                 } else {
@@ -2417,31 +111,10 @@ impl Element {
                     })
                 }));
             }
-            if self.resolved_paint().radius == 0.0 {
+            if self.resolved_paint().radius == crate::style::Radius::ZERO {
                 self = self.style(Style::new().radius(Length::Px(if tooltip { 6.0 } else { 8.0 })));
             }
         }
-        self
-    }
-
-    pub fn layout_boundary(self, size: aqua_core::Size) -> Self {
-        self.install(crate::program::LayoutBoundary(size))
-    }
-
-    pub fn bind<T: Clone + 'static, P: crate::program::Property<T>>(
-        mut self,
-        property: P,
-        source: ReadSignal<T>,
-    ) -> Self {
-        self.bindings.push(ElementBinding::Install(std::rc::Rc::new(
-            crate::program::Binding::new(source, property),
-        )));
-        self
-    }
-
-    pub(crate) fn install(mut self, binding: impl crate::program::MountBinding + 'static) -> Self {
-        self.bindings
-            .push(ElementBinding::Install(std::rc::Rc::new(binding)));
         self
     }
 
@@ -2452,8 +125,13 @@ impl Element {
     }
 
     /// Convenience: a fragment from parts (hosts driving `sync_children`).
+    #[track_caller]
     pub fn fragment(children: Vec<Element>) -> Self {
-        Fragment { children }.build()
+        Fragment {
+            origin: Origin::here(),
+            children,
+        }
+        .build()
     }
 
     /// Wrap a collection descriptor as an element. Lowers into ordinary
@@ -2462,6 +140,7 @@ impl Element {
     /// window in sync on every `compute_layout`.
     pub fn collection(desc: CollectionDescriptor) -> Self {
         Element {
+            origin: desc.origin,
             kind: ElementKind::Collection(std::boxed::Box::new(desc)),
             key: None,
             role: None,
@@ -2471,253 +150,6 @@ impl Element {
             synth: Vec::new(),
             bindings: Vec::new(),
         }
-    }
-
-    pub fn popup(
-        mut self,
-        options: crate::popup::PopupOptions,
-        content: impl Fn() -> Element + 'static,
-    ) -> Self {
-        self.bindings.push(ElementBinding::Popup {
-            options,
-            content: std::rc::Rc::new(content),
-        });
-        self
-    }
-
-    pub fn popup_reactive<D: aqua_reactive::DepTuple>(
-        self,
-        mut options: crate::popup::PopupOptions,
-        deps: D,
-        render: impl Fn(D::Values) -> Element + 'static,
-    ) -> Self {
-        let reactive = crate::popup::ReactivePopup::new(deps, render);
-        options.reactive = Some(reactive.clone());
-        self.popup(options, move || reactive.initial())
-    }
-
-    pub fn context_menu(mut self, content: impl Fn() -> Element + 'static) -> Self {
-        self.bindings
-            .push(ElementBinding::ContextMenu(std::rc::Rc::new(content)));
-        self
-    }
-
-    pub fn tooltip(self, delay: f64, content: impl Fn() -> Element + 'static) -> Self {
-        self.tooltip_with(delay, crate::motion::Presence::new(), content)
-    }
-
-    pub fn tooltip_with(
-        mut self,
-        delay: f64,
-        presence: crate::motion::Presence,
-        content: impl Fn() -> Element + 'static,
-    ) -> Self {
-        self.bindings
-            .push(ElementBinding::Tooltip(crate::popup::Tooltip {
-                delay,
-                content: std::rc::Rc::new(content),
-                pointer_anchored: false,
-                presence,
-            }));
-        self
-    }
-
-    pub fn pointer_tooltip(mut self, content: impl Fn() -> Element + 'static) -> Self {
-        self.bindings
-            .push(ElementBinding::Tooltip(crate::popup::Tooltip {
-                delay: 0.5,
-                content: std::rc::Rc::new(content),
-                pointer_anchored: true,
-                presence: crate::motion::Presence::new(),
-            }));
-        self
-    }
-
-    pub fn disabled(mut self, disabled: bool) -> Self {
-        self.bindings.push(ElementBinding::Disabled(disabled));
-        self
-    }
-
-    pub fn focusable(mut self, focusable: bool) -> Self {
-        self.bindings.push(ElementBinding::Focusability(focusable));
-        self
-    }
-
-    pub fn tab_index(mut self, tab_index: i32) -> Self {
-        self.bindings.push(ElementBinding::TabIndex(tab_index));
-        self
-    }
-
-    pub fn aria_label(mut self, label: impl Into<String>) -> Self {
-        self.bindings.push(ElementBinding::Label(label.into()));
-        self
-    }
-
-    pub fn aria_description(mut self, description: impl Into<String>) -> Self {
-        self.bindings
-            .push(ElementBinding::Description(description.into()));
-        self
-    }
-
-    pub fn debug_selector(mut self, selector: impl Into<String>) -> Self {
-        self.bindings
-            .push(ElementBinding::DebugSelector(selector.into()));
-        self
-    }
-
-    pub fn exclude_from_hit_testing(mut self) -> Self {
-        self.bindings.push(ElementBinding::ExcludeHitTest);
-        self
-    }
-
-    pub fn aria_level(mut self, level: usize) -> Self {
-        self.bindings.push(ElementBinding::Level(level));
-        self
-    }
-
-    pub fn aria_hidden(mut self) -> Self {
-        self.bindings.push(ElementBinding::AccessHidden);
-        self
-    }
-
-    pub fn aria_live(mut self, live: aqua_core::LiveRegion) -> Self {
-        self.bindings.push(ElementBinding::Live(live));
-        self
-    }
-
-    pub fn aria_busy(mut self, busy: bool) -> Self {
-        self.bindings.push(ElementBinding::Busy(busy));
-        self
-    }
-
-    pub fn aria_language(mut self, language: impl Into<String>) -> Self {
-        self.bindings
-            .push(ElementBinding::Language(language.into()));
-        self
-    }
-
-    pub fn aria_range(mut self, range: aqua_core::NumericRangeSemantics) -> Self {
-        self.bindings.push(ElementBinding::NumericRange(range));
-        self
-    }
-
-    pub fn aria_active_descendant(mut self) -> Self {
-        self.bindings.push(ElementBinding::ActiveDescendant);
-        self
-    }
-
-    pub fn modal_scope(mut self) -> Self {
-        self.bindings.push(ElementBinding::ModalScope);
-        self
-    }
-
-    pub fn on_accessibility_request(
-        mut self,
-        handler: impl Fn(crate::tree::AccessibilityRequest) + 'static,
-    ) -> Self {
-        self.bindings.push(ElementBinding::OnAction {
-            kind: ActionKind::AccessibilityRequest,
-            callback: std::boxed::Box::new(move |event| {
-                if let Some(request) = event.request {
-                    handler(request);
-                }
-            }),
-        });
-        self
-    }
-
-    pub fn on_accessibility_activate(mut self, handler: impl Fn() + 'static) -> Self {
-        self.bindings.push(ElementBinding::OnAction {
-            kind: ActionKind::AccessibilityActivate,
-            callback: std::boxed::Box::new(move |_| handler()),
-        });
-        self
-    }
-
-    pub fn aria_selected(mut self, selected: bool) -> Self {
-        self.bindings.push(ElementBinding::Selected(selected));
-        self
-    }
-
-    pub fn aria_checked(mut self, checked: bool) -> Self {
-        self.bindings.push(ElementBinding::Checked(checked));
-        self
-    }
-
-    pub fn aria_value(mut self, value: impl Into<String>) -> Self {
-        self.bindings
-            .push(ElementBinding::ValueText(Some(value.into())));
-        self
-    }
-
-    pub fn on_input(
-        mut self,
-        kind: InputKind,
-        phase: EventPhase,
-        handler: impl Fn(&RoutedEvent) -> InputResponse + 'static,
-    ) -> Self {
-        self.bindings.push(ElementBinding::OnInput {
-            kind,
-            phase,
-            callback: std::rc::Rc::new(handler),
-        });
-        self
-    }
-
-    pub fn on_hover_change(mut self, handler: impl Fn(bool) + 'static) -> Self {
-        let handler = std::rc::Rc::new(handler);
-        let enter = std::rc::Rc::clone(&handler);
-        self.bindings.push(ElementBinding::OnInput {
-            kind: InputKind::PointerEnter,
-            phase: EventPhase::Bubble,
-            callback: std::rc::Rc::new(move |_| {
-                enter(true);
-                InputResponse::default()
-            }),
-        });
-        self.bindings.push(ElementBinding::OnInput {
-            kind: InputKind::PointerLeave,
-            phase: EventPhase::Bubble,
-            callback: std::rc::Rc::new(move |_| {
-                handler(false);
-                InputResponse::default()
-            }),
-        });
-        self
-    }
-
-    pub fn on_focus_change(mut self, handler: impl Fn(bool) + 'static) -> Self {
-        self.bindings.push(ElementBinding::OnAction {
-            kind: ActionKind::FocusChanged,
-            callback: std::boxed::Box::new(move |event| {
-                if let Some(focused) = event.focused {
-                    handler(focused);
-                }
-            }),
-        });
-        self
-    }
-
-    pub fn hover_signal(self, signal: WriteSignal<bool>) -> Self {
-        self.on_hover_change(move |hovered| {
-            let _ = signal.try_set(hovered);
-        })
-    }
-
-    pub fn focus_signal(self, signal: WriteSignal<bool>) -> Self {
-        self.on_focus_change(move |focused| {
-            let _ = signal.try_set(focused);
-        })
-    }
-
-    pub fn cursor(mut self, cursor: aqua_core::CursorIcon) -> Self {
-        self.bindings.push(ElementBinding::Cursor(cursor));
-        self
-    }
-
-    pub fn shortcut(mut self, shortcut: Shortcut) -> Self {
-        self.bindings.push(ElementBinding::Shortcut(shortcut));
-        self
     }
 
     /// Set explicit accessibility semantics for the mounted node (applied at
@@ -2789,27 +221,6 @@ impl Element {
         }
     }
 
-    /// Append a child to a built element. Collection containers are
-    /// window-managed: attaching children to one is a lowering error, never
-    /// a silent drop (see [`LowerError::CollectionChildren`]).
-    pub fn child(mut self, child: impl Into<Element>) -> Self {
-        self.children.push(child.into());
-        self
-    }
-
-    /// Append several children to a built element, in call order (arrays,
-    /// `Vec`s, and lazy iterators all work). Repeated calls append.
-    pub fn children<I, E>(mut self, children: I) -> Self
-    where
-        I: IntoIterator<Item = E>,
-        E: Into<Element>,
-    {
-        for c in children {
-            self.children.push(c.into());
-        }
-        self
-    }
-
     /// Apply a single style to a built element: same ordered-merge semantics
     /// as the builders. Fragments own no node, so the style applies to every
     /// descendant instead (never silently stored on the fragment itself).
@@ -2853,64 +264,6 @@ impl Element {
         }
     }
 
-    /// This element's own explicit typography overrides (`None`-equivalent
-    /// empty for fragments, which carry no props of their own).
-    pub(crate) fn typo_chain(&self) -> TypoChain {
-        match &self.kind {
-            ElementKind::Box(b) => b.typo.as_deref().cloned().unwrap_or_default(),
-            ElementKind::Text(t) => t.typo.clone(),
-            ElementKind::Media(m) => m.typo.clone(),
-            ElementKind::Scroll(s) => s.typo.clone(),
-            ElementKind::Canvas(c) => c.typo.clone(),
-            ElementKind::Viewport3D(v) => v.typo.clone(),
-            ElementKind::Button(b) => b.typo.clone(),
-            ElementKind::Checkbox(c) => c.typo.clone(),
-            ElementKind::Slider(s) => s.typo.clone(),
-            ElementKind::Dropdown(d) => d.typo.clone(),
-            ElementKind::Tabs(t) => t.typo.clone(),
-            ElementKind::Dynamic(d) => d.typo.clone(),
-            ElementKind::Collection(d) => {
-                let mut typo = TypoChain::default();
-                for style in &d.styles {
-                    if let Some(value) = style.text_style_opt() {
-                        if let Some([h, s, l, a]) = value.hsla_color {
-                            typo.hsla_color = Some(Some(aqua_core::Hsla { h, s, l, a }));
-                        }
-                        if let Some([hue_degrees, saturation, lightness, alpha]) = value.hsl_color {
-                            typo.hsl_color = Some(Some(aqua_core::HslTextColor {
-                                hue_degrees,
-                                saturation,
-                                lightness,
-                                alpha,
-                            }));
-                            typo.hsla_color = Some(None);
-                        } else if value.hsla_color.is_some() {
-                            typo.hsl_color = Some(None);
-                        }
-                        typo.text_style = Some(value.clone());
-                    }
-                    if let Some(v) = style.font_size_opt() {
-                        typo.font_size = Some(v);
-                    }
-                    if let Some(v) = style.text_color_opt() {
-                        typo.color = Some(v);
-                    }
-                    if let Some(v) = style.hsla_text_color_opt() {
-                        typo.hsla_color = Some(v);
-                    }
-                    if let Some(v) = style.hsl_text_color_opt() {
-                        typo.hsl_color = Some(v);
-                    }
-                    if let Some(v) = style.text_wrap_opt() {
-                        typo.wrap = Some(v);
-                    }
-                }
-                typo
-            }
-            ElementKind::Fragment => TypoChain::default(),
-        }
-    }
-
     /// This element's resolved paint (every builder carries a real one).
     pub(crate) fn resolved_paint(&self) -> Paint {
         let mut paint = self.base_paint();
@@ -2940,6 +293,10 @@ impl Element {
         }
     }
 
+    pub(crate) fn key(&self) -> Option<&Key> {
+        self.key.as_ref()
+    }
+
     pub(crate) fn key_hash(&self) -> Option<crate::tree::KeyHash> {
         self.key.clone().map(hash_key)
     }
@@ -2947,61 +304,6 @@ impl Element {
     /// Whether this element is a structural fragment (no node of its own).
     pub(crate) fn is_fragment(&self) -> bool {
         matches!(self.kind, ElementKind::Fragment)
-    }
-
-    /// Splice this element into a flat list, expanding fragments
-    /// structurally (synthetic children first, matching [`Element`] order).
-    /// A keyed fragment collapses onto its single child; any other keyed
-    /// fragment is an error (the key would silently vanish). Bindings on a
-    /// bare fragment have no node to attach to and are a bug — debug-asserted.
-    pub(crate) fn splice_into(self, out: &mut Vec<Element>) -> Result<(), LowerError> {
-        if !self.is_fragment() {
-            out.push(self);
-            return Ok(());
-        }
-        let Element {
-            key,
-            role,
-            collection_semantics,
-            mut synth,
-            mut children,
-            bindings,
-            ..
-        } = self;
-        debug_assert!(
-            bindings.is_empty(),
-            "fragment carrying bindings has no node to attach them to"
-        );
-        let mut flat = Vec::new();
-        flat.append(&mut synth);
-        flat.append(&mut children);
-        // Roles/coordinates set on a fragment propagate to children that
-        // lack one (covers children appended after the `.role()` call).
-        // Eager propagation in `Element::role` already handled earlier ones.
-        for c in flat.iter_mut() {
-            if c.role.is_none() {
-                c.role = role;
-            }
-            if c.collection_semantics.is_none() {
-                c.collection_semantics = collection_semantics.clone();
-            }
-        }
-        if key.is_some() {
-            if flat.len() != 1 {
-                return Err(LowerError::KeyedFragment {
-                    children: flat.len(),
-                });
-            }
-            let mut only = flat.pop().unwrap();
-            if only.key.is_none() {
-                only.key = key;
-            }
-            return only.splice_into(out);
-        }
-        for c in flat {
-            c.splice_into(out)?;
-        }
-        Ok(())
     }
 
     /// Lowered-kind discriminant: composite builders map to their retained
@@ -3057,11 +359,6 @@ impl Element {
         }
     }
 
-    /// Accessor for the binding walk (bindings are taken exactly once).
-    pub(crate) fn bindings_mut(&mut self) -> &mut Vec<ElementBinding> {
-        &mut self.bindings
-    }
-
     pub(crate) fn layout_identity(&self) -> Option<std::rc::Rc<LayoutStyle>> {
         match &self.kind {
             ElementKind::Box(properties) => Some(std::rc::Rc::clone(&properties.style)),
@@ -3107,31 +404,11 @@ impl Element {
         let ElementKind::Box(properties) = &self.kind else {
             unreachable!()
         };
-        tree.refresh_plain_box(id, properties.paint.fill(), &properties.style);
+        tree.refresh_plain_box(id, properties.paint.fill(), &properties.style, self.origin);
+        tree.count_work(|work| work.elements_built += 1);
         for (index, child) in self.children.iter().enumerate() {
             let child_id = tree.get(id).unwrap().children[index];
             child.refresh_plain_boxes(tree, child_id);
-        }
-    }
-
-    /// Mutable flattened children (synthetic first, then explicit, splicing
-    /// nested fragments). Mirrors [`Element::flat_children`] exactly —
-    /// lowering and binding walks must agree.
-    pub(crate) fn flat_children_mut(&mut self) -> Vec<&mut Element> {
-        let mut out = Vec::new();
-        Self::push_flat_mut(&mut self.synth, &mut out);
-        Self::push_flat_mut(&mut self.children, &mut out);
-        out
-    }
-
-    fn push_flat_mut<'a>(list: &'a mut [Element], out: &mut Vec<&'a mut Element>) {
-        for el in list.iter_mut() {
-            if el.is_fragment() {
-                Self::push_flat_mut(&mut el.synth, out);
-                Self::push_flat_mut(&mut el.children, out);
-            } else {
-                out.push(el);
-            }
         }
     }
 
@@ -3165,6 +442,7 @@ impl Element {
             }
         }
         let rec_style = rec.style.clone();
+        let before = tree.content_version();
         if let Some(style) = self.style_opt()
             && rec.style != *style
         {
@@ -3258,16 +536,18 @@ impl Element {
                 if !self.children.is_empty() || !self.synth.is_empty() {
                     return Err(LowerError::CollectionChildren);
                 }
-                let (layout, paint) = crate::collection_runtime::container_style(d);
+                let (layout, paint) = crate::collection_runtime::shell_style(d);
                 check_paint(&paint)?;
                 if rec_style != layout {
                     tree.set_style(id, layout);
                 }
                 tree.set_paint(id, paint);
+                tree.finish_refresh(id, self.origin, before);
                 return Ok(true);
             }
             ElementKind::Fragment => {}
         }
+        tree.finish_refresh(id, self.origin, before);
         let child_specs = match children {
             Some(specs) => specs,
             None => {
@@ -3283,92 +563,6 @@ impl Element {
         Ok(true)
     }
 
-    /// Rebuild a text node's backing store in place for a static<->editable
-    /// mode change. The node id survives; committed text and caret carry over
-    /// (collapsed to the caret for labels); undo history resets with the new
-    /// backing — a genuine mode change, never a silent morph. Cosmetic props
-    /// are applied by the caller afterwards; the measure leaf re-syncs here
-    /// because display metrics may change with the backing.
-    fn switch_text_backing(tree: &mut UiTree, id: NodeId, t: &Text) -> bool {
-        let (text, caret) = match tree.get(id) {
-            Some(rec) => match &rec.kind {
-                NodeKind::Text(tc) => (tc.text().to_string(), tc.caret()),
-                _ => return false,
-            },
-            None => return false,
-        };
-        let mut fresh = if t.editable {
-            TextContent::editable(text, t.multiline)
-        } else {
-            TextContent::label(text)
-        };
-        // Carry the caret across the backing switch (clamped to grapheme
-        // boundaries by the editor/selection constructors).
-        let end = fresh.text().len();
-        match &mut fresh.backing {
-            TextBacking::Editable(ed) => {
-                ed.set_caret(caret.unwrap_or(end));
-            }
-            TextBacking::Static(_) => {
-                fresh.selection = Some(Selection::caret_at(caret.unwrap_or(0)));
-            }
-        }
-        match tree.get_mut(id) {
-            Some(rec) => match &mut rec.kind {
-                NodeKind::Text(cur) => **cur = fresh,
-                _ => return false,
-            },
-            None => return false,
-        }
-        tree.sync_text_leaf(id);
-        true
-    }
-
-    fn refresh_text(
-        tree: &mut UiTree,
-        id: NodeId,
-        initial: &str,
-        t: &Text,
-        preserve_editing: bool,
-        eff: &Typography,
-    ) {
-        if let Some(rec) = tree.get_mut(id)
-            && let NodeKind::Text(ref mut tc) = rec.kind
-        {
-            tc.text_style = eff.text_style.clone();
-            tc.spans = t.spans.clone();
-            tc.inline_glyphs = t.inline_glyphs.clone();
-            tc.inline_paints = t.inline_paints.clone();
-            tc.text_opacity = t.text_opacity.clone();
-            tc.selection_source = t.selection_source.clone();
-            tc.interaction_ranges = t.interaction_ranges.clone();
-            tc.selection_auto_scroll = t.selection_auto_scroll;
-            tc.text_appearance = t.text_appearance;
-            tc.hsl_text_appearance = t.hsl_text_appearance;
-            tc.external_text_input = t.external_text_input;
-            tc.native_text_model = t.native_text_model.clone();
-            tc.viewport_scroll_max = t.viewport_scroll_max;
-            tc.font_size = eff.font_size;
-            tc.color = eff.color;
-            tc.selectable = t.selectable;
-            tc.wrap = eff.wrap || t.multiline;
-            tc.password = t.password;
-            tc.purpose = t.purpose;
-            tc.placeholder = t.placeholder.clone();
-            tc.overflow = t.overflow;
-            tc.placeholder_color = t.placeholder_color;
-            tc.hsla_placeholder_color = t.hsla_placeholder_color;
-            tc.hsl_placeholder_color = t.hsl_placeholder_color;
-        }
-        // `set_text` no-ops on equality and preserves editor state; in-flight
-        // edits already committed through `TextChanged` before any re-sync.
-        // Skipped for uncontrolled editors: their content is local state.
-        if !preserve_editing {
-            tree.set_text(id, initial);
-        }
-        tree.sync_text_leaf_if_changed(id);
-    }
-
     fn tree_discriminant(kind: &NodeKind) -> u8 {
         match kind {
             NodeKind::Box(_) => 0,
@@ -3377,27 +571,6 @@ impl Element {
             NodeKind::Scroll(_) => 3,
             NodeKind::Canvas(_) => 4,
             NodeKind::Viewport3D(_) => 5,
-        }
-    }
-
-    /// Flattened children in paint order: synthetic children first, then
-    /// explicit ones, splicing nested fragments. Lowering and the binding
-    /// walk share this so node/element correspondence always agrees.
-    fn flat_children(&self) -> Vec<&Element> {
-        let mut out = Vec::new();
-        Self::push_flat(&self.synth, &mut out);
-        Self::push_flat(&self.children, &mut out);
-        out
-    }
-
-    fn push_flat<'a>(list: &'a [Element], out: &mut Vec<&'a Element>) {
-        for el in list {
-            if matches!(el.kind, ElementKind::Fragment) {
-                Self::push_flat(&el.synth, out);
-                Self::push_flat(&el.children, out);
-            } else {
-                out.push(el);
-            }
         }
     }
 }
@@ -3456,450 +629,6 @@ impl ElementKind {
     }
 }
 
-pub(crate) fn splice_top_level(elements: Vec<Element>) -> Result<Vec<Element>, LowerError> {
-    let mut out = Vec::new();
-    for el in elements {
-        el.splice_into(&mut out)?;
-    }
-    Ok(out)
-}
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LowerError {
-    InvalidBinding(&'static str),
-    InvalidTransform,
-    InvalidContentBlur,
-    InvalidTextColorMap,
-    InvalidTextOpacity,
-    InvalidMediaSource,
-    InvalidFocusRing,
-    KeyedFragment { children: usize },
-    DynamicWithoutSource,
-    NonUniformCorners,
-    CollectionChildren,
-    Collection(CollectionError),
-}
-
-impl std::fmt::Display for LowerError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            LowerError::InvalidBinding(message) => f.write_str(message),
-            LowerError::InvalidTransform => write!(
-                f,
-                "subtree transform requires finite components and a nonzero determinant"
-            ),
-            LowerError::InvalidFocusRing => {
-                write!(f, "focus ring requires a finite nonnegative width")
-            }
-            LowerError::InvalidMediaSource => write!(
-                f,
-                "media requires finite position and a nonempty source rectangle within 0..=1"
-            ),
-            LowerError::InvalidTextColorMap => write!(
-                f,
-                "text color map requires finite ordered bounds and strength in 0..=1"
-            ),
-            LowerError::InvalidTextOpacity => write!(
-                f,
-                "text opacity ranges require ordered nonoverlapping UTF-8 byte boundaries and finite opacity in 0..=1"
-            ),
-            LowerError::InvalidContentBlur => {
-                write!(f, "content blur requires a finite nonnegative radius")
-            }
-            LowerError::KeyedFragment { children } => write!(
-                f,
-                "keyed fragment flattened to {children} children (expected exactly 1); \
-                 wrap the content in a Box or move key() around a single node"
-            ),
-            LowerError::DynamicWithoutSource => {
-                write!(f, "Dynamic built without .value(source)")
-            }
-            LowerError::NonUniformCorners => {
-                write!(
-                    f,
-                    "per-corner radii (corners) with unequal values have no scene seam; \
-                     use uniform radius instead"
-                )
-            }
-            LowerError::CollectionChildren => {
-                write!(
-                    f,
-                    "collection containers are window-managed: rows come from \
-                     the source snapshot, explicit children would be dropped"
-                )
-            }
-            LowerError::Collection(e) => write!(f, "collection invalid: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for LowerError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            LowerError::Collection(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-/// Reject truly non-uniform per-corner radii: the scene seam renders only
-/// `corners.top_left`, so an all-equal value round-trips exactly while
-/// unequal values would silently misrender. Uniform values pass through for
-/// the emitter; direct [`UiTree::set_paint`] applies without validation
-/// (authored values are validated here, at lowering/refresh).
-fn check_paint(paint: &Paint) -> Result<(), LowerError> {
-    if let Some(transform) = paint.transform
-        && (![
-            transform.a,
-            transform.b,
-            transform.c,
-            transform.d,
-            transform.tx,
-            transform.ty,
-        ]
-        .into_iter()
-        .all(f32::is_finite)
-            || (transform.a * transform.d - transform.b * transform.c).abs() <= f32::EPSILON)
-    {
-        return Err(LowerError::InvalidTransform);
-    }
-    if let crate::style::FocusRing::Custom(ring) = paint.focus_ring
-        && (!ring.width.is_finite() || ring.width < 0.0)
-    {
-        return Err(LowerError::InvalidFocusRing);
-    }
-    if paint.text_color_map.is_some_and(|map| {
-        ![map.start, map.end, map.strength]
-            .iter()
-            .all(|value| value.is_finite())
-            || map.start >= map.end
-            || !(0.0..=1.0).contains(&map.strength)
-    }) {
-        return Err(LowerError::InvalidTextColorMap);
-    }
-    if paint
-        .content_blur
-        .is_some_and(|radius| !radius.is_finite() || radius < 0.0)
-    {
-        return Err(LowerError::InvalidContentBlur);
-    }
-
-    Ok(())
-}
-
-/// Lower a collection element to its container SHELL (agreed shell contract
-/// with the View driver owner, via parent):
-///
-/// - Virtual list root: `Scroll` viewport. Normal list root: `Box` column.
-/// - Table root: `Box` column in BOTH modes (discriminant 0, styled column,
-///   `Role::Table` applied by the driver) — never `Scroll`, otherwise the
-///   header would clip wrong. The driver creates the header clip `Box` and
-///   the body (`Scroll` virtual / `Box` normal) as children: the header
-///   sits outside the vertical body viewport (clipping guaranteed) and
-///   mirrors the body's horizontal scroll offset.
-/// - Shell-only: NO `row()`/`header()`/`layout()` factory calls and NO
-///   children. Factories run exactly once per mounted row inside the driver
-///   (which also binds); lowering must not spend any (consumer test: 32
-///   factories for 32 rows, one header call).
-/// - Virtualized containers whose authored height is unbounded (`Auto`)
-///   default to viewport fill (`Pct(100)`): an Auto virtual root would
-///   otherwise expand to the total spacer height and defeat windowing. When
-///   the parent is itself unbounded, the driver clamps the windowing
-///   viewport to the UiApp viewport (root virtual list, no explicit height,
-///   at 600x400 mounts ~30 rows, never 100k).
-/// - Every shell node is `collection_managed` (both modes): refresh keeps
-///   container style/paint and never touches children or scroll offsets —
-///   the driver reconciles the snapshot and owns realization end to end.
-fn lower_collection(
-    el: &Element,
-    desc: &CollectionDescriptor,
-    _inherited: &TypoChain,
-) -> Result<Vec<NodeSpec>, LowerError> {
-    use crate::collection_runtime::container_style;
-    if !el.children.is_empty() || !el.synth.is_empty() {
-        return Err(LowerError::CollectionChildren);
-    }
-    validate_descriptor(desc).map_err(LowerError::Collection)?;
-    if desc.shape_epoch.is_none() {
-        validate_snapshot(desc.source.as_ref()).map_err(LowerError::Collection)?;
-    }
-    let (layout, paint) = container_style(desc);
-    check_paint(&paint)?;
-    let key = el.key.clone().map(hash_key);
-    let is_table = desc.source.role() == CollectionRole::Table;
-    let mut root = if is_table || !desc.virtualized {
-        // Table root is Box in both modes (header clips wrong under Scroll);
-        // a normal list is a plain column. Empty until the driver realizes.
-        NodeSpec::new(NodeKind::Box(BoxContent::new(paint.clone())), layout)
-    } else {
-        NodeSpec::new(
-            NodeKind::Scroll(ScrollContent {
-                offset: Point::ZERO,
-            }),
-            layout,
-        )
-    };
-    // Same paint convention as `lower_one`: boxes through the legacy slot,
-    // everything else through the generic seam.
-    root.paint = paint;
-    root.key = key;
-    root.collection_managed = true;
-    Ok(vec![root])
-}
-
-fn lower_one(el: &Element, inherited: &TypoChain) -> Result<NodeSpec, LowerError> {
-    let paint = el.resolved_paint();
-    check_paint(&paint)?;
-    if let ElementKind::Media(media) = &el.kind {
-        let source = media.source;
-        if ![
-            media.position.x,
-            media.position.y,
-            source.x,
-            source.y,
-            source.w,
-            source.h,
-        ]
-        .iter()
-        .all(|value| value.is_finite())
-            || source.x < 0.0
-            || source.y < 0.0
-            || source.w <= 0.0
-            || source.h <= 0.0
-            || source.right() > 1.0
-            || source.bottom() > 1.0
-        {
-            return Err(LowerError::InvalidMediaSource);
-        }
-    }
-    let mut spec = match &el.kind {
-        ElementKind::Box(b) => {
-            let mut spec = NodeSpec::new(
-                NodeKind::Box(BoxContent::new(b.paint.resolve())),
-                b.style.as_ref().clone(),
-            );
-            spec.control = b.control.clone();
-            spec
-        }
-        ElementKind::Text(t) => {
-            if !crate::tree::valid_text_opacity(&t.initial, &t.text_opacity) {
-                return Err(LowerError::InvalidTextOpacity);
-            }
-            let eff = inherited.child(&t.typo).resolve();
-            NodeSpec::new(NodeKind::text(text_content(t, &eff)), t.style.clone())
-        }
-        ElementKind::Media(m) => NodeSpec::new(
-            NodeKind::Media(MediaContent {
-                image: m.image.clone(),
-                opacity: m.opacity,
-                fit: m.fit,
-                position: m.position,
-                source: m.source,
-            }),
-            m.style.clone(),
-        ),
-        ElementKind::Scroll(s) => {
-            let mut spec = NodeSpec::new(
-                NodeKind::Scroll(ScrollContent { offset: s.offset }),
-                s.style.clone(),
-            );
-            spec.preserve_scroll_offset = s.preserve_offset;
-            spec
-        }
-        ElementKind::Canvas(c) => {
-            let style = c.style.clone();
-            NodeSpec::new(NodeKind::Canvas(CanvasContent { painter: None }), style)
-        }
-        ElementKind::Viewport3D(v) => NodeSpec::new(
-            NodeKind::Viewport3D(ViewportContent {
-                viewport: v.viewport,
-                layer: v.layer,
-            }),
-            v.style.clone(),
-        ),
-        ElementKind::Button(b) => NodeSpec::new(
-            NodeKind::Box(BoxContent::new(b.paint.clone())),
-            b.style.clone(),
-        ),
-        ElementKind::Checkbox(c) => NodeSpec::new(
-            NodeKind::Box(BoxContent::new(c.paint.clone())),
-            c.style.clone(),
-        ),
-        ElementKind::Slider(s) => {
-            let mut spec = NodeSpec::new(
-                NodeKind::Box(BoxContent::new(s.paint.clone())),
-                s.style.clone(),
-            );
-            spec.control = Some(std::boxed::Box::new(Control::Slider(SliderControl {
-                range: s.range,
-                value: s.range.snap(s.value),
-                on_change: s.on_change.clone(),
-            })));
-            spec
-        }
-        ElementKind::Dropdown(d) => {
-            let mut spec = NodeSpec::new(
-                NodeKind::Box(BoxContent::new(d.paint.clone())),
-                d.style.clone(),
-            );
-            if !d.options.is_empty() {
-                spec.control = Some(std::boxed::Box::new(Control::Select(SelectControl::new(
-                    d.options.clone(),
-                    d.selected,
-                    d.on_select.clone(),
-                ))));
-            }
-            spec
-        }
-        ElementKind::Tabs(t) => {
-            let mut spec = NodeSpec::new(
-                NodeKind::Box(BoxContent::new(t.paint.clone())),
-                t.style.clone(),
-            );
-            spec.control = Some(std::boxed::Box::new(Control::Tabs(TabsControl {
-                count: t.tabs.len(),
-                selected: t.selected.min(t.tabs.len().saturating_sub(1)),
-                on_select: t.on_select.clone(),
-            })));
-            spec
-        }
-        ElementKind::Dynamic(d) => {
-            let Some(source) = &d.source else {
-                return Err(LowerError::DynamicWithoutSource);
-            };
-            let eff = inherited.child(&d.typo).resolve();
-            let mut tc = TextContent::label(source.try_get().unwrap_or_default());
-            tc.text_style = eff.text_style.clone();
-            tc.font_size = eff.font_size;
-            tc.color = eff.color;
-            tc.wrap = eff.wrap;
-            NodeSpec::new(NodeKind::text(tc), d.style.clone())
-        }
-        ElementKind::Collection(_) => {
-            unreachable!("collections route through lower_specs_in, never lower_one")
-        }
-        ElementKind::Fragment => {
-            unreachable!("fragments are spliced by lower_specs, never lowered directly")
-        }
-    };
-
-    for binding in &el.bindings {
-        if let ElementBinding::Install(installation) = binding {
-            installation
-                .validate(&spec.kind)
-                .map_err(LowerError::InvalidBinding)?;
-        }
-    }
-    if el.part.is_some()
-        && let NodeKind::Box(content) = &mut spec.kind
-    {
-        content.set_paint(paint.clone());
-    }
-    spec.paint = paint;
-    spec.collection_managed = el.bindings.iter().any(|binding| matches!(binding, ElementBinding::Install(installation) if installation.owns_children()));
-    spec.key = el.key.clone().map(hash_key);
-    Ok(spec)
-}
-
-/// Lower an element to specs, splicing fragments structurally (no artificial
-/// nodes). A keyed fragment collapses onto its single child; any other keyed
-/// fragment is an error (the key would silently vanish).
-///
-/// Typography inheritance threads through the element ancestry: each level
-/// merges its own explicit overrides over its parent's chain. Layout and
-/// paint never inherit — only explicitly set fields travel.
-pub fn lower_specs(el: &Element) -> Result<Vec<NodeSpec>, LowerError> {
-    lower_specs_in(el, &TypoChain::default())
-}
-
-pub(crate) fn lower_root_in(
-    el: &Element,
-    inherited: &TypoChain,
-) -> Result<Vec<NodeSpec>, LowerError> {
-    match &el.kind {
-        ElementKind::Collection(_) | ElementKind::Fragment => lower_specs_in(el, inherited),
-        _ => lower_one(el, inherited).map(|spec| vec![spec]),
-    }
-}
-
-pub(crate) fn lower_specs_in(
-    el: &Element,
-    inherited: &TypoChain,
-) -> Result<Vec<NodeSpec>, LowerError> {
-    if let ElementKind::Collection(desc) = &el.kind {
-        // Window-managed containers lower through the collection path
-        // (initial window + spacers + header); the driver owns updates.
-        return lower_collection(el, desc, inherited);
-    }
-    if matches!(el.kind, ElementKind::Fragment) {
-        let flat = el.flat_children();
-        if el.key.is_some() {
-            if flat.len() != 1 {
-                return Err(LowerError::KeyedFragment {
-                    children: flat.len(),
-                });
-            }
-            let mut spec = lower_specs_in(flat[0], inherited)?;
-            let key = el.key.clone().map(hash_key);
-            for s in &mut spec {
-                if s.key.is_none() {
-                    s.key = key;
-                }
-            }
-            return Ok(spec);
-        }
-        let mut out = Vec::new();
-        for child in flat {
-            out.extend(lower_specs_in(child, inherited)?);
-        }
-        return Ok(out);
-    }
-    let mut spec = lower_one(el, inherited)?;
-    let own = el.typography_in(inherited, &el.typo_chain());
-    for child in el.flat_children() {
-        spec.children.extend(lower_specs_in(child, &own)?);
-    }
-    Ok(vec![spec])
-}
-
-fn text_content(t: &Text, eff: &Typography) -> TextContent {
-    let mut tc = if t.editable {
-        TextContent::editable(t.initial.clone(), t.multiline)
-    } else {
-        TextContent::label(t.initial.clone())
-    };
-    tc.text_style = eff.text_style.clone();
-    tc.spans = t.spans.clone();
-    tc.inline_glyphs = t.inline_glyphs.clone();
-    tc.inline_paints = t.inline_paints.clone();
-    tc.text_opacity = t.text_opacity.clone();
-    tc.selection_source = t.selection_source.clone();
-    tc.interaction_ranges = t.interaction_ranges.clone();
-    tc.selection_auto_scroll = t.selection_auto_scroll;
-    tc.text_appearance = t.text_appearance;
-    tc.hsl_text_appearance = t.hsl_text_appearance;
-    tc.external_text_input = t.external_text_input;
-    tc.native_text_model = t.native_text_model.clone();
-    tc.viewport_scroll_max = t.viewport_scroll_max;
-    tc.font_size = eff.font_size;
-    tc.color = eff.color;
-    tc.selectable = t.selectable;
-    tc.wrap = eff.wrap || t.multiline;
-    tc.password = t.password;
-    tc.purpose = t.purpose;
-    tc.placeholder = t.placeholder.clone();
-    tc.overflow = t.overflow;
-    tc.placeholder_color = t.placeholder_color;
-    tc.hsla_placeholder_color = t.hsla_placeholder_color;
-    tc.hsl_placeholder_color = t.hsl_placeholder_color;
-    if t.external_text_input
-        && let (Some((selection, marked)), TextBacking::Editable(editor)) =
-            (&t.initial_external_selection, &mut tc.backing)
-    {
-        editor.set_external_projection(&t.initial, *selection, marked.clone());
-    }
-    tc
-}
-
 pub mod ui {
     pub use super::Button;
     pub use super::Canvas;
@@ -3924,7 +653,9 @@ pub mod ui {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::style::{auto, px, Style};
+    use crate::style::{auto, px, Axis, Style};
+    use crate::tree::TextContent;
+    use aqua_core::{DisplayItem, Oklch, Rect};
 
     fn label_spec(text: &str) -> NodeSpec {
         NodeSpec::new(
@@ -3978,8 +709,11 @@ mod tests {
             NodeKind::Box(_) => {}
             other => panic!("expected Box, got {other:?}"),
         }
-        assert_eq!(specs[0].style.gap, 16.0);
-        assert_eq!(specs[0].style.width, Length::Px(200.0));
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(16.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(200.0))
+        );
         assert!(matches!(specs[0].style.axis, Axis::Column));
         assert_eq!(specs[0].children.len(), 1);
     }
@@ -4101,9 +835,12 @@ mod tests {
             .build();
         let specs = lower_specs(&el).unwrap();
         // Untouched by the second style: still the first style's value.
-        assert_eq!(specs[0].style.width, Length::Px(100.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(100.0))
+        );
         // Set by the second style: wins.
-        assert_eq!(specs[0].style.gap, 16.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(16.0));
     }
 
     #[test]
@@ -4115,7 +852,10 @@ mod tests {
             .styles([Style::new().width(px(20.0))])
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(20.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(20.0))
+        );
         // Paint untouched by the style: the direct setter survives.
         assert_eq!(box_paint_of(&specs[0]).fill, Some(Oklch::BLACK));
 
@@ -4125,8 +865,11 @@ mod tests {
             .width(30)
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(30.0));
-        assert_eq!(specs[0].style.gap, 4.0);
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(30.0))
+        );
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(4.0));
     }
 
     #[test]
@@ -4136,13 +879,16 @@ mod tests {
         let el = Container::builder()
             .width(10)
             .style(LayoutStyle {
-                gap: 9.0,
+                gap: crate::style::Spacing::Px(9.0),
                 ..LayoutStyle::default()
             })
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Auto);
-        assert_eq!(specs[0].style.gap, 9.0);
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Auto)
+        );
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(9.0));
     }
 
     #[test]
@@ -4158,7 +904,7 @@ mod tests {
         assert_eq!(specs.len(), 1);
         let paint = box_paint_of(&specs[0]);
         assert_eq!(paint.fill, Some(Oklch::WHITE));
-        assert_eq!(paint.radius, 6.0);
+        assert_eq!(paint.radius, crate::style::Radius::Px(6.0));
         // Exactly the explicit child: structure unchanged by styling.
         assert_eq!(specs[0].children.len(), 1);
         // The generic seam carries the same paint for non-box readers.
@@ -4187,7 +933,10 @@ mod tests {
         // Explicit child override wins over inheritance.
         assert_eq!(text_color_of(&specs[0].children[1]), Oklch::WHITE);
         // Layout never inherits: the child keeps content sizing.
-        assert_eq!(specs[0].children[0].style.width, Length::Auto);
+        assert_eq!(
+            specs[0].children[0].style.width,
+            crate::style::Extent::Length(Length::Auto)
+        );
         // Paint never inherits: the child box stays transparent.
         assert_eq!(box_paint_of(&specs[0].children[2]).fill, None);
     }
@@ -4233,7 +982,10 @@ mod tests {
         let _: ui::Typography = s.resolve_typography();
         let _: ui::Length = ui::auto();
         let el = ui::Container::new().styles([s]).build();
-        assert_eq!(lower_specs(&el).unwrap()[0].style.width, Length::Px(10.0));
+        assert_eq!(
+            lower_specs(&el).unwrap()[0].style.width,
+            crate::style::Extent::Length(Length::Px(10.0))
+        );
     }
 
     #[test]
@@ -4342,17 +1094,32 @@ mod tests {
         // `auto()` stays content-sized (no lower coercion snaps it back).
         let el = Slider::builder().build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(160.0));
-        assert_eq!(specs[0].style.height, Length::Px(24.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(160.0))
+        );
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Px(24.0))
+        );
         let el = Slider::builder().width(auto()).height(auto()).build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Auto);
-        assert_eq!(specs[0].style.height, Length::Auto);
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Auto)
+        );
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Auto)
+        );
         let el = Slider::builder()
             .styles([Style::new().width(px(200.0))])
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(200.0));
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(200.0))
+        );
     }
 
     #[test]
@@ -4361,16 +1128,16 @@ mod tests {
         // stays zero (no build/lower coercion can clobber it).
         let el = Checkbox::builder().label("x").build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.gap, 8.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(8.0));
         let el = Checkbox::builder().label("x").gap(0).build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.gap, 0.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(0.0));
         let el = Checkbox::builder()
             .label("x")
             .styles([Style::new().gap(12.0)])
             .build();
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.gap, 12.0);
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::Px(12.0));
     }
 
     #[test]
@@ -4504,8 +1271,14 @@ mod tests {
         assert!(specs[0].children.is_empty());
         // Unbounded virtual height defaults to viewport fill so the root
         // cannot expand to the spacer total and defeat windowing.
-        assert_eq!(specs[0].style.height, Length::Pct(100.0));
-        assert_eq!(specs[0].style.width, Length::Pct(100.0));
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Pct(100.0))
+        );
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Pct(100.0))
+        );
     }
 
     #[test]
@@ -4517,7 +1290,10 @@ mod tests {
         assert!(specs[0].collection_managed);
         assert!(specs[0].children.is_empty());
         // Non-virtualized keeps content sizing (mount-all needs no bound).
-        assert_eq!(specs[0].style.height, Length::Auto);
+        assert_eq!(
+            specs[0].style.height,
+            crate::style::Extent::Length(Length::Auto)
+        );
     }
 
     #[test]
@@ -4670,7 +1446,14 @@ mod tests {
             .style(Style::new().width(px(200.0)))
             .styles([Style::new().gap(4.0)]);
         let specs = lower_specs(&el).unwrap();
-        assert_eq!(specs[0].style.width, Length::Px(200.0));
-        assert_eq!(specs[0].style.gap, 4.0);
+        assert_eq!(
+            specs[0].style.width,
+            crate::style::Extent::Length(Length::Px(200.0))
+        );
+        assert_eq!(specs[0].style.gap, crate::style::Spacing::ZERO);
+        assert_eq!(
+            crate::collection_runtime::body_gap(el.collection_descriptor().unwrap()),
+            Ok(4.0)
+        );
     }
 }

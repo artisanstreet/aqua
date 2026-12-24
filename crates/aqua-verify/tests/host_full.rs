@@ -9,7 +9,9 @@ use aqua::render::link::InitFactory;
 use aqua::render::lower::Lowering;
 use aqua::UiApp;
 use aqua::{Aqua, AquaConfig};
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind, ScrollDelta};
+use aqua_core::{
+    InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind, ScrollDelta,
+};
 use aqua_gpu_d3d11::scene::{AdapterPreference, OffscreenBackend, SurfaceFormat};
 use aqua_gpu_ref::RefBackend;
 use aqua_graph::Extent;
@@ -33,7 +35,6 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 480;
-const NOTCH_UNITS: f32 = 16.0;
 const PROBE_COLUMN: usize = 600;
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
@@ -231,7 +232,18 @@ impl Host {
     fn wheel(&mut self, y: f32) {
         self.input(InputEvent::Scroll {
             at: Point::new(300.0, 200.0),
-            delta: ScrollDelta { x: 0.0, y },
+            delta: ScrollDelta::Pixels { x: 0.0, y },
+            phase: aqua_core::ScrollPhase::NotReported,
+            source: aqua_core::ScrollSource::Wheel,
+        });
+    }
+
+    fn notch(&mut self) {
+        self.input(InputEvent::Scroll {
+            at: Point::new(300.0, 200.0),
+            delta: ScrollDelta::Lines { x: 0.0, y: 1.0 },
+            phase: aqua_core::ScrollPhase::NotReported,
+            source: aqua_core::ScrollSource::Wheel,
         });
     }
 
@@ -241,6 +253,7 @@ impl Host {
             kind: PointerKind::Mouse,
             position: at,
             buttons,
+            detail: PointerDetail::NOT_REPORTED,
         };
         self.input(InputEvent::PointerMove(pointer(0)));
         self.input(InputEvent::PointerDown(pointer(1), PointerButton::Primary));
@@ -425,7 +438,7 @@ fn scroll_glide_on_the_full_host_advances_monotonically_without_jumps() {
             .frames
             .load(Ordering::Relaxed);
         let wheeled = WallInstant::now();
-        host.wheel(NOTCH_UNITS);
+        host.notch();
         assert!(host.settle(Duration::from_secs(20)));
         let frames = host.since(from);
         let measured = host.since(from - 1);

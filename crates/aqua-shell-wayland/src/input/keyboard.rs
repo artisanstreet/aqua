@@ -1,8 +1,9 @@
 use super::keys;
 use super::repeat::{Repeat, RepeatInfo};
+use crate::keyboard_capture::Capture;
 use crate::looping::emit;
 use crate::state::Shell;
-use aqua_core::{InputEvent, KeyEvent, Modifiers};
+use aqua_core::{HardwareKey, InputEvent, KeyChange, KeyEvent, Modifiers};
 use aqua_protocol::{Instant, WindowId};
 use aqua_shell::input::{control_free, is_shortcut, modifiers};
 use aqua_shell::ShellEvent;
@@ -61,6 +62,15 @@ fn read_keymap(fd: OwnedFd, size: u32) -> Option<String> {
         .unwrap_or(bytes.len());
     bytes.truncate(end);
     String::from_utf8(bytes).ok()
+}
+
+fn hardware(window: WindowId, raw: u32, change: KeyChange) {
+    if let Some(usage) = aqua_shell::hardware_keys::from_evdev(raw) {
+        emit(
+            window,
+            ShellEvent::HardwareKey(HardwareKey { usage, change }),
+        );
+    }
 }
 
 impl Keyboard {
@@ -214,8 +224,11 @@ impl Keyboard {
         }
     }
 
-    pub(crate) fn fire_repeats(&mut self, now: Instant) {
+    pub(crate) fn fire_repeats(&mut self, capture: &Capture, now: Instant) {
         if let Some((window, key)) = self.repeat.due(self.info, now) {
+            if capture.holds(window) {
+                hardware(window, key.raw() - 8, KeyChange::Repeat);
+            }
             self.emit_key(window, key, true, true);
         }
     }
@@ -248,6 +261,7 @@ impl Dispatch<WlKeyboard, ()> for Shell {
         _: &QueueHandle<Self>,
     ) {
         let windows = &state.windows;
+        let capture = &state.capture;
         let seat = &mut state.seat;
         let Some(keyboard) = seat.keyboard.as_mut() else {
             return;
@@ -266,8 +280,14 @@ impl Dispatch<WlKeyboard, ()> for Shell {
                     .data::<WindowId>()
                     .copied()
                     .filter(|id| windows.contains_key(id));
+                state
+                    .text_input
+                    .keyboard_focus(keyboard.focus.map(|window| (window, surface)));
             }
-            wl_keyboard::Event::Leave { .. } => keyboard.leave(),
+            wl_keyboard::Event::Leave { .. } => {
+                state.text_input.keyboard_focus(None);
+                keyboard.leave();
+            }
             wl_keyboard::Event::Modifiers {
                 mods_depressed,
                 mods_latched,
@@ -285,6 +305,13 @@ impl Dispatch<WlKeyboard, ()> for Shell {
                 if pressed {
                     seat.serial = Some(serial);
                     seat.interacted = keyboard.focus.or(seat.interacted);
+                }
+                if let Some(window) = keyboard.focus.filter(|window| capture.holds(*window)) {
+                    let change = match pressed {
+                        true => KeyChange::Down,
+                        false => KeyChange::Up,
+                    };
+                    hardware(window, key, change);
                 }
                 keyboard.key(key, pressed);
             }

@@ -239,6 +239,10 @@ pub(crate) struct Transfer {
 }
 
 impl Transfer {
+    pub(crate) fn drag_device(&self) -> Option<&WlDataDevice> {
+        self.data.as_ref().filter(|device| device.version() >= 3)
+    }
+
     pub(crate) fn attach(&mut self, globals: &Globals, seat: &WlSeat, qh: &QueueHandle<Shell>) {
         if let (None, Some(manager)) = (&self.data, &globals.data_device) {
             self.data = Some(manager.get_data_device(seat, qh, ()));
@@ -367,10 +371,10 @@ impl Shell {
 }
 
 const WRITE_LIMIT: Duration = Duration::from_secs(2);
-const MAX_CONCURRENT_SENDS: usize = 8;
+const MAX_TRANSFERS_PER_DIRECTION: usize = 8;
 const DROP_LOG_INTERVAL_NANOS: u64 = 5_000_000_000;
 
-static SENDERS: OnceLock<Arc<SenderLimiter>> = OnceLock::new();
+static SENDERS: OnceLock<Arc<TransferLimiter>> = OnceLock::new();
 static LAST_DROP_LOG_NANOS: AtomicU64 = AtomicU64::new(0);
 static DROPPED_SINCE_LOG: AtomicU64 = AtomicU64::new(0);
 
@@ -381,14 +385,14 @@ enum WriteError {
     Os(Errno),
 }
 
-struct SenderLimiter {
+struct TransferLimiter {
     active: AtomicUsize,
     limit: usize,
 }
 
-struct SenderGuard(Arc<SenderLimiter>);
+struct TransferGuard(Arc<TransferLimiter>);
 
-impl SenderLimiter {
+impl TransferLimiter {
     fn new(limit: usize) -> Arc<Self> {
         Arc::new(Self {
             active: AtomicUsize::new(0),
@@ -396,7 +400,7 @@ impl SenderLimiter {
         })
     }
 
-    fn try_acquire(self: &Arc<Self>) -> Option<SenderGuard> {
+    fn try_acquire(self: &Arc<Self>) -> Option<TransferGuard> {
         let mut current = self.active.load(Ordering::Acquire);
         loop {
             if current >= self.limit {
@@ -408,7 +412,7 @@ impl SenderLimiter {
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {
-                Ok(_) => return Some(SenderGuard(Arc::clone(self))),
+                Ok(_) => return Some(TransferGuard(Arc::clone(self))),
                 Err(observed) => current = observed,
             }
         }
@@ -420,14 +424,21 @@ impl SenderLimiter {
     }
 }
 
-impl Drop for SenderGuard {
+impl Drop for TransferGuard {
     fn drop(&mut self) {
         self.0.active.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-fn senders() -> &'static Arc<SenderLimiter> {
-    SENDERS.get_or_init(|| SenderLimiter::new(MAX_CONCURRENT_SENDS))
+fn senders() -> &'static Arc<TransferLimiter> {
+    SENDERS.get_or_init(|| TransferLimiter::new(MAX_TRANSFERS_PER_DIRECTION))
+}
+
+pub(crate) fn read_slot() -> Option<impl Drop> {
+    static READERS: OnceLock<Arc<TransferLimiter>> = OnceLock::new();
+    READERS
+        .get_or_init(|| TransferLimiter::new(MAX_TRANSFERS_PER_DIRECTION))
+        .try_acquire()
 }
 
 fn log_dropped_send(limit: usize) {
@@ -497,7 +508,7 @@ fn write_pipe(fd: OwnedFd, bytes: &[u8], limit: Duration) -> Result<(), WriteErr
 }
 
 fn serve_with(
-    limiter: &Arc<SenderLimiter>,
+    limiter: &Arc<TransferLimiter>,
     limit: Duration,
     bytes: Bytes,
     fd: OwnedFd,
@@ -536,11 +547,10 @@ fn serve_with(
     }
 }
 
-fn serve(payload: &Encoded, mime: &str, fd: OwnedFd) {
-    let Some(bytes) = payload.bytes(mime) else {
-        return;
-    };
-    let _ = serve_with(senders(), WRITE_LIMIT, bytes, fd);
+pub(crate) fn serve(payload: &Encoded, mime: &str, fd: OwnedFd) {
+    if let Some(bytes) = payload.bytes(mime) {
+        drop(serve_with(senders(), WRITE_LIMIT, bytes, fd));
+    }
 }
 
 pub(crate) struct Settle {
@@ -720,7 +730,6 @@ mod tests {
     #[test]
     fn write_pipe_times_out_on_stalled_undrained_pipe() {
         let (reader, writer) = pipe();
-        // Exceed the default Linux pipe capacity (typically 64 KiB) so the write must block.
         let payload = vec![b'A'; 512 * 1024];
         let limit = Duration::from_millis(150);
 
@@ -737,7 +746,6 @@ mod tests {
             elapsed < Duration::from_millis(600),
             "write_pipe exceeded total deadline: {elapsed:?}"
         );
-        // Dropping writer inside write_pipe must close the pipe so draining reaches EOF.
         let mut file = std::fs::File::from(reader);
         let mut drained = Vec::new();
         file.read_to_end(&mut drained).unwrap();
@@ -756,7 +764,7 @@ mod tests {
 
     #[test]
     fn serve_with_enforces_concurrency_cap_and_releases_slots() {
-        let limiter = SenderLimiter::new(2);
+        let limiter = TransferLimiter::new(2);
         let limit = Duration::from_millis(150);
         let stalled_payload: Bytes = Arc::from(vec![b'Z'; 512 * 1024]);
 
@@ -770,25 +778,21 @@ mod tests {
             .expect("second slot should be acquired");
         assert_eq!(limiter.active(), 2);
 
-        // Third concurrent request must be dropped immediately without spawning a thread.
         let h3 = serve_with(&limiter, limit, stalled_payload, w3);
         assert!(h3.is_none(), "third request should be rejected at cap");
         assert_eq!(limiter.active(), 2);
 
-        // Because w3 was closed immediately on rejection, reading r3 reaches EOF with 0 bytes.
         let mut r3_file = std::fs::File::from(r3);
         let mut buf = Vec::new();
         r3_file.read_to_end(&mut buf).unwrap();
         assert!(buf.is_empty());
 
-        // Wait for the two stalled senders to time out and release their slots.
         h1.join().unwrap();
         h2.join().unwrap();
         drop(r1);
         drop(r2);
         assert_eq!(limiter.active(), 0);
 
-        // Subsequent request succeeds once slots are released.
         let (r4, w4) = pipe();
         let small: Bytes = Arc::from(b"hello wayland".as_slice());
         let h4 = serve_with(&limiter, WRITE_LIMIT, small, w4)

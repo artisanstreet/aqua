@@ -10,20 +10,24 @@ mod attach_uikit;
 mod attach_wayland;
 #[cfg(windows)]
 mod attach_win32;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod debug_panel;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 pub(crate) mod gpu;
-#[cfg(windows)]
-mod overlay;
 #[cfg(windows)]
 mod hook;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 mod inspector;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
 mod looping;
+#[cfg(windows)]
+mod overlay;
 #[cfg(target_os = "linux")]
 mod pacer;
 #[cfg(target_vendor = "apple")]
 mod pacer_apple;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod popups;
 #[cfg(windows)]
 mod priority;
 #[cfg(any(windows, target_os = "linux", target_vendor = "apple"))]
@@ -57,13 +61,42 @@ pub fn raise_thread_priority() {
 }
 
 #[cfg(target_os = "linux")]
-pub fn raise_thread_priority() {
+pub const BOOSTED_NICE: i32 = -5;
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, thiserror::Error)]
+#[error("setpriority(PRIO_PROCESS, calling thread, {nice}) was refused: {source}")]
+pub struct PriorityRefused {
+    pub nice: i32,
+    #[source]
+    pub source: std::io::Error,
+}
+
+#[cfg(target_os = "linux")]
+pub fn boost_calling_thread() -> Result<(), PriorityRefused> {
     unsafe extern "C" {
         fn setpriority(which: i32, who: u32, prio: i32) -> i32;
     }
     const PRIO_PROCESS: i32 = 0;
-    unsafe {
-        setpriority(PRIO_PROCESS, 0, -5);
+    match unsafe { setpriority(PRIO_PROCESS, 0, BOOSTED_NICE) } {
+        0 => Ok(()),
+        _ => Err(PriorityRefused {
+            nice: BOOSTED_NICE,
+            source: std::io::Error::last_os_error(),
+        }),
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn raise_thread_priority() {
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    if let Err(error) = boost_calling_thread() {
+        REPORTED.call_once(|| {
+            eprintln!(
+                "aqua: thread {} keeps its scheduling priority: {error}; grant CAP_SYS_NICE or raise RLIMIT_NICE to allow the boost",
+                std::thread::current().name().unwrap_or("unnamed")
+            );
+        });
     }
 }
 

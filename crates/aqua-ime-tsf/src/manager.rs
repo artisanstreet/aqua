@@ -1,19 +1,22 @@
 use crate::model::Model;
 use crate::session::Session;
 use crate::store::{Shared, Store};
-use aqua_protocol::{ImeBackend, ImeCommand, ImeDocument, ImeEvent};
+use aqua_core::TextPurpose;
+use aqua_protocol::{ImeBackend, ImeCommand, ImeDocument, ImeEvent, ImeTraits};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
 use std::rc::Rc;
-use windows::core::{Error, Interface, BOOL};
-use windows::Win32::Foundation::{HWND, RPC_E_CHANGED_MODE};
+use windows::core::{Error, Interface, BOOL, HRESULT};
+use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, E_POINTER, HWND, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::TextServices::{
-    CLSID_TF_ThreadMgr, ITextStoreACP, ITfContext, ITfContextOwnerCompositionServices,
-    ITfDocumentMgr, ITfFnReconversion, ITfThreadMgr, GUID_SYSTEM_FUNCTIONPROVIDER,
-    TF_DEFAULT_SELECTION, TF_ES_READWRITE, TF_ES_SYNC, TF_SELECTION,
+    CLSID_TF_ThreadMgr, ITextStoreACP, ITfCompartmentMgr, ITfContext,
+    ITfContextOwnerCompositionServices, ITfDocumentMgr, ITfFnReconversion, ITfThreadMgr,
+    GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_SYSTEM_FUNCTIONPROVIDER, TF_DEFAULT_SELECTION,
+    TF_ES_READWRITE, TF_ES_SYNC, TF_E_NOCONVERSION, TF_E_NOINTERFACE, TF_E_NOPROVIDER,
+    TF_E_NOSELECTION, TF_E_NOSERVICE, TF_SELECTION,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,12 +44,21 @@ fn win32(call: &'static str) -> impl Fn(Error) -> TsfError {
     move |error| TsfError::Win32(call, error.code().0)
 }
 
+fn reconversion_failure(call: &'static str, code: HRESULT) -> TsfError {
+    match code {
+        E_NOTIMPL | E_NOINTERFACE | TF_E_NOCONVERSION | TF_E_NOINTERFACE | TF_E_NOPROVIDER
+        | TF_E_NOSERVICE | TF_E_NOSELECTION => TsfError::NotReconvertible,
+        _ => TsfError::Win32(call, code.0),
+    }
+}
+
 struct Active {
     thread_mgr: ITfThreadMgr,
     client_id: u32,
     document_mgr: ITfDocumentMgr,
     idle_mgr: ITfDocumentMgr,
     context: ITfContext,
+    attributes: crate::attribute::Subscription,
     shared: Rc<Shared>,
     enabled: bool,
     _store: ITextStoreACP,
@@ -88,6 +100,9 @@ fn build(hwnd: HWND, document: &ImeDocument) -> Result<Active, TsfError> {
     if init == RPC_E_CHANGED_MODE {
         return Err(TsfError::ComApartment);
     }
+    if init.is_err() {
+        return Err(TsfError::Win32("CoInitializeEx", init.0));
+    }
     let thread_mgr: ITfThreadMgr =
         unsafe { CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER) }
             .map_err(win32("CoCreateInstance(ThreadMgr)"))?;
@@ -105,14 +120,17 @@ fn build(hwnd: HWND, document: &ImeDocument) -> Result<Active, TsfError> {
     let mut edit_cookie = 0u32;
     unsafe { document_mgr.CreateContext(client_id, 0, &unknown, &mut context, &mut edit_cookie) }
         .map_err(win32("CreateContext"))?;
-    let context = context.ok_or(TsfError::Win32("CreateContext", -1))?;
+    let context = context.ok_or(TsfError::Win32("CreateContext", E_POINTER.0))?;
     unsafe { document_mgr.Push(&context) }.map_err(win32("Push"))?;
+    let attributes = crate::attribute::watch(&context, shared.clone())
+        .map_err(win32("AdviseSink(ITfTextEditSink)"))?;
     Ok(Active {
         thread_mgr,
         client_id,
         document_mgr,
         idle_mgr,
         context,
+        attributes,
         shared,
         enabled: false,
         _store: store,
@@ -145,7 +163,7 @@ impl Active {
     }
 
     fn unfocus(&mut self, hwnd: HWND) -> Result<(), TsfError> {
-        self.terminate();
+        self.abandon(hwnd);
         crate::keystroke::leave_focus();
         self.enabled = false;
         unsafe {
@@ -157,35 +175,73 @@ impl Active {
         Ok(())
     }
 
-    fn terminate(&self) {
-        if let Ok(services) = self.context.cast::<ITfContextOwnerCompositionServices>() {
-            let _ = unsafe { services.TerminateComposition(None) };
+    fn gate_keyboard(&self, traits: ImeTraits) -> Result<(), TsfError> {
+        let disabled = traits.purpose == TextPurpose::Password;
+        let compartment = self
+            .context
+            .cast::<ITfCompartmentMgr>()
+            .and_then(|manager| unsafe {
+                manager.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)
+            })
+            .map_err(win32("GetCompartment(KeyboardDisabled)"))?;
+        unsafe {
+            compartment.SetValue(
+                self.client_id,
+                &crate::scope::int_variant(i32::from(disabled)),
+            )
         }
+        .map_err(win32("ITfCompartment::SetValue(KeyboardDisabled)"))
     }
 
-    fn cancel(&self) {
+    fn composing(&self) -> bool {
+        self.enabled && self.shared.model.borrow().composition().is_some()
+    }
+
+    fn terminate(&self) -> Result<(), TsfError> {
+        let services = self
+            .context
+            .cast::<ITfContextOwnerCompositionServices>()
+            .map_err(win32("QueryInterface(ITfContextOwnerCompositionServices)"))?;
+        unsafe { services.TerminateComposition(None) }.map_err(win32("TerminateComposition"))
+    }
+
+    fn abandon(&self, hwnd: HWND) {
+        let mark = self.shared.model.borrow().event_mark();
+        if self.composing()
+            && let Err(error) = self.terminate()
+        {
+            eprintln!("aqua: ending the previous TSF composition for {hwnd:?}: {error}");
+        }
+        self.shared.model.borrow_mut().abandon_composition(mark);
+    }
+
+    fn cancel(&self) -> Result<(), TsfError> {
         let removed = self.shared.model.borrow_mut().discard_composition();
         if let Some(change) = removed {
             self.shared.notify(crate::model::Notify {
                 text: Some(change),
                 selection: true,
                 layout: false,
+                traits: false,
             });
         }
-        self.terminate();
+        self.terminate()
     }
 
     fn reconvert(&self) -> Result<(), TsfError> {
+        if self.shared.model.borrow().traits().purpose == TextPurpose::Password {
+            return Err(TsfError::NotReconvertible);
+        }
         let provider = unsafe {
             self.thread_mgr
                 .GetFunctionProvider(&GUID_SYSTEM_FUNCTIONPROVIDER)
         }
-        .map_err(win32("GetFunctionProvider"))?;
+        .map_err(|error| reconversion_failure("GetFunctionProvider", error.code()))?;
         let function: ITfFnReconversion = unsafe {
             provider.GetFunction(&windows::core::GUID::zeroed(), &ITfFnReconversion::IID)
         }
         .and_then(|unknown| unknown.cast())
-        .map_err(win32("GetFunction(Reconversion)"))?;
+        .map_err(|error| reconversion_failure("GetFunction(Reconversion)", error.code()))?;
         let outcome = Rc::new(Cell::new(Err(TsfError::NotReconvertible)));
         let context = self.context.clone();
         let slot = outcome.clone();
@@ -212,9 +268,9 @@ impl Active {
             self.context
                 .RequestEditSession(self.client_id, &session, TF_ES_READWRITE | TF_ES_SYNC)
         }
-        .map_err(win32("RequestEditSession"))?;
+        .map_err(|error| reconversion_failure("RequestEditSession", error.code()))?;
         if hr.is_err() {
-            return Err(TsfError::Win32("RequestEditSession", hr.0));
+            return Err(reconversion_failure("RequestEditSession", hr));
         }
         outcome.replace(Err(TsfError::NotReconvertible))
     }
@@ -229,10 +285,11 @@ impl ImeBackend for TsfIme {
             ImeCommand::Enable(document) => {
                 let active = self.activate(&document)?;
                 if active.enabled {
-                    active.cancel();
+                    active.abandon(hwnd);
                 }
                 let notify = active.shared.model.borrow_mut().apply_document(&document);
                 active.shared.notify(notify);
+                active.gate_keyboard(document.traits)?;
                 if !active.enabled {
                     active.focus(hwnd)?;
                 }
@@ -240,9 +297,15 @@ impl ImeBackend for TsfIme {
             }
             ImeCommand::Update(document) => match self.active.as_mut().filter(|a| a.enabled) {
                 Some(active) => {
+                    if document.traits.purpose == TextPurpose::Password && active.composing() {
+                        active.abandon(hwnd);
+                    }
                     let notify = active.shared.model.borrow_mut().apply_document(&document);
                     active.shared.notify(notify);
-                    Ok(())
+                    match notify.traits {
+                        true => active.gate_keyboard(document.traits),
+                        false => Ok(()),
+                    }
                 }
                 None => Ok(()),
             },
@@ -255,14 +318,14 @@ impl ImeBackend for TsfIme {
                 None => Err(TsfError::NotReconvertible),
             },
             ImeCommand::CommitComposition => {
-                if let Some(active) = self.active.as_ref() {
-                    active.terminate();
+                if let Some(active) = self.active.as_ref().filter(|active| active.composing()) {
+                    active.terminate()?;
                 }
                 Ok(())
             }
             ImeCommand::CancelComposition => {
-                if let Some(active) = self.active.as_ref() {
-                    active.cancel();
+                if let Some(active) = self.active.as_ref().filter(|active| active.composing()) {
+                    active.cancel()?;
                 }
                 Ok(())
             }
@@ -281,15 +344,24 @@ impl Drop for TsfIme {
         if let Some(active) = self.active.take() {
             let hwnd = self.hwnd;
             let mut active = active;
-            if active.enabled {
-                let _ = active.unfocus(hwnd);
+            if active.enabled
+                && let Err(error) = active.unfocus(hwnd)
+            {
+                eprintln!("aqua: unfocusing TSF window {hwnd:?}: {error}");
             }
-            let _ = unsafe {
+            if let Err(error) = active.attributes.stop() {
+                eprintln!("aqua: unadvising TSF text edit sink for {hwnd:?}: {error}");
+            }
+            if let Err(error) = unsafe {
                 active
                     .document_mgr
                     .Pop(windows::Win32::UI::TextServices::TF_POPF_ALL)
-            };
-            let _ = unsafe { active.thread_mgr.Deactivate() };
+            } {
+                eprintln!("aqua: popping TSF document for {hwnd:?}: {error}");
+            }
+            if let Err(error) = unsafe { active.thread_mgr.Deactivate() } {
+                eprintln!("aqua: deactivating TSF for {hwnd:?}: {error}");
+            }
         }
     }
 }

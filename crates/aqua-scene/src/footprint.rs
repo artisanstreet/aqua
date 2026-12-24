@@ -31,33 +31,12 @@ struct Entry {
     kind: Kind,
     groups: Arc<[NodeId]>,
     world: Transform2D,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Extent {
-    Measured(Rect),
-    Unmeasured,
-}
-
-impl Extent {
-    fn union(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Measured(a), Self::Measured(b)) => Self::Measured(a.union(b)),
-            (Self::Unmeasured, _) | (_, Self::Unmeasured) => Self::Unmeasured,
-        }
-    }
-
-    fn measured(self) -> Option<Rect> {
-        match self {
-            Self::Measured(rect) => Some(rect),
-            Self::Unmeasured => None,
-        }
-    }
+    clip: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct GroupInfo {
-    extent: Extent,
+    extent: Rect,
     dirty: bool,
     start: usize,
     end: usize,
@@ -83,13 +62,14 @@ pub struct Footprints {
     order: Vec<NodeId>,
     entries: FastMap<NodeId, Entry>,
     groups: FastMap<NodeId, GroupInfo>,
+    unmeasured: usize,
 }
 
 struct Open {
     id: NodeId,
     start: usize,
     transform: Transform2D,
-    extent: Extent,
+    extent: Rect,
 }
 
 fn empty() -> Rect {
@@ -155,24 +135,24 @@ fn is_group_close(item: &DisplayItem) -> bool {
     )
 }
 
+fn clip_bounds(item: &DisplayItem) -> Option<Rect> {
+    match item {
+        DisplayItem::PushClip { bounds, .. }
+        | DisplayItem::PushRoundedClip { bounds, .. }
+        | DisplayItem::PushPathClip { bounds, .. }
+        | DisplayItem::PushContentMask { bounds } => Some(*bounds),
+        _ => None,
+    }
+}
+
+fn clipped(rect: Rect, clip: Option<Rect>) -> Rect {
+    clip.map_or(rect, |clip| rect.intersect(clip))
+}
+
 fn local_rect(item: &DisplayItem, ink: &mut dyn FnMut(&TextRun) -> Option<TextExtent>) -> Kind {
     match item {
         DisplayItem::Text { at, run, .. } => {
             ink(run).map_or(Kind::Unmeasured, |extent| Kind::Paint(extent.placed(*at)))
-        }
-        DisplayItem::SvgMask { bounds, .. } => Kind::Paint(*bounds),
-        DisplayItem::TransformedSvg {
-            bounds, transform, ..
-        } => {
-            let center = bounds.center();
-            let w = bounds.w * transform.scale.x.abs();
-            let h = bounds.h * transform.scale.y.abs();
-            Kind::Paint(Rect {
-                x: center.x + transform.translation.x - w * 0.5,
-                y: center.y + transform.translation.y - h * 0.5,
-                w,
-                h,
-            })
         }
         other => match other.bounds() {
             Some(rect) => Kind::Paint(rect),
@@ -201,8 +181,10 @@ impl Footprints {
             order: Vec::with_capacity(scene.len()),
             entries: FastMap::with_capacity_and_hasher(scene.len(), Default::default()),
             groups: FastMap::default(),
+            unmeasured: 0,
         };
         let mut stack: Vec<Open> = Vec::new();
+        let mut clips: Vec<Rect> = Vec::new();
         let mut chain: Arc<[NodeId]> = Arc::from([]);
         let mut chain_depth = 0usize;
         for (pos, (id, item)) in scene.ordered().enumerate() {
@@ -221,6 +203,12 @@ impl Footprints {
             let world = stack
                 .last()
                 .map_or(Transform2D::IDENTITY, |open| open.transform);
+            let clip = clips.last().copied();
+            if let Some(bounds) = clip_bounds(item) {
+                clips.push(clipped(transformed(bounds, world), clip));
+            } else if matches!(item, DisplayItem::PopClip) {
+                clips.pop();
+            }
             let kind = match is_group_open(item) {
                 true => {
                     let own = match item {
@@ -231,7 +219,7 @@ impl Footprints {
                         id,
                         start: pos,
                         transform: own,
-                        extent: Extent::Measured(empty()),
+                        extent: empty(),
                     });
                     Kind::Group
                 }
@@ -255,16 +243,14 @@ impl Footprints {
                 }
                 false => match local_rect(item, ink) {
                     Kind::Paint(rect) => {
-                        let placed = transformed(rect, world);
+                        let placed = clipped(transformed(rect, world), clip);
                         if let Some(top) = stack.last_mut() {
-                            top.extent = top.extent.union(Extent::Measured(placed));
+                            top.extent = top.extent.union(placed);
                         }
                         Kind::Paint(placed)
                     }
                     Kind::Unmeasured => {
-                        if let Some(top) = stack.last_mut() {
-                            top.extent = Extent::Unmeasured;
-                        }
+                        out.unmeasured += 1;
                         Kind::Unmeasured
                     }
                     other => other,
@@ -277,6 +263,7 @@ impl Footprints {
                     kind,
                     groups: chain,
                     world,
+                    clip,
                 },
             );
         }
@@ -301,6 +288,11 @@ impl Footprints {
         self.struct_version
     }
 
+    #[must_use]
+    pub fn awaits_text(&self) -> bool {
+        self.unmeasured > 0
+    }
+
     pub fn prepare_patch(
         &self,
         scene: &Scene,
@@ -317,7 +309,7 @@ impl Footprints {
             if !matches!(prior.kind, Kind::Paint(_) | Kind::Unmeasured) {
                 return None;
             }
-            if is_group_open(item) || is_group_close(item) {
+            if is_group_open(item) || is_group_close(item) || clip_bounds(item).is_some() {
                 return None;
             }
             if prior
@@ -332,7 +324,9 @@ impl Footprints {
                 continue;
             }
             let kind = match local_rect(item, ink) {
-                Kind::Paint(rect) => Kind::Paint(transformed(rect, prior.world)),
+                Kind::Paint(rect) => {
+                    Kind::Paint(clipped(transformed(rect, prior.world), prior.clip))
+                }
                 Kind::Unmeasured => Kind::Unmeasured,
                 Kind::Group | Kind::Structural | Kind::Pop => return None,
             };
@@ -352,6 +346,11 @@ impl Footprints {
                 continue;
             };
             let bounds_changed = entry.kind != update.kind;
+            match (entry.kind, update.kind) {
+                (Kind::Unmeasured, Kind::Paint(_)) => self.unmeasured -= 1,
+                (Kind::Paint(_), Kind::Unmeasured) => self.unmeasured += 1,
+                _ => {}
+            }
             entry.revision = update.revision;
             entry.kind = update.kind;
             if bounds_changed {
@@ -364,29 +363,23 @@ impl Footprints {
         }
     }
 
-    fn resolve_group(&self, id: NodeId) -> Option<Extent> {
+    #[must_use]
+    pub fn group(&self, id: NodeId) -> Option<Rect> {
         let info = self.groups.get(&id)?;
         if !info.dirty {
             return Some(info.extent);
         }
-        let mut extent = Extent::Measured(empty());
         let start = info.start.saturating_add(1).min(self.order.len());
         let end = info.end.min(self.order.len());
-        for &child_id in &self.order[start..end] {
-            if let Some(entry) = self.entries.get(&child_id) {
-                match entry.kind {
-                    Kind::Paint(rect) => extent = extent.union(Extent::Measured(rect)),
-                    Kind::Unmeasured => return Some(Extent::Unmeasured),
-                    _ => {}
-                }
-            }
-        }
-        Some(extent)
-    }
-
-    #[must_use]
-    pub fn group(&self, id: NodeId) -> Option<Rect> {
-        self.resolve_group(id).and_then(Extent::measured)
+        Some(
+            self.order[start..end]
+                .iter()
+                .filter_map(|child| match self.entries.get(child)?.kind {
+                    Kind::Paint(rect) => Some(rect),
+                    _ => None,
+                })
+                .fold(empty(), Rect::union),
+        )
     }
 
     #[must_use]
@@ -419,17 +412,13 @@ fn covered(entry: &Entry, this: &Footprints, other: &Footprints) -> bool {
 impl DamageTracker {
     pub fn record_patch(&mut self, patch: &FootprintPatch) {
         for update in &patch.updates {
+            let old = match update.old_kind {
+                Kind::Paint(old) => Some(old),
+                _ => None,
+            };
             match update.kind {
-                Kind::Unmeasured => {
-                    self.invalidate_full(crate::damage::InvalidationReason::StructuralChanged);
-                }
-                Kind::Paint(rect) => {
-                    let old = match update.old_kind {
-                        Kind::Paint(old) => Some(old),
-                        _ => None,
-                    };
-                    self.record_optional(Some(rect), old);
-                }
+                Kind::Unmeasured => self.record_optional(None, old),
+                Kind::Paint(rect) => self.record_optional(Some(rect), old),
                 Kind::Group | Kind::Structural | Kind::Pop => {
                     self.invalidate_full(crate::damage::InvalidationReason::StructuralChanged);
                 }
@@ -442,11 +431,18 @@ impl DamageTracker {
             match entry.kind {
                 Kind::Group => {
                     if param_changed(*id, after, before) {
-                        self.record_group(after.resolve_group(*id), before.resolve_group(*id));
+                        self.record_optional(after.group(*id), before.group(*id));
                     }
                 }
                 Kind::Pop => {}
-                Kind::Structural | Kind::Unmeasured => {
+                Kind::Unmeasured => {
+                    let old = before.entries.get(id).and_then(|prior| match prior.kind {
+                        Kind::Paint(old) if !covered(prior, before, after) => Some(old),
+                        _ => None,
+                    });
+                    self.record_optional(None, old);
+                }
+                Kind::Structural => {
                     let unchanged = before
                         .entries
                         .get(id)
@@ -477,27 +473,15 @@ impl DamageTracker {
                 continue;
             }
             match entry.kind {
-                Kind::Group => self.record_group(None, before.resolve_group(*id)),
+                Kind::Group => self.record_optional(None, before.group(*id)),
                 Kind::Paint(rect) if !covered(entry, before, after) => {
                     self.record_optional(None, Some(rect));
                 }
-                Kind::Structural | Kind::Unmeasured => {
+                Kind::Structural => {
                     self.invalidate_full(crate::damage::InvalidationReason::StructuralChanged);
                 }
                 _ => {}
             }
-        }
-    }
-
-    fn record_group(&mut self, new: Option<Extent>, old: Option<Extent>) {
-        match (new, old) {
-            (Some(Extent::Unmeasured), _) | (_, Some(Extent::Unmeasured)) => {
-                self.invalidate_full(crate::damage::InvalidationReason::EffectParamChanged);
-            }
-            (new, old) => self.record_optional(
-                new.and_then(Extent::measured),
-                old.and_then(Extent::measured),
-            ),
         }
     }
 

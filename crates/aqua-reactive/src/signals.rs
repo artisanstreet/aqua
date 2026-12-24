@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use crate::diagnostic::WriteSite;
 use crate::graph::{NodeId, Slot};
 use crate::runtime::{lookup_cell, lookup_graph, GraphError, GraphRef, RuntimeId};
 
@@ -9,6 +10,18 @@ pub(crate) struct ValueCell<T> {
     pub value: T,
     pub version: u64,
     pub disposed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Same,
+    Changed,
+}
+
+impl From<()> for Change {
+    fn from((): ()) -> Self {
+        Change::Changed
+    }
 }
 
 pub struct ReadSignal<T> {
@@ -146,6 +159,7 @@ impl<T: Clone + 'static> WriteSignal<T> {
             .is_some_and(|inner| inner.borrow().handle_live(self.node, self.slot))
     }
 
+    #[track_caller]
     pub fn set(&self, value: T) {
         if let Err(e) = self.try_set(value) {
             panic!("aqua-reactive: set() failed: {e:?}");
@@ -177,6 +191,7 @@ impl<T: Clone + 'static> WriteSignal<T> {
         Ok(graph)
     }
 
+    #[track_caller]
     pub fn try_set(&self, value: T) -> Result<(), GraphError> {
         let graph = self.check_writable_graph()?;
         let cell = lookup_cell::<T>(self.runtime, self.node, self.slot).ok_or_else(|| {
@@ -187,32 +202,43 @@ impl<T: Clone + 'static> WriteSignal<T> {
             cell.value = value;
             cell.version = cell.version.wrapping_add(1);
         }
-        graph.note_changed(self.node);
+        graph.note_changed(self.node, WriteSite::here::<T>());
         Ok(())
     }
 
-    pub fn update(&self, f: impl FnOnce(&mut T)) {
+    #[track_caller]
+    pub fn update<R: Into<Change>>(&self, f: impl FnOnce(&mut T) -> R) {
         if let Err(e) = self.try_update(f) {
             panic!("aqua-reactive: update() failed: {e:?}");
         }
     }
 
-    pub fn try_update(&self, f: impl FnOnce(&mut T)) -> Result<(), GraphError> {
+    #[track_caller]
+    pub fn try_update<R: Into<Change>>(
+        &self,
+        f: impl FnOnce(&mut T) -> R,
+    ) -> Result<(), GraphError> {
         let graph = self.check_writable_graph()?;
         let cell = lookup_cell::<T>(self.runtime, self.node, self.slot).ok_or_else(|| {
             GraphError::Disposed(format!("update of dead signal node {:?}", self.node))
         })?;
-        {
+        let change = {
             let mut cell = cell.borrow_mut();
-            f(&mut cell.value);
-            cell.version = cell.version.wrapping_add(1);
+            let change = f(&mut cell.value).into();
+            if change == Change::Changed {
+                cell.version = cell.version.wrapping_add(1);
+            }
+            change
+        };
+        if change == Change::Changed {
+            graph.note_changed(self.node, WriteSite::here::<T>());
         }
-        graph.note_changed(self.node);
         Ok(())
     }
 }
 
 impl<T: Clone + PartialEq + 'static> WriteSignal<T> {
+    #[track_caller]
     pub fn set_if_changed(&self, value: T) -> bool {
         let equal = match lookup_graph(self.runtime).and_then(|g| g.upgraded()) {
             Some(inner) => {

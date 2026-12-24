@@ -1,9 +1,11 @@
 #[path = "../src/retained.rs"]
 mod retained;
 
-use aqua_core::{Oklch, Rect};
+use aqua_core::scene::TextGradient;
+use aqua_core::{Oklch, Rect, Transform2D};
 use aqua_graph::{
-    plan_paint_with, CustomPassSpec, Extent, PaintCommand, PlanLimits, Quad, ToneCurve,
+    plan_paint_with, Coverage, CustomPassSpec, Extent, Glyph, GlyphRun, Linear2, PaintCommand,
+    PlanLimits, Quad, SlugInstance, SlugRun, TextInk, TextureHandle, ToneCurve,
 };
 use retained::{fingerprint_commands, RetainedPlan};
 
@@ -55,7 +57,11 @@ fn store(cache: &mut RetainedPlan, commands: &[PaintCommand]) {
         PlanLimits::default(),
     )
     .unwrap();
-    cache.store(fingerprint_commands(commands), plan, PlanLimits::default());
+    cache.store(
+        fingerprint_commands(commands, &[]),
+        plan,
+        PlanLimits::default(),
+    );
 }
 
 fn reuse<'a>(
@@ -67,7 +73,7 @@ fn reuse<'a>(
         Oklch::BLACK,
         ToneCurve::default(),
         PlanLimits::default(),
-        &fingerprint_commands(commands),
+        &fingerprint_commands(commands, &[]),
     )
 }
 
@@ -176,7 +182,7 @@ fn resizing_theme_text_tone_and_backend_limits_invalidate_retained_plans() {
                 clear,
                 tone,
                 limits,
-                &fingerprint_commands(&commands)
+                &fingerprint_commands(&commands, &[])
             )
             .is_none());
     }
@@ -214,4 +220,130 @@ fn oversized_scenes_do_not_qualify_for_retention() {
     let mut cache = RetainedPlan::default();
     store(&mut cache, &commands);
     assert!(!cache.bounded());
+}
+
+fn ink(end: Oklch) -> TextInk {
+    TextInk::new(
+        TextGradient::Linear {
+            start: [0.0, 0.0],
+            end: [1.0, 0.0],
+            colors: [Oklch::new(0.7, 0.1, 30.0), end],
+        },
+        Rect {
+            x: 4.0,
+            y: 4.0,
+            w: 40.0,
+            h: 12.0,
+        },
+        Transform2D::IDENTITY,
+    )
+    .unwrap()
+}
+
+fn inked_text(end: Oklch) -> Vec<PaintCommand> {
+    let bounds = Rect {
+        x: 4.0,
+        y: 4.0,
+        w: 10.0,
+        h: 12.0,
+    };
+    vec![
+        PaintCommand::Glyphs(GlyphRun {
+            ink: Some(ink(end)),
+            atlas: TextureHandle(1),
+            coverage: Coverage::Text,
+            glyphs: vec![Glyph {
+                bounds,
+                texels: bounds,
+                color: Oklch::WHITE,
+            }]
+            .into(),
+        }),
+        PaintCommand::Slug(SlugRun {
+            ink: Some(ink(end)),
+            store: TextureHandle(2),
+            glyphs: vec![SlugInstance {
+                origin: [20.0, 16.0],
+                linear: Linear2::IDENTITY,
+                glyph: 3,
+                em_bounds: [0.0, -10.0, 8.0, 0.0],
+                color: Oklch::WHITE,
+                clip: None,
+                opacity: 1.0,
+            }]
+            .into(),
+            shimmer: None,
+        }),
+    ]
+}
+
+#[test]
+fn changing_only_the_text_gradient_replans_glyph_and_slug_runs() {
+    let mut cache = RetainedPlan::default();
+    store(&mut cache, &inked_text(Oklch::new(0.5, 0.2, 260.0)));
+    let recolored = inked_text(Oklch::new(0.6, 0.2, 140.0));
+    let expected = plan_paint_with(
+        Extent::new(64, 64),
+        Oklch::BLACK,
+        &recolored,
+        PlanLimits::default(),
+    )
+    .unwrap();
+    assert!(reuse(&mut cache, &recolored).is_none_or(|plan| plan == &expected));
+}
+
+#[test]
+fn a_transformed_shader_updates_uniforms_but_rebuilds_for_a_different_angle() {
+    let transformed = |angle, time| {
+        [PaintCommand::Transformed {
+            transform: aqua_core::Transform2D::rotate_about(
+                aqua_core::Point::new(22.0, 22.0),
+                angle,
+            ),
+            commands: shader(time),
+        }]
+    };
+    let mut cache = RetainedPlan::default();
+    store(&mut cache, &transformed(0.4, 0.0));
+    let next = transformed(0.4, 1.0);
+    let updated = reuse(&mut cache, &next).unwrap();
+    let fresh = plan_paint_with(
+        Extent::new(64, 64),
+        Oklch::BLACK,
+        &next,
+        PlanLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(updated, &fresh);
+    assert!(reuse(&mut cache, &transformed(-0.4, 1.0)).is_none());
+}
+
+#[test]
+fn nested_effects_patch_the_inner_shader_before_its_rotated_parent() {
+    let nested = |outer, inner| {
+        let mut commands = shader(outer);
+        let mut source = shader(inner);
+        let PaintCommand::PushCustomEffect { spec, .. } = &mut source[0] else {
+            unreachable!()
+        };
+        spec.name = "retained.inner".into();
+        commands.splice(1..1, source);
+        [PaintCommand::Transformed {
+            transform: aqua_core::Transform2D::rotate_about(aqua_core::Point::new(22.0, 22.0), 0.4),
+            commands,
+        }]
+    };
+    let mut cache = RetainedPlan::default();
+    store(&mut cache, &nested(0.0, 0.0));
+    for commands in [nested(0.0, 1.0), nested(2.0, 1.0)] {
+        let updated = reuse(&mut cache, &commands).unwrap();
+        let fresh = plan_paint_with(
+            Extent::new(64, 64),
+            Oklch::BLACK,
+            &commands,
+            PlanLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(updated, &fresh);
+    }
 }

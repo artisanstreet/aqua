@@ -1,8 +1,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use aqua_core::{Point, Rect};
-use aqua_ime_appkit::model::{Effect, Erased, Inserted, Refusal, Session};
+use crate::document::Excerpt;
+use aqua_core::{Point, PreeditClause, Rect};
+use aqua_ime_appkit::model::{Effect, Erased, Inserted, MarkedText, Refusal, Session};
 use aqua_protocol::{ImeBackend, ImeCommand, ImeEvent, ImeTraits, Utf16Range as Units};
 use aqua_shell_apple::looping::nudge;
 use aqua_shell_uikit::{Deletion, Insertion, TextInputClient, Utf16Range, ViewRect, Window};
@@ -21,11 +22,8 @@ fn protocol(range: Utf16Range) -> Units {
     Units::new(units(range.start), units(range.end()))
 }
 
-fn shell(range: Units) -> Utf16Range {
-    Utf16Range {
-        start: range.start as usize,
-        len: range.len() as usize,
-    }
+fn shell(excerpt: Excerpt, range: Units) -> Utf16Range {
+    Utf16Range::between(excerpt.local(range.start), excerpt.local(range.end))
 }
 
 fn view_rect(rect: Rect) -> ViewRect {
@@ -70,34 +68,45 @@ impl TextInputClient for Client {
     }
 
     fn document_len(&self) -> usize {
-        self.session.borrow().total_len() as usize
+        Excerpt::of(&self.session.borrow()).length()
     }
 
     fn text(&self, range: Utf16Range) -> String {
-        self.session
-            .borrow()
-            .attributed_substring(protocol(range))
-            .map(|(text, _)| text)
-            .unwrap_or_default()
+        let session = self.session.borrow();
+        let excerpt = Excerpt::of(&session);
+        match session.attributed_substring(excerpt.range(range.start, range.end())) {
+            Some((text, _)) => text,
+            None => String::new(),
+        }
     }
 
     fn selected_range(&self) -> Utf16Range {
-        self.session
-            .borrow()
+        let session = self.session.borrow();
+        session
             .selected_range()
-            .map_or(Utf16Range { start: 0, len: 0 }, shell)
+            .map_or(Utf16Range { start: 0, len: 0 }, |range| {
+                shell(Excerpt::of(&session), range)
+            })
     }
 
     fn marked_range(&self) -> Option<Utf16Range> {
-        self.session.borrow().marked_range().map(shell)
+        let session = self.session.borrow();
+        session
+            .marked_range()
+            .map(|range| shell(Excerpt::of(&session), range))
+            .filter(|range| range.len > 0)
     }
 
     fn select(&mut self, range: Utf16Range) {
-        self.push(|session| session.select(protocol(range)));
+        self.push(|session| session.select(Excerpt::of(session).range(range.start, range.end())));
     }
 
-    fn set_marked_text(&mut self, text: &str, selected: Utf16Range) {
-        self.push(|session| session.set_marked_text(text, protocol(selected), None));
+    fn set_marked_text(&mut self, text: &str, clauses: Vec<PreeditClause>, selected: Utf16Range) {
+        let marked = MarkedText {
+            text: text.to_owned(),
+            clauses,
+        };
+        self.push(|session| session.set_marked_text(marked, protocol(selected), None));
     }
 
     fn unmark_text(&mut self) {
@@ -106,8 +115,9 @@ impl TextInputClient for Client {
 
     fn insert_text(&mut self, text: &str, replacement: Option<Utf16Range>) -> Insertion {
         match self.push(|session| {
-            session.key_pressed();
-            session.insert_text(text, replacement.map(protocol))
+            let target =
+                replacement.map(|range| Excerpt::of(session).range(range.start, range.end()));
+            session.insert_text(text, target)
         }) {
             Inserted::Typed => Insertion::Typed,
             Inserted::Taken => Insertion::Taken,
@@ -122,31 +132,35 @@ impl TextInputClient for Client {
     }
 
     fn caret_rect(&self, offset: usize) -> Option<ViewRect> {
-        self.session.borrow().caret(units(offset)).map(view_rect)
+        let session = self.session.borrow();
+        session
+            .caret(Excerpt::of(&session).absolute(offset))
+            .map(view_rect)
     }
 
     fn line_rects(&self, range: Utf16Range) -> Vec<ViewRect> {
-        self.session
-            .borrow()
-            .line_rects(protocol(range))
+        let session = self.session.borrow();
+        session
+            .line_rects(Excerpt::of(&session).range(range.start, range.end()))
             .into_iter()
             .map(view_rect)
             .collect()
     }
 
     fn closest_offset(&self, (x, y): (f64, f64)) -> usize {
-        self.session
-            .borrow()
+        let session = self.session.borrow();
+        session
             .nearest(Point::new(x as f32, y as f32))
-            .unwrap_or(0) as usize
+            .map_or(0, |at| Excerpt::of(&session).local(at))
     }
 
     fn offset_on_next_line(&self, offset: usize, lines: isize) -> usize {
-        let lines = i32::try_from(lines).unwrap_or(i32::MAX);
-        self.session
-            .borrow()
-            .line_step(units(offset), lines)
-            .map_or(offset, |offset| offset as usize)
+        let lines = lines.clamp(i32::MIN as isize, i32::MAX as isize) as i32;
+        let session = self.session.borrow();
+        let excerpt = Excerpt::of(&session);
+        session
+            .line_step(excerpt.absolute(offset), lines)
+            .map_or(offset, |at| excerpt.local(at))
     }
 }
 
@@ -209,6 +223,7 @@ impl ImeBackend for UiKitIme {
     type Error = UiKitImeError;
 
     fn command(&mut self, command: ImeCommand) -> Result<(), UiKitImeError> {
+        let reset = matches!(command, ImeCommand::Enable(_) | ImeCommand::Disable);
         let before = Content::of(&self.session.borrow());
         let traits = |session: &Session| session.document().map(|document| document.traits);
         let typed = traits(&self.session.borrow());
@@ -221,24 +236,45 @@ impl ImeBackend for UiKitIme {
                         UiKitImeError::Unsupported("reconversion is started by the keyboard")
                     }
                 })?;
-        for effect in &effects {
+        let mut moved = false;
+        let mut discard = false;
+        let mut reload = false;
+        let changed_window = before
+            .as_ref()
+            .zip(self.session.borrow().document())
+            .is_some_and(|(before, document)| before.window_start != document.window_start);
+        if reset
+            || changed_window
+            || effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Secure(_)))
+        {
+            self.window.reset_text_context();
+        }
+        for effect in effects {
             match effect {
                 Effect::Install => self.window.set_text_input_client(Some(Box::new(Client {
                     session: self.session.clone(),
                 }))),
                 Effect::Remove => self.window.set_text_input_client(None),
-                Effect::Discard | Effect::Invalidate => {}
+                Effect::Discard => discard = true,
+                Effect::Invalidate => moved = true,
+                Effect::Secure(_) => reload = true,
             }
         }
         let after = Content::of(&self.session.borrow());
-        match difference(before.as_ref(), after.as_ref()) {
-            Difference::None => self.window.text_moved(),
-            Difference::Selection => self.window.selection_changed(),
-            Difference::Text => self.window.text_changed(),
+        match (discard, difference(before.as_ref(), after.as_ref())) {
+            (true, _) | (false, Difference::Text) => self.window.text_changed(),
+            (false, Difference::Selection) => self.window.selection_changed(),
+            (false, Difference::None) if moved => self.window.text_moved(),
+            (false, Difference::None) => {}
         }
         let now = traits(&self.session.borrow());
-        if typed.is_some() && now.is_some() && typed != now {
+        if typed.is_some() && now.is_some() && (discard || reload || typed != now) {
             self.window.text_traits_changed();
+        }
+        if discard {
+            self.session.borrow_mut().key_pressed();
         }
         if self.session.borrow().has_events() {
             self.window.waker().wake();

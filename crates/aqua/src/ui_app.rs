@@ -3,15 +3,15 @@ use std::ops::{Deref, DerefMut};
 
 use aqua_core::{ClipboardCommand, InputEvent as CoreInputEvent};
 use aqua_protocol::{
-    A11yActionRequest, AquaWindowId, Instant, Machine, ObservedWindowState, PixelSize, Recorded,
-    RuntimeInput, RuntimeOutput, ShellEvent, WindowEvent, WindowSpec,
+    A11yActionRequest, AccessRevision, AquaWindowId, Instant, Machine, ObservedWindowState,
+    PixelSize, Recorded, RuntimeInput, RuntimeOutput, ShellEvent, WindowEvent, WindowSpec,
 };
 use aqua_reactive::{DepTuple, Runtime as ReactiveRuntime, Scope};
 use aqua_runtime::Runtime;
 use aqua_shell::services::{Clipboard, ClipboardError};
 use aqua_ui::element::Element;
 
-use crate::runtime::{AppCtx, Application, Aqua};
+use crate::runtime::{AppCtx, Application, Aqua, MotionPreference};
 
 pub use aqua_runtime::RuntimeError as UiAppError;
 
@@ -65,6 +65,14 @@ pub struct UiApp {
 impl UiApp {
     pub fn new(fonts: aqua_text::SharedFonts, runs: aqua_text::SharedRuns) -> Self {
         Self::from_runtime(Runtime::new(fonts, runs))
+    }
+
+    pub fn set_motion_preference(&mut self, ctx: &mut AppCtx, preference: MotionPreference) {
+        ctx.set_motion_preference(preference);
+        let reduced = ctx.motion_reduced();
+        for slot in std::iter::once(&mut self.root).chain(self.extra.values_mut()) {
+            slot.runtime.set_motion_policy(reduced);
+        }
     }
 
     pub fn from_runtime(inner: Runtime) -> Self {
@@ -179,6 +187,9 @@ impl UiApp {
         match built {
             Ok(mut runtime) => {
                 runtime.set_editing_conventions(self.root.runtime.editing_conventions());
+                runtime
+                    .tree_mut()
+                    .set_scroll_physics(self.root.runtime.tree().scroll_physics());
                 runtime.set_text_scale(self.root.runtime.text_scale());
                 runtime
                     .tree_mut()
@@ -441,7 +452,7 @@ impl Application for UiApp {
         self.slot(id).and_then(|slot| slot.runtime.a11y_nodes())
     }
 
-    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<u64> {
+    fn a11y_revision_for(&self, id: AquaWindowId) -> Option<AccessRevision> {
         self.slot(id).map(|slot| slot.runtime.access_revision())
     }
 
@@ -450,6 +461,12 @@ impl Application for UiApp {
         self.extra
             .values_mut()
             .for_each(|slot| slot.runtime.set_editing_conventions(conventions));
+    }
+
+    fn on_scroll_physics(&mut self, physics: aqua_ui::scroll_gesture::ScrollPhysics) {
+        for slot in std::iter::once(&mut self.root).chain(self.extra.values_mut()) {
+            slot.runtime.tree_mut().set_scroll_physics(physics);
+        }
     }
 
     fn on_click_settings(&mut self, settings: aqua_core::ClickSettings) {
@@ -471,7 +488,7 @@ impl Application for UiApp {
             WindowEvent::PreferencesChanged(_, prefs) => {
                 self.set_appearance(self.appearance, prefs.theme);
                 let mut os_prefs = aqua_protocol::OsPreferences::from(prefs);
-                os_prefs.reduced_motion |= ctx.force_reduced_motion;
+                os_prefs.reduced_motion = ctx.motion_reduced();
                 if let Some(slot) = self.claim(id) {
                     slot.drive(RuntimeInput::Shell(ShellEvent::Preferences(os_prefs)));
                 }
@@ -498,6 +515,39 @@ impl Application for UiApp {
                 window: id,
                 event: event.clone(),
             }));
+        }
+    }
+
+    fn on_content_dropped(
+        &mut self,
+        ctx: &mut AppCtx,
+        id: AquaWindowId,
+        content: aqua_shell::services::DroppedContent,
+        at: aqua_core::Point,
+    ) {
+        use aqua_shell::services::DroppedContent;
+        use aqua_ui::input::{ClipboardPaste, PasteImage};
+
+        let paste = match content {
+            DroppedContent::Text(text) => ClipboardPaste {
+                text: Some(text.into()),
+                ..ClipboardPaste::default()
+            },
+            DroppedContent::Image(image) => ClipboardPaste {
+                image: Some(
+                    PasteImage::new(image.width(), image.height(), image.into_rgba().into())
+                        .expect(
+                            "invariant: the clipboard image already has validated RGBA dimensions",
+                        ),
+                ),
+                ..ClipboardPaste::default()
+            },
+        };
+        if self
+            .claim(id)
+            .is_some_and(|slot| slot.runtime.drop_content_at(paste, at))
+        {
+            ctx.request_frame(id, aqua_protocol::FrameReason::INPUT);
         }
     }
 
@@ -554,11 +604,42 @@ impl Application for UiApp {
             window: window.id,
             presentation: now,
         }));
-        slot.runtime
-            .take_diagnostics()
-            .iter()
-            .for_each(|line| eprintln!("{line}"));
+        for report in slot.runtime.take_reports() {
+            eprintln!("{report}");
+        }
+        for diagnostic in slot.runtime.take_diagnostics() {
+            eprintln!("aqua: {diagnostic}");
+        }
         wake
+    }
+
+    fn set_popup_surface(
+        &mut self,
+        id: AquaWindowId,
+        surface: aqua_ui::overlay::PopupSurface,
+    ) -> bool {
+        self.claim(id)
+            .is_some_and(|slot| slot.runtime.set_popup_surface(surface))
+    }
+
+    fn detached_popups(&self, id: AquaWindowId) -> Vec<aqua_runtime::DetachedPopup> {
+        self.slot(id)
+            .map_or_else(Vec::new, |slot| slot.runtime.detached_popups())
+    }
+
+    fn dismiss_detached_popups(&mut self, id: AquaWindowId) -> bool {
+        self.slot_mut(id)
+            .is_some_and(|slot| slot.runtime.dismiss_detached_popups())
+    }
+
+    fn scene_item(
+        &self,
+        id: AquaWindowId,
+        node: aqua_core::NodeId,
+    ) -> Option<aqua_core::DisplayItem> {
+        self.slot(id)
+            .and_then(|slot| slot.runtime.scene().get(node))
+            .cloned()
     }
 
     fn step_input(&mut self, id: AquaWindowId, input: RuntimeInput) {
@@ -600,7 +681,9 @@ impl Aqua {
         app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
-        app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
+        app.set_frame_stats(
+            crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"),
+        );
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
         opening.into_iter().for_each(|spec| {
@@ -614,7 +697,9 @@ impl Aqua {
         app.set_appearance(self.config().window.theme, self.preferences().theme);
         app.set_motion_policy(self.motion_reduced());
         app.set_text_scale(self.preferences().text_scale.factor());
-        app.set_frame_stats(std::env::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"));
+        app.set_frame_stats(
+            crate::switches::var_os("AQUA_FRAME_STATS").is_some_and(|value| value == "1"),
+        );
         app.mount(factory)
             .map_err(|e| format!("ui mount failed: {e}"))?;
         self.run(app)

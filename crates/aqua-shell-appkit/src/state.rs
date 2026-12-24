@@ -1,6 +1,7 @@
 use crate::access::AccessHooks;
 use crate::looping::emit;
 use crate::model::drop::DropTarget;
+use crate::model::fullscreen::Fullscreen;
 use crate::model::presence::{Change, Presence};
 use crate::text_input::TextInputClient;
 use crate::view::AquaView;
@@ -10,6 +11,7 @@ use aqua_protocol::{DragRegions, WindowId};
 use aqua_shell::{Chrome, ShellEvent, WindowKind};
 use aqua_shell_apple::lease::{self, LayerGeometry};
 use objc2::rc::Retained;
+use objc2_app_kit::NSEvent;
 use objc2_quartz_core::CAMetalLayer;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -40,12 +42,14 @@ pub(crate) struct Reported {
     pub physical: Option<(u32, u32)>,
     pub position: Option<(i32, i32)>,
     pub maximized: bool,
+    pub fullscreen: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Pointer {
     pub inside: bool,
     pub buttons: u8,
+    pub press: Option<Retained<NSEvent>>,
 }
 
 pub(crate) type SharedClient = Rc<RefCell<Box<dyn TextInputClient>>>;
@@ -63,6 +67,7 @@ pub(crate) struct WindowState {
     pub cursor: CursorIcon,
     pub pointer: Pointer,
     pub raw_mouse: bool,
+    pub fullscreen: Fullscreen,
     pub redraw_pending: bool,
     pub geometry: Arc<Mutex<LayerGeometry>>,
     pub drop: DropTarget,

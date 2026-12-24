@@ -1,7 +1,10 @@
+use super::caption;
+use super::pointer::Part;
 use crate::looping::emit;
 use crate::state::Shell;
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
-use aqua_protocol::WindowId;
+use crate::titlebar::Decoration;
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
+use aqua_protocol::{CaptionControl, WindowId};
 use aqua_shell::ShellEvent;
 use std::collections::HashMap;
 use wayland_client::protocol::wl_touch::{self, WlTouch};
@@ -11,11 +14,21 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 struct Contact {
     window: WindowId,
     at: (f64, f64),
+    grab: Option<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Armed {
+    contact: i32,
+    window: WindowId,
+    control: CaptionControl,
+    at: (f64, f64),
 }
 
 pub(crate) struct Touch {
     proxy: WlTouch,
     contacts: HashMap<i32, Contact>,
+    armed: Option<Armed>,
 }
 
 fn contact_id(id: i32) -> u64 {
@@ -28,6 +41,7 @@ fn event(id: i32, contact: Contact, buttons: u8) -> PointerEvent {
         kind: PointerKind::Touch,
         position: Point::new(contact.at.0 as f32, contact.at.1 as f32),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -36,15 +50,32 @@ impl Touch {
         Self {
             proxy,
             contacts: HashMap::new(),
+            armed: None,
         }
     }
 
     pub(crate) fn forget(&mut self, window: WindowId) {
         self.contacts.retain(|_, contact| contact.window != window);
+        self.armed = self.armed.filter(|armed| armed.window != window);
     }
 
-    fn down(&mut self, window: WindowId, id: i32, at: (f64, f64)) {
-        let contact = Contact { window, at };
+    pub(crate) fn take_grab(&mut self, window: WindowId) -> Option<u32> {
+        let mut contacts = self
+            .contacts
+            .values_mut()
+            .filter(|contact| contact.window == window);
+        match (contacts.next(), contacts.next()) {
+            (Some(contact), None) => contact.grab.take(),
+            _ => None,
+        }
+    }
+
+    fn down(&mut self, window: WindowId, id: i32, serial: u32, at: (f64, f64)) {
+        let contact = Contact {
+            window,
+            at,
+            grab: Some(serial),
+        };
         self.contacts.insert(id, contact);
         emit(
             window,
@@ -98,6 +129,24 @@ impl Drop for Touch {
     }
 }
 
+fn titlebar_down(shell: &mut Shell, window: WindowId, contact: i32, serial: u32, at: (f64, f64)) {
+    let hit = caption::hit(shell, window, Part::Titlebar, at);
+    let control = caption::press(shell, window, hit, serial);
+    if let (Some(control), Some(touch)) = (control, shell.seat.touch.as_mut()) {
+        touch.armed = Some(Armed {
+            contact,
+            window,
+            control,
+            at,
+        });
+    }
+}
+
+fn titlebar_up(shell: &mut Shell, armed: Armed) {
+    let over = caption::hit(shell, armed.window, Part::Titlebar, armed.at);
+    caption::release(shell, armed.window, armed.control, over);
+}
+
 impl Dispatch<WlTouch, ()> for Shell {
     fn event(
         state: &mut Self,
@@ -107,8 +156,7 @@ impl Dispatch<WlTouch, ()> for Shell {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let seat = &mut state.seat;
-        let Some(touch) = seat.touch.as_mut() else {
+        let Some(touch) = state.seat.touch.as_mut() else {
             return;
         };
         match event {
@@ -120,15 +168,39 @@ impl Dispatch<WlTouch, ()> for Shell {
                 y,
                 ..
             } => {
-                seat.serial = Some(serial);
-                if let Some(window) = surface.data::<WindowId>().copied() {
-                    seat.interacted = Some(window);
-                    touch.down(window, id, (x, y));
+                state.seat.serial = Some(serial);
+                match (
+                    surface.data::<WindowId>().copied(),
+                    surface.data::<Decoration>().copied(),
+                ) {
+                    (Some(window), _) => {
+                        touch.down(window, id, serial, (x, y));
+                        state.seat.interacted = Some(window);
+                    }
+                    (None, Some(Decoration(window))) => {
+                        state.seat.interacted = Some(window);
+                        titlebar_down(state, window, id, serial, (x, y));
+                    }
+                    (None, None) => {}
                 }
             }
-            wl_touch::Event::Up { id, .. } => touch.up(id),
-            wl_touch::Event::Motion { id, x, y, .. } => touch.moved(id, (x, y)),
-            wl_touch::Event::Cancel => touch.cancel(),
+            wl_touch::Event::Up { id, .. } => {
+                match touch.armed.take_if(|armed| armed.contact == id) {
+                    Some(armed) => titlebar_up(state, armed),
+                    None => touch.up(id),
+                }
+            }
+            wl_touch::Event::Motion { id, x, y, .. } => match touch.armed.as_mut() {
+                Some(armed) if armed.contact == id => armed.at = (x, y),
+                _ => touch.moved(id, (x, y)),
+            },
+            wl_touch::Event::Cancel => {
+                let armed = touch.armed.take();
+                touch.cancel();
+                if let Some(armed) = armed {
+                    crate::titlebar::set_pressed(state, armed.window, None);
+                }
+            }
             _ => {}
         }
     }

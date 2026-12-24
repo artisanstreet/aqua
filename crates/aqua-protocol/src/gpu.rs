@@ -89,6 +89,7 @@ pub struct MetalSurface {
     pub extent: Extent,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TextureRegion {
     pub x: u32,
@@ -96,6 +97,7 @@ pub struct TextureRegion {
     pub extent: Extent,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TextureOp {
     Create {
@@ -109,6 +111,7 @@ pub enum TextureOp {
     Release,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureUpload {
     pub handle: TextureHandle,
@@ -127,6 +130,7 @@ impl UploadBatch {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UploadBatch {
     pub textures: Vec<TextureUpload>,

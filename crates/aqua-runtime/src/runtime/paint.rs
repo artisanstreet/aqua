@@ -1,16 +1,27 @@
-use super::{DisplayItem, NodeId, NodeKind, Runtime, SceneKey};
+use aqua_core::{DisplayItem, NodeId};
+use aqua_ui::tree::NodeKind;
+
+use super::frame::SceneKey;
+use super::Runtime;
 
 #[derive(Clone, Copy)]
-pub(super) struct FillSlot {
+struct FillSlot {
     generation: u32,
     cached: u32,
     scene: NodeId,
 }
 
+#[derive(Default)]
+pub(super) struct FillState {
+    slots: Vec<Option<FillSlot>>,
+    pub(super) dirty: bool,
+}
+
 impl Runtime {
     pub(super) fn rebuild_fill_slots(&mut self) {
-        self.fill_slots.clear();
-        for (cached, (key, item)) in self.cached_scene.iter().enumerate() {
+        self.fills.slots.clear();
+        self.work.scene_entries_touched += self.frame.cached_scene.len();
+        for (cached, (key, item)) in self.frame.cached_scene.iter().enumerate() {
             let SceneKey::Tree { node, op: 0 } = *key else {
                 continue;
             };
@@ -25,7 +36,7 @@ impl Runtime {
             ) {
                 continue;
             }
-            let Some(scene) = self.scene_map.get(key).copied() else {
+            let Some(scene) = self.frame.scene_map.get(key).copied() else {
                 continue;
             };
             let Ok(cached) = u32::try_from(cached) else {
@@ -33,10 +44,10 @@ impl Runtime {
             };
             let raw = node.raw();
             let index = raw.index as usize;
-            if self.fill_slots.len() <= index {
-                self.fill_slots.resize(index + 1, None);
+            if self.fills.slots.len() <= index {
+                self.fills.slots.resize(index + 1, None);
             }
-            self.fill_slots[index] = Some(FillSlot {
+            self.fills.slots[index] = Some(FillSlot {
                 generation: raw.generation,
                 cached,
                 scene,
@@ -49,12 +60,13 @@ impl Runtime {
             return false;
         };
         let valid = changes.iter().all(|patch| {
-            self.fill_slots
+            self.fills
+                .slots
                 .get(patch.node.raw().index as usize)
                 .and_then(|slot| *slot)
                 .is_some_and(|slot| {
                     slot.generation == patch.node.raw().generation
-                        && self.scene.update_fill(slot.scene, patch.fill)
+                        && self.frame.scene.update_fill(slot.scene, patch.fill)
                 })
         });
         if !valid {
@@ -64,7 +76,8 @@ impl Runtime {
         if let Some(mut batch) = srgba.take() {
             let count = batch.len();
             let mapped = batch.iter_mut().all(|patch| {
-                self.fill_slots
+                self.fills
+                    .slots
                     .get(patch.node.raw().index as usize)
                     .and_then(|slot| *slot)
                     .is_some_and(|slot| {
@@ -75,14 +88,14 @@ impl Runtime {
                         true
                     })
             });
-            if !mapped || !self.scene.apply_srgba_batch(batch) {
+            if !mapped || !self.frame.scene.apply_srgba_batch(batch) {
                 self.tree.recycle_fill_changes(changes);
                 return false;
             }
-            self.frame_work.scene_items_reconciled += count;
+            self.work.frame.scene_items_reconciled += count;
         }
-        self.frame_work.scene_items_reconciled += changes.len();
-        self.cached_fills_dirty = true;
+        self.work.frame.scene_items_reconciled += changes.len();
+        self.fills.dirty = true;
         self.tree.recycle_fill_changes(changes);
         true
     }
@@ -93,32 +106,34 @@ impl Runtime {
             return true;
         }
         let valid = changes.iter().all(|patch| {
-            self.fill_slots
+            self.fills
+                .slots
                 .get(patch.node.raw().index as usize)
                 .and_then(|slot| *slot)
                 .is_some_and(|slot| {
                     slot.generation == patch.node.raw().generation
-                        && self.scene.update_fill(slot.scene, patch.fill)
+                        && self.frame.scene.update_fill(slot.scene, patch.fill)
                 })
         });
         let count = changes.len();
         self.tree.recycle_fill_changes(changes);
         if valid {
-            self.frame_work.scene_items_reconciled += count;
-            self.cached_fills_dirty = true;
+            self.work.frame.scene_items_reconciled += count;
+            self.fills.dirty = true;
             self.tree.acknowledge_fills();
         }
         valid
     }
     pub(super) fn sync_cached_fills(&mut self) {
-        if !self.cached_fills_dirty {
+        if !self.fills.dirty {
             return;
         }
-        for slot in self.fill_slots.iter().flatten() {
-            if let Some(item) = self.scene.get(slot.scene) {
-                self.cached_scene[slot.cached as usize].1 = item.clone();
+        for slot in self.fills.slots.iter().flatten() {
+            self.work.scene_entries_touched += 1;
+            if let Some(item) = self.frame.scene.get(slot.scene) {
+                self.frame.cached_scene[slot.cached as usize].1 = item.clone();
             }
         }
-        self.cached_fills_dirty = false;
+        self.fills.dirty = false;
     }
 }

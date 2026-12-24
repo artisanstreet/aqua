@@ -20,12 +20,12 @@ define_class!(
     impl AquaWindow {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            true
+            self.styleMask().contains(NSWindowStyleMask::Titled)
         }
 
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main(&self) -> bool {
-            true
+            self.styleMask().contains(NSWindowStyleMask::Titled)
         }
     }
 );
@@ -102,6 +102,7 @@ define_class!(
         #[unsafe(method(windowDidBecomeKey:))]
         fn did_become_key(&self, _notification: &NSNotification) {
             emit(self.id(), ShellEvent::Focused(true));
+            crate::input::text::reconcile_secure_input();
             crate::chrome::place_buttons(self.id());
             callback_done();
         }
@@ -112,6 +113,7 @@ define_class!(
             if let Some(view) = crate::state::window(self.id(), |window| window.view.clone()) {
                 crate::input::text::deactivated(&view);
             }
+            crate::input::text::reconcile_secure_input();
             crate::chrome::place_buttons(self.id());
             callback_done();
         }
@@ -136,16 +138,38 @@ define_class!(
             callback_done();
         }
 
+        #[unsafe(method(windowWillEnterFullScreen:))]
+        fn will_enter_full_screen(&self, _notification: &NSNotification) {
+            crate::window::fullscreen_moving(self.id(), true);
+        }
+
+        #[unsafe(method(windowWillExitFullScreen:))]
+        fn will_exit_full_screen(&self, _notification: &NSNotification) {
+            crate::window::fullscreen_moving(self.id(), false);
+        }
+
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn did_enter_full_screen(&self, _notification: &NSNotification) {
-            crate::window::report_maximized(self.id());
+            crate::window::fullscreen_settled(self.id());
+            callback_done();
+        }
+
+        #[unsafe(method(windowDidFailToEnterFullScreen:))]
+        fn did_fail_to_enter_full_screen(&self, _window: &NSWindow) {
+            crate::window::fullscreen_settled(self.id());
             callback_done();
         }
 
         #[unsafe(method(windowDidExitFullScreen:))]
         fn did_exit_full_screen(&self, _notification: &NSNotification) {
-            crate::window::report_maximized(self.id());
+            crate::window::fullscreen_settled(self.id());
             crate::chrome::place_buttons(self.id());
+            callback_done();
+        }
+
+        #[unsafe(method(windowDidFailToExitFullScreen:))]
+        fn did_fail_to_exit_full_screen(&self, _window: &NSWindow) {
+            crate::window::fullscreen_settled(self.id());
             callback_done();
         }
 

@@ -1,6 +1,6 @@
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerEvent,
-    PointerKind,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind,
 };
 mod support;
 use aqua_runtime::Runtime;
@@ -220,6 +220,92 @@ fn raw_inline_glyph_tracks_shaped_slot_and_replaces_on_command() {
     assert_eq!(tint, None);
 }
 
+#[test]
+fn inline_image_keeps_its_size_and_centers_on_the_line_with_its_rings() {
+    use aqua_core::{DisplayItem, Hsla, ImageId, RawId};
+    use aqua_text::{StyledSpan, TextStyle};
+    use aqua_ui::tree::{TextInlinePaint, TextInlinePaintContent, TextInlineRing};
+    let image = ImageId::from_raw(RawId {
+        index: 7,
+        generation: 0,
+    });
+    let ring = TextInlineRing {
+        inset: 0.5,
+        top: Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 1.0,
+            a: 0.5,
+        },
+        bottom: Hsla {
+            h: 0.0,
+            s: 0.0,
+            l: 0.0,
+            a: 0.5,
+        },
+    };
+    let shown = |before: &str, size_px: f32| {
+        let text = format!("{before}\u{fffc} b");
+        let cell = before.len()..before.len() + '\u{fffc}'.len_utf8();
+        let style = TextStyle {
+            size_px,
+            line_height_px: size_px * 1.5,
+            ..TextStyle::default()
+        };
+        let mut runtime = Runtime::new(SharedFonts::new(), SharedRuns::new());
+        runtime
+            .mount(|_| {
+                UiText::new(text.clone())
+                    .editable(true)
+                    .external_text_input(true)
+                    .spans(vec![
+                        StyledSpan::new(before, style.clone()),
+                        StyledSpan::new("\u{fffc}", style.clone())
+                            .inline_cell(size_px * 1.25)
+                            .unwrap(),
+                        StyledSpan::new(" b", style.clone()),
+                    ])
+                    .inline_paints(vec![TextInlinePaint {
+                        bytes: cell.clone(),
+                        content: TextInlinePaintContent::Image {
+                            image: image.into(),
+                            size: size_px,
+                            roundness: 0.25,
+                            rings: vec![ring].into(),
+                        },
+                    }])
+                    .build()
+            })
+            .unwrap();
+        runtime.set_viewport(400.0, 200.0, 1.0);
+        runtime.build_frame().unwrap();
+        let mut picture = None;
+        let mut rings = Vec::new();
+        for (_, item) in runtime.scene().ordered() {
+            match item {
+                DisplayItem::Image { bounds, layer, .. } => picture = Some((*bounds, *layer)),
+                DisplayItem::VectorPath {
+                    transformed_window_logical_bounds,
+                    ..
+                } => rings.push(*transformed_window_logical_bounds),
+                _ => {}
+            }
+        }
+        let (bounds, layer) = picture.unwrap();
+        (bounds, layer, rings)
+    };
+    let (small, layer, rings) = shown("a", 14.0);
+    let (large, _, _) = shown("a", 28.0);
+    let (far, _, _) = shown("a longer line", 14.0);
+    assert_eq!(layer, aqua_core::scene::media_layer(image));
+    assert_eq!(rings, vec![small]);
+    for (bounds, size) in [(small, 14.0), (large, 28.0)] {
+        assert!((bounds.w - size).abs() < 0.01 && (bounds.h - size).abs() < 0.01);
+        assert!((bounds.y + size / 2.0 - size * 1.5 / 2.0).abs() <= 0.5);
+    }
+    assert!(far.x > small.x + small.w);
+}
+
 fn fixture(editable: bool, texts: &[&str]) -> (Runtime, Vec<NodeId>, SharedFonts) {
     let fonts = SharedFonts::new();
     let mut runtime = Runtime::new(fonts.clone(), SharedRuns::new());
@@ -284,6 +370,7 @@ fn pointer(at: Point, buttons: u8) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: at,
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -352,6 +439,18 @@ fn double_click_selects_word_with_spaces_and_triple_click_selects_paragraph() {
     down(&mut runtime, at, 1.3);
     up(&mut runtime, at);
     assert_eq!(runtime.selected_text().as_deref(), Some("hello   world\n"));
+}
+
+#[test]
+fn double_click_selects_the_word_without_its_spaces_under_mac_conventions() {
+    let (mut runtime, nodes, fonts) = fixture(true, &["hello   world\nnext line"]);
+    runtime.set_editing_conventions(aqua_core::EditingConventions::Mac);
+    let at = position(&runtime, nodes[0], &fonts, 2);
+    down(&mut runtime, at, 1.0);
+    up(&mut runtime, at);
+    down(&mut runtime, at, 1.1);
+    up(&mut runtime, at);
+    assert_eq!(runtime.selected_text().as_deref(), Some("hello"));
 }
 
 #[test]
@@ -748,8 +847,8 @@ fn source_selection_does_not_copy_behind_a_new_modal() {
             content: NodeSpec::new(
                 NodeKind::Box(BoxContent::default()),
                 LayoutStyle {
-                    width: Length::Px(200.0),
-                    height: Length::Px(100.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
                     ..LayoutStyle::default()
                 },
             ),
@@ -810,6 +909,7 @@ fn disabled_editor_ignores_ime_updates_and_commits() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "に".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Commit {
         text: "日本".into(),
@@ -867,8 +967,8 @@ fn modal_without_autofocus_blocks_background_editing_keys_and_ime() {
             content: NodeSpec::new(
                 NodeKind::Box(BoxContent::default()),
                 LayoutStyle {
-                    width: Length::Px(200.0),
-                    height: Length::Px(100.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
                     ..LayoutStyle::default()
                 },
             ),
@@ -1043,6 +1143,7 @@ fn composing_ime_owns_editing_navigation_and_default_action_keys() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "ni".into(),
         cursor: Some((2, 2)),
+        clauses: Vec::new(),
     }));
     for named in [
         NamedKey::Backspace,
@@ -1083,6 +1184,7 @@ fn composing_ime_owns_editing_navigation_and_default_action_keys() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Commit { text: "你".into() }));
     let NodeKind::Text(text) = &runtime.tree().get(nodes[0]).unwrap().kind else {
@@ -1113,10 +1215,12 @@ fn empty_preedit_restores_replaced_selection_before_following_commit() {
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "candidate".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     runtime.handle_input(&InputEvent::Ime(ImeEvent::Update {
         marked: "".into(),
         cursor: None,
+        clauses: Vec::new(),
     }));
     let NodeKind::Text(text) = &runtime.tree().get(nodes[0]).unwrap().kind else {
         panic!()

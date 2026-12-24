@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "Aqua text-input-v3 IME adapter: UTF-16 document windows mapped to UTF-8 surrounding text, composition, commit and cancel without double insertion"
+description = "Aqua Wayland IME adapter with text-input-v3 and text-input-v1 support"
 
 [dependencies]
 aqua-core = { path = "../aqua-core" }

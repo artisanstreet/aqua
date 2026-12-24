@@ -14,8 +14,9 @@ use super::custom::compiler::{RuntimeCompiler, ShaderCompiler};
 use super::formats::SurfaceFormat;
 use super::frames::Frames;
 use super::persistent::{staging_bytes, PersistentStats, PersistentTextures};
-use super::pipeline::{Kind, PipelineStats};
+use super::pipeline::{Kind, PipelineStats, Warmup};
 use super::renderer::{SceneOptions, SceneRenderer, SceneStats};
+use super::timing::PassTiming;
 use super::Error;
 use crate::hal::budget::{pressure, trim_for, MemoryBudget, Trim, Visibility};
 use crate::hal::{Device, DeviceInfo, DeviceOptions, Texture, TextureDesc};
@@ -116,10 +117,10 @@ impl Gpu {
     ) -> Result<Self, Error> {
         let device = Device::create(&options.device)?;
         let mut renderer = SceneRenderer::new(&device, cache, options.scene, compiler.clone())?;
-        renderer.warm(options.format.metal())?;
+        renderer.warm(options.format.metal(), &[], Warmup::Hinted)?;
         Ok(Self {
             textures: PersistentTextures::new(&device),
-            frames: Frames::new(&device),
+            frames: Frames::new(&device, options.scene.timestamps),
             renderer,
             pending: Vec::new(),
             device,
@@ -197,6 +198,10 @@ impl OffscreenBackend {
         self.gpu.frames.gpu_time()
     }
 
+    pub fn gpu_pass_timing(&self) -> &PassTiming {
+        self.gpu.frames.pass_timing()
+    }
+
     pub fn last_scene_stats(&self) -> SceneStats {
         self.last_scene_stats
     }
@@ -229,7 +234,15 @@ impl OffscreenBackend {
         self.gpu.renderer.close_startup();
     }
 
-    pub fn pipeline_cache(&self) -> Vec<u8> {
+    pub fn pipeline_revision(&mut self) -> u64 {
+        self.gpu.renderer.refresh_archive();
+        self.gpu.renderer.finish_archive();
+        self.gpu.renderer.pipeline_revision()
+    }
+
+    pub fn pipeline_cache(&mut self) -> Vec<u8> {
+        self.gpu.renderer.refresh_archive();
+        self.gpu.renderer.finish_archive();
         self.gpu.renderer.pipeline_cache()
     }
 
@@ -325,6 +338,7 @@ impl GpuBackend for OffscreenBackend {
 
     fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         if !batch.textures.is_empty() {
+            self.gpu.renderer.invalidate_layers(&batch);
             self.gpu.pending.push(batch);
         }
         Ok(())

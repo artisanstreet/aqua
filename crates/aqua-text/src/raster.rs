@@ -1,12 +1,20 @@
 use skrifa::color::{Brush, ColorPainter, CompositeMode, Extend};
 use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::raw::tables::cpal::PaletteType;
 use skrifa::raw::types::BoundingBox;
 use skrifa::{GlyphId, MetadataProvider};
 use zeno::{Command, Mask, Origin, Point, Stroke, Transform, Vector};
 
-pub use aqua_fonts_system::raster::{Ink, TextBlend};
+mod svg;
 
+#[cfg(target_os = "linux")]
+pub use aqua_fonts_system::raster::NativeRasterError;
+
+pub use aqua_fonts_system::raster::{Ink, TextBlend};
+pub use svg::SvgGlyphError;
+
+use aqua_core::Srgba8;
 use aqua_protocol::prefs::{DesktopText, FontHinting, FontSmoothing, SubpixelOrder};
 
 use crate::font::{FontEntry, FontId, FontManager};
@@ -18,6 +26,17 @@ pub const SUBPIXEL_STEPS: u8 = 4;
 pub const SIZE_STEPS: f32 = 64.0;
 const ITALIC_SKEW: f32 = 0.2126;
 const EMBOLDEN_EM: f32 = 1.0 / 24.0;
+const FOREGROUND_ENTRY: u16 = 0xFFFF;
+const COLOR_CANVAS_PIXELS: usize = 4096 * 4096;
+
+pub const DEFAULT_FOREGROUND: Srgba8 = Srgba8::new(0, 0, 0, 255);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Palette {
+    #[default]
+    Automatic,
+    Index(u16),
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RasterKey {
@@ -30,9 +49,103 @@ pub struct RasterKey {
     pub size_bits: u32,
     pub subpixel: u8,
     pub ink: Ink,
+    pub foreground: Srgba8,
+    pub palette: Palette,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForegroundUse {
+    Ignored,
+    PaletteChoice,
+    Painted,
+}
+
+impl ForegroundUse {
+    pub(crate) fn of(font: &skrifa::FontRef<'_>, entry: &FontEntry, glyph_id: u16) -> Self {
+        let id = GlyphId::new(u32::from(glyph_id));
+        let Some(glyph) = font.color_glyphs().get(id) else {
+            return match svg::document(font, id) {
+                Ok(Some(_)) => Self::Painted,
+                Ok(None) | Err(_) => Self::Ignored,
+            };
+        };
+        let mut survey = ColorSurvey::default();
+        if glyph
+            .paint(LocationRef::from(entry.location()), &mut survey)
+            .is_err()
+        {
+            return Self::Ignored;
+        }
+        match (
+            survey.paints_foreground,
+            palette_for(font, Background::Light) == palette_for(font, Background::Dark),
+        ) {
+            (true, _) => Self::Painted,
+            (false, false) => Self::PaletteChoice,
+            (false, true) => Self::Ignored,
+        }
+    }
+
+    pub(crate) fn settle(self, foreground: impl FnOnce() -> Srgba8) -> Srgba8 {
+        match self {
+            Self::Painted => foreground(),
+            Self::PaletteChoice => Background::behind(foreground()).contrasting(),
+            Self::Ignored => DEFAULT_FOREGROUND,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Background {
+    Light,
+    Dark,
+}
+
+impl Background {
+    fn behind(foreground: Srgba8) -> Self {
+        let [red, green, blue, _] = foreground.to_srgba();
+        match aqua_graph::tone::luminance([red, green, blue]) > 0.5 {
+            true => Self::Dark,
+            false => Self::Light,
+        }
+    }
+
+    fn contrasting(self) -> Srgba8 {
+        match self {
+            Self::Light => DEFAULT_FOREGROUND,
+            Self::Dark => Srgba8::new(255, 255, 255, 255),
+        }
+    }
+
+    fn usable(self) -> PaletteType {
+        match self {
+            Self::Light => PaletteType::USABLE_WITH_LIGHT_BACKGROUND,
+            Self::Dark => PaletteType::USABLE_WITH_DARK_BACKGROUND,
+        }
+    }
+}
+
+fn palette_for(font: &skrifa::FontRef<'_>, background: Background) -> u16 {
+    let palettes = font.color_palettes();
+    (0..palettes.len())
+        .find(|&index| {
+            palettes
+                .get(index)
+                .and_then(|palette| palette.palette_type())
+                .is_some_and(|kind| kind.contains(background.usable()))
+        })
+        .unwrap_or(0)
 }
 
 impl RasterKey {
+    fn palette_index(&self, font: &skrifa::FontRef<'_>) -> u16 {
+        match self.palette {
+            Palette::Automatic => palette_for(font, Background::behind(self.foreground)),
+            Palette::Index(index) if index < font.color_palettes().len() => index,
+            Palette::Index(_) => 0,
+        }
+    }
+
     pub fn size_px(&self) -> f32 {
         f32::from_bits(self.size_bits)
     }
@@ -130,6 +243,8 @@ pub fn raster_key(glyph: &LaidGlyph, subpixel: u8) -> RasterKey {
         size_bits: quantize_size(glyph.font_size_px).to_bits(),
         subpixel,
         ink: Ink::Any,
+        foreground: DEFAULT_FOREGROUND,
+        palette: Palette::Automatic,
     }
 }
 
@@ -190,7 +305,7 @@ fn outline_commands(
     font: &skrifa::FontRef<'_>,
     entry: &FontEntry,
     glyph: GlyphId,
-    size: f32,
+    size: Size,
 ) -> Option<Vec<Command>> {
     let outline = font.outline_glyphs().get(glyph)?;
     let mut pen = CommandPen {
@@ -198,7 +313,7 @@ fn outline_commands(
     };
     outline
         .draw(
-            DrawSettings::unhinted(Size::new(size), LocationRef::from(entry.location())),
+            DrawSettings::unhinted(size, LocationRef::from(entry.location())),
             &mut pen,
         )
         .ok()?;
@@ -266,6 +381,7 @@ pub enum RasterBackend {
 
 pub struct Rasterizer {
     backend: RasterBackend,
+    svg_error: Option<SvgGlyphError>,
     native: Option<aqua_fonts_system::raster::NativeRasterizer>,
 }
 
@@ -284,6 +400,7 @@ impl Rasterizer {
     }
     pub fn new() -> Self {
         Self {
+            svg_error: None,
             backend: RasterBackend::Zeno,
             native: None,
         }
@@ -291,9 +408,15 @@ impl Rasterizer {
 
     pub fn native() -> Self {
         Self {
+            svg_error: None,
             backend: RasterBackend::Native,
             native: Some(aqua_fonts_system::raster::NativeRasterizer::new()),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_native_error(&mut self) -> Option<NativeRasterError> {
+        self.native.as_mut()?.take_error()
     }
 
     pub fn blend(&self) -> Option<TextBlend> {
@@ -314,7 +437,15 @@ impl Rasterizer {
             .is_some_and(|native| native.follow_desktop(native_desktop(desktop)))
     }
 
+    pub fn take_svg_error(&mut self) -> Option<SvgGlyphError> {
+        self.svg_error.take()
+    }
+
     pub fn rasterize(&mut self, fonts: &mut FontManager, key: &RasterKey) -> Option<GlyphImage> {
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if let Some((family, page)) = key.font_id.browser_face() {
+            return fonts.browser.rasterize(family, page, key);
+        }
         let entry = fonts.entry_with(
             key.font_id,
             key.weight,
@@ -362,8 +493,13 @@ impl Rasterizer {
         entry.with_font(|font| {
             let glyph = GlyphId::new(u32::from(key.glyph_id));
             if entry.has_color() {
-                if let Some(color) = rasterize_color(font, &entry, glyph, size, key.subpixel) {
+                if let Some(color) = rasterize_color(font, &entry, glyph, key) {
                     return Some(GlyphImage::Color(color));
+                }
+                match svg::rasterize(font, &entry, glyph, key) {
+                    Ok(Some(bitmap)) => return Some(GlyphImage::Color(bitmap)),
+                    Ok(None) => {}
+                    Err(error) => self.svg_error = Some(error),
                 }
                 if let Some(image) = rasterize_strike(
                     font,
@@ -388,7 +524,7 @@ impl Rasterizer {
                     return Some(image);
                 }
             }
-            let commands = outline_commands(font, &entry, glyph, size)?;
+            let commands = outline_commands(font, &entry, glyph, Size::new(size))?;
             let embolden = if entry.synthetic_bold() {
                 embolden_width(size)
             } else {
@@ -417,6 +553,7 @@ struct ColorRaster<'a, 'f> {
     font: &'a skrifa::FontRef<'f>,
     entry: &'a FontEntry,
     palette: Vec<[f32; 4]>,
+    foreground: [f32; 4],
     base: Transform,
     transforms: Vec<Transform>,
     clips: Vec<Vec<f32>>,
@@ -472,11 +609,14 @@ impl ColorRaster<'_, '_> {
     }
 
     fn brush_color(&self, palette_index: u16, alpha: f32) -> [f32; 4] {
-        let color = self
-            .palette
-            .get(usize::from(palette_index))
-            .copied()
-            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        let color = match palette_index {
+            FOREGROUND_ENTRY => self.foreground,
+            entry => self
+                .palette
+                .get(usize::from(entry))
+                .copied()
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]),
+        };
         [color[0], color[1], color[2], color[3] * alpha]
     }
 
@@ -733,15 +873,7 @@ fn composite(mode: CompositeMode, source: [f32; 4], dest: [f32; 4]) -> [f32; 4] 
 
 impl ColorPainter for ColorRaster<'_, '_> {
     fn push_transform(&mut self, transform: skrifa::color::Transform) {
-        let local = Transform::new(
-            transform.xx,
-            transform.yx,
-            transform.xy,
-            transform.yy,
-            transform.dx,
-            transform.dy,
-        );
-        let next = compose(&local, &self.current());
+        let next = compose(&local_transform(transform), &self.current());
         self.transforms.push(next);
     }
 
@@ -750,25 +882,7 @@ impl ColorPainter for ColorRaster<'_, '_> {
     }
 
     fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
-        let commands = {
-            let outline = self.font.outline_glyphs().get(glyph_id);
-            outline.and_then(|outline| {
-                let mut pen = CommandPen {
-                    commands: Vec::new(),
-                };
-                outline
-                    .draw(
-                        DrawSettings::unhinted(
-                            Size::unscaled(),
-                            LocationRef::from(self.entry.location()),
-                        ),
-                        &mut pen,
-                    )
-                    .ok()
-                    .map(|_| pen.commands)
-            })
-        };
-        let mask = commands.map_or_else(
+        let mask = outline_commands(self.font, self.entry, glyph_id, Size::unscaled()).map_or_else(
             || vec![0.0; self.width * self.height],
             |c| self.render_mask(&c),
         );
@@ -899,17 +1013,121 @@ impl ColorPainter for ColorRaster<'_, '_> {
     }
 }
 
+fn local_transform(transform: skrifa::color::Transform) -> Transform {
+    Transform::new(
+        transform.xx,
+        transform.yx,
+        transform.xy,
+        transform.yy,
+        transform.dx,
+        transform.dy,
+    )
+}
+
+fn union(left: BoundingBox<f32>, right: BoundingBox<f32>) -> BoundingBox<f32> {
+    BoundingBox {
+        x_min: left.x_min.min(right.x_min),
+        y_min: left.y_min.min(right.y_min),
+        x_max: left.x_max.max(right.x_max),
+        y_max: left.y_max.max(right.y_max),
+    }
+}
+
+#[derive(Default)]
+struct ColorSurvey<'a> {
+    metrics: Option<skrifa::metrics::GlyphMetrics<'a>>,
+    transforms: Vec<Transform>,
+    clips: usize,
+    drawn: Option<BoundingBox<f32>>,
+    unclipped: bool,
+    paints_foreground: bool,
+}
+
+impl ColorSurvey<'_> {
+    fn current(&self) -> Transform {
+        self.transforms
+            .last()
+            .copied()
+            .unwrap_or(Transform::IDENTITY)
+    }
+
+    fn clip(&mut self, bounds: Option<BoundingBox<f32>>) {
+        self.clips += 1;
+        if let Some(bounds) = bounds
+            && self.clips == 1
+        {
+            let at = self.current();
+            for x in [bounds.x_min, bounds.x_max] {
+                for y in [bounds.y_min, bounds.y_max] {
+                    let point = at.transform_point(Point::new(x, y));
+                    let extent = BoundingBox {
+                        x_min: point.x,
+                        y_min: point.y,
+                        x_max: point.x,
+                        y_max: point.y,
+                    };
+                    self.drawn = Some(self.drawn.map_or(extent, |drawn| union(drawn, extent)));
+                }
+            }
+        }
+    }
+}
+
+impl ColorPainter for ColorSurvey<'_> {
+    fn push_transform(&mut self, transform: skrifa::color::Transform) {
+        if self.metrics.is_some() {
+            let next = compose(&local_transform(transform), &self.current());
+            self.transforms.push(next);
+        }
+    }
+
+    fn pop_transform(&mut self) {
+        self.transforms.pop();
+    }
+
+    fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
+        self.clip(
+            self.metrics
+                .as_ref()
+                .and_then(|metrics| metrics.bounds(glyph_id)),
+        );
+    }
+
+    fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
+        self.clip(self.metrics.as_ref().map(|_| clip_box));
+    }
+
+    fn pop_clip(&mut self) {
+        self.clips -= 1;
+    }
+
+    fn fill(&mut self, brush: Brush<'_>) {
+        self.unclipped |= self.clips == 0;
+        self.paints_foreground |= match brush {
+            Brush::Solid { palette_index, .. } => palette_index == FOREGROUND_ENTRY,
+            Brush::LinearGradient { color_stops, .. }
+            | Brush::RadialGradient { color_stops, .. }
+            | Brush::SweepGradient { color_stops, .. } => color_stops
+                .iter()
+                .any(|stop| stop.palette_index == FOREGROUND_ENTRY),
+        };
+    }
+
+    fn push_layer(&mut self, _composite_mode: CompositeMode) {}
+
+    fn pop_layer(&mut self) {}
+}
+
 fn rasterize_color(
     font: &skrifa::FontRef<'_>,
     entry: &FontEntry,
     glyph: GlyphId,
-    size: f32,
-    subpixel: u8,
+    key: &RasterKey,
 ) -> Option<Bitmap> {
     let color_glyph = font.color_glyphs().get(glyph)?;
     let palette: Vec<[f32; 4]> = font
         .color_palettes()
-        .get(0)?
+        .get(key.palette_index(font))?
         .colors()
         .iter()
         .map(|color| {
@@ -921,26 +1139,43 @@ fn rasterize_color(
             ]
         })
         .collect();
-    let upem = entry.units_per_em();
-    let scale = size / upem;
-    let pad_left = (size * 0.5).ceil() as i32;
-    let pad_right = (size * 1.75).ceil() as i32;
-    let pad_down = (size * 0.75).ceil() as i32;
-    let pad_up = (size * 1.5).ceil() as i32;
-    let width = (pad_left + pad_right) as usize;
-    let height = (pad_down + pad_up) as usize;
-    let base = Transform::new(
-        scale,
-        0.0,
-        0.0,
-        -scale,
-        pad_left as f32 + f32::from(subpixel) / f32::from(SUBPIXEL_STEPS),
-        pad_up as f32,
-    );
+    let location = LocationRef::from(entry.location());
+    let bounds = match color_glyph.bounding_box(location, Size::unscaled()) {
+        Some(clip) => clip,
+        None => {
+            let mut survey = ColorSurvey {
+                metrics: Some(font.glyph_metrics(Size::unscaled(), location)),
+                ..ColorSurvey::default()
+            };
+            if color_glyph.paint(location, &mut survey).is_err() {
+                return None;
+            }
+            match survey.unclipped {
+                true => font.metrics(Size::unscaled(), location).bounds?,
+                false => survey.drawn?,
+            }
+        }
+    };
+    let scale = key.size_px() / entry.units_per_em();
+    let shift = f32::from(key.subpixel) / f32::from(SUBPIXEL_STEPS);
+    let left = ((bounds.x_min * scale + shift).floor() as i32).checked_sub(1)?;
+    let right = ((bounds.x_max * scale + shift).ceil() as i32).checked_add(1)?;
+    let bottom = ((bounds.y_min * scale).floor() as i32).checked_sub(1)?;
+    let top = ((bounds.y_max * scale).ceil() as i32).checked_add(1)?;
+    if left >= right || bottom >= top {
+        return None;
+    }
+    let width = right.abs_diff(left) as usize;
+    let height = top.abs_diff(bottom) as usize;
+    if width.checked_mul(height)? > COLOR_CANVAS_PIXELS {
+        return None;
+    }
+    let base = Transform::new(scale, 0.0, 0.0, -scale, shift - left as f32, top as f32);
     let mut raster = ColorRaster {
         font,
         entry,
         palette,
+        foreground: key.foreground.to_srgba(),
         base,
         transforms: Vec::new(),
         clips: Vec::new(),
@@ -948,9 +1183,9 @@ fn rasterize_color(
         width,
         height,
     };
-    color_glyph
-        .paint(LocationRef::from(entry.location()), &mut raster)
-        .ok()?;
+    if color_glyph.paint(location, &mut raster).is_err() {
+        return None;
+    }
     let canvas = raster.layers.swap_remove(0).0;
     let (mut min_x, mut min_y, mut max_x, mut max_y) = (width, height, 0usize, 0usize);
     for y in 0..height {
@@ -964,7 +1199,13 @@ fn rasterize_color(
         }
     }
     if min_x >= max_x || min_y >= max_y {
-        return None;
+        return Some(Bitmap {
+            left,
+            top,
+            width: 0,
+            height: 0,
+            data: Vec::new(),
+        });
     }
     let out_width = max_x - min_x;
     let out_height = max_y - min_y;
@@ -978,8 +1219,8 @@ fn rasterize_color(
         }
     }
     Some(Bitmap {
-        left: min_x as i32 - pad_left,
-        top: pad_up - min_y as i32,
+        left: min_x as i32 + left,
+        top: top - min_y as i32,
         width: out_width as u32,
         height: out_height as u32,
         data,

@@ -131,6 +131,12 @@ fn reading(value: &Value<'_>) -> Option<Reading> {
         Value::F64(value) => Some(Reading::Float(*value)),
         Value::Bool(value) => Some(Reading::Bool(*value)),
         Value::Str(text) => Some(Reading::Text(text.as_str().to_owned())),
+        Value::Structure(fields) => match fields.fields() {
+            [Value::F64(red), Value::F64(green), Value::F64(blue)] => {
+                Some(Reading::Triple([*red, *green, *blue]))
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -322,7 +328,11 @@ impl Preferences {
     }
 
     pub fn query(&self) -> SystemPrefs {
-        desktop::with_environment(self.system(), |name| std::env::var(name).ok())
+        self.query_with(|name| std::env::var(name).ok())
+    }
+
+    pub fn query_with(&self, lookup: impl Fn(&str) -> Option<String>) -> SystemPrefs {
+        self.system().with_overrides(lookup)
     }
 
     pub fn system(&self) -> SystemPrefs {

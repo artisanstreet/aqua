@@ -26,6 +26,12 @@ impl std::fmt::Display for ClipboardError {
 impl std::error::Error for ClipboardError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DroppedContent {
+    Text(String),
+    Image(ClipboardImage),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipboardImage {
     width: usize,
     height: usize,
@@ -77,11 +83,18 @@ pub trait Clipboard {
     fn set_files(&mut self, _files: Vec<PathBuf>) -> Result<(), ClipboardError> {
         Err(ClipboardError::Unsupported("files"))
     }
+    fn get_html(&mut self) -> Result<Option<String>, ClipboardError> {
+        Err(ClipboardError::Unsupported("html"))
+    }
+    fn set_html(&mut self, _html: String, _text: String) -> Result<(), ClipboardError> {
+        Err(ClipboardError::Unsupported("html"))
+    }
 }
 
 #[derive(Debug)]
 enum ClipboardContent {
     Text(String),
+    Html { html: String, text: String },
     Image(ClipboardImage),
     Files(Vec<PathBuf>),
 }
@@ -100,9 +113,21 @@ impl MemoryClipboard {
 impl Clipboard for MemoryClipboard {
     fn get_text(&mut self) -> Result<Option<String>, ClipboardError> {
         Ok(match &self.content {
-            Some(ClipboardContent::Text(text)) => Some(text.clone()),
+            Some(ClipboardContent::Text(text) | ClipboardContent::Html { text, .. }) => {
+                Some(text.clone())
+            }
             _ => None,
         })
+    }
+    fn get_html(&mut self) -> Result<Option<String>, ClipboardError> {
+        Ok(match &self.content {
+            Some(ClipboardContent::Html { html, .. }) => Some(html.clone()),
+            _ => None,
+        })
+    }
+    fn set_html(&mut self, html: String, text: String) -> Result<(), ClipboardError> {
+        self.content = Some(ClipboardContent::Html { html, text });
+        Ok(())
     }
     fn set_text(&mut self, text: String) -> Result<(), ClipboardError> {
         self.content = Some(ClipboardContent::Text(text));

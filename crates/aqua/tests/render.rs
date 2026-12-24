@@ -4,14 +4,22 @@ mod animation;
 mod color;
 #[path = "render/cull.rs"]
 mod cull;
+#[path = "render/detach.rs"]
+mod detach;
 #[path = "render/host.rs"]
 mod host;
+#[path = "render/idle.rs"]
+mod idle;
 #[path = "render/lift.rs"]
 mod lift;
 #[path = "render/lowering.rs"]
 mod lowering;
 #[path = "render/mesh.rs"]
 mod mesh;
+#[path = "render/page.rs"]
+mod page;
+#[path = "render/persist.rs"]
+mod persist;
 #[path = "render/shader.rs"]
 mod shader;
 #[path = "render/shape.rs"]

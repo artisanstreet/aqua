@@ -1,4 +1,4 @@
-use super::{Frame, ImageAssetError, Stream};
+use super::{Frame, ImageAssetError, Stream, Taken};
 use crate::mailbox::Wake;
 use aqua_core::ImageId;
 use std::collections::HashMap;
@@ -8,6 +8,7 @@ enum Next {
     Requested,
     Waiting,
     Ready(Frame),
+    Finished,
 }
 
 struct Request {
@@ -33,13 +34,8 @@ fn run(commands: mpsc::Receiver<Command>) {
                     let frames = streams
                         .entry(id)
                         .or_insert_with(|| request.stream.playback());
-                    let frame = frames
-                        .next()
-                        .expect("invariant: animation previews loop continuously");
-                    let previous = std::mem::replace(
-                        &mut *super::super::lock(&request.next),
-                        Next::Ready(frame),
-                    );
+                    let next = frames.next().map_or(Next::Finished, Next::Ready);
+                    let previous = std::mem::replace(&mut *super::super::lock(&request.next), next);
                     if matches!(previous, Next::Waiting) {
                         (request.wake)();
                     }
@@ -109,16 +105,22 @@ impl Source {
             .map_err(|error| ImageAssetError::Worker(error.to_string()))
     }
 
-    pub(super) fn take(&self) -> Result<Option<Frame>, ImageAssetError> {
+    pub(super) fn take(&self) -> Result<Taken, ImageAssetError> {
         let mut next = super::super::lock(&self.request.next);
-        let Next::Ready(frame) = std::mem::replace(&mut *next, Next::Waiting) else {
-            return Ok(None);
-        };
-        if frame.is_ok() {
-            *next = Next::Requested;
-            self.advance()?;
+        match std::mem::replace(&mut *next, Next::Waiting) {
+            Next::Ready(frame) => {
+                if frame.is_ok() {
+                    *next = Next::Requested;
+                    self.advance()?;
+                }
+                Ok(Taken::Frame(frame))
+            }
+            Next::Finished => {
+                *next = Next::Finished;
+                Ok(Taken::Finished)
+            }
+            Next::Requested | Next::Waiting => Ok(Taken::Pending),
         }
-        Ok(Some(frame))
     }
 }
 

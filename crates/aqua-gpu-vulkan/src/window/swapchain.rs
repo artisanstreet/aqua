@@ -3,10 +3,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aqua_graph::Extent;
-use aqua_protocol::WaylandSurface;
+use aqua_protocol::{PresentHint, WaylandSurface};
 use ash::vk;
 
-use crate::hal::{Access, Checked, Device, Error, ImageRef, Presenting, COLOR};
+use super::sizing::{fit, settle, Fit, Sizing};
+use crate::hal::{Access, Checked, Device, Error, ImageRef, Presenting, Sampling, COLOR};
 use crate::ledger::{record, Kind, Token};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,8 +27,10 @@ pub enum SwapchainError {
     NoPresentQueue { family: u32 },
     #[error("the Wayland surface offers neither B8G8R8A8_UNORM nor R8G8B8A8_UNORM")]
     NoFormat,
-    #[error("the Wayland surface does not support {alpha:?} composite alpha")]
-    NoAlpha { alpha: Alpha },
+    #[error("the Wayland surface offers no composite alpha mode: {supported:?}")]
+    NoAlpha {
+        supported: vk::CompositeAlphaFlagsKHR,
+    },
     #[error("the Wayland surface cannot be rendered to: usage {supported:?}")]
     NoUsage { supported: vk::ImageUsageFlags },
 }
@@ -84,10 +87,11 @@ impl Semaphores {
             .for_each(|(_, hold)| *hold = Hold::Free);
     }
 
-    fn settle(&mut self) {
+    fn retarget(&mut self, serial: u64) {
         self.entries
             .iter_mut()
-            .for_each(|(_, hold)| *hold = Hold::Free);
+            .filter(|(_, hold)| matches!(hold, Hold::Presented(_)))
+            .for_each(|(_, hold)| *hold = Hold::Submitted(serial));
     }
 }
 
@@ -100,8 +104,20 @@ struct SwapImage {
 struct Chain {
     raw: vk::SwapchainKHR,
     images: Vec<SwapImage>,
-    extent: Extent,
+    usage: vk::ImageUsageFlags,
+    capacity: Extent,
     _token: Token,
+}
+
+struct Retired {
+    chain: Chain,
+    serial: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resized {
+    InPlace,
+    Rebuilt,
 }
 
 pub enum Acquire {
@@ -122,9 +138,14 @@ pub struct Swapchain {
     device: Arc<Device>,
     surface: vk::SurfaceKHR,
     format: vk::Format,
-    alpha: Alpha,
+    alpha: Composition,
     mode: vk::PresentModeKHR,
+    modes: Vec<vk::PresentModeKHR>,
+    sizing: Sizing,
+    extent: Extent,
     chain: Chain,
+    retired: Vec<Retired>,
+    built: u64,
     semaphores: Semaphores,
 }
 
@@ -132,11 +153,39 @@ fn presenting(device: &Device) -> Result<Presenting<'_>, SwapchainError> {
     device.presenting().ok_or(SwapchainError::NotPresenting)
 }
 
-fn composite(alpha: Alpha) -> vk::CompositeAlphaFlagsKHR {
-    match alpha {
-        Alpha::Opaque => vk::CompositeAlphaFlagsKHR::OPAQUE,
-        Alpha::Premultiplied => vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Composition {
+    pub requested: Alpha,
+    pub shown: Alpha,
+    pub mode: vk::CompositeAlphaFlagsKHR,
+}
+
+pub fn composition(requested: Alpha, supported: vk::CompositeAlphaFlagsKHR) -> Option<Composition> {
+    let preferred: &[(vk::CompositeAlphaFlagsKHR, Alpha)] = match requested {
+        Alpha::Premultiplied => &[
+            (
+                vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED,
+                Alpha::Premultiplied,
+            ),
+            (vk::CompositeAlphaFlagsKHR::INHERIT, Alpha::Premultiplied),
+            (vk::CompositeAlphaFlagsKHR::OPAQUE, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED, Alpha::Opaque),
+        ],
+        Alpha::Opaque => &[
+            (vk::CompositeAlphaFlagsKHR::OPAQUE, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::INHERIT, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::PRE_MULTIPLIED, Alpha::Opaque),
+            (vk::CompositeAlphaFlagsKHR::POST_MULTIPLIED, Alpha::Opaque),
+        ],
+    };
+    preferred
+        .iter()
+        .find(|(mode, _)| supported.contains(*mode))
+        .map(|(mode, shown)| Composition {
+            requested,
+            shown: *shown,
+            mode: *mode,
+        })
 }
 
 const WANTED_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
@@ -150,10 +199,15 @@ const REQUIRED_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
     vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw() | vk::ImageUsageFlags::TRANSFER_SRC.as_raw(),
 );
 
-fn choose_mode(modes: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
-    [vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::IMMEDIATE]
-        .into_iter()
-        .find(|mode| modes.contains(mode))
+pub fn present_mode_for(hint: PresentHint, offered: &[vk::PresentModeKHR]) -> vk::PresentModeKHR {
+    let preferred: &[vk::PresentModeKHR] = match hint {
+        PresentHint::Immediate => &[vk::PresentModeKHR::IMMEDIATE, vk::PresentModeKHR::MAILBOX],
+        PresentHint::Vsync => &[vk::PresentModeKHR::MAILBOX],
+    };
+    preferred
+        .iter()
+        .copied()
+        .find(|mode| offered.contains(mode))
         .unwrap_or(vk::PresentModeKHR::FIFO)
 }
 
@@ -211,14 +265,46 @@ fn clamp(wanted: u32, low: u32, high: u32) -> u32 {
     wanted.clamp(low.max(1), high.max(low.max(1)))
 }
 
+fn clamped(extent: Extent, capabilities: &vk::SurfaceCapabilitiesKHR) -> Extent {
+    Extent {
+        width: clamp(
+            extent.width,
+            capabilities.min_image_extent.width,
+            capabilities.max_image_extent.width,
+        ),
+        height: clamp(
+            extent.height,
+            capabilities.min_image_extent.height,
+            capabilities.max_image_extent.height,
+        ),
+    }
+}
+
+fn capabilities(
+    device: &Device,
+    surface: vk::SurfaceKHR,
+) -> Result<vk::SurfaceCapabilitiesKHR, SwapchainError> {
+    let presenting = presenting(device)?;
+    let capabilities = unsafe {
+        presenting
+            .loaders
+            .surface
+            .get_physical_device_surface_capabilities(presenting.physical, surface)
+    }
+    .checked("vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
+    Ok(capabilities)
+}
+
 impl Swapchain {
     pub fn new(
         device: &Arc<Device>,
         target: &WaylandSurface,
         alpha: Alpha,
+        sizing: Sizing,
     ) -> Result<Self, SwapchainError> {
         let surface = create_surface(device, target)?;
-        let built = Self::configure(device, surface, alpha).and_then(|(format, mode)| {
+        let built = Self::configure(device, surface, alpha).and_then(|(format, alpha, modes)| {
+            let mode = present_mode_for(PresentHint::Vsync, &modes);
             let chain = Self::build(
                 device,
                 surface,
@@ -228,16 +314,21 @@ impl Swapchain {
                 target.extent,
                 vk::SwapchainKHR::null(),
             )?;
-            Ok((format, mode, chain))
+            Ok((format, alpha, modes, mode, chain))
         });
         match built {
-            Ok((format, mode, chain)) => Ok(Self {
+            Ok((format, alpha, modes, mode, chain)) => Ok(Self {
                 device: Arc::clone(device),
                 surface,
                 format,
                 alpha,
                 mode,
+                modes,
+                sizing,
+                extent: chain.capacity,
                 chain,
+                retired: Vec::new(),
+                built: 1,
                 semaphores: Semaphores {
                     entries: Vec::new(),
                 },
@@ -255,7 +346,7 @@ impl Swapchain {
         device: &Device,
         surface: vk::SurfaceKHR,
         alpha: Alpha,
-    ) -> Result<(vk::Format, vk::PresentModeKHR), SwapchainError> {
+    ) -> Result<(vk::Format, Composition, Vec<vk::PresentModeKHR>), SwapchainError> {
         let presenting = presenting(device)?;
         let loader = &presenting.loaders.surface;
         let physical = presenting.physical;
@@ -266,37 +357,27 @@ impl Swapchain {
         let capabilities =
             unsafe { loader.get_physical_device_surface_capabilities(physical, surface) }
                 .checked("vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
-        if !capabilities
-            .supported_composite_alpha
-            .contains(composite(alpha))
-        {
-            return Err(SwapchainError::NoAlpha { alpha });
-        }
+        let supported = capabilities.supported_composite_alpha;
+        let alpha = composition(alpha, supported).ok_or(SwapchainError::NoAlpha { supported })?;
         if !capabilities.supported_usage_flags.contains(REQUIRED_USAGE) {
             return Err(SwapchainError::NoUsage {
                 supported: capabilities.supported_usage_flags,
             });
         }
-        Ok((choose_format(&formats)?, choose_mode(&modes)))
+        Ok((choose_format(&formats)?, alpha, modes))
     }
 
     fn build(
         device: &Arc<Device>,
         surface: vk::SurfaceKHR,
         format: vk::Format,
-        alpha: Alpha,
+        alpha: Composition,
         mode: vk::PresentModeKHR,
         extent: Extent,
         old: vk::SwapchainKHR,
     ) -> Result<Chain, SwapchainError> {
         let presenting = presenting(device)?;
-        let capabilities = unsafe {
-            presenting
-                .loaders
-                .surface
-                .get_physical_device_surface_capabilities(presenting.physical, surface)
-        }
-        .checked("vkGetPhysicalDeviceSurfaceCapabilitiesKHR")?;
+        let capabilities = capabilities(device, surface)?;
         let high = match capabilities.max_image_count {
             0 => u32::MAX,
             count => count,
@@ -306,17 +387,11 @@ impl Swapchain {
             capabilities.min_image_count,
             high,
         );
+        let capacity = clamped(extent, &capabilities);
+        let usage = WANTED_USAGE & capabilities.supported_usage_flags;
         let size = vk::Extent2D {
-            width: clamp(
-                extent.width,
-                capabilities.min_image_extent.width,
-                capabilities.max_image_extent.width,
-            ),
-            height: clamp(
-                extent.height,
-                capabilities.min_image_extent.height,
-                capabilities.max_image_extent.height,
-            ),
+            width: capacity.width,
+            height: capacity.height,
         };
         let info = vk::SwapchainCreateInfoKHR::default()
             .surface(surface)
@@ -325,10 +400,10 @@ impl Swapchain {
             .image_color_space(vk::ColorSpaceKHR::SRGB_NONLINEAR)
             .image_extent(size)
             .image_array_layers(1)
-            .image_usage(WANTED_USAGE & capabilities.supported_usage_flags)
+            .image_usage(usage)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
-            .composite_alpha(composite(alpha))
+            .composite_alpha(alpha.mode)
             .present_mode(mode)
             .clipped(true)
             .old_swapchain(old);
@@ -352,10 +427,8 @@ impl Swapchain {
         Ok(Chain {
             raw,
             images,
-            extent: Extent {
-                width: size.width,
-                height: size.height,
-            },
+            usage,
+            capacity,
             _token: record("swapchain", Kind::Swapchain, bytes),
         })
     }
@@ -391,14 +464,26 @@ impl Swapchain {
     }
 
     pub fn extent(&self) -> Extent {
-        self.chain.extent
+        self.extent
+    }
+
+    pub fn capacity(&self) -> Extent {
+        self.chain.capacity
+    }
+
+    pub fn built(&self) -> u64 {
+        self.built
+    }
+
+    pub fn retired(&self) -> usize {
+        self.retired.len()
     }
 
     pub fn format(&self) -> vk::Format {
         self.format
     }
 
-    pub fn alpha(&self) -> Alpha {
+    pub fn composition(&self) -> Composition {
         self.alpha
     }
 
@@ -406,15 +491,43 @@ impl Swapchain {
         self.mode
     }
 
+    pub fn offered_modes(&self) -> &[vk::PresentModeKHR] {
+        &self.modes
+    }
+
+    pub fn follow(&mut self, hint: PresentHint) -> Result<bool, SwapchainError> {
+        let mode = present_mode_for(hint, &self.modes);
+        if mode == self.mode {
+            return Ok(false);
+        }
+        let previous = std::mem::replace(&mut self.mode, mode);
+        match self.refresh() {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                self.mode = previous;
+                Err(error)
+            }
+        }
+    }
+
     pub fn image_count(&self) -> usize {
         self.chain.images.len()
     }
 
     pub fn bytes(&self) -> u64 {
-        u64::from(self.chain.extent.width)
-            * u64::from(self.chain.extent.height)
+        let retired: u64 = self
+            .retired
+            .iter()
+            .map(|retired| Self::chain_bytes(&retired.chain))
+            .sum();
+        Self::chain_bytes(&self.chain) + retired
+    }
+
+    fn chain_bytes(chain: &Chain) -> u64 {
+        u64::from(chain.capacity.width)
+            * u64::from(chain.capacity.height)
             * 4
-            * self.chain.images.len() as u64
+            * chain.images.len() as u64
     }
 
     pub fn image(&self, index: u32) -> ImageRef<'_> {
@@ -423,12 +536,14 @@ impl Swapchain {
             image: image.image,
             view: image.view,
             format: self.format,
-            extent: self.chain.extent,
+            extent: self.extent,
+            sampling: Sampling::of(self.chain.usage, self.chain.capacity, self.extent),
             access: &image.access,
         }
     }
 
     pub fn acquire(&mut self, timeout: Duration) -> Result<Acquire, Error> {
+        self.reap();
         let semaphore = self.semaphores.take(&self.device)?;
         let presenting = self
             .device
@@ -510,25 +625,82 @@ impl Swapchain {
 
     pub fn release(&mut self, semaphore: vk::Semaphore) -> Result<(), Error> {
         let waited = self.device.wait_semaphore(semaphore);
-        self.semaphores.set(semaphore, Hold::Submitted(u64::MAX));
+        self.semaphores
+            .set(semaphore, Hold::Submitted(self.device.next_serial()));
         waited
     }
 
-    pub fn resize(&mut self, extent: Extent) -> Result<(), SwapchainError> {
-        self.device.idle()?;
+    pub fn resizing(&self, extent: Extent) -> Result<Resized, SwapchainError> {
+        let wanted = clamped(extent, &capabilities(&self.device, self.surface)?);
+        Ok(match fit(self.sizing, self.chain.capacity, wanted) {
+            Fit::Reuse => Resized::InPlace,
+            Fit::Allocate(_) => Resized::Rebuilt,
+        })
+    }
+
+    pub fn resize(&mut self, extent: Extent) -> Result<Resized, SwapchainError> {
+        let wanted = clamped(extent, &capabilities(&self.device, self.surface)?);
+        let resized = match fit(self.sizing, self.chain.capacity, wanted) {
+            Fit::Reuse => Resized::InPlace,
+            Fit::Allocate(capacity) => {
+                self.rebuild(capacity)?;
+                Resized::Rebuilt
+            }
+        };
+        self.extent = Extent {
+            width: wanted.width.min(self.chain.capacity.width),
+            height: wanted.height.min(self.chain.capacity.height),
+        };
+        Ok(resized)
+    }
+
+    pub fn settle(&mut self) -> Result<Resized, SwapchainError> {
+        match settle(self.chain.capacity, self.extent) {
+            Fit::Reuse => Ok(Resized::InPlace),
+            Fit::Allocate(capacity) => {
+                self.rebuild(capacity)?;
+                self.extent = self.chain.capacity;
+                Ok(Resized::Rebuilt)
+            }
+        }
+    }
+
+    pub fn refresh(&mut self) -> Result<(), SwapchainError> {
+        self.rebuild(self.chain.capacity)?;
+        self.extent = Extent {
+            width: self.extent.width.min(self.chain.capacity.width),
+            height: self.extent.height.min(self.chain.capacity.height),
+        };
+        Ok(())
+    }
+
+    fn rebuild(&mut self, capacity: Extent) -> Result<(), SwapchainError> {
+        self.reap();
         let chain = Self::build(
             &self.device,
             self.surface,
             self.format,
             self.alpha,
             self.mode,
-            extent,
+            capacity,
             self.chain.raw,
         )?;
-        let mut old = std::mem::replace(&mut self.chain, chain);
-        Self::destroy_chain(&self.device, &mut old);
-        self.semaphores.settle();
+        let serial = self.device.next_serial();
+        let old = std::mem::replace(&mut self.chain, chain);
+        self.retired.push(Retired { chain: old, serial });
+        self.semaphores.retarget(serial);
+        self.built += 1;
         Ok(())
+    }
+
+    fn reap(&mut self) {
+        let completed = self.device.completed_serial();
+        let (done, waiting): (Vec<Retired>, Vec<Retired>) = std::mem::take(&mut self.retired)
+            .into_iter()
+            .partition(|retired| retired.serial <= completed);
+        self.retired = waiting;
+        done.into_iter()
+            .for_each(|mut retired| Self::destroy_chain(&self.device, &mut retired.chain));
     }
 
     fn destroy_chain(device: &Device, chain: &mut Chain) {
@@ -549,7 +721,12 @@ impl Swapchain {
 
 impl Drop for Swapchain {
     fn drop(&mut self) {
-        let _ = self.device.idle();
+        if let Err(error) = self.device.idle() {
+            eprintln!("aqua: destroying a swapchain without an idle device: {error}");
+        }
+        std::mem::take(&mut self.retired)
+            .into_iter()
+            .for_each(|mut retired| Self::destroy_chain(&self.device, &mut retired.chain));
         Self::destroy_chain(&self.device, &mut self.chain);
         self.semaphores
             .entries

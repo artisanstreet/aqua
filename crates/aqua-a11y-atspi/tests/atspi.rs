@@ -19,7 +19,8 @@ mod linux {
     use aqua_core::{NodeId, Point, RawId, Rect, Role, SemanticNode};
     use aqua_portal::testing::{find_binary, scratch_dir, unavailable, PrivateBus};
     use aqua_protocol::{
-        A11yAction, A11yActionData, A11yNode, A11yText, A11yTextRun, AccessTreeUpdate,
+        A11yAction, A11yActionData, A11yNode, A11yRunContent, A11yText, A11yTextRun,
+        AccessTreeUpdate,
     };
     use futures_lite::{future, StreamExt};
     use zbus::message::Message;
@@ -34,6 +35,16 @@ mod linux {
     const FRAME: u32 = 23;
     const PUSH_BUTTON: u32 = 43;
     const ENTRY: u32 = 79;
+    const HEADING: u32 = 83;
+    const DIALOG: u32 = 16;
+    const COLLAPSED: u32 = 5;
+    const EXPANDABLE: u32 = 9;
+    const EXPANDED: u32 = 10;
+    const MULTI_LINE: u32 = 17;
+    const SINGLE_LINE: u32 = 26;
+    const COMPONENT: &str = "org.a11y.atspi.Component";
+    const SCREEN_COORDINATES: u32 = 0;
+    const WINDOW_COORDINATES: u32 = 1;
     const LAUNCHER_PATHS: &[&str] = &[
         "/usr/libexec/at-spi-bus-launcher",
         "/usr/lib/at-spi2-core/at-spi-bus-launcher",
@@ -351,10 +362,12 @@ mod linux {
         fn publish(&mut self, client: &Client, update: &AccessTreeUpdate) {
             let mut added = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
             self.adapter.apply(update);
-            wait_for(&mut added, "the window being added", |message| {
-                signal_path(message) == ROOT && signal_kind(message).starts_with("add")
-            });
+            wait_for(&mut added, "the window being added", window_added);
         }
+    }
+
+    fn window_added(message: &Message) -> bool {
+        signal_path(message) == ROOT && signal_kind(message).starts_with("add")
     }
 
     fn id(index: u32) -> NodeId {
@@ -404,14 +417,17 @@ mod linux {
         field.semantic.focusable = true;
         field.text = Some(A11yText {
             runs: vec![A11yTextRun {
-                text: text.to_owned(),
-                byte_start: 0,
                 bounds: bounds(30.0),
-                character_lengths: vec![1; text.len()],
-                word_starts: vec![0, 6],
-                character_positions: (0..text.len()).map(|index| index as f32 * 8.0).collect(),
-                character_widths: vec![8.0; text.len()],
-                rtl: false,
+                content: A11yRunContent {
+                    text: text.to_owned(),
+                    byte_start: 0,
+                    character_lengths: vec![1; text.len()],
+                    word_starts: vec![0, 6],
+                    character_positions: (0..text.len()).map(|index| index as f32 * 8.0).collect(),
+                    character_widths: vec![8.0; text.len()],
+                    rtl: false,
+                }
+                .into(),
             }],
             selection: Some((caret, caret)),
             selection_enabled: true,
@@ -432,12 +448,14 @@ mod linux {
         assert_eq!(attached.adapter.epoch(), 0);
         assert!(!client.applications().contains(&executable_name()));
 
+        let mut added = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
         client.enable(true);
         attached.woken("an assistive client connects");
         assert_eq!(attached.adapter.connection(), Connection::Connected);
         assert_eq!(attached.adapter.epoch(), 1);
-        attached.publish(client, &update);
+        wait_for(&mut added, "the window it last published", window_added);
         assert_eq!(client.role(&client.window("Gate")), FRAME);
+        attached.adapter.apply(&update);
         assert_eq!(attached.wakes(), 1);
     }
 
@@ -475,11 +493,98 @@ mod linux {
         wait_for(&mut renamed, "the status text change", |message| {
             signal_kind(message) == "accessible-name"
         });
-        assert!(client
-            .children(&window_object)
-            .iter()
-            .any(|child| client.name(child) == "Saved"));
+        client.descendant(&window_object, "Saved");
         assert_eq!(attached.wakes(), 2);
+    }
+
+    fn actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Actions", "Directions");
+        update.nodes[1].semantic.context_menu = true;
+        update.nodes[2].semantic.role = Role::ScrollRegion;
+        update.nodes[2].semantic.scroll = Some(aqua_core::ScrollSemantics {
+            x: 0.0,
+            y: 50.0,
+            x_max: 0.0,
+            y_max: 600.0,
+        });
+        update.nodes[0].semantic.children.extend([id(3), id(4)]);
+        update.nodes[0].children.extend([id(3), id(4)]);
+        let mut disclosure = node(3, Role::TreeItem, "Details", vec![]);
+        disclosure.semantic.expanded = Some(false);
+        update.nodes.push(disclosure);
+        let mut menu = node(4, Role::Text, "Name", vec![]);
+        menu.semantic.context_menu = true;
+        update.nodes.push(menu);
+        attached.publish(client, &update);
+        let window = client.window("Actions");
+        let interface = "org.a11y.atspi.Action";
+        for (index, label, actions, chosen, action) in [
+            (
+                1,
+                "Save",
+                &["click", "show-context-menu"][..],
+                1i32,
+                A11yAction::ShowContextMenu,
+            ),
+            (
+                2,
+                "Directions",
+                &["scroll-up", "scroll-down"][..],
+                1,
+                A11yAction::Scroll(aqua_protocol::A11yScroll::Down),
+            ),
+            (
+                3,
+                "Details",
+                &["click", "expand"][..],
+                1,
+                A11yAction::Expand,
+            ),
+            (
+                4,
+                "Name",
+                &["show-context-menu"][..],
+                0,
+                A11yAction::ShowContextMenu,
+            ),
+        ] {
+            let source = client.descendant(&window, label);
+            let available: Vec<(String, String, String)> =
+                client.call(&source, interface, "GetActions", &());
+            assert_eq!(
+                available.iter().map(|a| a.0.as_str()).collect::<Vec<_>>(),
+                actions
+            );
+            let name: String = client.call(&source, interface, "GetName", &chosen);
+            assert_eq!(name, actions[chosen as usize]);
+            for bad in [-1, actions.len() as i32] {
+                let invalid: bool = client.call(&source, interface, "DoAction", &bad);
+                assert!(!invalid);
+            }
+            let invoked: bool = client.call(&source, interface, "DoAction", &chosen);
+            assert!(invoked);
+            attached.woken(label);
+            let requests = attached.adapter.drain_actions();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].node, id(index));
+            assert_eq!(requests[0].action, action);
+        }
+        let mut changed = client.listen("org.a11y.atspi.Event.Object", "StateChanged");
+        update.nodes[3].semantic.expanded = Some(true);
+        attached.adapter.apply(&update);
+        wait_for(&mut changed, "the disclosure opening", |message| {
+            signal_kind(message) == "expanded"
+        });
+        let disclosure = client.descendant(&window, "Details");
+        let name: String = client.call(&disclosure, interface, "GetName", &1i32);
+        assert_eq!(name, "collapse");
+        let invoked: bool = client.call(&disclosure, interface, "DoAction", &1i32);
+        assert!(invoked);
+        attached.woken("closing the disclosure");
+        let requests = attached.adapter.drain_actions();
+        assert_eq!(requests[0].action, A11yAction::Collapse);
     }
 
     fn editable_text_exposes_its_value_and_caret(client: &Client) {
@@ -522,13 +627,265 @@ mod linux {
         client.enable(false);
         attached.woken("the assistive client leaves");
         assert_eq!(attached.adapter.connection(), Connection::Dormant);
+        let mut added = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
         client.enable(true);
         attached.woken("the assistive client returns");
         assert_eq!(attached.adapter.connection(), Connection::Connected);
         assert_eq!(attached.adapter.epoch(), epoch + 1);
-        attached.publish(client, &update);
+        wait_for(&mut added, "the window it had before leaving", window_added);
         client.descendant(&client.window("Return"), "Save");
+        attached.adapter.apply(&update);
         assert_eq!(attached.wakes(), 3);
+    }
+
+    fn a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        attached.adapter.set_window_name("Draft");
+        attached.publish(client, &window("", "Idle"));
+        let path = client.window("Draft").1.as_str().to_owned();
+        let mut renamed = client.listen("org.a11y.atspi.Event.Object", "PropertyChange");
+        attached.adapter.set_window_name("Draft edited");
+        wait_for(&mut renamed, "the window title change", |message| {
+            signal_path(message) == path && signal_kind(message) == "accessible-name"
+        });
+        assert_eq!(
+            client.name(&client.window("Draft edited")).as_str(),
+            "Draft edited"
+        );
+    }
+
+    fn the_app_root_keeps_its_own_role_inside_the_window_frame(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        attached.adapter.set_window_name("Preferences");
+        let mut update = window("General", "Idle");
+        update.nodes[0].semantic.role = Role::Dialog;
+        attached.publish(client, &update);
+        let frame = client.window("Preferences");
+        assert_eq!(client.role(&frame), FRAME);
+        let content = client.children(&frame);
+        assert_eq!(content.len(), 1);
+        assert_eq!(client.role(&content[0]), DIALOG);
+        assert_eq!(client.name(&content[0]), "General");
+    }
+
+    fn the_window_frame_spans_the_app_and_finds_controls_under_a_point(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        attached.adapter.set_window_name("Canvas");
+        let mut update = window("Board", "Idle");
+        let surface = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 400.0,
+            h: 300.0,
+        };
+        update.nodes[0].bounds = Some(surface);
+        update.nodes[0].semantic.bounds = Some(surface);
+        attached.publish(client, &update);
+        let frame = client.window("Canvas");
+        for coordinates in [WINDOW_COORDINATES, SCREEN_COORDINATES] {
+            let extents: (i32, i32, i32, i32) =
+                client.call(&frame, COMPONENT, "GetExtents", &(coordinates,));
+            assert_eq!(extents, (0, 0, 400, 300));
+        }
+        let target: Object = client.call(
+            &frame,
+            COMPONENT,
+            "GetAccessibleAtPoint",
+            &(90i32, 42i32, WINDOW_COORDINATES),
+        );
+        assert_eq!(client.name(&target), "Save");
+        assert_eq!(client.role(&target), PUSH_BUTTON);
+    }
+
+    fn state_bits(client: &Client, target: &Object) -> u64 {
+        let words: Vec<u32> = client.call(target, ACCESSIBLE, "GetState", &());
+        words.iter().enumerate().fold(0, |bits, (index, word)| {
+            bits | (u64::from(*word) << (32 * index))
+        })
+    }
+
+    fn a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line(client: &Client) {
+        for (title, multiline) in [("Notes", true), ("Subject", false)] {
+            let mut attached = Attached::new();
+            attached.woken("it attaches while a client is connected");
+            let mut update = editor(title, "first\nsecond", 0);
+            if multiline {
+                update.nodes[1].semantic.role = Role::TextArea;
+            }
+            attached.publish(client, &update);
+            let field = client.descendant(&client.window(title), "Message");
+            let bits = state_bits(client, &field);
+            assert_eq!(bits & (1 << MULTI_LINE) != 0, multiline);
+            assert_eq!(bits & (1 << SINGLE_LINE) != 0, !multiline);
+        }
+    }
+
+    fn a_disclosure_reports_collapsed_and_then_expanded(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Outline", "Idle");
+        update.nodes[1].semantic.role = Role::TreeItem;
+        update.nodes[1].semantic.label = "Folder".into();
+        update.nodes[1].semantic.expanded = Some(false);
+        attached.publish(client, &update);
+        let folder = client.descendant(&client.window("Outline"), "Folder");
+        let bits = state_bits(client, &folder);
+        assert_ne!(bits & (1 << EXPANDABLE), 0);
+        assert_ne!(bits & (1 << COLLAPSED), 0);
+        assert_eq!(bits & (1 << EXPANDED), 0);
+
+        let mut changed = client.listen("org.a11y.atspi.Event.Object", "StateChanged");
+        update.nodes[1].semantic.expanded = Some(true);
+        attached.adapter.apply(&update);
+        wait_for(&mut changed, "the folder expanding", |message| {
+            signal_kind(message) == "expanded"
+        });
+        let bits = state_bits(client, &folder);
+        assert_ne!(bits & (1 << EXPANDED), 0);
+        assert_eq!(bits & (1 << COLLAPSED), 0);
+    }
+
+    fn a_heading_reports_its_declared_level(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Headings", "Inbox");
+        update.nodes[2].semantic.role = Role::Heading(2);
+        update.nodes[2].semantic.level = Some(2);
+        attached.publish(client, &update);
+        let heading = client.descendant(&client.window("Headings"), "Inbox");
+        assert_eq!(client.role(&heading), HEADING);
+        let attributes: HashMap<String, String> =
+            client.call(&heading, ACCESSIBLE, "GetAttributes", &());
+        assert_eq!(attributes.get("level").map(String::as_str), Some("2"));
+    }
+
+    fn navigating_virtual_table_cells_reports_logical_indexes_and_headers(client: &Client) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = AccessTreeUpdate {
+            root: id(0),
+            focus: id(0),
+            nodes: vec![
+                node(0, Role::Group, "Directory", vec![id(1)]),
+                node(1, Role::Table, "People", vec![id(2), id(3), id(7)]),
+                node(2, Role::ColumnHeader, "Family name", vec![]),
+                node(3, Role::ScrollRegion, "Visible rows", vec![id(4)]),
+                node(4, Role::Row, "Person", vec![id(5), id(6)]),
+                node(5, Role::Cell, "Ada", vec![]),
+                node(6, Role::Cell, "Lovelace", vec![]),
+                node(7, Role::ScrollRegion, "Clipped rows", vec![id(8)]),
+                node(8, Role::Row, "Off screen", vec![id(9)]),
+                node(9, Role::Cell, "Unreachable", vec![]),
+            ],
+        };
+        for (index, row_index, column_index) in [
+            (1, None, None),
+            (2, None, Some(1)),
+            (4, Some(7), None),
+            (5, Some(7), Some(0)),
+            (6, Some(7), Some(1)),
+            (8, Some(33), None),
+            (9, Some(33), Some(1)),
+        ] {
+            update.nodes[index].semantic.collection = Some(aqua_core::CollectionSemantics {
+                row_count: Some(42),
+                column_count: Some(2),
+                row_index,
+                column_index,
+                ..Default::default()
+            });
+        }
+        let visible = Rect {
+            h: 110.0,
+            ..bounds(90.0)
+        };
+        update.nodes[3].bounds = Some(visible);
+        update.nodes[3].semantic.bounds = Some(visible);
+        update.nodes[4].semantic.selected = true;
+        attached.publish(client, &update);
+        let table = client.descendant(&client.window("Directory"), "People");
+        let grid = "org.a11y.atspi.Table";
+        let item = "org.a11y.atspi.TableCell";
+        assert!(client.interfaces(&table).iter().any(|i| i == grid));
+        assert_eq!(
+            i32::try_from(client.property(&table, grid, "NRows")).unwrap(),
+            42
+        );
+        assert_eq!(
+            i32::try_from(client.property(&table, grid, "NColumns")).unwrap(),
+            2
+        );
+        let cell: Object = client.call(&table, grid, "GetAccessibleAt", &(7i32, 1i32));
+        assert_eq!(client.name(&cell), "Lovelace");
+        assert!(client.interfaces(&cell).iter().any(|i| i == item));
+        let position: (i32, i32) = client.property(&cell, item, "Position").try_into().unwrap();
+        assert_eq!(position, (7, 1));
+        let parent: Object = client.property(&cell, item, "Table").try_into().unwrap();
+        assert_eq!(parent, table);
+        let index: i32 = client.call(&table, grid, "GetIndexAt", &(7i32, 1i32));
+        assert_eq!(index, 15);
+        let extents: (bool, i32, i32, i32, i32, bool) =
+            client.call(&table, grid, "GetRowColumnExtentsAtIndex", &index);
+        assert_eq!(extents, (true, 7, 1, 1, 1, true));
+        let selected: Vec<i32> = client.call(&table, grid, "GetSelectedRows", &());
+        assert_eq!(selected, [7]);
+        let header: Object = client.call(&table, grid, "GetColumnHeader", &1i32);
+        let headers: Vec<Object> = client.call(&cell, item, "GetColumnHeaderCells", &());
+        assert_eq!(client.name(&header), "Family name");
+        assert_eq!(headers, [header]);
+        for coordinate in [(-1i32, 1i32), (7, 2), (0, 1), (33, 1), (42, 1)] {
+            let missing: Object = client.call(&table, grid, "GetAccessibleAt", &coordinate);
+            assert_eq!(missing.1.as_str(), "/org/a11y/atspi/null");
+        }
+    }
+
+    fn an_assistive_client_can_replay_a_reordered_list_without_refetching_the_tree(
+        client: &Client,
+    ) {
+        let mut attached = Attached::new();
+        attached.woken("it attaches while a client is connected");
+        let mut update = window("Order", "Initial");
+        update.nodes[0].semantic.role = Role::List;
+        attached.publish(client, &update);
+        let list = client.children(&client.window("Order")).remove(0);
+        let original = client.children(&list);
+        let replay = std::cell::RefCell::new(original.clone());
+        let mut changed = client.listen("org.a11y.atspi.Event.Object", "ChildrenChanged");
+        update.nodes[0].semantic.children.reverse();
+        update.nodes[0].children.reverse();
+        attached.adapter.apply(&update);
+        wait_for(
+            &mut changed,
+            "a reordered list with stable child identities",
+            |message| {
+                if signal_path(message) != list.1.as_str() {
+                    return false;
+                }
+                let (kind, index, _, data, _): (
+                    String,
+                    i32,
+                    i32,
+                    OwnedValue,
+                    HashMap<String, OwnedValue>,
+                ) = message
+                    .body()
+                    .deserialize()
+                    .expect("a children changed signal");
+                let index = usize::try_from(index).expect("the child index is provided");
+                let child: Object = data.try_into().expect("the moved child's object");
+                let mut order = replay.borrow_mut();
+                match kind.as_str() {
+                    "remove" => assert_eq!(order.remove(index), child),
+                    "add" => order.insert(index, child),
+                    action => panic!("unexpected child action {action}"),
+                }
+                order.iter().eq(original.iter().rev())
+            },
+        );
+        assert_eq!(client.children(&list), replay.into_inner());
     }
 
     fn child() {
@@ -557,6 +914,42 @@ mod linux {
             (
                 "a_returning_screen_reader_gets_the_full_tree_under_a_new_epoch",
                 a_returning_screen_reader_gets_the_full_tree_under_a_new_epoch,
+            ),
+            (
+                "a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged",
+                a_title_change_reaches_the_screen_reader_while_the_tree_is_unchanged,
+            ),
+            (
+                "the_app_root_keeps_its_own_role_inside_the_window_frame",
+                the_app_root_keeps_its_own_role_inside_the_window_frame,
+            ),
+            (
+                "the_window_frame_spans_the_app_and_finds_controls_under_a_point",
+                the_window_frame_spans_the_app_and_finds_controls_under_a_point,
+            ),
+            (
+                "a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line",
+                a_multiline_editor_is_announced_as_multi_line_and_a_field_as_single_line,
+            ),
+            (
+                "a_disclosure_reports_collapsed_and_then_expanded",
+                a_disclosure_reports_collapsed_and_then_expanded,
+            ),
+            (
+                "a_heading_reports_its_declared_level",
+                a_heading_reports_its_declared_level,
+            ),
+            (
+                "actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes",
+                actions_open_menus_toggle_disclosures_and_scroll_only_supported_axes,
+            ),
+            (
+                "navigating_virtual_table_cells_reports_logical_indexes_and_headers",
+                navigating_virtual_table_cells_reports_logical_indexes_and_headers,
+            ),
+            (
+                "an_assistive_client_can_replay_a_reordered_list_without_refetching_the_tree",
+                an_assistive_client_can_replay_a_reordered_list_without_refetching_the_tree,
             ),
         ];
         for (name, test) in tests {

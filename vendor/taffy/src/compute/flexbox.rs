@@ -1023,6 +1023,12 @@ fn generate_anonymous_flex_items(
             }
             flex_items.push(item);
         });
+    if flex_items
+        .iter()
+        .any(|item| tree.get_flexbox_child_style(item.node).order() != 0)
+    {
+        flex_items.sort_by_key(|item| tree.get_flexbox_child_style(item.node).order());
+    }
     flex_items
 }
 
@@ -1106,11 +1112,17 @@ fn determine_flex_base_size(
     let dir = constants.dir;
 
     for child in flex_items.iter_mut() {
-        let child_style = tree.get_flexbox_child_style(child.node);
-
         // Parent size for child sizing
         let cross_axis_parent_size = constants.node_inner_size.cross(dir);
         let child_parent_size = Size::from_cross(dir, cross_axis_parent_size);
+
+        let keyword_cross_size = if constants.is_column {
+            measure_keyword_cross_size(tree, constants, child, child_parent_size)
+        } else {
+            None
+        };
+
+        let child_style = tree.get_flexbox_child_style(child.node);
 
         // Available space for child sizing (excluding the child's margins)
         // Min/max sizes transferred through the aspect ratio are taken into account here
@@ -1152,6 +1164,9 @@ fn determine_flex_base_size(
                     transferred_max_size.cross(dir),
                 ),
             );
+            if ckd.cross(dir).is_none() {
+                ckd.set_cross(dir, keyword_cross_size);
+            }
             if child.align_self == AlignSelf::STRETCH
                 && !child.margin_is_auto.cross_start(constants.dir)
                 && !child.margin_is_auto.cross_end(constants.dir)
@@ -1395,6 +1410,51 @@ fn determine_flex_base_size(
             .hypothetical_outer_size
             .set_main(constants.dir, hypothetical_outer_size);
     }
+}
+
+fn measure_keyword_cross_size(
+    tree: &mut impl LayoutFlexboxContainer,
+    constants: &AlgoConstants,
+    child: &FlexItem,
+    child_parent_size: Size<Option<f32>>,
+) -> Option<f32> {
+    let dir = constants.dir;
+    let cross_parent_size = constants.node_inner_size.cross(dir);
+    let stretch_size = cross_parent_size
+        .map(|val| constants.divided_cross_space(val))
+        .maybe_sub(child.margin.cross_axis_sum(dir))
+        .maybe_max(0.0);
+    let Some(SizingKeywordResolution::Measure(available_cross)) = resolve_sizing_keyword(
+        child.size_style.cross(dir),
+        stretch_size,
+        cross_parent_size,
+        |val, basis| tree.calc(val, basis),
+    ) else {
+        return None;
+    };
+    let cross_size = tree.measure_child_size(
+        child.node,
+        Size::NONE,
+        child_parent_size,
+        Size::MAX_CONTENT.with_cross(dir, available_cross),
+        SizingMode::ContentSize,
+        dir.cross_axis(),
+        Line::FALSE,
+    );
+    Some(
+        cross_size
+            .maybe_clamp(
+                child
+                    .min_size
+                    .maybe_apply_aspect_ratio(child.aspect_ratio)
+                    .cross(dir),
+                child
+                    .max_size
+                    .maybe_apply_aspect_ratio(child.aspect_ratio)
+                    .cross(dir),
+            )
+            .max((child.padding + child.border).cross_axis_sum(dir)),
+    )
 }
 
 /// Collect flex items into flex lines.
@@ -3280,13 +3340,13 @@ fn collect_oof_candidates(
     flex_lines: &mut [FlexLine],
     candidates: &mut OofCandidates,
 ) {
-    // Lines are contiguous slices of the items in document order (reversal is applied to
-    // positions, not storage), so walking the lines yields items sorted by `order`
-    let mut items = flex_lines
+    let mut bubbled: Vec<&mut FlexItem> = flex_lines
         .iter_mut()
         .flat_map(|line| line.items.iter_mut())
         .filter(|item| !item.oof_candidates.is_empty())
-        .peekable();
+        .collect();
+    bubbled.sort_by_key(|item| item.order);
+    let mut items = bubbled.into_iter().peekable();
 
     let dir = constants.dir;
     let container_size = constants.container_size;

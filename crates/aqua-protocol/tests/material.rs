@@ -1,5 +1,7 @@
 use aqua_protocol::material::{decide, needs_alpha_surface, DwmSystemBackdrop, MaterialDecision};
-use aqua_protocol::prefs::{prefers_opaque_frame, should_reduce_motion, PrefState, SystemPrefs};
+use aqua_protocol::prefs::{
+    prefers_opaque_frame, should_reduce_motion, ForcedColors, PrefState, SystemPrefs,
+};
 use aqua_protocol::WindowMaterial;
 
 fn with(high_contrast: PrefState, reduce_transparency: PrefState) -> SystemPrefs {
@@ -80,7 +82,7 @@ fn overrides_beat_system_readings_and_unknown_is_never_on() {
 }
 
 #[test]
-fn text_size_overrides_stay_within_what_windows_offers() {
+fn text_sizes_cover_the_smallest_and_largest_system_text_sizes() {
     let scaled = |value: &str| {
         let value = value.to_owned();
         SystemPrefs::fallback()
@@ -88,8 +90,10 @@ fn text_size_overrides_stay_within_what_windows_offers() {
             .text_scale
     };
     assert_eq!(scaled("150").factor(), 1.5);
-    assert_eq!(scaled("80").percent(), 100);
-    assert_eq!(scaled("400").percent(), 225);
+    assert_eq!(scaled("82").percent(), 82);
+    assert_eq!(scaled("312").percent(), 312);
+    assert_eq!(scaled("10").percent(), 50);
+    assert_eq!(scaled("1000").percent(), 400);
     assert_eq!(scaled("big").percent(), 100);
 }
 
@@ -99,7 +103,7 @@ fn forced_colors_forces_opaque_frame_and_browser_source_round_trips() {
     use aqua_protocol::{AquaWindowId, ColorScheme, OsPreferences, WindowEvent};
 
     let forced = SystemPrefs {
-        forced_colors: PrefState::On,
+        forced_colors: ForcedColors::ON_WITHOUT_DETAIL,
         source: PreferenceSource::Browser,
         theme: ColorScheme::Dark,
         reduce_motion: PrefState::On,
@@ -114,7 +118,7 @@ fn forced_colors_forces_opaque_frame_and_browser_source_round_trips() {
 
     let env = SystemPrefs::fallback()
         .with_overrides(|name| (name == "AQUA_PREF_FORCED_COLORS").then(|| "true".to_owned()));
-    assert_eq!(env.forced_colors, PrefState::On);
+    assert_eq!(env.forced_colors, ForcedColors::ON_WITHOUT_DETAIL);
     assert!(prefers_opaque_frame(&env));
 
     let os = OsPreferences::from(&forced);

@@ -619,8 +619,10 @@ impl Application for Showcase {
                     }
                 }
             }
-            InputEvent::PointerUp(_, _) | InputEvent::PointerCancel { .. } => {}
-            InputEvent::Scroll { .. } => {}
+            InputEvent::PointerUp(_, _)
+            | InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft => {}
+            InputEvent::Scroll { .. } | InputEvent::Gesture { .. } => {}
             InputEvent::KeyDown(k) => {
                 if k.key == Key::Named(NamedKey::Escape) {
                     self.editor.set_text("");
@@ -662,9 +664,14 @@ impl Application for Showcase {
                     return;
                 }
                 match ime {
-                    ImeEvent::Update { marked, cursor } => {
+                    ImeEvent::Update {
+                        marked,
+                        cursor,
+                        clauses,
+                    } => {
                         let range = cursor.unwrap_or((marked.len(), marked.len()));
-                        self.editor.set_composition(marked, range.0..range.1);
+                        self.editor
+                            .set_styled_composition(marked, range.0..range.1, clauses);
                     }
                     ImeEvent::Commit { text } => {
                         self.editor.set_composition(text, 0..0);

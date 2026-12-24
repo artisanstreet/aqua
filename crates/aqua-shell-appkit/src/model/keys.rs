@@ -93,3 +93,23 @@ pub fn key_outcome(pass: &Interpretation) -> KeyOutcome {
         (None, false, false) => KeyOutcome::Key,
     }
 }
+
+pub fn modifier_change(code: u16, device_flags: usize) -> &'static [aqua_core::KeyChange] {
+    use aqua_core::KeyChange::{Down, Up};
+    let held = match code {
+        59 => 0x0001,
+        56 => 0x0002,
+        60 => 0x0004,
+        55 => 0x0008,
+        54 => 0x0010,
+        58 => 0x0020,
+        61 => 0x0040,
+        62 => 0x2000,
+        57 => return &[Down, Up],
+        _ => return &[],
+    };
+    match device_flags & held == 0 {
+        true => &[Up],
+        false => &[Down],
+    }
+}

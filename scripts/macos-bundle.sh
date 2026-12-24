@@ -5,6 +5,7 @@ usage() {
   echo "usage: macos-bundle.sh --executable <path> --app-id <reverse-dns id> --name <display name> --out <directory>" >&2
   echo "                       --dxcompiler <libdxcompiler.dylib> --spirv-cross <libspirv-cross-c-shared dylib>" >&2
   echo "                       --license <file> [--license <file> ...] [--version <x.y.z>]" >&2
+  echo "                       [--url-scheme <scheme> ...]" >&2
   exit 2
 }
 
@@ -16,6 +17,7 @@ dxcompiler=""
 spirv_cross=""
 version="0.1.0"
 licenses=()
+url_schemes=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -27,6 +29,7 @@ while [[ $# -gt 0 ]]; do
     --spirv-cross) spirv_cross="$2"; shift 2 ;;
     --license) licenses+=("$2"); shift 2 ;;
     --version) version="$2"; shift 2 ;;
+    --url-scheme) url_schemes+=("$2"); shift 2 ;;
     *) usage ;;
   esac
 done
@@ -34,6 +37,9 @@ done
 [[ -n "$executable" && -n "$app_id" && -n "$name" && -n "$out" && -n "$dxcompiler" && -n "$spirv_cross" ]] || usage
 [[ ${#licenses[@]} -gt 0 ]] || { echo "macos-bundle: at least one --license file is required" >&2; exit 2; }
 [[ "$app_id" =~ ^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || { echo "macos-bundle: $app_id is not a reverse-DNS bundle identifier" >&2; exit 2; }
+for scheme in ${url_schemes[@]+"${url_schemes[@]}"}; do
+  [[ "$scheme" =~ ^[A-Za-z][A-Za-z0-9+.-]*$ ]] || { echo "macos-bundle: $scheme is not a URL scheme" >&2; exit 2; }
+done
 for file in "$executable" "$dxcompiler" "$spirv_cross" "${licenses[@]}"; do
   [[ -f "$file" ]] || { echo "macos-bundle: $file does not exist" >&2; exit 1; }
 done
@@ -53,6 +59,16 @@ escape() {
   printf '%s' "$text"
 }
 
+url_types() {
+  [[ ${#url_schemes[@]} -gt 0 ]] || return 0
+  printf '\n  <key>CFBundleURLTypes</key>\n  <array><dict>\n'
+  printf '    <key>CFBundleURLName</key><string>%s</string>\n' "$(escape "$app_id")"
+  printf '    <key>CFBundleTypeRole</key><string>Viewer</string>\n'
+  printf '    <key>CFBundleURLSchemes</key><array>'
+  printf '<string>%s</string>' "${url_schemes[@]}"
+  printf '</array>\n  </dict></array>'
+}
+
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -68,7 +84,7 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$(escape "$version")</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>$(url_types)
 </dict>
 </plist>
 PLIST

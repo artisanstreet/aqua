@@ -6,6 +6,9 @@ pub use aqua_shell::{
 };
 
 pub mod model;
+mod unsupported;
+
+pub use unsupported::Unsupported;
 
 #[cfg(target_os = "ios")]
 pub mod badge;
@@ -16,6 +19,8 @@ pub mod device;
 #[cfg(target_os = "ios")]
 pub mod dialogs;
 #[cfg(target_os = "ios")]
+pub mod drag_out;
+#[cfg(target_os = "ios")]
 pub mod icon;
 #[cfg(target_os = "ios")]
 pub mod open;
@@ -23,6 +28,8 @@ pub mod open;
 pub mod passkeys;
 #[cfg(target_os = "ios")]
 pub mod prefs;
+#[cfg(target_os = "ios")]
+pub mod push;
 #[cfg(target_os = "ios")]
 pub mod services;
 #[cfg(target_os = "ios")]
@@ -40,6 +47,8 @@ mod controller;
 mod input;
 #[cfg(target_os = "ios")]
 mod insets;
+#[cfg(target_os = "ios")]
+mod multi;
 #[cfg(target_os = "ios")]
 mod posture;
 #[cfg(target_os = "ios")]

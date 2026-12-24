@@ -7,8 +7,15 @@ use aqua_shell_wayland::{Presented, SurfaceLease};
 pub struct LeasePacer(pub std::rc::Rc<SurfaceLease>);
 
 impl SurfacePacer for LeasePacer {
-    fn before_present(&mut self, buffer: Extent) {
-        self.0.before_present((buffer.width, buffer.height));
+    fn crops(&self) -> bool {
+        self.0.crops()
+    }
+
+    fn before_present(&mut self, buffer: Extent, content: Extent) {
+        self.0.before_cropped_present(
+            (buffer.width, buffer.height),
+            (content.width, content.height),
+        );
     }
 
     fn wait_ready(&mut self, timeout: Duration) -> Result<FrameWait, PacerError> {

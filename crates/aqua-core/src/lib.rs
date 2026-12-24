@@ -12,6 +12,7 @@ pub mod cursor;
 pub mod editing;
 pub mod event;
 pub mod geometry;
+mod hardware_key;
 pub mod hash;
 pub mod id;
 pub mod image;
@@ -33,8 +34,10 @@ pub use editing::{
     ClipboardCommand, DeletionUnit, Direction, EditCommand, EditingConventions, Motion,
 };
 pub use event::{
-    EditMenu, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey, PointerButton,
-    PointerEvent, PointerKind, ScrollDelta, TextExit, TextPurpose, TouchTarget,
+    ContactSize, EditMenu, Gesture, ImeEvent, InputEvent, Key, KeyEvent, Modifiers, NamedKey,
+    Phase, PointerButton, PointerDetail, PointerEvent, PointerKind, PreeditClause,
+    PreeditUnderline, Pressure, Reading, ScrollDelta, ScrollPhase, ScrollSource,
+    TangentialPressure, TextExit, TextPurpose, Tilt, TouchTarget, Twist,
 };
 pub use geometry::{CornerRadii, Insets, Point, Rect, Size, Transform2D};
 pub use id::{ImageId, NodeId, RawId, ViewportId};
@@ -47,6 +50,7 @@ pub use semantic::{
 };
 pub use triangle_mesh::{MeshStyle, MeshVertex, TriangleMesh};
 
+pub use hardware_key::{HardwareKey, HidUsage, KeyChange, KeyboardCapture};
 pub use image::ImageRef;
 
 pub use scene::fills::{SrgbaFillBatch, SrgbaFillPatch};

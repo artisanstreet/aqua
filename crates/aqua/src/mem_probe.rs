@@ -10,24 +10,81 @@ pub struct ProcessHeap {
     pub committed: u64,
 }
 
+fn unsupported(what: &str) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("{what} is not available on this target"),
+    )
+}
+
 #[cfg(windows)]
-pub fn process_heap() -> Option<ProcessHeap> {
+pub fn process_heap() -> std::io::Result<ProcessHeap> {
     use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
-    let heap = unsafe { GetProcessHeap() }.ok()?;
+    let heap = unsafe { GetProcessHeap() }?;
     let mut summary = HEAP_SUMMARY {
         cb: std::mem::size_of::<HEAP_SUMMARY>() as u32,
         ..HEAP_SUMMARY::default()
     };
-    let read = unsafe { HeapSummary(heap, 0, &mut summary) }.as_bool();
-    read.then_some(ProcessHeap {
+    unsafe { HeapSummary(heap, 0, &mut summary) }.ok()?;
+    Ok(ProcessHeap {
         allocated: summary.cbAllocated as u64,
         committed: summary.cbCommitted as u64,
     })
 }
 
-#[cfg(not(windows))]
-pub fn process_heap() -> Option<ProcessHeap> {
-    None
+#[cfg(target_vendor = "apple")]
+pub fn process_heap() -> std::io::Result<ProcessHeap> {
+    #[repr(C)]
+    #[derive(Default)]
+    struct MallocStatistics {
+        blocks_in_use: u32,
+        size_in_use: usize,
+        max_size_in_use: usize,
+        size_allocated: usize,
+    }
+    unsafe extern "C" {
+        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, statistics: *mut MallocStatistics);
+    }
+    let mut statistics = MallocStatistics::default();
+    unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut statistics) };
+    Ok(ProcessHeap {
+        allocated: statistics.size_in_use as u64,
+        committed: statistics.size_allocated as u64,
+    })
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn process_heap() -> std::io::Result<ProcessHeap> {
+    #[repr(C)]
+    struct Mallinfo2 {
+        arena: usize,
+        ordblks: usize,
+        smblks: usize,
+        hblks: usize,
+        hblkhd: usize,
+        usmblks: usize,
+        fsmblks: usize,
+        uordblks: usize,
+        fordblks: usize,
+        keepcost: usize,
+    }
+    unsafe extern "C" {
+        fn mallinfo2() -> Mallinfo2;
+    }
+    let info = unsafe { mallinfo2() };
+    Ok(ProcessHeap {
+        allocated: (info.uordblks + info.hblkhd) as u64,
+        committed: (info.arena + info.hblkhd) as u64,
+    })
+}
+
+#[cfg(not(any(
+    windows,
+    target_vendor = "apple",
+    all(target_os = "linux", target_env = "gnu")
+)))]
+pub fn process_heap() -> std::io::Result<ProcessHeap> {
+    Err(unsupported("a heap summary"))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,7 +123,60 @@ pub fn process_memory() -> std::io::Result<ProcessMemory> {
 
 #[cfg(target_vendor = "apple")]
 pub fn process_memory() -> std::io::Result<ProcessMemory> {
-    Err(std::io::ErrorKind::Unsupported.into())
+    #[repr(C, packed(4))]
+    #[derive(Default)]
+    struct TaskVmInfo {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        resident_size: u64,
+        resident_size_peak: u64,
+        device: u64,
+        device_peak: u64,
+        internal: u64,
+        internal_peak: u64,
+        external: u64,
+        external_peak: u64,
+        reusable: u64,
+        reusable_peak: u64,
+        purgeable_volatile_pmap: u64,
+        purgeable_volatile_resident: u64,
+        purgeable_volatile_virtual: u64,
+        compressed: u64,
+        compressed_peak: u64,
+        compressed_lifetime: u64,
+        phys_footprint: u64,
+    }
+    const TASK_VM_INFO: u32 = 22;
+    const KERN_SUCCESS: i32 = 0;
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
+    }
+    let mut info = TaskVmInfo::default();
+    let mut count = (std::mem::size_of::<TaskVmInfo>() / std::mem::size_of::<i32>()) as u32;
+    let status = unsafe {
+        task_info(
+            mach_task_self_,
+            TASK_VM_INFO,
+            (&raw mut info).cast::<i32>(),
+            &mut count,
+        )
+    };
+    match status {
+        KERN_SUCCESS => Ok(ProcessMemory {
+            private: info.phys_footprint,
+            working_set: info.resident_size,
+        }),
+        status => Err(std::io::Error::other(format!(
+            "task_info(TASK_VM_INFO) returned kern_return_t {status}"
+        ))),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
+pub fn process_memory() -> std::io::Result<ProcessMemory> {
+    Err(unsupported("process memory counters"))
 }
 
 pub fn status_memory(status: &str) -> std::io::Result<ProcessMemory> {
@@ -90,7 +200,7 @@ pub fn status_memory(status: &str) -> std::io::Result<ProcessMemory> {
 }
 
 pub fn memory_report_enabled() -> bool {
-    std::env::var_os("AQUA_MEMORY_REPORT").is_some_and(|value| value == "1")
+    crate::switches::var_os("AQUA_MEMORY_REPORT").is_some_and(|value| value == "1")
 }
 
 #[cfg(windows)]
@@ -159,8 +269,15 @@ pub fn compact_heap() {
     unsafe extern "C" {
         fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
     }
-    unsafe {
-        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    let before = process_heap();
+    let started = web_time::Instant::now();
+    let released = unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    if memory_report_enabled() {
+        eprintln!(
+            "aqua-trim: malloc_zone_pressure_relief released {released} bytes in {:.2} ms before={before:?} after={:?}",
+            started.elapsed().as_secs_f64() * 1e3,
+            process_heap()
+        );
     }
 }
 
@@ -174,8 +291,15 @@ pub fn compact_heap() {
     unsafe extern "C" {
         fn malloc_trim(pad: usize) -> std::ffi::c_int;
     }
-    unsafe {
-        malloc_trim(0);
+    let before = process_heap();
+    let started = web_time::Instant::now();
+    let released = unsafe { malloc_trim(0) } == 1;
+    if memory_report_enabled() {
+        eprintln!(
+            "aqua-trim: malloc_trim released={released} in {:.2} ms before={before:?} after={:?}",
+            started.elapsed().as_secs_f64() * 1e3,
+            process_heap()
+        );
     }
 }
 
@@ -189,14 +313,24 @@ pub fn return_memory_to_os() {
     target_vendor = "apple",
     all(target_os = "linux", target_env = "gnu")
 )))]
-pub fn compact_heap() {}
+pub fn compact_heap() {
+    static REPORTED: std::sync::Once = std::sync::Once::new();
+    REPORTED.call_once(|| {
+        eprintln!(
+            "aqua: idle heap compaction is skipped: {}",
+            unsupported("returning freed heap pages to the system")
+        );
+    });
+}
 
 #[cfg(not(any(
     windows,
     target_vendor = "apple",
     all(target_os = "linux", target_env = "gnu")
 )))]
-pub fn return_memory_to_os() {}
+pub fn return_memory_to_os() {
+    compact_heap();
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrivateRegion {
@@ -271,11 +405,6 @@ pub fn address_space() -> AddressSpaceReport {
     }
 }
 
-#[cfg(not(windows))]
-pub fn address_space() -> AddressSpaceReport {
-    AddressSpaceReport::default()
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeapWalkClass {
     pub blocks: u64,
@@ -343,7 +472,10 @@ pub fn heap_walk() -> Option<HeapWalkReport> {
 
 pub fn heap_walk_summary() -> String {
     let Some(report) = heap_walk() else {
-        return "aqua-heapwalk: unavailable".to_string();
+        return format!(
+            "aqua-heapwalk: {}",
+            unsupported("walking heap blocks (HeapWalk)")
+        );
     };
     let free = report
         .free_by_size
@@ -368,6 +500,16 @@ pub fn heap_walk_summary() -> String {
     )
 }
 
+#[cfg(not(windows))]
+pub fn address_space_summary() -> String {
+    format!(
+        "aqua-address-space: {}; {}",
+        unsupported("a private region walk (VirtualQuery)"),
+        stage_summary()
+    )
+}
+
+#[cfg(windows)]
 pub fn address_space_summary() -> String {
     let report = address_space();
     let mut by_allocation: std::collections::HashMap<usize, (usize, usize, u32)> =
@@ -435,6 +577,29 @@ pub fn address_space_summary() -> String {
     lines.join("\n")
 }
 
+#[cfg(not(windows))]
+pub fn stage_summary() -> String {
+    let mib = |bytes: u64| bytes as f64 / 1048576.0;
+    let memory = match process_memory() {
+        Ok(memory) => format!(
+            "private_mib={:.1} resident_mib={:.1}",
+            mib(memory.private),
+            mib(memory.working_set)
+        ),
+        Err(error) => format!("process memory unreadable: {error}"),
+    };
+    let heap = match process_heap() {
+        Ok(heap) => format!(
+            "heap_allocated_mib={:.1} heap_committed_mib={:.1}",
+            mib(heap.allocated),
+            mib(heap.committed)
+        ),
+        Err(error) => format!("heap unreadable: {error}"),
+    };
+    format!("{memory} {heap}")
+}
+
+#[cfg(windows)]
 pub fn stage_summary() -> String {
     const WRITE_COMBINE: u32 = 0x400;
     let report = address_space();

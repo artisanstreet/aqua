@@ -12,11 +12,28 @@ pub fn mouse(window: Window, button: Button, motion: Motion, at: (f64, f64), cli
     post(&mouse_event(window, button, motion, at, clicks));
 }
 
-pub fn key(code: u16, down: bool, modifiers: Modifiers) {
+fn key_event(
+    code: u16,
+    down: bool,
+    modifiers: Modifiers,
+) -> objc2_core_foundation::CFRetained<CGEvent> {
     let event =
         CGEvent::new_keyboard_event(None, code, down).expect("CoreGraphics builds key events");
     CGEvent::set_flags(Some(&event), cg_flags_of(modifiers));
-    post(&event);
+    event
+}
+
+pub fn key(code: u16, down: bool, modifiers: Modifiers) {
+    post(&key_event(code, down, modifiers));
+}
+
+pub fn key_to_self(code: u16, down: bool, modifiers: Modifiers) {
+    key_to(std::process::id(), code, down, modifiers);
+}
+
+pub fn key_to(pid: u32, code: u16, down: bool, modifiers: Modifiers) {
+    let pid = i32::try_from(pid).expect("invariant: macOS process IDs fit pid_t");
+    CGEvent::post_to_pid(pid, Some(&key_event(code, down, modifiers)));
 }
 
 pub fn mouse_at(button: Button, motion: Motion, (x, y): (f64, f64), clicks: i64) {

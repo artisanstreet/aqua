@@ -1,4 +1,3 @@
-#![cfg_attr(not(windows), allow(unused))]
 use aqua_text::raster::{place_glyph, quantize_x, GlyphImage, Rasterizer};
 use aqua_text::{FontManager, TextLayout, TextStyle};
 
@@ -34,7 +33,6 @@ fn quarter_pixel_quantization_rounds_to_nearest_step() {
     assert_eq!(quantize_x(-0.3), (-1, 3));
 }
 
-#[cfg(windows)]
 #[test]
 fn capital_h_has_stem_coverage_and_cap_height_extent() {
     let (image, _) = glyph_image("H", 40.0, false);
@@ -49,7 +47,6 @@ fn capital_h_has_stem_coverage_and_cap_height_extent() {
     assert!(covered > 255 * 100);
 }
 
-#[cfg(windows)]
 #[test]
 fn subpixel_offsets_shift_coverage_without_changing_total_ink() {
     let mut fonts = FontManager::new();
@@ -83,7 +80,6 @@ fn subpixel_offsets_shift_coverage_without_changing_total_ink() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn bold_requests_never_lose_ink_and_fake_bold_widens_stems() {
     let (_, placement) = glyph_image("H", 24.0, false);
@@ -112,4 +108,44 @@ fn bold_requests_never_lose_ink_and_fake_bold_widens_stems() {
         assert!(bold_ink as f64 > regular_ink as f64 * 1.08);
         assert!(bold_width >= regular_width);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn glyph_resolution_retains_a_native_error_when_later_glyphs_reach_the_atlas() {
+    use aqua_media::atlas::Slot;
+    use aqua_media::residency::{GlyphSlot, Residency, ResidencyConfig};
+    use aqua_text::raster::{NativeRasterError, RasterKey};
+    use aqua_text::residency::GlyphResolver;
+
+    let mut fonts = FontManager::new_without_system_fonts();
+    fonts.load_font_static(include_bytes!(
+        "../../aqua-fonts-system/tests/fonts/spline-sans-variable.ttf"
+    ));
+    let mut layout = TextLayout::new();
+    layout.set_text("H", &TextStyle::default());
+    let laid = layout.layout(&mut fonts);
+    let valid = place_glyph(&laid.lines[0].glyphs[0], 0.0, 20.0, true).key;
+    let invalid = RasterKey {
+        glyph_id: u16::MAX,
+        ..valid
+    };
+    let mut resolver = GlyphResolver::native();
+    let mut atlas = Residency::new(ResidencyConfig::default());
+    atlas.begin_frame();
+    let failed = resolver.resolve(&mut atlas, &mut fonts, &invalid).unwrap();
+    let recovered = resolver.resolve(&mut atlas, &mut fonts, &valid).unwrap();
+    assert!(matches!(failed, GlyphSlot::Mask(Slot::Blank { .. })));
+    assert!(matches!(
+        recovered,
+        GlyphSlot::Mask(Slot::Resident(_)) | GlyphSlot::Subpixel(Slot::Resident(_))
+    ));
+    assert!(matches!(
+        resolver.take_native_error(),
+        Some(NativeRasterError::LoadGlyph {
+            glyph: u16::MAX,
+            ..
+        })
+    ));
+    assert!(resolver.take_native_error().is_none());
 }

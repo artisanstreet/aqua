@@ -58,7 +58,7 @@ impl FillGroup {
             }
         }
         Ok(Self(Rc::new(Group {
-            owner: Rc::clone(&tree.fill_owner),
+            owner: Rc::clone(&tree.dirty.fill_owner),
             epoch: Cell::new(tree.structure_epoch()),
             recycled: RefCell::new(Vec::new()),
             recycled_srgba: RefCell::new(Vec::new()),
@@ -80,7 +80,7 @@ impl FillGroup {
     }
 
     pub fn apply(&self, tree: &mut UiTree, colors: &[Oklch]) -> Result<(), FillError> {
-        if !Rc::ptr_eq(&self.0.owner, &tree.fill_owner) {
+        if !Rc::ptr_eq(&self.0.owner, &tree.dirty.fill_owner) {
             return Err(FillError::ForeignTree);
         }
         if colors.len() != self.len() {
@@ -111,7 +111,7 @@ impl FillGroup {
     }
 
     pub fn apply_srgba(&self, tree: &mut UiTree, colors: &[Srgba8]) -> Result<(), FillError> {
-        if !Rc::ptr_eq(&self.0.owner, &tree.fill_owner) {
+        if !Rc::ptr_eq(&self.0.owner, &tree.dirty.fill_owner) {
             return Err(FillError::ForeignTree);
         }
         if colors.len() != self.len() {

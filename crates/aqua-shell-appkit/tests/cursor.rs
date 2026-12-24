@@ -17,7 +17,38 @@ mod cases {
     use aqua_shell_appkit::{ShellEvent, Window};
     use std::time::Duration;
 
-    pub const ALL: [Case; 1] = [case("the_ibeam_cursor_is_set_over_text", ibeam)];
+    pub const ALL: [Case; 2] = [
+        case("the_ibeam_cursor_is_set_over_text", ibeam),
+        case(
+            "busy_help_move_and_corner_cursors_are_not_the_arrow",
+            special,
+        ),
+    ];
+
+    fn special() {
+        if !support::appkit() {
+            return;
+        }
+        testing::activate();
+        let arrow = testing::cursor_image(CursorIcon::Default);
+        for icon in [
+            CursorIcon::Wait,
+            CursorIcon::Progress,
+            CursorIcon::Help,
+            CursorIcon::Move,
+            CursorIcon::NwseResize,
+            CursorIcon::NeswResize,
+        ] {
+            assert!(
+                testing::cursor_image(icon) != arrow,
+                "{icon:?} looks like the arrow"
+            );
+        }
+        assert!(
+            testing::cursor_image(CursorIcon::Move) != testing::cursor_image(CursorIcon::Grab),
+            "moving looks like grabbing"
+        );
+    }
 
     fn ibeam() {
         if !support::posting() {

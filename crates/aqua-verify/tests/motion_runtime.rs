@@ -70,12 +70,14 @@ impl Rig {
         self.deliver(Vec::new(), secs);
     }
 
-    fn wheel(&mut self, secs: f64, delta: f32) {
+    fn wheel(&mut self, secs: f64, lines: f32) {
         self.runtime.step(RuntimeInput::Shell(ShellEvent::Input {
             window: window(),
             event: InputEvent::Scroll {
                 at: Point::new(20.0, 20.0),
-                delta: ScrollDelta { x: 0.0, y: delta },
+                delta: ScrollDelta::Lines { x: 0.0, y: lines },
+                phase: aqua_core::ScrollPhase::NotReported,
+                source: aqua_core::ScrollSource::Wheel,
             },
         }));
         self.app_frame(secs);
@@ -147,7 +149,7 @@ fn scroller() -> Rig {
 #[derive(Clone, Copy, Debug)]
 struct Notch {
     at: f64,
-    delta: f32,
+    lines: f32,
 }
 
 fn notches(seed: u64) -> Vec<Notch> {
@@ -158,7 +160,7 @@ fn notches(seed: u64) -> Vec<Notch> {
             at += 0.01 + rng.unit() * 0.3;
             Notch {
                 at,
-                delta: 16.0 * (((rng.unit() - 0.3) * 6.0).round() as f32),
+                lines: ((rng.unit() - 0.3) * 6.0).round() as f32,
             }
         })
         .collect()
@@ -181,7 +183,7 @@ fn run_at(notches: &[Notch], rate: f64, horizon: f64) -> Vec<Sample> {
         let time = step as f64 / rate;
         let mut wheel = false;
         while let Some(notch) = pending.next_if(|notch| notch.at <= time) {
-            rig.wheel(notch.at, notch.delta);
+            rig.wheel(notch.at, notch.lines);
             wheel = true;
         }
         rig.render_only(time);

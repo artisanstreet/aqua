@@ -14,21 +14,33 @@ pub struct TrimInput {
     pub cpu_time: Duration,
     pub gpu_time: Option<Duration>,
     pub budget: Duration,
-    pub requested: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrimAction {
     Keep,
     Unused(u64),
-    Everything,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
+enum Holdings {
+    Active { last_frame: Instant },
+    Trimmed,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct TrimPolicy {
     since_trim: u64,
-    last_active: Option<Instant>,
-    idle_trimmed: bool,
+    holdings: Holdings,
+}
+
+impl Default for TrimPolicy {
+    fn default() -> Self {
+        Self {
+            since_trim: 0,
+            holdings: Holdings::Trimmed,
+        }
+    }
 }
 
 impl TrimPolicy {
@@ -38,27 +50,21 @@ impl TrimPolicy {
     }
 
     #[must_use]
-    pub fn idle_deadline(&self) -> Option<Instant> {
-        self.idle_deadline_after(IDLE_TRIM_AFTER)
-    }
-
-    #[must_use]
-    pub fn idle_deadline_after(&self, after: Duration) -> Option<Instant> {
-        self.last_active
-            .filter(|_| !self.idle_trimmed)
-            .map(|at| at + after)
-    }
-
-    pub fn observe(&mut self, input: TrimInput) -> TrimAction {
-        if input.requested {
-            self.since_trim = 0;
-            if self.idle_deadline().is_some_and(|due| due <= input.now) {
-                self.idle_trimmed = true;
-            }
-            return TrimAction::Everything;
+    pub fn idle_deadline(&self, after: Duration) -> Option<Instant> {
+        match self.holdings {
+            Holdings::Active { last_frame } => Some(last_frame + after),
+            Holdings::Trimmed => None,
         }
-        self.last_active = Some(input.now);
-        self.idle_trimmed = false;
+    }
+
+    pub fn trimmed(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn presented(&mut self, input: TrimInput) -> TrimAction {
+        self.holdings = Holdings::Active {
+            last_frame: input.now,
+        };
         self.since_trim += 1;
         let cost = input
             .gpu_time

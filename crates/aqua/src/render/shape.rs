@@ -285,36 +285,6 @@ pub fn emit_box(
     }
 }
 
-fn inset_planes(bounds: Rect, spec: ShadowSpec) -> Vec<Rect> {
-    let hole = Rect::from_edges(
-        bounds.x + spec.dx + spec.spread,
-        bounds.y + spec.dy + spec.spread,
-        bounds.right() + spec.dx - spec.spread,
-        bounds.bottom() + spec.dy - spec.spread,
-    );
-    let margin = 3.0 * spec.sigma + 2.0;
-    let near = |a: f32, b: f32| a.min(b) - margin;
-    let far = |a: f32, b: f32| a.max(b) + margin;
-    let (low_y, high_y) = (bounds.y - margin, bounds.bottom() + margin);
-    let (low_x, high_x) = (bounds.x - margin, bounds.right() + margin);
-    vec![
-        Rect::from_edges(near(bounds.x, hole.x), low_y, hole.x, high_y),
-        Rect::from_edges(
-            hole.right(),
-            low_y,
-            far(bounds.right(), hole.right()),
-            high_y,
-        ),
-        Rect::from_edges(low_x, near(bounds.y, hole.y), high_x, hole.y),
-        Rect::from_edges(
-            low_x,
-            hole.bottom(),
-            high_x,
-            far(bounds.bottom(), hole.bottom()),
-        ),
-    ]
-}
-
 pub fn emit_shadow(
     out: &mut Vec<PaintCommand>,
     bounds: Rect,
@@ -358,17 +328,23 @@ pub fn emit_shadow(
                     fill: spec.color,
                     border_color: Oklch::TRANSPARENT,
                 })),
-                false => inset_planes(bounds, spec).into_iter().for_each(|plane| {
-                    out.push(PaintCommand::Shadow(Shadow {
-                        bounds: plane,
-                        radius: 0.0,
-                        offset: [0.0, 0.0],
-                        sigma: spec.sigma,
-                        spread: 0.0,
-                        color: spec.color,
-                        cast: ShadowCast::Whole,
-                    }));
-                }),
+                false => {
+                    let shifted = bounds.translate(spec.dx, spec.dy);
+                    let reach = spec.dx.abs().max(spec.dy.abs()) + SEAM_REACH;
+                    for piece in pieces(shifted, radii, reach) {
+                        clipped(out, piece.clip, |out| {
+                            out.push(PaintCommand::Shadow(Shadow {
+                                bounds,
+                                radius: piece.radius,
+                                offset: [spec.dx, spec.dy],
+                                sigma: spec.sigma,
+                                spread: -spec.spread,
+                                color: spec.color,
+                                cast: ShadowCast::Inset,
+                            }));
+                        });
+                    }
+                }
             }
             out.push(PaintCommand::PopClip);
             Fidelity::Exact

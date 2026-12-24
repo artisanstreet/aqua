@@ -17,8 +17,6 @@ const TILE_CACHE_BYTES: u64 = 2 << 20;
 const DRAWING_CACHE_BYTES: u64 = 4 << 20;
 const SVG_CACHE_BYTES: u64 = 2 << 20;
 const TILE_CACHE_ENTRIES: usize = 32;
-const ROTATION_STEPS_PER_TURN: f32 = 120.0;
-const SOURCE_FALLBACK_EDGE: f32 = 24.0;
 const PATH_PADDING: f32 = 1.0;
 
 #[derive(Clone, Debug)]
@@ -69,7 +67,7 @@ impl PathRaster {
     }
 }
 
-type SvgKey = (Arc<str>, Option<[u8; 4]>, i32);
+type SvgKey = (Arc<str>, Option<[u8; 4]>);
 
 #[derive(Debug)]
 struct TileEntry {
@@ -99,76 +97,6 @@ pub struct VectorCache {
     tile_bytes: u64,
     curves: HashMap<usize, CurveEntry>,
     curve_bytes: usize,
-}
-
-#[must_use]
-pub fn rotation_steps(radians: f32) -> i32 {
-    match radians.is_finite() {
-        true => (radians / std::f32::consts::TAU * ROTATION_STEPS_PER_TURN)
-            .round()
-            .rem_euclid(ROTATION_STEPS_PER_TURN) as i32,
-        false => 0,
-    }
-}
-
-fn root_extent(source: &str) -> (f32, f32) {
-    let tag = source
-        .find("<svg")
-        .and_then(|start| {
-            source[start..]
-                .find('>')
-                .map(|end| &source[start..start + end])
-        })
-        .unwrap_or("");
-    let attribute = |name: &str| {
-        let key = format!("{name}=\"");
-        tag.match_indices(&key)
-            .find(|(at, _)| {
-                *at == 0
-                    || !tag[..*at]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|before| before.is_alphanumeric() || before == '-')
-            })
-            .and_then(|(at, _)| {
-                let rest = &tag[at + key.len()..];
-                rest.find('"').map(|end| rest[..end].to_owned())
-            })
-    };
-    let numbers = |value: String| {
-        value
-            .split([' ', ','])
-            .filter(|part| !part.is_empty())
-            .filter_map(|part| part.trim_end_matches("px").parse::<f32>().ok())
-            .collect::<Vec<_>>()
-    };
-    match attribute("viewBox").map(numbers).as_deref() {
-        Some([_, _, w, h]) if *w > 0.0 && *h > 0.0 => (*w, *h),
-        _ => match (
-            attribute("width")
-                .map(numbers)
-                .and_then(|v| v.first().copied()),
-            attribute("height")
-                .map(numbers)
-                .and_then(|v| v.first().copied()),
-        ) {
-            (Some(w), Some(h)) if w > 0.0 && h > 0.0 => (w, h),
-            _ => (SOURCE_FALLBACK_EDGE, SOURCE_FALLBACK_EDGE),
-        },
-    }
-}
-
-#[must_use]
-pub fn rotated_svg(source: &str, steps: i32) -> String {
-    let start = source.find("<svg").unwrap_or(0);
-    let body = &source[start..];
-    let (width, height) = root_extent(body);
-    let degrees = steps as f32 * 360.0 / ROTATION_STEPS_PER_TURN;
-    format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" height=\"{height}\"><g transform=\"rotate({degrees} {} {})\">{body}</g></svg>",
-        width * 0.5,
-        height * 0.5,
-    )
 }
 
 struct Fnv(u64);
@@ -552,15 +480,12 @@ impl VectorCache {
         built.map(|scene| (key, scene))
     }
 
-    pub fn svg(&mut self, source: &Arc<str>, tint: Option<Oklch>, steps: i32) -> VectorSource {
-        let key = (source.clone(), tint.map(Oklch::to_srgb8), steps);
+    pub fn svg(&mut self, source: &Arc<str>, tint: Option<Oklch>) -> VectorSource {
+        let key = (source.clone(), tint.map(Oklch::to_srgb8));
         if let Some(found) = self.svgs.get(&key) {
             return found.clone();
         }
-        let text: Arc<str> = match steps {
-            0 => source.clone(),
-            steps => rotated_svg(source, steps).into(),
-        };
+        let text: Arc<str> = source.clone();
         let made = match tint {
             Some(tint) => VectorSource::tinted_svg(text, tint),
             None => VectorSource::svg(text),

@@ -2,8 +2,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerEvent,
-    PointerKind, Role,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind, Role,
 };
 use aqua_protocol::{A11yAction, A11yActionData, A11yActionRequest};
 
@@ -57,6 +57,7 @@ fn accessibility_activation_is_independent_and_follows_keyed_lifecycle() {
         kind: PointerKind::Mouse,
         position: Point::new(5.0, 5.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     };
     runtime.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
     runtime.handle_input(&InputEvent::PointerUp(

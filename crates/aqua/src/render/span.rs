@@ -68,6 +68,7 @@ pub struct Entry {
     pub pages: Vec<PageId>,
     pub laid: Vec<(u64, Arc<LaidOut>)>,
     pub paths: Vec<aqua_media::residency::VectorKey>,
+    pub images: Vec<u64>,
     pub bytes: usize,
 }
 
@@ -117,8 +118,16 @@ impl SpanCache {
         previous_epoch: u64,
         epoch: u64,
     ) {
+        self.retire(|entry| entry.paths.contains(&path), previous_epoch, epoch);
+    }
+
+    pub fn retire_image(&mut self, layer: u64, previous_epoch: u64, epoch: u64) {
+        self.retire(|entry| entry.images.contains(&layer), previous_epoch, epoch);
+    }
+
+    fn retire(&mut self, drew: impl Fn(&Entry) -> bool, previous_epoch: u64, epoch: u64) {
         self.entries.retain(|_, entry| {
-            if entry.paths.contains(&path) {
+            if drew(entry) {
                 self.bytes -= entry.bytes;
                 return false;
             }
@@ -189,6 +198,7 @@ pub fn cacheable(commands: &[PaintCommand]) -> Taint {
         matches!(
             command,
             PaintCommand::Linear { .. }
+                | PaintCommand::Transformed { .. }
                 | PaintCommand::PushCustomEffect { .. }
                 | PaintCommand::PushColorMatrix { .. }
         )
@@ -426,6 +436,7 @@ mod tests {
             pages: Vec::new(),
             laid: Vec::new(),
             paths: Vec::new(),
+            images: Vec::new(),
             bytes,
         }
     }

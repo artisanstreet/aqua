@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use aqua_core::{NodeId, Size};
 use aqua_reactive::collection::{Collection, Query};
-use aqua_reactive::{ReadSignal, Scope};
+use aqua_reactive::{Origin, ReadSignal, Scope};
 
 use crate::binding::View;
 use crate::collection_runtime::{
@@ -19,6 +19,7 @@ use crate::tree::UiTree;
 type Row<K, T> = Rc<dyn Fn(&Scope, K, ReadSignal<Rc<T>>) -> Element>;
 
 pub struct LiveList<K, T> {
+    origin: Origin,
     collection: Collection<K, T>,
     structure: ReadSignal<u64>,
     keys: Rc<dyn Fn() -> Vec<K>>,
@@ -30,6 +31,7 @@ pub struct LiveList<K, T> {
 }
 
 impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
+    #[track_caller]
     pub fn new(
         collection: Collection<K, T>,
         row: impl Fn(&Scope, K, ReadSignal<Rc<T>>) -> Element + 'static,
@@ -37,6 +39,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
         let source = collection;
         let structure = collection.structure();
         Self {
+            origin: Origin::here(),
             collection,
             structure,
             keys: Rc::new(move || source.keys()),
@@ -47,6 +50,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
             virtualized: true,
         }
     }
+    #[track_caller]
     pub fn query<S: Ord + Clone + 'static>(
         query: Query<K, T, S>,
         row: impl Fn(&Scope, K, ReadSignal<Rc<T>>) -> Element + 'static,
@@ -54,6 +58,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
         let collection = *query.collection();
         let structure = query.revision();
         Self {
+            origin: Origin::here(),
             collection,
             structure,
             keys: Rc::new(move || query.keys()),
@@ -88,6 +93,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> LiveList<K, T> {
         crate::element::ui::Container::new()
             .style(crate::style::Style::new().opacity(1.0))
             .build()
+            .declared_at(self.origin)
             .install(self)
     }
 }
@@ -105,6 +111,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> MountBinding for LiveList
         tree.install_region(
             node,
             Box::new(MountedList {
+                origin: self.origin,
                 collection: self.collection,
                 structure: self.structure,
                 keys: self.keys.clone(),
@@ -195,6 +202,7 @@ impl Drop for Lease {
 }
 
 struct MountedList<K, T> {
+    origin: Origin,
     collection: Collection<K, T>,
     structure: ReadSignal<u64>,
     keys: Rc<dyn Fn() -> Vec<K>>,
@@ -224,15 +232,18 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> MountedRegion for Mounted
             return Ok(());
         }
         let keys = (self.keys)();
+        let mut keys_read = keys.len();
         let incarnations = keys
             .iter()
             .map(|key| {
+                keys_read += 1;
                 self.collection
                     .incarnation(key)
                     .expect("live collection keys must exist")
             })
             .collect();
-        let descriptor = CollectionDescriptor::new(
+        tree.count_work(|work| work.keys_read += keys_read);
+        let mut descriptor = CollectionDescriptor::new(
             Rc::new(Source {
                 collection: self.collection,
                 keys,
@@ -245,6 +256,7 @@ impl<K: Ord + Clone + Into<Key> + 'static, T: 'static> MountedRegion for Mounted
             self.row_height,
             self.overscan,
         );
+        descriptor.origin = self.origin;
         let element = Element::collection(descriptor);
         match &mut self.view {
             Some(view) => {

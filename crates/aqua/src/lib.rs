@@ -1,3 +1,12 @@
+#[cfg(target_arch = "wasm32")]
+macro_rules! eprintln {
+    () => {
+        $crate::web::console::line("")
+    };
+    ($($argument:tt)*) => {
+        $crate::web::console::line(&::std::format!($($argument)*))
+    };
+}
 macro_rules! zone {
     ($name:literal) => {
         #[cfg(feature = "tracy")]
@@ -41,10 +50,13 @@ host_module!(mem_probe);
 host_module!(native);
 host_module!(native_window);
 host_module!(paste);
+host_module!(popup);
 host_module!(profile);
 host_module!(render);
 host_module!(runtime);
+host_module!(switches);
 host_module!(zoom);
+pub(crate) mod desktop;
 mod services;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -57,10 +69,6 @@ pub mod web;
 #[cfg(any(target_arch = "wasm32", test))]
 #[path = "web/access_model.rs"]
 pub(crate) mod web_access_model;
-#[cfg(all(test, not(target_arch = "wasm32"), feature = "host"))]
-#[path = "web/viewport.rs"]
-#[allow(dead_code)]
-mod web_viewport_tests;
 
 pub use app::App;
 host_export!(app::{Context, IntoView, Program, ReactiveView});
@@ -87,7 +95,7 @@ host_export!(factory::{fr, Column, ColumnBuilder, ColumnWidth, List, MotionKit, 
 host_export!(inbox::AquaUserEvent);
 host_export!(runtime::{
     run_headless_externals, AccessSink, AppCtx, Application, Aqua, ExternalFileDrag, ExternalFrame,
-    ImeSink,
+    ImeSink, MotionPreference,
 });
 pub use services::Scope;
 pub use theme::{Appearance, Theme};
@@ -99,7 +107,9 @@ host_export!(aqua_runtime::Scheduler);
 
 host_export!(aqua_ui::element::ui as ui_builders);
 host_export!(aqua_ui::style::{auto, pct, px, Axis, Style, Typography});
-host_export!(aqua_ui::style::{Border, Length, Paint, Shadow, ShadowLayer});
+host_export!(aqua_ui::style::{
+    Border, Edges, Length, Offset, Paint, Radius, Shadow, ShadowLayer, Spacing
+});
 host_export!(aqua_ui::ActivationSource);
 
 pub mod ui {
@@ -136,8 +146,8 @@ pub mod state {
     pub use crate::Scope;
     pub use aqua_reactive::collection::{Changes, Collection, CollectionError, Delta, Query};
     pub use aqua_reactive::{
-        Deps, EffectHandle, FlushReport, ReadSignal, Resource, ResourceState, Stored, Tracked,
-        WriteSignal,
+        Change, Deps, EffectHandle, FlushReport, ReadSignal, Resource, ResourceState, Stored,
+        Tracked, WriteSignal,
     };
 }
 
@@ -149,8 +159,8 @@ pub mod style {
     pub use aqua_text::FontWeight;
     pub use aqua_ui::collection::fr;
     pub use aqua_ui::style::{
-        auto, pct, px, Align, Axis, Border, Justify, Length, Paint, Shadow, ShadowLayer, Style,
-        Typography,
+        auto, fit_content, max_content, min_content, pct, px, Align, Axis, Border, Extent, Justify,
+        Length, Paint, Shadow, ShadowLayer, Style, Typography,
     };
     pub use aqua_ui::{
         AlignContent, AlignItems, AlignSelf, FlexDirection, FlexWrap, JustifyContent,
@@ -180,12 +190,24 @@ pub mod input {
 }
 
 pub mod platform {
+    pub use crate::desktop::{DesktopFailure, DesktopRequest};
+    #[cfg(target_os = "linux")]
+    pub use crate::native::platform::shell::capability::{
+        text_input_capability, TextInputCapability,
+    };
+    #[cfg(target_os = "macos")]
+    pub use crate::native::platform::shell::drag_out;
+    #[cfg(target_os = "macos")]
+    pub use crate::native::platform::shell::menu;
     pub use crate::native::platform::shell::open::{OpenError, OpenTarget};
     #[cfg(target_os = "ios")]
-    pub use crate::native::platform::shell::{device, passkeys, web_sign_in};
+    pub use crate::native::platform::shell::{device, drag_out, passkeys, push, web_sign_in};
+    #[cfg(target_os = "linux")]
+    pub use crate::native::platform::shell::{drag_out, instance};
     pub use crate::services::{
-        Capability, CapabilityError, ClipboardService, DialogService, FileDialog, FileDialogError,
-        NotificationService, Platform, Preferences,
+        Capability, CapabilityError, ClipboardContents, ClipboardFailure, ClipboardOperation,
+        ClipboardService, DialogService, DropService, Dropped, FileDialog, FileDialogError,
+        NotificationService, PickedFile, PickedFolder, Platform, Preferences, SaveOutcome,
     };
     pub use aqua_protocol::prefs::{
         PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,
@@ -195,8 +217,12 @@ pub mod platform {
         AppIdentity, Notification, NotificationAction, NotificationError, NotificationResponse,
     };
     pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
-    pub use aqua_shell::services::{Clipboard, ClipboardBackend};
+    pub use aqua_shell::services::{
+        Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, DroppedContent,
+    };
     pub use aqua_shell::{AppId, AppIdError};
+    #[cfg(windows)]
+    pub use aqua_shell_win32::{drag_out, instance};
 }
 
 #[macro_export]
@@ -281,26 +307,28 @@ pub mod prelude {
         PrefState, PreferenceSource, SystemPrefs as OsPreferences, TextScale,
     };
     pub use aqua_protocol::{
-        A11yAction, A11yActionRequest, A11yNode, AquaWindowId, BadgeError, DisplayInfo,
-        FrameReason, MaterialCapability, ObservedWindowState, TaskbarBadge, WindowEvent,
-        WindowMaterial, WindowOptions, WindowRequest,
+        A11yAction, A11yActionRequest, A11yNode, AccessRevision, AquaWindowId, BadgeError,
+        DisplayInfo, FrameReason, MaterialCapability, ObservedWindowState, TaskbarBadge,
+        WindowEvent, WindowMaterial, WindowOptions, WindowRequest,
     };
     pub use aqua_protocol::{Instant, RuntimeInput, RuntimeOutput};
-    pub use aqua_reactive::{FlushReport, Runtime as ReactiveRuntime};
-    pub use aqua_runtime::Scheduler;
+    pub use aqua_protocol::{LayerItem, RenderDiagnostic, RenderDiagnosticKind, VectorFeature};
+    pub use aqua_reactive::{FlushReport, GraphDiagnostic, Runtime as ReactiveRuntime, WriteSite};
+    pub use aqua_runtime::{Diagnostic, FrameCause, LocatedRender, Scheduler, Work};
     pub use aqua_scene::Scene;
     pub use aqua_shell::notifications::{
         AppIdentity, Notification, NotificationAction, NotificationError, NotificationResponse,
     };
     pub use aqua_shell::picker::{DialogCapability, DialogRequest, FileFilter};
-    pub use aqua_shell::services::{Clipboard, ClipboardBackend};
+    pub use aqua_shell::services::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage};
     #[cfg(windows)]
     pub use aqua_shell_win32::notifications::activation::{handle_launch, Activation, Launch};
     #[cfg(windows)]
     pub use aqua_shell_win32::notifications::NotificationCenter;
     pub use aqua_text::document::{
-        CopySubstitution, SelectionBinding, SelectionDocument, SelectionDocumentId,
-        SelectionSource, SelectionSourceError, SelectionSourceId, SourcePosition, SourceSlice,
+        CheckedSources, CopySubstitution, SelectionBinding, SelectionDocument, SelectionDocumentId,
+        SelectionSource, SelectionSourceError, SelectionSourceId, SourcePosition, SourceSelection,
+        SourceSlice,
     };
     pub use aqua_text::{
         FontFamily, FontSlant, FontStretch, FontWeight, InlineCellError, Selection, SharedFonts,
@@ -314,6 +342,7 @@ pub mod prelude {
         TextEdit,
     };
     pub use aqua_ui::popup::{PopupFocus, PopupOptions};
+    pub use aqua_ui::{CauseKind, UiDiagnostic};
 }
 
 host_export!(images::{

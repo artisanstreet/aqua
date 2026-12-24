@@ -1,7 +1,9 @@
 use accesskit::{Action, ActionData, NodeId as AkNodeId, TextPosition, TextSelection, TreeId};
 use aqua_a11y::{pack_node_id, A11yBridge, A11yTree, BridgeActivationHandler, Connection};
 use aqua_core::{NodeId, RawId, Rect, Role, SemanticNode};
-use aqua_protocol::{A11yActionData, A11yNode, A11yText, A11yTextRun, AccessTreeUpdate};
+use aqua_protocol::{
+    A11yActionData, A11yNode, A11yRunContent, A11yText, A11yTextRun, AccessTreeUpdate,
+};
 
 fn owner(generation: u32) -> NodeId {
     NodeId::from_raw(RawId {
@@ -27,19 +29,22 @@ fn text_node(generation: u32) -> A11yNode {
             links: vec![],
             selection: Some((1, 14)),
             runs: vec![A11yTextRun {
-                text: "a👩‍💻é".into(),
-                byte_start: 0,
                 bounds: Rect {
                     x: 10.0,
                     y: 20.0,
                     w: 60.0,
                     h: 20.0,
                 },
-                word_starts: vec![0],
-                character_lengths: vec![1, 11, 2],
-                character_positions: vec![0.0, 10.0, 40.0],
-                character_widths: vec![10.0, 30.0, 20.0],
-                rtl: false,
+                content: A11yRunContent {
+                    text: "a👩‍💻é".into(),
+                    byte_start: 0,
+                    word_starts: vec![0],
+                    character_lengths: vec![1, 11, 2],
+                    character_positions: vec![0.0, 10.0, 40.0],
+                    character_widths: vec![10.0, 30.0, 20.0],
+                    rtl: false,
+                }
+                .into(),
             }],
         }),
     }
@@ -110,11 +115,10 @@ fn bridge_stays_dormant_until_a_client_activates_then_wakes_for_every_inbound_ev
     assert_eq!(wakes.load(Ordering::SeqCst), 0);
 
     let mut activation = BridgeActivationHandler::new(bridge.clone());
-    assert!(activation.request_initial_tree().is_none());
+    let snapshot = activation.request_initial_tree().unwrap();
     assert_eq!(bridge.connection(), Connection::Connected);
     assert_eq!(wakes.load(Ordering::SeqCst), 1);
-
-    let snapshot = bridge.snapshot(&update).unwrap();
+    assert!(bridge.snapshot(&update).is_none());
     bridge.native_action(&selection_request(
         owner(0),
         snapshot.nodes[0].1.children()[0],
@@ -131,6 +135,62 @@ fn bridge_stays_dormant_until_a_client_activates_then_wakes_for_every_inbound_ev
         }
     ));
     assert!(bridge.drain_actions().is_empty());
+}
+
+#[test]
+fn a_first_client_waits_for_the_runtime_and_gets_the_whole_tree_on_the_next_snapshot() {
+    use accesskit::ActivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let update = AccessTreeUpdate {
+        root: owner(0),
+        focus: owner(0),
+        nodes: vec![text_node(0)],
+    };
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    assert!(activation.request_initial_tree().is_none());
+    assert_eq!(bridge.connection(), Connection::Connected);
+    let full = bridge.snapshot(&update).unwrap();
+    assert_eq!(
+        full.tree.map(|tree| tree.root),
+        Some(pack_node_id(owner(0)))
+    );
+    assert!(full.nodes.len() > 1);
+}
+
+#[test]
+fn a_returning_client_gets_the_last_tree_at_once_unless_it_changed_while_away() {
+    use accesskit::{ActivationHandler, DeactivationHandler};
+    use aqua_a11y::BridgeDeactivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut activation = BridgeActivationHandler::new(bridge.clone());
+    let mut deactivation = BridgeDeactivationHandler::new(bridge.clone());
+    let mut update = AccessTreeUpdate {
+        root: owner(0),
+        focus: owner(0),
+        nodes: vec![text_node(0)],
+    };
+    assert!(activation.request_initial_tree().is_none());
+    let full = bridge.snapshot(&update).unwrap();
+    deactivation.deactivate_accessibility();
+
+    let initial = activation.request_initial_tree().unwrap();
+    assert_eq!(initial.nodes, full.nodes);
+    assert_eq!(initial.focus, full.focus);
+    assert!(bridge.snapshot(&update).is_none());
+
+    deactivation.deactivate_accessibility();
+    bridge.missed_change();
+    assert!(activation.request_initial_tree().is_none());
+    update.nodes[0].semantic.label = "Renamed while away".to_owned();
+    let current = bridge.snapshot(&update).unwrap();
+    let root = current
+        .nodes
+        .iter()
+        .find(|(id, _)| *id == pack_node_id(owner(0)))
+        .unwrap();
+    assert_eq!(root.1.label(), Some("Renamed while away"));
 }
 
 #[test]
@@ -330,6 +390,36 @@ fn plain(index: u32, role: Role) -> A11yNode {
 }
 
 #[test]
+fn only_dividers_with_a_valid_range_offer_adjustment_actions() {
+    let mut divider = plain(1, Role::Separator);
+    let range = aqua_core::NumericRangeSemantics {
+        min: 0.0,
+        max: 100.0,
+        value: 60.0,
+        step: 2.0,
+    };
+    let mut tree = A11yTree::default();
+    let invalid = aqua_core::NumericRangeSemantics {
+        step: f64::NAN,
+        ..range
+    };
+    let id = divider.semantic.node;
+    for (numeric, value) in [
+        (None, None),
+        (Some(invalid), None),
+        (Some(range), Some(60.0)),
+    ] {
+        divider.semantic.numeric_range = numeric;
+        let update = tree.build(id, id, std::slice::from_ref(&divider));
+        let node = &update.nodes[0].1;
+        assert_eq!(node.numeric_value(), value);
+        for action in [Action::Increment, Action::Decrement, Action::SetValue] {
+            assert_eq!(node.supports_action(action), value.is_some());
+        }
+    }
+}
+
+#[test]
 fn reply_regions_ranges_scrolling_and_active_options_reach_uia() {
     use accesskit::{Live, Role as AkRole};
     use aqua_core::{LiveRegion, NumericRangeSemantics, ScrollSemantics};
@@ -470,19 +560,22 @@ fn numbered_text_node(index: u32, text: &str, y: f32) -> A11yNode {
             links: vec![],
             selection: Some((0, len)),
             runs: vec![A11yTextRun {
-                text: text.into(),
-                byte_start: 0,
                 bounds: Rect {
                     x: 10.0,
                     y,
                     w: 180.0,
                     h: 20.0,
                 },
-                word_starts: vec![0],
-                character_lengths: vec![1; len],
-                character_positions: (0..len).map(|i| i as f32 * 8.0).collect(),
-                character_widths: vec![8.0; len],
-                rtl: false,
+                content: A11yRunContent {
+                    text: text.into(),
+                    byte_start: 0,
+                    word_starts: vec![0],
+                    character_lengths: vec![1; len],
+                    character_positions: (0..len).map(|i| i as f32 * 8.0).collect(),
+                    character_widths: vec![8.0; len],
+                    rtl: false,
+                }
+                .into(),
             }],
         }),
     }
@@ -512,10 +605,11 @@ fn single_node_text_edit_publishes_only_edited_owner_and_run() {
     edited.semantic.label = "edited".into();
     let edited_text = edited.text.as_mut().unwrap();
     edited_text.selection = Some((0, 6));
-    edited_text.runs[0].text = "edited".into();
-    edited_text.runs[0].character_lengths = vec![1; 6];
-    edited_text.runs[0].character_positions = (0..6).map(|i| i as f32 * 8.0).collect();
-    edited_text.runs[0].character_widths = vec![8.0; 6];
+    let run = std::sync::Arc::make_mut(&mut edited_text.runs[0].content);
+    run.text = "edited".into();
+    run.character_lengths = vec![1; 6];
+    run.character_positions = (0..6).map(|i| i as f32 * 8.0).collect();
+    run.character_widths = vec![8.0; 6];
 
     let diff = bridge.snapshot(&update).unwrap();
     let published_ids: Vec<_> = diff.nodes.iter().map(|(id, _)| *id).collect();
@@ -796,10 +890,11 @@ fn large_tree_build_and_incremental_snapshot_scale_and_match_full_build() {
     edited.semantic.label = "updated-row".into();
     let edited_text = edited.text.as_mut().unwrap();
     edited_text.selection = Some((0, 11));
-    edited_text.runs[0].text = "updated-row".into();
-    edited_text.runs[0].character_lengths = vec![1; 11];
-    edited_text.runs[0].character_positions = (0..11).map(|i| i as f32 * 8.0).collect();
-    edited_text.runs[0].character_widths = vec![8.0; 11];
+    let run = std::sync::Arc::make_mut(&mut edited_text.runs[0].content);
+    run.text = "updated-row".into();
+    run.character_lengths = vec![1; 11];
+    run.character_positions = (0..11).map(|i| i as f32 * 8.0).collect();
+    run.character_widths = vec![8.0; 11];
 
     let incremental = bridge.snapshot(&update).unwrap();
     assert_eq!(incremental.nodes.len(), 2);
@@ -856,7 +951,7 @@ fn checkbox_heading_and_listbox_semantics_map_to_accesskit() {
     assert_eq!(node(ids[2]).role(), AkRole::CheckBox);
     assert_eq!(node(ids[2]).toggled(), Some(Toggled::False));
     assert_eq!(node(ids[3]).role(), AkRole::Heading);
-    assert_eq!(node(ids[3]).level(), Some(2));
+    assert_eq!(node(ids[3]).level(), Some(1));
     assert_eq!(node(ids[4]).role(), AkRole::ListBox);
     assert_eq!(node(ids[4]).active_descendant(), Some(pack_node_id(ids[5])));
     assert_eq!(node(ids[5]).role(), AkRole::ListBoxOption);
@@ -910,4 +1005,88 @@ fn described_by_forwards_to_accesskit_on_open_and_clears_on_close() {
         .map(|(_, node)| node)
         .expect("trigger node in closed AccessKit update");
     assert!(ak_trigger.described_by().is_empty());
+}
+
+#[test]
+fn the_editing_focus_is_the_focused_text_field() {
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut root = plain(1, Role::Group);
+    let field = plain(2, Role::TextField);
+    let mut button = plain(3, Role::Button);
+    button.semantic.focusable = true;
+    root.children = vec![field.semantic.node, button.semantic.node];
+    let mut update = AccessTreeUpdate {
+        root: root.semantic.node,
+        focus: field.semantic.node,
+        nodes: vec![root, field, button],
+    };
+    assert_eq!(bridge.snapshot(&update), None);
+    assert_eq!(bridge.editing_focus(), None);
+
+    bridge.connect();
+    bridge.snapshot(&update).unwrap();
+    assert_eq!(
+        bridge.editing_focus(),
+        Some(pack_node_id(update.nodes[1].semantic.node))
+    );
+
+    update.focus = update.nodes[2].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert_eq!(bridge.editing_focus(), None);
+
+    for role in [Role::PasswordField, Role::TextArea] {
+        update.nodes[1].semantic.role = role;
+        update.focus = update.nodes[1].semantic.node;
+        bridge.snapshot(&update).unwrap();
+        assert_eq!(
+            bridge.editing_focus(),
+            Some(pack_node_id(update.nodes[1].semantic.node))
+        );
+        update.focus = update.nodes[2].semantic.node;
+        bridge.snapshot(&update).unwrap();
+    }
+}
+
+#[test]
+fn escape_can_dismiss_a_modal_only_while_focus_is_inside_it_and_a_client_is_mirrored() {
+    use accesskit::DeactivationHandler;
+    use aqua_a11y::BridgeDeactivationHandler;
+
+    let bridge = A11yBridge::new(std::sync::Arc::new(|| {}));
+    let mut root = plain(1, Role::Group);
+    let mut dialog = plain(2, Role::Dialog);
+    let mut name = plain(3, Role::TextField);
+    let outside = plain(4, Role::Button);
+    name.semantic.focusable = true;
+    dialog.children = vec![name.semantic.node];
+    root.children = vec![dialog.semantic.node, outside.semantic.node];
+    dialog.semantic.modal = true;
+    let mut update = AccessTreeUpdate {
+        root: root.semantic.node,
+        focus: name.semantic.node,
+        nodes: vec![root, dialog, name, outside],
+    };
+    assert_eq!(bridge.snapshot(&update), None);
+    assert!(!bridge.focus_in_modal());
+
+    bridge.connect();
+    bridge.snapshot(&update).unwrap();
+    assert!(bridge.focus_in_modal());
+
+    update.focus = update.nodes[3].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert!(!bridge.focus_in_modal());
+
+    update.focus = update.nodes[1].semantic.node;
+    bridge.snapshot(&update).unwrap();
+    assert!(bridge.focus_in_modal());
+
+    update.nodes[1].semantic.modal = false;
+    bridge.snapshot(&update).unwrap();
+    assert!(!bridge.focus_in_modal());
+
+    update.nodes[1].semantic.modal = true;
+    bridge.snapshot(&update).unwrap();
+    BridgeDeactivationHandler::new(bridge.clone()).deactivate_accessibility();
+    assert!(!bridge.focus_in_modal());
 }

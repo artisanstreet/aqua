@@ -1,5 +1,3 @@
-#![cfg(windows)]
-
 use aqua_text::raster::{place_glyph, quantize_size, Bitmap, GlyphImage, RasterKey, Rasterizer};
 use aqua_text::{FontFamily, FontManager, TextLayout, TextStyle};
 

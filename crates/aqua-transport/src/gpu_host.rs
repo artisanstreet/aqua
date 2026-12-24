@@ -1,11 +1,11 @@
 use aqua_protocol::probe::{self, Metric, Phase};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::retained::{fingerprint_commands, RetainedPlan};
 use aqua_core::{Oklch, Size};
-use aqua_graph::{plan_paint_with, Extent, FramePlan};
+use aqua_graph::{plan_repaint_parts, Extent, FramePlan};
 use aqua_protocol::{
     DeviceStatus, Feedback, FrameId, FrameInputs, FrameReport, GpuBackend, GpuError, Instant,
     PresentHint, SurfaceId, SurfaceTarget,
@@ -130,21 +130,6 @@ pub struct HostCounters {
     pub plans_reused: u64,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct TrimHandle {
-    requested: Arc<AtomicBool>,
-}
-
-impl TrimHandle {
-    pub fn request(&self) {
-        self.requested.store(true, Ordering::Release);
-    }
-
-    fn take(&self) -> bool {
-        self.requested.swap(false, Ordering::AcqRel)
-    }
-}
-
 pub struct GpuRenderHost<B: GpuBackend<Error = GpuError>, L: Lowering, C: Clock> {
     backend: B,
     lowering: L,
@@ -159,7 +144,6 @@ pub struct GpuRenderHost<B: GpuBackend<Error = GpuError>, L: Lowering, C: Clock>
     losses: u32,
     trimmed: u64,
     trim: TrimPolicy,
-    trim_handle: TrimHandle,
     last: Option<FrameRecord>,
     last_error: Option<String>,
     solids: Option<crate::solid::Solids>,
@@ -168,6 +152,16 @@ pub struct GpuRenderHost<B: GpuBackend<Error = GpuError>, L: Lowering, C: Clock>
     plans_built: u64,
     plans_reused: u64,
     layers: Option<Vec<crate::MotionLayer>>,
+}
+
+fn release<B: GpuBackend<Error = GpuError>>(
+    backend: &mut B,
+    surface: SurfaceId,
+) -> Result<(), GpuError> {
+    match backend.destroy_surface(surface) {
+        Ok(()) | Err(GpuError::UnknownSurface(_)) | Err(GpuError::Unsupported(_)) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn extent_of(size: Size, scale: f32) -> Extent {
@@ -199,7 +193,6 @@ where
             losses: 0,
             trimmed: 0,
             trim: TrimPolicy::new(),
-            trim_handle: TrimHandle::default(),
             last: None,
             last_error: None,
             solids: None,
@@ -215,11 +208,6 @@ where
     pub fn adopting(mut self, surface: SurfaceId, extent: Extent) -> Self {
         self.live = Some(Live { surface, extent });
         self
-    }
-
-    #[must_use]
-    pub fn trim_handle(&self) -> TrimHandle {
-        self.trim_handle.clone()
     }
 
     #[must_use]
@@ -242,6 +230,16 @@ where
     #[must_use]
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
+    }
+
+    #[must_use]
+    pub fn needs_recovery(&self) -> bool {
+        self.lost
+    }
+
+    #[must_use]
+    pub fn now(&mut self) -> Instant {
+        self.clock.now()
     }
 
     pub fn set_present(&mut self, hint: PresentHint) {
@@ -292,10 +290,11 @@ where
                 self.slot_acquired = false;
                 match self.backend.resize_surface(live.surface, extent) {
                     Ok(()) => {}
-                    Err(_) => {
-                        let _ = self.backend.destroy_surface(live.surface);
+                    Err(GpuError::Unsupported(_)) => {
+                        release(&mut self.backend, live.surface)?;
                         live.surface = self.backend.create_surface(self.config.target(extent))?;
                     }
+                    Err(error) => return Err(error),
                 }
                 live.extent = extent;
                 Ok(live.surface)
@@ -318,20 +317,18 @@ where
         Ok(())
     }
 
-    fn recover(&mut self) -> Option<Feedback> {
+    fn recover(&mut self) -> Result<Feedback, GpuError> {
         self.retained.clear();
-        match self.backend.recover() {
-            Ok(report) => {
-                self.lost = false;
-                self.slot_acquired = false;
-                if report.rebuilt_surfaces == 0 {
-                    self.live = None;
-                }
-                self.lowering.device_recovered();
-                Some(Feedback::DeviceRecovered)
-            }
-            Err(_) => None,
+        let report = self.backend.recover()?;
+        self.lost = false;
+        self.slot_acquired = false;
+        if report.rebuilt_surfaces == 0
+            && let Some(live) = self.live.take()
+        {
+            release(&mut self.backend, live.surface)?;
         }
+        self.lowering.device_recovered();
+        Ok(Feedback::DeviceRecovered)
     }
 
     pub fn retains_solid_geometry(&self, side: &RenderSide) -> bool {
@@ -423,7 +420,7 @@ where
         if shimmer_reused {
             self.plans_reused += 1;
         } else if solids.is_none() {
-            let input = fingerprint_commands(&lowered.commands);
+            let input = fingerprint_commands(&lowered.commands, self.lowering.repaints());
             let reused = self
                 .retained
                 .reuse(extent, self.config.clear, lowered.text_tone, limits, &input)
@@ -433,7 +430,13 @@ where
                 false => {
                     let plan = FramePlan {
                         text_tone: lowered.text_tone,
-                        ..plan_paint_with(extent, self.config.clear, &lowered.commands, limits)?
+                        ..plan_repaint_parts(
+                            extent,
+                            self.config.clear,
+                            &lowered.commands,
+                            self.lowering.repaints(),
+                            limits,
+                        )?
                     };
                     self.retained.store(input, plan, limits);
                     self.plans_built += 1;
@@ -495,46 +498,90 @@ where
     }
 
     #[must_use]
-    pub fn idle_trim_in(&mut self) -> Option<Duration> {
-        self.idle_trim_in_after(crate::IDLE_TRIM_AFTER)
-    }
-
-    #[must_use]
-    pub fn idle_trim_in_after(&mut self, after: Duration) -> Option<Duration> {
+    pub fn idle_trim_in(&mut self, after: Duration) -> Option<Duration> {
         let now = self.clock.now();
         self.trim
-            .idle_deadline_after(after)
+            .idle_deadline(after)
             .map(|due| due.saturating_duration_since(now))
+    }
+
+    pub fn trim(&mut self) -> Vec<Feedback> {
+        self.trim.trimmed();
+        self.evict()
+    }
+
+    pub fn evict(&mut self) -> Vec<Feedback> {
+        let freed = self.lowering.trim(TrimRequest::Everything);
+        self.trimmed += u64::try_from(freed).unwrap_or(u64::MAX);
+        match self.release_trimmed() {
+            Ok(()) => Vec::new(),
+            Err(error) => {
+                let feedback = self.record_failure(error);
+                self.publish_failure();
+                feedback
+            }
+        }
+    }
+
+    fn release_trimmed(&mut self) -> Result<(), GpuError> {
+        self.retained.clear();
+        let releases = self.lowering.release_uploads();
+        match releases.textures.is_empty() || self.lost {
+            true => Ok(()),
+            false => self.backend.upload(releases),
+        }
+    }
+
+    fn record_failure(&mut self, error: GpuError) -> Vec<Feedback> {
+        self.failed += 1;
+        self.slot_acquired = false;
+        match error {
+            GpuError::DeviceFailure(detail) => {
+                self.lost = true;
+                self.losses += 1;
+                self.last_error = Some(detail);
+                vec![Feedback::DeviceLost]
+            }
+            other => {
+                self.last_error = Some(other.to_string());
+                Vec::new()
+            }
+        }
     }
 
     fn trim_after(&mut self, report: &FrameReport, uploaded: bool) -> Result<u64, GpuError> {
         let now = self.clock.now();
-        let action = self.trim.observe(TrimInput {
+        let action = self.trim.presented(TrimInput {
             now,
             uploaded,
             cpu_time: report.cpu_time,
             gpu_time: report.gpu_time,
             budget: self.config.frame_interval,
-            requested: self.trim_handle.take(),
         });
-        let freed = match action {
-            TrimAction::Keep => 0,
-            TrimAction::Unused(frames) => self.lowering.trim(TrimRequest::IdleFrames(frames)),
-            TrimAction::Everything => self.lowering.trim(TrimRequest::Everything),
-        };
-        if action != TrimAction::Keep {
-            self.retained.clear();
-            let releases = self.lowering.release_uploads();
-            if !releases.textures.is_empty() {
-                self.backend.upload(releases)?;
+        match action {
+            TrimAction::Keep => Ok(0),
+            TrimAction::Unused(frames) => {
+                let freed = self.lowering.trim(TrimRequest::IdleFrames(frames));
+                self.release_trimmed()?;
+                let freed = u64::try_from(freed).unwrap_or(u64::MAX);
+                self.trimmed += freed;
+                Ok(freed)
             }
         }
-        let freed = u64::try_from(freed).unwrap_or(u64::MAX);
-        self.trimmed += freed;
-        Ok(freed)
     }
 
-    fn publish(&self, side: &RenderSide, record: Option<FrameRecord>, error: Option<String>) {
+    fn publish_failure(&self) {
+        let Some(inspector) = &self.inspector else {
+            return;
+        };
+        inspector.update(|snapshot| {
+            snapshot.frames_failed = self.failed;
+            snapshot.device_losses = self.losses;
+            snapshot.last_error.clone_from(&self.last_error);
+        });
+    }
+
+    fn publish_frame(&self, side: &RenderSide, record: FrameRecord) {
         let Some(inspector) = &self.inspector else {
             return;
         };
@@ -546,12 +593,7 @@ where
             snapshot.device_losses = losses;
             snapshot.scene_items = items;
             snapshot.tracks = tracks;
-            if let Some(record) = record {
-                snapshot.last = Some(record);
-            }
-            if error.is_some() {
-                snapshot.last_error = error;
-            }
+            snapshot.last = Some(record);
         });
     }
 }
@@ -581,8 +623,14 @@ where
         let mut feedback = Vec::new();
         if self.lost {
             match self.recover() {
-                Some(recovered) => feedback.push(recovered),
-                None => return feedback,
+                Ok(recovered) => feedback.push(recovered),
+                Err(error) => {
+                    self.failed += 1;
+                    self.last_error = Some(format!("recover the GPU device: {error}"));
+                    self.publish_failure();
+                    feedback.push(Feedback::DeviceLost);
+                    return feedback;
+                }
             }
         }
         let Some(outcome) = self.render(side).transpose() else {
@@ -602,23 +650,11 @@ where
                     self.losses += 1;
                     feedback.push(Feedback::DeviceLost);
                 }
-                self.publish(side, Some(record), None);
+                self.publish_frame(side, record);
             }
-            Err(GpuError::DeviceFailure(detail)) => {
-                self.failed += 1;
-                self.lost = true;
-                self.losses += 1;
-                self.slot_acquired = false;
-                feedback.push(Feedback::DeviceLost);
-                self.last_error = Some(detail.clone());
-                self.publish(side, None, Some(detail));
-            }
-            Err(other) => {
-                self.failed += 1;
-                self.slot_acquired = false;
-                let detail = other.to_string();
-                self.last_error = Some(detail.clone());
-                self.publish(side, None, Some(detail));
+            Err(error) => {
+                feedback.extend(self.record_failure(error));
+                self.publish_failure();
             }
         }
         feedback

@@ -2,6 +2,7 @@ use crate::decoration::Frame;
 use crate::globals::Globals;
 use crate::input::Seat;
 use crate::lease::SurfaceCore;
+use crate::minimize::Minimize;
 use crate::output::Output;
 use crate::scale::Scale;
 use crate::toplevel::{Role, States};
@@ -21,11 +22,15 @@ pub(crate) struct Spec {
     pub chrome: Chrome,
     pub kind: WindowKind,
     pub min_logical: Option<(i32, i32)>,
+    pub max_logical: Option<(i32, i32)>,
     pub resizable: bool,
     pub minimizable: bool,
     pub maximizable: bool,
+    pub closable: bool,
+    pub dark: bool,
     pub alpha_surface: bool,
     pub owner: Option<WindowId>,
+    pub popup_at: Option<(i32, i32)>,
 }
 
 pub(crate) struct WindowState {
@@ -44,10 +49,13 @@ pub(crate) struct WindowState {
     pub cursor: CursorIcon,
     pub redraw_pending: bool,
     pub covered: bool,
+    pub minimize: Minimize,
+    pub backdrop: Option<crate::backdrop::Effect>,
     pub starved: bool,
     pub probe: crate::occlusion::Probe,
     pub announced: Option<Announced>,
     pub file_drop: bool,
+    pub title_raster: Option<std::rc::Rc<dyn crate::TitleRaster>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -69,8 +77,10 @@ pub(crate) struct Shell {
     pub outputs: Vec<Output>,
     pub windows: HashMap<WindowId, WindowState>,
     pub seat: Seat,
+    pub capture: crate::keyboard_capture::Capture,
     pub transfer: crate::data_device::Transfer,
     pub drag: crate::drop::Drag,
+    pub outgoing: Option<crate::drag_out::Outgoing>,
     pub text_input: crate::text_input::Transport,
     pub external: crate::external::External,
     pub next_window: u64,
@@ -116,8 +126,10 @@ pub(crate) fn connect(endpoint: Endpoint) -> Result<(), ShellError> {
         outputs: Vec::new(),
         windows: HashMap::new(),
         seat: Seat::default(),
+        capture: crate::keyboard_capture::Capture::default(),
         transfer: crate::data_device::Transfer::default(),
         drag: crate::drop::Drag::default(),
+        outgoing: None,
         text_input: crate::text_input::Transport::default(),
         external: crate::external::External::default(),
         next_window: 1,
@@ -204,6 +216,7 @@ pub(crate) fn flush() -> Result<(), ShellError> {
 
 impl Drop for WindowState {
     fn drop(&mut self) {
+        self.backdrop = None;
         self.role = Role::Unmapped;
     }
 }

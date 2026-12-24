@@ -7,8 +7,8 @@ use objc2_application_services::{
     AXError, AXIsProcessTrusted, AXObserver, AXUIElement, AXValue, AXValueType,
 };
 use objc2_core_foundation::{
-    kCFRunLoopDefaultMode, CFArray, CFBoolean, CFRange, CFRetained, CFRunLoop, CFString, CFType,
-    CGPoint, CGSize,
+    kCFRunLoopDefaultMode, CFArray, CFBoolean, CFNumber, CFRange, CFRetained, CFRunLoop, CFString,
+    CFType, CGPoint, CGSize,
 };
 
 const FLAG: &str = "AQUA_REQUIRE_AX";
@@ -111,6 +111,11 @@ impl Element {
         value.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool)
     }
 
+    pub fn number(&self, name: &str) -> Option<f64> {
+        let value = self.attribute(name).ok()?;
+        value.downcast_ref::<CFNumber>()?.as_f64()
+    }
+
     pub fn element(&self, name: &str) -> Option<Element> {
         let value = self.attribute(name).ok()?;
         value.downcast::<AXUIElement>().ok().map(Element)
@@ -178,17 +183,25 @@ impl Element {
     }
 
     pub fn selected_range(&self) -> Option<(usize, usize)> {
+        self.range("AXSelectedTextRange")
+    }
+
+    pub fn range(&self, name: &str) -> Option<(usize, usize)> {
         let range: CFRange = self.structure(
-            "AXSelectedTextRange",
+            name,
             AXValueType::CFRange,
             CFRange {
                 location: 0,
                 length: 0,
             },
         )?;
-        let start = usize::try_from(range.location).ok()?;
-        let length = usize::try_from(range.length).ok()?;
-        Some((start, start + length))
+        match (
+            usize::try_from(range.location),
+            usize::try_from(range.length),
+        ) {
+            (Ok(start), Ok(length)) => Some((start, start.checked_add(length)?)),
+            _ => None,
+        }
     }
 
     pub fn actions(&self) -> Vec<String> {

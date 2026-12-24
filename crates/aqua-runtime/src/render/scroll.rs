@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
-use aqua_core::NodeId;
-use aqua_motion::{AppMotion, Binding, MotionValue, Property, Seconds, TrackId};
+use aqua_core::{NodeId, Point};
+use aqua_motion::{AppMotion, Binding, MotionKind, MotionValue, Property, Seconds, TrackId};
 
 use crate::glide;
 
 struct Glide {
     track: Option<TrackId>,
-    pending: f32,
+    pending: Point,
+    kind: MotionKind,
 }
 
 #[derive(Default)]
@@ -16,12 +17,14 @@ pub struct ScrollGlides {
 }
 
 impl ScrollGlides {
-    pub fn push(&mut self, node: NodeId, applied: f32) {
+    pub fn push(&mut self, node: NodeId, applied: Point, kind: MotionKind) {
         let glide = self.glides.entry(node).or_insert(Glide {
             track: None,
-            pending: 0.0,
+            pending: Point::ZERO,
+            kind,
         });
-        glide.pending += applied;
+        glide.pending = Point::new(glide.pending.x + applied.x, glide.pending.y + applied.y);
+        glide.kind = kind;
     }
 
     #[must_use]
@@ -37,6 +40,27 @@ impl ScrollGlides {
     #[must_use]
     pub fn track(&self, node: NodeId) -> Option<TrackId> {
         self.glides.get(&node).and_then(|glide| glide.track)
+    }
+
+    #[must_use]
+    pub fn shift(&self, node: NodeId, presented: impl Fn(TrackId) -> Option<MotionValue>) -> Point {
+        self.glides.get(&node).map_or(Point::ZERO, |glide| {
+            let gliding = match glide.track.and_then(presented) {
+                Some(MotionValue::Pair(x, y)) => Point::new(x, y),
+                _ => Point::ZERO,
+            };
+            Point::new(gliding.x + glide.pending.x, gliding.y + glide.pending.y)
+        })
+    }
+
+    pub fn shifts(
+        &self,
+        presented: impl Fn(TrackId) -> Option<MotionValue>,
+    ) -> Vec<(NodeId, Point)> {
+        self.glides
+            .keys()
+            .map(|node| (*node, self.shift(*node, &presented)))
+            .collect()
     }
 
     pub fn flush(
@@ -70,19 +94,13 @@ impl ScrollGlides {
                     now,
                 )
             });
-            if glide.pending != 0.0 {
-                let delta = MotionValue::Pair(0.0, glide.pending);
+            if glide.pending != Point::ZERO {
+                let delta = MotionValue::Pair(glide.pending.x, glide.pending.y);
                 if tracks
-                    .shift(
-                        track,
-                        delta,
-                        MotionValue::Pair(0.0, 0.0),
-                        glide::kind(),
-                        now,
-                    )
+                    .shift(track, delta, MotionValue::Pair(0.0, 0.0), glide.kind, now)
                     .is_ok()
                 {
-                    glide.pending = 0.0;
+                    glide.pending = Point::ZERO;
                 }
             }
         }

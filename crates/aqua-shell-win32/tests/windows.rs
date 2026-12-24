@@ -34,6 +34,9 @@ struct Script {
 
 impl Handler for Script {
     fn window_event(&mut self, id: WindowId, event: ShellEvent) {
+        if event == ShellEvent::CloseRequested {
+            CLOSE_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         self.log.borrow_mut().push((id, event));
     }
 
@@ -59,6 +62,7 @@ impl Handler for Script {
 }
 
 static DRAG_SESSION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CLOSE_REQUESTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn drive(log: Log, steps: Vec<Step>) {
     let script = Script {
@@ -754,4 +758,616 @@ fn clipboard_window_messages_reach_the_handler_as_control_shortcuts() {
         vec![Key::Char('v'), Key::Char('c'), Key::Char('x')]
     );
     window.destroy();
+}
+
+fn shown() -> WindowOptions {
+    WindowOptions {
+        visible: true,
+        ..hidden()
+    }
+}
+
+fn wait_for(event: ShellEvent) -> Step {
+    Box::new(move |log| events_of(log).contains(&event))
+}
+
+fn once(body: impl FnOnce() + 'static) -> Step {
+    let body = RefCell::new(Some(body));
+    Box::new(move |_| {
+        if let Some(body) = body.borrow_mut().take() {
+            body();
+        }
+        true
+    })
+}
+
+#[test]
+fn restoring_a_minimized_window_shows_it_again_and_reports_the_change() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.minimize()),
+            wait_for(ShellEvent::Minimized(true)),
+            once(move || window.restore()),
+            wait_for(ShellEvent::Minimized(false)),
+        ],
+    );
+    assert!(!window.is_minimized());
+    assert!(window.is_visible());
+    window.destroy();
+}
+
+#[test]
+fn restoring_a_window_that_is_not_minimized_keeps_it_maximized() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.toggle_maximize()),
+            wait_for(ShellEvent::Maximized(true)),
+            once(move || window.restore()),
+        ],
+    );
+    assert!(window.is_maximized());
+    window.destroy();
+}
+
+#[test]
+fn activating_a_minimized_window_restores_it_and_brings_it_to_the_foreground() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    let other = Window::create(&shown()).expect("other window");
+    let outcome = Rc::new(RefCell::new(None));
+    let seen = outcome.clone();
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.minimize()),
+            wait_for(ShellEvent::Minimized(true)),
+            once(move || {
+                other.activate();
+            }),
+            once(move || *seen.borrow_mut() = Some(window.activate())),
+            wait_for(ShellEvent::Minimized(false)),
+        ],
+    );
+    assert_eq!(
+        *outcome.borrow(),
+        Some(aqua_shell_win32::Activation::Foreground)
+    );
+    assert!(window.is_foreground());
+    assert!(!window.is_minimized());
+    window.destroy();
+    other.destroy();
+}
+
+fn has_caption(window: Window) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongW, GWL_STYLE, WS_CAPTION};
+    let style = unsafe { GetWindowLongW(hwnd(window), GWL_STYLE) } as u32;
+    style & WS_CAPTION.0 == WS_CAPTION.0
+}
+
+#[test]
+fn fullscreen_covers_the_monitor_without_a_frame_and_leaving_restores_the_placement() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    window.set_position(120, 90);
+    let windowed = window.outer_rect();
+    let monitor = window.monitor().expect("monitor").bounds;
+    let covered = Rc::new(RefCell::new(None));
+    let seen = covered.clone();
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.set_fullscreen(true).expect("enter fullscreen")),
+            wait_for(ShellEvent::Fullscreen(true)),
+            once(move || {
+                *seen.borrow_mut() = Some((window.outer_rect(), has_caption(window)));
+                window.set_fullscreen(false).expect("leave fullscreen");
+            }),
+            wait_for(ShellEvent::Fullscreen(false)),
+        ],
+    );
+    assert_eq!(*covered.borrow(), Some((monitor, false)));
+    assert_eq!(window.outer_rect(), windowed);
+    assert!(has_caption(window));
+    assert!(!window.is_fullscreen());
+    window.destroy();
+}
+
+#[test]
+fn a_maximized_window_returns_to_maximized_after_fullscreen() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.toggle_maximize()),
+            wait_for(ShellEvent::Maximized(true)),
+            once(move || window.set_fullscreen(true).expect("enter fullscreen")),
+            wait_for(ShellEvent::Fullscreen(true)),
+            once(move || assert!(!window.is_maximized())),
+            once(move || window.set_fullscreen(false).expect("leave fullscreen")),
+            wait_for(ShellEvent::Fullscreen(false)),
+        ],
+    );
+    assert!(window.is_maximized());
+    window.destroy();
+}
+
+#[test]
+fn a_fullscreen_window_covers_its_monitor_again_after_display_and_dpi_changes() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    let monitor = window.monitor().expect("monitor").bounds;
+    let dpi = (window.scale() * 96.0).round() as usize;
+    let rects = Rc::new(RefCell::new(Vec::new()));
+    let seen = rects.clone();
+    drive(
+        log.clone(),
+        vec![
+            once(move || window.set_fullscreen(true).expect("enter fullscreen")),
+            wait_for(ShellEvent::Fullscreen(true)),
+            once(move || {
+                window.set_position(monitor.0 + 40, monitor.1 + 30);
+                unsafe {
+                    SendMessageW(
+                        hwnd(window),
+                        windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE,
+                        Some(WPARAM(32)),
+                        Some(LPARAM(0)),
+                    )
+                };
+                seen.borrow_mut().push(window.outer_rect());
+                let suggested = RECT {
+                    left: monitor.0 + 10,
+                    top: monitor.1 + 10,
+                    right: monitor.0 + 400,
+                    bottom: monitor.1 + 300,
+                };
+                unsafe {
+                    SendMessageW(
+                        hwnd(window),
+                        WM_DPICHANGED,
+                        Some(WPARAM(dpi | (dpi << 16))),
+                        Some(LPARAM(&suggested as *const RECT as isize)),
+                    )
+                };
+                seen.borrow_mut().push(window.outer_rect());
+            }),
+        ],
+    );
+    assert_eq!(*rects.borrow(), vec![monitor, monitor]);
+    assert_eq!(
+        window.monitor().map(|m| m.bounds),
+        Some(monitor),
+        "the monitor a fullscreen window reports is the one it covers"
+    );
+    window.destroy();
+}
+
+#[test]
+fn creation_respects_the_client_bounds_before_any_resize_request() {
+    use aqua_shell_win32::Chrome;
+    for chrome in [Chrome::Native, Chrome::Custom] {
+        for (requested, expected) in [
+            ((740.0, 510.0), (420.0, 320.0)),
+            ((240.0, 190.0), (300.0, 230.0)),
+            ((360.0, 270.0), (360.0, 270.0)),
+        ] {
+            let window = Window::create(&WindowOptions {
+                chrome,
+                logical_size: requested,
+                min_logical_size: Some((300.0, 230.0)),
+                max_logical_size: Some((420.0, 320.0)),
+                ..hidden()
+            })
+            .expect("window");
+            let scale = window.scale();
+            let actual = window.inner_size();
+            window.destroy();
+            assert_eq!(
+                actual,
+                (
+                    (expected.0 * scale).round() as u32,
+                    (expected.1 * scale).round() as u32
+                ),
+                "{chrome:?} requested {requested:?} at scale {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_maximum_size_stops_the_window_growing_past_it() {
+    let log: Log = Default::default();
+    let window = Window::create(&shown()).expect("window");
+    drive(
+        log.clone(),
+        vec![once(move || {
+            window.set_max_logical_size(Some((300.0, 180.0)));
+            window.set_logical_size(900.0, 700.0);
+        })],
+    );
+    let (width, height) = window.inner_size();
+    let scale = window.scale();
+    assert!(
+        f64::from(width) <= (300.0 * scale).round() && f64::from(height) <= (180.0 * scale).round(),
+        "{width}x{height} at scale {scale}"
+    );
+    window.destroy();
+}
+
+#[test]
+fn a_window_that_is_not_closable_greys_out_close_and_its_close_button_drags() {
+    use aqua_protocol::{CaptionControl, CaptionRegion, DragRegions};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMenuState, GetSystemMenu, MF_BYCOMMAND, MF_GRAYED, SC_CLOSE, WM_NCHITTEST,
+    };
+    let window = Window::create(&WindowOptions {
+        chrome: aqua_shell_win32::Chrome::Custom,
+        closable: false,
+        ..shown()
+    })
+    .expect("window");
+    window.set_drag_regions(&DragRegions {
+        draggable: vec![],
+        no_drag: vec![],
+        caption_controls: vec![CaptionRegion {
+            control: CaptionControl::Close,
+            bounds: (200.0, 0.0, 40.0, 30.0),
+        }],
+    });
+    let state = unsafe { GetMenuState(GetSystemMenu(hwnd(window), false), SC_CLOSE, MF_BYCOMMAND) };
+    assert_ne!(state & MF_GRAYED.0, 0, "close is greyed in the system menu");
+    let origin = client_origin(window);
+    let scale = window.scale();
+    let hit = |window: Window| {
+        let x = origin.x + (220.0 * scale) as i32;
+        let y = origin.y + (15.0 * scale) as i32;
+        unsafe {
+            SendMessageW(
+                hwnd(window),
+                WM_NCHITTEST,
+                Some(WPARAM(0)),
+                Some(LPARAM(((y as u16 as isize) << 16) | x as u16 as isize)),
+            )
+        }
+        .0 as i32
+    };
+    assert_eq!(hit(window), aqua_shell_win32::regions::ht::CAPTION);
+    window.set_closable(true);
+    assert_eq!(hit(window), aqua_shell_win32::regions::ht::CLOSE);
+    window.destroy();
+}
+
+#[test]
+fn always_on_top_moves_the_window_into_and_out_of_the_topmost_band() {
+    let window = Window::create(&shown()).expect("window");
+    window.set_topmost(true).expect("topmost");
+    assert!(window.is_topmost());
+    window.set_topmost(false).expect("not topmost");
+    assert!(!window.is_topmost());
+    window.destroy();
+}
+
+#[test]
+fn ending_the_session_allows_logoff_and_delivers_a_close_request_before_returning() {
+    use std::sync::atomic::Ordering;
+    use windows::Win32::UI::WindowsAndMessaging::{WM_ENDSESSION, WM_QUERYENDSESSION};
+    const ENDSESSION_LOGOFF: isize = 0x8000_0000;
+    let log: Log = Default::default();
+    let window = Window::create(&hidden()).expect("window");
+    let target = window.raw_hwnd();
+    let sender = RefCell::new(None);
+    let verdict = Rc::new(RefCell::new(None));
+    let seen = verdict.clone();
+    drive(
+        log.clone(),
+        vec![Box::new(move |_| {
+            let finished = sender
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    std::thread::spawn(move || {
+                        let send = |message, wparam| unsafe {
+                            SendMessageW(
+                                HWND(target as *mut _),
+                                message,
+                                Some(WPARAM(wparam)),
+                                Some(LPARAM(ENDSESSION_LOGOFF)),
+                            )
+                            .0
+                        };
+                        let allowed = send(WM_QUERYENDSESSION, 0);
+                        let before = CLOSE_REQUESTS.load(Ordering::SeqCst);
+                        send(WM_ENDSESSION, 1);
+                        (allowed, CLOSE_REQUESTS.load(Ordering::SeqCst) - before)
+                    })
+                })
+                .is_finished();
+            match finished {
+                true => {
+                    let thread = sender.borrow_mut().take().expect("sender thread");
+                    *seen.borrow_mut() = Some(thread.join().expect("sender"));
+                    true
+                }
+                false => false,
+            }
+        })],
+    );
+    assert_eq!(*verdict.borrow(), Some((1, 1)));
+    window.destroy();
+}
+
+#[test]
+fn a_wheel_message_scrolls_by_the_lines_set_in_mouse_settings() {
+    use aqua_core::ScrollDelta;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        WM_MOUSEWHEEL,
+    };
+    let mut lines = 0u32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some((&mut lines as *mut u32).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .expect("wheel lines");
+    let log: Log = Default::default();
+    let window = Window::create(&hidden()).expect("window");
+    let target = hwnd(window);
+    drive(
+        log.clone(),
+        vec![
+            once(move || {
+                let notch_down = (-120i16 as u16 as usize) << 16;
+                unsafe { SendMessageW(target, WM_MOUSEWHEEL, Some(WPARAM(notch_down)), None) };
+            }),
+            Box::new(|log| {
+                log.borrow()
+                    .iter()
+                    .any(|(_, e)| matches!(e, ShellEvent::Input(InputEvent::Scroll { .. })))
+            }),
+        ],
+    );
+    let deltas: Vec<ScrollDelta> = events_of(&log)
+        .into_iter()
+        .filter_map(|e| match e {
+            ShellEvent::Input(InputEvent::Scroll { delta, .. }) => Some(delta),
+            _ => None,
+        })
+        .collect();
+    let travelled: f32 = deltas
+        .iter()
+        .map(|delta| match delta {
+            ScrollDelta::Lines { y, .. } => y * ScrollDelta::NOTCH_PIXELS,
+            ScrollDelta::Pixels { y, .. } => *y,
+        })
+        .sum();
+    let expected = match lines {
+        u32::MAX => window.inner_size().1 as f32 / window.scale() as f32,
+        lines => lines as f32 / 3.0 * ScrollDelta::NOTCH_PIXELS,
+    };
+    assert_eq!(deltas.len(), 1);
+    assert!(
+        (travelled - expected).abs() < 0.01,
+        "{travelled} for {lines} lines"
+    );
+    window.destroy();
+}
+
+struct KeyRelay {
+    keys: std::sync::mpsc::Sender<aqua_core::Key>,
+    finished: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Handler for KeyRelay {
+    fn window_event(&mut self, _id: WindowId, event: ShellEvent) {
+        if let ShellEvent::Input(InputEvent::KeyDown(key)) = event {
+            self.keys
+                .send(key.key)
+                .expect("the typist outlives the loop");
+        }
+    }
+
+    fn tick(&mut self, at: Instant) -> Option<Instant> {
+        match self.finished.load(std::sync::atomic::Ordering::SeqCst) {
+            true => {
+                quit();
+                None
+            }
+            false => Some(at + Duration::from_millis(5)),
+        }
+    }
+}
+
+fn keys_after_a_bare_menu_key(chrome: aqua_shell_win32::Chrome) -> Vec<aqua_core::Key> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SC_KEYMENU, WM_CANCELMODE, WM_KEYDOWN, WM_KEYUP, WM_SYSCOMMAND,
+    };
+    let window = Window::create(&WindowOptions { chrome, ..hidden() }).expect("window");
+    window.show_inactive();
+    let _ = unsafe { SetActiveWindow(hwnd(window)) };
+    let target = window.raw_hwnd();
+    let (sender, received) = std::sync::mpsc::channel();
+    let finished = std::sync::Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let typist = std::thread::spawn(move || {
+        let post = |message, key: usize, flags: isize| {
+            unsafe {
+                PostMessageW(
+                    Some(HWND(target as *mut _)),
+                    message,
+                    WPARAM(key),
+                    LPARAM(flags),
+                )
+            }
+            .expect("post key");
+        };
+        post(WM_SYSCOMMAND, SC_KEYMENU as usize, 0);
+        post(WM_KEYDOWN, 0x41, 0x001E_0001);
+        post(WM_KEYUP, 0x41, 0xC01E_0001u32 as i32 as isize);
+        let first = received.recv_timeout(Duration::from_secs(3));
+        post(WM_CANCELMODE, 0, 0);
+        done.store(true, Ordering::SeqCst);
+        first.into_iter().collect::<Vec<_>>()
+    });
+    run(KeyRelay {
+        keys: sender,
+        finished,
+    })
+    .expect("loop");
+    window.destroy();
+    typist.join().expect("typist")
+}
+
+#[test]
+fn a_bare_alt_or_f10_does_not_open_menu_mode_and_swallow_the_next_key() {
+    use aqua_shell_win32::Chrome;
+    for chrome in [Chrome::Custom, Chrome::Native] {
+        let keys = std::thread::spawn(move || keys_after_a_bare_menu_key(chrome))
+            .join()
+            .expect("window thread");
+        assert_eq!(keys, vec![aqua_core::Key::Char('a')], "{chrome:?}");
+    }
+}
+
+fn hit_at(window: Window, x: f64, y: f64) -> i32 {
+    use windows::Win32::UI::WindowsAndMessaging::WM_NCHITTEST;
+    let origin = client_origin(window);
+    let scale = window.scale();
+    let (x, y) = (origin.x + (x * scale) as i32, origin.y + (y * scale) as i32);
+    unsafe {
+        SendMessageW(
+            hwnd(window),
+            WM_NCHITTEST,
+            Some(WPARAM(0)),
+            Some(LPARAM(((y as u16 as isize) << 16) | x as u16 as isize)),
+        )
+    }
+    .0 as i32
+}
+
+fn custom(options: WindowOptions) -> Window {
+    Window::create(&WindowOptions {
+        chrome: aqua_shell_win32::Chrome::Custom,
+        titlebar_height: 36.0,
+        ..options
+    })
+    .expect("window")
+}
+
+#[test]
+fn the_custom_title_bar_and_client_share_a_single_pointer_visit() {
+    use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, WM_MOUSEMOVE, WM_NCMOUSELEAVE, WM_NCMOUSEMOVE,
+    };
+    let log: Log = Default::default();
+    let window = custom(hidden());
+    drive(
+        log.clone(),
+        vec![
+            once(move || {
+                for message in [
+                    WM_NCMOUSEMOVE,
+                    WM_NCMOUSELEAVE,
+                    WM_MOUSEMOVE,
+                    WM_NCMOUSEMOVE,
+                    WM_MOUSELEAVE,
+                    WM_NCMOUSEMOVE,
+                    WM_MOUSEMOVE,
+                    WM_NCMOUSELEAVE,
+                    WM_MOUSEMOVE,
+                    WM_MOUSELEAVE,
+                ] {
+                    let hit = (message == WM_NCMOUSEMOVE).then_some(WPARAM(HTCAPTION as usize));
+                    unsafe { SendMessageW(hwnd(window), message, hit, None) };
+                }
+            }),
+            Box::new(|log| {
+                events_of(log)
+                    .iter()
+                    .filter(|e| matches!(e, ShellEvent::Input(InputEvent::PointerMove(_))))
+                    .count()
+                    >= 6
+            }),
+        ],
+    );
+    let edges: Vec<_> = events_of(&log)
+        .into_iter()
+        .filter_map(|event| match event {
+            ShellEvent::PointerEntered => Some("enter"),
+            ShellEvent::PointerLeft => Some("leave"),
+            ShellEvent::Input(InputEvent::PointerMove(_)) => Some("move"),
+            _ => None,
+        })
+        .collect();
+    window.destroy();
+    assert_eq!(
+        edges,
+        ["enter", "move", "leave", "enter", "move", "move", "move", "move", "move", "leave"]
+    );
+}
+
+#[test]
+fn an_overlay_title_bar_drags_by_its_height_until_the_app_declares_its_own_regions() {
+    use aqua_protocol::DragRegions;
+    use aqua_shell_win32::regions::ht;
+    let window = custom(hidden());
+    assert_eq!(hit_at(window, 160.0, 30.0), ht::CAPTION);
+    assert_eq!(hit_at(window, 160.0, 40.0), ht::CLIENT);
+    window.set_drag_regions(&DragRegions {
+        no_drag: vec![(150.0, 0.0, 40.0, 36.0)],
+        ..Default::default()
+    });
+    assert_eq!(hit_at(window, 160.0, 30.0), ht::CLIENT, "hole in the band");
+    assert_eq!(hit_at(window, 100.0, 30.0), ht::CAPTION);
+    window.set_drag_regions(&DragRegions {
+        draggable: vec![(0.0, 0.0, 50.0, 36.0)],
+        ..Default::default()
+    });
+    assert_eq!(hit_at(window, 40.0, 30.0), ht::CAPTION);
+    assert_eq!(hit_at(window, 160.0, 30.0), ht::CLIENT, "app is in charge");
+    window.destroy();
+
+    let bare = custom(WindowOptions {
+        caption_buttons: false,
+        ..hidden()
+    });
+    assert_eq!(hit_at(bare, 160.0, 30.0), ht::CLIENT);
+    bare.destroy();
+}
+
+#[test]
+fn the_apps_maximize_region_is_the_snap_layout_button_only_when_it_can_maximize() {
+    use aqua_protocol::{CaptionControl, CaptionRegion, DragRegions};
+    use aqua_shell_win32::regions::ht;
+    let regions = DragRegions {
+        caption_controls: vec![CaptionRegion {
+            control: CaptionControl::Maximize,
+            bounds: (200.0, 0.0, 46.0, 36.0),
+        }],
+        ..Default::default()
+    };
+    let hit = |maximizable| {
+        let window = custom(WindowOptions {
+            maximizable,
+            ..hidden()
+        });
+        window.set_drag_regions(&regions);
+        let code = hit_at(window, 220.0, 20.0);
+        window.destroy();
+        code
+    };
+    assert_eq!(hit(true), ht::MAXBUTTON);
+    assert_eq!(hit(false), ht::CAPTION);
 }

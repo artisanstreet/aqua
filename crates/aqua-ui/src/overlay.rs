@@ -272,6 +272,61 @@ pub fn place_overlay_uncontained(anchor: Rect, size: Size, placement: &Placement
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PopupSurface {
+    #[default]
+    InWindow,
+    Clamped,
+    Compositor,
+    Native {
+        screen: Rect,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presentation {
+    InWindow,
+    Detached,
+}
+
+impl PopupSurface {
+    fn fitted(self, area: Rect, size: Size, placement: &Placement) -> Size {
+        if self != Self::Clamped {
+            return size;
+        }
+        let margin = placement.margin.max(0.0) * 2.0;
+        Size::new(
+            size.w.min((area.w - margin).max(0.0)),
+            size.h.min((area.h - margin).max(0.0)),
+        )
+    }
+}
+
+fn leaves_window(kind: OverlayKind, placement: &Placement) -> bool {
+    kind != OverlayKind::Dialog && !placement.centered
+}
+
+fn open_to_screen(area: Rect, window: Rect, screen: Rect) -> Rect {
+    let reach = |inset: bool, kept: f32, open: f32| if inset { kept } else { open };
+    Rect::from_edges(
+        reach(area.x > window.x, area.x, screen.x),
+        reach(area.y > window.y, area.y, screen.y),
+        reach(area.right() < window.right(), area.right(), screen.right()),
+        reach(
+            area.bottom() < window.bottom(),
+            area.bottom(),
+            screen.bottom(),
+        ),
+    )
+}
+
+fn encloses(outer: Rect, inner: Rect) -> bool {
+    inner.x >= outer.x
+        && inner.y >= outer.y
+        && inner.right() <= outer.right()
+        && inner.bottom() <= outer.bottom()
+}
+
 fn nearest_area(area: Rect, beside: Option<Rect>, anchor: Rect, placement: &Placement) -> Rect {
     let center = Point::new(anchor.x + anchor.w * 0.5, anchor.y + anchor.h * 0.5);
     let distance = |area: Rect| {
@@ -459,16 +514,14 @@ struct OverlayRecord {
     saved_focus: Option<NodeId>,
 }
 
-/// The overlay service: one per window. Owns stacking order, placement,
-/// modality, dismissal and focus save/restore. All coordinates are
-/// window-local logical units.
 #[derive(Debug)]
 pub struct OverlayService {
     arena: Arena<OverlayRecord>,
-    /// Open overlays bottom → top (stacking order within the overlay host).
     order: Vec<RawId>,
     viewport: Rect,
     beside: Option<Rect>,
+    window: Rect,
+    surface: PopupSurface,
 }
 
 impl Default for OverlayService {
@@ -480,7 +533,6 @@ impl Default for OverlayService {
 }
 
 impl OverlayService {
-    /// Create a service for a viewport (window content bounds, logical units).
     #[must_use]
     pub fn new(viewport: Rect) -> Self {
         Self {
@@ -488,7 +540,77 @@ impl OverlayService {
             order: Vec::new(),
             viewport,
             beside: None,
+            window: viewport,
+            surface: PopupSurface::InWindow,
         }
+    }
+
+    pub fn set_window(&mut self, window: Rect) {
+        self.window = window;
+    }
+
+    #[must_use]
+    pub fn surface(&self) -> PopupSurface {
+        self.surface
+    }
+
+    pub fn set_surface(&mut self, surface: PopupSurface) -> bool {
+        std::mem::replace(&mut self.surface, surface) != surface
+    }
+
+    fn containment(
+        &self,
+        kind: OverlayKind,
+        anchor: Rect,
+        size: Size,
+        placement: &Placement,
+    ) -> Rect {
+        let area = nearest_area(self.viewport, self.beside, anchor, placement);
+        if !leaves_window(kind, placement) {
+            return area;
+        }
+        match self.surface {
+            PopupSurface::Native { screen } => open_to_screen(area, self.window, screen),
+            PopupSurface::Compositor => {
+                let gap = placement.gap.max(1.0) + placement.margin.max(0.0);
+                let reach = self.window.inflate(size.w.max(size.h) + gap);
+                open_to_screen(area, self.window, reach)
+            }
+            PopupSurface::InWindow | PopupSurface::Clamped => area,
+        }
+    }
+
+    #[must_use]
+    pub fn containment_of(&self, id: OverlayId, anchor: Rect) -> Option<Rect> {
+        self.arena
+            .get(id.0)
+            .map(|record| self.containment(record.kind, anchor, record.size, &record.placement))
+    }
+
+    #[must_use]
+    pub fn presentation(&self, id: OverlayId) -> Option<Presentation> {
+        self.arena.get(id.0).map(|record| {
+            if leaves_window(record.kind, &record.placement) && self.escapes_window(record.bounds) {
+                Presentation::Detached
+            } else {
+                Presentation::InWindow
+            }
+        })
+    }
+
+    #[must_use]
+    pub fn escapes_window(&self, bounds: Rect) -> bool {
+        matches!(
+            self.surface,
+            PopupSurface::Native { .. } | PopupSurface::Compositor
+        ) && !encloses(self.window, bounds)
+    }
+
+    #[must_use]
+    pub fn dismisses_outside(&self, id: OverlayId) -> bool {
+        self.arena
+            .get(id.0)
+            .is_some_and(|record| record.dismiss.outside_press)
     }
 
     pub fn set_viewport(&mut self, viewport: Rect) -> Vec<OverlayId> {
@@ -500,13 +622,17 @@ impl OverlayService {
         self.beside = beside;
         let mut moved = Vec::new();
         for raw in self.order.clone() {
-            if let Some(record) = self.arena.get_mut(raw) {
-                if record.uncontained {
-                    continue;
-                }
-                let nearest = nearest_area(area, beside, record.bounds, &record.placement);
-                let clamped =
-                    clamp_origin(record.bounds, nearest, record.placement.margin.max(0.0));
+            let nearest = self
+                .arena
+                .get(raw)
+                .filter(|record| self.surface != PopupSurface::InWindow || !record.uncontained)
+                .map(|record| {
+                    self.containment(record.kind, record.bounds, record.size, &record.placement)
+                });
+            if let (Some(nearest), Some(record)) = (nearest, self.arena.get_mut(raw)) {
+                let size = self.surface.fitted(nearest, record.size, &record.placement);
+                let bounds = Rect::from_origin_size(record.bounds.origin(), size);
+                let clamped = clamp_origin(bounds, nearest, record.placement.margin.max(0.0));
                 if clamped != record.bounds {
                     record.bounds = clamped;
                     moved.push(OverlayId(raw));
@@ -516,8 +642,6 @@ impl OverlayService {
         moved
     }
 
-    /// Open an overlay: places it, pushes it on top of the stack, saves the
-    /// current focus and moves focus to `autofocus` when set.
     pub fn open(
         &mut self,
         focus: &mut dyn FocusControl,
@@ -528,17 +652,14 @@ impl OverlayService {
         {
             return Err(OverlayError::UnknownParent);
         }
-        let placed = place_overlay(
-            nearest_area(
-                self.viewport,
-                self.beside,
-                request.anchor,
-                &request.placement,
-            ),
+        let area = self.containment(
+            request.kind,
             request.anchor,
             request.size,
             &request.placement,
         );
+        let size = self.surface.fitted(area, request.size, &request.placement);
+        let placed = place_overlay(area, request.anchor, size, &request.placement);
         let saved_focus = request.autofocus.map(|_| focus.focused()).unwrap_or(None);
         let record = OverlayRecord {
             owner: request.owner,
@@ -640,16 +761,14 @@ impl OverlayService {
         closed
     }
 
-    /// Re-anchor an open overlay after the tree reports a new committed
-    /// anchor rect (scroll, reflow, resize). Returns the new bounds, or
-    /// `None` for unknown overlays.
     pub fn reposition(&mut self, id: OverlayId, anchor: Rect) -> Option<Rect> {
+        let area = self.containment_of(id, anchor)?;
         let record = self.arena.get_mut(id.0)?;
-        let placed = if record.uncontained {
+        let placed = if record.uncontained && self.surface == PopupSurface::InWindow {
             place_overlay_uncontained(anchor, record.size, &record.placement)
         } else {
-            let area = nearest_area(self.viewport, self.beside, anchor, &record.placement);
-            place_overlay(area, anchor, record.size, &record.placement)
+            let size = self.surface.fitted(area, record.size, &record.placement);
+            place_overlay(area, anchor, size, &record.placement)
         };
         record.bounds = placed.bounds;
         record.side_used = placed.side;
@@ -670,6 +789,10 @@ impl OverlayService {
         };
         record.placement = placement;
         true
+    }
+
+    pub(crate) fn requested_size(&self, id: OverlayId) -> Option<Size> {
+        self.arena.get(id.0).map(|record| record.size)
     }
 
     pub fn set_size(&mut self, id: OverlayId, size: Size) -> bool {
@@ -1112,6 +1235,7 @@ mod tests {
                 kind: PointerKind::Mouse,
                 position: Point::new(x, y),
                 buttons: 1,
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
             },
             PointerButton::Primary,
         )
@@ -1570,6 +1694,7 @@ mod tests {
             kind: PointerKind::Mouse,
             position: Point::new(400.0, 300.0),
             buttons: 0,
+            detail: aqua_core::PointerDetail::NOT_REPORTED,
         });
         assert_eq!(
             service.handle_input(&mut focus, &hover),

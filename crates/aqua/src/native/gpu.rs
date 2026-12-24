@@ -20,7 +20,8 @@ use aqua_graph::{Extent, FramePlan};
 use aqua_protocol::NativeSurface;
 use aqua_protocol::{
     Feedback, FrameId, FrameInputs, FrameReport, GpuBackend, GpuCapabilities, GpuError,
-    PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfaceTarget, UploadBatch, WindowId,
+    PresentHint, PresentTimes, RecoveryReport, RenderDiagnostic, SurfaceId, SurfaceTarget,
+    UploadBatch, WindowId,
 };
 use aqua_runtime::RenderSide;
 use aqua_text::{SharedFonts, SharedRuns};
@@ -33,7 +34,7 @@ use crate::render::link::CompositionSink;
 use crate::render::link::{InitFactory, RenderContext};
 use crate::render::lower::{Lowering, RecoverySignal};
 use crate::render::namespace::{namespace_plan, namespace_uploads, Namespaces};
-use crate::render::persist::{self, PipelineCacheSaver};
+use crate::render::persist::{self, CacheWriter, SerializedPipelines};
 
 static TEXT_SERVICES: Once = Once::new();
 
@@ -45,10 +46,13 @@ struct Hub {
     namespaces: RefCell<Namespaces>,
     keys: Cell<u64>,
     hidden: RefCell<HashSet<u64>>,
+    pipelines: RefCell<SerializedPipelines>,
+    pipeline_writer: RefCell<CacheWriter>,
 }
 
 thread_local! {
     static HUB: RefCell<Weak<Hub>> = const { RefCell::new(Weak::new()) };
+    static FALLBACK_INDEX: RefCell<CacheWriter> = RefCell::new(persist::fallback_index_writer());
 }
 
 #[cfg(windows)]
@@ -156,12 +160,20 @@ fn window_options() -> WindowOptions {
     #[cfg(target_os = "linux")]
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
+        scene: gpu::scene::SceneOptions {
+            timestamps: crate::profile::requested(),
+            ..options.scene
+        },
         ..options
     };
     #[cfg(target_vendor = "apple")]
     let options = WindowOptions {
         compiler: gpu::scene::ShaderCompiler::Disabled,
         readable_surface: false,
+        scene: gpu::scene::SceneOptions {
+            timestamps: crate::profile::requested(),
+            ..options.scene
+        },
         ..options
     };
     #[cfg(windows)]
@@ -175,13 +187,13 @@ fn window_options() -> WindowOptions {
     options
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_vendor = "apple"))]
 pub fn prewarm() {
     startup_mark("prewarm_start");
     WindowBackend::begin_early(window_options(), persist::load_pipeline_cache);
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(target_os = "linux")]
 pub fn prewarm() {
     startup_mark("prewarm_start");
 }
@@ -198,7 +210,17 @@ fn open_backend() -> Result<WindowBackend, String> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+#[cfg(target_vendor = "apple")]
+fn open_backend() -> Result<WindowBackend, String> {
+    WindowBackend::take_early()
+        .unwrap_or_else(|| {
+            let cache = persist::load_pipeline_cache();
+            WindowBackend::with_pipeline_cache(window_options(), cache.as_deref())
+        })
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_os = "linux")]
 fn open_backend() -> Result<WindowBackend, String> {
     let cache = persist::load_pipeline_cache();
     WindowBackend::with_pipeline_cache(window_options(), cache.as_deref())
@@ -244,6 +266,8 @@ fn register_hub(mut backend: WindowBackend, device_started: WallInstant) -> Rc<H
         namespaces: RefCell::default(),
         keys: Cell::new(0),
         hidden: RefCell::default(),
+        pipelines: RefCell::default(),
+        pipeline_writer: RefCell::new(CacheWriter::new(persist::pipeline_cache_path())),
     });
     HUB.with(|slot| *slot.borrow_mut() = Rc::downgrade(&hub));
     hub
@@ -331,25 +355,40 @@ impl WindowHandle {
     fn print_ledger(&self, label: &str) {
         let backend = self.hub.backend.borrow();
         #[cfg(windows)]
-        let usage = backend
-            .memory_breakdown()
-            .map_or(0, |memory| memory.local_usage);
-        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-        let usage = backend.memory_breakdown().local_usage;
+        let (source, usage) = (
+            "dxgi_usage_mib",
+            backend
+                .memory_breakdown()
+                .map_or(0, |memory| memory.local_usage),
+        );
+        #[cfg(target_os = "linux")]
+        let (source, usage) = (
+            match backend.memory_budget().source {
+                gpu::hal::budget::BudgetSource::Driver => "vulkan_budget_usage_mib",
+                gpu::hal::budget::BudgetSource::Estimated => "vulkan_ledger_usage_mib",
+            },
+            backend.memory_breakdown().local_usage,
+        );
+        #[cfg(target_vendor = "apple")]
+        let (source, usage) = (
+            "metal_allocated_mib",
+            backend.memory_breakdown().local_usage,
+        );
         eprintln!(
-            "aqua-ledger {label} dxgi_usage_mib={:.2} {}",
+            "aqua-ledger {label} {source}={:.2} {}",
             usage as f64 / 1048576.0,
             backend.ledger().render()
         );
     }
 
-    fn adopt_recovery(&mut self) -> Result<(), GpuError> {
-        let backend = self.hub.backend.borrow();
-        match backend.generation() == self.generation {
+    fn shares_current_device(&self) -> bool {
+        self.hub.backend.borrow().generation() == self.generation
+    }
+
+    fn require_current_device(&mut self) -> Result<(), GpuError> {
+        match self.shares_current_device() {
             true => Ok(()),
             false => {
-                self.generation = backend.generation();
-                self.capabilities = backend.capabilities().clone();
                 self.presenting = None;
                 Err(GpuError::DeviceFailure(
                     "device was recovered for another window".into(),
@@ -373,7 +412,10 @@ impl WindowHandle {
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let pipelines = PipelineCounts {
             compiled: backend.pipeline_stats().compiled,
+            #[cfg(target_os = "linux")]
             loaded: 0,
+            #[cfg(target_vendor = "apple")]
+            loaded: backend.pipeline_stats().loaded,
         };
         #[cfg(any(target_os = "linux", target_vendor = "apple"))]
         let resident = backend.persistent_stats().resident_bytes;
@@ -403,10 +445,11 @@ impl WindowHandle {
             #[cfg(target_vendor = "apple")]
             {
                 format!(
-                "metal gpu_ms={:.3} slot_wait_us={} acquire_us={} resize_us={} late_pso={:?} window={:?}",
+                "metal gpu_ms={:.3} passes_ms=[{}] slot_wait_us={} acquire_us={} resize_us={} late_pso={:?} window={:?}",
                 backend
                     .gpu_frame_time()
                     .map_or(0.0, |time| time.as_secs_f64() * 1000.0),
+                pass_summary(backend.gpu_pass_timing()),
                 phases.slot_wait.as_micros(),
                 phases.acquire.as_micros(),
                 phases.resize.as_micros(),
@@ -497,7 +540,7 @@ impl WindowHandle {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(target_vendor = "apple")]
     fn service_budget(&self) -> bool {
         let mut backend = self.hub.backend.borrow_mut();
         backend.service_budget();
@@ -506,16 +549,23 @@ impl WindowHandle {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    fn service_budget(&self) -> bool {
+        let mut backend = self.hub.backend.borrow_mut();
+        backend.service_budget();
+        gpu::hal::budget::pressure(backend.memory_budget()) == gpu::hal::budget::Pressure::Hard
+    }
+
     fn finish_startup(&self) {
         self.hub.backend.borrow_mut().finish_startup();
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_vendor = "apple"))]
     fn startup_pending(&self) -> bool {
         self.hub.backend.borrow().startup_pending()
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(target_os = "linux")]
     fn startup_pending(&self) -> bool {
         false
     }
@@ -525,26 +575,35 @@ impl WindowHandle {
         self.hub.backend.borrow_mut().startup_step();
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    fn startup_step(&self) {}
-
-    fn pipeline_cache(&self) -> Option<Vec<u8>> {
-        self.hub.backend.borrow().pipeline_cache()
-    }
-
-    #[cfg(windows)]
-    fn settle_surfaces(&mut self) {
-        if let Err(error) = self.hub.backend.borrow_mut().settle_surfaces() {
-            eprintln!("aqua: swapchain settle failed: {error}");
+    #[cfg(target_vendor = "apple")]
+    fn startup_step(&self) {
+        if let Err(error) = self.hub.backend.borrow_mut().startup_step() {
+            eprintln!("aqua: warming a pipeline after startup failed: {error}");
         }
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    fn settle_surfaces(&mut self) {}
+    #[cfg(target_os = "linux")]
+    fn startup_step(&self) {}
+
+    fn save_pipelines(&self) {
+        let revision = self.hub.backend.borrow_mut().pipeline_revision();
+        let changed = self
+            .hub
+            .pipelines
+            .borrow_mut()
+            .changed(revision, || self.hub.backend.borrow().pipeline_cache());
+        self.hub.pipeline_writer.borrow_mut().save(changed);
+    }
 
     #[cfg(target_os = "linux")]
-    fn settle_surface(&mut self, _surface: SurfaceId) -> bool {
-        false
+    fn settle_surface(&mut self, surface: SurfaceId) -> bool {
+        match self.hub.backend.borrow_mut().settle_surface(surface) {
+            Ok(changed) => changed,
+            Err(error) => {
+                eprintln!("aqua: swapchain settle failed: {error}");
+                true
+            }
+        }
     }
 
     #[cfg(target_vendor = "apple")]
@@ -552,8 +611,15 @@ impl WindowHandle {
         self.owed_frame_in(surface).is_some()
     }
 
-    #[cfg(target_vendor = "apple")]
     fn owed_frame_in(&self, surface: SurfaceId) -> Option<Duration> {
+        match self.shares_current_device() {
+            true => self.drawable_owed_in(surface),
+            false => Some(Duration::ZERO),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    fn drawable_owed_in(&self, surface: SurfaceId) -> Option<Duration> {
         self.hub
             .backend
             .borrow()
@@ -561,8 +627,8 @@ impl WindowHandle {
             .expect("invariant: a window target's surface lives as long as the target")
     }
 
-    #[cfg(not(target_vendor = "apple"))]
-    fn owed_frame_in(&self, _surface: SurfaceId) -> Option<Duration> {
+    #[cfg(windows)]
+    fn drawable_owed_in(&self, _surface: SurfaceId) -> Option<Duration> {
         None
     }
 
@@ -606,6 +672,7 @@ impl WindowHandle {
                 ("gpu transient heap", memory.transient_heap_bytes),
                 ("gpu frame uploads", memory.frame_upload_bytes),
                 ("gpu atlas", memory.atlas_resident_bytes),
+                ("gpu surface mirrors", memory.surface_mirror_bytes),
             ]);
         }
         #[cfg(target_vendor = "apple")]
@@ -616,6 +683,7 @@ impl WindowHandle {
                 ("gpu local budget", memory.local_budget),
                 ("gpu unattributed", memory.unattributed()),
                 ("gpu drawables", memory.drawable_bytes),
+                ("gpu canvases", memory.canvas_bytes),
                 ("gpu transient heap", memory.transient_heap_bytes),
                 ("gpu frame uploads", memory.frame_upload_bytes),
                 ("gpu atlas", memory.atlas_resident_bytes),
@@ -631,11 +699,12 @@ impl WindowHandle {
             ]),
             Err(error) => crate::profile::note(|| format!("process memory unreadable: {error}")),
         }
-        if let Some(heap) = crate::mem_probe::process_heap() {
-            plot_all(&[
+        match crate::mem_probe::process_heap() {
+            Ok(heap) => plot_all(&[
                 ("process heap allocated", heap.allocated),
                 ("process heap committed", heap.committed),
-            ]);
+            ]),
+            Err(error) => crate::profile::note(|| format!("process heap unreadable: {error}")),
         }
     }
 
@@ -663,6 +732,14 @@ impl WindowHandle {
     #[cfg(windows)]
     fn generation(&self) -> u32 {
         self.generation
+    }
+
+    #[cfg(target_os = "linux")]
+    fn adapters_exhausted(&self) -> bool {
+        matches!(
+            self.hub.backend.borrow().recovery(),
+            gpu::window::Recovery::Exhausted { .. }
+        )
     }
 
     #[cfg(any(target_os = "linux", target_vendor = "apple"))]
@@ -736,6 +813,150 @@ fn compositor_layers(
     }
 }
 
+#[cfg(target_vendor = "apple")]
+fn pass_summary(timing: &gpu::scene::PassTiming) -> String {
+    use gpu::scene::PassTiming;
+    match timing {
+        PassTiming::Off => "off".into(),
+        PassTiming::Unsupported(reason) => format!("unsupported: {reason}"),
+        PassTiming::Measured { passes, unmeasured } => passes
+            .iter()
+            .map(|pass| format!("{}={:.3}", pass.label, pass.duration.as_secs_f64() * 1000.0))
+            .chain((*unmeasured > 0).then(|| format!("unmeasured={unmeasured}")))
+            .collect::<Vec<_>>()
+            .join(","),
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+const PULSE_SAMPLES: u32 = 32;
+
+#[cfg(target_vendor = "apple")]
+fn lifted(layer: aqua_transport::MotionLayer) -> gpu::window::overlay::Lifted {
+    use gpu::window::overlay::{Lifted, Motion, OverlayKey};
+    let motion = match layer.motion {
+        aqua_transport::LayerMotion::Breathing(breathing) => {
+            let period = f64::from(breathing.period_ms.max(1)) / 1000.0;
+            let cycle = aqua_motion::Cycle::Pulse {
+                period,
+                floor: breathing.floor,
+            };
+            Motion::Breathing {
+                period: Duration::from_secs_f64(period),
+                opacity: (0..=PULSE_SAMPLES)
+                    .map(|sample| {
+                        cycle.value(period * f64::from(sample) / f64::from(PULSE_SAMPLES))
+                    })
+                    .collect(),
+            }
+        }
+        aqua_transport::LayerMotion::Turning { period_ms, center } => Motion::Turning {
+            period: Duration::from_millis(u64::from(period_ms.max(1))),
+            center,
+        },
+    };
+    Lifted {
+        key: OverlayKey {
+            index: layer.key.index,
+            generation: layer.key.generation,
+        },
+        origin: layer.origin,
+        extent: layer.extent,
+        clip: layer.clip,
+        motion,
+        commands: layer.commands,
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+struct OverlayDevice<'a> {
+    handle: &'a mut WindowHandle,
+    lease: &'a crate::native::platform::shell::LayerLease,
+}
+
+#[cfg(target_vendor = "apple")]
+impl gpu::window::overlay::OverlayHost for OverlayDevice<'_> {
+    fn generation(&self) -> u32 {
+        self.handle.hub.backend.borrow().generation()
+    }
+
+    fn create_surface(
+        &mut self,
+        layer: gpu::window::overlay::ContentLayer,
+        extent: Extent,
+    ) -> Result<SurfaceId, GpuError> {
+        let target = gpu::window::LayerTarget {
+            window: self.lease.window(),
+            layer,
+            extent,
+        };
+        self.handle.hub.backend.borrow_mut().create_layer_surface(
+            target,
+            gpu::window::Alpha::Premultiplied,
+            Box::new(super::pacer_apple::LayerPacer(self.lease.clone())),
+        )
+    }
+
+    fn render(
+        &mut self,
+        surface: SurfaceId,
+        extent: Extent,
+        commands: &[aqua_graph::PaintCommand],
+    ) -> Result<(), GpuError> {
+        let limits = self.handle.capabilities().plan_limits();
+        let plan = aqua_graph::plan_paint_with(extent, Oklch::TRANSPARENT, commands, limits)
+            .map_err(GpuError::PlanRejected)?;
+        self.handle
+            .wait_for_frame_slot_with_hint(surface, PresentHint::Vsync)?;
+        if self.handle.defer_unavailable_frame(surface) {
+            return Err(GpuError::DeviceFailure(format!(
+                "compositor layer surface {} has no drawable after a bounded wait",
+                surface.0
+            )));
+        }
+        self.handle.execute(&plan, &FrameInputs::new(surface))?;
+        self.handle.present(surface, PresentHint::Immediate)?;
+        Ok(())
+    }
+
+    fn destroy_surface(&mut self, surface: SurfaceId) -> Result<(), GpuError> {
+        self.handle.destroy_surface(surface)
+    }
+}
+
+#[cfg(target_vendor = "apple")]
+fn compositor_layers(
+    lease: crate::native::platform::shell::LayerLease,
+) -> impl FnMut(&mut WindowHandle, Vec<aqua_transport::MotionLayer>) -> Result<(), GpuError> {
+    let mut overlay: Option<gpu::window::overlay::Overlay> = None;
+    move |backend, layers| {
+        let overlay = match (&mut overlay, layers.is_empty()) {
+            (Some(overlay), _) => overlay,
+            (None, true) => return Ok(()),
+            (None, false) => {
+                let hub = Rc::downgrade(&backend.hub);
+                overlay.insert(gpu::window::overlay::Overlay::new(
+                    lease.layer(),
+                    backend.hub.backend.borrow().generation(),
+                    move |surface| {
+                        if let Some(hub) = hub.upgrade()
+                            && let Err(error) = hub.backend.borrow_mut().destroy_surface(surface)
+                        {
+                            eprintln!("aqua: releasing Metal layer {}: {error}", surface.0);
+                        }
+                    },
+                ))
+            }
+        };
+        let scale = lease.geometry().scale;
+        let mut device = OverlayDevice {
+            handle: backend,
+            lease: &lease,
+        };
+        overlay.compose(&mut device, layers.into_iter().map(lifted).collect(), scale)
+    }
+}
+
 impl Drop for WindowHandle {
     fn drop(&mut self) {
         self.hub.namespaces.borrow_mut().release(self.namespace);
@@ -761,7 +982,7 @@ impl GpuBackend for WindowHandle {
     }
 
     fn upload(&mut self, mut batch: UploadBatch) -> Result<(), GpuError> {
-        self.adopt_recovery()?;
+        self.require_current_device()?;
         namespace_uploads(self.namespace, &mut batch);
         let uploaded = self.hub.backend.borrow_mut().upload(batch);
         static UPLOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -770,7 +991,7 @@ impl GpuBackend for WindowHandle {
     }
 
     fn execute(&mut self, plan: &FramePlan, inputs: &FrameInputs) -> Result<FrameReport, GpuError> {
-        self.adopt_recovery()?;
+        self.require_current_device()?;
         let damage = self.damage.borrow_mut().take();
         let shifted;
         let plan = match self.namespace {
@@ -800,7 +1021,7 @@ impl GpuBackend for WindowHandle {
     }
 
     fn present(&mut self, surface: SurfaceId, hint: PresentHint) -> Result<PresentTimes, GpuError> {
-        self.adopt_recovery()?;
+        self.require_current_device()?;
         let mut backend = self.hub.backend.borrow_mut();
         match self.presenting.take() {
             Some(rects) => backend.present_with_damage(surface, hint, &rects),
@@ -839,7 +1060,7 @@ impl GpuBackend for WindowHandle {
         self.hub.backend.borrow_mut().wait_for_frame_slot(surface)
     }
 
-    #[cfg(target_vendor = "apple")]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     fn defer_unavailable_frame(&mut self, surface: SurfaceId) -> bool {
         self.hub
             .backend
@@ -952,6 +1173,10 @@ impl FrameTarget for WindowTarget {
         self.frames.wait_frame();
     }
 
+    fn diagnostics(&mut self) -> Vec<RenderDiagnostic> {
+        self.frames.diagnostics()
+    }
+
     fn present(&mut self, side: &mut RenderSide, frame: FrameId) -> Vec<Feedback> {
         if self.stats.inject_loss.swap(false, Ordering::AcqRel)
             && let Some(driver) = self.frames.backend().driver()
@@ -1013,18 +1238,24 @@ impl FrameTarget for WindowTarget {
         }
     }
 
-    fn maintenance_in(&self) -> Option<Duration> {
+    fn trim_in(&mut self) -> Option<Duration> {
+        self.frames.trim_in()
+    }
+
+    fn trim(&mut self) -> Vec<Feedback> {
+        self.frames.trim()
+    }
+
+    fn maintenance_in(&mut self) -> Option<Duration> {
         let now = WallInstant::now();
         let settle = self.settle_at.map(|at| at.saturating_duration_since(now));
         let trim = self
             .startup_trim_at
             .map(|at| at.saturating_duration_since(now));
-        let owed = self
-            .frames
-            .backend()
-            .driver()
-            .and_then(|driver| driver.owed_frame_in(self.surface));
-        [settle, trim, owed].into_iter().flatten().min()
+        [settle, trim, self.frames.maintenance_in()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     fn maintenance(&mut self) -> bool {
@@ -1037,25 +1268,13 @@ impl FrameTarget for WindowTarget {
         }
         if self.settle_at.is_some_and(|at| at <= now) {
             self.settle_at = None;
-            return self
-                .frames
-                .backend_mut()
-                .driver_mut()
-                .is_some_and(|driver| driver.settle_surface(self.surface));
+            return self.frames.backend_mut().settle_surface(self.surface);
         }
-        self.frames
-            .backend()
-            .driver()
-            .and_then(|driver| driver.owed_frame_in(self.surface))
-            == Some(Duration::ZERO)
+        self.frames.maintenance()
     }
 
     fn animation_interval(&self, fallback: Duration) -> Duration {
         self.frames.animation_interval(fallback)
-    }
-
-    fn idle_trim_in(&mut self) -> Option<std::time::Duration> {
-        self.frames.idle_trim_in()
     }
 
     fn visibility(&mut self, hidden: bool) {
@@ -1107,22 +1326,14 @@ fn window_frames(
         .with_recovery(signal);
     #[cfg(windows)]
     let lowering = lowering.with_text_window(hwnd);
-    let mut saver = PipelineCacheSaver::default();
     GpuFrames::new(handle, surface, extent, lowering, externals, stats)
         .with_hint(PresentHint::Vsync)
-        .with_damage_if(damage, runs, |backend| {
-            backend
-                .driver()
-                .is_some_and(WindowHandle::incremental_present)
-        })
+        .with_damage_if(damage, runs, |backend| backend.incremental_present())
         .with_repaint_probe(|backend, surface, damage| backend.repaint_bounds(surface, damage))
+        .with_owed_frames(|backend, surface| backend.owed_frame_in(surface))
         .with_idle_release(WindowDevice::release_idle)
-        .with_pressure(|backend| backend.driver().is_some_and(WindowHandle::service_budget))
-        .with_visibility(|backend, hidden| {
-            backend
-                .driver()
-                .is_some_and(|driver| driver.set_hidden(hidden))
-        })
+        .with_pressure(|backend| backend.service_budget())
+        .with_visibility(|backend, hidden| backend.set_hidden(hidden))
         .with_memory_plot(|backend| {
             if let Some(driver) = backend.driver() {
                 driver.plot_memory();
@@ -1130,12 +1341,12 @@ fn window_frames(
         })
         .with_maintenance(move |backend| {
             if let Some(driver) = backend.driver_mut() {
-                driver.settle_surfaces();
                 driver.trim_driver();
-                saver.save(driver.pipeline_cache());
+                driver.save_pipelines();
                 driver.report_memory();
             }
-            persist::save_fallback_index(&fonts);
+            let changed = fonts.lock().fallback_index_snapshot();
+            FALLBACK_INDEX.with_borrow_mut(|writer| writer.save(changed));
         })
 }
 
@@ -1302,6 +1513,7 @@ pub fn factory(
                 layer: lease.layer(),
                 extent,
             };
+            let overlay_lease = lease.clone();
             let surface = hub
                 .backend
                 .borrow_mut()
@@ -1327,7 +1539,8 @@ pub fn factory(
                 runs,
                 clear,
             };
-            let frames = window_frames(wiring, handle, surface, extent, externals, stats);
+            let frames = window_frames(wiring, handle, surface, extent, externals, stats)
+                .with_layers(compositor_layers(overlay_lease));
             let target = WindowTarget {
                 stats: shared_stats,
                 frames,

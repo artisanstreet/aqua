@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
-    PointerKind, Size,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind, Size,
 };
 use aqua_ui::events::dispatch_input;
 use aqua_ui::layout::NaiveMeasurer;
@@ -16,8 +16,8 @@ fn activation_preserves_pointer_and_keyboard_sources() {
     let node = tree.mount_spec(NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         },
     ));
@@ -36,6 +36,7 @@ fn activation_preserves_pointer_and_keyboard_sources() {
         kind: PointerKind::Mouse,
         position: Point::new(20.0, 30.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     };
     let up = PointerEvent { buttons: 0, ..down };
     dispatch_input(&mut tree, &InputEvent::ModifiersChanged(Modifiers::SHIFT));
@@ -74,8 +75,8 @@ fn touch_taps_count_only_completed_stationary_gestures() {
     let node = tree.mount_spec(NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         },
     ));
@@ -93,6 +94,7 @@ fn touch_taps_count_only_completed_stationary_gestures() {
         kind: PointerKind::Touch,
         position: Point::new(20.0, 20.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     };
     let up = PointerEvent { buttons: 0, ..down };
     for _ in 0..2 {

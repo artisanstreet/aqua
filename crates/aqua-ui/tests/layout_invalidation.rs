@@ -9,8 +9,8 @@ const VIEWPORT: Size = Size { w: 200.0, h: 200.0 };
 
 fn sized(width: f32) -> LayoutStyle {
     LayoutStyle {
-        width: Length::Px(width),
-        height: Length::Px(10.0),
+        width: aqua_ui::style::Extent::Length(Length::Px(width)),
+        height: aqua_ui::style::Extent::Length(Length::Px(10.0)),
         ..LayoutStyle::default()
     }
 }
@@ -54,8 +54,8 @@ fn text_tree() -> (UiTree, NodeId) {
     let mut tree = UiTree::new();
     let root = tree.mount_spec(
         box_spec(LayoutStyle {
-            width: Length::Px(200.0),
-            height: Length::Px(100.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(200.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(100.0)),
             ..LayoutStyle::default()
         })
         .child(NodeSpec::new(
@@ -70,12 +70,12 @@ fn text_tree() -> (UiTree, NodeId) {
 #[test]
 fn absolute_boxes_reflow_their_contents_without_revisiting_siblings() {
     let panel = LayoutStyle {
-        width: Length::Px(125.35),
-        height: Length::Px(43.65),
+        width: aqua_ui::style::Extent::Length(Length::Px(125.35)),
+        height: aqua_ui::style::Extent::Length(Length::Px(43.65)),
         absolute: Some(aqua_style::Absolute {
-            left: Some(17.35),
-            top: Some(8.75),
-            ..Default::default()
+            left: aqua_style::Offset::Px(17.35),
+            top: aqua_style::Offset::Px(8.75),
+            ..aqua_style::Absolute::AUTO
         }),
         ..LayoutStyle::default()
     };
@@ -109,7 +109,7 @@ fn absolute_boxes_reflow_their_contents_without_revisiting_siblings() {
     assert_eq!(local, bounds(&tree));
 
     let flexible = LayoutStyle {
-        width: Length::Auto,
+        width: aqua_ui::style::Extent::Length(Length::Auto),
         ..panel
     };
     assert!(tree.set_text(text, "small"));
@@ -242,4 +242,34 @@ fn refreshing_identical_elements_does_not_remeasure_unchanged_labels() {
         .unwrap();
     tree.compute_layout(VIEWPORT, &measurer).unwrap();
     assert!(measurer.calls.get() > initial);
+}
+
+#[test]
+fn a_row_that_replaces_its_only_absolute_child_starts_at_its_edge() {
+    let absolute = LayoutStyle {
+        absolute: Some(aqua_style::Absolute::AUTO),
+        ..sized(20.0)
+    };
+    let mut tree = UiTree::new();
+    let root = tree.mount_spec(
+        box_spec(LayoutStyle {
+            gap: aqua_ui::style::Spacing::Px(8.0),
+            ..sized(200.0)
+        })
+        .child(box_spec(absolute)),
+    );
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    let covering = tree.get(root).unwrap().children[0];
+    tree.remove(covering);
+    tree.insert_spec(root, 0, box_spec(sized(16.0)));
+    tree.insert_spec(root, 1, box_spec(sized(50.0)));
+    tree.compute_layout(VIEWPORT, &NaiveMeasurer).unwrap();
+    let lefts: Vec<_> = tree
+        .get(root)
+        .unwrap()
+        .children
+        .iter()
+        .map(|child| tree.rect(*child).unwrap().x)
+        .collect();
+    assert_eq!(lefts, [0.0, 24.0]);
 }

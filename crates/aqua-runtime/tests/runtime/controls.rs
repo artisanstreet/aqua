@@ -2,8 +2,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerEvent,
-    PointerKind,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, NodeId, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind,
 };
 use aqua_runtime::{PopupOptions, Runtime};
 use aqua_text::{SharedFonts, SharedRuns};
@@ -28,6 +28,7 @@ fn pointer(at: Point, down: bool, contact: u64) -> InputEvent {
         kind: PointerKind::Mouse,
         position: at,
         buttons: u8::from(down),
+        detail: PointerDetail::NOT_REPORTED,
     };
     if down {
         InputEvent::PointerDown(event, PointerButton::Primary)
@@ -66,6 +67,7 @@ fn slider_normalizes_ranges_tracks_captured_pointer_and_routes_keyboard_steps() 
         kind: PointerKind::Mouse,
         position: Point::new(500.0, 12.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     runtime.handle_input(&pointer(Point::new(500.0, 12.0), false, 7));
     runtime.handle_input(&key(NamedKey::Home));
@@ -415,6 +417,7 @@ fn declarative_popup_and_pointer_context_menu_mount_interactive_bound_content() 
             kind: PointerKind::Mouse,
             position: at,
             buttons: 2,
+            detail: PointerDetail::NOT_REPORTED,
         },
         PointerButton::Secondary,
     ));
@@ -450,6 +453,7 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
         kind: PointerKind::Mouse,
         position: Point::new(5.0, 8.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     let pending = support::frame(&mut runtime, 1.1);
     assert_eq!(pending.wake_at, Some(Instant::from_secs_f64(1.5)));
@@ -462,6 +466,7 @@ fn delayed_tooltip_uses_runtime_deadline_preserves_focus_and_cancels_on_leave() 
         kind: PointerKind::Mouse,
         position: Point::new(400.0, 200.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     // Stays open during the 200ms grace window after pointer leave.
     assert!(!runtime.host().render_plan().is_empty());
@@ -504,6 +509,7 @@ fn a_press_beside_an_open_tooltip_closes_it_and_still_reaches_its_target() {
         kind: PointerKind::Mouse,
         position: Point::new(x, 8.0),
         buttons,
+        detail: PointerDetail::NOT_REPORTED,
     };
     runtime.advance_clock(1.0);
     runtime.handle_input(&InputEvent::PointerMove(pointer(5.0, 0)));
@@ -566,6 +572,7 @@ fn keyboard_focus_opens_tooltip_anchored_to_trigger_preserves_focus_callback_and
         kind: PointerKind::Mouse,
         position: Point::new(400.0, 300.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
 
     // Focus trigger via Tab.
@@ -605,6 +612,7 @@ fn keyboard_focus_opens_tooltip_anchored_to_trigger_preserves_focus_callback_and
             kind: PointerKind::Mouse,
             position,
             buttons: 0,
+            detail: PointerDetail::NOT_REPORTED,
         }));
     }
     support::frame(&mut runtime, 1.95);
@@ -656,6 +664,7 @@ fn pointer_crossing_gap_onto_tooltip_keeps_it_open_and_leaving_both_closes_after
         kind: PointerKind::Mouse,
         position: Point::new(20.0, 16.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     support::frame(&mut runtime, 1.6);
     let plan = runtime.host().render_plan();
@@ -669,6 +678,7 @@ fn pointer_crossing_gap_onto_tooltip_keeps_it_open_and_leaving_both_closes_after
         kind: PointerKind::Mouse,
         position: Point::new(20.0, 34.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     let closing = support::frame(&mut runtime, 1.7);
     assert_eq!(closing.wake_at, Some(Instant::from_secs_f64(1.65 + 0.2)));
@@ -681,6 +691,7 @@ fn pointer_crossing_gap_onto_tooltip_keeps_it_open_and_leaving_both_closes_after
         kind: PointerKind::Mouse,
         position: Point::new(tooltip_bounds.x + 10.0, tooltip_bounds.y + 10.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     let open = support::frame(&mut runtime, 1.9);
     assert_eq!(open.wake_at, None);
@@ -693,6 +704,7 @@ fn pointer_crossing_gap_onto_tooltip_keeps_it_open_and_leaving_both_closes_after
         kind: PointerKind::Mouse,
         position: Point::new(400.0, 300.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     let closing_again = support::frame(&mut runtime, 2.1);
     assert_eq!(closing_again.wake_at, Some(Instant::from_secs_f64(2.2)));
@@ -777,6 +789,7 @@ fn escape_closes_only_tooltip_inside_modal_dialog_and_modifiers_keep_tooltip_ope
         kind: PointerKind::Mouse,
         position: Point::new(trigger_rect.x + 10.0, trigger_rect.y + 10.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     let armed = support::frame(&mut runtime, 1.05);
     assert!(armed.wake_at.is_some());
@@ -809,6 +822,7 @@ fn delayed_tooltip_sizes_content_that_wraps_to_its_own_height() {
         kind: PointerKind::Mouse,
         position: Point::new(5.0, 8.0),
         buttons: 0,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     support::frame(&mut runtime, 1.1);
     support::frame(&mut runtime, 1.6);
@@ -831,6 +845,7 @@ fn captured_resize_drag_clamps_and_continues_across_refresh_without_accumulating
         kind: PointerKind::Mouse,
         position: Point::new(84.0, 20.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     let recorded = changes.clone();
     runtime
@@ -844,12 +859,14 @@ fn captured_resize_drag_clamps_and_continues_across_refresh_without_accumulating
         kind: PointerKind::Mouse,
         position: Point::new(104.0, 20.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
         contact: 3,
         kind: PointerKind::Mouse,
         position: Point::new(404.0, 20.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     runtime.handle_input(&pointer(Point::new(404.0, 20.0), false, 3));
     assert_eq!(*changes.borrow(), vec![320.0, 340.0, 400.0]);
@@ -1647,6 +1664,7 @@ fn resize_handle_drag_and_disabled_do_not_open_step_popup() {
         kind: PointerKind::Mouse,
         position: Point::new(20.0, 25.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     runtime.handle_input(&pointer(Point::new(20.0, 25.0), false, 1));
     runtime.build_frame().unwrap();
@@ -1660,12 +1678,14 @@ fn resize_handle_drag_and_disabled_do_not_open_step_popup() {
         kind: PointerKind::Mouse,
         position: Point::new(20.0, 30.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     runtime.handle_input(&InputEvent::PointerMove(PointerEvent {
         contact: 2,
         kind: PointerKind::Mouse,
         position: Point::new(20.0, 10.0),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }));
     runtime.handle_input(&pointer(Point::new(20.0, 10.0), false, 2));
     runtime.build_frame().unwrap();
@@ -1713,9 +1733,9 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
     assert_eq!(initial.active_descendant, None);
 
     runtime.tree_mut().set_focused(Some(owner));
-    let before_open = runtime.tree().access_revision();
+    let before_open = runtime.tree().access_values_revision();
     runtime.handle_input(&key(NamedKey::Enter));
-    assert_ne!(runtime.tree().access_revision(), before_open);
+    assert_ne!(runtime.tree().access_values_revision(), before_open);
     runtime.build_frame().unwrap();
 
     let open_semantics = runtime.tree().emit_semantics();
@@ -1741,10 +1761,10 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
     assert_eq!(listbox.active_descendant, Some(options[0].node));
     assert_eq!(combo.active_descendant, Some(options[0].node));
 
-    let before_highlight = runtime.tree().access_revision();
+    let before_highlight = runtime.tree().access_values_revision();
     runtime.handle_input(&key(NamedKey::Down));
     runtime.build_frame().unwrap();
-    assert_ne!(runtime.tree().access_revision(), before_highlight);
+    assert_ne!(runtime.tree().access_values_revision(), before_highlight);
 
     let moved_semantics = runtime.tree().emit_semantics();
     let listbox_moved = moved_semantics
@@ -1768,9 +1788,9 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
     assert_eq!(listbox_moved.active_descendant, Some(gamma.node));
     assert_eq!(combo_moved.active_descendant, Some(gamma.node));
 
-    let before_close = runtime.tree().access_revision();
+    let before_close = runtime.tree().access_values_revision();
     runtime.handle_input(&key(NamedKey::Escape));
-    assert_ne!(runtime.tree().access_revision(), before_close);
+    assert_ne!(runtime.tree().access_values_revision(), before_close);
     runtime.build_frame().unwrap();
 
     let closed_semantics = runtime.tree().emit_semantics();
@@ -1783,4 +1803,31 @@ fn dropdown_emits_listbox_options_active_descendant_and_updates_access_revision(
     assert!(closed_semantics
         .iter()
         .all(|node| node.role != Role::ListBox));
+}
+
+#[test]
+fn popups_that_controls_open_point_at_the_code_that_built_the_control() {
+    let built = [
+        ui::Dropdown::new("Engine")
+            .options(vec![SelectOption::new("a", "Alpha")])
+            .build(),
+        ui::ResizeHandle::new(Axis::Row, 200.0, 190.0, 215.0).build(),
+    ];
+    for control in built {
+        let mut runtime = mounted(control);
+        let owner = runtime.tree().root().unwrap();
+        let declared = runtime.tree().origin(owner).unwrap();
+        let before = runtime.tree().traverse().len();
+        let rect = runtime.tree().rect(owner).unwrap();
+        let at = Point::new(rect.x + 12.0, rect.y + 12.0);
+        runtime.handle_input(&pointer(at, true, 1));
+        runtime.handle_input(&pointer(at, false, 1));
+        runtime.build_frame().unwrap();
+        let nodes = runtime.tree().traverse();
+        assert!(nodes.len() > before);
+        assert_eq!(declared.file(), file!());
+        for node in nodes {
+            assert_eq!(runtime.tree().origin(node), Some(declared));
+        }
+    }
 }

@@ -4,6 +4,7 @@ use crate::linear::Linear2;
 use crate::slug::SlugInstance;
 use crate::tone::ToneCurve;
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Extent {
     pub width: u32,
@@ -32,6 +33,25 @@ impl Extent {
         }
     }
 
+    pub fn pixel_region(self, bounds: Rect) -> Option<[u32; 4]> {
+        let left = (bounds.x.floor().max(0.0) as u32).min(self.width);
+        let top = (bounds.y.floor().max(0.0) as u32).min(self.height);
+        let right = (bounds.right().ceil().max(0.0) as u32).min(self.width);
+        let bottom = (bounds.bottom().ceil().max(0.0) as u32).min(self.height);
+        (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
+    }
+
+    pub fn damage_bounds(self, damage: &[Rect]) -> Option<Rect> {
+        let bounds = damage.iter().copied().reduce(Rect::union)?;
+        let [x, y, width, height] = self.pixel_region(bounds)?;
+        Some(Rect {
+            x: x as f32,
+            y: y as f32,
+            w: width as f32,
+            h: height as f32,
+        })
+    }
+
     pub fn half(self) -> Extent {
         Extent {
             width: self.width.div_ceil(2).max(1),
@@ -40,12 +60,15 @@ impl Extent {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TransientId(pub u32);
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TextureHandle(pub u32);
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureRef {
     Surface,
@@ -53,6 +76,7 @@ pub enum TextureRef {
     Persistent(TextureHandle),
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TextureFormat {
     Rgba16Float,
@@ -73,9 +97,11 @@ impl TextureFormat {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CustomShaderId(pub u32);
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShaderId {
     Quad,
@@ -89,18 +115,21 @@ pub enum ShaderId {
     Custom(CustomShaderId),
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpecConstant {
     pub index: u32,
     pub value: u32,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GradientStop {
     pub offset: f32,
     pub color: Oklch,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Gradient {
     pub start: [f32; 2],
@@ -108,6 +137,7 @@ pub struct Gradient {
     pub stops: [GradientStop; 2],
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QuadInstance {
     pub bounds: Rect,
@@ -127,12 +157,14 @@ impl QuadInstance {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SolidColor {
     Oklch(Oklch),
     Srgba(Srgba8),
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolidInstance {
     pub bounds: Rect,
@@ -158,6 +190,7 @@ impl SolidInstance {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShadowInstance {
     pub bounds: Rect,
@@ -171,10 +204,12 @@ pub struct ShadowInstance {
     pub cast: ShadowCast,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShadowCast {
     Whole,
     Outside,
+    Inset,
 }
 
 impl ShadowInstance {
@@ -183,6 +218,9 @@ impl ShadowInstance {
     }
 
     pub fn covered(&self) -> Rect {
+        if self.cast == ShadowCast::Inset {
+            return self.bounds;
+        }
         let reach = self.extent();
         Rect {
             x: self.bounds.x + self.offset[0] - reach,
@@ -193,6 +231,7 @@ impl ShadowInstance {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlyphInstance {
     pub bounds: Rect,
@@ -202,6 +241,7 @@ pub struct GlyphInstance {
     pub opacity: f32,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Coverage {
     Subpixel,
@@ -219,6 +259,7 @@ impl Coverage {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Blend {
     #[default]
@@ -226,6 +267,7 @@ pub enum Blend {
     Replace,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageMask {
     pub source: TextureRef,
@@ -233,6 +275,7 @@ pub struct ImageMask {
     pub scale: [f32; 2],
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageInstance {
     pub source: TextureRef,
@@ -257,6 +300,7 @@ impl ImageInstance {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LoadOp {
     Load,
@@ -264,6 +308,7 @@ pub enum LoadOp {
     DontCare,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ResourceState {
     Undefined,
@@ -275,6 +320,7 @@ pub enum ResourceState {
     UnorderedAccess,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Barrier {
     Transition {
@@ -302,6 +348,7 @@ pub struct CustomPassSpec {
     pub params: Vec<f32>,
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ColorMatrix(pub [f32; 20]);
 
@@ -343,6 +390,7 @@ impl ColorMatrix {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FilterParams {
     pub region: Rect,
@@ -368,12 +416,14 @@ impl FilterParams {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum CopySampling {
     Region,
     Layer { backdrops: Vec<Rect> },
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub enum PassKind {
     SrgbaSolids {
@@ -424,6 +474,7 @@ pub enum PassKind {
         dest_origin: [u32; 2],
         size: Extent,
     },
+    #[cfg_attr(target_arch = "wasm32", serde(skip))]
     Custom(CustomPassSpec),
 }
 
@@ -461,6 +512,7 @@ impl PassKind {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pass {
     pub kind: PassKind,
@@ -505,6 +557,7 @@ impl Pass {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TransientTexture {
     pub id: TransientId,
@@ -519,6 +572,7 @@ impl TransientTexture {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct FramePlan {
     pub extent: Extent,

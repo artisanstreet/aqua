@@ -9,6 +9,8 @@ pub enum AquaUserEvent {
     ReactiveWake(AquaWindowId),
     Messages(AquaWindowId),
     WindowRequests,
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    FontsChanged(AquaWindowId),
     A11yActions(AquaWindowId),
     RenderEvents(AquaWindowId),
     Tsf(AquaWindowId),
@@ -22,6 +24,8 @@ impl AquaUserEvent {
             Self::ReactiveWake(_) => "reactive",
             Self::Messages(_) => "messages",
             Self::WindowRequests => "window-requests",
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            Self::FontsChanged(_) => "fonts",
             Self::A11yActions(_) => "a11y",
             Self::RenderEvents(_) => "render-events",
             Self::Tsf(_) => "tsf",

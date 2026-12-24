@@ -1,7 +1,6 @@
 use aqua_core::{Modifiers, PointerButton, ScrollDelta};
 
 pub const WHEEL_NOTCH: f32 = 120.0;
-pub const NOTCH_UNITS: f32 = 16.0;
 
 pub fn modifiers(shift: bool, control: bool, alt: bool, logo: bool) -> Modifiers {
     [
@@ -40,10 +39,10 @@ pub enum PointerButtonSource {
 }
 
 pub fn scroll(vertical: bool, raw_delta: i16) -> ScrollDelta {
-    let units = f32::from(raw_delta) / WHEEL_NOTCH * NOTCH_UNITS;
+    let lines = f32::from(raw_delta) / WHEEL_NOTCH;
     match vertical {
-        true => ScrollDelta { x: 0.0, y: -units },
-        false => ScrollDelta { x: units, y: 0.0 },
+        true => ScrollDelta::Lines { x: 0.0, y: -lines },
+        false => ScrollDelta::Lines { x: lines, y: 0.0 },
     }
 }
 

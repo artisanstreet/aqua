@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -52,6 +53,56 @@ pub enum PropertyValue {
     Scroll(Point),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NodeProperty {
+    Text,
+    Paint,
+    Layout,
+    Opacity,
+    Background,
+    TextColor,
+    Label,
+    Scroll,
+}
+
+impl fmt::Display for NodeProperty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Text => "text",
+            Self::Paint => "paint",
+            Self::Layout => "layout",
+            Self::Opacity => "opacity",
+            Self::Background => "background",
+            Self::TextColor => "text color",
+            Self::Label => "label",
+            Self::Scroll => "scroll position",
+        })
+    }
+}
+
+impl PropertyValue {
+    #[must_use]
+    pub fn property(&self) -> NodeProperty {
+        match self {
+            Self::Text(_) => NodeProperty::Text,
+            Self::Paint(_) => NodeProperty::Paint,
+            Self::Layout(_) => NodeProperty::Layout,
+            Self::Opacity(_) => NodeProperty::Opacity,
+            Self::Background(_) => NodeProperty::Background,
+            Self::TextColor(_) => NodeProperty::TextColor,
+            Self::Label(_) => NodeProperty::Label,
+            Self::Scroll(_) => NodeProperty::Scroll,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkMark {
+    pub node: NodeId,
+    pub cause: BindingCause,
+    pub property: NodeProperty,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PropertyUpdate {
     pub node: NodeId,
@@ -59,11 +110,20 @@ pub struct PropertyUpdate {
     pub value: PropertyValue,
 }
 
+impl PropertyUpdate {
+    #[must_use]
+    pub fn mark(&self) -> SinkMark {
+        SinkMark {
+            node: self.node,
+            cause: self.cause,
+            property: self.value.property(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct UpdateTrace {
-    pub node: NodeId,
-    pub cause: BindingCause,
-    pub property: &'static str,
+    pub mark: SinkMark,
     pub changed: bool,
 }
 
@@ -318,19 +378,17 @@ pub(crate) fn apply(tree: &mut UiTree, update: PropertyUpdate) {
     } else {
         0
     };
-    let node = update.node;
-    let property = match update.value {
+    let mark = update.mark();
+    let node = mark.node;
+    match update.value {
         PropertyValue::Text(value) => {
             tree.set_text(node, value);
-            "text"
         }
         PropertyValue::Paint(value) => {
             tree.apply_bound_style(node, |_, paint| *paint = *value);
-            "paint"
         }
         PropertyValue::Layout(value) => {
             tree.apply_bound_style(node, |layout, _| *layout = *value);
-            "layout"
         }
         PropertyValue::Opacity(value) => {
             if value.is_finite() {
@@ -338,15 +396,12 @@ pub(crate) fn apply(tree: &mut UiTree, update: PropertyUpdate) {
                     paint.opacity = Some(value.clamp(0.0, 1.0))
                 });
             }
-            "opacity"
         }
         PropertyValue::Background(value) => {
             tree.apply_bound_background(node, value);
-            "background"
         }
         PropertyValue::TextColor(value) => {
             tree.set_bound_text_color(node, value);
-            "text-color"
         }
         PropertyValue::Label(value) => {
             if let Some(record) = tree.get(node) {
@@ -354,18 +409,14 @@ pub(crate) fn apply(tree: &mut UiTree, update: PropertyUpdate) {
                 semantics.label = value;
                 tree.set_semantics(node, semantics);
             }
-            "label"
         }
         PropertyValue::Scroll(value) => {
             tree.scroll_to(node, value);
-            "scroll"
         }
-    };
+    }
     if tracing {
         tree.update_log().record(UpdateTrace {
-            node,
-            cause: update.cause,
-            property,
+            mark,
             changed: before != tree.invalidation_epoch(),
         });
     }

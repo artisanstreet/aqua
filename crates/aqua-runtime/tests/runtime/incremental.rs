@@ -58,7 +58,7 @@ fn compiled_properties_patch_only_their_retained_fragment() {
     );
     let trace = runtime.tree().update_log().drain();
     assert_eq!(trace.len(), 1);
-    assert_eq!(trace[0].cause.source, set_label.node_id());
+    assert_eq!(trace[0].mark.cause.source, set_label.node_id());
     assert!(trace[0].changed);
     let work_trace = runtime.tree().update_log().drain_work();
     assert!(work_trace

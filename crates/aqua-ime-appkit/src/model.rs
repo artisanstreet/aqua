@@ -1,4 +1,4 @@
-use aqua_core::{ImeEvent as Composition, Point, Rect};
+use aqua_core::{ImeEvent as Composition, Point, PreeditClause, Rect, TextPurpose};
 use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
 
 fn utf16_len(text: &str) -> u32 {
@@ -48,6 +48,7 @@ pub enum Effect {
     Remove,
     Discard,
     Invalidate,
+    Secure(bool),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,14 +69,38 @@ pub enum Refusal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedText {
+    pub text: String,
+    pub clauses: Vec<PreeditClause>,
+}
+
+impl From<&str> for MarkedText {
+    fn from(text: &str) -> Self {
+        Self {
+            text: text.to_owned(),
+            clauses: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Marked {
     text: String,
+    clauses: Vec<PreeditClause>,
     anchor: u32,
     selected: Utf16Range,
     replaced: Option<String>,
 }
 
 impl Marked {
+    fn update(&self) -> ImeEvent {
+        ImeEvent::Composition(Composition::Update {
+            marked: self.text.clone(),
+            cursor: Some(self.cursor()),
+            clauses: self.clauses.clone(),
+        })
+    }
+
     fn len(&self) -> u32 {
         utf16_len(&self.text)
     }
@@ -142,12 +167,17 @@ fn in_window(document: &ImeDocument, range: Utf16Range) -> Option<Utf16Range> {
 }
 
 fn replaced(document: &mut ImeDocument, range: Utf16Range, text: &str) {
+    let inserted = utf16_len(text);
     if let Some(local) = in_window(document, range) {
         let start = byte_at_utf16(&document.text, local.start);
         let end = byte_at_utf16(&document.text, local.end);
-        document.text.replace_range(start..end, text);
+        match document.traits.purpose {
+            TextPurpose::Password => document
+                .text
+                .replace_range(start..end, &"•".repeat(inserted as usize)),
+            _ => document.text.replace_range(start..end, text),
+        }
     }
-    let inserted = utf16_len(text);
     document.total_len = document.total_len.saturating_sub(range.len()) + inserted;
     let caret = range.start + inserted;
     document.selection = Utf16Range::new(caret, caret);
@@ -196,21 +226,6 @@ impl Active {
         }
     }
 
-    fn to_document(&self, offset: u32) -> u32 {
-        document_offset(self.marked(), offset)
-    }
-
-    fn to_virtual(&self, offset: u32) -> u32 {
-        match self.marked() {
-            Some(marked) if offset > marked.anchor => offset + marked.len(),
-            _ => offset,
-        }
-    }
-
-    fn document_range(&self, range: Utf16Range) -> Utf16Range {
-        Utf16Range::new(self.to_document(range.start), self.to_document(range.end))
-    }
-
     fn excerpt(&self) -> (u32, String) {
         let document = &self.document;
         let mut text = document.text.clone();
@@ -254,7 +269,37 @@ impl Session {
         }
     }
 
-    pub fn command(&mut self, command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
+    fn secure(&self) -> bool {
+        self.document()
+            .is_some_and(|document| document.traits.purpose == TextPurpose::Password)
+    }
+
+    pub fn command(&mut self, mut command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
+        let secure = self.secure();
+        if let ImeCommand::Enable(document) | ImeCommand::Update(document) = &mut command
+            && document.traits.purpose == TextPurpose::Password
+        {
+            document.text = "•".repeat(document.text.encode_utf16().count());
+        }
+        let command = match command {
+            ImeCommand::Update(document)
+                if self.is_active()
+                    && secure != (document.traits.purpose == TextPurpose::Password) =>
+            {
+                ImeCommand::Enable(document)
+            }
+            command => command,
+        };
+        let mut effects = self.transition(command)?;
+        match (secure, self.secure()) {
+            (false, true) => effects.push(Effect::Secure(true)),
+            (true, false) => effects.insert(0, Effect::Secure(false)),
+            (false, false) | (true, true) => {}
+        }
+        Ok(effects)
+    }
+
+    fn transition(&mut self, command: ImeCommand) -> Result<Vec<Effect>, Refusal> {
         let phase = std::mem::replace(&mut self.phase, Phase::Off);
         let (phase, effects) = match (command, phase) {
             (ImeCommand::Reconvert, phase) => {
@@ -269,19 +314,14 @@ impl Session {
                 vec![Effect::Install, Effect::Invalidate],
             ),
             (ImeCommand::Enable(document), Phase::Active(active)) => {
-                let mut effects = Vec::new();
-                if active.marked().is_some() {
-                    self.events.push(ImeEvent::Composition(Composition::Cancel));
-                    effects.push(Effect::Discard);
-                }
-                effects.push(Effect::Invalidate);
-                (
-                    Phase::Active(Active {
-                        document,
-                        input: Input::Idle,
-                    }),
-                    effects,
-                )
+                let (input, effects) = match active.input {
+                    Input::Composing(marked) => (
+                        Input::Ended { echo: marked.text },
+                        vec![Effect::Discard, Effect::Invalidate],
+                    ),
+                    Input::Idle | Input::Ended { .. } => (Input::Idle, vec![Effect::Invalidate]),
+                };
+                (Phase::Active(Active { document, input }), effects)
             }
             (ImeCommand::Update(_), Phase::Off) => (Phase::Off, Vec::new()),
             (ImeCommand::Update(document), Phase::Active(mut active)) => {
@@ -298,12 +338,7 @@ impl Session {
             }
             (ImeCommand::Disable, Phase::Off) => (Phase::Off, Vec::new()),
             (ImeCommand::Disable, Phase::Active(active)) => match active.input {
-                Input::Composing(marked) => {
-                    self.events.push(ImeEvent::Composition(Composition::Commit {
-                        text: marked.text,
-                    }));
-                    (Phase::Off, vec![Effect::Discard, Effect::Remove])
-                }
+                Input::Composing(_) => (Phase::Off, vec![Effect::Discard, Effect::Remove]),
                 Input::Idle | Input::Ended { .. } => (Phase::Off, vec![Effect::Remove]),
             },
             (ImeCommand::CommitComposition, Phase::Active(mut active)) => {
@@ -389,12 +424,16 @@ impl Session {
 
     pub fn set_marked_text(
         &mut self,
-        text: &str,
+        marked: impl Into<MarkedText>,
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     ) {
+        if self.secure() {
+            return;
+        }
+        let MarkedText { text, clauses } = marked.into();
         self.with_active((), |session, active| {
-            let length = utf16_len(text);
+            let length = utf16_len(&text);
             let selected = Utf16Range::new(
                 selected.start.min(length),
                 selected.end.min(length).max(selected.start.min(length)),
@@ -406,14 +445,10 @@ impl Session {
                         .push(ImeEvent::Composition(Composition::Cancel));
                 }
                 Input::Composing(mut marked) => {
-                    marked.text = text.into();
+                    marked.text = text;
+                    marked.clauses = clauses;
                     marked.selected = selected;
-                    session
-                        .events
-                        .push(ImeEvent::Composition(Composition::Update {
-                            marked: marked.text.clone(),
-                            cursor: Some(marked.cursor()),
-                        }));
+                    session.events.push(marked.update());
                     active.input = Input::Composing(marked);
                 }
                 Input::Idle | Input::Ended { .. } if text.is_empty() => {}
@@ -433,7 +468,8 @@ impl Session {
                         replaced(&mut active.document, target, "");
                     }
                     let marked = Marked {
-                        text: text.into(),
+                        text,
+                        clauses,
                         anchor: target.start,
                         selected,
                         replaced: original,
@@ -441,12 +477,7 @@ impl Session {
                     session
                         .events
                         .push(ImeEvent::Composition(Composition::Start));
-                    session
-                        .events
-                        .push(ImeEvent::Composition(Composition::Update {
-                            marked: marked.text.clone(),
-                            cursor: Some(marked.cursor()),
-                        }));
+                    session.events.push(marked.update());
                     active.input = Input::Composing(marked);
                 }
             }
@@ -539,7 +570,7 @@ impl Session {
     ) -> Option<((f64, f64, f64, f64), Utf16Range)> {
         let active = self.active()?;
         let document = &active.document;
-        let line = first_line(&document.geometry, active.document_range(range));
+        let line = first_line(&document.geometry, range);
         let bounds = document
             .geometry
             .range_bounds(line)
@@ -551,17 +582,13 @@ impl Session {
                     .map(|bounds| bounds.rect)
             })
             .or_else(|| has_area(document.area).then_some(document.area))?;
-        let actual = match line.end == active.document_range(range).end {
-            true => range,
-            false => Utf16Range::new(range.start, active.to_virtual(line.end)),
-        };
-        Some((map.to_screen(bounds), actual))
+        Some((map.to_screen(bounds), line))
     }
 
     pub fn character_index(&self, screen: (f64, f64), map: ScreenMap) -> Option<u32> {
         let active = self.active()?;
         let hit = active.document.geometry.hit(map.to_view(screen))?;
-        hit.inside.map(|offset| active.to_virtual(offset))
+        hit.inside
     }
 
     pub fn document(&self) -> Option<&ImeDocument> {
@@ -581,12 +608,7 @@ impl Session {
                 if range.start >= whole.start && range.end <= whole.end {
                     marked.selected =
                         Utf16Range::new(range.start - marked.anchor, range.end - marked.anchor);
-                    session
-                        .events
-                        .push(ImeEvent::Composition(Composition::Update {
-                            marked: marked.text.clone(),
-                            cursor: Some(marked.cursor()),
-                        }));
+                    session.events.push(marked.update());
                     return;
                 }
             }
@@ -614,7 +636,7 @@ impl Session {
         });
         match shortened {
             Some((text, caret)) => {
-                self.set_marked_text(&text, caret, None);
+                self.set_marked_text(text.as_str(), caret, None);
                 Erased::Taken
             }
             None => {
@@ -643,11 +665,10 @@ impl Session {
 
     pub fn caret(&self, offset: u32) -> Option<Rect> {
         let active = self.active()?;
-        let at = active.to_document(offset);
         active
             .document
             .geometry
-            .range_bounds(Utf16Range::new(at, at))
+            .range_bounds(Utf16Range::new(offset, offset))
             .map(|bounds| bounds.rect)
             .or_else(|| has_area(active.document.area).then_some(active.document.area))
     }
@@ -656,7 +677,6 @@ impl Session {
         let Some(active) = self.active() else {
             return Vec::new();
         };
-        let range = active.document_range(range);
         active
             .document
             .geometry
@@ -678,7 +698,7 @@ impl Session {
     pub fn nearest(&self, point: Point) -> Option<u32> {
         let active = self.active()?;
         let hit = active.document.geometry.hit(point)?;
-        Some(active.to_virtual(hit.nearest))
+        Some(hit.nearest)
     }
 
     pub fn line_step(&self, offset: u32, lines: i32) -> Option<u32> {

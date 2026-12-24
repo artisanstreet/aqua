@@ -34,9 +34,18 @@ const REGION: Rect = Rect {
 #[test]
 fn drops_leaves_outside_the_region_and_keeps_those_that_touch_it() {
     let mut commands = vec![quad(0.0, 0.0), quad(120.0, 120.0), quad(148.0, 100.0)];
-    let culled = cull(&mut commands, REGION);
+    let culled = cull(&mut commands, &[REGION]);
     assert_eq!(culled, 1);
     assert_eq!(commands, vec![quad(120.0, 120.0), quad(148.0, 100.0)]);
+}
+
+#[test]
+fn several_parts_keep_what_any_of_them_shows_and_drop_what_lies_between_them() {
+    let far = rect(300.0, 100.0, 50.0, 50.0);
+    let mut commands = vec![quad(120.0, 120.0), quad(220.0, 120.0), quad(320.0, 120.0)];
+    let culled = cull(&mut commands, &[REGION, far]);
+    assert_eq!(culled, 1);
+    assert_eq!(commands, vec![quad(120.0, 120.0), quad(320.0, 120.0)]);
 }
 
 #[test]
@@ -57,7 +66,7 @@ fn keeps_populated_scopes_balanced_and_drops_emptied_ones() {
         PaintCommand::PopClip,
         PaintCommand::PopClip,
     ];
-    let culled = cull(&mut commands, REGION);
+    let culled = cull(&mut commands, &[REGION]);
     assert_eq!(culled, 8);
     assert_eq!(
         commands,
@@ -85,7 +94,7 @@ fn thins_glyph_runs_and_drops_empty_ones() {
             glyphs: vec![glyph(0.0), glyph(500.0)].into(),
         }),
     ];
-    cull(&mut commands, rect(100.0, 0.0, 50.0, 50.0));
+    cull(&mut commands, &[rect(100.0, 0.0, 50.0, 50.0)]);
     assert_eq!(commands.len(), 1);
     let PaintCommand::Glyphs(run) = &commands[0] else {
         panic!("glyph run expected")
@@ -107,7 +116,7 @@ fn shadows_reach_into_the_region_through_their_blur() {
         })
     };
     let mut commands = vec![shadow(90.0 - 20.0), shadow(0.0)];
-    cull(&mut commands, REGION);
+    cull(&mut commands, &[REGION]);
     assert_eq!(commands.len(), 1);
 }
 
@@ -122,7 +131,7 @@ fn never_culls_inside_an_effect_layer() {
         PaintCommand::PopContentBlur,
         quad(0.0, 0.0),
     ];
-    cull(&mut commands, REGION);
+    cull(&mut commands, &[REGION]);
     assert_eq!(commands.len(), 3);
 }
 
@@ -187,7 +196,7 @@ fn partial_text_repaints_keep_the_rest_of_the_layer_visible() {
         let mut next = scene(10.0);
         let (_, expected) = paint(&next);
         assert!(previous != expected, "the text must move under {open:?}");
-        cull(&mut next, damage);
+        cull(&mut next, &[damage]);
         let (repaint, partial) = paint(&next);
         for (index, pixel) in expected.as_chunks::<4>().0.iter().enumerate() {
             let x = index % extent.width as usize;

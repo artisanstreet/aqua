@@ -14,7 +14,11 @@ pub mod dialogs;
 #[cfg(target_os = "macos")]
 pub mod dock;
 #[cfg(target_os = "macos")]
+pub mod drag_out;
+#[cfg(target_os = "macos")]
 pub mod icon;
+#[cfg(target_os = "macos")]
+pub mod menu;
 #[cfg(target_os = "macos")]
 pub mod open;
 #[cfg(target_os = "macos")]
@@ -39,9 +43,15 @@ mod drop;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
+mod link;
+#[cfg(target_os = "macos")]
 mod looping;
 #[cfg(target_os = "macos")]
+mod nap;
+#[cfg(target_os = "macos")]
 mod output;
+#[cfg(target_os = "macos")]
+mod popup;
 #[cfg(target_os = "macos")]
 mod state;
 #[cfg(target_os = "macos")]

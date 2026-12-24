@@ -14,6 +14,7 @@ pub struct BlurRequest {
     pub region: Rect,
     pub placement: Rect,
     pub radius: f32,
+    pub depth: BlurDepth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +56,25 @@ pub fn depth_for(radius: f32, size: Extent) -> BlurDepth {
         },
         false => BlurDepth::Single { levels: lower },
     }
+}
+
+impl BlurDepth {
+    pub fn grid(self) -> f32 {
+        let levels = match self {
+            BlurDepth::Single { levels } => levels,
+            BlurDepth::Mixed { lower, .. } => lower + 1,
+        };
+        (1u32 << levels) as f32
+    }
+}
+
+const TAPS_PER_GRID_STEP: f32 = 3.0;
+const FILTERED_EDGE: f32 = 2.0;
+
+pub fn reach(radius: f32) -> f32 {
+    let grid = depth_for(radius, Extent::new(u32::MAX, u32::MAX)).grid();
+    let sampled = TAPS_PER_GRID_STEP * (radius.max(1.0) * HALF_RESOLUTION_OFFSET_SCALE + grid);
+    (sampled + grid + FILTERED_EDGE).ceil()
 }
 
 struct Pyramid {
@@ -186,7 +206,7 @@ pub fn blur_chain(graph: &mut RenderGraph, request: BlurRequest) -> BlurOutput {
             request.radius,
         )
     };
-    let output = match depth_for(request.radius, size) {
+    let output = match request.depth {
         BlurDepth::Single { levels } => build(graph, levels),
         BlurDepth::Mixed { lower, weight } => {
             let near = build(graph, lower);

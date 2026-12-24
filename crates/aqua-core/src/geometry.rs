@@ -51,7 +51,7 @@ impl Size {
     }
 }
 
-/// An axis-aligned rectangle.
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
     /// Left edge.

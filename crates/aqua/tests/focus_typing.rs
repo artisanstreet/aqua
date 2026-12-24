@@ -1,5 +1,5 @@
 use aqua::UiApp;
-use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
 use aqua_text::{SharedFonts, SharedRuns};
 use aqua_ui::tree::NodeKind;
 
@@ -9,6 +9,7 @@ fn pointer(at: Point, pressed: bool) -> InputEvent {
         kind: PointerKind::Mouse,
         position: at,
         buttons: u8::from(pressed),
+        detail: PointerDetail::NOT_REPORTED,
     };
     match pressed {
         true => InputEvent::PointerDown(event, PointerButton::Primary),

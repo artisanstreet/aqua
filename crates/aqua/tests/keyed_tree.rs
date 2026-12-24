@@ -11,8 +11,8 @@
 use std::sync::{Arc, Mutex};
 
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
-    PointerKind, Size,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind, Size,
 };
 use aqua_ui::events::{dispatch_input, dispatch_key, dispatch_text_input};
 use aqua_ui::style::{LayoutStyle, Length};
@@ -128,6 +128,7 @@ fn pe(contact: u64, x: f32, y: f32) -> PointerEvent {
         kind: PointerKind::Mouse,
         position: Point::new(x, y),
         buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -146,8 +147,8 @@ fn button_fixture() -> (
 ) {
     let mut tree = UiTree::new();
     let bstyle = LayoutStyle {
-        width: Length::Px(100.0),
-        height: Length::Px(100.0),
+        width: aqua::style::Extent::Length(Length::Px(100.0)),
+        height: aqua::style::Extent::Length(Length::Px(100.0)),
         ..Default::default()
     };
     let root = tree.mount_spec(NodeSpec::new(

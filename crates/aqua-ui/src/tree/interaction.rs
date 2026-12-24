@@ -574,7 +574,7 @@ impl super::UiTree {
             .nodes
             .get(&node)
             .is_none_or(|entry| entry.base.is_none())
-            && !self.timelines.contains_key(&node)
+            && !self.timeline.runs.contains_key(&node)
             && let Some(super::NodeKind::Box(content)) =
                 self.nodes.get_mut(node.raw()).map(|rec| &mut rec.kind)
             && content.plain_paint()

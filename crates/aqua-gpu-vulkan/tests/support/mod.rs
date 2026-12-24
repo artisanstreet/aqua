@@ -4,8 +4,37 @@ use aqua_gpu_vulkan::scene::{
     SurfaceFormat, Validation, LIBRARY,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Requirement {
+    Optional,
+    Software,
+    Every,
+}
+
+fn requirement() -> Requirement {
+    match std::env::var("AQUA_REQUIRE_GPU") {
+        Err(std::env::VarError::NotPresent) => Requirement::Optional,
+        Ok(value) => match value.as_str() {
+            "" | "0" => Requirement::Optional,
+            "software" => Requirement::Software,
+            "1" => Requirement::Every,
+            other => panic!("AQUA_REQUIRE_GPU must be 0, software or 1, not {other:?}"),
+        },
+        Err(error) => panic!("AQUA_REQUIRE_GPU is unreadable: {error}"),
+    }
+}
+
 fn required() -> bool {
-    std::env::var_os("AQUA_REQUIRE_GPU").is_some_and(|value| value == "1")
+    requirement() != Requirement::Optional
+}
+
+fn demands(requirement: Requirement, preference: &AdapterPreference) -> bool {
+    match (requirement, preference) {
+        (Requirement::Optional, _) => false,
+        (Requirement::Every, _) => true,
+        (Requirement::Software, AdapterPreference::Software | AdapterPreference::Any) => true,
+        (Requirement::Software, AdapterPreference::Hardware | AdapterPreference::Named(_)) => false,
+    }
 }
 
 #[allow(dead_code)]
@@ -19,6 +48,7 @@ pub fn options(preference: AdapterPreference, descriptors: Descriptors) -> Devic
 
 #[allow(dead_code)]
 pub fn open_with(options: OffscreenOptions) -> Option<OffscreenBackend> {
+    let requirement = requirement();
     let preference = options.device.preference.clone();
     match OffscreenBackend::new(options) {
         Ok(backend) => Some(backend),
@@ -29,8 +59,8 @@ pub fn open_with(options: OffscreenOptions) -> Option<OffscreenBackend> {
         )) => {
             eprintln!("SKIP-NO-ADAPTER: {preference:?}: {error}");
             assert!(
-                preference == AdapterPreference::Hardware || !required(),
-                "AQUA_REQUIRE_GPU=1 but {preference:?} is unavailable: {error}"
+                !demands(requirement, &preference),
+                "AQUA_REQUIRE_GPU demands {requirement:?} adapters but {preference:?} is unavailable: {error}"
             );
             None
         }
@@ -55,7 +85,7 @@ pub fn compiling(backend: OffscreenBackend) -> Option<OffscreenBackend> {
             eprintln!("SKIP-NO-DXCOMPILER: {error}");
             assert!(
                 !required(),
-                "AQUA_REQUIRE_GPU=1 but {LIBRARY} is unavailable: {error}"
+                "AQUA_REQUIRE_GPU demands the runtime compiler but {LIBRARY} is unavailable: {error}"
             );
             None
         }

@@ -9,6 +9,49 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
+struct FirstTurn {
+    wakes: Rc<Cell<u32>>,
+}
+
+impl Handler for FirstTurn {
+    fn window_event(&mut self, _: WindowId, _: ShellEvent) {}
+
+    fn woken(&mut self) {
+        self.wakes.set(self.wakes.get() + 1);
+    }
+
+    fn tick(&mut self, _: Instant) -> Option<Instant> {
+        quit();
+        None
+    }
+}
+
+fn first_turn() -> u32 {
+    let wakes = Rc::new(Cell::new(0));
+    schedule(now());
+    run(FirstTurn {
+        wakes: wakes.clone(),
+    })
+    .unwrap();
+    wakes.get()
+}
+
+#[test]
+fn a_second_event_loop_cannot_steal_a_launch_queued_before_startup() {
+    let Some(_compositor) = support::compositor() else {
+        return;
+    };
+    let owner = aqua_shell_wayland::Waker::current();
+    let other = std::thread::spawn(move || {
+        let _compositor = support::compositor().unwrap();
+        owner.wake();
+        first_turn()
+    })
+    .join()
+    .unwrap();
+    assert_eq!((other, first_turn()), (0, 1));
+}
+
 struct Deadline {
     target: Instant,
     fired: Rc<Cell<Option<Instant>>>,

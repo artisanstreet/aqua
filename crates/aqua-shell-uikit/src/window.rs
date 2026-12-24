@@ -12,13 +12,16 @@ use objc2::rc::Retained;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{MainThreadMarker, NSString};
 use objc2_quartz_core::CAMetalLayer;
-use objc2_ui_kit::{UIScreen, UITextInputDelegate};
+use objc2_ui_kit::{UIDevice, UIScreen, UITextInputDelegate};
 
 use crate::access::AccessHooks;
 use crate::controller::AquaViewController;
+use crate::model::display::RefreshRate;
+use crate::model::scenes::Command;
 use crate::state::{self, Reported, WindowState};
 use crate::text::client::TextInputClient;
 use crate::text::view::AquaTextView;
+use crate::unsupported::Unsupported;
 use crate::view::AquaView;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,7 +31,7 @@ pub struct Window {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Monitor {
-    pub name: String,
+    pub name: Option<String>,
     pub bounds: (i32, i32, i32, i32),
     pub work_area: (i32, i32, i32, i32),
     pub scale: f64,
@@ -50,9 +53,40 @@ fn screen() -> Retained<UIScreen> {
     }
 }
 
+fn screen_of(id: WindowId) -> Retained<UIScreen> {
+    state::window(id, |window| {
+        window
+            .native
+            .as_ref()
+            .and_then(|native| native.windowScene())
+    })
+    .flatten()
+    .map_or_else(screen, |scene| scene.screen())
+}
+
+#[expect(
+    deprecated,
+    reason = "the main screen is the only way UIKit names the device's own display"
+)]
+fn built_in(screen: &UIScreen) -> bool {
+    *screen == *UIScreen::mainScreen(marker())
+}
+
 fn refresh_of(screen: &UIScreen) -> Option<Duration> {
-    let rate = u32::try_from(screen.maximumFramesPerSecond()).ok()?;
-    (rate > 0).then(|| Duration::from_secs(1) / rate)
+    RefreshRate::reported(screen.maximumFramesPerSecond()).map(RefreshRate::interval)
+}
+
+pub(crate) fn pace(id: WindowId, link: &objc2_quartz_core::CADisplayLink) {
+    if objc2::available!(ios = 15.0)
+        && let Some(rate) = RefreshRate::reported(screen_of(id).maximumFramesPerSecond())
+    {
+        let range = rate.interactive();
+        link.setPreferredFrameRateRange(objc2_quartz_core::CAFrameRateRange {
+            minimum: *range.start(),
+            maximum: *range.end(),
+            preferred: *range.end(),
+        });
+    }
 }
 
 fn physical(size: CGSize, scale: f64) -> (u32, u32) {
@@ -73,7 +107,7 @@ pub(crate) fn refresh_metrics(id: WindowId) {
     }) else {
         return;
     };
-    let screen = screen();
+    let screen = screen_of(id);
     let scale = screen.nativeScale();
     let size = view.bounds().size;
     let physical = physical(size, scale);
@@ -171,12 +205,16 @@ impl Window {
     }
 
     pub fn monitor(self) -> Option<Monitor> {
-        let screen = screen();
+        let screen = screen_of(self.id);
         let scale = screen.nativeScale();
         let (width, height) = physical(screen.bounds().size, scale);
         let bounds = (0, 0, width as i32, height as i32);
+        let name = built_in(&screen).then(|| {
+            let model = UIDevice::currentDevice(marker()).model();
+            format!("{model} display")
+        });
         Some(Monitor {
-            name: "Built-in display".into(),
+            name,
             bounds,
             work_area: bounds,
             scale,
@@ -185,7 +223,7 @@ impl Window {
     }
 
     pub fn refresh_interval(self) -> Option<Duration> {
-        refresh_of(&screen())
+        refresh_of(&screen_of(self.id))
     }
 
     pub fn click_settings(self) -> ClickSettings {
@@ -215,10 +253,18 @@ impl Window {
 
     pub fn set_drag_regions(self, _regions: &DragRegions) {}
 
-    pub fn set_cursor(self, _cursor: CursorIcon) {}
+    pub fn set_cursor(self, cursor: CursorIcon) {
+        if let Some(view) = state::window(self.id, |window| window.view.clone()) {
+            view.set_pointer_shape(crate::model::cursor::shape(cursor));
+        }
+    }
 
     pub fn set_material(self, material: WindowMaterial) -> MaterialCapability {
         crate::capability::material_capability(material)
+    }
+
+    pub fn capture_keyboard(self, capture: aqua_core::KeyboardCapture) {
+        crate::input::keyboard::capture(self.id, capture);
     }
 
     pub fn set_dark(self, dark: bool) -> bool {
@@ -240,11 +286,13 @@ impl Window {
     }
 
     pub fn is_foreground(self) -> bool {
-        state::scene().is_some_and(|connected| connected.foreground)
+        state::scene_of(self.id).is_some_and(|connected| connected.foreground)
     }
 
     pub fn show(self) -> Result<(), ShellError> {
-        crate::scene::show(self.id);
+        if let Some(command) = state::scenes(|scenes| scenes.shown(self.id)) {
+            crate::multi::run(command);
+        }
         for link in state::take_links() {
             emit(self.id, ShellEvent::OpenUrl(link));
         }
@@ -252,25 +300,49 @@ impl Window {
     }
 
     pub fn hide(self) {
-        state::window(self.id, |window| {
-            if let Some(native) = &window.native {
-                native.setHidden(true);
-            }
-        });
+        let native = state::window(self.id, |window| window.native.take());
+        if let Some(native) = native.flatten() {
+            native.setHidden(true);
+            native.setRootViewController(None);
+        }
+        self.withdraw();
+    }
+
+    fn withdraw(self) {
+        if let Some(command) = state::scenes(|scenes| scenes.withdrawn(self.id)) {
+            crate::multi::run(command);
+        }
+    }
+
+    pub fn can_activate(self) -> bool {
+        state::scenes(|scenes| scenes.activation(self.id)).is_some()
+    }
+
+    pub fn activate(self) -> Result<(), Unsupported> {
+        let session =
+            state::scenes(|scenes| scenes.activation(self.id)).ok_or(Unsupported::Activation)?;
+        crate::multi::run(Command::Reactivate(session));
+        Ok(())
     }
 
     pub fn destroy(self) {
         crate::insets::forget(self.id);
         if let Some(window) = state::remove(self.id) {
+            crate::input::pointer::stop_coasting(&window.view);
             if let Some(native) = window.native {
                 native.setHidden(true);
                 native.setRootViewController(None);
             }
+            self.withdraw();
             emit(self.id, ShellEvent::Destroyed);
         }
     }
 
-    pub fn enable_file_drop(self) {}
+    pub fn enable_file_drop(self) {
+        if let Some(view) = state::window(self.id, |window| window.view.clone()) {
+            view.enable_file_drop();
+        }
+    }
 
     pub fn layer_lease(self) -> Option<LayerLease> {
         state::window(self.id, |window| {
@@ -301,6 +373,7 @@ impl Window {
                 text_view.begin();
             }
             false => {
+                text_view.finish();
                 if text_view.isFirstResponder() {
                     view.becomeFirstResponder();
                 }

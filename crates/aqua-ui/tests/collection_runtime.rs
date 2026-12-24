@@ -977,6 +977,89 @@ fn invalid_estimated_height_fails_mount() {
     assert!(res.is_err(), "non-finite estimate fails at mount");
 }
 
+#[test]
+fn percentage_row_gap_fails_mount() {
+    let source = Rc::new(TSource::plain(4));
+    let mut tree = UiTree::new();
+    let rt = Runtime::new();
+    let scope = rt.create_scope();
+    let mut view = View::new(scope, tree.command_sink());
+    let desc = CollectionDescriptor::new(
+        Rc::clone(&source) as Rc<dyn CollectionSource>,
+        vec![aqua_ui::style::Style::new().gap_spacing(aqua_ui::style::Spacing::Pct(5.0))],
+        true,
+        32.0,
+        4,
+    );
+    let res = view.set_content(&mut tree, vec![Element::collection(desc)]);
+    assert!(
+        matches!(
+            res,
+            Err(aqua_ui::binding::MountError::Lower(
+                aqua_ui::element::LowerError::Collection(CollectionError::Validation(_))
+            ))
+        ),
+        "a percentage row gap has no referent in the body and must not collapse to zero"
+    );
+}
+
+struct MarginSource;
+
+impl CollectionSource for MarginSource {
+    fn len(&self) -> usize {
+        3
+    }
+    fn key(&self, index: usize) -> Key {
+        Key::Usize(index)
+    }
+    fn layout(&self, available_width: f32) -> CollectionLayout {
+        CollectionLayout {
+            content_width: available_width.max(0.0),
+            column_widths: Vec::new(),
+        }
+    }
+    fn row(&self, index: usize, _layout: &CollectionLayout) -> Element {
+        ui::Container::builder()
+            .height(20.0)
+            .style(aqua_ui::style::Style::new().margin(aqua_ui::style::pct(10.0)))
+            .child(ui::Text::builder().arg(format!("row-{index}")).build())
+            .build()
+    }
+    fn header(&self, _layout: &CollectionLayout) -> Option<Element> {
+        None
+    }
+    fn role(&self) -> CollectionRole {
+        CollectionRole::List
+    }
+    fn validate(&self) -> Result<(), CollectionError> {
+        Ok(())
+    }
+}
+
+#[test]
+fn percentage_row_margins_fail_the_frame() {
+    let mut tree = UiTree::new();
+    let rt = Runtime::new();
+    let scope = rt.create_scope();
+    let mut view = View::new(scope, tree.command_sink());
+    let desc = CollectionDescriptor::new(
+        Rc::new(MarginSource) as Rc<dyn CollectionSource>,
+        Vec::new(),
+        true,
+        32.0,
+        4,
+    );
+    view.set_content(&mut tree, vec![Element::collection(desc)])
+        .expect("mount collects");
+    let err = view
+        .compute_layout(&mut tree, Size::new(400.0, 400.0), &NaiveMeasurer)
+        .expect_err("percentage row margins must fail instead of measuring as zero");
+    assert!(
+        err.to_string().contains("top margin must be finite px"),
+        "{err}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 10. List width change rebuilds nothing (column_widths identical).
 // ---------------------------------------------------------------------------

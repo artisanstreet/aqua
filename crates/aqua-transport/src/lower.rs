@@ -1,6 +1,6 @@
 use aqua_core::{DisplayItem, Oklch, Rect, Size};
 use aqua_graph::paint::rounded::Radii;
-use aqua_graph::{PaintCommand, Quad, Shadow, ShadowCast, ToneCurve};
+use aqua_graph::{PaintCommand, Quad, Repaint, Shadow, ShadowCast, ToneCurve};
 use aqua_protocol::{FrameReport, Instant, UploadBatch};
 use aqua_scene::Scene;
 
@@ -62,6 +62,10 @@ pub trait Lowering: 'static {
     }
 
     fn lower(&mut self, scene: &Scene, context: &LowerContext) -> Lowered;
+
+    fn repaints(&self) -> &[Repaint] {
+        &[]
+    }
 
     fn advance_shimmer(
         &mut self,
@@ -319,7 +323,10 @@ enum Group {
 impl Group {
     fn opened_by(command: &PaintCommand) -> Option<Group> {
         match command {
-            PaintCommand::PushClip(_) => Some(Group::Clip),
+            PaintCommand::PushClip(_)
+            | PaintCommand::PushRoundedClip { .. }
+            | PaintCommand::PushCornerClip { .. }
+            | PaintCommand::PushMask { .. } => Some(Group::Clip),
             PaintCommand::PushOpacity(_) => Some(Group::Opacity),
             PaintCommand::PushContentBlur { .. } => Some(Group::Blur),
             _ => None,

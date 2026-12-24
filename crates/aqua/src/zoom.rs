@@ -1,4 +1,4 @@
-use aqua_core::{InputEvent, Point, PointerEvent, Rect};
+use aqua_core::{InputEvent, Point, PointerDetail, PointerEvent, Reading, Rect};
 use aqua_protocol::chrome::{CaptionRegion, DragRegions};
 use aqua_protocol::ime::{ImeDocument, ImeGeometry, ImeLine, ImeStop};
 use aqua_protocol::{ImeCommand, LogicalSize, WindowEvent};
@@ -11,6 +11,7 @@ pub struct Zoom(f64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NativeChrome {
     pub min_size: Option<LogicalSize>,
+    pub max_size: Option<LogicalSize>,
 }
 
 impl Zoom {
@@ -49,6 +50,7 @@ impl Zoom {
     pub fn chrome(self, chrome: NativeChrome) -> NativeChrome {
         NativeChrome {
             min_size: chrome.min_size.map(|size| self.outward_size(size)),
+            max_size: chrome.max_size.map(|size| self.outward_size(size)),
         }
     }
 
@@ -78,6 +80,7 @@ impl Zoom {
             WindowEvent::CloseRequested(_)
             | WindowEvent::Focused(..)
             | WindowEvent::Occluded(..)
+            | WindowEvent::Fullscreen(..)
             | WindowEvent::ThemeChanged(..)
             | WindowEvent::PreferencesChanged(..)
             | WindowEvent::DisplayChanged(..)
@@ -87,8 +90,16 @@ impl Zoom {
     }
 
     fn pointer(self, pointer: &PointerEvent) -> PointerEvent {
+        let shrink = 1.0 / self.narrow();
         PointerEvent {
             position: self.inward_point(pointer.position),
+            detail: PointerDetail {
+                contact_size: match pointer.detail.contact_size {
+                    Reading::Reported(size) => size.scaled(shrink).into(),
+                    Reading::NotReported => Reading::NotReported,
+                },
+                ..pointer.detail
+            },
             ..*pointer
         }
     }
@@ -103,11 +114,24 @@ impl Zoom {
             InputEvent::PointerUp(pointer, button) => {
                 InputEvent::PointerUp(self.pointer(pointer), *button)
             }
-            InputEvent::Scroll { at, delta } => InputEvent::Scroll {
+            InputEvent::Scroll {
+                at,
+                delta,
+                phase,
+                source,
+            } => InputEvent::Scroll {
                 at: self.inward_point(*at),
                 delta: *delta,
+                phase: *phase,
+                source: *source,
+            },
+            InputEvent::Gesture { at, phase, gesture } => InputEvent::Gesture {
+                at: self.inward_point(*at),
+                phase: *phase,
+                gesture: *gesture,
             },
             InputEvent::PointerCancel { .. }
+            | InputEvent::PointerLeft
             | InputEvent::KeyDown(_)
             | InputEvent::KeyUp(_)
             | InputEvent::ModifiersChanged(_)

@@ -18,6 +18,9 @@ fn overlaps(a: Rect, b: Rect) -> bool {
 }
 
 fn shadow_reach(shadow: &aqua_graph::Shadow) -> Rect {
+    if shadow.cast == aqua_graph::ShadowCast::Inset {
+        return shadow.bounds;
+    }
     let spread = shadow.spread.max(0.0);
     let reach = shadow.sigma.abs() * SHADOW_SIGMAS + spread;
     let moved = Rect {
@@ -34,19 +37,54 @@ enum Verdict {
     Thin,
 }
 
-fn judge(command: &PaintCommand, region: Rect) -> Verdict {
-    let hit = |rect: Rect| match overlaps(grown(rect, EDGE_PAD), region) {
-        true => Verdict::Keep,
-        false => Verdict::Drop,
-    };
+fn reach(command: &PaintCommand) -> Option<Rect> {
     match command {
-        PaintCommand::Quad(quad) => hit(quad.bounds),
-        PaintCommand::GradientQuad(item) => hit(item.quad.bounds),
-        PaintCommand::Shadow(shadow) => hit(shadow_reach(shadow)),
-        PaintCommand::Image(image) => hit(image.bounds),
-        PaintCommand::BackdropBlur(blur) => hit(blur.bounds),
-        PaintCommand::Glyphs(_) => Verdict::Thin,
-        _ => Verdict::Keep,
+        PaintCommand::Quad(quad) => Some(quad.bounds),
+        PaintCommand::GradientQuad(item) => Some(item.quad.bounds),
+        PaintCommand::Shadow(shadow) => Some(shadow_reach(shadow)),
+        PaintCommand::Image(image) => Some(image.bounds),
+        PaintCommand::Slug(run) => run
+            .glyphs
+            .iter()
+            .map(aqua_graph::SlugInstance::covered)
+            .reduce(Rect::union),
+        PaintCommand::BackdropBlur(blur) => Some(blur.bounds),
+        PaintCommand::Linear { linear, leaf } => reach(leaf).map(|rect| linear.cover(rect)),
+        PaintCommand::Transformed {
+            transform,
+            commands,
+        } => commands
+            .iter()
+            .filter_map(|command| match command {
+                PaintCommand::Glyphs(run) => run
+                    .glyphs
+                    .iter()
+                    .map(|glyph| glyph.bounds)
+                    .reduce(Rect::union),
+                PaintCommand::PushCustomEffect { bounds, .. }
+                | PaintCommand::PushContentBlur { bounds, .. }
+                | PaintCommand::PushColorMatrix { bounds, .. } => Some(*bounds),
+                other => reach(other),
+            })
+            .reduce(Rect::union)
+            .map(|bounds| bounds.transform(*transform)),
+        _ => None,
+    }
+}
+
+fn meets(rect: Rect, parts: &[Rect]) -> bool {
+    let grown = grown(rect, EDGE_PAD);
+    parts.iter().any(|part| overlaps(grown, *part))
+}
+
+fn judge(command: &PaintCommand, parts: &[Rect]) -> Verdict {
+    match (command, reach(command)) {
+        (_, Some(rect)) => match meets(rect, parts) {
+            true => Verdict::Keep,
+            false => Verdict::Drop,
+        },
+        (PaintCommand::Glyphs(_), None) => Verdict::Thin,
+        (_, None) => Verdict::Keep,
     }
 }
 
@@ -94,7 +132,7 @@ fn collapse_empty_scopes(commands: &mut Vec<PaintCommand>) {
     commands.truncate(kept);
 }
 
-pub fn cull(commands: &mut Vec<PaintCommand>, region: Rect) -> u32 {
+pub fn cull(commands: &mut Vec<PaintCommand>, parts: &[Rect]) -> u32 {
     let before = commands.len();
     let mut layers = 0usize;
     commands.retain_mut(|command| {
@@ -103,13 +141,12 @@ pub fn cull(commands: &mut Vec<PaintCommand>, region: Rect) -> u32 {
             (_, true) => layers = layers.saturating_sub(1),
             _ => {}
         }
-        match (layers > 0, judge(command, region)) {
+        match (layers > 0, judge(command, parts)) {
             (true, _) | (_, Verdict::Keep) => true,
             (_, Verdict::Drop) => false,
             (_, Verdict::Thin) => match command {
                 PaintCommand::Glyphs(run) => {
-                    run.glyphs
-                        .retain(|glyph| overlaps(grown(glyph.bounds, EDGE_PAD), region));
+                    run.glyphs.retain(|glyph| meets(glyph.bounds, parts));
                     !run.glyphs.is_empty()
                 }
                 _ => true,

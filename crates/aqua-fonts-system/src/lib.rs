@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use skrifa::attribute::Style as SkrifaStyle;
-use skrifa::raw::FileRef;
+use skrifa::raw::{FileRef, TableProvider};
 use skrifa::string::StringId;
 use skrifa::{FontRef, MetadataProvider};
 
@@ -13,8 +13,14 @@ mod coretext;
 mod discovery;
 #[cfg(windows)]
 mod dwrite;
+#[cfg(windows)]
+pub use dwrite::DirectWriteError;
 #[cfg(target_os = "linux")]
 mod fontconfig;
+#[cfg(target_os = "linux")]
+pub use fontconfig::FontconfigError;
+mod locale;
+pub use locale::{normalize_locale, system_locale};
 pub mod raster;
 #[cfg(any(target_vendor = "apple", windows))]
 #[path = "segment_icu.rs"]
@@ -23,7 +29,49 @@ pub mod segment;
 pub mod testing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ID(u32);
+pub struct ID(FaceKey);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+enum FaceKey {
+    Registered(u32),
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    Browser {
+        family: Generic,
+        page: u16,
+        revision: u32,
+    },
+}
+
+impl ID {
+    fn registered(index: u32) -> Self {
+        Self(FaceKey::Registered(index))
+    }
+
+    fn record(self) -> Option<usize> {
+        match self.0 {
+            FaceKey::Registered(index) => Some(index as usize),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            FaceKey::Browser { .. } => None,
+        }
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn browser(family: Generic, page: u16, revision: u32) -> Self {
+        Self(FaceKey::Browser {
+            family,
+            page,
+            revision,
+        })
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn browser_face(self) -> Option<(Generic, u16)> {
+        match self.0 {
+            FaceKey::Registered(_) => None,
+            FaceKey::Browser { family, page, .. } => Some((family, page)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Style {
@@ -35,7 +83,7 @@ pub enum Style {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Weight(pub u16);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Generic {
     SansSerif,
     Serif,
@@ -105,6 +153,7 @@ pub struct FaceInfo {
     pub index: u32,
     pub families: Vec<String>,
     pub post_script_name: String,
+    pub has_color: bool,
     pub style: Style,
     pub weight: Weight,
     pub stretch: Stretch,
@@ -163,12 +212,32 @@ struct Record {
     data: RecordData,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum FontPreloadError {
+    #[error("the system font discovery worker could not start: {0}")]
+    Discovery(#[source] std::io::Error),
+    #[error("the font prewarm worker could not start: {0}")]
+    Prewarm(#[source] std::io::Error),
+    #[cfg(target_os = "linux")]
+    #[error("fontconfig could not select a fallback: {0}")]
+    Lookup(#[source] FontconfigError),
+    #[error("the fallback face at {path:?} could not be opened: {source}")]
+    Load {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
 pub struct FontDatabase {
+    #[cfg(target_os = "linux")]
+    fontconfig_error: Option<FontconfigError>,
+    #[cfg(windows)]
+    direct_write_error: Option<DirectWriteError>,
     records: Vec<Record>,
     path_records: HashMap<PathBuf, Vec<usize>>,
     fingerprints: HashMap<ID, Option<FaceFingerprint>>,
     configured: Vec<(Generic, Vec<String>)>,
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
     pending: Option<std::thread::JoinHandle<Self>>,
 }
 
@@ -250,6 +319,12 @@ fn family_names(font: &FontRef) -> Vec<String> {
     names
 }
 
+pub fn has_color_tables(font: &FontRef<'_>) -> bool {
+    [b"COLR", b"CBDT", b"sbix", b"SVG "]
+        .iter()
+        .any(|tag| font.data_for_tag(skrifa::Tag::new(tag)).is_some())
+}
+
 fn describe(font: &FontRef, index: u32, source: Source) -> Option<FaceInfo> {
     let families = family_names(font);
     if families.is_empty() {
@@ -262,10 +337,11 @@ fn describe(font: &FontRef, index: u32, source: Source) -> Option<FaceInfo> {
         SkrifaStyle::Oblique(_) => Style::Oblique,
     };
     Some(FaceInfo {
-        id: ID(0),
+        id: ID::registered(0),
         source,
         index,
         families,
+        has_color: has_color_tables(font),
         post_script_name: string_of(font, StringId::POSTSCRIPT_NAME).unwrap_or_default(),
         style,
         weight: Weight(attributes.weight.value().round().clamp(1.0, 1000.0) as u16),
@@ -335,11 +411,14 @@ fn locate<'a>(in_file: &[&'a FaceInfo], face: &discovery::FaceRef) -> Option<&'a
 impl FontDatabase {
     pub fn empty() -> Self {
         Self {
+            #[cfg(target_os = "linux")]
+            fontconfig_error: None,
+            #[cfg(windows)]
+            direct_write_error: None,
             records: Vec::new(),
             path_records: HashMap::new(),
             fingerprints: HashMap::new(),
             configured: Vec::new(),
-            #[cfg(any(target_os = "linux", target_vendor = "apple"))]
             pending: None,
         }
     }
@@ -350,14 +429,61 @@ impl FontDatabase {
         database
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    pub fn prefetch_system(&mut self) {
-        if self.pending.is_none() && self.records.is_empty() {
-            self.pending = std::thread::Builder::new()
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub fn prefetch_system(&mut self) -> Result<(), FontPreloadError> {
+        if self.pending.is_none() {
+            let worker = std::thread::Builder::new()
                 .name("aqua-fonts".into())
                 .spawn(Self::system)
-                .ok();
+                .map_err(FontPreloadError::Discovery)?;
+            self.pending = Some(worker);
         }
+        Ok(())
+    }
+
+    pub fn take_prefetch(&mut self) -> Option<std::thread::JoinHandle<Self>> {
+        self.pending.take()
+    }
+
+    pub fn prefetch_ready(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+    }
+
+    pub fn merge_system(&mut self, discovered: Self) {
+        if self.records.is_empty() {
+            self.records = discovered.records;
+            self.path_records = discovered.path_records;
+        } else {
+            let existing = self.records.len();
+            for record in discovered.records {
+                if let Source::File(path) = &record.info.source
+                    && self
+                        .path_records
+                        .get(path)
+                        .and_then(|faces| faces.first())
+                        .is_some_and(|first| *first < existing)
+                {
+                    continue;
+                }
+                self.push_record(record);
+            }
+        }
+        self.configured = discovered.configured;
+        #[cfg(target_os = "linux")]
+        if let Some(error) = discovered.fontconfig_error {
+            self.fontconfig_error = Some(error);
+        }
+        #[cfg(windows)]
+        if let Some(error) = discovered.direct_write_error {
+            self.direct_write_error = Some(error);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_fontconfig_error(&mut self) -> Option<FontconfigError> {
+        self.fontconfig_error.take()
     }
 
     #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
@@ -365,9 +491,21 @@ impl FontDatabase {
         #[cfg(target_vendor = "apple")]
         let paths = coretext::family_files(family);
         #[cfg(target_os = "linux")]
-        let paths = fontconfig::family_files(family);
+        let paths = match fontconfig::family_files(family) {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.fontconfig_error = Some(error);
+                return false;
+            }
+        };
         #[cfg(windows)]
-        let paths = dwrite::family_files(family);
+        let paths = match dwrite::family_files(family) {
+            Ok(files) => files,
+            Err(error) => {
+                self.direct_write_error = Some(error);
+                return false;
+            }
+        };
         let mut loaded = false;
         for path in paths {
             if !self.path_records.contains_key(&path) && self.load_file(&path).is_ok() {
@@ -380,60 +518,134 @@ impl FontDatabase {
     #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
     pub fn load_platform_generic(&mut self, generic: Generic) -> bool {
         #[cfg(windows)]
-        {
-            let mut loaded = false;
-            for name in dwrite::generic_lead_families(generic) {
-                if self.load_platform_family(name) {
-                    loaded = true;
-                    break;
-                }
+        let faces = match dwrite::generic_lead_faces(generic, &system_locale()) {
+            Ok(faces) => faces,
+            Err(error) => {
+                self.direct_write_error = Some(error);
+                return false;
             }
-            return loaded;
+        };
+        #[cfg(target_vendor = "apple")]
+        let faces = coretext::generic_lead_faces(generic);
+        #[cfg(target_os = "linux")]
+        let faces = match fontconfig::generic_lead_faces(generic) {
+            Ok(faces) => faces,
+            Err(error) => {
+                self.fontconfig_error = Some(error);
+                return false;
+            }
+        };
+        let mut loaded = false;
+        for face in &faces {
+            let path = face.path();
+            if !self.path_records.contains_key(path) && self.load_file(path).is_ok() {
+                loaded = true;
+            }
         }
-        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-        {
-            #[cfg(target_vendor = "apple")]
-            let faces = coretext::generic_lead_faces(generic);
-            #[cfg(target_os = "linux")]
-            let faces = fontconfig::generic_lead_faces(generic);
-            let mut loaded = false;
-            for face in &faces {
-                let path = face.path();
-                if !self.path_records.contains_key(path) && self.load_file(path).is_ok() {
-                    loaded = true;
-                }
-            }
-            let families = self.families_of(&faces);
-            if !families.is_empty() {
-                if let Some((_, existing)) = self
-                    .configured
-                    .iter_mut()
-                    .find(|(kind, _)| *kind == generic)
-                {
-                    for name in families {
-                        if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
-                            existing.push(name);
-                        }
+        let families = self.families_of(&faces);
+        #[cfg(not(windows))]
+        if let Some(primary) = families.first() {
+            self.load_platform_family(primary);
+        }
+        if !families.is_empty() {
+            if let Some((_, existing)) = self
+                .configured
+                .iter_mut()
+                .find(|(kind, _)| *kind == generic)
+            {
+                for name in families {
+                    if !existing.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
+                        existing.push(name);
                     }
-                } else {
-                    self.configured.push((generic, families));
                 }
-                return true;
+            } else {
+                self.configured.push((generic, families));
             }
-            loaded
+            return true;
+        }
+        loaded
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub fn load_platform_character(
+        &mut self,
+        generic: Generic,
+        character: char,
+    ) -> Result<Option<ID>, FontPreloadError> {
+        #[cfg(target_vendor = "apple")]
+        let face = coretext::face_for(generic, character);
+        #[cfg(target_os = "linux")]
+        let face = fontconfig::face_for(generic, character).map_err(FontPreloadError::Lookup)?;
+        let Some(face) = face else {
+            return Ok(None);
+        };
+        self.load_reference(&face)
+            .map_err(|source| FontPreloadError::Load {
+                path: face.path().to_owned(),
+                source,
+            })
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
+    fn load_reference(&mut self, face: &discovery::FaceRef) -> std::io::Result<Option<ID>> {
+        let path = face.path();
+        if !self.path_records.contains_key(path) {
+            self.load_file(path)?;
+        }
+        let faces: Vec<_> = self
+            .path_records
+            .get(path)
+            .expect("invariant: loading a file registers its faces")
+            .iter()
+            .map(|&index| &self.records[index].info)
+            .collect();
+        Ok(locate(&faces, face).map(|info| info.id))
+    }
+
+    #[cfg(windows)]
+    pub fn take_direct_write_error(&mut self) -> Option<DirectWriteError> {
+        self.direct_write_error.take()
+    }
+
+    #[cfg(windows)]
+    pub fn map_characters(&mut self, text: &str, locale: &str, query: Query<'_>) -> Option<ID> {
+        let face = match dwrite::map_characters(text, locale, query) {
+            Ok(Some(face)) => face,
+            Ok(None) => return None,
+            Err(error) => {
+                self.direct_write_error = Some(error);
+                return None;
+            }
+        };
+        match self.load_reference(&face) {
+            Ok(id) => id,
+            Err(source) => {
+                self.direct_write_error = Some(DirectWriteError::Load {
+                    path: face.path().to_owned(),
+                    source,
+                });
+                None
+            }
         }
     }
 
     pub fn load_system(&mut self) {
-        #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-        if let Some(worker) = self.pending.take()
-            && self.records.is_empty()
-            && let Ok(database) = worker.join()
-        {
-            *self = database;
+        if let Some(worker) = self.take_prefetch() {
+            let discovered = worker
+                .join()
+                .expect("invariant: font discovery finishes without panicking");
+            self.merge_system(discovered);
             return;
         }
         let found = discovery::discover();
+        #[cfg(target_os = "linux")]
+        if let Some(error) = found.fontconfig_error {
+            self.fontconfig_error = Some(error);
+        }
+        #[cfg(windows)]
+        if let Some(error) = found.direct_write_error {
+            self.direct_write_error = Some(error);
+        }
         for path in &found.files {
             let _ = self.load_file(path);
         }
@@ -476,6 +688,18 @@ impl FontDatabase {
             .map_or(&[], |(_, names)| names.as_slice())
     }
 
+    fn push_record(&mut self, mut record: Record) {
+        let index = self.records.len();
+        record.info.id = ID::registered(index as u32);
+        if let Source::File(path) = &record.info.source {
+            self.path_records
+                .entry(path.clone())
+                .or_default()
+                .push(index);
+        }
+        self.records.push(record);
+    }
+
     fn insert_bytes(
         &mut self,
         bytes: &[u8],
@@ -496,16 +720,8 @@ impl FontDatabase {
                 .collect(),
             Err(_) => Vec::new(),
         };
-        for (_, mut info) in faces {
-            let record_index = self.records.len();
-            info.id = ID(record_index as u32);
-            if let Source::File(path) = &info.source {
-                self.path_records
-                    .entry(path.clone())
-                    .or_default()
-                    .push(record_index);
-            }
-            self.records.push(Record {
+        for (_, info) in faces {
+            self.push_record(Record {
                 info,
                 data: make_data(),
             });
@@ -562,7 +778,7 @@ impl FontDatabase {
     }
 
     pub fn face(&self, id: ID) -> Option<&FaceInfo> {
-        self.records.get(id.0 as usize).map(|record| &record.info)
+        self.records.get(id.record()?).map(|record| &record.info)
     }
 
     pub fn query(&self, query: &Query) -> Option<ID> {
@@ -619,8 +835,9 @@ impl FontDatabase {
     }
 
     pub fn face_bytes(&mut self, id: ID) -> Option<FaceBytes> {
-        let index = self.records.get(id.0 as usize)?.info.index;
-        let data = match &self.records[id.0 as usize].data {
+        let record = id.record()?;
+        let index = self.records.get(record)?.info.index;
+        let data = match &self.records[record].data {
             RecordData::Loaded(data) => Arc::clone(data),
             #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
             RecordData::LazyFile(path) => {
@@ -635,7 +852,7 @@ impl FontDatabase {
                         }
                     }
                 } else {
-                    self.records[id.0 as usize].data = RecordData::Loaded(Arc::clone(&shared));
+                    self.records[record].data = RecordData::Loaded(Arc::clone(&shared));
                 }
                 shared
             }
@@ -713,18 +930,16 @@ mod tests {
             Some(&[2usize][..])
         );
 
-        let face0 = db.face_bytes(ID(0)).expect("face 0 bytes");
+        let face0 = db.face_bytes(ID::registered(0)).expect("face 0 bytes");
         assert_eq!(face0.index(), 0);
 
-        // Both faces from the collection share the exact same Arc mapping,
-        // while the unrelated file record remains lazily unloaded.
         match (&db.records[0].data, &db.records[1].data) {
             (RecordData::Loaded(a), RecordData::Loaded(b)) => assert!(Arc::ptr_eq(a, b)),
             _ => panic!("expected both collection faces to be loaded"),
         }
         assert!(matches!(db.records[2].data, RecordData::LazyFile(_)));
 
-        let face1 = db.face_bytes(ID(1)).expect("face 1 bytes");
+        let face1 = db.face_bytes(ID::registered(1)).expect("face 1 bytes");
         assert_eq!(face1.index(), 1);
         assert_eq!(face0.bytes().as_ptr(), face1.bytes().as_ptr());
 

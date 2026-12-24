@@ -6,7 +6,8 @@ use aqua_motion::{
     TrackSet,
 };
 use aqua_protocol::{
-    Feedback, FrameId, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake, SceneDiff,
+    Feedback, FrameId, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake,
+    SceneDiff, WakeCause,
 };
 use aqua_scene::Scene;
 
@@ -182,9 +183,16 @@ impl RenderSide {
 
     #[must_use]
     pub fn wake(&self) -> RenderWake {
-        match self.tracks.is_idle() {
-            true => RenderWake::Idle,
-            false => RenderWake::NextFrame,
+        match self.tracks.first_active() {
+            None => RenderWake::Idle,
+            Some(track) => RenderWake::NextFrame(WakeCause::Track {
+                track,
+                node: self
+                    .bindings
+                    .get(&track)
+                    .and_then(|bound| bound.first())
+                    .map(|(binding, _)| binding.node),
+            }),
         }
     }
 

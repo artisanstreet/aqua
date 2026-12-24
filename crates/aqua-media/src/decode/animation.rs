@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use image::{AnimationDecoder, ImageDecoder};
 
+use super::color::{ColorSpace, Conversion};
 use super::{DecodedImage, MediaError, MAX_IMAGE_DIM};
 
+mod repeat;
 pub mod stored;
 pub mod stream;
 
@@ -158,27 +160,48 @@ pub fn is_animated(bytes: &[u8]) -> bool {
             }
             false
         }
-        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         Some(super::StillFormat::Avif) => super::still::brands(bytes).any(|brand| brand == b"avis"),
         _ => false,
     }
 }
 
-fn image_frames<'a>(decoder: impl AnimationDecoder<'a>) -> (AnimationLoops, FrameStream<'a>) {
-    let loops = match decoder.loop_count() {
+fn managed(
+    conversion: &Conversion,
+    image: image::DynamicImage,
+) -> Result<DecodedImage, MediaError> {
+    let image = conversion.apply(image)?.into_rgba8();
+    Ok(
+        DecodedImage::from_rgba(image.width(), image.height(), image.into_raw())?
+            .in_space(conversion.space()),
+    )
+}
+
+fn declared_loops<'a>(decoder: &impl AnimationDecoder<'a>) -> AnimationLoops {
+    match decoder.loop_count() {
         image::metadata::LoopCount::Infinite => AnimationLoops::Infinite,
         image::metadata::LoopCount::Finite(count) => AnimationLoops::Count(count),
-    };
-    let frames = decoder.into_frames().map(|frame| {
+    }
+}
+
+fn image_frames<'a>(
+    decoder: impl AnimationDecoder<'a>,
+    loops: AnimationLoops,
+    conversion: Conversion,
+) -> (AnimationLoops, FrameStream<'a>) {
+    let frames = decoder.into_frames().map(move |frame| {
         let frame = frame.map_err(decode_error)?;
         let delay = Duration::from(frame.delay());
-        let buffer = frame.into_buffer();
+        let image = image::DynamicImage::ImageRgba8(frame.into_buffer());
         Ok(AnimationFrame {
-            image: DecodedImage::from_rgba(buffer.width(), buffer.height(), buffer.into_raw())?,
+            image: managed(&conversion, image)?,
             delay,
         })
     });
     (loops, Box::new(frames))
+}
+
+fn embedded(decoder: &mut impl ImageDecoder) -> Result<Conversion, MediaError> {
+    super::still::embedded_color(decoder).map(|color| Conversion::new(&color, ColorSpace::Srgb))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,7 +212,7 @@ pub enum AnimationFormat {
 }
 
 pub fn reader_frames<'a>(
-    reader: impl BufRead + Seek + 'a,
+    mut reader: impl BufRead + Seek + 'a,
     format: AnimationFormat,
     max_bytes: u64,
 ) -> Result<(AnimationLoops, FrameStream<'a>), MediaError> {
@@ -199,23 +222,43 @@ pub fn reader_frames<'a>(
     limits.max_alloc = Some(max_bytes);
     let frames = match format {
         AnimationFormat::Gif => {
+            let loops = repeat::gif_loops(&mut reader)?;
             let mut decoder = image::codecs::gif::GifDecoder::new(reader).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
-            image_frames(decoder)
+            let conversion = embedded(&mut decoder)?;
+            image_frames(decoder, loops, conversion)
         }
         AnimationFormat::WebP => {
             let mut decoder =
                 image::codecs::webp::WebPDecoder::new(reader).map_err(decode_error)?;
             decoder.set_limits(limits).map_err(decode_error)?;
-            image_frames(decoder)
+            let conversion = embedded(&mut decoder)?;
+            let loops = declared_loops(&decoder);
+            image_frames(decoder, loops, conversion)
         }
         AnimationFormat::Png => {
-            let decoder = image::codecs::png::PngDecoder::with_limits(reader, limits)
+            let mut decoder = image::codecs::png::PngDecoder::with_limits(reader, limits)
                 .map_err(decode_error)?;
-            image_frames(decoder.apng().map_err(decode_error)?)
+            let conversion = embedded(&mut decoder)?;
+            let decoder = decoder.apng().map_err(decode_error)?;
+            let loops = declared_loops(&decoder);
+            image_frames(decoder, loops, conversion)
         }
     };
     Ok(frames)
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+fn avif_loops(plays: aqua_avif::Loops) -> AnimationLoops {
+    match plays {
+        aqua_avif::Loops::Forever => AnimationLoops::Infinite,
+        aqua_avif::Loops::Times(times) => match u32::try_from(times.get()) {
+            Ok(times) => AnimationLoops::Count(
+                NonZeroU32::new(times).expect("invariant: a non-zero play count stays non-zero"),
+            ),
+            Err(_) => AnimationLoops::Infinite,
+        },
+    }
 }
 
 pub fn frame_stream<'a>(
@@ -237,15 +280,22 @@ pub fn frame_stream<'a>(
             }
             let error = |error: aqua_avif::AvifError| MediaError::Decode(error.to_string());
             let samples = bytes.as_ref().len();
-            let sequence = aqua_avif::sequence(bytes, max_pixels, samples).map_err(error)?;
+            let (plays, sequence) =
+                aqua_avif::sequence(bytes, max_pixels, samples).map_err(error)?;
+            let mut conversion = None;
             let frames: FrameStream<'_> = Box::new(sequence.map(move |sample| {
-                let (image, delay) = sample.map_err(error)?;
+                let (decoded, delay) = sample.map_err(error)?;
+                let conversion = conversion.get_or_insert_with(|| {
+                    Conversion::new(&super::still::avif_color(&decoded.color), ColorSpace::Srgb)
+                });
+                let image =
+                    super::still::avif_image(decoded.width, decoded.height, decoded.samples)?;
                 Ok(AnimationFrame {
-                    image: DecodedImage::from_rgba(image.width, image.height, image.pixels)?,
+                    image: managed(conversion, image)?,
                     delay,
                 })
             }));
-            return Ok((AnimationLoops::Infinite, frames));
+            return Ok((avif_loops(plays), frames));
         }
         _ => return Err(MediaError::UnsupportedFormat),
     };
@@ -262,7 +312,7 @@ fn preview_frames<Frame>(
     let mut ends = Vec::new();
     let mut expanded = 0u64;
     let mut elapsed = Duration::ZERO;
-    let (_, source) = frame_stream(bytes, max_bytes.min(64 * 1024 * 1024))?;
+    let (loops, source) = frame_stream(bytes, max_bytes.min(64 * 1024 * 1024))?;
     for frame in source {
         if frames.len() >= MAX_PREVIEW_FRAMES {
             return Err(MediaError::OverBudget);
@@ -286,7 +336,7 @@ fn preview_frames<Frame>(
     Ok(DecodedAnimation {
         frames,
         ends,
-        loops: AnimationLoops::Infinite,
+        loops,
     })
 }
 

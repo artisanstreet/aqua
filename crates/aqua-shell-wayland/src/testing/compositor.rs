@@ -2,6 +2,7 @@ use super::ipc::{self, IpcError};
 use super::HarnessError;
 use crate::state::{self, Endpoint};
 use aqua_shell::ShellError;
+use rustix::process::{kill_process, Pid, Signal};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -32,6 +33,18 @@ pub struct Compositor {
     display: PathBuf,
     ipc: PathBuf,
     hidden_globals: Vec<String>,
+}
+
+pub struct Held<'a> {
+    compositor: &'a Compositor,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.compositor
+            .signal(Signal::CONT)
+            .expect("the held compositor resumes");
+    }
 }
 
 fn binary() -> String {
@@ -201,6 +214,15 @@ impl Compositor {
         }
     }
 
+    fn signal(&self, signal: Signal) -> std::io::Result<()> {
+        Ok(kill_process(Pid::from_child(&self.child), signal)?)
+    }
+
+    pub fn hold(&self) -> std::io::Result<Held<'_>> {
+        self.signal(Signal::STOP)?;
+        Ok(Held { compositor: self })
+    }
+
     pub fn display(&self) -> &Path {
         &self.display
     }
@@ -210,10 +232,11 @@ impl Compositor {
     }
 
     pub fn attach(&self) -> Result<(), ShellError> {
-        state::connect(Endpoint::Socket {
-            path: self.display.clone(),
-            hidden: self.hidden_globals.clone(),
-        })
+        Self::attach_to(self.display.clone(), self.hidden_globals.clone())
+    }
+
+    pub fn attach_to(path: PathBuf, hidden: Vec<String>) -> Result<(), ShellError> {
+        state::connect(Endpoint::Socket { path, hidden })
     }
 
     pub fn command(&self, command: &str) -> Result<serde_json::Value, IpcError> {

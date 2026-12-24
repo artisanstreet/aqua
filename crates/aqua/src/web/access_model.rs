@@ -4,20 +4,135 @@ use aqua_a11y::{
     dom_tag_with_options, project_dom_node_with_options, DomElementSpec, DomProjectionOptions,
 };
 use aqua_core::{
-    Key, LiveRegion, Modifiers, NamedKey, NodeId, NumericRangeSemantics, Role, SemanticNode,
+    Key, LiveRegion, Modifiers, NamedKey, NodeId, NumericRangeSemantics, Rect, Role, SemanticNode,
 };
 use aqua_protocol::{A11yAction, A11yActionData, A11yNode, A11yScroll, AccessTreeUpdate};
 
-pub(crate) const fn tag_for_role(role: &Role) -> &'static str {
-    dom_tag_with_options(role, DomProjectionOptions::web_mirror(true))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextLines {
+    Single,
+    Multiple,
 }
 
-pub(crate) fn project_web_node(node: &A11yNode, in_modal_domain: bool) -> DomElementSpec {
-    project_dom_node_with_options(node, DomProjectionOptions::web_mirror(in_modal_domain))
+const fn projection(in_modal_domain: bool, lines: TextLines) -> DomProjectionOptions {
+    DomProjectionOptions::web_mirror(in_modal_domain)
+        .with_multiline_text(matches!(lines, TextLines::Multiple))
+}
+
+pub(crate) const fn tag_for_role(role: &Role, lines: TextLines) -> &'static str {
+    dom_tag_with_options(role, projection(true, lines))
+}
+
+pub(crate) fn project_web_node(
+    node: &A11yNode,
+    in_modal_domain: bool,
+    lines: TextLines,
+) -> DomElementSpec {
+    project_dom_node_with_options(node, projection(in_modal_domain, lines))
 }
 
 pub(crate) fn is_void_tag(tag: &str) -> bool {
-    tag.eq_ignore_ascii_case("input")
+    matches!(tag, "input" | "textarea")
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Origin {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Area {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
+}
+
+const SUBPIXELS: f32 = 64.0;
+
+fn snapped(value: f32) -> f32 {
+    (value * SUBPIXELS).round() / SUBPIXELS
+}
+
+impl Area {
+    pub(crate) fn within(bounds: Rect, origin: Origin) -> Self {
+        Self {
+            x: snapped(bounds.x - origin.x),
+            y: snapped(bounds.y - origin.y),
+            w: snapped(bounds.w.max(0.0)),
+            h: snapped(bounds.h.max(0.0)),
+        }
+    }
+}
+
+pub(crate) fn child_origin(node: &A11yNode, inherited: Origin) -> Origin {
+    let corner = node.bounds.map_or(inherited, |bounds| Origin {
+        x: bounds.x,
+        y: bounds.y,
+    });
+    match node.semantic.scroll {
+        Some(_) => Origin {
+            x: corner.x - node.scroll.x,
+            y: corner.y - node.scroll.y,
+        },
+        None => corner,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum InlineContent {
+    Spacer {
+        width: f64,
+        height: f64,
+    },
+    Run {
+        text: String,
+        area: Area,
+    },
+    Link {
+        tag: &'static str,
+        attributes: Vec<(&'static str, String)>,
+        area: Area,
+        reachable: bool,
+    },
+}
+
+pub(crate) fn inline_content(
+    node: &A11yNode,
+    spec: &DomElementSpec,
+    inherited: Origin,
+    in_modal_domain: bool,
+    density: (f64, f64),
+) -> Vec<InlineContent> {
+    let origin = child_origin(node, inherited);
+    let extent = |bounds: f32, max: f64, density: f64| {
+        f64::from(snapped(bounds.max(0.0))) + max.max(0.0) * density
+    };
+    let spacer = node.semantic.scroll.map(|scroll| {
+        let (width, height) = node
+            .bounds
+            .map_or((0.0, 0.0), |bounds| (bounds.w, bounds.h));
+        InlineContent::Spacer {
+            width: extent(width, scroll.x_max, density.0),
+            height: extent(height, scroll.y_max, density.1),
+        }
+    });
+    let runs = node
+        .text
+        .iter()
+        .flat_map(|text| text.runs.iter())
+        .map(|run| InlineContent::Run {
+            text: run.content.text.clone(),
+            area: Area::within(run.bounds, origin),
+        });
+    let links = spec.links.iter().map(|link| InlineContent::Link {
+        tag: link.tag,
+        attributes: link.attributes.clone(),
+        area: Area::within(link.bounds, origin),
+        reachable: in_modal_domain && !node.semantic.disabled,
+    });
+    spacer.into_iter().chain(runs).chain(links).collect()
 }
 
 pub(crate) const fn is_interactive_role(role: &Role) -> bool {
@@ -28,6 +143,7 @@ pub(crate) const fn is_interactive_role(role: &Role) -> bool {
             | Role::Switch
             | Role::RadioButton
             | Role::TextField
+            | Role::TextArea
             | Role::PasswordField
             | Role::ComboBox
             | Role::Option
@@ -43,11 +159,6 @@ pub(crate) fn is_interactive_node(semantic: &SemanticNode) -> bool {
     semantic.focusable || is_interactive_role(&semantic.role) || semantic.scroll.is_some()
 }
 
-/// Detects whether an `AccessTreeUpdate` has an active modal scope and returns
-/// `(has_active_modal, outside_modal_ancestors)`.
-///
-/// `UiTree::emit_semantics` already gates out siblings outside the modal scope,
-/// leaving only the modal node's strict ancestor chain outside the modal domain.
 pub(crate) fn compute_modal_domain(update: &AccessTreeUpdate) -> (bool, HashSet<NodeId>) {
     let Some(modal_id) = update
         .nodes
@@ -91,21 +202,6 @@ impl LiveAnnouncementTracker {
     pub(crate) fn begin_frame(&mut self) {
         self.pending_polite.clear();
         self.pending_assertive.clear();
-    }
-
-    pub(crate) fn has_pending_announcement(
-        &self,
-        id: NodeId,
-        politeness: LiveRegion,
-        message: &str,
-    ) -> bool {
-        !message.is_empty()
-            && self
-                .last_announced
-                .get(&id)
-                .is_none_or(|(prev_politeness, prev_msg)| {
-                    *prev_politeness != politeness || prev_msg != message
-                })
     }
 
     pub(crate) fn observe(&mut self, id: NodeId, politeness: LiveRegion, message: String) {
@@ -174,25 +270,6 @@ pub(crate) fn classify_numeric_action(
     Some((A11yAction::SetValue, A11yActionData::Numeric(next)))
 }
 
-pub(crate) fn classify_text_input_action(
-    input_type: Option<&str>,
-    data: Option<&str>,
-    value: &str,
-) -> (A11yAction, A11yActionData) {
-    if input_type == Some("insertReplacementText") {
-        let replacement = data.unwrap_or(value).to_owned();
-        (
-            A11yAction::ReplaceSelectedText,
-            A11yActionData::Value(replacement),
-        )
-    } else {
-        (
-            A11yAction::SetValue,
-            A11yActionData::Value(value.to_owned()),
-        )
-    }
-}
-
 pub(crate) fn classify_scroll_key(key: &Key, modifiers: Modifiers) -> Option<A11yScroll> {
     if modifiers.contains(Modifiers::CONTROL)
         || modifiers.contains(Modifiers::ALT)
@@ -219,7 +296,7 @@ pub(crate) fn classify_scroll_key(key: &Key, modifiers: Modifiers) -> Option<A11
 mod tests {
     use super::*;
     use aqua_core::{Point, RawId, Rect};
-    use aqua_protocol::{A11yText, A11yTextRun};
+    use aqua_protocol::{A11yRunContent, A11yText, A11yTextRun};
 
     fn id(index: u32) -> NodeId {
         NodeId::from_raw(RawId {
@@ -242,52 +319,70 @@ mod tests {
         let char_lengths: Vec<u8> = text.chars().map(|ch| ch.len_utf8() as u8).collect();
         let count = char_lengths.len();
         A11yTextRun {
-            text: text.to_owned(),
-            byte_start: 0,
             bounds: Rect {
                 x: 0.0,
                 y: 0.0,
                 w: 80.0,
                 h: 20.0,
             },
-            character_lengths: char_lengths,
-            word_starts: vec![0],
-            character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
-            character_widths: vec![8.0; count],
-            rtl: false,
+            content: A11yRunContent {
+                text: text.to_owned(),
+                byte_start: 0,
+                character_lengths: char_lengths,
+                word_starts: vec![0],
+                character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
+                character_widths: vec![8.0; count],
+                rtl: false,
+            }
+            .into(),
         }
     }
 
     #[test]
     fn native_tags_map_interactive_roles() {
-        assert_eq!(tag_for_role(&Role::Button), "button");
-        assert_eq!(tag_for_role(&Role::TextField), "input");
-        assert_eq!(tag_for_role(&Role::PasswordField), "input");
-        assert_eq!(tag_for_role(&Role::Slider), "input");
-        assert_eq!(tag_for_role(&Role::Checkbox), "input");
-        assert_eq!(tag_for_role(&Role::RadioButton), "input");
-        assert_eq!(tag_for_role(&Role::Link), "a");
-        assert_eq!(tag_for_role(&Role::ComboBox), "button");
+        assert_eq!(tag_for_role(&Role::Button, TextLines::Single), "button");
+        assert_eq!(tag_for_role(&Role::TextField, TextLines::Single), "input");
+        assert_eq!(
+            tag_for_role(&Role::PasswordField, TextLines::Single),
+            "input"
+        );
+        assert_eq!(tag_for_role(&Role::Slider, TextLines::Single), "input");
+        assert_eq!(tag_for_role(&Role::Checkbox, TextLines::Single), "input");
+        assert_eq!(tag_for_role(&Role::RadioButton, TextLines::Single), "input");
+        assert_eq!(tag_for_role(&Role::Link, TextLines::Single), "a");
+        assert_eq!(tag_for_role(&Role::ComboBox, TextLines::Single), "button");
         assert!(is_void_tag("input"));
         assert!(!is_void_tag("button"));
 
-        let spec_text =
-            project_web_node(&make_node(SemanticNode::new(id(1), Role::TextField)), true);
+        let spec_text = project_web_node(
+            &make_node(SemanticNode::new(id(1), Role::TextField)),
+            true,
+            TextLines::Single,
+        );
         assert_eq!(spec_text.attribute("type"), Some("text"));
         let spec_pw = project_web_node(
             &make_node(SemanticNode::new(id(2), Role::PasswordField)),
             true,
+            TextLines::Single,
         );
         assert_eq!(spec_pw.attribute("type"), Some("password"));
         assert_eq!(spec_pw.attribute("readonly"), None);
-        let spec_slider =
-            project_web_node(&make_node(SemanticNode::new(id(3), Role::Slider)), true);
+        let spec_slider = project_web_node(
+            &make_node(SemanticNode::new(id(3), Role::Slider)),
+            true,
+            TextLines::Single,
+        );
         assert_eq!(spec_slider.attribute("type"), Some("range"));
-        let spec_cb = project_web_node(&make_node(SemanticNode::new(id(4), Role::Checkbox)), true);
+        let spec_cb = project_web_node(
+            &make_node(SemanticNode::new(id(4), Role::Checkbox)),
+            true,
+            TextLines::Single,
+        );
         assert_eq!(spec_cb.attribute("type"), Some("checkbox"));
         let spec_radio = project_web_node(
             &make_node(SemanticNode::new(id(5), Role::RadioButton)),
             true,
+            TextLines::Single,
         );
         assert_eq!(spec_radio.attribute("type"), Some("radio"));
 
@@ -305,28 +400,31 @@ mod tests {
         button.focusable = true;
 
         assert_eq!(
-            project_web_node(&make_node(button.clone()), true).attribute("tabindex"),
+            project_web_node(&make_node(button.clone()), true, TextLines::Single)
+                .attribute("tabindex"),
             Some("0")
         );
         assert_eq!(
-            project_web_node(&make_node(button.clone()), false).attribute("tabindex"),
+            project_web_node(&make_node(button.clone()), false, TextLines::Single)
+                .attribute("tabindex"),
             Some("-1")
         );
 
         button.disabled = true;
         assert_eq!(
-            project_web_node(&make_node(button), true).attribute("tabindex"),
+            project_web_node(&make_node(button), true, TextLines::Single).attribute("tabindex"),
             Some("-1")
         );
 
         let mut tab = SemanticNode::new(id(2), Role::Tab);
         tab.focusable = true;
         assert_eq!(
-            project_web_node(&make_node(tab.clone()), true).attribute("tabindex"),
+            project_web_node(&make_node(tab.clone()), true, TextLines::Single)
+                .attribute("tabindex"),
             Some("0")
         );
         assert_eq!(
-            project_web_node(&make_node(tab), false).attribute("tabindex"),
+            project_web_node(&make_node(tab), false, TextLines::Single).attribute("tabindex"),
             None
         );
     }
@@ -379,7 +477,7 @@ mod tests {
             step: 5.0,
         });
 
-        let spec = project_web_node(&make_node(slider.clone()), true);
+        let spec = project_web_node(&make_node(slider.clone()), true, TextLines::Single);
         assert_eq!(spec.tag, "input");
         assert_eq!(spec.attribute("type"), Some("range"));
         assert_eq!(spec.attribute("role"), None);
@@ -392,14 +490,13 @@ mod tests {
         assert_eq!(spec.attribute("tabindex"), Some("0"));
         assert_eq!(spec.input_value.as_deref(), Some("100"));
 
-        // Invalid range is rejected cleanly
         slider.numeric_range = Some(NumericRangeSemantics {
             min: 100.0,
             max: 0.0,
             value: 50.0,
             step: 5.0,
         });
-        let invalid_spec = project_web_node(&make_node(slider.clone()), true);
+        let invalid_spec = project_web_node(&make_node(slider.clone()), true, TextLines::Single);
         assert_eq!(invalid_spec.attribute("aria-valuemin"), None);
         assert_eq!(invalid_spec.attribute("min"), None);
         assert_eq!(invalid_spec.input_value, None);
@@ -428,11 +525,10 @@ mod tests {
     #[test]
     fn unified_web_projection_preserves_headings_switch_radio_decorative_images_and_suppresses_live(
     ) {
-        // Label-only heading emits aria-label; heading with runs omits it
         let mut heading = SemanticNode::new(id(20), Role::Heading(2));
         heading.label = "Overview".to_owned();
         let heading_node = make_node(heading);
-        let label_only = project_web_node(&heading_node, true);
+        let label_only = project_web_node(&heading_node, true, TextLines::Single);
         assert_eq!(label_only.tag, "h2");
         assert_eq!(label_only.attribute("aria-label"), Some("Overview"));
 
@@ -444,14 +540,13 @@ mod tests {
             links: Vec::new(),
         });
         assert_eq!(
-            project_web_node(&heading_with_runs, true).attribute("aria-label"),
+            project_web_node(&heading_with_runs, true, TextLines::Single).attribute("aria-label"),
             None
         );
 
-        // Switch and RadioButton fall back to semantic.selected for aria-checked and input_checked
         let mut switch = SemanticNode::new(id(21), Role::Switch);
         switch.selected = true;
-        let switch_spec = project_web_node(&make_node(switch), true);
+        let switch_spec = project_web_node(&make_node(switch), true, TextLines::Single);
         assert_eq!(switch_spec.tag, "button");
         assert_eq!(switch_spec.attribute("role"), Some("switch"));
         assert_eq!(switch_spec.attribute("aria-checked"), Some("true"));
@@ -459,30 +554,27 @@ mod tests {
 
         let mut radio = SemanticNode::new(id(22), Role::RadioButton);
         radio.selected = true;
-        let radio_spec = project_web_node(&make_node(radio), true);
+        let radio_spec = project_web_node(&make_node(radio), true, TextLines::Single);
         assert_eq!(radio_spec.tag, "input");
         assert_eq!(radio_spec.attribute("type"), Some("radio"));
         assert_eq!(radio_spec.attribute("role"), None);
         assert_eq!(radio_spec.attribute("aria-checked"), Some("true"));
         assert_eq!(radio_spec.input_checked, Some(true));
 
-        // Decorative image is aria-hidden without role="img"
         let decorative = SemanticNode::new(id(23), Role::Image);
-        let decorative_spec = project_web_node(&make_node(decorative), true);
+        let decorative_spec = project_web_node(&make_node(decorative), true, TextLines::Single);
         assert_eq!(decorative_spec.attribute("role"), None);
         assert_eq!(decorative_spec.attribute("aria-hidden"), Some("true"));
 
-        // Labeled image keeps role="img" without aria-hidden
         let mut labeled_img = SemanticNode::new(id(24), Role::Image);
         labeled_img.label = "Diagram".to_owned();
-        let labeled_spec = project_web_node(&make_node(labeled_img), true);
+        let labeled_spec = project_web_node(&make_node(labeled_img), true, TextLines::Single);
         assert_eq!(labeled_spec.attribute("role"), Some("img"));
         assert_eq!(labeled_spec.attribute("aria-hidden"), None);
 
-        // Mirrored nodes suppress aria-live so centralized announcers avoid duplicates
         let mut status = SemanticNode::new(id(25), Role::Text);
         status.live = Some(LiveRegion::Polite);
-        let status_spec = project_web_node(&make_node(status), true);
+        let status_spec = project_web_node(&make_node(status), true, TextLines::Single);
         assert_eq!(status_spec.attribute("aria-live"), None);
         assert!(status_spec
             .attribute_updates()
@@ -496,9 +588,7 @@ mod tests {
         let status_b = id(2);
         let alert_a = id(3);
 
-        // Two polite updates + one assertive update in the same frame all flush without dropping
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
         tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
         tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
         tracker.observe(alert_a, LiveRegion::Assertive, "Disk full".to_owned());
@@ -511,21 +601,17 @@ mod tests {
             }
         );
 
-        // Unchanged messages on the next frame do not re-announce
         tracker.begin_frame();
-        assert!(!tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
         tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
         tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
         tracker.observe(alert_a, LiveRegion::Assertive, "Disk full".to_owned());
         assert_eq!(tracker.flush(), LiveAnnouncementFlush::default());
 
-        // Clearing via empty message allows the same text to re-announce later
         tracker.begin_frame();
         tracker.observe(status_a, LiveRegion::Polite, String::new());
         assert_eq!(tracker.flush(), LiveAnnouncementFlush::default());
 
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Polite, "Saved"));
         tracker.observe(status_a, LiveRegion::Polite, "Saved".to_owned());
         assert_eq!(
             tracker.flush(),
@@ -535,9 +621,7 @@ mod tests {
             }
         );
 
-        // Escalating politeness re-announces on the assertive channel
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_a, LiveRegion::Assertive, "Saved"));
         tracker.observe(status_a, LiveRegion::Assertive, "Saved".to_owned());
         assert_eq!(
             tracker.flush(),
@@ -547,10 +631,8 @@ mod tests {
             }
         );
 
-        // Removing a stale node allows it to re-announce if re-mounted later
         tracker.remove(status_b);
         tracker.begin_frame();
-        assert!(tracker.has_pending_announcement(status_b, LiveRegion::Polite, "3 items synced"));
         tracker.observe(status_b, LiveRegion::Polite, "3 items synced".to_owned());
         assert_eq!(
             tracker.flush(),
@@ -562,22 +644,10 @@ mod tests {
     }
 
     #[test]
-    fn click_text_and_scroll_action_classifications() {
+    fn click_and_scroll_action_classifications() {
         assert_eq!(classify_click_action(None), A11yAction::Press);
         assert_eq!(classify_click_action(Some("false")), A11yAction::Expand);
         assert_eq!(classify_click_action(Some("true")), A11yAction::Collapse);
-
-        assert_eq!(
-            classify_text_input_action(Some("insertReplacementText"), Some("world"), "hello world"),
-            (
-                A11yAction::ReplaceSelectedText,
-                A11yActionData::Value("world".to_owned())
-            )
-        );
-        assert_eq!(
-            classify_text_input_action(Some("insertText"), Some("a"), "a"),
-            (A11yAction::SetValue, A11yActionData::Value("a".to_owned()))
-        );
 
         assert_eq!(
             classify_scroll_key(&Key::Named(NamedKey::PageUp), Modifiers::NONE),

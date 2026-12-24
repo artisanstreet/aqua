@@ -21,7 +21,7 @@ impl Lcg {
 fn column(width: f32) -> LayoutStyle {
     LayoutStyle {
         axis: Axis::Column,
-        width: Length::Px(width),
+        width: aqua_ui::style::Extent::Length(Length::Px(width)),
         ..LayoutStyle::default()
     }
 }
@@ -33,8 +33,8 @@ fn row_spec(rng: &mut Lcg, depth: u32) -> NodeSpec {
         } else {
             Axis::Column
         },
-        padding: aqua_core::Insets::uniform(rng.next(4) as f32),
-        gap: rng.next(3) as f32,
+        padding: aqua_core::Insets::uniform(rng.next(4) as f32).into(),
+        gap: aqua_ui::style::Spacing::Px(rng.next(3) as f32),
         ..LayoutStyle::default()
     };
     let mut node = NodeSpec::new(NodeKind::Box(BoxContent::default()), style);
@@ -70,7 +70,7 @@ fn incremental_commit_matches_a_full_commit_after_random_mutations() {
     let mut scroll = NodeSpec::new(
         NodeKind::Scroll(ScrollContent::default()),
         LayoutStyle {
-            height: Length::Px(250.0),
+            height: aqua_ui::style::Extent::Length(Length::Px(250.0)),
             ..column(380.0)
         },
     );
@@ -86,12 +86,13 @@ fn incremental_commit_matches_a_full_commit_after_random_mutations() {
         match rng.next(5) {
             0 => {
                 let mut style = tree.get(pick).unwrap().style.clone();
-                style.padding = aqua_core::Insets::uniform(rng.next(6) as f32);
+                style.padding = aqua_core::Insets::uniform(rng.next(6) as f32).into();
                 tree.set_style(pick, style);
             }
             1 => {
                 let mut style = tree.get(pick).unwrap().style.clone();
-                style.width = Length::Px(20.0 + rng.next(300) as f32);
+                style.width =
+                    aqua_ui::style::Extent::Length(Length::Px(20.0 + rng.next(300) as f32));
                 tree.set_style(pick, style);
             }
             2 if pick != root => {
@@ -126,8 +127,8 @@ fn a_local_text_change_commits_only_its_neighbourhood() {
     root.children = (0..200)
         .map(|_| {
             let mut row = row_spec(&mut rng, 2);
-            row.style.height = Length::Px(60.0);
-            row.style.width = Length::Px(400.0);
+            row.style.height = aqua_ui::style::Extent::Length(Length::Px(60.0));
+            row.style.width = aqua_ui::style::Extent::Length(Length::Px(400.0));
             row
         })
         .collect();

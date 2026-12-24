@@ -17,7 +17,11 @@ mod cases {
     use aqua_shell_appkit::{ShellEvent, Window};
     use std::time::Duration;
 
-    pub const ALL: [Case; 7] = [
+    pub const ALL: [Case; 8] = [
+        case(
+            "a_captured_keyboard_takes_command_shortcuts_as_physical_keys",
+            captured,
+        ),
         case(
             "command_c_arrives_as_a_logo_shortcut_and_types_nothing",
             command_c,
@@ -52,7 +56,9 @@ mod cases {
     }
 
     fn activate() -> Stage {
-        stage("activate", testing::activate, |cx| cx.focused())
+        stage("activate", testing::activate, |cx| {
+            cx.focused() && testing::is_active()
+        })
     }
 
     fn stroke(code: u16, characters: &'static str, modifiers: Modifiers) -> Keystroke<'static> {
@@ -118,6 +124,43 @@ mod cases {
             }]
         );
         assert_eq!(typed(&log), "", "a shortcut types nothing");
+    }
+
+    fn captured() {
+        if !support::appkit() {
+            return;
+        }
+        let window = focused("captured");
+        let keys = stroke(KEY_C, "c", Modifiers::LOGO);
+        let log = script(
+            LIMIT,
+            vec![
+                activate(),
+                stage(
+                    "command c",
+                    move || {
+                        window.capture_keyboard(aqua_core::KeyboardCapture::Held);
+                        inject::key_down(window, keys);
+                    },
+                    |cx| cx.saw(|event| matches!(event, ShellEvent::HardwareKey(_))),
+                ),
+            ],
+        );
+        let taken: Vec<_> = log
+            .iter()
+            .filter_map(|(_, event, _)| match event {
+                ShellEvent::HardwareKey(key) => Some((key.usage.get(), key.change)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            [
+                (0x06, aqua_core::KeyChange::Down),
+                (0x06, aqua_core::KeyChange::Up)
+            ]
+        );
+        assert_eq!(downs(&log), []);
     }
 
     fn command_c() {
@@ -227,8 +270,8 @@ mod cases {
     }
 
     fn post_stroke(code: u16, modifiers: Modifiers) {
-        post::key(code, true, modifiers);
-        post::key(code, false, modifiers);
+        post::key_to_self(code, true, modifiers);
+        post::key_to_self(code, false, modifiers);
     }
 
     fn dead_key() {
@@ -245,11 +288,13 @@ mod cases {
                 stage(
                     "option e",
                     || {
-                        post::key(KEY_OPTION, true, Modifiers::ALT);
+                        post::key_to_self(KEY_OPTION, true, Modifiers::ALT);
                         post_stroke(KEY_E, Modifiers::ALT);
-                        post::key(KEY_OPTION, false, Modifiers::NONE);
+                        post::key_to_self(KEY_OPTION, false, Modifiers::NONE);
                     },
-                    |cx| cx.elapsed() >= Duration::from_millis(300),
+                    |cx| {
+                        cx.saw(|event| matches!(event, ShellEvent::Input(InputEvent::ModifiersChanged(modifiers)) if modifiers.is_empty()))
+                    },
                 ),
                 stage(
                     "e",
@@ -273,6 +318,8 @@ mod cases {
         if !support::posting() {
             return;
         }
+        let _us = input_source::select(input_source::US)
+            .unwrap_or_else(|error| panic!("the US layout is selectable: {error}"));
         let _window = focused("posted");
         let log = script(
             LIMIT,

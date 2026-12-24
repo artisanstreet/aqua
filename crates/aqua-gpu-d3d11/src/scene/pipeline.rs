@@ -284,6 +284,7 @@ pub struct Pipelines {
     startup_open: bool,
     late: Vec<Kind>,
     hint: Option<BTreeSet<String>>,
+    revision: u64,
 }
 
 impl Pipelines {
@@ -300,6 +301,13 @@ impl Pipelines {
             startup_open: true,
             late: Vec::new(),
             hint: hint.filter(|names| names.iter().all(|name| is_own_label(name))),
+            revision: 0,
+        })
+    }
+
+    fn remembered(&self, kind: Kind, first_frame: bool) -> bool {
+        self.hint.as_ref().is_some_and(|hint| {
+            hint.contains(&first_frame_label(kind)) || (!first_frame && hint.contains(&label(kind)))
         })
     }
 
@@ -360,13 +368,13 @@ impl Pipelines {
         })
     }
 
-    fn insert(&mut self, kind: Kind, program: Program, used: bool) {
+    fn insert(&mut self, kind: Kind, program: Program) {
         self.built.insert(
             kind,
             Built {
                 program,
-                used,
-                first_frame: used && self.startup_open,
+                used: false,
+                first_frame: false,
                 _token: record("shader_program", LedgerKind::Shader, 0),
             },
         );
@@ -380,12 +388,18 @@ impl Pipelines {
                 self.stats.late += 1;
                 self.late.push(kind);
             }
-            self.insert(kind, program, true);
+            self.insert(kind, program);
         }
         let found = self.built.get_mut(&kind).ok_or(Error::NoAdapter)?;
+        let program = found.program.clone();
+        let first_frame = found.first_frame || startup_open;
+        let changed = (found.used, found.first_frame) != (true, first_frame);
         found.used = true;
-        found.first_frame |= startup_open;
-        Ok(found.program.clone())
+        found.first_frame = first_frame;
+        if changed && !self.remembered(kind, first_frame) {
+            self.revision += 1;
+        }
+        Ok(program)
     }
 
     pub fn warm(&mut self) -> Result<(), Error> {
@@ -408,7 +422,7 @@ impl Pipelines {
         for kind in kinds {
             let stages = crate::stages::StageClock::from_env();
             let program = self.build(*kind)?;
-            self.insert(*kind, program, false);
+            self.insert(*kind, program);
             stages.mark(&format!("      shader {kind:?}"));
         }
         self.warmed = true;
@@ -444,7 +458,7 @@ impl Pipelines {
             return Ok(());
         }
         let program = self.build(kind)?;
-        self.insert(kind, program, false);
+        self.insert(kind, program);
         Ok(())
     }
 
@@ -479,6 +493,10 @@ impl Pipelines {
                 false => name,
             })
             .collect()
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn serialize(&self) -> Option<Vec<u8>> {

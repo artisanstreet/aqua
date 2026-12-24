@@ -1,4 +1,5 @@
 use crate::event::{win32, Chrome, ShellError, ShellEvent, WindowKind, WindowOptions};
+use crate::foreground::Activation;
 use crate::handle::NativeHandle;
 use crate::looping::Waker;
 use crate::material::{self, MaterialOutcome};
@@ -90,7 +91,7 @@ fn refresh_of(monitor: HMONITOR, device: &[u16; 32]) -> Option<std::time::Durati
 fn style_for(options: &WindowOptions) -> WINDOW_STYLE {
     let mut style = match options.kind {
         WindowKind::Normal => WS_OVERLAPPEDWINDOW,
-        WindowKind::Panel => WS_POPUP,
+        WindowKind::Panel | WindowKind::Popup => WS_POPUP,
     };
     if options.kind == WindowKind::Normal {
         if !options.resizable {
@@ -108,7 +109,7 @@ fn style_for(options: &WindowOptions) -> WINDOW_STYLE {
 
 fn ex_style_for(options: &WindowOptions) -> WINDOW_EX_STYLE {
     let panel = match options.kind {
-        WindowKind::Panel => WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        WindowKind::Panel | WindowKind::Popup => WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
         WindowKind::Normal => WINDOW_EX_STYLE(0),
     };
     let topmost = if options.topmost {
@@ -130,12 +131,21 @@ fn outer_size(
     ex: WINDOW_EX_STYLE,
     dpi: u32,
 ) -> Result<(i32, i32), ShellError> {
+    let (mut width, mut height) = options.logical_size;
+    if let Some((max_width, max_height)) = options.max_logical_size {
+        width = width.min(max_width);
+        height = height.min(max_height);
+    }
+    if let Some((min_width, min_height)) = options.min_logical_size {
+        width = width.max(min_width);
+        height = height.max(min_height);
+    }
     let scale = f64::from(dpi) / 96.0;
     let mut rect = RECT {
         left: 0,
         top: 0,
-        right: (options.logical_size.0 * scale).round() as i32,
-        bottom: (options.logical_size.1 * scale).round() as i32,
+        right: (width * scale).round() as i32,
+        bottom: (height * scale).round() as i32,
     };
     if options.kind == WindowKind::Normal && options.chrome == Chrome::Native {
         unsafe { AdjustWindowRectExForDpi(&mut rect, style, false, ex, dpi) }
@@ -174,6 +184,7 @@ impl Window {
             let dpi = GetDpiForWindow(hwnd).max(96);
             let scale = f64::from(dpi) / 96.0;
             let id = WindowId::new(raw as u64).ok_or(ShellError::Win32("WindowId", 0))?;
+            let touchpad = crate::touchpad::register(hwnd, options.kind);
             state::with(|s| {
                 s.windows.insert(
                     raw,
@@ -183,16 +194,21 @@ impl Window {
                         chrome: options.chrome,
                         kind: options.kind,
                         min_logical: options.min_logical_size,
+                        max_logical: options.max_logical_size,
                         modifiers: Modifiers::NONE,
                         resizable: options.resizable,
                         minimizable: options.minimizable,
+                        maximizable: options.maximizable,
+                        title_band: (options.chrome == Chrome::Custom && options.caption_buttons)
+                            .then_some(options.titlebar_height),
+                        closable: options.closable,
+                        presentation: crate::fullscreen::Presentation::Windowed,
                         regions: DragRegions::default(),
                         rects: DragRects::default(),
                         cursor: CursorIcon::Default,
                         redraw_pending: true,
                         resized_since_paint: false,
-                        tracking_client: false,
-                        tracking_nc: false,
+                        tracking: None,
                         hover: None,
                         buttons_down: 0,
                         raw_mouse: false,
@@ -200,6 +216,7 @@ impl Window {
                         covered: false,
                         text: Default::default(),
                         touch_buttons: Default::default(),
+                        touchpad,
                         composition: None,
                     },
                 )
@@ -233,6 +250,9 @@ impl Window {
             material::set_dark(hwnd, options.dark);
             if options.kind == WindowKind::Panel {
                 material::round_corners(hwnd);
+            }
+            if !options.closable {
+                window.set_closable(false);
             }
             if options.material != WindowMaterial::Solid {
                 material::apply(hwnd, options.material, custom);
@@ -396,13 +416,18 @@ impl Window {
         material::set_dark(self.hwnd(), dark)
     }
 
-    pub fn set_topmost(self, topmost: bool) {
-        let order = if topmost {
-            HWND_TOPMOST
-        } else {
-            HWND_NOTOPMOST
+    pub fn capture_keyboard(self, capture: aqua_core::KeyboardCapture) {
+        let focused =
+            unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetFocus() } == self.hwnd();
+        crate::keyboard_capture::set(self.hwnd, capture, focused);
+    }
+
+    pub fn set_topmost(self, topmost: bool) -> Result<(), ShellError> {
+        let order = match topmost {
+            true => HWND_TOPMOST,
+            false => HWND_NOTOPMOST,
         };
-        let _ = unsafe {
+        unsafe {
             SetWindowPos(
                 self.hwnd(),
                 Some(order),
@@ -412,7 +437,8 @@ impl Window {
                 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             )
-        };
+        }
+        .map_err(|e| win32("SetWindowPos", e))
     }
 
     pub fn set_position(self, x: i32, y: i32) {
@@ -431,6 +457,55 @@ impl Window {
 
     pub fn set_min_logical_size(self, size: Option<(f64, f64)>) {
         state::window(self.hwnd, |w| w.min_logical = size);
+    }
+
+    pub fn set_max_logical_size(self, size: Option<(f64, f64)>) {
+        state::window(self.hwnd, |w| w.max_logical = size);
+        if self.is_maximized() || self.is_fullscreen() {
+            return;
+        }
+        let (left, top, right, bottom) = self.outer_rect();
+        let _ = unsafe {
+            SetWindowPos(
+                self.hwnd(),
+                None,
+                left,
+                top,
+                right - left,
+                bottom - top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+        };
+    }
+
+    pub fn set_closable(self, closable: bool) {
+        state::window(self.hwnd, |w| w.closable = closable);
+        let menu = unsafe { GetSystemMenu(self.hwnd(), false) };
+        let enable = match closable {
+            true => MF_ENABLED,
+            false => MF_GRAYED,
+        };
+        let _ = unsafe { EnableMenuItem(menu, SC_CLOSE, MF_BYCOMMAND | enable) };
+    }
+
+    pub fn is_closable(self) -> bool {
+        state::window(self.hwnd, |w| w.closable).unwrap_or(false)
+    }
+
+    pub fn set_fullscreen(self, fullscreen: bool) -> Result<(), ShellError> {
+        match fullscreen {
+            true => crate::fullscreen::enter(self.hwnd()),
+            false => crate::fullscreen::leave(self.hwnd()),
+        }
+    }
+
+    pub fn is_fullscreen(self) -> bool {
+        state::window(self.hwnd, |w| w.presentation.is_fullscreen()).unwrap_or(false)
+    }
+
+    pub fn is_topmost(self) -> bool {
+        let ex = unsafe { GetWindowLongW(self.hwnd(), GWL_EXSTYLE) } as u32;
+        ex & WS_EX_TOPMOST.0 != 0
     }
 
     pub fn set_logical_size(self, width: f64, height: f64) {
@@ -493,6 +568,25 @@ impl Window {
         let activate = state::window(self.hwnd, |w| w.kind == WindowKind::Normal).unwrap_or(true);
         let command = if activate { SW_SHOW } else { SW_SHOWNOACTIVATE };
         let _ = unsafe { ShowWindow(self.hwnd(), command) };
+    }
+
+    pub fn is_minimized(self) -> bool {
+        unsafe { IsIconic(self.hwnd()).as_bool() }
+    }
+
+    pub fn restore(self) {
+        if self.is_minimized() {
+            let _ = unsafe { ShowWindow(self.hwnd(), SW_RESTORE) };
+        }
+    }
+
+    pub fn activate(self) -> Activation {
+        match (self.is_minimized(), self.is_visible()) {
+            (true, _) => self.restore(),
+            (false, false) => self.show(),
+            (false, true) => {}
+        }
+        crate::foreground::bring_forward(self.hwnd())
     }
 
     pub fn present_bgra(self, width: u32, height: u32, pixels: &[u8]) -> bool {

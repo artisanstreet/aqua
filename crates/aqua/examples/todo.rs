@@ -182,13 +182,14 @@ fn headless_demo() -> Result<(), String> {
         app.build_frame().map(|_| ()).map_err(|e| e.to_string())
     };
     fn press(app: &mut UiApp, at: aqua_core::Point) {
-        use aqua_core::{InputEvent, PointerButton, PointerEvent, PointerKind};
+        use aqua_core::{InputEvent, PointerButton, PointerDetail, PointerEvent, PointerKind};
         let event = |pressed: bool| {
             let pe = PointerEvent {
                 contact: 0,
                 kind: PointerKind::Mouse,
                 position: at,
                 buttons: if pressed { 1 } else { 0 },
+                detail: PointerDetail::NOT_REPORTED,
             };
             if pressed {
                 InputEvent::PointerDown(pe, PointerButton::Primary)

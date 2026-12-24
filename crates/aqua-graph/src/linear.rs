@@ -1,5 +1,6 @@
 use aqua_core::geometry::{Rect, Transform2D};
 
+#[cfg_attr(target_arch = "wasm32", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Linear2 {
     pub a: f32,

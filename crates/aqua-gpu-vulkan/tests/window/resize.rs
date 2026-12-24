@@ -3,7 +3,7 @@ use std::time::Duration;
 use aqua_core::geometry::Rect;
 use aqua_gpu_vulkan::window::Alpha;
 use aqua_graph::Extent;
-use aqua_protocol::{GpuBackend, PresentHint, SurfaceId};
+use aqua_protocol::{FrameInputs, GpuBackend, PresentHint, SurfaceId};
 use aqua_shell_wayland::testing::{capture, Options};
 use aqua_shell_wayland::{ShellEvent, Window};
 
@@ -239,4 +239,162 @@ fn an_odd_sized_buffer_that_lags_an_integer_scale_change_never_breaks_the_connec
         gpu.assert_clean();
         Flow::Done
     });
+}
+
+#[test]
+fn small_live_resizes_reuse_a_cropped_swapchain_until_it_settles_to_the_window() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let Some(gpu) = RenderThread::start() else {
+        return;
+    };
+    let app = "com.aqua.test.vulkan.slack";
+    let window = support::window(&compositor, app, (320.0, 200.0), (20, 20));
+    let surface = gpu.attach(window, Alpha::Opaque);
+    render_at(&gpu, surface, extent_of(window));
+    let first = gpu.run(move |backend| backend.swapchain_builds(surface));
+    let steps = [(340, 210), (360, 230), (370, 240)];
+    let probe = compositor.clone();
+    let mut sent = 0;
+    let mut settled = false;
+    drive(Duration::from_secs(30), move |context| {
+        let Some(placed) = mapped(&probe, app) else {
+            return Flow::Wait(Duration::from_millis(10));
+        };
+        let wanted = match sent {
+            0 => None,
+            step => Some(steps[step - 1]),
+        };
+        let arrived = wanted.is_none_or(|(width, height)| {
+            context.count(|event| *event == ShellEvent::Resized { width, height }) > 0
+                && (placed.width, placed.height) == (width as i32, height as i32)
+        });
+        if !arrived {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        let before = shown(&gpu, surface);
+        render_at(&gpu, surface, extent_of(window));
+        if shown(&gpu, surface) <= before {
+            return Flow::Wait(Duration::from_millis(10));
+        }
+        let (capacity, builds) = gpu.run(move |backend| {
+            (
+                backend.surface_capacity(surface),
+                backend.swapchain_builds(surface),
+            )
+        });
+        let capture = capture(&probe, false).expect("screencopy");
+        let corner = bgr(
+            &capture,
+            placed.x + placed.width - 1,
+            placed.y + placed.height - 1,
+        );
+        assert!(
+            close(corner, [70, 110, 160], 1),
+            "the bottom-right pixel of {placed:?} is painted: {corner:?}"
+        );
+        if sent < steps.len() {
+            if sent > 0 {
+                assert_eq!(
+                    capacity,
+                    Some(Extent {
+                        width: 384,
+                        height: 256
+                    }),
+                    "a small growth allocates one stepped swapchain"
+                );
+                assert_eq!(
+                    builds,
+                    first.map(|first| first + 1),
+                    "later steps inside the slack reuse it"
+                );
+            }
+            let (width, height) = steps[sent];
+            probe
+                .command(&format!(
+                    "[app_id=\"{app}\"] resize set width {width} px height {height} px"
+                ))
+                .expect("sway resizes the floating window");
+            sent += 1;
+            return Flow::Wait(Duration::from_millis(5));
+        }
+        if !settled {
+            assert!(gpu.run(move |backend| backend
+                .settle_surface(surface)
+                .expect("the swapchain settles")));
+            settled = true;
+            return Flow::Wait(Duration::from_millis(5));
+        }
+        assert_eq!(
+            capacity,
+            Some(Extent {
+                width: 370,
+                height: 240
+            }),
+            "settling allocates exactly the window"
+        );
+        assert!(
+            !gpu.run(move |backend| backend
+                .settle_surface(surface)
+                .expect("a settled swapchain stays")),
+            "a settled swapchain is left alone"
+        );
+        gpu.assert_clean();
+        Flow::Done
+    });
+}
+
+#[test]
+fn resizing_inside_the_slack_after_acquiring_an_image_presents_every_step() {
+    let Some(compositor) = support::compositor() else {
+        return;
+    };
+    let Some(gpu) = RenderThread::start() else {
+        return;
+    };
+    let app = "com.aqua.test.vulkan.acquired";
+    let window = support::window(&compositor, app, (320.0, 200.0), (20, 20));
+    let surface = gpu.attach(window, Alpha::Opaque);
+    let initial = support::solid(extent_of(window), srgb(70, 110, 160));
+    gpu.run(move |backend| frame(backend, surface, &initial, PresentHint::Immediate, None));
+    const STEPS: u32 = 12;
+    let (before, after, builds) = gpu.run(move |backend| {
+        let before = (backend.stats(), backend.swapchain_builds(surface));
+        for step in 1..=STEPS {
+            let extent = Extent {
+                width: 320 + step * 5,
+                height: 200 + step * 3,
+            };
+            let plan = support::solid(extent, srgb(70, 110, 160));
+            backend
+                .wait_for_frame_slot_with_hint(surface, PresentHint::Immediate)
+                .expect("a frame slot with an acquired image");
+            backend
+                .resize_surface(surface, extent)
+                .expect("the swapchain follows the window");
+            backend
+                .execute(&plan, &FrameInputs::new(surface))
+                .expect("the resized frame renders");
+            backend
+                .present(surface, PresentHint::Immediate)
+                .expect("the resized frame is presented");
+        }
+        (before, backend.stats(), backend.swapchain_builds(surface))
+    });
+    assert_eq!(
+        after.unavailable, before.0.unavailable,
+        "resizing in place keeps the acquired image instead of leaking it: {after:?}"
+    );
+    assert_eq!(
+        after.presents - before.0.presents,
+        u64::from(STEPS),
+        "{after:?}"
+    );
+    assert_eq!(
+        builds,
+        before.1.map(|builds| builds + 1),
+        "one stepped swapchain serves every step"
+    );
+    gpu.assert_clean();
 }

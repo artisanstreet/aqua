@@ -22,13 +22,10 @@ impl AquaTextPosition {
     }
 }
 
-pub(crate) fn offset_of(position: Option<&UITextPosition>) -> Option<usize> {
-    position.map(|position| {
-        *position
-            .downcast_ref::<AquaTextPosition>()
-            .expect("invariant: UIKit hands back only the positions this view made")
-            .ivars()
-    })
+pub(crate) fn offset_of(position: &UITextPosition) -> Option<usize> {
+    position
+        .downcast_ref::<AquaTextPosition>()
+        .map(|position| *position.ivars())
 }
 
 define_class!(
@@ -64,17 +61,15 @@ impl AquaTextRange {
     }
 }
 
-pub(crate) fn range_of(range: Option<&UITextRange>) -> Option<Utf16Range> {
-    range.map(|range| {
-        *range
-            .downcast_ref::<AquaTextRange>()
-            .expect("invariant: UIKit hands back only the ranges this view made")
-            .ivars()
-    })
+pub(crate) fn range_of(range: &UITextRange) -> Option<Utf16Range> {
+    range
+        .downcast_ref::<AquaTextRange>()
+        .map(|range| *range.ivars())
 }
 
 pub(crate) struct SelectionSpan {
     rect: CGRect,
+    direction: NSWritingDirection,
     starts: bool,
     ends: bool,
 }
@@ -94,7 +89,7 @@ define_class!(
 
         #[unsafe(method(writingDirection))]
         fn writing_direction(&self) -> NSWritingDirection {
-            NSWritingDirection::LeftToRight
+            self.ivars().direction
         }
 
         #[unsafe(method(containsStart))]
@@ -116,15 +111,16 @@ define_class!(
 
 pub(crate) fn selection_rects(
     mtm: MainThreadMarker,
-    rects: Vec<CGRect>,
+    rects: Vec<(CGRect, NSWritingDirection)>,
 ) -> Vec<Retained<UITextSelectionRect>> {
     let last = rects.len().saturating_sub(1);
     rects
         .into_iter()
         .enumerate()
-        .map(|(index, rect)| {
+        .map(|(index, (rect, direction))| {
             let this = AquaTextSelectionRect::alloc(mtm).set_ivars(SelectionSpan {
                 rect,
+                direction,
                 starts: index == 0,
                 ends: index == last,
             });

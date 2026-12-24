@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -20,6 +21,13 @@ pub struct SelectionBinding {
 pub struct SourcePosition {
     pub source: SelectionSourceId,
     pub offset: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SourceSelection {
+    pub document: SelectionDocumentId,
+    pub start: SourcePosition,
+    pub end: SourcePosition,
 }
 
 #[derive(Clone, Debug)]
@@ -93,11 +101,29 @@ impl SourceSlice {
     }
 }
 
+pub struct CheckedSources(Vec<SelectionSource>);
+
+impl CheckedSources {
+    pub fn new(
+        sources: impl IntoIterator<Item = SelectionSource>,
+    ) -> Result<Self, SelectionSourceError> {
+        sources
+            .into_iter()
+            .map(validate_source)
+            .collect::<Result<_, _>>()
+            .map(Self)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = SelectionSourceId> + '_ {
+        self.0.iter().map(|source| source.id)
+    }
+}
+
 #[derive(Default)]
 pub struct SelectionDocument {
     sources: HashMap<SelectionSourceId, SelectionSource>,
     order: Vec<SelectionSourceId>,
-    indices: HashMap<SelectionSourceId, usize>,
+    order_updates: usize,
     selection: Option<(SourcePosition, SourcePosition)>,
 }
 
@@ -107,42 +133,65 @@ impl SelectionDocument {
     }
 
     pub fn register(&mut self, source: SelectionSource) -> Result<(), SelectionSourceError> {
-        let source = validate_source(source)?;
-        let reorder = self
-            .sources
-            .get(&source.id)
-            .is_none_or(|previous| previous.order != source.order);
-        self.sources.insert(source.id, source);
-        if reorder {
-            self.rebuild_order();
-        }
-        self.normalize_selection();
-        Ok(())
+        self.register_many([source])
     }
 
     pub fn register_many(
         &mut self,
         sources: impl IntoIterator<Item = SelectionSource>,
     ) -> Result<(), SelectionSourceError> {
-        let sources: Vec<_> = sources
-            .into_iter()
-            .map(validate_source)
-            .collect::<Result<_, _>>()?;
-        for source in sources {
-            self.sources.insert(source.id, source);
-        }
-        self.rebuild_order();
-        self.normalize_selection();
+        self.register_checked(CheckedSources::new(sources)?);
         Ok(())
     }
 
+    pub fn register_checked(&mut self, CheckedSources(sources): CheckedSources) {
+        let mut placed = HashSet::new();
+        let mut displaced = false;
+        for source in sources {
+            let id = source.id;
+            let kept_place = self
+                .sources
+                .get(&id)
+                .map(|previous| previous.order == source.order);
+            if kept_place != Some(true) {
+                placed.insert(id);
+                displaced |= kept_place.is_some();
+            }
+            self.sources.insert(id, source);
+        }
+        if displaced {
+            self.order.retain(|id| !placed.contains(id));
+        }
+        self.place(placed);
+        self.normalize_selection();
+    }
+
     pub fn unregister(&mut self, id: SelectionSourceId) -> bool {
-        let removed = self.sources.remove(&id).is_some();
-        if removed {
-            self.rebuild_order();
+        let Some(index) = self.index_of(id) else {
+            return false;
+        };
+        self.order.remove(index);
+        self.sources.remove(&id);
+        self.order_updates += 1;
+        self.normalize_selection();
+        true
+    }
+
+    pub fn unregister_many(&mut self, ids: impl IntoIterator<Item = SelectionSourceId>) -> usize {
+        let removed = ids
+            .into_iter()
+            .filter(|id| self.sources.remove(id).is_some())
+            .count();
+        if removed > 0 {
+            self.order.retain(|id| self.sources.contains_key(id));
+            self.order_updates += 1;
             self.normalize_selection();
         }
         removed
+    }
+
+    pub fn take_order_updates(&mut self) -> usize {
+        std::mem::take(&mut self.order_updates)
     }
 
     pub fn source(&self, id: SelectionSourceId) -> Option<&SelectionSource> {
@@ -152,7 +201,6 @@ impl SelectionDocument {
     pub fn clear(&mut self) {
         self.sources.clear();
         self.order.clear();
-        self.indices.clear();
         self.selection = None;
     }
 
@@ -160,13 +208,10 @@ impl SelectionDocument {
         &self,
         left: SourcePosition,
         right: SourcePosition,
-    ) -> Option<std::cmp::Ordering> {
+    ) -> Option<Ordering> {
         let left = self.normalize_position(left)?;
         let right = self.normalize_position(right)?;
-        Some(
-            (self.indices[&left.source], left.offset)
-                .cmp(&(self.indices[&right.source], right.offset)),
-        )
+        Some(self.compare_registered(left, right))
     }
 
     pub fn validate_slice(&self, slice: &SourceSlice) -> bool {
@@ -231,17 +276,17 @@ impl SelectionDocument {
 
     pub fn range_for(&self, id: SelectionSourceId) -> Option<Range<usize>> {
         let (start, end) = self.ordered_selection()?;
-        let index = *self.indices.get(&id)?;
-        let first = self.indices[&start.source];
-        let last = self.indices[&end.source];
-        if index < first || index > last {
+        let source = self.sources.get(&id)?;
+        if self.compare_sources(id, start.source).is_lt()
+            || self.compare_sources(id, end.source).is_gt()
+        {
             return None;
         }
         let from = if id == start.source { start.offset } else { 0 };
         let to = if id == end.source {
             end.offset
         } else {
-            self.sources.get(&id)?.text.len()
+            source.text.len()
         };
         Some(from..to)
     }
@@ -251,8 +296,8 @@ impl SelectionDocument {
         if start == end {
             return None;
         }
-        let first = self.indices[&start.source];
-        let last = self.indices[&end.source];
+        let first = self.index_of(start.source)?;
+        let last = self.index_of(end.source)?;
         let mut copied = String::new();
         for (index, id) in self.order[first..=last].iter().enumerate() {
             let source = &self.sources[id];
@@ -265,11 +310,9 @@ impl SelectionDocument {
         (!copied.is_empty()).then_some(copied)
     }
 
-    fn ordered_selection(&self) -> Option<(SourcePosition, SourcePosition)> {
+    pub fn ordered_selection(&self) -> Option<(SourcePosition, SourcePosition)> {
         let (anchor, focus) = self.selection?;
-        let anchor_key = (*self.indices.get(&anchor.source)?, anchor.offset);
-        let focus_key = (*self.indices.get(&focus.source)?, focus.offset);
-        Some(if anchor_key <= focus_key {
+        Some(if self.compare_registered(anchor, focus).is_le() {
             (anchor, focus)
         } else {
             (focus, anchor)
@@ -303,20 +346,46 @@ impl SelectionDocument {
         });
     }
 
-    fn rebuild_order(&mut self) {
-        self.order = self.sources.keys().copied().collect();
-        self.order.sort_by(|a, b| {
-            self.sources[a]
-                .order
-                .cmp(&self.sources[b].order)
-                .then_with(|| a.cmp(b))
-        });
-        self.indices = self
+    fn place(&mut self, placed: HashSet<SelectionSourceId>) {
+        if placed.is_empty() {
+            return;
+        }
+        let mut placed: Vec<_> = placed.into_iter().collect();
+        placed.sort_unstable_by(|left, right| self.compare_sources(*left, *right));
+        let mut merged = Vec::with_capacity(self.order.len() + placed.len());
+        let mut rest = self.order.as_slice();
+        for id in placed {
+            let (before, after) = rest
+                .split_at(rest.partition_point(|other| self.compare_sources(*other, id).is_lt()));
+            merged.extend_from_slice(before);
+            merged.push(id);
+            rest = after;
+        }
+        merged.extend_from_slice(rest);
+        self.order = merged;
+        self.order_updates += 1;
+    }
+
+    fn index_of(&self, id: SelectionSourceId) -> Option<usize> {
+        self.sources.contains_key(&id).then(|| {
+            self.order
+                .binary_search_by(|other| self.compare_sources(*other, id))
+                .unwrap_or_else(|_| {
+                    unreachable!("registered selection source {} has no place", id.0)
+                })
+        })
+    }
+
+    fn compare_sources(&self, left: SelectionSourceId, right: SelectionSourceId) -> Ordering {
+        self.sources[&left]
             .order
-            .iter()
-            .enumerate()
-            .map(|(index, id)| (*id, index))
-            .collect();
+            .cmp(&self.sources[&right].order)
+            .then_with(|| left.cmp(&right))
+    }
+
+    fn compare_registered(&self, left: SourcePosition, right: SourcePosition) -> Ordering {
+        self.compare_sources(left.source, right.source)
+            .then_with(|| left.offset.cmp(&right.offset))
     }
 }
 

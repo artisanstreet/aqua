@@ -136,6 +136,7 @@ impl KeyboardObserver {
         if link.is_none() {
             let started =
                 unsafe { CADisplayLink::displayLinkWithTarget_selector(self, sel!(step:)) };
+            crate::window::pace(self.ivars().window, &started);
             unsafe {
                 started.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes)
             };

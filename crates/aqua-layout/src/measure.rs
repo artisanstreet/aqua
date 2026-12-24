@@ -1,6 +1,24 @@
 use aqua_core::Size;
 use aqua_text::{measure_text, LineMode, SharedFonts, StyledSpan, TextLayout, TextStyle, WrapMode};
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measured {
+    pub size: Size,
+    pub first_baseline: f32,
+}
+
+#[must_use]
+pub fn em_box_baseline(style: &TextStyle, spans: &[StyledSpan]) -> f32 {
+    const ASCENT_EM: f32 = 0.8;
+    let first = spans.first().map_or(style, |span| &span.style);
+    let line_height = if first.line_height_px > 0.0 {
+        first.line_height_px
+    } else {
+        first.size_px * 1.2
+    };
+    (line_height - first.size_px) / 2.0 + first.size_px * ASCENT_EM
+}
+
 pub trait TextMeasurer {
     fn measure_text(
         &self,
@@ -20,7 +38,24 @@ pub trait TextMeasurer {
         let _ = spans;
         self.measure_text(text, style.size_px, max_width, multiline)
     }
+    fn measure_with_baseline(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[StyledSpan],
+        max_width: Option<f32>,
+        multiline: bool,
+    ) -> Measured {
+        Measured {
+            size: self.measure_styled(text, style, spans, max_width, multiline),
+            first_baseline: em_box_baseline(style, spans),
+        }
+    }
     fn memo_epoch(&self) -> Option<u64> {
+        None
+    }
+
+    fn shaping_profile(&self) -> Option<ProfiledMeasurer> {
         None
     }
 }
@@ -71,6 +106,20 @@ impl TextMeasurer for NaiveMeasurer {
             }
         }
     }
+    fn measure_with_baseline(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[StyledSpan],
+        max_width: Option<f32>,
+        multiline: bool,
+    ) -> Measured {
+        let size_px = spans.first().map_or(style, |span| &span.style).size_px;
+        Measured {
+            size: self.measure_styled(text, style, spans, max_width, multiline),
+            first_baseline: size_px * 0.9,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -80,6 +129,15 @@ pub struct ShapedMeasurer {
 }
 
 impl TextMeasurer for ShapedMeasurer {
+    fn shaping_profile(&self) -> Option<ProfiledMeasurer> {
+        Some(ProfiledMeasurer {
+            fonts: self.fonts.clone(),
+            scale: self.scale,
+            rounded_line_height: false,
+            pixel_wrap: false,
+        })
+    }
+
     fn measure_text(
         &self,
         text: &str,
@@ -109,6 +167,17 @@ impl TextMeasurer for ShapedMeasurer {
         max_width: Option<f32>,
         multiline: bool,
     ) -> Size {
+        self.measure_with_baseline(text, style, spans, max_width, multiline)
+            .size
+    }
+    fn measure_with_baseline(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[StyledSpan],
+        max_width: Option<f32>,
+        multiline: bool,
+    ) -> Measured {
         let mut layout = TextLayout::new();
         match spans.is_empty() {
             true => layout.set_text(text, style),
@@ -128,7 +197,12 @@ impl TextMeasurer for ShapedMeasurer {
         layout.set_scale(self.scale);
         let laid = layout.layout(&mut self.fonts.lock());
         let scale = self.scale.max(0.01);
-        Size::new(laid.size.0 / scale, laid.size.1 / scale)
+        Measured {
+            size: Size::new(laid.size.0 / scale, laid.size.1 / scale),
+            first_baseline: laid
+                .first_baseline_y
+                .map_or_else(|| em_box_baseline(style, spans), |y| y / scale),
+        }
     }
 }
 
@@ -181,13 +255,13 @@ const MEASURE_CACHE_LIMIT: usize = 4096;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct MeasureKey(u64, u64);
 
-struct MeasureCache {
+struct MeasureCache<V> {
     limit: usize,
-    current: aqua_core::hash::FastMap<MeasureKey, Size>,
-    previous: aqua_core::hash::FastMap<MeasureKey, Size>,
+    current: aqua_core::hash::FastMap<MeasureKey, V>,
+    previous: aqua_core::hash::FastMap<MeasureKey, V>,
 }
 
-impl MeasureCache {
+impl<V: Copy> MeasureCache<V> {
     fn new(limit: usize) -> Self {
         Self {
             limit: limit.max(1),
@@ -196,7 +270,7 @@ impl MeasureCache {
         }
     }
 
-    fn get(&mut self, key: MeasureKey) -> Option<Size> {
+    fn get(&mut self, key: MeasureKey) -> Option<V> {
         match self.current.get(&key) {
             Some(size) => Some(*size),
             None => {
@@ -207,7 +281,7 @@ impl MeasureCache {
         }
     }
 
-    fn insert(&mut self, key: MeasureKey, size: Size) {
+    fn insert(&mut self, key: MeasureKey, size: V) {
         if self.current.len() >= self.limit {
             self.previous = std::mem::take(&mut self.current);
             self.current.shrink_to(self.limit);
@@ -224,7 +298,7 @@ impl MeasureCache {
 const RECENT_LAYOUT_LIMIT: usize = 8192;
 
 thread_local! {
-    static MEASURE_CACHE: std::cell::RefCell<MeasureCache> =
+    static MEASURE_CACHE: std::cell::RefCell<MeasureCache<Measured>> =
         std::cell::RefCell::new(MeasureCache::new(MEASURE_CACHE_LIMIT));
     static RECENT_LAYOUTS: std::cell::RefCell<aqua_core::hash::FastMap<MeasureKey, TextLayout>> =
         std::cell::RefCell::new(aqua_core::hash::FastMap::default());
@@ -252,13 +326,24 @@ fn hash_style(hasher: &mut impl std::hash::Hasher, style: &TextStyle) {
 }
 
 impl ProfiledMeasurer {
-    fn logical_size(&self, (width, height): (f32, f32)) -> Size {
+    fn logical(
+        &self,
+        laid: &aqua_text::LaidOut,
+        style: &TextStyle,
+        spans: &[StyledSpan],
+    ) -> Measured {
         let scale = self.scale.max(0.01);
+        let (width, height) = laid.size;
         let width = width / scale;
-        Size::new(
-            if self.pixel_wrap { width.ceil() } else { width },
-            height / scale,
-        )
+        Measured {
+            size: Size::new(
+                if self.pixel_wrap { width.ceil() } else { width },
+                height / scale,
+            ),
+            first_baseline: laid
+                .first_baseline_y
+                .map_or_else(|| em_box_baseline(style, spans), |y| y / scale),
+        }
     }
 
     fn key(
@@ -313,7 +398,7 @@ impl ProfiledMeasurer {
         RECENT_LAYOUTS.with(|cache| cache.borrow_mut().remove(&key))
     }
 
-    fn cached(&self, key: MeasureKey, measure: impl FnOnce() -> Size) -> Size {
+    fn cached(&self, key: MeasureKey, measure: impl FnOnce() -> Measured) -> Measured {
         if let Some(size) = MEASURE_CACHE.with(|cache| cache.borrow_mut().get(key)) {
             return size;
         }
@@ -324,6 +409,10 @@ impl ProfiledMeasurer {
 }
 
 impl TextMeasurer for ProfiledMeasurer {
+    fn shaping_profile(&self) -> Option<ProfiledMeasurer> {
+        Some(self.clone())
+    }
+
     fn memo_epoch(&self) -> Option<u64> {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -362,8 +451,9 @@ impl TextMeasurer for ProfiledMeasurer {
             layout.set_max_width(if multiline { max_width } else { None });
             layout.set_scale(self.scale);
             let laid = layout.layout(&mut self.fonts.lock());
-            self.logical_size(laid.size)
+            self.logical(&laid, &style, &[])
         })
+        .size
     }
 
     fn measure_styled(
@@ -374,6 +464,18 @@ impl TextMeasurer for ProfiledMeasurer {
         max_width: Option<f32>,
         multiline: bool,
     ) -> Size {
+        self.measure_with_baseline(text, style, spans, max_width, multiline)
+            .size
+    }
+
+    fn measure_with_baseline(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        spans: &[StyledSpan],
+        max_width: Option<f32>,
+        multiline: bool,
+    ) -> Measured {
         let effective_max = if multiline { max_width } else { None };
         let key = self.key(text, style, spans, effective_max, multiline);
         self.cached(key, || {
@@ -396,14 +498,14 @@ impl TextMeasurer for ProfiledMeasurer {
             });
             layout.set_max_width(effective_max);
             layout.set_scale(self.scale);
-            let size = self.logical_size(layout.layout(&mut self.fonts.lock()).size);
+            let measured = self.logical(&layout.layout(&mut self.fonts.lock()), style, spans);
             RECENT_LAYOUTS.with(|cache| {
                 let mut cache = cache.borrow_mut();
                 if cache.len() < RECENT_LAYOUT_LIMIT {
                     cache.insert(key, layout);
                 }
             });
-            size
+            measured
         })
     }
 }
@@ -412,7 +514,7 @@ impl TextMeasurer for ProfiledMeasurer {
 mod cache_tests {
     use super::*;
 
-    fn len(cache: &MeasureCache) -> usize {
+    fn len<V>(cache: &MeasureCache<V>) -> usize {
         cache.current.len() + cache.previous.len()
     }
 

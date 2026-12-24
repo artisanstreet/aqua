@@ -12,6 +12,7 @@ use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 
 use super::damage::{Damage, DamageTracker, PixelRect};
+use super::frame_queue::FrameQueue;
 use super::mirror::TextureMirror;
 use super::pacing::{PaceReport, Pacer};
 use super::timing;
@@ -151,6 +152,7 @@ struct WindowSurface {
     half_rate: bool,
     clock: VblankClock,
     clocked: bool,
+    queue: FrameQueue,
 }
 
 struct Handoff<T>(T);
@@ -178,6 +180,7 @@ pub struct WindowBackend {
     mirror: TextureMirror,
     next_surface: u32,
     lost: bool,
+    retired_revisions: u64,
     stats: WindowStats,
     phases: PhaseTimes,
     listener: Option<Box<dyn FnMut(RecoveryNotice)>>,
@@ -280,6 +283,7 @@ fn new_surface(
         half_rate: false,
         clock: VblankClock::default(),
         clocked: false,
+        queue: FrameQueue::default(),
     })
 }
 
@@ -393,6 +397,7 @@ impl WindowBackend {
             mirror: TextureMirror::default(),
             next_surface: 0,
             lost: false,
+            retired_revisions: 0,
             stats: WindowStats::default(),
             phases: PhaseTimes::default(),
             listener: None,
@@ -494,15 +499,6 @@ impl WindowBackend {
         Ok(trim)
     }
 
-    pub fn settle_surfaces(&mut self) -> Result<(), GpuError> {
-        self.core.as_ref().ok_or_else(no_device)?;
-        let surfaces: Vec<_> = self.surfaces.keys().copied().collect();
-        for surface in surfaces {
-            self.settle_surface(surface)?;
-        }
-        Ok(())
-    }
-
     pub fn settle_surface(&mut self, surface: SurfaceId) -> Result<bool, GpuError> {
         let core = self.core.as_ref().ok_or_else(no_device)?;
         let entry = self
@@ -575,6 +571,14 @@ impl WindowBackend {
         self.gpu.as_ref().map(|gpu| gpu.renderer.pipeline_stats())
     }
 
+    pub fn pipeline_revision(&self) -> u64 {
+        self.retired_revisions
+            + self
+                .gpu
+                .as_ref()
+                .map_or(0, |gpu| gpu.renderer.pipeline_revision())
+    }
+
     pub fn pipeline_cache(&self) -> Option<Vec<u8>> {
         self.gpu
             .as_ref()
@@ -609,6 +613,12 @@ impl WindowBackend {
             w: (rect.right - rect.left) as f32,
             h: (rect.bottom - rect.top) as f32,
         })
+    }
+
+    pub fn frames_in_flight(&mut self, surface: SurfaceId) -> Option<usize> {
+        self.surfaces
+            .get_mut(&surface)
+            .map(|entry| entry.queue.in_flight())
     }
 
     pub fn surface_kind(&self, surface: SurfaceId) -> Option<SurfaceKind> {
@@ -875,6 +885,7 @@ impl WindowBackend {
             stages.mark("present_enter");
         }
         let status = entry.swapchain.present(mode, dirty)?;
+        entry.queue.submitted(core.device())?;
         entry.slot = FrameSlot::Free;
         self.stats.last_present_area = match dirty {
             [] => {
@@ -929,6 +940,7 @@ impl WindowBackend {
             })
             .collect();
         self.surfaces.clear();
+        self.retired_revisions = self.pipeline_revision();
         self.gpu = None;
         self.pending_uploads.clear();
         let (core, generation) = match self.core.take() {
@@ -1058,6 +1070,9 @@ impl GpuBackend for WindowBackend {
 
     fn upload(&mut self, batch: UploadBatch) -> Result<(), GpuError> {
         if !batch.textures.is_empty() {
+            if let Some(gpu) = &mut self.gpu {
+                gpu.renderer.invalidate_layers(&batch);
+            }
             if self.options.mirror_textures {
                 self.mirror.apply(&batch);
             }
@@ -1154,6 +1169,7 @@ impl GpuBackend for WindowBackend {
         surface: SurfaceId,
         hint: PresentHint,
     ) -> Result<(), GpuError> {
+        let core = self.core.as_ref().ok_or_else(no_device)?;
         let entry = self
             .surfaces
             .get_mut(&surface)
@@ -1169,6 +1185,10 @@ impl GpuBackend for WindowBackend {
             true => 0,
             false => FRAME_WAIT_MS,
         });
+        if let Err(error) = entry.queue.wait_for_room(core) {
+            self.note_failure();
+            return Err(error.into());
+        }
         entry.slot = FrameSlot::Held;
         Ok(())
     }

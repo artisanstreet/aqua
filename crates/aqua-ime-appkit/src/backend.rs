@@ -1,4 +1,5 @@
-use crate::model::{Effect, Inserted, Refusal, ScreenMap, Session};
+use crate::model::{Effect, Inserted, MarkedText, Refusal, ScreenMap, Session};
+use aqua_core::PreeditClause;
 use aqua_protocol::{ImeBackend, ImeCommand, ImeEvent};
 use aqua_shell_appkit::{Insertion, ScreenRect, TextInputClient, Utf16Range, Window};
 use std::cell::RefCell;
@@ -52,6 +53,14 @@ impl Client {
 }
 
 impl TextInputClient for Client {
+    fn traits(&self) -> aqua_protocol::ImeTraits {
+        self.session
+            .borrow()
+            .document()
+            .map(|document| document.traits)
+            .unwrap_or_default()
+    }
+
     fn key_pressed(&mut self) {
         self.push(Session::key_pressed);
     }
@@ -71,11 +80,16 @@ impl TextInputClient for Client {
     fn set_marked_text(
         &mut self,
         text: &str,
+        clauses: Vec<PreeditClause>,
         selected: Utf16Range,
         replacement: Option<Utf16Range>,
     ) {
+        let marked = MarkedText {
+            text: text.to_owned(),
+            clauses,
+        };
         self.push(|session| {
-            session.set_marked_text(text, protocol(selected), replacement.map(protocol))
+            session.set_marked_text(marked, protocol(selected), replacement.map(protocol))
         });
     }
 
@@ -149,6 +163,15 @@ impl AppKitIme {
             Effect::Remove => self.window.set_text_input_client(None),
             Effect::Discard => self.window.discard_marked_text(),
             Effect::Invalidate => self.window.invalidate_character_coordinates(),
+            Effect::Secure(secure) => self.window.set_secure_input(secure),
+        }
+    }
+}
+
+impl Drop for AppKitIme {
+    fn drop(&mut self) {
+        if self.session.borrow().is_active() {
+            self.window.set_secure_input(false);
         }
     }
 }

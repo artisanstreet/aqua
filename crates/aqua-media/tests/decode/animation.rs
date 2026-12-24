@@ -162,21 +162,92 @@ fn still_webp_decodes_as_a_single_frame() {
     );
 }
 
+const ONCE: AnimationLoops = AnimationLoops::Count(NonZeroU32::MIN);
+
+fn sequences() -> [(&'static [u8], AnimationLoops); 3] {
+    [
+        (include_bytes!("../fixtures/motion.webp"), ONCE),
+        (include_bytes!("../fixtures/motion.apng"), ONCE),
+        (
+            include_bytes!("../fixtures/motion.avif"),
+            AnimationLoops::Infinite,
+        ),
+    ]
+}
+
 #[test]
-fn preview_sequences_play_each_format_at_its_authored_cadence() {
-    for bytes in [
-        include_bytes!("../fixtures/motion.webp").as_slice(),
-        include_bytes!("../fixtures/motion.apng"),
-        include_bytes!("../fixtures/motion.avif"),
-    ] {
+fn preview_sequences_play_each_format_at_its_authored_cadence_and_loop_count() {
+    for (bytes, loops) in sequences() {
         assert!(aqua_media::decode::animation::is_animated(bytes));
         let animation = Animation::preview(bytes, 1024 * 1024).unwrap();
         assert_eq!(animation.frames().len(), 3);
+        assert_eq!(animation.loops(), loops);
         assert_eq!(animation.sample(Duration::from_millis(199)).frame, 0);
         assert_eq!(animation.sample(Duration::from_millis(200)).frame, 1);
         assert_ne!(animation.frames()[0].rgba(), animation.frames()[1].rgba());
-        assert_eq!(animation.sample(Duration::from_millis(600)).frame, 0);
+        let replay = animation.sample(Duration::from_millis(600));
+        match loops {
+            AnimationLoops::Infinite => assert_eq!((replay.frame, replay.complete), (0, false)),
+            AnimationLoops::Count(_) => assert_eq!((replay.frame, replay.complete), (2, true)),
+        }
     }
+}
+
+fn gif_with(repeat: Option<image::codecs::gif::Repeat>, frames: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        if let Some(repeat) = repeat {
+            encoder.set_repeat(repeat).unwrap();
+        }
+        for index in 0..frames {
+            encoder
+                .encode_frame(image::Frame::from_parts(
+                    image::RgbaImage::from_pixel(2, 2, image::Rgba([index as u8, 0, 0, 255])),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(40, 1),
+                ))
+                .unwrap();
+        }
+    }
+    bytes
+}
+
+#[test]
+fn gif_loop_extensions_count_repeats_after_the_first_play_like_browsers() {
+    use image::codecs::gif::Repeat;
+    for (repeat, expected) in [
+        (None, ONCE),
+        (Some(Repeat::Infinite), AnimationLoops::Infinite),
+        (
+            Some(Repeat::Finite(2)),
+            AnimationLoops::Count(NonZeroU32::new(3).unwrap()),
+        ),
+    ] {
+        let bytes = gif_with(repeat, 3);
+        let animation = decode_animation(&bytes, AnimationBudget::default()).unwrap();
+        assert_eq!(animation.loops(), expected, "{repeat:?}");
+        assert_eq!(
+            Animation::preview(&bytes, 1024 * 1024).unwrap().loops(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn streams_stop_after_their_last_play_and_hold_the_final_frame() {
+    use aqua_media::decode::animation::stream::Preview;
+    use image::codecs::gif::Repeat;
+    let bytes = gif_with(Some(Repeat::Finite(1)), 3);
+    let Preview::Streaming(stream) = Preview::open(bytes.into()).unwrap() else {
+        panic!("expected a stream")
+    };
+    let reds: Vec<u8> = stream
+        .playback()
+        .map(|frame| frame.unwrap().image.pixel_at(0, 0).unwrap()[0])
+        .collect();
+    assert_eq!(reds, [1, 2, 0, 1, 2]);
 }
 
 #[test]
@@ -185,6 +256,9 @@ fn gif_playback_crosses_the_old_frame_limit_and_restarts_from_the_poster() {
     let mut bytes = Vec::new();
     {
         let mut encoder = image::codecs::gif::GifEncoder::new(&mut bytes);
+        encoder
+            .set_repeat(image::codecs::gif::Repeat::Infinite)
+            .unwrap();
         for index in 0..515 {
             let color = if index == 514 { 255 } else { 0 };
             encoder
@@ -213,21 +287,23 @@ fn gif_playback_crosses_the_old_frame_limit_and_restarts_from_the_poster() {
 }
 
 #[test]
-fn streaming_previews_advance_and_loop_in_each_animated_container() {
+fn streaming_previews_advance_and_loop_as_each_animated_container_declares() {
     use aqua_media::decode::animation::stream::Preview;
-    for bytes in [
-        include_bytes!("../fixtures/motion.webp").as_slice(),
-        include_bytes!("../fixtures/motion.apng"),
-        include_bytes!("../fixtures/motion.avif"),
-    ] {
+    for (bytes, loops) in sequences() {
         let Preview::Streaming(stream) = Preview::open(bytes.into()).unwrap() else {
             panic!("expected a stream")
         };
+        assert_eq!(stream.loops(), loops);
         let expected = decode_animation(bytes, AnimationBudget::default()).unwrap();
-        for (frame, reference) in stream
-            .playback()
+        let played: Vec<_> = stream.playback().take(7).collect();
+        let length = match loops {
+            AnimationLoops::Infinite => 7,
+            AnimationLoops::Count(_) => 2,
+        };
+        assert_eq!(played.len(), length);
+        for (frame, reference) in played
+            .into_iter()
             .zip(expected.frames().iter().cycle().skip(1))
-            .take(7)
         {
             let frame = frame.unwrap();
             assert_eq!(frame.image.pixels(), reference.image.pixels());

@@ -32,9 +32,11 @@ tracy-client = { version = "=0.19.1", default-features = false, features = ["ena
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 aqua-gpu-webgpu = { path = "../aqua-gpu-webgpu" }
+js-sys = "0.3"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["AddEventListenerOptions", "CanvasRenderingContext2d", "Clipboard", "console", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "HtmlCanvasElement", "HtmlCollection", "HtmlElement", "HtmlInputElement", "ImageData", "InputEvent", "KeyboardEvent", "MediaQueryList", "MediaQueryListEvent", "MouseEvent", "Navigator", "Node", "Performance", "PointerEvent", "TextMetrics", "WheelEvent", "Window"] }
+web-sys = { version = "0.3", features = ["AddEventListenerOptions", "Animation", "CanvasRenderingContext2d", "Clipboard", "CompositionEvent", "console", "CssStyleDeclaration", "Document", "DomRect", "DomRectReadOnly", "Element", "Event", "EventTarget", "FocusEvent", "FocusOptions", "HtmlCanvasElement", "HtmlCollection", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "ImageData", "InputEvent", "KeyboardEvent", "Location", "MediaQueryList", "MediaQueryListEvent", "MessageChannel", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "NodeList", "Performance", "Permissions", "PermissionState", "PermissionStatus", "PointerEvent", "ResizeObserver", "ResizeObserverBoxOptions", "ResizeObserverEntry", "ResizeObserverOptions", "ResizeObserverSize", "Screen", "TextMetrics", "Url", "UrlSearchParams", "VisualViewport", "WheelEvent", "Window", "Worker"] }
 
 [target.'cfg(windows)'.dependencies]
 aqua-shell-win32 = { path = "../aqua-shell-win32" }
@@ -77,6 +79,12 @@ tracy = ["dep:tracy-client"]
 aqua = { path = ".", features = ["host"] }
 taffy = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-test = "0.3"
+web-sys = { version = "0.3", features = ["PointerEventInit"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 serde_json = "1"
@@ -150,3 +158,12 @@ harness = false
 [[test]]
 name = "host_swapchain"
 harness = false
+
+[[test]]
+name = "host_popups"
+harness = false
+
+[[test]]
+name = "web-fields"
+path = "tests/web/fields.rs"
+required-features = ["testing"]

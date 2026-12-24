@@ -1,59 +1,76 @@
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
-use skrifa::FontRef;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::js_sys::Reflect;
 use web_sys::{
     CanvasRenderingContext2d, ContextAttributes2d, FontFace, FontFaceDescriptors,
     FontFaceLoadStatus, FontFaceSet, HtmlCanvasElement,
 };
 
-use super::canvas::{self, CanvasCharacters, CanvasFrame};
+use super::canvas::{self, BrowserGlyph, CanvasFrame, CanvasTexts};
 use super::{DesktopText, Ink, NativeGlyph, NativeRasterRequest, TextBlend, Variation};
+use crate::{Generic, Stretch};
 
 const MARGIN: i32 = 2;
 
 type FaceKey = (usize, u32);
 
-type InstanceKey = (FaceKey, Vec<([u8; 4], u32)>);
+type VariationKey = Vec<([u8; 4], u32)>;
 
-enum Face {
-    Drawable(CanvasCharacters),
-    Collection,
-    Unparsed,
+thread_local! {
+    static NEXT_FAMILY: Cell<u64> = const { Cell::new(0) };
 }
 
-enum Instance {
-    Loaded(String),
-    Refused,
+struct Face {
+    texts: CanvasTexts,
+    data: harfrust::ShaperData,
+    instances: HashMap<VariationKey, Option<Instance>>,
+}
+
+struct Instance {
+    fonts: FontFaceSet,
+    face: FontFace,
+    family: String,
+    variations: Option<harfrust::ShaperInstance>,
+    verified: HashMap<u16, Option<String>>,
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        self.fonts.delete(&self.face);
+    }
+}
+
+struct Surface {
+    canvas: HtmlCanvasElement,
+    context: CanvasRenderingContext2d,
 }
 
 pub struct Impl {
-    canvas: HtmlCanvasElement,
-    context: CanvasRenderingContext2d,
+    surface: Surface,
     fonts: FontFaceSet,
-    faces: HashMap<FaceKey, Face>,
-    instances: HashMap<InstanceKey, Instance>,
+    faces: HashMap<FaceKey, Option<Face>>,
+}
+
+fn report<T>(result: Result<T, JsValue>, operation: &str) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            web_sys::console::warn_2(&JsValue::from_str(operation), &error);
+            None
+        }
+    }
 }
 
 impl Impl {
     pub fn new() -> Option<Self> {
         let document = web_sys::window()?.document()?;
-        let canvas: HtmlCanvasElement = document.create_element("canvas").ok()?.dyn_into().ok()?;
-        let attributes = ContextAttributes2d::new();
-        attributes.set_alpha(false);
-        attributes.set_will_read_frequently(true);
-        let context: CanvasRenderingContext2d = canvas
-            .get_context_with_context_options("2d", &attributes)
-            .ok()??
-            .dyn_into()
-            .ok()?;
         Some(Self {
-            canvas,
-            context,
+            surface: Surface::new(false)?,
             fonts: document.fonts(),
             faces: HashMap::new(),
-            instances: HashMap::new(),
         })
     }
 
@@ -71,88 +88,250 @@ impl Impl {
 
     pub fn rasterize(&mut self, req: &NativeRasterRequest<'_>) -> Option<NativeGlyph> {
         let face_key = (req.face.bytes().as_ptr() as usize, req.face.index());
-        let character = match self.faces.entry(face_key).or_insert_with(|| face(req)) {
-            Face::Drawable(characters) => characters.character(req.glyph_id)?,
-            Face::Collection | Face::Unparsed => return None,
-        };
-        let family = match self.instance(face_key, req) {
-            Instance::Loaded(family) => family.clone(),
-            Instance::Refused => return None,
-        };
-        let text = character.to_string();
-        let font = format!("{}px \"{family}\"", req.size_px);
-        self.context.set_font(&font);
-        let metrics = self.context.measure_text(&text).ok()?;
+        let face = self
+            .faces
+            .entry(face_key)
+            .or_insert_with(|| report(Face::parse(req), "read canvas font"))
+            .as_mut()?;
+        let instance = face
+            .instances
+            .entry(variation_key(req.variations))
+            .or_insert_with(|| report(Instance::register(&self.fonts, req), "register canvas font"))
+            .as_mut()?;
+        let text = instance
+            .verified
+            .entry(req.glyph_id)
+            .or_insert_with(|| {
+                let font = harfrust::FontRef::from_index(req.face.bytes(), req.face.index())
+                    .expect("invariant: the canvas font was already parsed by harfrust");
+                let shaper = face
+                    .data
+                    .shaper(&font)
+                    .instance(instance.variations.as_ref())
+                    .build();
+                face.texts.text(&shaper, req.glyph_id)
+            })
+            .as_deref()?;
+        let font = format!("{}px \"{}\"", req.size_px, instance.family);
+        let (frame, pixels) = self
+            .surface
+            .paint(&font, text, req.subpixel_x, Some(req.ink))?;
+        Some(canvas::recover(&pixels, canvas::ink_grey(req.ink), frame))
+    }
+}
+
+impl Surface {
+    fn new(alpha: bool) -> Option<Self> {
+        let document = web_sys::window()?.document()?;
+        let canvas: HtmlCanvasElement =
+            report(document.create_element("canvas"), "create font canvas")?.unchecked_into();
+        let attributes = ContextAttributes2d::new();
+        attributes.set_alpha(alpha);
+        attributes.set_will_read_frequently(true);
+        let context = report(
+            canvas.get_context_with_context_options("2d", &attributes),
+            "create font canvas context",
+        )??
+        .unchecked_into();
+        Some(Self { canvas, context })
+    }
+
+    fn paint(
+        &self,
+        font: &str,
+        text: &str,
+        subpixel: f32,
+        ink: Option<Ink>,
+    ) -> Option<(CanvasFrame, Vec<u8>)> {
+        self.context.set_font(font);
+        let metrics = report(self.context.measure_text(text), "measure canvas glyph")?;
         if metrics.actual_bounding_box_left() + metrics.actual_bounding_box_right() <= 0.0 {
             return None;
         }
-        let x = f64::from(req.subpixel_x);
+        let x = f64::from(subpixel);
         let left = (x - metrics.actual_bounding_box_left()).floor() as i32 - MARGIN;
         let right = (x + metrics.actual_bounding_box_right()).ceil() as i32 + MARGIN;
         let top = metrics.actual_bounding_box_ascent().ceil() as i32 + MARGIN;
         let bottom = -(metrics.actual_bounding_box_descent().ceil() as i32) - MARGIN;
-        let width = u32::try_from(right - left).ok()?;
-        let height = u32::try_from(top - bottom).ok()?;
+        let width =
+            u32::try_from(right - left).expect("invariant: canvas text has non-negative width");
+        let height =
+            u32::try_from(top - bottom).expect("invariant: canvas text has non-negative height");
         if self.canvas.width() < width || self.canvas.height() < height {
             self.canvas.set_width(self.canvas.width().max(width));
             self.canvas.set_height(self.canvas.height().max(height));
-            self.context.set_font(&font);
+            self.context.set_font(font);
         }
-        let ink = canvas::ink_grey(req.ink);
-        let paper = canvas::paper_for(ink);
-        self.context.set_fill_style_str(&grey(paper));
-        self.context
-            .fill_rect(0.0, 0.0, f64::from(width), f64::from(height));
-        self.context.set_fill_style_str(&grey(ink));
-        self.context
-            .fill_text(&text, x - f64::from(left), f64::from(top))
-            .ok()?;
-        let pixels = self
-            .context
-            .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
-            .ok()?
-            .data();
-        Some(canvas::recover(
-            &pixels,
-            ink,
+        match ink {
+            Some(ink) => {
+                let ink = canvas::ink_grey(ink);
+                self.context
+                    .set_fill_style_str(&grey(canvas::paper_for(ink)));
+                self.context
+                    .fill_rect(0.0, 0.0, f64::from(width), f64::from(height));
+                self.context.set_fill_style_str(&grey(ink));
+            }
+            None => {
+                self.context
+                    .clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
+                self.context.set_fill_style_str("white");
+            }
+        }
+        report(
+            self.context
+                .fill_text(text, x - f64::from(left), f64::from(top)),
+            "draw canvas glyph",
+        )?;
+        let pixels = report(
+            self.context
+                .get_image_data(0.0, 0.0, f64::from(width), f64::from(height)),
+            "read canvas glyph",
+        )?
+        .data();
+        Some((
             CanvasFrame {
                 left,
                 top,
                 width,
                 height,
             },
+            pixels.0,
         ))
     }
+}
 
-    fn instance(&mut self, face_key: FaceKey, req: &NativeRasterRequest<'_>) -> &Instance {
-        let next = self.instances.len();
-        let fonts = &self.fonts;
-        self.instances
-            .entry((face_key, variation_key(req.variations)))
-            .or_insert_with(|| load(fonts, next, req))
+thread_local! {
+    static FALLBACK: Option<Surface> = Surface::new(true);
+}
+
+#[derive(Clone, Copy)]
+pub struct BrowserFont<'a> {
+    pub families: &'a canvas::BrowserFamilies,
+    pub family: Generic,
+    pub size_px: f32,
+    pub weight: u16,
+    pub stretch: Stretch,
+    pub italic: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct BrowserMetrics {
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+}
+
+impl BrowserFont<'_> {
+    fn css(self) -> String {
+        let family = self.families.css(self.family);
+        let slant = if self.italic { "italic " } else { "" };
+        let stretch = if self.stretch == Stretch::CONDENSED {
+            "condensed "
+        } else if self.stretch == Stretch::EXPANDED {
+            "expanded "
+        } else {
+            ""
+        };
+        let weight = self.weight.clamp(1, 1000);
+        format!("{slant}{weight} {stretch}{}px {family}", self.size_px)
+    }
+
+    pub fn measure(self, text: &str) -> Option<BrowserMetrics> {
+        FALLBACK.with(|surface| {
+            let context = &surface.as_ref()?.context;
+            context.set_font(&self.css());
+            let metrics = report(context.measure_text(text), "measure browser font")?;
+            let metric = |font: f64, ink: f64, ratio| {
+                if font.is_finite() && font > 0.0 {
+                    font as f32
+                } else {
+                    (ink as f32).max(ratio * self.size_px)
+                }
+            };
+            Some(BrowserMetrics {
+                width: metrics.width() as f32,
+                ascent: metric(
+                    metrics.font_bounding_box_ascent(),
+                    metrics.actual_bounding_box_ascent(),
+                    0.8,
+                ),
+                descent: metric(
+                    metrics.font_bounding_box_descent(),
+                    metrics.actual_bounding_box_descent(),
+                    0.2,
+                ),
+            })
+        })
+    }
+
+    pub fn rasterize(self, text: &str, subpixel: f32) -> Option<BrowserGlyph> {
+        FALLBACK.with(|surface| {
+            let (frame, pixels) = surface.as_ref()?.paint(&self.css(), text, subpixel, None)?;
+            Some(canvas::transparent(pixels, frame))
+        })
     }
 }
 
-fn face(req: &NativeRasterRequest<'_>) -> Face {
-    match (req.face.index(), FontRef::new(req.face.bytes())) {
-        (0, Ok(font)) => Face::Drawable(CanvasCharacters::of(&font)),
-        (0, Err(_)) => Face::Unparsed,
-        _ => Face::Collection,
+impl Face {
+    fn parse(req: &NativeRasterRequest<'_>) -> Result<Self, JsValue> {
+        let index = req.face.index();
+        let source = |why| JsValue::from_str(&format!("face {index}: {why}"));
+        let font = skrifa::FontRef::from_index(req.face.bytes(), index)
+            .map_err(|e| source(e.to_string()))?;
+        let texts = CanvasTexts::of(&font).map_err(|e| source(e.to_string()))?;
+        let harf = harfrust::FontRef::from_index(req.face.bytes(), index)
+            .map_err(|e| source(e.to_string()))?;
+        Ok(Self {
+            texts,
+            data: harfrust::ShaperData::new(&harf),
+            instances: HashMap::new(),
+        })
     }
 }
 
-fn load(fonts: &FontFaceSet, next: usize, req: &NativeRasterRequest<'_>) -> Instance {
-    let family = format!("aqua-native-{next}");
-    let descriptors = FontFaceDescriptors::new();
-    descriptors.set_variation_settings(&variation_settings(req.variations));
-    let loaded =
-        FontFace::new_with_u8_array_and_descriptors(&family, req.face.bytes(), &descriptors)
-            .into_iter()
-            .filter(|face| face.status() == FontFaceLoadStatus::Loaded)
-            .find_map(|face| fonts.add(&face).ok());
-    match loaded {
-        Some(_) => Instance::Loaded(family),
-        None => Instance::Refused,
+impl Instance {
+    fn register(fonts: &FontFaceSet, req: &NativeRasterRequest<'_>) -> Result<Self, JsValue> {
+        let family = NEXT_FAMILY.with(|next| {
+            let id = next.get();
+            next.set(id + 1);
+            format!("aqua-native-{id}")
+        });
+        let descriptors = FontFaceDescriptors::new();
+        let settings = variation_settings(req.variations);
+        descriptors.set_variation_settings(&settings);
+        let bytes = canvas::standalone(req.face.bytes(), req.face.index())
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        let face = FontFace::new_with_u8_array_and_descriptors(&family, &bytes, &descriptors)?;
+        if face.status() != FontFaceLoadStatus::Loaded {
+            return Err(JsValue::from_str("the browser declined the font face"));
+        }
+        let variations = if req.variations.is_empty() {
+            None
+        } else {
+            let accepted = Reflect::get(&face, &JsValue::from_str("variationSettings"))?
+                .as_string()
+                .is_some_and(|value| !value.is_empty() && value != "normal");
+            if !accepted {
+                return Err(JsValue::from_str("font variation settings unavailable"));
+            }
+            let font = harfrust::FontRef::from_index(req.face.bytes(), req.face.index())
+                .expect("invariant: a canvas font is parsed before registration");
+            Some(harfrust::ShaperInstance::from_variations(
+                &font,
+                req.variations.iter().map(|v| harfrust::Variation {
+                    tag: harfrust::Tag::new(&v.tag),
+                    value: v.value,
+                }),
+            ))
+        };
+        fonts.add(&face)?;
+        Ok(Self {
+            fonts: fonts.clone(),
+            family,
+            face,
+            variations,
+            verified: HashMap::new(),
+        })
     }
 }
 

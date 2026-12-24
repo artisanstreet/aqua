@@ -1,4 +1,9 @@
 use aqua_text::{FontManager, LineMode, TextAlign, TextLayout, TextStyle, WrapMode};
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
 fn layout(
     text: &str,
@@ -16,7 +21,6 @@ fn layout(
     (layout, laid)
 }
 
-#[cfg(windows)]
 #[test]
 fn hebrew_run_inside_latin_paragraph_is_reordered_visually() {
     let text = "abc \u{5d0}\u{5d1}\u{5d2} def";
@@ -37,7 +41,6 @@ fn hebrew_run_inside_latin_paragraph_is_reordered_visually() {
     assert!(glyphs.iter().any(|glyph| glyph.bidi_level % 2 == 1));
 }
 
-#[cfg(windows)]
 #[test]
 fn alignment_moves_lines_inside_the_constraint() {
     let text = "alpha beta\ngamma";
@@ -54,7 +57,6 @@ fn alignment_moves_lines_inside_the_constraint() {
     }
 }
 
-#[cfg(windows)]
 #[test]
 fn justify_fills_wrapped_lines_but_not_the_last() {
     let text = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
@@ -82,29 +84,49 @@ fn justify_fills_wrapped_lines_but_not_the_last() {
     assert!(last.width < 160.0);
 }
 
-#[cfg(windows)]
 #[test]
 fn tabs_land_on_multiples_of_eight_spaces() {
-    let (_, laid) = layout("a\tb\n\tc", None, TextAlign::Start);
-    let tab_stop = {
-        let (_, spaces) = layout("        ", None, TextAlign::Start);
-        spaces.lines[0].glyphs.iter().map(|g| g.w).sum::<f32>()
-    };
-    let b = laid.lines[0]
-        .glyphs
-        .iter()
-        .find(|g| g.display_byte_start == 2)
-        .unwrap();
-    assert!((b.x - tab_stop).abs() < 0.01);
-    let c = laid.lines[1]
-        .glyphs
-        .iter()
-        .find(|g| g.display_byte_start == 5)
-        .unwrap();
-    assert!((c.x - tab_stop).abs() < 0.01);
+    let mut fonts = FontManager::new();
+    for letter_spacing_em in [None, Some(0.125), Some(-0.03125)] {
+        for scale in [1.0, 1.25, 2.0] {
+            let style = TextStyle {
+                letter_spacing_em,
+                ..TextStyle::default()
+            };
+            let mut text = TextLayout::new();
+            text.set_line_mode(LineMode::Multi);
+            text.set_scale(scale);
+            text.set_text("        x\na\tb\n\tc\n\t\td", &style);
+            let laid = text.layout(&mut fonts);
+            let last_x = |line: usize| laid.lines[line].glyphs.last().unwrap().x;
+            let stop = last_x(0);
+            for (line, expected) in [(1, stop), (2, stop), (3, 2.0 * stop)] {
+                let x = last_x(line);
+                assert!(
+                    (x - expected).abs() < 0.01,
+                    "line {line} with tracking {letter_spacing_em:?} at {scale}x reached {x}, expected {expected}"
+                );
+            }
+        }
+    }
 }
 
-#[cfg(windows)]
+#[test]
+fn a_tab_paints_blank_and_selects_one_character_through_the_next_stop() {
+    let (layout, laid) = layout("\t next", None, TextAlign::Start);
+    let tab = &laid.lines[0].glyphs[0];
+    let space = &laid.lines[0].glyphs[1];
+    assert_eq!(
+        tab.glyph_id, space.glyph_id,
+        "a tab must not draw a missing character"
+    );
+    assert_eq!(tab.src_byte_start..tab.src_byte_end, 0..1);
+    let selection = layout.selection_rects(0..1);
+    assert_eq!(selection.len(), 1);
+    assert!((selection[0].w - space.x).abs() < 0.01);
+    assert!(selection[0].w > space.w);
+}
+
 #[test]
 fn changing_only_the_width_does_not_reshape() {
     let mut fonts = FontManager::new();

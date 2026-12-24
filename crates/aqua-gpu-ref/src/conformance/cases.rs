@@ -1,7 +1,9 @@
 use aqua_core::{geometry::Rect, Oklch};
+use aqua_graph::blur::reach;
 use aqua_graph::{
-    plan_paint, BackdropBlur, Extent, FramePlan, Glyph, GlyphRun, Gradient, GradientQuad,
-    GradientStop, Image, PaintCommand, Quad, Shadow, ShadowCast,
+    plan_paint, plan_repaint_parts, BackdropBlur, Extent, FramePlan, Glyph, GlyphRun, Gradient,
+    GradientQuad, GradientStop, Image, PaintCommand, PassKind, PlanLimits, Quad, Repaint, Shadow,
+    ShadowCast,
 };
 use aqua_protocol::UploadBatch;
 
@@ -12,6 +14,15 @@ pub struct Case {
     pub name: String,
     pub plan: FramePlan,
     pub uploads: UploadBatch,
+}
+
+impl Case {
+    pub fn needs_runtime_shader(&self) -> bool {
+        self.plan
+            .passes
+            .iter()
+            .any(|pass| matches!(&pass.kind, PassKind::Custom(spec) if spec.compiled.is_none()))
+    }
 }
 
 pub fn hex(value: &str, alpha: f32) -> Oklch {
@@ -821,5 +832,33 @@ fn effect_cases() -> Vec<Case> {
             blur_in_group,
         ),
         standard("backdrop_blur_clipped", Oklch::TRANSPARENT, clipped_blur),
+        part_of_a_blurred_frame(),
     ]
+}
+
+fn part_of_a_blurred_frame() -> Case {
+    const RADIUS: f32 = 2.0;
+    let shown = rect(40.0, 30.0, 20.0, 14.0);
+    let mut commands = stripes(STANDARD);
+    commands.extend([
+        backdrop_blur(STANDARD.bounds(), RADIUS, 0.0),
+        quad(44.0, 32.0, 12.0, 10.0, "#f97316", 0.8, 3.0, 0.0),
+    ]);
+    let repaint = Repaint {
+        shown,
+        drawn: shown.inflate(reach(RADIUS)).intersect(STANDARD.bounds()),
+    };
+    let plan = plan_repaint_parts(
+        STANDARD,
+        hex("#101418", 1.0),
+        &commands,
+        &[repaint],
+        PlanLimits::default(),
+    )
+    .expect("invariant: the repainted part of a blurred frame plans");
+    Case {
+        name: "backdrop_blur_repainted_in_part".into(),
+        plan,
+        uploads: standard_uploads(),
+    }
 }

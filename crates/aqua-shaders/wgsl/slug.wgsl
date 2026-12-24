@@ -159,10 +159,9 @@ fn solve_axis(along: vec3<f32>, across: vec3<f32>) -> vec2<f32> {
     return vec2<f32>((a * t1 - b * 2.0) * t1 + across.x, (a * t2 - b * 2.0) * t2 + across.x);
 }
 
-fn scan(glyph: u32, sample_point: vec2<f32>, ppem: f32, horizontal: bool) -> vec2<f32> {
+fn scan(glyph: u32, lists_at: u32, sample_point: vec2<f32>, ppem: f32, horizontal: bool) -> vec2<f32> {
     let header_a = texel(glyph + 1u);
     let header_b = texel(glyph + 2u);
-    let lists_at = u32(texel(glyph + 3u).x);
     let origin = select(header_b.x, header_a.x, horizontal);
     let per_em = select(header_b.y, header_a.y, horizontal);
     let count = u32(select(header_a.w, header_a.z, horizontal));
@@ -210,14 +209,14 @@ fn scan(glyph: u32, sample_point: vec2<f32>, ppem: f32, horizontal: bool) -> vec
     return vec2<f32>(coverage, weight);
 }
 
-fn slug_coverage(glyph: u32, sample_point: vec2<f32>, ppem: f32) -> f32 {
-    let sx = scan(glyph, sample_point, ppem, true);
-    let sy = scan(glyph, sample_point, ppem, false);
+fn slug_coverage(glyph: u32, header: vec4<f32>, sample_point: vec2<f32>, ppem: f32) -> f32 {
+    let sx = scan(glyph, u32(header.x), sample_point, ppem, true);
+    let sy = scan(glyph, u32(header.x), sample_point, ppem, false);
     var coverage_x = sx.x;
     var coverage_y = sy.x;
     let weight_x = sx.y;
     let weight_y = sy.y;
-    if texel(glyph + 3u).z > 0.5 {
+    if header.z > 0.5 {
         coverage_x = 1.0 - abs((abs(coverage_x) % 2.0) - 1.0);
         coverage_y = 1.0 - abs((abs(coverage_y) % 2.0) - 1.0);
     }
@@ -273,8 +272,16 @@ fn ps_slug(i: SlugOut) -> @location(0) vec4<f32> {
     if em.x < i.bounds.x - margin || em.x > i.bounds.z + margin || em.y < i.bounds.y - margin || em.y > i.bounds.w + margin {
         return vec4<f32>(0.0);
     }
-    let coverage = slug_coverage(u32(i.glyph.z), em, ppem);
-    let paint = u32(texel(u32(i.glyph.z) + 3u).y);
+    let glyph = u32(i.glyph.z);
+    let header = texel(glyph + 3u);
+    if header.w > 0.0 {
+        let hole = texel(u32(header.w));
+        if all(em > hole.xy + margin) && all(em < hole.zw - margin) {
+            return vec4<f32>(0.0);
+        }
+    }
+    let coverage = slug_coverage(glyph, header, em, ppem);
+    let paint = u32(header.y);
     var color = i.color;
     var toned: f32;
     if paint == 0u {

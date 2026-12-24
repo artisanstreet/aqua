@@ -1,9 +1,12 @@
-#![cfg_attr(not(windows), allow(unused))]
 use aqua_text::{
     DecorationKind, FontManager, SpanBackground, StyledSpan, TextLayout, TextStyle, WrapMode,
 };
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+use wasm_bindgen_test::wasm_bindgen_test as test;
 
-#[cfg(windows)]
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
 #[test]
 fn decorations_follow_styled_source_ranges_across_wrapped_lines() {
     let mut fonts = FontManager::new();
@@ -62,7 +65,6 @@ fn interaction_ids_preserve_exact_source_offsets_through_styling() {
     assert_eq!(ranges[1].range, 18..27);
 }
 
-#[cfg(windows)]
 #[test]
 fn inline_cells_keep_exact_advance_wrapping_and_source_hit_mapping() {
     use aqua_text::{FontManager, InlineCellError, StyledSpan, TextLayout, TextStyle, WrapMode};
@@ -101,32 +103,59 @@ fn inline_cells_keep_exact_advance_wrapping_and_source_hit_mapping() {
     );
 }
 
-#[cfg(windows)]
 #[test]
 fn inline_cell_does_not_compress_glyphs_wider_than_the_cell() {
-    let style = TextStyle {
-        size_px: 64.0,
-        line_height_px: 80.0,
-        ..TextStyle::default()
-    };
     let mut fonts = FontManager::new();
-    for scale in [1.0, 2.0] {
-        let mut natural = TextLayout::new();
-        natural.set_scale(scale);
-        natural.set_spans(vec![StyledSpan::new("@", style.clone())]);
-        let natural_width = natural.layout(&mut fonts).size.0;
-        assert!(natural_width > 20.0 * scale);
-        let mut cell = TextLayout::new();
-        cell.set_scale(scale);
-        cell.set_spans(vec![StyledSpan::new("@", style.clone())
-            .inline_cell(20.0)
-            .unwrap()]);
-        let actual_width = cell.layout(&mut fonts).size.0;
-        assert!((actual_width - natural_width).abs() < 0.01);
+    for letter_spacing_em in [None, Some(0.125), Some(-0.03125)] {
+        let style = TextStyle {
+            letter_spacing_em,
+            size_px: 64.0,
+            line_height_px: 80.0,
+            ..TextStyle::default()
+        };
+        for scale in [1.0, 2.0] {
+            let mut layout = TextLayout::new();
+            layout.set_scale(scale);
+            layout.set_text("@", &style);
+            let natural = layout.layout(&mut fonts).size.0;
+            assert!(natural > 20.0 * scale);
+            layout.set_spans(vec![StyledSpan::new("@", style.clone())
+                .inline_cell(20.0)
+                .unwrap()]);
+            let actual = layout.layout(&mut fonts).size.0;
+            assert!(
+                (actual - natural).abs() < 0.01,
+                "tracking {letter_spacing_em:?} at {scale}x reached {actual}, expected {natural}"
+            );
+        }
     }
 }
 
-#[cfg(windows)]
+#[test]
+fn an_inline_cell_reserves_its_full_width_for_a_base_and_combining_marks() {
+    let mut fonts = FontManager::new();
+    let mut layout = TextLayout::new();
+    let combined = "q\u{0301}\u{0327}";
+    let cell = StyledSpan::plain(combined).inline_cell(80.0).unwrap();
+    layout.set_spans(vec![cell, StyledSpan::plain("more")]);
+    for scale in [1.0, 1.25, 2.0] {
+        layout.set_scale(scale);
+        let laid = layout.layout(&mut fonts);
+        let next = laid.lines[0]
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.display_byte_start == combined.len())
+            .unwrap();
+        assert!(
+            (next.x - 80.0 * scale).abs() < 0.01,
+            "next glyph at {}",
+            next.x
+        );
+        let selection = layout.selection_rects(0..combined.len());
+        assert!((selection[0].w - 80.0 * scale).abs() < 0.01);
+    }
+}
+
 #[test]
 fn background_paints_follow_glyph_boundaries_and_preserve_float_colors() {
     let mut fonts = FontManager::new();
@@ -156,7 +185,6 @@ fn background_paints_follow_glyph_boundaries_and_preserve_float_colors() {
     assert_eq!(backgrounds[0].fill, SpanBackground::Solid(color));
 }
 
-#[cfg(windows)]
 #[test]
 fn selection_backgrounds_split_from_adjacent_solid_runs() {
     let mut fonts = FontManager::new();

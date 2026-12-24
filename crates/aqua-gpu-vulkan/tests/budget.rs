@@ -3,7 +3,7 @@
 mod support;
 
 use aqua_gpu_ref::conformance::{cases, Case};
-use aqua_gpu_vulkan::hal::budget::Visibility;
+use aqua_gpu_vulkan::hal::budget::{estimate, pressure, BudgetSource, Pressure, Visibility};
 use aqua_gpu_vulkan::scene::{
     AdapterPreference, Descriptors, OffscreenBackend, OffscreenOptions, SceneOptions, SurfaceFormat,
 };
@@ -32,9 +32,12 @@ fn a_hidden_backend_frees_its_transients_and_rings_and_the_next_frame_renders_th
     else {
         return;
     };
-    let budget = backend
-        .memory_budget()
-        .expect("lavapipe reports VK_EXT_memory_budget");
+    let budget = backend.memory_budget();
+    assert_eq!(
+        budget.source,
+        BudgetSource::Driver,
+        "lavapipe reports VK_EXT_memory_budget"
+    );
     assert!(
         budget.usage > 0 && budget.usage <= budget.budget,
         "{budget:?}"
@@ -94,4 +97,14 @@ fn a_plan_whose_transients_exceed_the_ceiling_is_refused_and_smaller_plans_still
     );
     render(&mut backend, surface, &light);
     support::assert_clean(&backend);
+}
+
+#[test]
+fn without_a_driver_budget_pressure_follows_live_allocations_against_the_device_local_heaps() {
+    const MIB: u64 = 1 << 20;
+    let heaps = [768 * MIB, 256 * MIB];
+    assert_eq!(pressure(estimate(heaps, 400 * MIB)), Pressure::None);
+    assert_eq!(pressure(estimate(heaps, 700 * MIB)), Pressure::Soft);
+    assert_eq!(pressure(estimate(heaps, 790 * MIB)), Pressure::Hard);
+    assert_eq!(pressure(estimate([], 790 * MIB)), Pressure::None);
 }

@@ -1,10 +1,11 @@
-use crate::decoration::{self, Frame, Negotiation};
+use crate::decoration::{self, Frame, Negotiation, Style};
 use crate::lease::{SurfaceCore, SurfaceGeometry, SurfaceLease};
 use crate::looping::{emit, Waker};
+use crate::minimize::Minimize;
 use crate::output::Monitor;
 use crate::scale::{Scale, Scaling};
 use crate::state::{self, Shell, Spec, WindowState};
-use crate::toplevel::{self, Role, States};
+use crate::toplevel::{self, Capabilities, Role, States};
 use crate::unsupported::Unsupported;
 use aqua_core::{ClickSettings, CursorIcon, Point};
 use aqua_protocol::chrome::DragRects;
@@ -40,6 +41,20 @@ fn executable_stem() -> String {
 static TOPMOST_LOGGED: Once = Once::new();
 static POSITION_LOGGED: Once = Once::new();
 
+fn startup_token() -> Option<String> {
+    static SPENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    std::env::var_os("XDG_ACTIVATION_TOKEN")
+        .and_then(|value| match value.into_string() {
+            Ok(token) => Some(token),
+            Err(_) => {
+                eprintln!("aqua: XDG_ACTIVATION_TOKEN is not valid UTF-8");
+                None
+            }
+        })
+        .filter(|token| !token.is_empty())
+        .filter(|_| !SPENT.swap(true, std::sync::atomic::Ordering::Relaxed))
+}
+
 fn rounded(logical: (f64, f64)) -> (i32, i32) {
     (
         logical.0.round().max(1.0) as i32,
@@ -47,16 +62,10 @@ fn rounded(logical: (f64, f64)) -> (i32, i32) {
     )
 }
 
-fn initial_frame(shell: &Shell, spec: &Spec) -> Frame {
-    match shell.globals.decoration.is_some() {
-        true => match decoration::requested(spec) {
-            wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::Mode::ServerSide => {
-                Frame::Server
-            }
-            _ => Frame::Client { band: None },
-        },
-        false => decoration::negotiated(spec, Negotiation::Unavailable),
-    }
+fn popup_at(options: &WindowOptions) -> Option<(i32, i32)> {
+    options.position.filter(|_| {
+        matches!(options.kind, WindowKind::Panel | WindowKind::Popup) && options.owner.is_some()
+    })
 }
 
 fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
@@ -108,13 +117,21 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
         chrome: options.chrome,
         kind: options.kind,
         min_logical: options.min_logical_size.map(rounded),
+        max_logical: options.max_logical_size.map(rounded),
         resizable: options.resizable && options.kind == WindowKind::Normal,
         minimizable: options.minimizable,
         maximizable: options.maximizable,
+        closable: options.closable,
+        dark: options.dark,
         alpha_surface: options.alpha_surface,
         owner: options.owner,
+        popup_at: popup_at(options),
     };
-    let frame = initial_frame(shell, &spec);
+    let negotiation = match shell.globals.decoration.is_some() {
+        true => Negotiation::Pending,
+        false => Negotiation::Unavailable,
+    };
+    let style = decoration::style(&spec, negotiation, shell.globals.subcompositor.is_some());
     shell.windows.insert(
         id,
         WindowState {
@@ -130,21 +147,33 @@ fn insert(shell: &mut Shell, options: &WindowOptions) -> WindowId {
                 value: 1.0,
             },
             states: States::default(),
-            frame,
+            frame: Frame::App,
             outputs: Vec::new(),
             regions: DragRegions::default(),
             rects: DragRects::default(),
             cursor: CursorIcon::Default,
             redraw_pending: true,
             covered: false,
+            minimize: Minimize::default(),
+            backdrop: None,
             starved: false,
             probe: crate::occlusion::Probe::Idle,
             announced: None,
             file_drop: false,
+            title_raster: None,
         },
     );
+    crate::titlebar::adopt(shell, id, style);
     toplevel::rescale(shell, id);
     id
+}
+
+fn offers(window: &WindowState, wanted: impl Fn(Capabilities) -> bool) -> bool {
+    window
+        .role
+        .toplevel()
+        .and_then(|toplevel| toplevel.capabilities)
+        .is_none_or(wanted)
 }
 
 pub(crate) fn toggle_maximize_of(shell: &mut Shell, id: WindowId) {
@@ -159,37 +188,37 @@ pub(crate) fn toggle_maximize_of(shell: &mut Shell, id: WindowId) {
 }
 
 pub(crate) fn minimize_of(shell: &mut Shell, id: WindowId) -> Result<(), Unsupported> {
-    let Some(toplevel) = shell
-        .windows
-        .get(&id)
-        .and_then(|window| window.role.toplevel())
-    else {
+    let Some(window) = shell.windows.get_mut(&id) else {
         return Ok(());
     };
-    match toplevel.capabilities {
-        Some(capabilities) if !capabilities.minimize => Err(Unsupported::Minimize),
-        _ => {
-            toplevel.toplevel.set_minimized();
-            Ok(())
+    if !offers(window, |offered| offered.minimize) {
+        return Err(Unsupported::Minimize);
+    }
+    if let Some(toplevel) = window.role.toplevel() {
+        toplevel.toplevel.set_minimized();
+        if window.minimize == Minimize::Shown {
+            window.minimize = Minimize::Asked;
         }
     }
+    Ok(())
 }
 
 impl Window {
     pub fn create(options: &WindowOptions) -> Result<Window, ShellError> {
         state::ensure()?;
-        if options.topmost {
+        if options.topmost && popup_at(options).is_none() {
             TOPMOST_LOGGED.call_once(|| {
                 eprintln!("aqua: {}", Unsupported::Topmost);
             });
         }
-        if options.position.is_some() {
+        if options.position.is_some() && popup_at(options).is_none() {
             POSITION_LOGGED.call_once(|| {
                 eprintln!("aqua: {}", Unsupported::Position);
             });
         }
         let id = state::with(|shell| insert(shell, options));
         let window = Window { id };
+        window.set_material(options.material);
         match options.visible {
             true => window.show()?,
             false => {
@@ -197,6 +226,10 @@ impl Window {
             }
         }
         Ok(window)
+    }
+
+    pub fn find(id: WindowId) -> Option<Window> {
+        state::window(id, |window| Window { id: window.id })
     }
 
     pub fn id(self) -> WindowId {
@@ -208,7 +241,7 @@ impl Window {
     }
 
     pub fn waker(self) -> Waker {
-        Waker::new()
+        Waker::current()
     }
 
     pub fn scale(self) -> f64 {
@@ -256,6 +289,12 @@ impl Window {
                 toplevel.toplevel.set_title(title.to_owned());
             }
         });
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
+    }
+
+    pub fn set_title_raster(self, raster: std::rc::Rc<dyn crate::TitleRaster>) {
+        state::window(self.id, |window| window.title_raster = Some(raster));
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
     }
 
     pub fn title(self) -> String {
@@ -280,11 +319,22 @@ impl Window {
     }
 
     pub fn set_material(self, material: WindowMaterial) -> MaterialCapability {
-        crate::capability::material_capability(material)
+        state::try_with(|shell| crate::backdrop::apply(shell, self.id, material))
+            .unwrap_or_else(|| MaterialCapability::fallback(material, "the window is gone"))
     }
 
-    pub fn set_dark(self, _dark: bool) -> bool {
-        false
+    pub fn set_dark(self, dark: bool) -> bool {
+        let followed = state::window(self.id, |window| {
+            window.spec.dark = dark;
+            window.frame.style() == Style::Drawn || crate::palette::follow(window)
+        })
+        .unwrap_or(false);
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
+        followed
+    }
+
+    pub fn capture_keyboard(self, capture: aqua_core::KeyboardCapture) {
+        state::try_with(|shell| crate::keyboard_capture::set(shell, self.id, capture));
     }
 
     pub fn set_topmost(self, topmost: bool) -> Result<(), Unsupported> {
@@ -294,8 +344,18 @@ impl Window {
         }
     }
 
-    pub fn set_position(self, _x: i32, _y: i32) -> Result<(), Unsupported> {
-        Err(Unsupported::Position)
+    pub fn set_position(self, x: i32, y: i32) -> Result<(), Unsupported> {
+        state::try_with(|shell| {
+            if let Some(at) = shell
+                .windows
+                .get_mut(&self.id)
+                .and_then(|window| window.spec.popup_at.as_mut())
+            {
+                *at = (x, y);
+            }
+            crate::popup::reposition(shell, self.id)
+        })
+        .unwrap_or(Ok(()))
     }
 
     pub fn send_to_back(self) -> Result<(), Unsupported> {
@@ -310,18 +370,29 @@ impl Window {
     }
 
     pub fn set_min_logical_size(self, size: Option<(f64, f64)>) {
-        state::with(|shell| {
-            let Some(window) = shell.windows.get_mut(&self.id) else {
-                return;
-            };
+        state::window(self.id, |window| {
             window.spec.min_logical = size.map(rounded);
-            if window.spec.resizable
-                && let Some(toplevel) = window.role.toplevel()
-            {
-                let (width, height) = window.spec.min_logical.unwrap_or((0, 0));
-                toplevel.toplevel.set_min_size(width, height);
-            }
+            toplevel::apply_limits(window);
         });
+    }
+
+    pub fn set_max_logical_size(self, size: Option<(f64, f64)>) {
+        state::window(self.id, |window| {
+            window.spec.max_logical = size.map(rounded);
+            toplevel::apply_limits(window);
+        });
+    }
+
+    pub fn set_closable(self, closable: bool) -> Result<(), Unsupported> {
+        let style = state::window(self.id, |window| {
+            window.spec.closable = closable;
+            window.frame.style()
+        });
+        state::try_with(|shell| crate::titlebar::refresh(shell, self.id));
+        match (style, closable) {
+            (Some(Style::Server), false) => Err(Unsupported::CloseButton),
+            _ => Ok(()),
+        }
     }
 
     pub fn set_logical_size(self, width: f64, height: f64) -> Result<(), Unsupported> {
@@ -329,26 +400,20 @@ impl Window {
         match constrained {
             Some(true) => Err(Unsupported::ConstrainedSize),
             None => Ok(()),
-            Some(false) => {
-                state::with(|shell| {
-                    if let Some(window) = shell.windows.get_mut(&self.id) {
-                        window.logical = rounded((width, height));
-                        window.restore = window.logical;
-                        if !window.spec.resizable
-                            && let Some(toplevel) = window.role.toplevel()
-                        {
-                            toplevel
-                                .toplevel
-                                .set_min_size(window.logical.0, window.logical.1);
-                            toplevel
-                                .toplevel
-                                .set_max_size(window.logical.0, window.logical.1);
-                        }
+            Some(false) => state::with(|shell| {
+                if let Some(window) = shell.windows.get_mut(&self.id) {
+                    window.logical = rounded((width, height));
+                    window.restore = window.logical;
+                    if !window.spec.resizable {
+                        toplevel::apply_limits(window);
                     }
-                    toplevel::announce(shell, self.id);
-                });
-                Ok(())
-            }
+                }
+                toplevel::announce(shell, self.id);
+                match shell.windows.get(&self.id).map(|window| &window.role) {
+                    Some(Role::Popup(_)) => crate::popup::reposition(shell, self.id),
+                    _ => Ok(()),
+                }
+            }),
         }
     }
 
@@ -357,22 +422,48 @@ impl Window {
     }
 
     pub fn restore_minimized(self) -> Result<(), Unsupported> {
-        Err(Unsupported::Unminimize)
+        match state::window(self.id, |window| window.minimize) {
+            None | Some(Minimize::Shown) => Ok(()),
+            Some(Minimize::Asked | Minimize::Minimized) => {
+                self.activate().map_err(|_| Unsupported::Unminimize)
+            }
+        }
     }
 
     pub fn toggle_maximize(self) {
         state::try_with(|shell| toggle_maximize_of(shell, self.id));
     }
 
-    pub fn set_fullscreen(self, fullscreen: bool) {
+    pub fn set_fullscreen(self, fullscreen: bool) -> Result<(), Unsupported> {
         state::window(self.id, |window| {
+            if fullscreen && !offers(window, |offered| offered.fullscreen) {
+                return Err(Unsupported::Fullscreen);
+            }
             if let Some(toplevel) = window.role.toplevel() {
                 match fullscreen {
                     true => toplevel.toplevel.set_fullscreen(None),
                     false => toplevel.toplevel.unset_fullscreen(),
                 }
             }
-        });
+            Ok(())
+        })
+        .unwrap_or(Ok(()))
+    }
+
+    pub fn can_minimize(self) -> bool {
+        state::window(self.id, |window| offers(window, |offered| offered.minimize)).unwrap_or(false)
+    }
+
+    pub fn can_maximize(self) -> bool {
+        state::window(self.id, |window| offers(window, |offered| offered.maximize)).unwrap_or(false)
+    }
+
+    pub fn can_activate(self) -> bool {
+        state::try_with(|shell| shell.globals.activation.is_some()).unwrap_or(false)
+    }
+
+    pub fn is_minimized(self) -> bool {
+        state::window(self.id, |window| window.minimize == Minimize::Minimized).unwrap_or(false)
     }
 
     pub fn is_maximized(self) -> bool {
@@ -388,7 +479,7 @@ impl Window {
     }
 
     pub fn is_visible(self) -> bool {
-        state::window(self.id, |window| matches!(window.role, Role::Mapped(_))).unwrap_or(false)
+        state::window(self.id, |window| !matches!(window.role, Role::Unmapped)).unwrap_or(false)
     }
 
     pub fn has_keyboard_focus(self) -> bool {
@@ -404,7 +495,7 @@ impl Window {
     }
 
     pub fn has_server_decorations(self) -> bool {
-        state::window(self.id, |window| window.frame == Frame::Server).unwrap_or(false)
+        state::window(self.id, |window| window.frame.style() == Style::Server).unwrap_or(false)
     }
 
     pub fn activate(self) -> Result<(), Unsupported> {
@@ -440,6 +531,10 @@ impl Window {
 
     pub fn show(self) -> Result<(), ShellError> {
         state::with(|shell| toplevel::map(shell, self.id));
+        if let Some(token) = startup_token() {
+            self.activate_with_token(&token)
+                .unwrap_or_else(|error| eprintln!("aqua: the launch's activation token: {error}"));
+        }
         crate::looping::wait_until(CONFIGURE_LIMIT, "xdg_surface.configure", || {
             state::window(self.id, |window| window.role.configured())
         })
@@ -451,9 +546,13 @@ impl Window {
 
     pub fn destroy(self) {
         let remaining = state::try_with(|shell| {
+            crate::keyboard_capture::set(shell, self.id, aqua_core::KeyboardCapture::Released);
             shell.seat.forget(self.id);
             shell.text_input.forget(self.id);
             shell.external.forget(self.id);
+            crate::drag_out::forget(shell, self.id);
+            shell.drag.forget(self.id);
+            crate::popup::dismiss_owned(shell, self.id);
             shell.windows.remove(&self.id).map(|_| shell.windows.len())
         })
         .flatten();

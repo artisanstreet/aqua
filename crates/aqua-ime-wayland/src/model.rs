@@ -1,5 +1,5 @@
-use aqua_core::{ImeEvent as Composition, Rect};
-use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, Utf16Range};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect, TextPurpose};
+use aqua_protocol::{ImeCommand, ImeDocument, ImeEvent, ImeTraits, Utf16Range};
 
 pub const SURROUNDING_LIMIT: usize = 4000;
 
@@ -121,11 +121,16 @@ pub struct CaretBox {
 }
 
 pub fn caret_box(document: &ImeDocument) -> Option<CaretBox> {
-    let rect: Rect = document
-        .geometry
-        .range_bounds(document.selection)
-        .map(|bounds| bounds.rect)
-        .unwrap_or(document.area);
+    let rect: Rect = match document.area {
+        rect if rect.h > 0.0
+            && [rect.x, rect.y, rect.w, rect.h]
+                .iter()
+                .all(|v| v.is_finite()) =>
+        {
+            rect
+        }
+        _ => document.geometry.range_bounds(document.selection)?.rect,
+    };
     let (x, y) = (rect.x.floor(), rect.y.floor());
     let finite = [rect.x, rect.y, rect.w, rect.h]
         .iter()
@@ -140,9 +145,14 @@ pub fn caret_box(document: &ImeDocument) -> Option<CaretBox> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outgoing {
-    pub surrounding: Excerpt,
+    pub surrounding: Option<Excerpt>,
     pub caret: Option<CaretBox>,
     pub changed_by_input_method: bool,
+    pub traits: ImeTraits,
+}
+
+fn concealed(document: &ImeDocument) -> bool {
+    document.traits.purpose == TextPurpose::Password
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -151,6 +161,87 @@ pub struct Batch {
     pub commit: Option<String>,
     pub delete: Option<(u32, u32)>,
     pub serial: u32,
+}
+
+enum Deletion {
+    Around { before: u32, after: u32 },
+    Relative { index: i32, length: u32 },
+}
+
+struct Marked {
+    text: String,
+    cursor: Option<(usize, usize)>,
+    clauses: Vec<PreeditClause>,
+    fallback: Option<String>,
+}
+
+struct Change {
+    serial: u32,
+    preedit: Option<Marked>,
+    commit: Option<String>,
+    delete: Option<Deletion>,
+    selection: Option<(i32, i32)>,
+}
+
+fn relative_selection(
+    document: &ImeDocument,
+    start: u32,
+    index: i32,
+    anchor: i32,
+) -> (Utf16Range, bool) {
+    let offset = |relative: i32| {
+        let from = if relative < 0 {
+            start
+        } else {
+            document.selection.end
+        };
+        let local = from.saturating_sub(document.window_start);
+        let byte = byte_at_utf16(&document.text, local).saturating_add_signed(relative as isize);
+        let byte = floor_boundary(&document.text, byte);
+        document.window_start + utf16_len(&document.text[..byte])
+    };
+    let (cursor, anchor) = (offset(index), offset(anchor));
+    (
+        Utf16Range::new(cursor.min(anchor), cursor.max(anchor)),
+        cursor < anchor,
+    )
+}
+
+fn deletion_target(
+    document: &mut ImeDocument,
+    deletion: &Deletion,
+    events: &mut Vec<ImeEvent>,
+) -> Utf16Range {
+    let excerpt = Excerpt::of(document);
+    match *deletion {
+        Deletion::Around { before, after } => excerpt.deletion(before, after),
+        Deletion::Relative { index, length } => {
+            let start = i64::from(excerpt.cursor) + i64::from(index);
+            let range = Utf16Range::new(
+                excerpt.utf16(start),
+                excerpt.utf16(start + i64::from(length)),
+            );
+            let selection = excerpt.selection();
+            if range.start <= selection.end && range.end >= selection.start {
+                return Utf16Range::new(
+                    range.start.min(selection.start),
+                    range.end.max(selection.end),
+                );
+            }
+            if !range.is_empty() {
+                events.push(ImeEvent::Replace {
+                    range,
+                    text: String::new(),
+                });
+                replaced(document, range, "");
+            }
+            if range.end < selection.start {
+                Utf16Range::new(selection.start - range.len(), selection.end - range.len())
+            } else {
+                selection
+            }
+        }
+    }
 }
 
 pub trait Link {
@@ -217,6 +308,21 @@ fn inserted_at_selection(document: &mut ImeDocument, text: &str) {
     replaced(document, selection, text);
 }
 
+fn clauses_around(marked: &str, cursor: Option<(usize, usize)>) -> Vec<PreeditClause> {
+    let Some((start, end)) = cursor.filter(|(start, end)| start < end) else {
+        return Vec::new();
+    };
+    [
+        (0..start, PreeditUnderline::Thin),
+        (start..end, PreeditUnderline::Thick),
+        (end..marked.len(), PreeditUnderline::Thin),
+    ]
+    .into_iter()
+    .filter(|(range, _)| !range.is_empty())
+    .map(|(range, underline)| PreeditClause { range, underline })
+    .collect()
+}
+
 impl Session {
     pub fn new(focused: bool) -> Session {
         Session {
@@ -241,9 +347,10 @@ impl Session {
 
     fn outgoing(&self, document: &ImeDocument) -> Outgoing {
         Outgoing {
-            surrounding: Excerpt::of(document),
+            surrounding: (!concealed(document)).then(|| Excerpt::of(document)),
             caret: caret_box(document),
             changed_by_input_method: self.changed_by_input_method,
+            traits: document.traits,
         }
     }
 
@@ -287,16 +394,20 @@ impl Session {
         match (command, &mut self.phase) {
             (ImeCommand::Reconvert, _) => return Err(Refusal::Reconversion),
             (ImeCommand::Enable(document), Phase::Active(active)) => {
-                if active.composing.take().is_some() {
-                    self.events.push(ImeEvent::Composition(Composition::Cancel));
-                }
-                self.reset(document, Guard::Open, link);
+                let guard = active.composing.take().map_or(Guard::Open, Guard::Echo);
+                self.reset(document, guard, link);
             }
             (ImeCommand::Enable(document), _) => match self.focused {
                 true => self.activate(document, Guard::Open, link),
                 false => self.phase = Phase::Waiting(document),
             },
             (ImeCommand::Update(document), Phase::Waiting(waiting)) => *waiting = document,
+            (ImeCommand::Update(document), Phase::Active(active))
+                if concealed(&active.document) != concealed(&document) =>
+            {
+                let guard = active.composing.take().map_or(Guard::Open, Guard::Echo);
+                self.reset(document, guard, link);
+            }
             (ImeCommand::Update(document), Phase::Active(_)) => {
                 let state = self.outgoing(&document);
                 let Phase::Active(active) = &mut self.phase else {
@@ -304,7 +415,8 @@ impl Session {
                 };
                 active.document = document;
                 let unchanged = active.sent.surrounding == state.surrounding
-                    && active.sent.caret == state.caret;
+                    && active.sent.caret == state.caret
+                    && active.sent.traits == state.traits;
                 if !unchanged {
                     link.update(&state);
                     active.sent = state;
@@ -312,11 +424,7 @@ impl Session {
                 }
             }
             (ImeCommand::Update(_), Phase::Off) => {}
-            (ImeCommand::Disable, Phase::Active(active)) => {
-                if let Some(preedit) = active.composing.take() {
-                    self.events
-                        .push(ImeEvent::Composition(Composition::Commit { text: preedit }));
-                }
+            (ImeCommand::Disable, Phase::Active(_)) => {
                 link.disable();
                 self.phase = Phase::Off;
             }
@@ -357,7 +465,71 @@ impl Session {
         };
     }
 
-    pub fn done(&mut self, mut batch: Batch) {
+    pub fn done(&mut self, batch: Batch) {
+        self.apply(Change {
+            serial: batch.serial,
+            preedit: batch.preedit.map(|(text, cursor)| Marked {
+                text,
+                cursor,
+                clauses: Vec::new(),
+                fallback: None,
+            }),
+            commit: batch.commit,
+            delete: batch
+                .delete
+                .map(|(before, after)| Deletion::Around { before, after }),
+            selection: None,
+        });
+    }
+
+    pub fn preedit_v1(
+        &mut self,
+        serial: u32,
+        text: String,
+        commit: String,
+        cursor: Option<usize>,
+        mut clauses: Vec<PreeditClause>,
+    ) {
+        clauses.retain_mut(|clause| {
+            if clause.range.is_empty() {
+                return false;
+            }
+            clause.range.start = floor_boundary(&text, clause.range.start);
+            clause.range.end = ceil_boundary(&text, clause.range.end);
+            !clause.range.is_empty()
+        });
+        clauses.sort_by_key(|clause| clause.range.start);
+        self.apply(Change {
+            serial,
+            preedit: (!text.is_empty()).then_some(Marked {
+                text,
+                cursor: cursor.map(|at| (at, at)),
+                clauses,
+                fallback: (!commit.is_empty()).then_some(commit),
+            }),
+            commit: None,
+            delete: None,
+            selection: None,
+        });
+    }
+
+    pub fn commit_v1(
+        &mut self,
+        serial: u32,
+        text: String,
+        delete: Option<(i32, u32)>,
+        selection: Option<(i32, i32)>,
+    ) {
+        self.apply(Change {
+            serial,
+            preedit: None,
+            commit: (!text.is_empty()).then_some(text),
+            delete: delete.map(|(index, length)| Deletion::Relative { index, length }),
+            selection,
+        });
+    }
+
+    fn apply(&mut self, mut batch: Change) {
         let Phase::Active(active) = &mut self.phase else {
             return;
         };
@@ -370,49 +542,80 @@ impl Session {
         {
             batch.commit = None;
         }
-        let excerpt = Excerpt::of(&active.document);
-        let target = match batch.delete {
-            Some((before, after)) => excerpt.deletion(before, after),
-            None => excerpt.selection(),
-        };
-        let edit = match (batch.commit, batch.delete) {
+        let edit = match (batch.commit, &batch.delete) {
             (Some(text), _) => Some(text),
             (None, Some(_)) => Some(String::new()),
             (None, None) => None,
         };
         let mut events = Vec::new();
+        let mut start = active.document.selection.start;
         if let Some(text) = edit {
-            match (active.composing.take(), batch.delete) {
-                (Some(_), None) => {
-                    events.push(ImeEvent::Composition(Composition::Commit {
-                        text: text.clone(),
-                    }));
+            let composing = active.composing.take().is_some();
+            let target = match &batch.delete {
+                Some(deletion) => {
+                    if composing {
+                        events.push(ImeEvent::Composition(Composition::Cancel));
+                    }
+                    deletion_target(&mut active.document, deletion, &mut events)
                 }
-                (Some(_), Some(_)) => {
-                    events.push(ImeEvent::Composition(Composition::Cancel));
-                    events.push(ImeEvent::Replace {
-                        range: target,
-                        text: text.clone(),
-                    });
-                }
-                (None, _) => events.push(ImeEvent::Replace {
+                None => Excerpt::of(&active.document).selection(),
+            };
+            if composing && batch.delete.is_none() {
+                events.push(ImeEvent::Composition(Composition::Commit {
+                    text: text.clone(),
+                }));
+            } else if target.is_empty() && text.is_empty() {
+                events.push(ImeEvent::Select {
+                    range: target,
+                    reversed: false,
+                });
+            } else {
+                events.push(ImeEvent::Replace {
                     range: target,
                     text: text.clone(),
-                }),
+                });
             }
             replaced(&mut active.document, target, &text);
+            start = target.start;
             self.changed_by_input_method = true;
         }
-        match (batch.preedit, active.composing.is_some()) {
-            (Some((marked, cursor)), composing) => {
+        if let Some((index, anchor)) = batch.selection {
+            let (range, reversed) = relative_selection(&active.document, start, index, anchor);
+            active.document.selection = range;
+            active.document.selection_reversed = reversed;
+            events.push(ImeEvent::Select { range, reversed });
+            self.changed_by_input_method = true;
+        }
+        let preedit = batch.preedit.filter(|_| !concealed(&active.document));
+        match (preedit, active.composing.is_some()) {
+            (
+                Some(Marked {
+                    text: marked,
+                    cursor,
+                    clauses,
+                    fallback,
+                }),
+                composing,
+            ) => {
+                let cursor = cursor.map(|(anchor, caret)| {
+                    (
+                        floor_boundary(&marked, anchor.min(caret)),
+                        floor_boundary(&marked, anchor.max(caret)),
+                    )
+                });
                 if !composing {
                     events.push(ImeEvent::Composition(Composition::Start));
                 }
                 events.push(ImeEvent::Composition(Composition::Update {
                     marked: marked.clone(),
                     cursor,
+                    clauses: if clauses.is_empty() {
+                        clauses_around(&marked, cursor)
+                    } else {
+                        clauses
+                    },
                 }));
-                active.composing = Some(marked);
+                active.composing = Some(fallback.unwrap_or(marked));
             }
             (None, true) => {
                 active.composing = None;

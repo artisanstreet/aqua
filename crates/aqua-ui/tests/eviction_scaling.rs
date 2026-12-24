@@ -18,8 +18,8 @@ fn box_spec(key: Option<u64>) -> NodeSpec {
     let mut spec = NodeSpec::new(
         NodeKind::Box(BoxContent::default()),
         LayoutStyle {
-            width: Length::Px(100.0),
-            height: Length::Px(24.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(24.0)),
             ..Default::default()
         },
     );
@@ -96,8 +96,8 @@ fn shared_canvas_painter_refcounts_across_mount_update_and_removal() {
     let root = tree.mount_spec(box_spec(None).child(NodeSpec::new(
         NodeKind::Canvas(CanvasContent::default()),
         LayoutStyle {
-            width: Length::Px(40.0),
-            height: Length::Px(40.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(40.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(40.0)),
             ..Default::default()
         },
     )));
@@ -123,8 +123,8 @@ fn shared_canvas_painter_refcounts_across_mount_update_and_removal() {
             NodeSpec::new(
                 NodeKind::Canvas(CanvasContent { painter: Some(pid) }),
                 LayoutStyle {
-                    width: Length::Px(40.0),
-                    height: Length::Px(40.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(40.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(40.0)),
                     ..Default::default()
                 },
             ),
@@ -164,8 +164,8 @@ fn shared_canvas_painter_refcounts_across_mount_update_and_removal() {
     let mut cleared = NodeSpec::new(
         NodeKind::Canvas(CanvasContent { painter: None }),
         LayoutStyle {
-            width: Length::Px(40.0),
-            height: Length::Px(40.0),
+            width: aqua_ui::style::Extent::Length(Length::Px(40.0)),
+            height: aqua_ui::style::Extent::Length(Length::Px(40.0)),
             ..Default::default()
         },
     );
@@ -299,8 +299,8 @@ fn sync_children_800_row_replacement_with_canvas_and_actions_correctness() {
             .child(NodeSpec::new(
                 NodeKind::Canvas(CanvasContent::default()),
                 LayoutStyle {
-                    width: Length::Px(100.0),
-                    height: Length::Px(40.0),
+                    width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+                    height: aqua_ui::style::Extent::Length(Length::Px(40.0)),
                     ..Default::default()
                 },
             ))
@@ -346,8 +346,8 @@ fn eviction_scaling_report() {
                 .child(NodeSpec::new(
                     NodeKind::Canvas(CanvasContent::default()),
                     LayoutStyle {
-                        width: Length::Px(100.0),
-                        height: Length::Px(40.0),
+                        width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+                        height: aqua_ui::style::Extent::Length(Length::Px(40.0)),
                         ..Default::default()
                     },
                 ))
@@ -393,8 +393,8 @@ fn eviction_scaling_report() {
                 .child(NodeSpec::new(
                     NodeKind::Canvas(CanvasContent::default()),
                     LayoutStyle {
-                        width: Length::Px(100.0),
-                        height: Length::Px(40.0),
+                        width: aqua_ui::style::Extent::Length(Length::Px(100.0)),
+                        height: aqua_ui::style::Extent::Length(Length::Px(40.0)),
                         ..Default::default()
                     },
                 ))

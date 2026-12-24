@@ -11,7 +11,7 @@ fn main() {
 mod linux {
     use aqua_fonts_system::testing::{FixtureFont, FontconfigFixture};
     use aqua_fonts_system::Generic;
-    use aqua_text::{FontFamily, FontManager, FontWeight, TextLayout, TextStyle};
+    use aqua_text::{FontFamily, FontManager, FontWeight, SharedFonts, TextLayout, TextStyle};
 
     const HIRAGANA: char = 'あ';
     const EMOJI: char = '😀';
@@ -147,6 +147,35 @@ mod linux {
         );
     }
 
+    fn startup_merges_prefetched_files_without_duplicating_lazily_loaded_faces(
+        eager: &mut FontManager,
+    ) {
+        let fonts = SharedFonts::new_lazy();
+        let style = TextStyle {
+            families: vec![FontFamily::Named("Article".into())],
+            ..TextStyle::default()
+        };
+        let (article, primary) = {
+            let mut manager = fonts.lock();
+            manager.load_font_bytes(FixtureFont::new("Article").ascii().build());
+            let article = manager.primary(&style).unwrap().id();
+            manager.prefetch_system_fonts();
+            let primary = manager.primary(&TextStyle::default()).unwrap().id();
+            (article, primary)
+        };
+        fonts.finish_system_preload();
+        let mut manager = fonts.lock();
+        assert!(manager.take_preload_error().is_none());
+        assert_eq!(manager.face_count(), eager.face_count() + 1);
+        assert_eq!(manager.primary(&style).unwrap().id(), article);
+        assert_eq!(
+            manager.primary(&TextStyle::default()).unwrap().id(),
+            primary
+        );
+        a_character_the_primary_lacks_falls_back_in_fontconfig_order(&mut manager);
+        bold_sans_serif_text_uses_the_configured_familys_bold_face(&mut manager);
+    }
+
     fn an_emoji_falls_back_to_the_configured_emoji_family(fonts: &mut FontManager) {
         let text = format!("a{EMOJI}");
         assert_eq!(
@@ -170,7 +199,11 @@ mod linux {
             std::env::remove_var("AQUA_FONT_DIRS");
         }
         let mut fonts = FontManager::new();
-        let cases: [Case; 6] = [
+        let cases: [Case; 7] = [
+            (
+                "startup_merges_prefetched_files_without_duplicating_lazily_loaded_faces",
+                startup_merges_prefetched_files_without_duplicating_lazily_loaded_faces,
+            ),
             (
                 "prefetched_faces_keep_fontconfig_priorities_and_late_app_fonts",
                 prefetched_faces_keep_fontconfig_priorities_and_late_app_fonts,

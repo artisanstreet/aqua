@@ -1,6 +1,6 @@
-use aqua_core::{ImeEvent as Composition, Rect};
+use aqua_core::{ImeEvent as Composition, PreeditClause, PreeditUnderline, Rect};
 use aqua_ime_tsf::model::{Model, Selection};
-use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, Utf16Range};
+use aqua_protocol::{ImeDocument, ImeEvent, ImeGeometry, ImeLine, ImeStop, Utf16Range};
 
 fn document(text: &str, selection: (u32, u32)) -> ImeDocument {
     ImeDocument {
@@ -44,17 +44,74 @@ fn composition_lifecycle_emits_start_updates_and_commit() {
             ImeEvent::Composition(Composition::Start),
             ImeEvent::Composition(Composition::Update {
                 marked: "k".into(),
-                cursor: Some((1, 1))
+                cursor: Some((1, 1)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Update {
                 marked: "か".into(),
-                cursor: Some((3, 3))
+                cursor: Some((3, 3)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit { text: "か".into() }),
         ]
     );
     assert_eq!(model.composition(), None);
     assert_eq!(model.total_len(), 3);
+}
+
+#[test]
+fn password_store_rejects_composition_and_never_echoes_unconfirmed_edits() {
+    let mut field = document("x🔑", (3, 3));
+    field.traits.purpose = aqua_core::TextPurpose::Password;
+    let mut model = Model::new(&field);
+    assert!(!model.start_composition(Some(3..3)));
+    model.insert_at_selection(&units("a😀")).unwrap();
+    assert_eq!(model.get_text(0, None).unwrap().0, units("••••••"));
+    assert_eq!(model.selection().start, 6);
+    assert_eq!(
+        drain(&mut model),
+        [ImeEvent::Composition(Composition::Commit {
+            text: "a😀".into()
+        })]
+    );
+}
+
+#[test]
+fn a_display_attribute_change_restyles_the_same_preedit_in_byte_offsets_once() {
+    let mut model = Model::new(&document("ab", (2, 2)));
+    model.start_composition(Some(2..2));
+    model.insert_at_selection(&units("か😀な")).unwrap();
+    model.update_composition(2..6);
+    drain(&mut model);
+    let spans = [
+        (0..3, PreeditUnderline::Dotted),
+        (3..5, PreeditUnderline::Thick),
+        (5..10, PreeditUnderline::Thin),
+    ];
+    model.style_composition(&spans);
+    model.style_composition(&spans);
+    model.update_composition(2..6);
+    assert_eq!(
+        drain(&mut model),
+        [ImeEvent::Composition(Composition::Update {
+            marked: "か😀な".into(),
+            cursor: Some((10, 10)),
+            clauses: vec![
+                PreeditClause {
+                    range: 0..3,
+                    underline: PreeditUnderline::Dotted
+                },
+                PreeditClause {
+                    range: 3..7,
+                    underline: PreeditUnderline::Thick
+                },
+                PreeditClause {
+                    range: 7..10,
+                    underline: PreeditUnderline::Thin
+                },
+            ],
+        })]
+    );
 }
 
 #[test]
@@ -75,7 +132,8 @@ fn cursor_offsets_are_bytes_of_marked_text_across_surrogate_pairs() {
         events.last(),
         Some(&ImeEvent::Composition(Composition::Update {
             marked: "a😀b".into(),
-            cursor: Some((5, 5))
+            cursor: Some((5, 5)),
+            clauses: Vec::new()
         }))
     );
 }
@@ -113,7 +171,8 @@ fn reconversion_replaces_selected_range_through_text_store() {
         events.last(),
         Some(&ImeEvent::Composition(Composition::Update {
             marked: "へんかん".into(),
-            cursor: Some((12, 12))
+            cursor: Some((12, 12)),
+            clauses: Vec::new()
         }))
     );
     assert_eq!(model.composition(), Some(0..4));
@@ -211,7 +270,8 @@ fn composition_wrapped_around_a_just_made_insertion_does_not_commit_twice() {
             ImeEvent::Composition(Composition::Start),
             ImeEvent::Composition(Composition::Update {
                 marked: "!".into(),
-                cursor: Some((1, 1))
+                cursor: Some((1, 1)),
+                clauses: Vec::new()
             }),
             ImeEvent::Composition(Composition::Commit { text: "!".into() }),
         ]
@@ -240,4 +300,68 @@ fn composition_wrapped_around_a_remote_replacement_selects_the_replaced_range_fi
         }))
     );
     assert_eq!(events.len(), 4);
+}
+
+#[test]
+fn text_extents_fall_back_to_the_line_start_then_to_the_caret_area() {
+    let mut laid_out = document("abcd", (4, 4));
+    laid_out.geometry = ImeGeometry {
+        clip: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 40.0,
+        },
+        lines: vec![ImeLine {
+            top: 4.0,
+            bottom: 20.0,
+            stops: (0..=2)
+                .map(|offset| ImeStop {
+                    offset,
+                    x: 8.0 * offset as f32,
+                })
+                .collect(),
+        }],
+    };
+    let model = Model::new(&laid_out);
+    let inside = model.extent(Utf16Range::new(0, 2)).expect("laid out");
+    assert_eq!(
+        inside.rect,
+        Rect {
+            x: 0.0,
+            y: 4.0,
+            w: 16.0,
+            h: 16.0
+        }
+    );
+    let tail = model.extent(Utf16Range::new(2, 4)).expect("line start");
+    assert_eq!(
+        tail.rect,
+        Rect {
+            x: 16.0,
+            y: 4.0,
+            w: 0.0,
+            h: 16.0
+        }
+    );
+    let unlaid = Model::new(&document("abcd", (4, 4)));
+    let area = unlaid.extent(Utf16Range::new(4, 4)).expect("caret area");
+    assert_eq!(
+        area.rect,
+        Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 2.0,
+            h: 16.0
+        }
+    );
+    assert!(!area.clipped);
+    let mut nowhere = document("abcd", (4, 4));
+    nowhere.area = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.0,
+    };
+    assert_eq!(Model::new(&nowhere).extent(Utf16Range::new(4, 4)), None);
 }

@@ -126,7 +126,7 @@ fn preview_keeps_stills_wider_than_1920_and_plays_long_gifs_within_budget() {
 }
 
 #[test]
-fn preview_gif_keeps_authored_delay_and_loops_forever() {
+fn preview_gif_keeps_authored_delay_and_loop_count() {
     use aqua_media::decode::animation::{decode_preview_gif, AnimationLoops};
     let mut bytes = Vec::new();
     {
@@ -146,7 +146,10 @@ fn preview_gif_keeps_authored_delay_and_loops_forever() {
         }
     }
     let animation = decode_preview_gif(&bytes, 64).unwrap();
-    assert_eq!(animation.loops(), AnimationLoops::Infinite);
+    assert_eq!(
+        animation.loops(),
+        AnimationLoops::Count(std::num::NonZeroU32::new(2).unwrap())
+    );
     assert_eq!(animation.frames()[0].delay, Duration::ZERO);
     assert_eq!(animation.frames()[1].delay, Duration::from_millis(20));
 }

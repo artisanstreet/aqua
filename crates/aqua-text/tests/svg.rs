@@ -11,7 +11,6 @@ fn documents_without_text_pass_through_untouched() {
     ));
 }
 
-#[cfg(windows)]
 mod with_fonts {
     use aqua_media::decode::{decode_svg, DecodedImage};
     use aqua_text::svg::outline_text;

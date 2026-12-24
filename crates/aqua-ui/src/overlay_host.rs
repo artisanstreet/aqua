@@ -4,7 +4,8 @@ use crate::motion::{
 };
 use crate::overlay::{
     CloseReason, ClosedOverlay, DismissPolicy, FocusControl, KeyOutcome, Modality, OverlayId,
-    OverlayKind, OverlayRequest, OverlayService, Placement, PointerOutcome, RenderEntry,
+    OverlayKind, OverlayRequest, OverlayService, Placement, PointerOutcome, PopupSurface,
+    Presentation, RenderEntry,
 };
 use crate::style::{Absolute, Length};
 use crate::tree::{NodeSpec, UiTree};
@@ -25,6 +26,13 @@ pub struct PopupRequest {
     pub placement: Placement,
     pub autofocus: Option<NodeId>,
     pub focus_root: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DetachedRoot {
+    pub overlay: OverlayId,
+    pub root: NodeId,
+    pub bounds: Rect,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +96,7 @@ pub struct OverlayHost {
     closed: Vec<ClosedOverlay>,
     pointer_anchors: HashMap<RawId, Point>,
     pointer_tooltips: HashSet<RawId>,
+    constrained: HashMap<RawId, (Length, Length)>,
     service: OverlayService,
     motion: MotionController,
     mounts: HashMap<RawId, NodeId>,
@@ -108,6 +117,7 @@ impl OverlayHost {
             closed: Vec::new(),
             pointer_anchors: HashMap::new(),
             pointer_tooltips: HashSet::new(),
+            constrained: HashMap::new(),
             mounts: HashMap::new(),
             saved_focus: HashMap::new(),
             viewport,
@@ -214,10 +224,10 @@ impl OverlayHost {
 
         let mut provisional = request.content;
         provisional.style.absolute = Some(Absolute {
-            left: Some(anchor.x),
-            top: Some(anchor.y),
-            right: None,
-            bottom: None,
+            left: crate::style::Offset::Px(anchor.x),
+            top: crate::style::Offset::Px(anchor.y),
+            right: crate::style::Offset::Auto,
+            bottom: crate::style::Offset::Auto,
         });
         let popup_root = mount_detached(tree, Some(root), provisional);
 
@@ -251,7 +261,7 @@ impl OverlayHost {
             anchor,
             size,
             placement: request.placement,
-            autofocus: None, // focused below, once the root exists
+            autofocus: None,
         };
         let id = match self
             .service
@@ -281,18 +291,7 @@ impl OverlayHost {
             self.saved_focus.insert(id.raw(), saved_before);
         }
 
-        if let Some(bounds) = self.service.bounds(id)
-            && let Some(rec) = tree.get(popup_root)
-        {
-            let mut style = rec.style.clone();
-            style.absolute = Some(Absolute {
-                left: Some(bounds.x),
-                top: Some(bounds.y),
-                right: None,
-                bottom: None,
-            });
-            tree.set_style(popup_root, style);
-        }
+        self.place_root(tree, id, popup_root);
         tree.mark_portal(popup_root);
         self.mounts.insert(id.raw(), popup_root);
         if let Some(point) = at {
@@ -348,6 +347,51 @@ impl OverlayHost {
         closed
     }
 
+    fn place_root(&mut self, tree: &mut UiTree, id: OverlayId, root: NodeId) {
+        let bounds = self
+            .service
+            .bounds(id)
+            .expect("invariant: a mounted popup has placement");
+        let requested = self
+            .service
+            .requested_size(id)
+            .expect("invariant: a mounted popup has a requested size");
+        let mut style = tree
+            .get(root)
+            .expect("invariant: the popup root is mounted")
+            .style
+            .clone();
+        let constrained = self.service.surface() == PopupSurface::Clamped
+            && (requested.w > bounds.w || requested.h > bounds.h);
+        if constrained {
+            let (max_width, max_height) = *self
+                .constrained
+                .entry(id.raw())
+                .or_insert((style.max_width, style.max_height));
+            style.max_width = if requested.w > bounds.w {
+                Length::Px(bounds.w)
+            } else {
+                max_width
+            };
+            style.max_height = if requested.h > bounds.h {
+                Length::Px(bounds.h)
+            } else {
+                max_height
+            };
+        } else if let Some((max_width, max_height)) = self.constrained.remove(&id.raw()) {
+            style.max_width = max_width;
+            style.max_height = max_height;
+        }
+        style.absolute = Some(Absolute {
+            left: crate::style::Offset::Px(bounds.x),
+            top: crate::style::Offset::Px(bounds.y),
+            right: crate::style::Offset::Auto,
+            bottom: crate::style::Offset::Auto,
+        });
+        tree.set_interaction_base_absolute(root, style.absolute);
+        tree.set_style(root, style);
+    }
+
     pub fn reanchor_popup(&mut self, tree: &mut UiTree, overlay: OverlayId) -> Option<Rect> {
         let owner = self.service.owner_of(overlay)?;
         let anchor = self
@@ -355,59 +399,27 @@ impl OverlayHost {
             .get(&overlay.raw())
             .map(|point| Rect::from_origin_size(*point, Size::ZERO))
             .or_else(|| visible_rect(tree, owner))?;
-        if let Some(size) = self
-            .mounts
-            .get(&overlay.raw())
-            .and_then(|root| tree.rect(*root))
-            .map(|bounds| bounds.size())
+        let root = *self.mounts.get(&overlay.raw())?;
+        tree.get(root)?;
+        if !self.constrained.contains_key(&overlay.raw())
+            && let Some(bounds) = tree.rect(root)
         {
-            self.service.set_size(overlay, size);
+            self.service.set_size(overlay, bounds.size());
         }
+        let placed = self.service.reposition(overlay, anchor)?;
         let bounds = if self.pointer_tooltips.contains(&overlay.raw()) {
-            let size = self
-                .mounts
-                .get(&overlay.raw())
-                .and_then(|root| tree.rect(*root))
-                .map(|bounds| bounds.size())
-                .unwrap_or(self.service.bounds(overlay)?.size());
+            let size = placed.size();
             let pointer = self.pointer_anchors.get(&overlay.raw()).copied()?;
-            let mut x = pointer.x + 1.0;
-            let mut y = pointer.y + 1.0;
-            if x + size.w > self.viewport.right() {
-                let flipped = pointer.x - size.w - 1.0;
-                x = if flipped >= 0.0 {
-                    flipped
-                } else {
-                    (x - (x + size.w) - self.viewport.right()).max(0.0)
-                };
-            }
-            if y + size.h > self.viewport.bottom() {
-                let flipped = pointer.y - size.h - 1.0;
-                y = if flipped >= 0.0 {
-                    flipped
-                } else {
-                    (y - (y + size.h) - self.viewport.bottom()).max(0.0)
-                };
-            }
+            let area = self.service.containment_of(overlay, anchor)?;
+            let x = beside_pointer(pointer.x, size.w, area.x, area.right());
+            let y = beside_pointer(pointer.y, size.h, area.y, area.bottom());
             let bounds = Rect::from_origin_size(Point::new(x, y), size);
             self.service.set_bounds(overlay, bounds);
             bounds
         } else {
-            self.service.reposition(overlay, anchor)?
+            placed
         };
-        if let Some(root) = self.mounts.get(&overlay.raw()).copied()
-            && let Some(rec) = tree.get(root)
-        {
-            let mut style = rec.style.clone();
-            style.absolute = Some(Absolute {
-                left: Some(bounds.x),
-                top: Some(bounds.y),
-                right: None,
-                bottom: None,
-            });
-            tree.set_interaction_base_absolute(root, style.absolute);
-            tree.set_style(root, style);
-        }
+        self.place_root(tree, overlay, root);
         Some(bounds)
     }
 
@@ -470,7 +482,57 @@ impl OverlayHost {
 
     pub fn set_viewport(&mut self, tree: &mut UiTree, viewport: Rect) -> Vec<OverlayId> {
         self.viewport = viewport;
+        self.service.set_window(viewport);
         self.set_areas(tree, viewport, None)
+    }
+
+    pub fn set_popup_surface(&mut self, tree: &mut UiTree, surface: PopupSurface) -> bool {
+        let changed = self.service.set_surface(surface);
+        if changed {
+            self.reanchor_all(tree);
+        }
+        changed
+    }
+
+    #[must_use]
+    pub fn detached_popups(&self, tree: &UiTree) -> Vec<DetachedRoot> {
+        let open = self
+            .service
+            .stack()
+            .into_iter()
+            .filter(|id| self.service.presentation(*id) == Some(Presentation::Detached))
+            .filter_map(|id| {
+                Some(DetachedRoot {
+                    overlay: id,
+                    root: self.popup_root(id)?,
+                    bounds: self.service.bounds(id)?,
+                })
+            });
+        let leaving = self.lingering.iter().filter_map(|entry| {
+            let bounds = tree.visual_rect(entry.root)?;
+            self.service.escapes_window(bounds).then_some(DetachedRoot {
+                overlay: OverlayId::from_raw(entry.overlay),
+                root: entry.root,
+                bounds,
+            })
+        });
+        leaving.chain(open).collect()
+    }
+
+    pub fn dismiss_detached(&mut self, tree: &mut UiTree) -> Vec<ClosedOverlay> {
+        let light: Vec<OverlayId> = self
+            .service
+            .stack()
+            .into_iter()
+            .filter(|id| {
+                self.service.presentation(*id) == Some(Presentation::Detached)
+                    && self.service.dismisses_outside(*id)
+            })
+            .collect();
+        light
+            .into_iter()
+            .flat_map(|id| self.close_popup(tree, id, CloseReason::OutsidePress))
+            .collect()
     }
 
     pub fn set_areas(
@@ -482,16 +544,9 @@ impl OverlayHost {
         let moved = self.service.set_areas(area, beside);
         for id in &moved {
             if let Some(root) = self.mounts.get(&id.raw()).copied()
-                && let (Some(bounds), Some(rec)) = (self.service.bounds(*id), tree.get(root))
+                && tree.get(root).is_some()
             {
-                let mut style = rec.style.clone();
-                style.absolute = Some(Absolute {
-                    left: Some(bounds.x),
-                    top: Some(bounds.y),
-                    right: None,
-                    bottom: None,
-                });
-                tree.set_style(root, style);
+                self.place_root(tree, *id, root);
             }
         }
         moved
@@ -523,13 +578,14 @@ impl OverlayHost {
         tree: &mut UiTree,
         at: Point,
         delta: aqua_core::ScrollDelta,
+        source: aqua_core::ScrollSource,
     ) -> bool {
         let consumed = match self.service.route_scroll(at) {
             crate::overlay::ScrollOutcome::DeliveredToOverlay { .. } => {
-                dispatch_scroll(tree, at, delta)
+                dispatch_scroll(tree, at, delta, source)
             }
             crate::overlay::ScrollOutcome::BlockedByModal { .. } => true,
-            crate::overlay::ScrollOutcome::Ignored => dispatch_scroll(tree, at, delta),
+            crate::overlay::ScrollOutcome::Ignored => dispatch_scroll(tree, at, delta, source),
         };
         if consumed {
             self.reanchor_all(tree);
@@ -677,7 +733,14 @@ impl OverlayHost {
         match event {
             InputEvent::PointerDown(..) => events::dispatch_default(tree, event),
             InputEvent::KeyDown(key) => self.route_key(tree, key).1,
-            InputEvent::Scroll { at, delta } => self.handle_scroll(tree, *at, *delta),
+            InputEvent::Scroll {
+                at,
+                delta,
+                source,
+                phase,
+            } => tree.with_scroll_phase(*phase, |tree| {
+                self.handle_scroll(tree, *at, *delta, *source)
+            }),
             InputEvent::TextInput { .. }
             | InputEvent::Ime(_)
             | InputEvent::ImeReplace { .. }
@@ -764,6 +827,25 @@ impl OverlayHost {
         self.popup_animations
             .iter()
             .map(|entry| (entry.root, entry.motion.property, entry.motion.from))
+    }
+
+    pub fn popup_tracks(&self) -> impl Iterator<Item = (NodeId, Property, TrackId)> + '_ {
+        self.popup_animations.iter().filter_map(|entry| {
+            entry
+                .track
+                .map(|track| (entry.root, entry.motion.property, track))
+        })
+    }
+
+    pub fn popup_travel(&self, root: NodeId) -> impl Iterator<Item = (f32, f32)> + '_ {
+        self.popup_animations
+            .iter()
+            .filter(move |entry| entry.root == root)
+            .flat_map(|entry| [entry.motion.from, entry.motion.to])
+            .filter_map(|value| match value {
+                MotionValue::Pair(x, y) => Some((x, y)),
+                _ => None,
+            })
     }
 
     pub fn popup_track(&self, overlay: OverlayId, property: Property) -> Option<TrackId> {
@@ -946,6 +1028,7 @@ impl OverlayHost {
         self.closed.extend_from_slice(closed);
         for entry in closed {
             let raw = entry.id.raw();
+            self.constrained.remove(&raw);
             if let (Some(exit), Some(root)) = (self.exits.remove(&raw), self.mounts.get(&raw)) {
                 tree.set_hit_test_excluded(*root, true);
                 tree.set_access_hidden(*root, true);
@@ -1050,6 +1133,7 @@ fn press_at(tree: &mut UiTree, at: Point) {
                 kind: aqua_core::PointerKind::Mouse,
                 position: at,
                 buttons: 1,
+                detail: aqua_core::PointerDetail::NOT_REPORTED,
             },
             aqua_core::PointerButton::Primary,
         ),
@@ -1071,9 +1155,25 @@ fn mount_detached(tree: &mut UiTree, parent: Option<NodeId>, spec: NodeSpec) -> 
 
 fn fixed_size(spec: &NodeSpec) -> Option<(f32, f32)> {
     match (spec.style.width, spec.style.height) {
-        (Length::Px(w), Length::Px(h)) => Some((w, h)),
+        (
+            crate::style::Extent::Length(Length::Px(w)),
+            crate::style::Extent::Length(Length::Px(h)),
+        ) => Some((w, h)),
         _ => None,
     }
+}
+
+fn beside_pointer(pointer: f32, length: f32, start: f32, end: f32) -> f32 {
+    let after = pointer + 1.0;
+    let before = pointer - length - 1.0;
+    let preferred = if after + length <= end {
+        after
+    } else if before >= start {
+        before
+    } else {
+        end - length
+    };
+    preferred.clamp(start, (end - length).max(start))
 }
 
 fn visible_rect(tree: &UiTree, id: NodeId) -> Option<Rect> {
@@ -1094,8 +1194,8 @@ mod tests {
 
     fn px_box(w: f32, h: f32) -> NodeSpec {
         let style = LayoutStyle {
-            width: Length::Px(w),
-            height: Length::Px(h),
+            width: crate::style::Extent::Length(Length::Px(w)),
+            height: crate::style::Extent::Length(Length::Px(h)),
             ..Default::default()
         };
         NodeSpec::new(NodeKind::Box(BoxContent::default()), style)
@@ -1133,13 +1233,13 @@ mod tests {
     fn scrolled_tree() -> (UiTree, NodeId, NodeId, NodeId) {
         let content_style = LayoutStyle {
             axis: Axis::Column,
-            width: Length::Px(300.0),
-            height: Length::Px(600.0),
+            width: crate::style::Extent::Length(Length::Px(300.0)),
+            height: crate::style::Extent::Length(Length::Px(600.0)),
             ..Default::default()
         };
         let scroller_style = LayoutStyle {
-            width: Length::Px(300.0),
-            height: Length::Px(100.0),
+            width: crate::style::Extent::Length(Length::Px(300.0)),
+            height: crate::style::Extent::Length(Length::Px(100.0)),
             ..Default::default()
         };
         let mut tree = UiTree::new();
@@ -1230,7 +1330,8 @@ mod tests {
         assert!(host.handle_scroll(
             &mut tree,
             Point::new(10.0, 280.0),
-            ScrollDelta { x: 0.0, y: 50.0 }
+            ScrollDelta::Pixels { x: 0.0, y: 50.0 },
+            aqua_core::ScrollSource::Wheel
         ));
     }
 
@@ -1501,7 +1602,8 @@ mod tests {
         assert!(host.handle_scroll(
             &mut tree,
             Point::new(10.0, 10.0),
-            ScrollDelta { x: 0.0, y: 20.0 }
+            ScrollDelta::Pixels { x: 0.0, y: 20.0 },
+            aqua_core::ScrollSource::Wheel
         ));
         let after = match tree.get(scroller).unwrap().kind {
             NodeKind::Scroll(ref s) => s.offset,
@@ -1582,8 +1684,8 @@ mod tests {
             Err(HostError::UnknownOwner)
         );
         let auto_style = LayoutStyle {
-            width: Length::Auto,
-            height: Length::Px(50.0),
+            width: crate::style::Extent::Length(Length::Auto),
+            height: crate::style::Extent::Length(Length::Px(50.0)),
             ..Default::default()
         };
         let mut bad = menu_request(root, popup_content(50.0, 50.0, vec![]));

@@ -54,14 +54,26 @@ fn faded(color: Oklch) -> Oklch {
     }
 }
 
+fn oklch_of(color: aqua_core::Hsla) -> Oklch {
+    Oklch::from_hsl(color.h * 360.0, color.s, color.l, color.a)
+}
+
 fn resolved_value(tree: &UiTree, node: NodeId, property: AnimatedProperty) -> Option<MotionValue> {
     let paint = tree.paint(node)?;
     match property {
         AnimatedProperty::Opacity => Some(MotionValue::Scalar(paint.opacity.unwrap_or(1.0))),
-        AnimatedProperty::Fill => paint.fill.map(MotionValue::Color),
-        AnimatedProperty::BorderColor => {
-            paint.border.map(|border| MotionValue::Color(border.color))
-        }
+        AnimatedProperty::Fill => paint
+            .fill
+            .or(match paint.background_paint {
+                Some(aqua_core::BackgroundPaint::Solid(color)) => Some(oklch_of(color)),
+                _ => None,
+            })
+            .map(MotionValue::Color),
+        AnimatedProperty::BorderColor => paint
+            .border
+            .map(|border| border.color)
+            .or(paint.hsla_border.map(|border| oklch_of(border.color)))
+            .map(MotionValue::Color),
         AnimatedProperty::TextColor => match tree.get(node).map(|record| &record.kind) {
             Some(NodeKind::Text(text)) => Some(MotionValue::Color(text.color)),
             _ => None,

@@ -11,16 +11,16 @@ use aqua_core::image::ImagePlacement;
 use aqua_core::scene::{DisplayItem, HslTextColorMap, HslTextShimmer, ShadowLayer};
 use aqua_core::{BackgroundPaint, Hsla, NodeId, Oklch, Point, RawId, Size, Transform2D};
 use aqua_graph::{
-    plan_paint_with, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
-    GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Shadow,
-    SlugInstance, SlugRun, SlugShimmer, TextInk, ToneCurve,
+    plan_repaint_parts, BackdropBlur, Coverage, Extent, FramePlan, Glyph, GlyphRun, Gradient,
+    GradientQuad, GradientStop, Image, Linear2, PaintCommand, PlanError, PlanLimits, Quad, Repaint,
+    Shadow, SlugInstance, SlugRun, SlugShimmer, TextInk, ToneCurve,
 };
 use aqua_media::atlas::{AtlasConfig, ImageKey, PageId, Placement, Slot, StreamBudget};
 use aqua_media::reduce::{reduce, reduction_level};
 use aqua_media::residency::{GlyphSlot, Residency, ResidencyConfig, VectorKey, VectorMode};
 use aqua_media::upload::texture_handle;
-use aqua_motion::{Cycle, CycleSet};
-use aqua_protocol::{Instant, UploadBatch};
+use aqua_motion::CycleSet;
+use aqua_protocol::{Instant, TextureRegion, UploadBatch};
 use aqua_scene::Scene;
 use aqua_text::layout::LaidOut;
 use aqua_text::raster::{quantize_size, quantize_x, raster_key, Ink, TextBlend, SUBPIXEL_STEPS};
@@ -34,9 +34,9 @@ use aqua_transport::{
 
 use super::affine::Affine;
 use super::color;
-use super::damage::LastLowering;
+use super::damage::{LastLowering, Motion};
 use super::host::RenderStats;
-use super::link::ExternalUpdate;
+use super::link::{whole_region, ExternalUpdate};
 use super::mesh;
 use super::shape::{self, Border, Fidelity, Paint, Radii, ShadowSpec, Sides};
 use super::shape_motion::paints_motion;
@@ -44,7 +44,7 @@ use super::shown::Shown;
 use super::span::{self, SpanCache};
 use super::text::{ShimmerClocks, TextScope, TextStack};
 use super::transition::{Phase, Settings, Transition};
-use super::vector::{gradient_axis, rotation_steps, VectorCache};
+use super::vector::{gradient_axis, VectorCache};
 
 const MESH_TAG: u64 = 0xC000_0000_0000_0000;
 const SLUG_TEXT_PX: f32 = 160.0;
@@ -69,6 +69,7 @@ fn touch_curves(
             .iter()
             .all(|glyph| paths.touch_index(glyph.glyph)),
         PaintCommand::Linear { leaf, .. } => touch_curves(std::slice::from_ref(leaf), text, paths),
+        PaintCommand::Transformed { commands, .. } => touch_curves(commands, text, paths),
         _ => true,
     })
 }
@@ -91,7 +92,7 @@ pub struct LowerReport {
     pub curves: u32,
     pub cached_text_runs: u32,
     pub approximated: u32,
-    pub pending: u32,
+    pub visible_pending: u32,
     pub atlas_created: u32,
     pub atlas_upload_bytes: u64,
     pub glyph_rasterized: u32,
@@ -107,15 +108,18 @@ pub struct LowerReport {
     pub cpu_shimmer: bool,
     pub still_micros: Option<u64>,
     pub skipped: BTreeMap<Unsupported, u32>,
+    pub motion: Motion,
 }
 
 impl LowerReport {
     #[must_use]
     pub fn last_lowering(&self) -> LastLowering<'_> {
         LastLowering {
-            settled: self.pending == 0,
+            settled: self.visible_pending == 0,
             moving_shapes: &self.moving_shapes,
             lifted: &[],
+            refreshed: &[],
+            motion: self.motion,
         }
     }
 
@@ -165,6 +169,36 @@ struct RetainedImage {
     width: u32,
     height: u32,
     pixels: ImagePixels,
+}
+
+impl RetainedImage {
+    fn patch(&mut self, region: TextureRegion, rgba: &[u8]) {
+        let TextureRegion { x, y, extent } = region;
+        assert!(
+            x + extent.width <= self.width
+                && y + extent.height <= self.height
+                && rgba.len() as u64 == extent.texels() * 4,
+            "invariant: {} bytes for {region:?} fit an image of {}x{}",
+            rgba.len(),
+            self.width,
+            self.height,
+        );
+        if extent.is_empty() {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        let row = extent.width as usize * 4;
+        let start = y as usize * stride + x as usize * 4;
+        let mut pixels = match &self.pixels {
+            ImagePixels::Premultiplied(pixels) => Arc::clone(pixels),
+            ImagePixels::Monochrome(image) => image.expand_arc(premultiply_pixel(&image.ink)),
+        };
+        Arc::make_mut(&mut pixels)[start..]
+            .chunks_mut(stride)
+            .zip(premultiply(rgba).chunks_exact(row))
+            .for_each(|(shown, patch)| shown[..row].copy_from_slice(patch));
+        self.pixels = ImagePixels::Premultiplied(pixels);
+    }
 }
 
 #[derive(Clone)]
@@ -390,6 +424,7 @@ struct Recording {
     laid_start: usize,
     out_start: usize,
     paths_start: usize,
+    images_start: usize,
     marks: Marks,
     environment: span::Environment,
     origin: (f32, f32),
@@ -437,41 +472,55 @@ struct Walk {
     surface: Rect,
     now_secs: f64,
     reduced_motion: bool,
-    pulses: Vec<f32>,
-    spins: usize,
+    pulses: Vec<Pulsing>,
+    spins: Vec<Spinning>,
+    collapsed: usize,
     item: (u32, u32),
-    lifted: bool,
+    placement: Option<Transform2D>,
     cull: Option<Rect>,
     clips: Vec<Rect>,
     layer: Option<LayerBuild>,
     layers: Vec<MotionLayer>,
 }
 
-struct LayerBox {
-    bounds: Rect,
-    radii: Radii,
-    paint: Option<Paint>,
-    border: Option<Border>,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ShaderClock {
+    Running(f64),
+    Frozen(f64),
+}
+
+impl ShaderClock {
+    fn runs(self) -> bool {
+        matches!(self, Self::Running(_))
+    }
+
+    fn seconds(self) -> f64 {
+        match self {
+            Self::Running(seconds) | Self::Frozen(seconds) => seconds,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pulsing {
+    Still,
+    Breathing(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Spinning {
+    Still,
+    Turning { start: usize },
 }
 
 struct LayerBuild {
     key: LayerKey,
     clip: Option<Rect>,
+    corners: Vec<PaintCommand>,
     opacity: f32,
-    content: LayerContent,
-}
-
-enum LayerContent {
-    Breathing {
-        breathing: Breathing,
-        boxes: Vec<LayerBox>,
-    },
-    Turning {
-        period_ms: u32,
-        reach: Rect,
-        center: Point,
-        start: usize,
-    },
+    reach: Rect,
+    start: usize,
+    motion: LayerMotion,
 }
 
 struct LayerFrame {
@@ -523,53 +572,34 @@ impl LayerFrame {
 }
 
 impl LayerBuild {
-    fn finish(self, out: &mut Vec<PaintCommand>) -> Option<MotionLayer> {
-        match self.content {
-            LayerContent::Breathing { breathing, boxes } => {
-                let painted = boxes.iter().map(|layer| layer.bounds).reduce(Rect::union)?;
-                let frame = LayerFrame::around(painted, self.clip)?;
-                let mut commands = Vec::with_capacity(boxes.len() * 2);
-                for layer in boxes {
-                    let bounds = Rect {
-                        x: layer.bounds.x - frame.left,
-                        y: layer.bounds.y - frame.top,
-                        ..layer.bounds
-                    };
-                    let paint = layer.paint.map(|paint| scale_paint(paint, self.opacity));
-                    let border = layer.border.map(|border| Border {
-                        color: with_factor(border.color, self.opacity),
-                        ..border
-                    });
-                    shape::emit_box(&mut commands, bounds, layer.radii, paint, border);
-                }
-                Some(frame.layer(self.key, LayerMotion::Breathing(breathing), commands))
-            }
-            LayerContent::Turning {
-                period_ms,
-                reach,
-                center,
-                start,
-            } => {
-                let mut commands = out.split_off(start);
-                let frame = LayerFrame::around(reach, self.clip)?;
-                if commands.is_empty() {
-                    return None;
-                }
-                lift_commands(
-                    &mut commands,
-                    Transform2D::translate(-frame.left, -frame.top),
-                );
-                if self.opacity < 1.0 {
-                    commands.insert(0, PaintCommand::PushOpacity(self.opacity));
-                    commands.push(PaintCommand::PopOpacity);
-                }
-                let turning = LayerMotion::Turning {
-                    period_ms,
-                    center: [center.x - frame.left, center.y - frame.top],
-                };
-                Some(frame.layer(self.key, turning, commands))
-            }
+    fn finish(self, out: &mut Vec<PaintCommand>, surface: Rect) -> Option<MotionLayer> {
+        let content = out.split_off(self.start);
+        let frame = LayerFrame::around(self.reach, self.clip)?;
+        if content.is_empty() || !self.reach.overlaps(surface) {
+            return None;
         }
+        let closes = self.corners.len();
+        let mut commands = self.corners;
+        if self.opacity < 1.0 {
+            commands.push(PaintCommand::PushOpacity(self.opacity));
+        }
+        commands.extend(content);
+        if self.opacity < 1.0 {
+            commands.push(PaintCommand::PopOpacity);
+        }
+        commands.extend(std::iter::repeat_n(PaintCommand::PopClip, closes));
+        lift_commands(
+            &mut commands,
+            Transform2D::translate(-frame.left, -frame.top),
+        );
+        let motion = match self.motion {
+            LayerMotion::Turning { period_ms, center } => LayerMotion::Turning {
+                period_ms,
+                center: [center[0] - frame.left, center[1] - frame.top],
+            },
+            breathing => breathing,
+        };
+        Some(frame.layer(self.key, motion, commands))
     }
 }
 
@@ -628,9 +658,10 @@ impl Walk {
             now_secs: parent.now_secs,
             reduced_motion: parent.reduced_motion,
             pulses: Vec::new(),
-            spins: 0,
+            spins: Vec::new(),
+            collapsed: 0,
             item: (0, 0),
-            lifted: false,
+            placement: None,
             cull: None,
             clips: context.clip.into_iter().collect(),
             layer: None,
@@ -643,7 +674,7 @@ impl Walk {
     }
 
     fn visibility_padded(&mut self, rect: Rect, pad: f32) -> Visibility {
-        if self.lifted || self.open.contains(&Scope::Blur) {
+        if self.placement.is_some() || self.layer.is_some() || self.open.contains(&Scope::Blur) {
             return Visibility::Shown;
         }
         let outside =
@@ -659,10 +690,20 @@ impl Walk {
         visibility
     }
 
+    fn seen(&self) -> Rect {
+        self.clips
+            .last()
+            .map_or(self.surface, |clip| clip.intersect(self.surface))
+    }
+
+    fn placed(&self, rect: Rect) -> Rect {
+        self.placement.map_or(rect, |lift| rect.transform(lift))
+    }
+
     fn off_surface(&self, rect: Rect) -> bool {
-        !self.lifted
-            && !self.open.contains(&Scope::Blur)
-            && outside_region(rect, self.surface, CULL_EDGE_PAD)
+        let seen = self.seen();
+        !self.open.contains(&Scope::Blur)
+            && (seen.is_empty() || outside_region(self.placed(rect), seen, CULL_EDGE_PAD))
     }
 
     fn hidden(&mut self, rect: Rect, reach: f32) -> bool {
@@ -679,22 +720,32 @@ impl Walk {
         radii: Radii,
         paint: Option<Paint>,
         border: Option<Border>,
-    ) {
-        if let Some(LayerBuild {
-            content: LayerContent::Breathing { boxes, .. },
-            ..
-        }) = self.layer.as_mut()
-        {
-            boxes.push(LayerBox {
-                bounds,
-                radii,
-                paint,
-                border,
-            });
-            return;
-        }
-        if !self.hidden(bounds, 0.0) {
+    ) -> Visibility {
+        let visibility = self.visibility(bounds, 0.0);
+        if visibility == Visibility::Shown {
             shape::emit_box(&mut self.out, bounds, radii, paint, border);
+        }
+        visibility
+    }
+
+    fn emit_pulsed_box(
+        &mut self,
+        bounds: Rect,
+        radii: Radii,
+        paint: Option<Paint>,
+        border: Option<Border>,
+    ) {
+        let breathing = matches!(self.pulses.last(), Some(Pulsing::Breathing(_)));
+        let start = self.out.len();
+        let seen = match self.emit_box(bounds, radii, paint, border) {
+            Visibility::Shown => {
+                (start < self.out.len() || self.pulse_factor() == 0.0) && !self.off_surface(bounds)
+            }
+            Visibility::Culled => !self.off_surface(bounds),
+            Visibility::Clipped => false,
+        };
+        if breathing && seen {
+            self.report.pulsing = true;
         }
     }
 
@@ -706,35 +757,12 @@ impl Walk {
         }
     }
 
-    fn flat_radii(&mut self, radii: Radii, bounds: Rect) -> Radii {
-        match self.lifted && !radii.is_uniform() {
-            true => {
-                self.report.approximated += 1;
-                Radii::uniform(radii.fitted(bounds).max())
-            }
-            false => radii,
-        }
-    }
-
-    fn flat_border(&mut self, border: Border) -> Border {
-        match self.lifted && (!border.widths.is_uniform() || border.dashed) {
-            true => {
-                self.report.approximated += 1;
-                Border {
-                    widths: Sides::uniform(border.widths.max()),
-                    dashed: false,
-                    ..border
-                }
-            }
-            false => border,
-        }
-    }
-
     fn at(&self) -> Affine {
         self.transforms.last().copied().unwrap_or(self.base)
     }
 
     fn open_clip(&mut self, rect: Rect) {
+        let rect = self.placed(rect);
         let nested = self
             .clips
             .last()
@@ -766,16 +794,10 @@ impl Walk {
         }
     }
 
-    fn pulse_factor(&mut self) -> f32 {
-        if self.layer.is_some() || self.reduced_motion {
-            return 1.0;
-        }
-        match self.pulses.last().copied() {
-            Some(factor) => {
-                self.report.pulsing = true;
-                factor
-            }
-            None => 1.0,
+    fn pulse_factor(&self) -> f32 {
+        match (self.layer.is_some(), self.pulses.last()) {
+            (false, Some(Pulsing::Breathing(factor))) => *factor,
+            _ => 1.0,
         }
     }
 }
@@ -853,18 +875,21 @@ pub struct Lowering {
     resolver: GlyphResolver,
     #[cfg(windows)]
     text_window: Option<isize>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     desktop_text: aqua_protocol::prefs::DesktopText,
     slug_cache: SlugCache,
     slug_store: SlugStore,
     path_store: SlugStore<u64>,
     shapes: super::shape_motion::Shapes,
     shader_time: Option<Instant>,
+    motion_paused_at: f64,
     glyph_inserts: u64,
     retained: HashMap<u64, RetainedImage>,
     meshes: HashMap<u64, ImageKey>,
     path_keys: Vec<VectorKey>,
     path_keys_now: Vec<VectorKey>,
+    images_now: Vec<u64>,
+    refreshed: Vec<u64>,
     reduced: HashMap<u64, Vec<ImageKey>>,
     vectors: VectorCache,
     text: TextStack,
@@ -878,7 +903,7 @@ pub struct Lowering {
     clear: Oklch,
     last_now: Instant,
     last_report: LowerReport,
-    cull: Option<Rect>,
+    repaints: Vec<Repaint>,
     shown: Shown,
     frame_region: Option<Rect>,
     spare_commands: Vec<PaintCommand>,
@@ -897,8 +922,16 @@ pub struct Lowering {
     liftable: HashMap<LayerKey, super::lift::Lifted>,
     lift_cache: Option<LiftCache>,
     layers: Vec<MotionLayer>,
-    shimmer_cache: Option<(u64, Size, f32, Option<Rect>, u64)>,
+    shimmer_cache: Option<ShimmerKey>,
     reduced_motion: bool,
+}
+
+struct ShimmerKey {
+    scene: u64,
+    size: Size,
+    scale: f32,
+    repaints: Vec<Repaint>,
+    fonts: u64,
 }
 
 fn residency_config() -> ResidencyConfig {
@@ -1081,7 +1114,7 @@ impl Lowering {
             resolver: GlyphResolver::native(),
             #[cfg(windows)]
             text_window: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             desktop_text: aqua_protocol::prefs::DesktopText::default(),
             slug_cache: SlugCache::new(),
             slug_store: SlugStore::new(),
@@ -1093,6 +1126,8 @@ impl Lowering {
             meshes: HashMap::new(),
             path_keys: Vec::new(),
             path_keys_now: Vec::new(),
+            images_now: Vec::new(),
+            refreshed: Vec::new(),
             reduced: HashMap::new(),
             vectors: VectorCache::default(),
             text: TextStack::default(),
@@ -1106,7 +1141,7 @@ impl Lowering {
             clear: Oklch::TRANSPARENT,
             last_now: Instant::ZERO,
             last_report: LowerReport::default(),
-            cull: None,
+            repaints: Vec::new(),
             shown: Shown::Unknown,
             frame_region: None,
             spare_commands: Vec::new(),
@@ -1127,6 +1162,7 @@ impl Lowering {
             layers: Vec::new(),
             shimmer_cache: None,
             reduced_motion: false,
+            motion_paused_at: 0.0,
         }
     }
 
@@ -1139,9 +1175,23 @@ impl Lowering {
     pub fn set_reduced_motion(&mut self, reduced: bool) {
         if self.reduced_motion != reduced {
             self.reduced_motion = reduced;
+            self.forget_shown();
+            self.motion_paused_at = self.last_now.as_secs_f64();
             self.shimmer_cache = None;
             self.lift_cache = None;
             self.spans.clear();
+            if reduced {
+                self.transition = None;
+                self.begun = None;
+            }
+        }
+    }
+
+    fn shader_clock(&self, now: f64) -> ShaderClock {
+        match (self.shader_time, self.reduced_motion) {
+            (Some(frozen), _) => ShaderClock::Frozen(frozen.as_secs_f64()),
+            (None, true) => ShaderClock::Frozen(self.motion_paused_at),
+            (None, false) => ShaderClock::Running(now),
         }
     }
 
@@ -1206,13 +1256,24 @@ impl Lowering {
         });
     }
 
+    fn patch_image(&mut self, layer: u64, region: TextureRegion, rgba: &[u8]) {
+        let mut image = self
+            .retained
+            .get(&layer)
+            .unwrap_or_else(|| panic!("invariant: layer {layer} is sent whole before its parts"))
+            .clone();
+        self.release_image(layer);
+        image.patch(region, rgba);
+        self.retained.insert(layer, image);
+    }
+
     fn retain_image(&mut self, layer: u64, image: impl FnOnce() -> RetainedImage) {
         self.release_image(layer);
         self.retained.insert(layer, image());
     }
 
     pub fn release_image(&mut self, layer: u64) {
-        self.spans.clear();
+        let previous_epoch = self.residency.eviction_epoch();
         if let Some(image) = self.retained.remove(&layer) {
             self.residency.remove_image(&image_key(layer, &image));
         }
@@ -1223,6 +1284,20 @@ impl Lowering {
             .for_each(|key| {
                 self.residency.remove_image(&key);
             });
+        self.spans
+            .retire_image(layer, previous_epoch, self.residency.eviction_epoch());
+        if !self.refreshed.contains(&layer) {
+            self.refreshed.push(layer);
+        }
+    }
+
+    pub fn take_refreshed_images(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.refreshed)
+    }
+
+    #[must_use]
+    pub fn refreshes_images(&self) -> bool {
+        !self.refreshed.is_empty()
     }
 
     #[cfg(windows)]
@@ -1238,12 +1313,19 @@ impl Lowering {
         if let Some(hwnd) = self.text_window {
             self.resolver.refresh_window(hwnd);
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.resolver.follow_desktop(self.desktop_text);
         self.reset_residency();
     }
 
+    fn forget_shown(&mut self) {
+        if self.transition.is_none() {
+            self.shown.forget();
+        }
+    }
+
     fn reset_residency(&mut self) {
+        self.forget_shown();
         self.shimmer_cache = None;
         self.residency = Residency::new(residency_config());
         self.slug_cache.clear();
@@ -1354,7 +1436,19 @@ impl Lowering {
     }
 
     pub fn set_cull(&mut self, region: Option<Rect>) {
-        self.cull = region;
+        self.set_repaints(region.map(Repaint::exactly).as_slice());
+    }
+
+    pub fn set_repaints(&mut self, parts: &[Repaint]) {
+        self.repaints.clear();
+        self.repaints.extend_from_slice(parts);
+    }
+
+    fn cull(&self) -> Option<Rect> {
+        self.repaints
+            .iter()
+            .map(|repaint| repaint.drawn)
+            .reduce(Rect::union)
     }
 
     pub fn at(&mut self, now: Instant) -> &mut Self {
@@ -1373,8 +1467,9 @@ impl Lowering {
         let started = WallInstant::now();
         self.last_now = now;
         self.span_trace.clear();
+        self.images_now.clear();
         self.span_frame += 1;
-        self.frame_region = self.cull;
+        self.frame_region = self.cull();
         let mut buffer = std::mem::take(&mut self.spare_commands);
         buffer.clear();
         buffer.reserve(scene.len() * 2);
@@ -1392,7 +1487,13 @@ impl Lowering {
             transforms: Vec::new(),
             open: Vec::new(),
             out: buffer,
-            report: LowerReport::default(),
+            report: LowerReport {
+                motion: match self.reduced_motion {
+                    true => Motion::Reduced,
+                    false => Motion::Animated,
+                },
+                ..LowerReport::default()
+            },
             surface: Rect {
                 x: 0.0,
                 y: 0.0,
@@ -1402,12 +1503,13 @@ impl Lowering {
             now_secs: now.as_secs_f64(),
             reduced_motion: self.reduced_motion,
             pulses: Vec::new(),
-            spins: 0,
+            spins: Vec::new(),
+            collapsed: 0,
             item: (0, 0),
-            lifted: false,
+            placement: None,
             clips: Vec::new(),
             cull: match (self.begun.is_some(), self.transition.is_some()) {
-                (false, false) => self.cull,
+                (false, false) => self.cull(),
                 _ => None,
             },
             layer: None,
@@ -1542,8 +1644,8 @@ impl Lowering {
             let replaced = self.shown.repaint(walk.out.clone());
             self.recycle(replaced);
         }
-        if let Some(region) = self.cull {
-            walk.report.culled += super::cull::cull(&mut walk.out, region);
+        if let Some(region) = self.cull() {
+            walk.report.culled += super::cull::cull(&mut walk.out, &[region]);
             if let Some(stats) = &self.stats {
                 stats
                     .culled_commands
@@ -1613,16 +1715,16 @@ impl Lowering {
         let can_cache_shimmer = walk.report.shimmering
             && !walk.report.animated()
             && !walk.report.cpu_shimmer
-            && walk.report.pending == 0
+            && walk.report.visible_pending == 0
             && !self.transition_active()
             && uploads.textures.is_empty();
-        self.shimmer_cache = can_cache_shimmer.then_some((
-            scene.revision(),
+        self.shimmer_cache = can_cache_shimmer.then(|| ShimmerKey {
+            scene: scene.revision(),
             size,
             scale,
-            self.cull,
-            self.fonts.revision(),
-        ));
+            repaints: self.repaints.clone(),
+            fonts: self.fonts.revision(),
+        });
         if let Some(stats) = &self.stats {
             record_lowering(stats, &walk.report, started.elapsed());
             let resident = self.residency.stats();
@@ -1698,9 +1800,9 @@ impl Lowering {
     fn span_origin(&mut self, walk: &Walk, local: &Transform2D) -> Option<(f32, f32)> {
         let at = walk.at();
         let reasons = [
-            walk.lifted,
+            walk.placement.is_some() || walk.collapsed > 0,
             walk.cull.is_some(),
-            !walk.pulses.is_empty() || walk.spins > 0,
+            !walk.pulses.is_empty() || !walk.spins.is_empty(),
             !self.text.is_balanced(),
             self.transition.is_some() || self.begun.is_some(),
             !is_translation(local),
@@ -1711,7 +1813,7 @@ impl Lowering {
             return None;
         }
         let next = snapped_nest(walk, at, local);
-        next.finite().then_some((next.0.tx, next.0.ty))
+        (next.finite() && next.scale() > f32::EPSILON).then_some((next.0.tx, next.0.ty))
     }
 
     fn at_baseline(&self, walk: &Walk) -> bool {
@@ -1723,8 +1825,9 @@ impl Lowering {
             && walk.open.is_empty()
             && walk.clips.is_empty()
             && walk.pulses.is_empty()
-            && walk.spins == 0
-            && !walk.lifted
+            && walk.spins.is_empty()
+            && walk.collapsed == 0
+            && walk.placement.is_none()
             && walk.cull.is_none()
             && self.text.is_balanced()
             && self.transition.is_none()
@@ -1736,7 +1839,7 @@ impl Lowering {
     }
 
     fn item_context(&self, item: &DisplayItem, walk: &Walk) -> Option<span::Context> {
-        (patch_start(item) && self.text.is_balanced() && walk.pulses.is_empty() && walk.spins == 0)
+        (patch_start(item) && self.text.is_balanced() && walk.pulses.is_empty() && walk.spins.is_empty())
             .then(|| span::Context {
                 affine: walk.at().0,
                 clip: walk.clips.last().copied(),
@@ -1858,7 +1961,7 @@ impl Lowering {
                 let (_, item) = scene.item_at(position + relative)?;
                 self.emit(item, &mut temporary);
             }
-            let clean = temporary.report.pending == 0
+            let clean = temporary.report.visible_pending == 0
                 && temporary.report.approximated == 0
                 && temporary.report.unsupported() == 0
                 && !temporary.report.animated()
@@ -1995,6 +2098,7 @@ impl Lowering {
             self.residency.touch_page(*page);
         }
         self.path_keys_now.extend(entry.paths.iter().copied());
+        self.images_now.extend(entry.images.iter().copied());
         if !walk.recordings.is_empty() {
             walk.laid.extend(entry.laid.iter().cloned());
         }
@@ -2041,8 +2145,9 @@ impl Lowering {
             laid_start: walk.laid.len(),
             out_start: walk.out.len(),
             paths_start: self.path_keys_now.len(),
+            images_start: self.images_now.len(),
             marks: Marks {
-                pending: walk.report.pending,
+                pending: walk.report.visible_pending,
                 approximated: walk.report.approximated,
                 unsupported,
                 glyphs: walk.report.glyphs,
@@ -2077,7 +2182,7 @@ impl Lowering {
         let clean = !recording.tainted
             && walk.open.len() == recording.environment.open
             && self.text.is_balanced()
-            && walk.report.pending == recording.marks.pending
+            && walk.report.visible_pending == recording.marks.pending
             && walk.report.approximated == recording.marks.approximated
             && walk.report.unsupported() == recording.marks.unsupported
             && walk.report.animated() == recording.marks.pulsing
@@ -2095,7 +2200,7 @@ impl Lowering {
                 walk.open.len(),
                 recording.environment.open,
                 self.text.is_balanced(),
-                walk.report.pending != recording.marks.pending,
+                walk.report.visible_pending != recording.marks.pending,
                 walk.report.approximated != recording.marks.approximated,
                 walk.report.unsupported() != recording.marks.unsupported,
                 walk.report.animated() != recording.marks.pulsing,
@@ -2173,6 +2278,7 @@ impl Lowering {
             pages,
             laid,
             paths: self.path_keys_now[recording.paths_start..].to_vec(),
+            images: self.images_now[recording.images_start..].to_vec(),
             bytes,
         };
         self.spans.insert(recording.id, entry);
@@ -2187,7 +2293,13 @@ impl Lowering {
     ) -> Result<Lowered, PlanError> {
         let now = self.last_now;
         let (commands, uploads, report) = self.commands(scene, size, scale, now);
-        let planned = plan_paint_with(physical_extent(size, scale), self.clear, &commands, limits);
+        let planned = plan_repaint_parts(
+            physical_extent(size, scale),
+            self.clear,
+            &commands,
+            &self.repaints,
+            limits,
+        );
         self.retain_frame(commands);
         let plan = planned?;
         Ok(Lowered {
@@ -2201,31 +2313,69 @@ impl Lowering {
     }
 
     fn emit(&mut self, item: &DisplayItem, walk: &mut Walk) {
+        if walk.collapsed > 0 {
+            match scope_kind(item) {
+                ScopeKind::Open(_) => walk.collapsed += 1,
+                ScopeKind::Close(_) => walk.collapsed -= 1,
+                ScopeKind::Leaf => {}
+            }
+            return;
+        }
         let current = walk.at();
         let stays = matches!(
             item,
             DisplayItem::PushTransform(_)
                 | DisplayItem::PopTransform
                 | DisplayItem::PushPathClip { .. }
+                | DisplayItem::VectorPath { .. }
                 | DisplayItem::PushSpin(_)
                 | DisplayItem::PopSpin
                 | DisplayItem::Text { .. }
                 | DisplayItem::PushHslTextColorMap(_)
                 | DisplayItem::PushHslTextShimmer(_)
         );
-        match current.is_exact() || stays {
+        let faded = match (walk.layer.is_none(), walk.pulses.last()) {
+            (true, Some(Pulsing::Breathing(factor))) if fades_with_pulse(item) => Some(*factor),
+            _ => None,
+        };
+        let start = walk.out.len();
+        self.emit_placed(item, walk, current, stays);
+        if let Some(factor) = faded
+            && walk.out.len() > start
+        {
+            let mut painted = walk.out[start..].to_vec();
+            super::cull::cull(&mut painted, &[walk.seen()]);
+            walk.report.pulsing |= !painted.is_empty();
+            if factor < 1.0 {
+                walk.out.insert(start, PaintCommand::PushOpacity(factor));
+                walk.out.push(PaintCommand::PopOpacity);
+            }
+        }
+    }
+
+    fn emit_placed(&mut self, item: &DisplayItem, walk: &mut Walk, current: Affine, stays: bool) {
+        match current.is_upright() || stays {
             true => self.emit_item(item, walk),
             false => {
+                if let DisplayItem::Shader { bounds, .. } = item
+                    && walk.hidden_exact(current.rect(*bounds))
+                {
+                    return;
+                }
                 let lift = Transform2D::scale(1.0 / walk.base.scale(), 1.0 / walk.base.scale())
                     .then(current.0);
                 let saved = std::mem::take(&mut walk.transforms);
-                walk.lifted = true;
+                let placement = walk.placement;
+                walk.placement = Some(placement.map_or(lift, |outer| lift.then(outer)));
                 let start = walk.out.len();
                 self.emit_item(item, walk);
-                walk.lifted = false;
+                walk.placement = placement;
                 walk.transforms = saved;
-                let approximated = lift_commands(&mut walk.out[start..], lift);
-                walk.report.approximated += approximated;
+                if scope_kind(item) == ScopeKind::Leaf && needs_layer(&walk.out[start..]) {
+                    transform_layer(&mut walk.out, start, lift);
+                } else {
+                    walk.report.approximated += lift_commands(&mut walk.out[start..], lift);
+                }
             }
         }
     }
@@ -2281,14 +2431,14 @@ impl Lowering {
             } => {
                 let factor = walk.pulse_factor();
                 let bounds = snapped(at.rect(*bounds));
-                let border = walk.flat_border(Border {
+                let border = Border {
                     widths: border_sides(*border_widths, s),
                     color: with_factor(*border_color, factor),
                     dashed: *dashed,
-                });
-                let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
+                };
+                let radii = Radii::scaled(*corners, s);
                 let paint = scale_paint(Paint::Solid(*fill), factor);
-                walk.emit_box(bounds, radii, Some(paint), Some(border));
+                walk.emit_pulsed_box(bounds, radii, Some(paint), Some(border));
             }
             DisplayItem::BackgroundPaint {
                 bounds,
@@ -2298,8 +2448,8 @@ impl Lowering {
                 let factor = walk.pulse_factor();
                 let bounds = snapped(at.rect(*bounds));
                 let paint = scale_paint(background_paint(*background, bounds), factor);
-                let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
-                walk.emit_box(bounds, radii, Some(paint), None);
+                let radii = Radii::scaled(*corners, s);
+                walk.emit_pulsed_box(bounds, radii, Some(paint), None);
             }
             DisplayItem::HslaBorder {
                 bounds,
@@ -2309,14 +2459,14 @@ impl Lowering {
                 dashed,
             } => {
                 let factor = walk.pulse_factor();
-                let border = walk.flat_border(Border {
+                let border = Border {
                     widths: border_sides(*widths, s),
                     color: with_factor(hsla_oklch(*color), factor),
                     dashed: *dashed,
-                });
+                };
                 let bounds = snapped(at.rect(*bounds));
-                let radii = walk.flat_radii(Radii::scaled(*corners, s), bounds);
-                walk.emit_box(bounds, radii, None, Some(border));
+                let radii = Radii::scaled(*corners, s);
+                walk.emit_pulsed_box(bounds, radii, None, Some(border));
             }
             DisplayItem::Shadow {
                 bounds,
@@ -2361,14 +2511,11 @@ impl Lowering {
             DisplayItem::PushPathClip { bounds, path } => {
                 let rect = outward(at.rect(*bounds));
                 walk.open_clip(rect);
-                let command = match self.path_mask(path, at, walk) {
-                    Some(tiles) => PaintCommand::PushMask {
-                        bounds: rect,
-                        tiles,
-                    },
-                    None => PaintCommand::PushClip(rect),
-                };
-                walk.out.push(command);
+                let tiles = self.path_mask(path, at, walk);
+                walk.out.push(PaintCommand::PushMask {
+                    bounds: rect,
+                    tiles,
+                });
             }
             DisplayItem::PushContentMask { bounds } => {
                 let rect = outward(at.rect(*bounds));
@@ -2379,6 +2526,7 @@ impl Lowering {
                 true => walk.out.push(PaintCommand::PopClip),
                 false => walk.skip(Unsupported::UnbalancedScope),
             },
+            DisplayItem::PushOpacity(opacity) if *opacity <= 0.0 => walk.collapsed = 1,
             DisplayItem::PushOpacity(opacity) => {
                 walk.open.push(Scope::Opacity);
                 walk.out
@@ -2412,17 +2560,20 @@ impl Lowering {
                 radius,
                 corners,
             } => {
-                let radii = Radii::scaled(*corners, s);
-                walk.note(match radii.is_uniform() {
-                    true => Fidelity::Exact,
-                    false => Fidelity::Approximated,
-                });
-                walk.out.push(PaintCommand::BackdropBlur(BackdropBlur {
-                    bounds: at.rect(*bounds),
-                    radius: radius * s,
-                    corner_radius: radii.max(),
-                    mask: None,
-                }));
+                let bounds = at.rect(*bounds);
+                let radii = Radii::scaled(*corners, s).fitted(bounds);
+                let blur = |corner_radius: f32| {
+                    PaintCommand::BackdropBlur(BackdropBlur {
+                        bounds,
+                        radius: radius * s,
+                        corner_radius,
+                        mask: None,
+                    })
+                };
+                match radii.is_uniform() {
+                    true => walk.out.push(blur(radii.max())),
+                    false => walk.out.extend([radii.clip(bounds), blur(0.0), PaintCommand::PopClip]),
+                }
             }
             DisplayItem::BackdropBlurPath {
                 transformed_window_logical_bounds,
@@ -2435,15 +2586,10 @@ impl Lowering {
             }
             DisplayItem::PushTransform(local) => {
                 let next = snapped_nest(walk, at, local);
-                let usable = next.finite() && next.scale() > 0.0;
-                walk.note(match usable {
-                    true => Fidelity::Exact,
-                    false => Fidelity::Approximated,
-                });
-                walk.transforms.push(match usable {
-                    true => next,
-                    false => at,
-                });
+                match next.finite() && next.scale() > f32::EPSILON {
+                    true => walk.transforms.push(next),
+                    false => walk.collapsed = 1,
+                }
             }
             DisplayItem::PopTransform => match walk.transforms.pop() {
                 None => walk.skip(Unsupported::UnbalancedScope),
@@ -2518,7 +2664,7 @@ impl Lowering {
                 if walk.hidden(destination, 0.0) {
                     return;
                 }
-                let vector = self.vectors.svg(source, tint.map(hsla_oklch), 0);
+                let vector = self.vectors.svg(source, tint.map(hsla_oklch));
                 self.emit_vector(vector, destination, *opacity, walk);
             }
             DisplayItem::TransformedSvg {
@@ -2528,25 +2674,24 @@ impl Lowering {
                 opacity,
                 transform,
             } => {
-                let center = bounds.center();
-                let width = bounds.w * transform.scale.x;
-                let height = bounds.h * transform.scale.y;
-                let placed = Rect {
-                    x: center.x + transform.translation.x - width * 0.5,
-                    y: center.y + transform.translation.y - height * 0.5,
-                    w: width,
-                    h: height,
-                };
-                let destination = at.rect(placed);
-                if walk.hidden(destination, destination.w.max(destination.h)) {
+                let placing = transform.placing(*bounds);
+                let placed = at.nested(placing);
+                if !(placed.finite() && placed.scale() > f32::EPSILON)
+                    || walk.hidden(placed.rect(*bounds), 0.0)
+                {
                     return;
                 }
-                let vector = self.vectors.svg(
-                    source,
-                    Some(hsla_oklch(*tint)),
-                    rotation_steps(transform.rotation_radians),
+                walk.transforms.push(placed);
+                self.emit(
+                    &DisplayItem::SvgMask {
+                        bounds: *bounds,
+                        source: source.clone(),
+                        tint: Some(*tint),
+                        opacity: *opacity,
+                    },
+                    walk,
                 );
-                self.emit_vector(vector, destination, *opacity, walk);
+                walk.transforms.pop();
             }
             DisplayItem::VectorPath {
                 path,
@@ -2578,23 +2723,31 @@ impl Lowering {
                     }
                     (true, _) | (_, Visibility::Clipped) => return,
                 }
-                let pending = walk.report.pending;
+                let pending = walk.report.visible_pending;
+                let transition = match walk.reduced_motion {
+                    true => aqua_core::shape::ShapeTransition {
+                        duration: std::time::Duration::ZERO,
+                        ..*transition
+                    },
+                    false => *transition,
+                };
                 let (commands, morphing) = self.shapes.paint(
                     walk.item,
                     *bounds,
                     program,
                     *target,
-                    *transition,
+                    transition,
                     walk.now_secs,
                 );
-                let animating = paints_motion(&commands, self.shader_time.is_none());
+                let animating = !walk.reduced_motion
+                    && paints_motion(&commands, self.shader_clock(walk.now_secs).runs());
                 walk.report.shape_animation |= morphing;
                 for command in commands {
                     if !matches!(command, DisplayItem::Shape { .. }) {
                         self.emit(&command, walk);
                     }
                 }
-                if morphing || animating || walk.report.pending > pending {
+                if morphing || animating || walk.report.visible_pending > pending {
                     walk.report.moving_shapes.push(walk.node());
                 }
             }
@@ -2608,8 +2761,9 @@ impl Lowering {
                 if destination.w <= 0.0 || destination.h <= 0.0 || walk.hidden_exact(destination) {
                     return;
                 }
+                let clock = self.shader_clock(walk.now_secs);
                 let time = match animated {
-                    true => self.shader_time.map_or(walk.now_secs, Instant::as_secs_f64) as f32,
+                    true => clock.seconds() as f32,
                     false => 0.0,
                 };
                 let mut params = vec![destination.w, destination.h, time, s];
@@ -2629,77 +2783,94 @@ impl Lowering {
                     spec,
                 });
                 walk.out.push(PaintCommand::PopCustomEffect);
-                walk.report.shader_animation |= *animated && self.shader_time.is_none();
+                walk.report.shader_animation |= *animated && clock.runs();
             }
             DisplayItem::PushQuadPulse(pulse) if self.liftable.contains_key(&walk.layer_key()) => {
                 let key = walk.layer_key();
+                let lifted = &self.liftable[&key];
                 walk.layer = Some(LayerBuild {
                     key,
                     clip: walk.clips.last().copied(),
-                    opacity: self.liftable[&key].opacity,
-                    content: LayerContent::Breathing {
-                        breathing: Breathing {
-                            period_ms: pulse.period_ms,
-                            floor: pulse.min_opacity,
-                        },
-                        boxes: Vec::new(),
-                    },
+                    corners: lifted
+                        .corners
+                        .iter()
+                        .map(|(rect, corners)| {
+                            Radii::scaled(*corners, walk.base.scale())
+                                .clip(walk.base.rect(*rect))
+                        })
+                        .collect(),
+                    opacity: lifted.opacity,
+                    reach: walk.base.rect(lifted.reach),
+                    start: walk.out.len(),
+                    motion: LayerMotion::Breathing(Breathing {
+                        period_ms: pulse.period_ms,
+                        floor: pulse.min_opacity,
+                    }),
                 });
             }
             DisplayItem::PopQuadPulse | DisplayItem::PopSpin if walk.layer.is_some() => {
                 if let Some(layer) = walk
                     .layer
                     .take()
-                    .and_then(|layer| layer.finish(&mut walk.out))
+                    .and_then(|layer| layer.finish(&mut walk.out, walk.surface))
                 {
                     walk.layers.push(layer);
                 }
             }
             DisplayItem::PushSpin(spin) if self.liftable.contains_key(&walk.layer_key()) => {
                 let key = walk.layer_key();
-                let lifted = self.liftable[&key];
+                let lifted = &self.liftable[&key];
+                let center = at.0.apply(spin.center);
                 walk.layer = Some(LayerBuild {
                     key,
                     clip: walk.clips.last().copied(),
+                    corners: Vec::new(),
                     opacity: lifted.opacity,
-                    content: LayerContent::Turning {
+                    reach: walk.base.rect(lifted.reach),
+                    start: walk.out.len(),
+                    motion: LayerMotion::Turning {
                         period_ms: spin.period_ms,
-                        reach: walk.base.rect(lifted.reach),
-                        center: at.0.apply(spin.center),
-                        start: walk.out.len(),
+                        center: [center.x, center.y],
                     },
                 });
             }
             DisplayItem::PushSpin(spin) => {
-                if walk.reduced_motion {
-                    walk.transforms.push(at.nested(Transform2D::IDENTITY));
-                    walk.spins += 1;
-                } else {
-                    let cycle = Cycle::Turn {
-                        period: f64::from(spin.period_ms) / 1000.0,
-                    };
-                    let turn = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
-                    let local = Transform2D::rotate_about(spin.center, turn * std::f32::consts::TAU);
-                    walk.transforms.push(at.nested(local));
-                    walk.spins += 1;
-                    walk.report.spinning = true;
+                let cycle = super::lift::spin_cycle(spin);
+                match !walk.reduced_motion && cycle.moves() {
+                    true => {
+                        let turn = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
+                        let local =
+                            Transform2D::rotate_about(spin.center, turn * std::f32::consts::TAU);
+                        walk.transforms.push(at.nested(local));
+                        walk.spins.push(Spinning::Turning {
+                            start: walk.out.len(),
+                        });
+                    }
+                    false => {
+                        walk.transforms.push(at.nested(Transform2D::IDENTITY));
+                        walk.spins.push(Spinning::Still);
+                    }
                 }
             }
-            DisplayItem::PopSpin => match walk.transforms.pop() {
-                None => walk.skip(Unsupported::UnbalancedScope),
-                Some(_) => walk.spins = walk.spins.saturating_sub(1),
+            DisplayItem::PopSpin => match (walk.transforms.pop(), walk.spins.pop()) {
+                (Some(_), Some(Spinning::Turning { start })) => {
+                    let mut painted = walk.out[start..].to_vec();
+                    super::cull::cull(&mut painted, &[walk.seen()]);
+                    walk.report.spinning |= !painted.is_empty();
+                }
+                (Some(_), Some(_)) => {}
+                _ => walk.skip(Unsupported::UnbalancedScope),
             },
             DisplayItem::PushQuadPulse(pulse) => {
-                if walk.reduced_motion {
-                    walk.pulses.push(1.0);
-                } else {
-                    let cycle = Cycle::Pulse {
-                        period: f64::from(pulse.period_ms) / 1000.0,
-                        floor: pulse.min_opacity,
-                    };
-                    let factor = self.pulse_cycles.sample(walk.item, cycle, walk.now_secs);
-                    walk.pulses.push(factor);
-                }
+                let cycle = super::lift::pulse_cycle(pulse);
+                walk.pulses.push(match !walk.reduced_motion && cycle.moves() {
+                    true => Pulsing::Breathing(self.pulse_cycles.sample(
+                        walk.item,
+                        cycle,
+                        walk.now_secs,
+                    )),
+                    false => Pulsing::Still,
+                });
             }
             DisplayItem::PopQuadPulse => {
                 if walk.pulses.pop().is_none() {
@@ -2712,7 +2883,11 @@ impl Lowering {
                 self.text.push_map(placed_map(*map, walk.at()), None)
             }
             DisplayItem::PushHslTextShimmer(shimmer) => {
-                if walk.reduced_motion {
+                let swept = at.rect(shimmer.map.bounds);
+                let still = walk.reduced_motion
+                    || walk.off_surface(swept)
+                    || walk.visibility(swept, 0.0) == Visibility::Clipped;
+                if still {
                     self.text.push_map(placed_map(shimmer.map, walk.at()), None);
                 } else {
                     self.shimmer.phase(shimmer, walk.now_secs);
@@ -2764,14 +2939,17 @@ impl Lowering {
         let shared = {
             let guard = self.runs.lock();
             guard.resolve(RunId(run_id)).and_then(|handle| {
-                handle
-                    .layout
-                    .laid_out_shared()
-                    .map(|laid| (laid, handle.layout.scale()))
+                handle.layout.laid_out_shared().map(|laid| {
+                    (
+                        laid,
+                        handle.layout.scale(),
+                        handle.layout.vertical_overhang(),
+                    )
+                })
             })
         };
-        let Some((laid, run_scale)) = shared else {
-            walk.report.pending += 1;
+        let Some((laid, run_scale, overhang)) = shared else {
+            walk.report.visible_pending += 1;
             return;
         };
         if !walk.recordings.is_empty() {
@@ -2781,8 +2959,26 @@ impl Lowering {
         let scene_scale = at.scale();
         let s = scene_scale / run_scale;
         let (base_x, base_y) = at.point(origin[0], origin[1]);
-        if walk.cull.is_some() && at.is_exact() {
-            let pad = TEXT_OVERHANG_PAD * scene_scale + TEXT_OVERHANG_RATIO * laid.size.1 * s;
+        let raster_transform = (!at.is_upright() || !at.is_uniform()).then(|| {
+            let scale = scene_scale.recip();
+            let linear = Linear2::scale(scale, scale).then(Linear2::of(at.0));
+            let about_pen = |matrix: Linear2| {
+                let [x, y] = matrix.apply([base_x, base_y]);
+                Transform2D {
+                    a: matrix.a,
+                    b: matrix.b,
+                    c: matrix.c,
+                    d: matrix.d,
+                    tx: base_x - x,
+                    ty: base_y - y,
+                }
+            };
+            let inverse = linear.inverse().expect("invariant: collapsed text transforms have been removed");
+            (about_pen(linear), about_pen(inverse))
+        });
+        if walk.cull.is_some() && raster_transform.is_none() {
+            let pad = TEXT_OVERHANG_PAD * scene_scale
+                + (TEXT_OVERHANG_RATIO * laid.size.1).max(overhang) * s;
             let ink = Rect {
                 x: base_x,
                 y: base_y,
@@ -2796,6 +2992,34 @@ impl Lowering {
                     }
                 }
                 return;
+            }
+        }
+        let lines = if laid.lines.len() > 1
+            && raster_transform.is_none()
+            && self.begun.is_none()
+            && self.transition.is_none()
+            && walk.placement.is_none()
+            && walk.layer.is_none()
+            && !walk.open.contains(&Scope::Blur)
+        {
+            let mut region = walk.seen();
+            if let Some(cull) = walk.cull {
+                region = region.intersect(cull);
+            }
+            let pad = CULL_EDGE_PAD + TEXT_OVERHANG_PAD * scene_scale + overhang * s;
+            let first = laid
+                .lines
+                .partition_point(|line| base_y + (line.y_top + line.height) * s + pad <= region.y);
+            let count = laid.lines[first..]
+                .partition_point(|line| base_y + line.y_top * s - pad < region.bottom());
+            &laid.lines[first..first + count]
+        } else {
+            &laid.lines[..]
+        };
+        let complete = lines.len() == laid.lines.len();
+        if !complete {
+            for recording in &mut walk.recordings {
+                recording.tainted = true;
             }
         }
         let mapped = self.text.has_map();
@@ -2830,12 +3054,12 @@ impl Lowering {
         let mut color_pens: Vec<PenY> = Vec::new();
         let mut last_color: Option<([f32; 4], Oklch)> = None;
         let moving = !walk.transforms.is_empty()
-            && (!at.is_exact() || (scene_scale / walk.base.scale() - 1.0).abs() > 1.0e-3);
+            && (raster_transform.is_some() || (scene_scale / walk.base.scale() - 1.0).abs() > 1.0e-3);
         let mut curves: Vec<(Option<TextInk>, Vec<SlugInstance>)> = Vec::new();
         let signature = self
             .text
             .cache_signature()
-            .filter(|_| !moving && phase == 0.0)
+            .filter(|_| complete && !moving && phase == 0.0)
             .map(|text| {
                 [
                     (base_x - base_x.floor()).to_bits(),
@@ -2889,7 +3113,7 @@ impl Lowering {
         let skipped_before = walk.report.unsupported();
         let mut pages: Vec<PageId> = Vec::new();
         let fonts_revision = self.fonts.revision();
-        for line in &laid.lines {
+        for line in lines {
             let mut active = None;
             let mut line_ink = None;
             for glyph in &line.glyphs {
@@ -2988,19 +3212,23 @@ impl Lowering {
                 let pen_y = (base_y + relative_y).round() as i32;
                 let factor = opacity * self.text.range_opacity(glyph);
                 let center = x + glyph.w * s * 0.5;
-                let tinted = self.tint(
+                let foreground = self.tint(
                     glyph,
                     scene_color,
-                    factor,
+                    1.0,
                     (plain, phase, map_bounds, scene_scale, center),
                     &mut last_color,
                 );
+                let tinted = with_factor(foreground, factor);
                 let mut key = raster_key(glyph, subpixel);
                 key.size_bits = quantize_size(glyph.font_size_px * s).to_bits();
                 key.ink = self.ink(tinted);
-                let resolved = self
-                    .resolver
-                    .resolve_shared(&mut self.residency, &self.fonts, &key);
+                let resolved = self.resolver.resolve_shared_with(
+                    &mut self.residency,
+                    &self.fonts,
+                    &key,
+                    || aqua_core::Srgba8(foreground.to_srgb8()),
+                );
                 let slot = match resolved {
                     Ok(slot) => slot,
                     Err(_) => {
@@ -3065,7 +3293,7 @@ impl Lowering {
                             &placement,
                             bounds,
                             full_source(),
-                            opacity,
+                            factor,
                             0.0,
                         );
                     }
@@ -3080,6 +3308,10 @@ impl Lowering {
             pens,
         } in batches
         {
+            let ink = match raster_transform {
+                Some((_, inverse)) => ink.and_then(|ink| ink.transformed(inverse)),
+                None => ink,
+            };
             walk.out.push(PaintCommand::Glyphs(GlyphRun {
                 ink,
                 atlas: texture_handle(page),
@@ -3090,6 +3322,10 @@ impl Lowering {
                 glyphs: glyphs.into(),
             }));
             run_pens.push(pens);
+        }
+        if let Some((transform, _)) = raster_transform {
+            transform_layer(&mut walk.out, started, transform);
+            walk.report.approximated += lift_commands(&mut color_images, transform);
         }
         for (ink, curves) in curves {
             walk.out.push(PaintCommand::Slug(SlugRun {
@@ -3199,7 +3435,7 @@ impl Lowering {
         walk: &mut Walk,
     ) {
         let Some(image) = self.retained.get(&layer).cloned() else {
-            walk.report.pending += 1;
+            walk.report.visible_pending += 1;
             return;
         };
         if walk.hidden(bounds, 0.0) {
@@ -3245,7 +3481,7 @@ impl Lowering {
             reduce(&pixels, image.width, image.height, level).pixels
         });
         let Ok(Slot::Resident(placement)) = slot else {
-            walk.report.pending += 1;
+            walk.report.visible_pending += 1;
             return;
         };
         let overflow = clipped
@@ -3253,6 +3489,7 @@ impl Lowering {
                 || destination.y < bounds.y
                 || destination.right() > bounds.right()
                 || destination.bottom() > bounds.bottom());
+        self.images_now.push(layer);
         if overflow {
             walk.out.push(PaintCommand::PushClip(bounds));
         }
@@ -3305,10 +3542,10 @@ impl Lowering {
         path: &aqua_core::vector::VectorPath,
         at: Affine,
         walk: &mut Walk,
-    ) -> Option<Vec<aqua_graph::BlurMask>> {
+    ) -> Vec<aqua_graph::BlurMask> {
         let Some(raster) = self.vectors.path(path, at.0) else {
             walk.skip(Unsupported::PathFailed);
-            return None;
+            return Vec::new();
         };
         let mut tiles = Vec::new();
         for raster in self.vectors.tiles(raster) {
@@ -3333,11 +3570,11 @@ impl Lowering {
                 Ok(Slot::Blank { .. }) => {}
                 Err(_) => {
                     walk.skip(Unsupported::PathFailed);
-                    return None;
+                    return Vec::new();
                 }
             }
         }
-        Some(tiles)
+        tiles
     }
 
     fn emit_blur_path(
@@ -3604,15 +3841,25 @@ impl Lowering {
         self.meshes.insert(mesh.id(), key);
         match slot {
             Ok(Slot::Resident(placement)) => {
-                let radius = Radii::scaled(corners, scale).fitted(bounds).max();
+                let radii = Radii::scaled(corners, scale).fitted(bounds);
+                let uniform = radii.is_uniform();
+                if !uniform {
+                    walk.out.push(radii.clip(bounds));
+                }
                 push_image(
                     &mut walk.out,
                     &placement,
                     bounds,
                     full_source(),
                     1.0,
-                    radius,
-                )
+                    match uniform {
+                        true => radii.max(),
+                        false => 0.0,
+                    },
+                );
+                if !uniform {
+                    walk.out.push(PaintCommand::PopClip);
+                }
             }
             _ => walk.skip(Unsupported::MeshFailed),
         }
@@ -3638,8 +3885,12 @@ impl Lowering {
                 layer,
                 width,
                 height,
+                region,
                 rgba,
-            } => self.register_rgba(layer, width, height, &rgba, || Arc::clone(&rgba)),
+            } => match region == whole_region(width, height) {
+                true => self.register_rgba(layer, width, height, &rgba, || Arc::clone(&rgba)),
+                false => self.patch_image(layer, region, &rgba),
+            },
             ExternalUpdate::Monochrome { layer, image } => self.retain_image(layer, || {
                 let (width, height) = image.dimensions();
                 RetainedImage {
@@ -3659,14 +3910,19 @@ impl Lowering {
                     self.reset();
                 }
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             ExternalUpdate::DesktopText(text) => {
                 self.desktop_text = text;
                 if self.resolver.follow_desktop(text) {
                     self.reset_residency();
                 }
             }
-            ExternalUpdate::Clear(color) => self.clear = color,
+            ExternalUpdate::Clear(color) => {
+                if self.clear != color {
+                    self.clear = color;
+                    self.forget_shown();
+                }
+            }
             ExternalUpdate::ReducedMotion(reduced) => self.set_reduced_motion(reduced),
         }
     }
@@ -3691,6 +3947,9 @@ impl Lowering {
     }
 
     pub fn begin_transition(&mut self, settings: Settings) {
+        if self.reduced_motion {
+            return;
+        }
         self.begun = Some(Pending {
             settings,
             seen: None,
@@ -3837,7 +4096,7 @@ fn snapped_nest(walk: &Walk, at: Affine, local: &Transform2D) -> Affine {
     let next = at.nested(*local);
     let translated =
         at.0.b == 0.0 && at.0.c == 0.0 && at.0.a == walk.base.0.a && at.0.d == walk.base.0.d;
-    match translated && !walk.lifted && is_translation(local) && next.finite() {
+    match translated && walk.placement.is_none() && is_translation(local) && next.finite() {
         true => Affine(Transform2D {
             tx: (next.0.tx + 0.5).floor(),
             ty: (next.0.ty + 0.5).floor(),
@@ -3929,6 +4188,47 @@ fn taints_span(item: &DisplayItem) -> bool {
     )
 }
 
+pub(super) fn fades_with_pulse(item: &DisplayItem) -> bool {
+    matches!(
+        item,
+        DisplayItem::Text { .. }
+            | DisplayItem::Image { .. }
+            | DisplayItem::External { .. }
+            | DisplayItem::Vector { .. }
+            | DisplayItem::SvgMask { .. }
+            | DisplayItem::TransformedSvg { .. }
+            | DisplayItem::VectorPath { .. }
+            | DisplayItem::TriangleMesh { .. }
+            | DisplayItem::Shader { .. }
+            | DisplayItem::Rect { .. }
+            | DisplayItem::SrgbaRect { .. }
+            | DisplayItem::Shadow { .. }
+            | DisplayItem::HslaShadow { .. }
+    )
+}
+
+fn needs_layer(commands: &[PaintCommand]) -> bool {
+    !commands.iter().any(|command| matches!(command, PaintCommand::BackdropBlur(_)))
+        && commands.iter().any(|command| matches!(command,
+            PaintCommand::PushClip(_)
+            | PaintCommand::PushCornerClip { .. }
+            | PaintCommand::PushRoundedClip { .. }
+            | PaintCommand::PushMask { .. }
+            | PaintCommand::PushCustomEffect { .. }
+            | PaintCommand::PushColorMatrix { .. }
+            | PaintCommand::PushContentBlur { .. }
+            | PaintCommand::Shadow(_)
+            | PaintCommand::Glyphs(_)
+        ))
+}
+
+fn transform_layer(out: &mut Vec<PaintCommand>, start: usize, transform: Transform2D) {
+    if start < out.len() {
+        let commands = out.split_off(start);
+        out.push(PaintCommand::Transformed { transform, commands });
+    }
+}
+
 fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
     let linear = Linear2::of(lift);
     let scale = linear.scale_factor();
@@ -3941,40 +4241,85 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
         }
     };
     let mut approximated = 0;
+    let wrap = |leaf: PaintCommand| match linear.is_identity() {
+        true => leaf,
+        false => PaintCommand::Linear {
+            linear,
+            leaf: Box::new(leaf),
+        },
+    };
     for command in commands.iter_mut() {
         let replacement = match command {
-            PaintCommand::Quad(quad) => Some(PaintCommand::Linear {
-                linear,
-                leaf: Box::new(PaintCommand::Quad(Quad {
-                    bounds: place(quad.bounds),
-                    ..*quad
-                })),
-            }),
+            PaintCommand::Quad(quad) => Some(wrap(PaintCommand::Quad(Quad {
+                bounds: place(quad.bounds),
+                ..*quad
+            }))),
             PaintCommand::GradientQuad(item) => {
                 let moved = place(item.quad.bounds);
                 let (dx, dy) = (moved.x - item.quad.bounds.x, moved.y - item.quad.bounds.y);
-                Some(PaintCommand::Linear {
-                    linear,
-                    leaf: Box::new(PaintCommand::GradientQuad(GradientQuad {
-                        quad: Quad {
-                            bounds: moved,
-                            ..item.quad
-                        },
-                        gradient: Gradient {
-                            start: [item.gradient.start[0] + dx, item.gradient.start[1] + dy],
-                            end: [item.gradient.end[0] + dx, item.gradient.end[1] + dy],
-                            ..item.gradient
-                        },
-                    })),
+                Some(wrap(PaintCommand::GradientQuad(GradientQuad {
+                    quad: Quad {
+                        bounds: moved,
+                        ..item.quad
+                    },
+                    gradient: Gradient {
+                        start: [item.gradient.start[0] + dx, item.gradient.start[1] + dy],
+                        end: [item.gradient.end[0] + dx, item.gradient.end[1] + dy],
+                        ..item.gradient
+                    },
+                })))
+            }
+            PaintCommand::Image(image) => Some(wrap(PaintCommand::Image(Image {
+                bounds: place(image.bounds),
+                ..*image
+            }))),
+            PaintCommand::Linear {
+                linear: inner,
+                leaf,
+            } => {
+                let mut moved = [(**leaf).clone()];
+                approximated += lift_commands(&mut moved, lift);
+                let [moved] = moved;
+                Some(match moved {
+                    PaintCommand::Linear { linear: outer, leaf } => PaintCommand::Linear {
+                        linear: inner.then(outer),
+                        leaf,
+                    },
+                    leaf => PaintCommand::Linear {
+                        linear: *inner,
+                        leaf: Box::new(leaf),
+                    },
                 })
             }
-            PaintCommand::Image(image) => Some(PaintCommand::Linear {
-                linear,
-                leaf: Box::new(PaintCommand::Image(Image {
-                    bounds: place(image.bounds),
-                    ..*image
-                })),
+            PaintCommand::Transformed { transform, .. } => {
+                *transform = transform.then(lift);
+                None
+            }
+            PaintCommand::Glyphs(run) if !linear.is_identity() => Some(PaintCommand::Transformed {
+                transform: lift,
+                commands: vec![PaintCommand::Glyphs(run.clone())],
             }),
+            PaintCommand::Glyphs(run) => {
+                let shift = |rect: Rect| Rect {
+                    x: rect.x + lift.tx,
+                    y: rect.y + lift.ty,
+                    ..rect
+                };
+                Some(PaintCommand::Glyphs(GlyphRun {
+                    ink: run.ink.and_then(|ink| ink.transformed(lift)),
+                    glyphs: run
+                        .glyphs
+                        .iter()
+                        .map(|glyph| Glyph {
+                            bounds: shift(glyph.bounds),
+                            ..*glyph
+                        })
+                        .collect::<Vec<_>>()
+                        .into(),
+                    atlas: run.atlas,
+                    coverage: run.coverage,
+                }))
+            }
             PaintCommand::Slug(run) => Some(PaintCommand::Slug(SlugRun {
                 ink: run.ink.and_then(|ink| ink.transformed(lift)),
                 store: run.store,
@@ -4057,6 +4402,21 @@ fn lift_commands(commands: &mut [PaintCommand], lift: Transform2D) -> u32 {
                     radius: *radius * scale,
                 })
             }
+            PaintCommand::PushColorMatrix { bounds, matrix } => {
+                Some(PaintCommand::PushColorMatrix {
+                    bounds: Rect::transform(*bounds, lift),
+                    matrix: *matrix,
+                })
+            }
+            PaintCommand::PushCustomEffect { bounds, spec } => {
+                approximated += 1;
+                let mut spec = spec.clone();
+                spec.bounds = Rect::transform(spec.bounds, lift);
+                Some(PaintCommand::PushCustomEffect {
+                    bounds: Rect::transform(*bounds, lift),
+                    spec,
+                })
+            }
             PaintCommand::BackdropBlur(blur) => {
                 approximated += 1;
                 Some(PaintCommand::BackdropBlur(BackdropBlur {
@@ -4131,20 +4491,24 @@ impl aqua_transport::Lowering for Lowering {
         }
     }
 
+    fn repaints(&self) -> &[Repaint] {
+        &self.repaints
+    }
+
     fn advance_shimmer(
         &mut self,
         scene: &Scene,
         context: &LowerContext,
         plan: &mut FramePlan,
     ) -> bool {
-        let key = (
-            scene.revision(),
-            context.size,
-            context.scale,
-            self.cull,
-            self.fonts.revision(),
-        );
-        if self.shimmer_cache != Some(key) || self.transition_active() {
+        let unchanged = self.shimmer_cache.as_ref().is_some_and(|key| {
+            key.scene == scene.revision()
+                && key.size == context.size
+                && key.scale == context.scale
+                && key.repaints == self.repaints
+                && key.fonts == self.fonts.revision()
+        });
+        if !unchanged || self.transition_active() {
             return false;
         }
         let has_shimmer = plan.passes.iter().any(|pass| {

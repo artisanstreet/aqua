@@ -11,22 +11,32 @@ pub(crate) enum Queued {
     Wake,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PointerArea {
+    Client,
+    Frame,
+}
+
 pub(crate) struct WindowState {
     pub id: WindowId,
     pub scale: f64,
     pub chrome: Chrome,
     pub kind: WindowKind,
     pub min_logical: Option<(f64, f64)>,
+    pub max_logical: Option<(f64, f64)>,
     pub modifiers: Modifiers,
     pub resizable: bool,
     pub minimizable: bool,
+    pub maximizable: bool,
+    pub title_band: Option<f64>,
+    pub closable: bool,
+    pub presentation: crate::fullscreen::Presentation,
     pub regions: DragRegions,
     pub rects: DragRects,
     pub cursor: CursorIcon,
     pub redraw_pending: bool,
     pub resized_since_paint: bool,
-    pub tracking_client: bool,
-    pub tracking_nc: bool,
+    pub tracking: Option<PointerArea>,
     pub hover: Option<CaptionControl>,
     pub buttons_down: u8,
     pub raw_mouse: bool,
@@ -34,6 +44,7 @@ pub(crate) struct WindowState {
     pub covered: bool,
     pub text: crate::input::Utf16Assembler,
     pub touch_buttons: HashMap<u32, u8>,
+    pub touchpad: crate::touchpad::Touchpad,
     pub composition: Option<crate::composition::Composition>,
 }
 
@@ -44,6 +55,7 @@ pub(crate) struct Shell {
     pub wake_at: Option<Instant>,
     pub waitables: Vec<isize>,
     pub in_modal: bool,
+    pub drags: VecDeque<crate::drag_out::Pending>,
 }
 
 pub(crate) static ORIGIN: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();

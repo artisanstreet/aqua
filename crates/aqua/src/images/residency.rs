@@ -1,23 +1,17 @@
 use std::collections::{HashMap, HashSet};
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use aqua_core::image::ImageFit;
 use aqua_core::DisplayItem;
-use aqua_core::{ImageId, InputEvent, NodeId, Rect};
-use aqua_protocol::{A11yActionRequest, AquaWindowId, ObservedWindowState, WindowEvent};
-use aqua_protocol::{FrameReason, Instant};
+use aqua_core::{ImageId, NodeId, Rect};
+use aqua_media::decode::animation::{stored::Animation, AnimationLoops};
+use aqua_media::decode::Detail;
+use aqua_protocol::{AquaWindowId, Instant, Next};
 use aqua_runtime::Runtime;
 
-use crate::{
-    mailbox::Mailbox,
-    runtime::{AppCtx, Application, ExternalFrame},
-    ui_app::UiApp,
-};
-
-use aqua_core::image::ImageFit;
-use aqua_media::decode::Detail;
-
-use super::{Admission, Data, Extent, ImageAssetError, ImageAssets};
+use super::{Admission, Data, Extent, ImageAssetError, ImageAssets, ImageSubscription};
+use crate::mailbox::Wake;
+use crate::runtime::ExternalFrame;
 
 pub struct ImageFrame {
     pub layer: u64,
@@ -26,14 +20,14 @@ pub struct ImageFrame {
     pub rgba: Arc<[u8]>,
 }
 
-struct Upload {
+pub(super) struct Upload {
     layer: u64,
     data: Data,
     frame: usize,
 }
 
 impl Upload {
-    fn rgba(self) -> ImageFrame {
+    pub(super) fn rgba(self) -> ImageFrame {
         let (width, height) = self.data.dimensions(self.frame);
         ImageFrame {
             layer: self.layer,
@@ -43,7 +37,7 @@ impl Upload {
         }
     }
 
-    fn register(self, frame: &mut ExternalFrame<'_>) {
+    pub(super) fn register(self, frame: &mut ExternalFrame<'_>) {
         if let Data::Monochrome(image) = self.data {
             frame.register_monochrome(self.layer, image);
         } else {
@@ -53,24 +47,73 @@ impl Upload {
     }
 }
 
-pub struct ManagedUiApp {
-    ui: UiApp,
-    images: ImageAssets,
-    mailbox: Mailbox<()>,
-    _subscription: super::ImageSubscription,
-    chrome: Option<crate::app::ChromeAppearance>,
-    states: HashMap<Option<AquaWindowId>, ImageState>,
-    images_plotted: Option<web_time::Instant>,
+#[derive(Clone, Copy)]
+enum PreviewClock {
+    Idle,
+    Since(Instant),
+    Finished,
 }
-
-const IMAGE_PLOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 
 struct PreviewInstance {
     source: ImageId,
     layer: ImageId,
     frame: usize,
-    last_frame_time: Option<Instant>,
+    plays: u32,
+    clock: PreviewClock,
     observed: Option<Instant>,
+}
+
+impl PreviewInstance {
+    fn idle(&mut self) {
+        if let PreviewClock::Since(_) = self.clock {
+            self.clock = PreviewClock::Idle;
+        }
+    }
+
+    fn pause(&mut self) {
+        self.idle();
+        self.observed = None;
+    }
+
+    fn advance(&mut self, animation: &Animation, now: Instant, active: bool) {
+        let count = animation.frames().len();
+        let last = match (self.clock, active && count > 1) {
+            (PreviewClock::Finished, _) => return,
+            (_, false) => return self.idle(),
+            (PreviewClock::Idle, true) => {
+                self.clock = PreviewClock::Since(now);
+                return;
+            }
+            (PreviewClock::Since(last), true) => last,
+        };
+        let elapsed = now.saturating_duration_since(last);
+        let delay = animation.frames()[self.frame].delay;
+        if elapsed < delay {
+            return;
+        }
+        let since = PreviewClock::Since(now - (elapsed - delay));
+        match (self.frame + 1 == count, animation.loops()) {
+            (true, AnimationLoops::Count(plays)) if self.plays + 1 >= plays.get() => {
+                self.clock = PreviewClock::Finished;
+            }
+            (true, _) => {
+                self.plays = self.plays.saturating_add(1);
+                self.frame = 0;
+                self.clock = since;
+            }
+            (false, _) => {
+                self.frame += 1;
+                self.clock = since;
+            }
+        }
+    }
+
+    fn deadline(&self, animation: &Animation) -> Option<Instant> {
+        match self.clock {
+            PreviewClock::Since(last) => Some(last + animation.frames()[self.frame].delay),
+            PreviewClock::Idle | PreviewClock::Finished => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -135,7 +178,6 @@ struct ImageState {
     preview_instances: HashMap<NodeId, PreviewInstance>,
     preview_layers: HashMap<ImageId, NodeId>,
     active: bool,
-    prepared: Option<(Instant, Option<Instant>)>,
     released: Vec<u64>,
 }
 
@@ -221,7 +263,8 @@ impl ImageState {
                         source,
                         layer,
                         frame: 0,
-                        last_frame_time: None,
+                        plays: 0,
+                        clock: PreviewClock::Idle,
                         observed: None,
                     },
                 );
@@ -249,8 +292,13 @@ impl ImageState {
             w: viewport.w,
             h: viewport.h,
         };
+        let shown = rt
+            .host()
+            .detached_popups(rt.tree())
+            .into_iter()
+            .fold(viewport, |shown, popup| shown.union(popup.bounds));
         let mut transforms = vec![aqua_core::Transform2D::IDENTITY];
-        let mut clips = vec![viewport];
+        let mut clips = vec![shown];
         let mut opacities = vec![1.0f32];
         for (_, item) in rt.scene().ordered() {
             let transform = *transforms.last().unwrap();
@@ -383,25 +431,9 @@ impl ImageState {
                     instance.frame = instance.frame.min(animation.frames().len() - 1);
                     if instance.observed != Some(now) {
                         instance.observed = Some(now);
-                        if self.active && animation.frames().len() > 1 {
-                            if let Some(last) = instance.last_frame_time {
-                                let elapsed = now.saturating_duration_since(last);
-                                let delay = animation.frames()[instance.frame].delay;
-                                if elapsed >= delay {
-                                    instance.frame =
-                                        (instance.frame + 1) % animation.frames().len();
-                                    instance.last_frame_time = Some(now - (elapsed - delay));
-                                }
-                            } else {
-                                instance.last_frame_time = Some(now);
-                            }
-                        } else {
-                            instance.last_frame_time = None;
-                        }
+                        instance.advance(animation, now, self.active);
                     }
-                    let deadline = instance
-                        .last_frame_time
-                        .map(|last| last + animation.frames()[instance.frame].delay);
+                    let deadline = instance.deadline(animation);
                     return (instance.frame, deadline);
                 }
                 let start = *self.started.entry(id).or_insert(now);
@@ -555,132 +587,182 @@ impl ImageState {
     }
 }
 
-type WindowKey = Option<AquaWindowId>;
+pub(super) type WindowKey = Option<AquaWindowId>;
 
-fn runtime_of(ui: &UiApp, key: WindowKey) -> Option<&Runtime> {
-    match key {
-        None => Some(&**ui),
-        Some(id) => ui.runtime_for(id),
-    }
+const IMAGE_PLOT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(super) enum Uploads {
+    Now,
+    Later,
 }
 
-fn runtime_of_mut(ui: &mut UiApp, key: WindowKey) -> Option<&mut Runtime> {
-    match key {
-        None => Some(&mut **ui),
-        Some(id) => ui.runtime_for_mut(id),
-    }
+pub(super) enum ImagePass<'a> {
+    Wake {
+        window: AquaWindowId,
+    },
+    Build {
+        window: WindowKey,
+        runtime: &'a mut Runtime,
+        focused: bool,
+        uploads: Uploads,
+    },
+    Upload {
+        window: WindowKey,
+        runtime: &'a Runtime,
+    },
 }
 
-impl ManagedUiApp {
-    pub fn new(ui: UiApp, images: ImageAssets) -> Self {
-        let mailbox = Mailbox::new(NonZeroUsize::MIN);
-        let sender = mailbox.sender();
-        let chrome = ui.scope().context::<crate::app::ChromeAppearance>();
-        if let Some(chrome) = chrome {
-            let notify = sender.clone();
-            ui.scope()
-                .effect1(&chrome.0, move |_| match notify.send(()) {
-                    Ok(())
-                    | Err(crate::mailbox::SendError::Full(()))
-                    | Err(crate::mailbox::SendError::Closed(())) => {}
-                });
-        }
-        let subscription = images.subscribe(Arc::new(move || {
-            let _ = sender.send(());
-        }));
+pub(super) struct ImageUpdates {
+    pub(super) released: Vec<u64>,
+    pub(super) uploads: Result<Vec<Upload>, ImageAssetError>,
+}
+
+impl ImageUpdates {
+    pub(super) fn none() -> Self {
         Self {
-            ui,
-            images,
-            mailbox,
-            _subscription: subscription,
-            chrome,
-            states: HashMap::new(),
-            images_plotted: None,
+            released: Vec::new(),
+            uploads: Ok(Vec::new()),
         }
     }
-    fn sync_chrome(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
-        if let Some(chrome) = self.chrome {
-            let preference = chrome.0.get().preference();
-            self.ui
-                .set_appearance(preference, ctx.system_preferences().theme);
-            ctx.request_window(aqua_protocol::WindowRequest::SetAppearance(id, preference))
-                .expect("invariant: a typed appearance request is valid");
+}
+
+pub(super) struct ImageFrames {
+    pub(super) updates: ImageUpdates,
+    pub(super) next: Next,
+    pub(super) windows_to_wake: Vec<AquaWindowId>,
+}
+
+pub(super) struct ImageResidency {
+    images: ImageAssets,
+    _subscription: ImageSubscription,
+    states: HashMap<WindowKey, ImageState>,
+    plotted: Option<web_time::Instant>,
+}
+
+impl ImageResidency {
+    pub(super) fn new(images: ImageAssets, wake: Wake) -> Self {
+        let subscription = images.subscribe(wake);
+        Self {
+            images,
+            _subscription: subscription,
+            states: HashMap::new(),
+            plotted: None,
         }
     }
 
-    pub fn ui(&self) -> &UiApp {
-        &self.ui
-    }
-    pub fn ui_mut(&mut self) -> &mut UiApp {
-        &mut self.ui
-    }
-    pub fn images(&self) -> &ImageAssets {
+    pub(super) fn images(&self) -> &ImageAssets {
         &self.images
     }
-    pub fn gpu_image_bytes(&self) -> u64 {
+
+    pub(super) fn gpu_image_bytes(&self) -> u64 {
         self.states.values().map(ImageState::gpu_image_bytes).sum()
     }
 
-    fn key_of(&self, id: AquaWindowId) -> WindowKey {
-        match self.ui.is_root_window(id) {
-            true => None,
-            false => Some(id),
+    pub(super) fn synchronize(&mut self, pass: ImagePass<'_>, now: Instant) -> ImageFrames {
+        match pass {
+            ImagePass::Wake { window } => ImageFrames {
+                updates: ImageUpdates::none(),
+                next: Next::Idle,
+                windows_to_wake: vec![window],
+            },
+            ImagePass::Build {
+                window,
+                runtime,
+                focused,
+                uploads,
+            } => {
+                let next = self.prepare(window, runtime, focused, now);
+                let uploads = match uploads {
+                    Uploads::Now => self.upload(window, runtime, now),
+                    Uploads::Later => Ok(Vec::new()),
+                };
+                self.frames(window, uploads, next)
+            }
+            ImagePass::Upload { window, runtime } => {
+                let uploads = self.upload(window, runtime, now);
+                self.frames(window, uploads, Next::Idle)
+            }
         }
     }
 
-    fn other_bytes(&self, key: WindowKey) -> u64 {
-        self.states
-            .iter()
-            .filter(|(other, _)| **other != key)
-            .map(|(_, state)| state.gpu_image_bytes())
-            .sum()
+    pub(super) fn reload(&mut self, window: WindowKey, layers: &[u64]) {
+        if let Some(state) = self.states.get_mut(&window) {
+            layers
+                .iter()
+                .filter_map(|layer| aqua_core::scene::decode_layer(*layer))
+                .filter(|(kind, _)| *kind == aqua_core::scene::LayerKind::Media)
+                .for_each(|(_, raw)| {
+                    state.resident.remove(&ImageId::from_raw(raw));
+                });
+        }
     }
 
-    pub fn take_released_images(&mut self) -> Vec<u64> {
-        self.take_released_images_for(None)
+    pub(super) fn pause(&mut self, window: WindowKey) {
+        if let Some(state) = self.states.get_mut(&window) {
+            state.active = false;
+            for playback in state.playback.values_mut() {
+                playback.pause();
+            }
+            for instance in state.preview_instances.values_mut() {
+                instance.pause();
+            }
+        }
     }
 
-    fn take_released_images_for(&mut self, key: WindowKey) -> Vec<u64> {
-        self.states
-            .get_mut(&key)
-            .map(|state| std::mem::take(&mut state.released))
-            .unwrap_or_default()
+    pub(super) fn forget(&mut self, window: WindowKey) {
+        self.states.remove(&window);
     }
 
-    pub fn synchronize_images(&mut self, now: Instant) -> Result<Vec<ImageFrame>, ImageAssetError> {
-        self.rgba_frames(None, now)
-    }
-
-    pub fn synchronize_images_for(
+    fn frames(
         &mut self,
-        id: AquaWindowId,
-        now: Instant,
-    ) -> Result<Vec<ImageFrame>, ImageAssetError> {
-        let key = self.key_of(id);
-        self.rgba_frames(key, now)
+        window: WindowKey,
+        uploads: Result<Vec<Upload>, ImageAssetError>,
+        next: Next,
+    ) -> ImageFrames {
+        let released = std::mem::take(&mut self.states.entry(window).or_default().released);
+        ImageFrames {
+            updates: ImageUpdates { released, uploads },
+            next,
+            windows_to_wake: Vec::new(),
+        }
     }
 
-    fn rgba_frames(
+    fn prepare(
+        &mut self,
+        window: WindowKey,
+        rt: &mut Runtime,
+        focused: bool,
+        now: Instant,
+    ) -> Next {
+        let Self { images, states, .. } = self;
+        let reduced = matches!(
+            rt.host().motion().reduced_motion(),
+            aqua_ui::motion::ReducedMotion::Reduce
+        );
+        let state = states.entry(window).or_default();
+        state.active = focused && !reduced;
+        state.prepare_preview_instances(rt, images);
+        state.collect_visible(rt);
+        let visible: Vec<_> = state.visible.keys().copied().collect();
+        let mut next: Option<Instant> = None;
+        for id in visible {
+            if let Some(data) = images.ready(state.source_id(id))
+                && let (_, Some(deadline)) = state.selected_frame(id, &data, images, now)
+            {
+                next = Some(next.map_or(deadline, |old| old.min(deadline)));
+            }
+        }
+        Next::due(next, now)
+    }
+
+    fn upload(
         &mut self,
         key: WindowKey,
-        now: Instant,
-    ) -> Result<Vec<ImageFrame>, ImageAssetError> {
-        self.synchronize_key(key, now)
-            .map(|uploads| uploads.into_iter().map(Upload::rgba).collect())
-    }
-
-    fn synchronize_key(
-        &mut self,
-        key: WindowKey,
+        rt: &Runtime,
         now: Instant,
     ) -> Result<Vec<Upload>, ImageAssetError> {
         let other = self.other_bytes(key);
-        let Self {
-            ui, images, states, ..
-        } = self;
-        let Some(rt) = runtime_of(ui, key) else {
-            return Ok(Vec::new());
-        };
+        let Self { images, states, .. } = self;
         let mut keep = HashSet::new();
         let frames = states
             .entry(key)
@@ -698,14 +780,22 @@ impl ManagedUiApp {
         frames
     }
 
+    fn other_bytes(&self, key: WindowKey) -> u64 {
+        self.states
+            .iter()
+            .filter(|(other, _)| **other != key)
+            .map(|(_, state)| state.gpu_image_bytes())
+            .sum()
+    }
+
     fn plot_images(&mut self) {
         let due = self
-            .images_plotted
+            .plotted
             .is_none_or(|at| at.elapsed() >= IMAGE_PLOT_INTERVAL);
         if !(due && crate::profile::plotting()) {
             return;
         }
-        self.images_plotted = Some(web_time::Instant::now());
+        self.plotted = Some(web_time::Instant::now());
         let memory = self.images.memory();
         let resident = self
             .states
@@ -725,247 +815,5 @@ impl ManagedUiApp {
         crate::profile::plot_count("images spill failures", memory.spill_failures);
         crate::profile::plot_count("images spill denied", memory.spill_denied);
         crate::profile::plot_count("images gpu resident count", gpu_images);
-    }
-}
-
-impl Application for ManagedUiApp {
-    fn on_backdrop(&mut self, _: AquaWindowId, resolved: crate::window::ResolvedBackdrop) {
-        if let Some(window) = self.ui.scope().context::<crate::services::WindowState>() {
-            window.update(resolved);
-        }
-    }
-
-    fn input_invalidation_epoch(&self, id: AquaWindowId) -> u64 {
-        self.ui.input_invalidation_epoch(id)
-    }
-
-    fn color_profile(&self) -> aqua_core::ColorProfile {
-        self.ui.color_profile()
-    }
-
-    fn color_profile_for(&self, id: AquaWindowId) -> aqua_core::ColorProfile {
-        self.ui.color_profile_for(id)
-    }
-
-    fn on_click_settings(&mut self, settings: aqua_core::ClickSettings) {
-        self.ui.on_click_settings(settings);
-    }
-    fn on_editing_conventions(&mut self, conventions: aqua_core::EditingConventions) {
-        self.ui.on_editing_conventions(conventions);
-    }
-    fn on_start(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
-        ctx.bind_mailbox(id, &self.mailbox);
-        if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
-            if let Some(window) = self.ui.scope().context::<crate::services::WindowState>() {
-                window.attach(ctx, id);
-            }
-            platform.bind(self.mailbox.sender());
-            platform.dispatch(ctx, id);
-        }
-        self.sync_chrome(ctx, id);
-        self.ui.on_start(ctx, id);
-    }
-    fn can_close(&mut self, ctx: &mut AppCtx, id: AquaWindowId) -> bool {
-        self.ui.can_close(ctx, id)
-    }
-    fn on_wake(&mut self, ctx: &mut AppCtx, id: AquaWindowId) {
-        self.images.flush_notifications();
-        if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
-            platform.dispatch(ctx, id);
-        }
-        if !self.mailbox.drain().is_empty() {
-            self.sync_chrome(ctx, id);
-            ctx.request_frame(id, FrameReason::MEDIA);
-        }
-        self.ui.on_wake(ctx, id);
-    }
-    fn on_frame_completed(&mut self, ctx: &mut AppCtx, id: AquaWindowId, sequence: u64) {
-        self.ui.on_frame_completed(ctx, id, sequence);
-    }
-    fn cursor(&self) -> Option<aqua_core::CursorIcon> {
-        None
-    }
-    fn cursor_for(&self, id: AquaWindowId) -> Option<aqua_core::CursorIcon> {
-        self.ui.cursor_for(id)
-    }
-    fn touch_target(&self, id: AquaWindowId, at: aqua_core::Point) -> aqua_core::TouchTarget {
-        self.ui.touch_target(id, at)
-    }
-    fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {
-        self.ui.edit_menu(id)
-    }
-    fn a11y_nodes_for(
-        &self,
-        id: AquaWindowId,
-    ) -> Option<(
-        aqua_core::NodeId,
-        aqua_core::NodeId,
-        Vec<aqua_protocol::A11yNode>,
-    )> {
-        self.ui.a11y_nodes_for(id)
-    }
-    fn step_input(&mut self, id: AquaWindowId, input: aqua_protocol::RuntimeInput) {
-        self.ui.step_input(id, input);
-    }
-    fn take_output(&mut self, id: AquaWindowId) -> aqua_protocol::RuntimeOutput {
-        self.ui.take_output(id)
-    }
-    fn on_dialog(
-        &mut self,
-        ctx: &mut AppCtx,
-        id: AquaWindowId,
-        request: aqua_protocol::RequestId,
-        outcome: aqua_protocol::DialogOutcome,
-    ) {
-        if self
-            .ui
-            .scope()
-            .context::<crate::services::Platform>()
-            .is_some_and(|platform| platform.finish(request, &outcome))
-        {
-            return;
-        }
-        self.ui.on_dialog(ctx, id, request, outcome);
-    }
-    fn on_window_event(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &WindowEvent) {
-        let key = self.key_of(id);
-        match event {
-            WindowEvent::ThemeChanged(_, scheme) => {
-                if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
-                    platform.update(*scheme);
-                }
-                self.sync_chrome(ctx, id);
-            }
-            WindowEvent::PreferencesChanged(_, prefs) => {
-                if let Some(platform) = self.ui.scope().context::<crate::services::Platform>() {
-                    platform.update_preferences(prefs);
-                }
-                self.sync_chrome(ctx, id);
-            }
-            _ => {}
-        }
-        match event {
-            WindowEvent::Focused(_, false) => {
-                if let Some(state) = self.states.get_mut(&key) {
-                    state.active = false;
-                    for playback in state.playback.values_mut() {
-                        playback.pause();
-                    }
-                    for instance in state.preview_instances.values_mut() {
-                        instance.last_frame_time = None;
-                        instance.observed = None;
-                    }
-                }
-            }
-            WindowEvent::Destroyed(_) => {
-                self.states.remove(&key);
-            }
-            _ => {}
-        }
-        self.ui.on_window_event(ctx, id, event);
-    }
-    fn on_input(&mut self, ctx: &mut AppCtx, id: AquaWindowId, event: &InputEvent) {
-        self.ui.on_input(ctx, id, event);
-    }
-    fn on_files_dropped(
-        &mut self,
-        ctx: &mut AppCtx,
-        id: AquaWindowId,
-        paths: &[std::path::PathBuf],
-    ) {
-        self.ui.on_files_dropped(ctx, id, paths);
-    }
-    fn on_files_dropped_at(
-        &mut self,
-        ctx: &mut AppCtx,
-        id: AquaWindowId,
-        paths: &[std::path::PathBuf],
-        at: Option<aqua_core::Point>,
-    ) {
-        self.ui.on_files_dropped_at(ctx, id, paths, at);
-    }
-    fn on_external_file_drag(
-        &mut self,
-        ctx: &mut AppCtx<'_>,
-        id: AquaWindowId,
-        event: &crate::runtime::ExternalFileDrag,
-    ) {
-        self.ui.on_external_file_drag(ctx, id, event);
-    }
-    fn on_a11y_action(&mut self, ctx: &mut AppCtx, id: AquaWindowId, request: &A11yActionRequest) {
-        self.ui.on_a11y_action(ctx, id, request);
-    }
-    fn prepare_accessibility(
-        &mut self,
-        window: &ObservedWindowState,
-        now: Instant,
-    ) -> Option<Instant> {
-        self.ui.prepare_accessibility(window, now)
-    }
-    fn externals(&mut self, frame: &mut ExternalFrame<'_>) {
-        let key = self.key_of(frame.window.id);
-        let deadline = self.build_scene(frame.window, frame.now);
-        self.states.entry(key).or_default().prepared = Some((frame.now, deadline));
-        let images = self.synchronize_key(key, frame.now);
-        for layer in self.take_released_images_for(key) {
-            frame.unregister_external(layer);
-        }
-        match images {
-            Ok(images) => {
-                for image in images {
-                    image.register(frame);
-                }
-            }
-            Err(error) => eprintln!("aqua: {error}"),
-        }
-    }
-    fn build_scene(&mut self, window: &ObservedWindowState, now: Instant) -> Option<Instant> {
-        let key = self.key_of(window.id);
-        if let Some((prepared, deadline)) = self
-            .states
-            .get_mut(&key)
-            .and_then(|state| state.prepared.take())
-            && prepared == now
-        {
-            return deadline;
-        }
-        self.images.flush_notifications();
-        let mut next = self.ui.build_scene(window, now);
-        let Self {
-            ui, images, states, ..
-        } = self;
-        let Some(reduced) = runtime_of(ui, key).map(|rt| {
-            matches!(
-                rt.host().motion().reduced_motion(),
-                aqua_ui::motion::ReducedMotion::Reduce
-            )
-        }) else {
-            return next;
-        };
-        let state = states.entry(key).or_default();
-        state.active = window.focused && !reduced;
-        if let Some(rt) = runtime_of_mut(ui, key) {
-            state.prepare_preview_instances(rt, images);
-        }
-        ui.flush_scene_for(window.id);
-        let Some(rt) = runtime_of(ui, key) else {
-            return next;
-        };
-        state.collect_visible(rt);
-        let visible: Vec<_> = state.visible.keys().copied().collect();
-        for id in visible {
-            if let Some(data) = images.ready(state.source_id(id))
-                && let (_, Some(deadline)) = state.selected_frame(id, &data, images, now)
-            {
-                next = Some(next.map_or(deadline, |old| old.min(deadline)));
-            }
-        }
-        next
-    }
-    fn reactive_runtime(&self) -> Option<&aqua_reactive::Runtime> {
-        Some(self.ui.runtime())
-    }
-    fn reactive_runtime_for(&self, id: AquaWindowId) -> Option<&aqua_reactive::Runtime> {
-        self.ui.reactive_runtime_for(id)
     }
 }

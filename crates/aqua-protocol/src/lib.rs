@@ -4,6 +4,7 @@ pub mod access;
 pub mod badge;
 pub mod chrome;
 pub mod control;
+mod diagnostic;
 pub mod geometry;
 pub mod gpu;
 pub mod ime;
@@ -19,13 +20,14 @@ pub mod time;
 pub mod window;
 
 pub use access::{
-    A11yAction, A11yActionData, A11yActionRequest, A11yLink, A11yNode, A11yScroll, A11yText,
-    A11yTextRun, AccessAction, AccessTreeUpdate,
+    A11yAction, A11yActionData, A11yActionRequest, A11yLink, A11yNode, A11yRunContent, A11yScroll,
+    A11yText, A11yTextRun, AccessAction, AccessRevision, AccessTreeUpdate,
 };
 pub use aqua_motion::{MotionCommand, MotionEvent};
 pub use badge::{BadgeError, TaskbarBadge};
 pub use chrome::{CaptionControl, CaptionRegion, ChromeError, DragRegions};
 pub use control::{Pace, Timeline};
+pub use diagnostic::{LayerItem, RenderDiagnostic, RenderDiagnosticKind, VectorFeature};
 pub use geometry::{AquaWindowId, LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 pub use gpu::{
     DeviceStatus, FeatureTier, Features, FrameInputs, FrameReport, GpuBackend, GpuCapabilities,
@@ -46,14 +48,14 @@ pub use monitor::DisplayInfo;
 pub use posture::{Band, BarEdge, Bend, ControlBar, Fold, Posture};
 pub use render::{
     Feedback, FrameId, GpuEvent, RenderCommand, RenderEvent, RenderInput, RenderOutput, RenderWake,
-    SceneDiff,
+    SceneDiff, WakeCause,
 };
 pub use shell::{
     ClipboardImage, ColorScheme, DialogFilter, DialogKind, DialogOutcome, DialogSpec,
     FileDropEvent, OsPreferences, PixelSize, RequestId, ShellCommand, ShellEvent, TitlebarMode,
     WindowKind, WindowMaterial, WindowOp, WindowSpec,
 };
-pub use time::Instant;
+pub use time::{Instant, Next};
 pub use window::{
     FrameReason, ObservedWindowState, ThemePreference, Titlebar, ViewInsets, WindowError,
     WindowEvent, WindowId, WindowOptions, WindowRequest,

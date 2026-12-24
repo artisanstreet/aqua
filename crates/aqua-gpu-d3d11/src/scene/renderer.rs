@@ -440,6 +440,10 @@ impl SceneRenderer {
         self.pipelines.stats()
     }
 
+    pub fn pipeline_revision(&self) -> u64 {
+        self.pipelines.revision()
+    }
+
     pub fn pipeline_cache(&self) -> Option<Vec<u8>> {
         self.pipelines.serialize()
     }
@@ -453,6 +457,12 @@ impl SceneRenderer {
             .as_ref()
             .map(Timestamps::latest_passes)
             .unwrap_or(&[])
+    }
+
+    pub fn invalidate_layers(&mut self, batch: &aqua_protocol::UploadBatch) {
+        for upload in &batch.textures {
+            self.transients.layers.invalidate(upload.handle);
+        }
     }
 
     pub fn transient_bytes(&self) -> u64 {
@@ -747,9 +757,10 @@ impl SceneRenderer {
             timestamps.begin(context);
         }
         let geometry_bytes = super::solid::retain(&self.device, &mut self.geometries, plan)?;
+        let layers = self.transients.layers.begin(plan);
         let mut stats = SceneStats {
-            passes: plan.passes.len() as u32,
-            instances: plan.instance_count() as u32,
+            passes: plan.passes.len() as u32 - layers.skipped_passes(),
+            instances: plan.instance_count() as u32 - layers.skipped_instances(),
             upload_bytes: if uploaded {
                 scratch.bytes.len() as u64
             } else {
@@ -782,6 +793,9 @@ impl SceneRenderer {
         }
         let empty: [Option<ID3D11ShaderResourceView>; MAX_INPUTS] = Default::default();
         for (pass_index, pass) in plan.passes.iter().enumerate() {
+            if layers.skips(pass) {
+                continue;
+            }
             if let Some(timestamps) = &mut self.timestamps {
                 timestamps.mark(context, pass_label(&pass.kind));
             }
@@ -1233,6 +1247,7 @@ impl SceneRenderer {
             aqua_protocol::probe::Metric::UploadBytes,
             stats.upload_bytes,
         );
+        self.transients.layers.finish(layers);
         Ok(stats)
     }
 }

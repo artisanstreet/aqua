@@ -7,7 +7,9 @@ use aqua::render::host::{Clock, FrameTarget, RenderStats, Repaint, TargetInit};
 use aqua::render::link::{CompositionSink, ExternalUpdate, InitFactory, RenderLink};
 use aqua::render::service::RenderService;
 use aqua_core::{DisplayItem, Oklch, Rect, Size};
-use aqua_protocol::{Feedback, FrameId, Instant, RenderEvent};
+use aqua_protocol::{
+    Feedback, FrameId, Instant, RenderDiagnostic, RenderDiagnosticKind, RenderEvent, VectorFeature,
+};
 use aqua_runtime::RenderSide;
 use aqua_scene::Scene;
 
@@ -16,6 +18,7 @@ const INTERVAL: Duration = Duration::from_millis(4);
 #[derive(Default)]
 struct Probe {
     presents: AtomicU32,
+    trims: AtomicU32,
     unshown: AtomicU32,
     frame_waits: AtomicU32,
     invalidations: AtomicU32,
@@ -28,6 +31,7 @@ struct Probe {
     maintenance_at: Mutex<Option<WallInstant>>,
     maintenance_done: AtomicU32,
     maintenance_changes: AtomicBool,
+    diagnostics: Mutex<Vec<RenderDiagnostic>>,
 
     native_pacing: AtomicBool,
 }
@@ -70,6 +74,15 @@ impl FrameTarget for Fake {
         }
     }
 
+    fn diagnostics(&mut self) -> Vec<RenderDiagnostic> {
+        std::mem::take(&mut *self.probe.diagnostics.lock().unwrap())
+    }
+
+    fn trim(&mut self) -> Vec<Feedback> {
+        self.probe.trims.fetch_add(1, Relaxed);
+        Vec::new()
+    }
+
     fn startup_pending(&self) -> bool {
         self.probe.startup_left.load(Relaxed) > 0
     }
@@ -79,7 +92,7 @@ impl FrameTarget for Fake {
         self.probe.startup_done.fetch_add(1, Relaxed);
     }
 
-    fn maintenance_in(&self) -> Option<Duration> {
+    fn maintenance_in(&mut self) -> Option<Duration> {
         self.probe
             .maintenance_at
             .lock()
@@ -212,6 +225,40 @@ fn scheduled_maintenance_repaints_once_without_trimming() {
 }
 
 #[test]
+fn a_slow_drawing_found_by_the_renderer_reaches_the_application_once() {
+    let service = RenderService::new().unwrap();
+    let probe = Arc::new(Probe::default());
+    let mut link = settled_link(&service, &probe);
+    let mut scene = scene_with("#336699");
+    let node = scene.ordered().next().unwrap().0;
+    let slow = RenderDiagnostic {
+        node,
+        kind: RenderDiagnosticKind::VectorRasterized {
+            feature: VectorFeature::Filter,
+        },
+    };
+    *probe.diagnostics.lock().unwrap() = vec![slow];
+    let mut received = Vec::new();
+    link.push_scene(&mut scene);
+    wait_until("the frame that found it", || {
+        let events = link.poll();
+        let presented = events
+            .iter()
+            .any(|event| matches!(event, RenderEvent::Presented(_)));
+        received.extend(events.into_iter().filter_map(|event| match event {
+            RenderEvent::Diagnostic(diagnostic) => Some(diagnostic),
+            _ => None,
+        }));
+        presented
+    });
+    received.extend(link.poll().into_iter().filter_map(|event| match event {
+        RenderEvent::Diagnostic(diagnostic) => Some(diagnostic),
+        _ => None,
+    }));
+    assert_eq!(received, vec![slow]);
+}
+
+#[test]
 fn unchanged_maintenance_returns_to_sleep_without_repainting() {
     let service = RenderService::new().unwrap();
     let probe = Arc::new(Probe::default());
@@ -226,6 +273,30 @@ fn unchanged_maintenance_returns_to_sleep_without_repainting() {
     assert_eq!(probe.presents.load(Relaxed), base + 1);
     assert_eq!(probe.maintenance_done.load(Relaxed), 1);
     assert_eq!(stats_of(&link).trims.load(Relaxed), 0);
+}
+
+#[test]
+fn batched_scenes_advance_the_same_presentation_fence_as_direct_updates() {
+    let service = RenderService::new().unwrap();
+    let probe = Arc::new(Probe::default());
+    let mut link = settled_link(&service, &probe);
+    let first = link.submitted();
+    link.push_scene(&mut scene_with("#336699"));
+    let diff = aqua_runtime::emit_scene_diff(&mut scene_with("#993366"));
+    link.push_commands([
+        aqua_protocol::RenderCommand::Viewport {
+            size: Size::new(102.0, 100.0),
+            scale: 1.0,
+        },
+        aqua_protocol::RenderCommand::Scene(diff),
+    ]);
+    let expected = first + 2;
+    assert_eq!(link.submitted(), expected);
+    let deadline = WallInstant::now() + Duration::from_secs(5);
+    while link.stats().scenes_presented.load(Relaxed) < expected {
+        let remaining = deadline.saturating_duration_since(WallInstant::now());
+        assert!(!remaining.is_zero() && link.wait_event(remaining).is_some());
+    }
 }
 
 #[test]
@@ -444,12 +515,12 @@ fn an_arriving_image_forces_one_full_repaint() {
     wait_until("the first present", || probe.presents.load(Relaxed) > first);
     std::thread::sleep(Duration::from_millis(50));
     let before = probe.presents.load(Relaxed);
-    link.external(ExternalUpdate::Image {
-        layer: 1,
-        width: 1,
-        height: 1,
-        rgba: Arc::from(vec![255u8; 4]),
-    });
+    link.external(ExternalUpdate::whole_image(
+        1,
+        1,
+        1,
+        Arc::from(vec![255u8; 4]),
+    ));
     wait_until("the repaint", || probe.presents.load(Relaxed) > before);
     std::thread::sleep(Duration::from_millis(80));
     assert_eq!(probe.presents.load(Relaxed), before + 1);
@@ -462,7 +533,7 @@ fn an_arriving_image_forces_one_full_repaint() {
 }
 
 #[test]
-fn a_trim_request_runs_without_a_scene_change() {
+fn a_trim_request_runs_once_without_presenting() {
     let service = RenderService::new().unwrap();
     let probe = Arc::new(Probe::default());
     let mut link = settled_link(&service, &probe);
@@ -472,11 +543,12 @@ fn a_trim_request_runs_without_a_scene_change() {
     std::thread::sleep(Duration::from_millis(50));
     let before = probe.presents.load(Relaxed);
     link.request_trim();
-    wait_until("the trim frame", || probe.presents.load(Relaxed) > before);
-    wait_until("the trim flag to clear", || {
-        !stats_of(&link).trim.load(Relaxed)
-    });
-    std::thread::sleep(Duration::from_millis(80));
+    wait_until("the trim", || probe.trims.load(Relaxed) > 0);
+    assert!(!stats_of(&link).trim.load(Relaxed));
+    presented_events(&mut link);
+    link.push_scene(&mut scene_with("#996633"));
+    wait_until("the next scene", || presented_events(&mut link) == 1);
+    assert_eq!(probe.trims.load(Relaxed), 1);
     assert_eq!(probe.presents.load(Relaxed), before + 1);
 }
 

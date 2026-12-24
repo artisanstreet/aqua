@@ -99,6 +99,8 @@ pub struct OsPreferences {
     pub reduced_motion: bool,
     pub high_contrast: bool,
     pub forced_colors: bool,
+    pub forced_palette: aqua_core::Reading<crate::prefs::SystemColors>,
+    pub accent: aqua_core::Reading<aqua_core::Srgba8>,
     pub reduce_transparency: bool,
     pub text_scale: crate::prefs::TextScale,
 }
@@ -110,6 +112,8 @@ impl From<&crate::prefs::SystemPrefs> for OsPreferences {
             reduced_motion: prefs.reduce_motion.is_on(),
             high_contrast: prefs.high_contrast.is_on(),
             forced_colors: prefs.forced_colors.is_on(),
+            forced_palette: prefs.forced_colors.palette().into(),
+            accent: prefs.accent,
             reduce_transparency: prefs.reduce_transparency.is_on(),
             text_scale: prefs.text_scale,
         }

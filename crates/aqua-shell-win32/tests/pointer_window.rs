@@ -1,10 +1,11 @@
 #![cfg(windows)]
 
-use aqua_core::{InputEvent, Point, PointerButton, PointerKind};
+use aqua_core::{InputEvent, Point, PointerButton, PointerDetail, PointerKind};
 use aqua_protocol::{Instant, WindowId};
 use aqua_shell_win32::pointer::{
-    contact_id, Device, BUTTON_ERASER, BUTTON_PRIMARY, BUTTON_SECONDARY, FLAG_CANCELED,
-    FLAG_INCONTACT, FLAG_UP, PEN_BARREL, PEN_ERASER,
+    contact_id, Device, PenAxes, TouchAxes, BUTTON_ERASER, BUTTON_PRIMARY, BUTTON_SECONDARY,
+    FLAG_CANCELED, FLAG_INCONTACT, FLAG_UP, PEN_BARREL, PEN_ERASER, PEN_MASK_PRESSURE,
+    TOUCH_MASK_CONTACT_AREA,
 };
 use aqua_shell_win32::pointer_source::{clear_pointer_source, set_pointer_source};
 use aqua_shell_win32::pointer_source::{PointerSource, Reading};
@@ -30,6 +31,7 @@ struct Contact {
     flags: u32,
     pen_flags: u32,
     client: (i32, i32),
+    detail: PointerDetail,
 }
 
 type Table = Rc<RefCell<HashMap<u32, Contact>>>;
@@ -49,6 +51,7 @@ impl PointerSource for Digitizer {
             flags: contact.flags,
             pen_flags: contact.pen_flags,
             screen: (origin.x + contact.client.0, origin.y + contact.client.1),
+            detail: contact.detail,
         })
     }
 }
@@ -165,6 +168,7 @@ fn touch(flags: u32, x: i32, y: i32) -> Contact {
         flags,
         pen_flags: 0,
         client: (x, y),
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -174,6 +178,7 @@ fn pen(flags: u32, pen_flags: u32, x: i32, y: i32) -> Contact {
         flags,
         pen_flags,
         client: (x, y),
+        detail: PointerDetail::NOT_REPORTED,
     }
 }
 
@@ -328,5 +333,61 @@ fn contacts_the_source_does_not_know_produce_no_input() {
         wire.send(WM_POINTERUP, 99, None);
     });
     assert!(events.is_empty(), "{events:?}");
+    rig.finish();
+}
+
+#[test]
+fn pen_pressure_and_touch_size_reach_the_app_with_every_event() {
+    let rig = Rig::new();
+    let pressed = |pressure| {
+        PenAxes {
+            mask: PEN_MASK_PRESSURE,
+            pressure,
+            rotation: 0,
+            tilt: (0, 0),
+        }
+        .detail()
+    };
+    let finger = TouchAxes {
+        mask: TOUCH_MASK_CONTACT_AREA,
+        pressure: 0,
+        contact: (30, 45),
+    }
+    .detail();
+    let scale = rig.scale() as f32;
+    let events = rig.run(move |wire| {
+        let stroke = |flags, pressure| Contact {
+            detail: pressed(pressure),
+            ..pen(flags, 0, 30, 30)
+        };
+        wire.send(WM_POINTERDOWN, 3, Some(stroke(DOWN, 256)));
+        wire.send(WM_POINTERUPDATE, 3, Some(stroke(UPDATE, 1024)));
+        wire.send(
+            WM_POINTERDOWN,
+            4,
+            Some(Contact {
+                detail: finger,
+                ..touch(DOWN, 60, 60)
+            }),
+        );
+    });
+    let details: Vec<PointerDetail> = events
+        .iter()
+        .filter_map(|event| match event {
+            InputEvent::PointerDown(e, _) | InputEvent::PointerMove(e) => Some(e.detail),
+            _ => None,
+        })
+        .collect();
+    let pressures: Vec<Option<f32>> = details
+        .iter()
+        .map(|detail| detail.pressure.reported().map(|p| p.get()))
+        .collect();
+    assert_eq!(pressures, vec![Some(0.25), Some(1.0), None]);
+    let size = details[2]
+        .contact_size
+        .reported()
+        .expect("contact size")
+        .get();
+    assert!((size.w * scale - 30.0).abs() < 0.01 && (size.h * scale - 45.0).abs() < 0.01);
     rig.finish();
 }

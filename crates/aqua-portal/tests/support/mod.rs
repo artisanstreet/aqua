@@ -13,6 +13,7 @@ use zbus::zvariant::{OwnedFd, OwnedObjectPath, OwnedValue, Value};
 
 pub const PORTAL: &str = "org.freedesktop.portal.Desktop";
 pub const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+pub const REQUEST_PATH: &str = "/org/freedesktop/portal/desktop/request/1_1/aqua";
 pub const WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,6 +70,7 @@ pub enum Setting {
     Float(f64),
     Bool(bool),
     Text(&'static str),
+    Triple(f64, f64, f64),
 }
 
 impl Setting {
@@ -79,6 +81,7 @@ impl Setting {
             Setting::Float(value) => Value::from(*value),
             Setting::Bool(value) => Value::from(*value),
             Setting::Text(value) => Value::from(*value),
+            Setting::Triple(first, second, third) => Value::from((*first, *second, *third)),
         };
         OwnedValue::try_from(value).expect("settings values have no descriptors")
     }
@@ -102,8 +105,7 @@ fn text(options: &HashMap<String, OwnedValue>, key: &str) -> Option<String> {
 }
 
 fn request() -> OwnedObjectPath {
-    OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/aqua")
-        .expect("valid request path")
+    OwnedObjectPath::try_from(REQUEST_PATH).expect("valid request path")
 }
 
 pub struct Settings {

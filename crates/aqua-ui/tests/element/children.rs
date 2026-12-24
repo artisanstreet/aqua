@@ -224,3 +224,55 @@ fn pixel_storm_original_construction_report() {
         drop(element);
     }
 }
+
+#[test]
+fn updating_a_long_list_of_children_keeps_interaction_batches_small_and_ordered() {
+    use aqua_reactive::Runtime;
+    use aqua_ui::binding::View;
+    use aqua_ui::tree::interaction::{InteractionCommand, InteractionSemantic};
+    use aqua_ui::tree::{NodeKind, UiCommand, UiTree};
+
+    let runtime = Runtime::new();
+    let mut tree = UiTree::new();
+    let sink = tree.command_sink();
+    let mut view = View::new(runtime.create_scope(), sink.clone());
+    let rows = ui::Container::new()
+        .children((0..1024).map(|_| ui::Text::new("loading").build()))
+        .build();
+    let root = view.set_content(&mut tree, vec![rows]).unwrap()[0];
+    tree.drain_commands();
+    let children = tree.get(root).unwrap().children.clone();
+    let (applied, counts) = count(|| {
+        for (index, &node) in children.iter().enumerate() {
+            sink.interaction(InteractionCommand::Semantics {
+                node,
+                value: InteractionSemantic::Selected(true),
+            });
+            if index % 8 == 0 {
+                sink.push(UiCommand::SetText {
+                    node,
+                    text: format!("row {index}"),
+                });
+            }
+            sink.interaction(InteractionCommand::Semantics {
+                node,
+                value: InteractionSemantic::Selected(index % 2 == 0),
+            });
+        }
+        tree.drain_commands()
+    });
+    assert_eq!(applied, 2176);
+    for (index, node) in children.into_iter().enumerate() {
+        let row = tree.get(node).unwrap();
+        assert_eq!(row.semantics.selected, index % 2 == 0);
+        let NodeKind::Text(text) = &row.kind else {
+            panic!("expected a row label")
+        };
+        if index % 8 == 0 {
+            assert_eq!(text.text(), format!("row {index}"));
+        } else {
+            assert_eq!(text.text(), "loading");
+        }
+    }
+    assert!(counts.allocated_bytes < 1024 * 1024, "{counts:?}");
+}

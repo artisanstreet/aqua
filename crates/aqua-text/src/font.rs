@@ -1,15 +1,22 @@
+mod families;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use aqua_fonts_system::{FaceBytes, FontDatabase, Generic, Query, Stretch, Style, Weight, ID};
+use aqua_fonts_system::{
+    FaceBytes, FontDatabase, FontPreloadError, Generic, Query, Stretch, Style, Weight, ID,
+};
 use aqua_media::hash::FastMap;
-use skrifa::raw::TableProvider;
+use icu_properties::props::{Emoji, EmojiPresentation};
+use icu_properties::CodePointSetData;
 use skrifa::MetadataProvider;
+use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fallback::{Coverage, FallbackIndex};
 use crate::optical::{self, OpticalSize};
+use crate::raster::{ForegroundUse, RasterKey};
 use crate::shape_cache::{ShapeCache, ShapeCacheStats};
 use crate::style::{FontFamily, FontSlant, FontStretch, TextStyle};
 
@@ -17,26 +24,15 @@ pub type FontId = ID;
 
 pub const SYNTHETIC_BOLD_FROM: u16 = 600;
 
-const COLOR_FONT_POSTSCRIPT: [&str; 5] = [
-    "NotoColorEmoji",
-    "SegoeUIEmoji",
-    "AppleColorEmoji",
-    ".AppleColorEmojiUI",
-    "TwemojiMozilla",
-];
+const TEXT_PRESENTATION: char = '\u{fe0e}';
+const EMOJI_PRESENTATION: char = '\u{fe0f}';
 
-const EMOJI_FAMILIES: [&str; 4] = [
-    "Segoe UI Emoji",
-    "Noto Color Emoji",
-    "Apple Color Emoji",
-    "Twemoji Mozilla",
-];
-
-const PLATFORM_FALLBACK_FAMILIES: [&str; 18] = [
+const PLATFORM_FALLBACK_FAMILIES: [&str; 19] = [
     "Segoe UI",
     "Segoe UI Symbol",
     "Segoe UI Historic",
     "Microsoft YaHei UI",
+    "Microsoft JhengHei UI",
     "Yu Gothic UI",
     "Malgun Gothic",
     "Nirmala UI",
@@ -190,8 +186,10 @@ pub struct FontEntry {
     ascent: f32,
     descent: f32,
     max_width: f32,
+    pub(crate) vertical_reach_em: f32,
     space: f32,
     color: bool,
+    emoji: bool,
     postscript_name: String,
     ascii_glyphs: [u16; 96],
     glyphs: Mutex<HashMap<char, u16>>,
@@ -264,9 +262,13 @@ impl FontEntry {
                     .advance_width(glyph)
             })
             .map_or(0.25, |advance| advance / units_per_em);
-        let color = [b"COLR", b"CBDT", b"sbix"]
-            .iter()
-            .any(|tag| font.data_for_tag(skrifa::Tag::new(tag)).is_some());
+        let color = aqua_fonts_system::has_color_tables(&font);
+        let emoji = color
+            && charmap.mappings().any(|(codepoint, glyph)| {
+                codepoint > 0x7f
+                    && glyph.to_u32() != 0
+                    && CodePointSetData::new::<Emoji>().contains32(codepoint)
+            });
         let tracking_em = optical.points().map_or(0.0, |points| {
             optical::tracking_em(&font, points, units_per_em)
         });
@@ -293,8 +295,12 @@ impl FontEntry {
             ascent: metrics.ascent / units_per_em,
             descent: -metrics.descent / units_per_em,
             max_width: metrics.max_width.unwrap_or(0.0) / units_per_em,
+            vertical_reach_em: metrics.bounds.map_or(2.0, |bounds| {
+                (bounds.y_min.abs().max(bounds.y_max.abs()) / units_per_em).max(2.0)
+            }),
             space,
             color,
+            emoji,
             postscript_name,
             ascii_glyphs,
             glyphs: Mutex::new(HashMap::new()),
@@ -365,7 +371,7 @@ impl FontEntry {
     }
 
     pub fn is_emoji(&self) -> bool {
-        COLOR_FONT_POSTSCRIPT.contains(&self.postscript_name.as_str())
+        self.emoji
     }
 
     pub(crate) fn face_bytes(&self) -> &FaceBytes {
@@ -549,22 +555,47 @@ impl<K: std::hash::Hash + Eq, V> GenerationalCache<K, V> {
     }
 }
 
-type CandidateKey = (Vec<FontFamily>, u16, FontStretch, FontSlant, u32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FallbackKind {
+    Emoji,
+    Text(Script),
+}
+
+type CandidateKey = (
+    Vec<FontFamily>,
+    u16,
+    FontStretch,
+    FontSlant,
+    u32,
+    FallbackKind,
+);
+
+#[cfg(windows)]
+type MappedKey = (ID, u16, FontStretch, FontSlant, String);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SystemFonts {
     Disabled,
     Deferred,
+    Prefetching,
     Loaded,
 }
 
 pub struct FontManager {
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub(crate) browser: crate::shape::browser::Fallback,
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    browser_wake: Option<Box<dyn Fn() + Send + Sync>>,
     database: FontDatabase,
     system_fonts: SystemFonts,
+    preload_error: Option<FontPreloadError>,
+    locale: String,
     revision: u64,
     entries: HashMap<EntryKey, Option<Arc<FontEntry>>>,
     family_cache: HashMap<(FontFamily, u16, FontStretch, FontSlant), Option<ID>>,
     formation_cache: HashMap<(ID, String), bool>,
+    #[cfg(windows)]
+    mapped: GenerationalCache<MappedKey, Option<ID>>,
     scan_cache: GenerationalCache<char, Option<ID>>,
     face_coverage: GenerationalCache<(ID, char), bool>,
     sized_faces: HashMap<ID, bool>,
@@ -573,6 +604,7 @@ pub struct FontManager {
     shape_buffer: Option<harfrust::UnicodeBuffer>,
     fallback_index: Option<FallbackIndex>,
     shapes: ShapeCache,
+    bytes_shaped: usize,
     revision_mirror: Arc<AtomicU64>,
 }
 
@@ -591,12 +623,20 @@ impl FontManager {
 
     fn with_database(database: FontDatabase, system_fonts: SystemFonts) -> Self {
         Self {
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            browser: crate::shape::browser::Fallback::new(),
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            browser_wake: None,
             database,
             system_fonts,
+            preload_error: None,
+            locale: aqua_fonts_system::system_locale(),
             revision: 0,
             entries: HashMap::new(),
             family_cache: HashMap::new(),
             formation_cache: HashMap::new(),
+            #[cfg(windows)]
+            mapped: GenerationalCache::new(SCAN_CACHE_LIMIT),
             scan_cache: GenerationalCache::new(SCAN_CACHE_LIMIT),
             face_coverage: GenerationalCache::new(COVERAGE_CACHE_LIMIT),
             sized_faces: HashMap::new(),
@@ -605,6 +645,7 @@ impl FontManager {
             shape_buffer: None,
             fallback_index: None,
             shapes: ShapeCache::default(),
+            bytes_shaped: 0,
             revision_mirror: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -628,11 +669,17 @@ impl FontManager {
         self.entries.clear();
         self.family_cache.clear();
         self.formation_cache.clear();
+        #[cfg(windows)]
+        self.mapped.clear();
         self.scan_cache.clear();
         self.face_coverage.clear();
         self.sized_faces.clear();
         self.candidate_cache.clear();
         self.ranked_faces.clear();
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        if let Some(wake) = &self.browser_wake {
+            wake();
+        }
     }
 
     pub fn trim_caches(&mut self) {
@@ -640,27 +687,76 @@ impl FontManager {
         self.shape_buffer = None;
     }
 
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
     pub fn prefetch_system_fonts(&mut self) {
         if self.system_fonts == SystemFonts::Deferred {
-            self.database.prefetch_system();
+            match self.database.prefetch_system() {
+                Ok(()) => self.system_fonts = SystemFonts::Prefetching,
+                Err(error) => self.preload_error = Some(error),
+            }
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn take_fontconfig_error(&mut self) -> Option<aqua_fonts_system::FontconfigError> {
+        self.database.take_fontconfig_error()
+    }
+
+    pub fn take_preload_error(&mut self) -> Option<FontPreloadError> {
+        self.preload_error.take()
+    }
+
+    pub fn prewarm_failed(&mut self, error: std::io::Error) {
+        self.preload_error = Some(FontPreloadError::Prewarm(error));
+    }
+
     fn ensure_system_fonts(&mut self) {
-        if self.system_fonts != SystemFonts::Deferred {
-            return;
+        match self.system_fonts {
+            SystemFonts::Disabled | SystemFonts::Loaded => return,
+            SystemFonts::Prefetching if !self.database.prefetch_ready() => return,
+            SystemFonts::Prefetching | SystemFonts::Deferred => self.database.load_system(),
         }
+        self.system_loaded();
+    }
+
+    fn system_loaded(&mut self) {
+        let background = self.system_fonts == SystemFonts::Prefetching;
         self.system_fonts = SystemFonts::Loaded;
-        self.database.load_system();
-        self.family_cache.retain(|_, found| found.is_some());
-        self.scan_cache.retain(|_, found| found.is_some());
-        self.candidate_cache.clear();
-        self.ranked_faces.clear();
+        if background {
+            self.invalidate();
+        } else {
+            self.family_cache.retain(|_, found| found.is_some());
+            self.scan_cache.retain(|_, found| found.is_some());
+            self.candidate_cache.clear();
+            self.ranked_faces.clear();
+        }
+    }
+
+    pub fn set_locale(&mut self, locale: &str) {
+        let locale = aqua_fonts_system::normalize_locale(locale);
+        if locale != self.locale {
+            self.locale = locale;
+            self.invalidate();
+        }
     }
 
     pub fn font_revision(&self) -> u64 {
         self.revision
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn on_browser_font_change(&mut self, wake: impl Fn() + Send + Sync + 'static) {
+        self.browser_wake = Some(Box::new(wake));
+    }
+
+    #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+    pub fn set_browser_families(
+        &mut self,
+        families: aqua_fonts_system::raster::canvas::BrowserFamilies,
+    ) {
+        if self.browser.set_families(families) {
+            self.invalidate();
+        }
     }
 
     pub fn load_font_bytes(&mut self, data: Vec<u8>) {
@@ -727,6 +823,15 @@ impl FontManager {
             .map(|face| face.post_script_name.as_str())
     }
 
+    #[must_use]
+    pub fn bytes_shaped(&self) -> usize {
+        self.bytes_shaped
+    }
+
+    pub(crate) fn count_shaped(&mut self, bytes: usize) {
+        self.bytes_shaped += bytes;
+    }
+
     pub(crate) fn take_buffer(&mut self) -> harfrust::UnicodeBuffer {
         self.shape_buffer.take().unwrap_or_default()
     }
@@ -791,7 +896,11 @@ impl FontManager {
             .find_map(|name| self.query_name(name, weight, stretch, slant));
         let found = match found {
             Some(id) => Some(id),
-            None if self.system_fonts == SystemFonts::Deferred => {
+            None if matches!(
+                self.system_fonts,
+                SystemFonts::Deferred | SystemFonts::Prefetching
+            ) =>
+            {
                 #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
                 {
                     let on_demand = match family {
@@ -865,15 +974,26 @@ impl FontManager {
     }
 
     pub fn prewarm_jobs(&mut self, styles: &[TextStyle]) -> Vec<PrewarmJob> {
-        if self.system_fonts == SystemFonts::Deferred {
+        if matches!(
+            self.system_fonts,
+            SystemFonts::Deferred | SystemFonts::Prefetching
+        ) {
             return Vec::new();
         }
         let mut jobs: Vec<PrewarmJob> = Vec::new();
         for style in styles {
             let mut ids: Vec<ID> = self.primary_id(style).into_iter().collect();
-            for name in self.fallback_names(style) {
-                ids.extend(self.query_name(&name, style.weight.0, style.stretch, style.slant));
+            for family in style.families.iter().skip(1) {
+                ids.extend(self.resolve_family(family, style.weight.0, style.stretch, style.slant));
             }
+            ids.extend(
+                self.database
+                    .configured_families(Generic::Emoji)
+                    .first()
+                    .and_then(|name| {
+                        self.query_name(name, style.weight.0, style.stretch, style.slant)
+                    }),
+            );
             for id in ids {
                 let job = self.entry_job(id, style);
                 let fresh = job.filter(|job| jobs.iter().all(|queued| queued.key != job.key));
@@ -962,6 +1082,19 @@ impl FontManager {
         self.entry_for(id, style.weight.0, style.stretch, style.slant, optical)
     }
 
+    pub(crate) fn foreground_use(&mut self, key: &RasterKey) -> ForegroundUse {
+        self.entry_with(
+            key.font_id,
+            key.weight,
+            key.stretch,
+            key.synthetic_italic,
+            key.optical,
+        )
+        .filter(|entry| entry.has_color())
+        .and_then(|entry| entry.with_font(|font| ForegroundUse::of(font, &entry, key.glyph_id)))
+        .unwrap_or(ForegroundUse::Ignored)
+    }
+
     pub fn primary(&mut self, style: &TextStyle) -> Option<Arc<FontEntry>> {
         let id = self.primary_id(style)?;
         self.entry(id, style)
@@ -990,57 +1123,100 @@ impl FontManager {
             .or_else(|| self.first_face())
     }
 
-    fn fallback_candidates(&mut self, style: &TextStyle) -> Vec<Arc<FontEntry>> {
+    fn fallback_candidates(
+        &mut self,
+        style: &TextStyle,
+        kind: FallbackKind,
+    ) -> Vec<Arc<FontEntry>> {
         let key = (
             style.families.clone(),
             style.weight.0,
             style.stretch,
             style.slant,
             style.size_px.to_bits(),
+            kind,
         );
         if let Some(found) = self.candidate_cache.get(&key) {
             return found.clone();
         }
-        let candidates = self.build_fallback_candidates(style);
+        let candidates = self.build_fallback_candidates(style, kind);
         self.candidate_cache.insert(key, candidates.clone());
         candidates
     }
 
-    fn fallback_names(&self, style: &TextStyle) -> Vec<String> {
-        let mut names: Vec<String> = style
-            .families
-            .iter()
-            .skip(1)
-            .filter_map(|family| match family {
-                FontFamily::Named(name) => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        if style.families.len() <= 1 {
-            let generic = style
-                .families
-                .first()
-                .map_or(Generic::SansSerif, generic_of);
+    fn fallback_names(&self, style: &TextStyle, kind: FallbackKind) -> Vec<String> {
+        let mut names = Vec::new();
+        for family in style.families.iter().skip(1) {
+            match family {
+                FontFamily::Named(name) => names.push(name.clone()),
+                generic => names.extend(
+                    self.database
+                        .configured_families(generic_of(generic))
+                        .first()
+                        .cloned(),
+                ),
+            }
+        }
+        if kind == FallbackKind::Text(Script::Han) {
+            names.extend(
+                families::han(&self.locale)
+                    .iter()
+                    .copied()
+                    .map(str::to_owned),
+            );
+        }
+        if kind == FallbackKind::Emoji {
             names.extend(
                 self.database
                     .configured_families(Generic::Emoji)
                     .iter()
                     .cloned(),
             );
-            names.extend(EMOJI_FAMILIES.iter().map(|name| (*name).to_owned()));
-            names.extend(self.database.configured_families(generic).iter().cloned());
             names.extend(
-                PLATFORM_FALLBACK_FAMILIES
-                    .iter()
-                    .map(|name| (*name).to_owned()),
+                self.database
+                    .faces()
+                    .filter(|face| face.has_color)
+                    .filter_map(|face| face.families.first().cloned()),
             );
         }
+        let generic = style
+            .families
+            .first()
+            .map_or(Generic::SansSerif, generic_of);
+        names.extend(self.database.configured_families(generic).iter().cloned());
+        if let FallbackKind::Text(script) = kind {
+            names.extend(
+                families::for_script(script)
+                    .iter()
+                    .copied()
+                    .map(str::to_owned),
+            );
+        }
+        names.extend(
+            PLATFORM_FALLBACK_FAMILIES
+                .iter()
+                .copied()
+                .map(str::to_owned),
+        );
         names
     }
 
-    fn build_fallback_candidates(&mut self, style: &TextStyle) -> Vec<Arc<FontEntry>> {
+    fn build_fallback_candidates(
+        &mut self,
+        style: &TextStyle,
+        kind: FallbackKind,
+    ) -> Vec<Arc<FontEntry>> {
         self.ensure_system_fonts();
-        let names = self.fallback_names(style);
+        #[cfg(any(target_vendor = "apple", target_os = "linux", windows))]
+        if self.system_fonts == SystemFonts::Prefetching {
+            for family in style.families.iter().skip(1) {
+                self.resolve_family(family, style.weight.0, style.stretch, style.slant);
+            }
+            if kind == FallbackKind::Emoji {
+                self.database.load_platform_generic(Generic::Emoji);
+            }
+        }
+        let names = self.fallback_names(style, kind);
         let mut candidates: Vec<Arc<FontEntry>> = Vec::new();
         for name in names {
             let Some(id) = self.query_name(&name, style.weight.0, style.stretch, style.slant)
@@ -1144,6 +1320,22 @@ impl FontManager {
             return found.and_then(|id| self.entry(id, style));
         }
         self.ensure_system_fonts();
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        if self.system_fonts == SystemFonts::Prefetching {
+            let generic = style
+                .families
+                .first()
+                .map_or(Generic::SansSerif, generic_of);
+            match self.database.load_platform_character(generic, character) {
+                Ok(Some(id)) => {
+                    self.ranked_faces.clear();
+                    self.scan_cache.insert(character, Some(id));
+                    return self.entry(id, style);
+                }
+                Ok(None) => {}
+                Err(error) => self.preload_error = Some(error),
+            }
+        }
         let ranked = self.ranked_faces_for(style.weight.0);
         let found = ranked
             .iter()
@@ -1151,6 +1343,67 @@ impl FontManager {
             .find(|&id| self.face_covers(id, character));
         self.scan_cache.insert(character, found);
         found.and_then(|id| self.entry(id, style))
+    }
+
+    #[cfg(windows)]
+    pub fn take_direct_write_error(&mut self) -> Option<aqua_fonts_system::DirectWriteError> {
+        self.database.take_direct_write_error()
+    }
+
+    #[cfg(windows)]
+    fn mapped_fallback(
+        &mut self,
+        primary: &FontEntry,
+        style: &TextStyle,
+        grapheme: &str,
+        selected: Option<Arc<FontEntry>>,
+    ) -> Option<Arc<FontEntry>> {
+        if self.system_fonts == SystemFonts::Disabled
+            || selected.as_ref().is_some_and(|entry| {
+                entry.is_emoji() && presents_as_emoji(grapheme)
+                    || style.families.iter().skip(1).any(|family| {
+                        self.resolve_family(family, style.weight.0, style.stretch, style.slant)
+                            == Some(entry.id)
+                    })
+            })
+        {
+            return selected;
+        }
+        let key = (
+            primary.id,
+            style.weight.0,
+            style.stretch,
+            style.slant,
+            grapheme.to_owned(),
+        );
+        let mapped = match self.mapped.get(&key).copied() {
+            Some(mapped) => mapped,
+            None => {
+                let family = self
+                    .database
+                    .face(primary.id)
+                    .and_then(|face| face.families.first())
+                    .cloned()
+                    .expect("invariant: a primary face has a family");
+                let mapped = self.database.map_characters(
+                    grapheme,
+                    &self.locale,
+                    Query {
+                        family: &family,
+                        weight: Weight(style.weight.0),
+                        stretch: query_stretch(style.stretch),
+                        style: query_style(style.slant),
+                    },
+                );
+                self.mapped.insert(key, mapped);
+                mapped
+            }
+        };
+        mapped
+            .filter(|id| *id != primary.id)
+            .and_then(|id| self.entry(id, style))
+            .filter(|entry| grapheme.chars().all(|ch| entry.covers(ch)))
+            .or(selected)
     }
 
     pub(crate) fn font_runs(
@@ -1161,38 +1414,72 @@ impl FontManager {
         let Some(primary) = self.primary(style) else {
             return vec![(0..text.len(), None, false)];
         };
-        if text.is_ascii() {
+        if text.is_ascii()
+            && (!cfg!(all(target_arch = "wasm32", target_os = "unknown"))
+                || text.chars().all(|ch| ch == '\t' || primary.covers(ch)))
+        {
             return vec![(0..text.len(), Some(primary), false)];
         }
-        let candidates = self.fallback_candidates(style);
+        let mut active = None;
         let mut runs: Vec<(std::ops::Range<usize>, Option<Arc<FontEntry>>, bool)> = Vec::new();
         for (index, grapheme) in text.grapheme_indices(true) {
-            let slot = if grapheme.is_ascii() || grapheme.chars().all(|ch| primary.covers(ch)) {
+            let emoji = !primary.is_emoji() && presents_as_emoji(grapheme);
+            let fallback = if grapheme.is_ascii()
+                || (!emoji && grapheme.chars().all(|ch| primary.covers(ch)))
+            {
                 None
             } else {
-                select_cluster(
-                    grapheme,
-                    candidates.len(),
-                    |ch| primary.covers(ch),
-                    |slot, ch| candidates[slot].covers(ch),
-                    |slot| self.forms_single(&candidates[slot], grapheme, style),
-                )
-            };
-            let (entry, fallback) = match slot {
-                Some(slot) => (candidates[slot].clone(), true),
-                None => {
-                    let first = grapheme.chars().find(|ch| !default_ignorable(*ch));
-                    let scanned = first
+                let first = grapheme.chars().find(|ch| !default_ignorable(*ch));
+                let kind = if emoji {
+                    FallbackKind::Emoji
+                } else {
+                    FallbackKind::Text(first.map_or(Script::Common, |ch| ch.script()))
+                };
+                if !matches!(active, Some((current, _)) if current == kind) {
+                    active = Some((kind, self.fallback_candidates(style, kind)));
+                }
+                let (_, candidates) = active
+                    .as_ref()
+                    .expect("invariant: a candidate list exists for the active script");
+                let slot = emoji
+                    .then(|| emoji_slot(candidates, grapheme))
+                    .flatten()
+                    .or_else(|| {
+                        select_cluster(
+                            grapheme,
+                            candidates.len(),
+                            |ch| primary.covers(ch),
+                            |slot, ch| candidates[slot].covers(ch),
+                            |slot| self.forms_single(&candidates[slot], grapheme, style),
+                        )
+                    });
+                let selected = slot.map(|slot| Arc::clone(&candidates[slot]));
+                #[cfg(windows)]
+                let selected = self.mapped_fallback(&primary, style, grapheme, selected);
+                selected.or_else(|| {
+                    first
                         .filter(|ch| !primary.covers(*ch))
                         .and_then(|ch| self.scan_for(ch, style))
-                        .filter(|entry| grapheme.chars().all(|ch| entry.covers(ch)));
-                    match scanned {
-                        Some(entry) => (entry, true),
-                        None => (primary.clone(), false),
-                    }
-                }
+                        .filter(|entry| grapheme.chars().all(|ch| entry.covers(ch)))
+                })
+            };
+            let (entry, fallback) = match fallback {
+                Some(entry) => (entry, true),
+                None => (primary.clone(), false),
             };
             let end = index + grapheme.len();
+            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+            if grapheme != "\t"
+                && (!grapheme.chars().all(|ch| entry.covers(ch))
+                    || (!entry.has_color()
+                        && aqua_fonts_system::raster::canvas::presents_as_emoji(grapheme)))
+            {
+                match runs.last_mut() {
+                    Some((range, None, _)) => range.end = end,
+                    _ => runs.push((index..end, None, true)),
+                }
+                continue;
+            }
             match runs.last_mut() {
                 Some((range, existing, flag))
                     if existing.as_ref().is_some_and(|e| Arc::ptr_eq(e, &entry))
@@ -1243,7 +1530,24 @@ impl FontManager {
     }
 }
 
-fn generic_of(family: &FontFamily) -> Generic {
+fn presents_as_emoji(grapheme: &str) -> bool {
+    let emoji_presentation = CodePointSetData::new::<EmojiPresentation>();
+    !grapheme.is_ascii()
+        && !grapheme.contains(TEXT_PRESENTATION)
+        && (grapheme.contains(EMOJI_PRESENTATION)
+            || grapheme
+                .chars()
+                .find(|ch| !default_ignorable(*ch))
+                .is_some_and(|ch| emoji_presentation.contains(ch)))
+}
+
+fn emoji_slot(candidates: &[Arc<FontEntry>], grapheme: &str) -> Option<usize> {
+    candidates.iter().position(|candidate| {
+        candidate.is_emoji() && grapheme.chars().all(|ch| candidate.covers(ch))
+    })
+}
+
+pub(crate) fn generic_of(family: &FontFamily) -> Generic {
     match family {
         FontFamily::Named(_) | FontFamily::SansSerif => Generic::SansSerif,
         FontFamily::Serif => Generic::Serif,
@@ -1253,7 +1557,7 @@ fn generic_of(family: &FontFamily) -> Generic {
     }
 }
 
-fn query_stretch(stretch: FontStretch) -> Stretch {
+pub(crate) fn query_stretch(stretch: FontStretch) -> Stretch {
     match stretch {
         FontStretch::Condensed => Stretch::CONDENSED,
         FontStretch::Normal => Stretch::NORMAL,
@@ -1304,6 +1608,18 @@ impl SharedFonts {
         Self {
             revision: manager.revision_handle(),
             inner: Arc::new(Mutex::new(manager)),
+        }
+    }
+
+    pub fn finish_system_preload(&self) {
+        let pending = self.lock().database.take_prefetch();
+        if let Some(worker) = pending {
+            let discovered = worker
+                .join()
+                .expect("invariant: font discovery finishes without panicking");
+            let mut fonts = self.lock();
+            fonts.database.merge_system(discovered);
+            fonts.system_loaded();
         }
     }
 
@@ -1371,16 +1687,12 @@ mod tests {
         assert_eq!(cache.get(&99), Some(&7));
         assert!(cache.len() <= 8);
 
-        // Verify hot key promotion survives generation rotation while cold keys evict.
         let mut hot_cache = GenerationalCache::new(8);
         for n in 0..4u32 {
             hot_cache.insert(n, n * 10);
         }
-        // Trigger first rotation: 0..4 move to `previous`, 4 enters `current`.
         hot_cache.insert(4, 40);
-        // Touch hot key `0` so it promotes from `previous` to `current`.
         assert_eq!(hot_cache.get(&0), Some(&0));
-        // Fill `current` and trigger another rotation, dropping cold keys 1..4.
         for n in 5..9u32 {
             hot_cache.insert(n, n * 10);
             assert!(hot_cache.len() <= 8);
@@ -1390,7 +1702,6 @@ mod tests {
         assert_eq!(hot_cache.get(&2), None);
         assert_eq!(hot_cache.get(&3), None);
 
-        // Edge cases: limit 0, 1, and odd limit 7.
         let mut zero = GenerationalCache::new(0);
         zero.insert(1u32, 2u32);
         assert_eq!(zero.len(), 0);

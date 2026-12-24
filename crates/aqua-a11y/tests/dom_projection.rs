@@ -9,7 +9,9 @@ use aqua_core::{
     CollectionSemantics, LiveRegion, NodeId, NumericRangeSemantics, Point, RawId, Rect, Role,
     ScrollSemantics, SemanticNode,
 };
-use aqua_protocol::{A11yAction, A11yActionData, A11yLink, A11yNode, A11yText, A11yTextRun};
+use aqua_protocol::{
+    A11yAction, A11yActionData, A11yLink, A11yNode, A11yRunContent, A11yText, A11yTextRun,
+};
 
 fn id(index: u32, generation: u32) -> NodeId {
     NodeId::from_raw(RawId { index, generation })
@@ -39,19 +41,22 @@ fn sample_run(text: &str) -> A11yTextRun {
     let char_lengths: Vec<u8> = text.chars().map(|ch| ch.len_utf8() as u8).collect();
     let count = char_lengths.len();
     A11yTextRun {
-        text: text.to_owned(),
-        byte_start: 0,
         bounds: Rect {
             x: 10.0,
             y: 20.0,
             w: 80.0,
             h: 20.0,
         },
-        character_lengths: char_lengths,
-        word_starts: vec![0],
-        character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
-        character_widths: vec![8.0; count],
-        rtl: false,
+        content: A11yRunContent {
+            text: text.to_owned(),
+            byte_start: 0,
+            character_lengths: char_lengths,
+            word_starts: vec![0],
+            character_positions: (0..count).map(|i| (i * 8) as f32).collect(),
+            character_widths: vec![8.0; count],
+            rtl: false,
+        }
+        .into(),
     }
 }
 
@@ -632,11 +637,10 @@ fn parity_with_accesskit_tree_across_all_roles_states_and_inline_links() {
                 .map(|v| if v { "true" } else { "false" })
         );
 
-        // Level parity
         assert_eq!(
             spec.attribute("aria-level")
                 .and_then(|s| s.parse::<usize>().ok()),
-            ak_node.level()
+            ak_node.level().map(|level| level + 1)
         );
 
         // Numeric range parity
@@ -866,5 +870,38 @@ fn web_mirror_options_project_native_controls_modal_tabindex_and_suppress_aria_l
                 "native attribute {name} missing from MANAGED_ATTRIBUTES"
             );
         }
+    }
+}
+
+#[test]
+fn updating_an_element_touches_only_the_attributes_that_changed() {
+    let mut control = node(9, Role::Button);
+    control.semantic.focusable = true;
+    control.semantic.label = "Save".to_owned();
+    control.semantic.expanded = Some(false);
+    let options = DomProjectionOptions::web_mirror(true);
+    let before = project_dom_node_with_options(&control, options);
+    control.semantic.label = "Saved".to_owned();
+    control.semantic.expanded = None;
+    let after = project_dom_node_with_options(&control, options);
+    assert_eq!(
+        after.changes_from(Some(&before)).collect::<Vec<_>>(),
+        vec![("aria-label", Some("Saved")), ("aria-expanded", None)]
+    );
+    assert_eq!(after.changes_from(Some(&after)).count(), 0);
+    assert_eq!(after.changes_from(None).count(), after.attributes.len());
+}
+
+#[test]
+fn an_empty_multiline_field_keeps_its_control_through_typing_and_clearing() {
+    let mut field = node(2, Role::TextArea);
+    field.semantic.focusable = true;
+    let options = DomProjectionOptions::web_mirror(true);
+    for value in ["", "first", "first\nsecond", ""] {
+        field.semantic.value_text = Some(value.to_owned());
+        let projected = project_dom_node_with_options(&field, options);
+        assert_eq!(projected.tag, "textarea");
+        assert_eq!(projected.input_value.as_deref(), Some(value));
+        assert_eq!(projected.attribute("type"), None);
     }
 }

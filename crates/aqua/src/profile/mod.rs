@@ -55,7 +55,7 @@ fn sink(event: Event) {
 }
 
 pub fn init_from_environment() -> bool {
-    let reporting = std::env::var_os("AQUA_PROFILE").is_some_and(|value| value == "1");
+    let reporting = crate::switches::var_os("AQUA_PROFILE").is_some_and(|value| value == "1");
     #[cfg(feature = "tracy")]
     tracy::start();
     if !reporting && !crate::debug::active() {
@@ -86,7 +86,7 @@ pub fn init_from_environment() -> bool {
 
 #[must_use]
 pub fn requested() -> bool {
-    std::env::var_os("AQUA_PROFILE").is_some_and(|value| value == "1") || crate::debug::requested()
+    crate::switches::var_os("AQUA_PROFILE").is_some_and(|value| value == "1") || crate::debug::requested()
 }
 
 #[must_use]

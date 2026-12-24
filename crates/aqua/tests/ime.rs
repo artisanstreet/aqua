@@ -34,6 +34,7 @@ fn composition_commits_between_ordinary_text_without_duplicates() {
         Composition::Update {
             marked: "文".into(),
             cursor: Some((3, 3)),
+            clauses: Vec::new(),
         },
     );
     assert_eq!(read.get(), "a");
@@ -42,6 +43,7 @@ fn composition_commits_between_ordinary_text_without_duplicates() {
         Composition::Update {
             marked: String::new(),
             cursor: None,
+            clauses: Vec::new(),
         },
     );
     compose(&mut app, Composition::Commit { text: "文".into() });
@@ -59,6 +61,7 @@ fn cancelled_composition_leaves_the_model_untouched() {
         Composition::Update {
             marked: "ni".into(),
             cursor: None,
+            clauses: Vec::new(),
         },
     );
     compose(&mut app, Composition::Cancel);

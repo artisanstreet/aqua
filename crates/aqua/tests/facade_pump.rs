@@ -11,8 +11,8 @@
 
 use aqua::{AppCtx, Application, Aqua, AquaConfig, Instant};
 use aqua_core::{
-    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Oklch, Point, PointerButton, PointerEvent,
-    PointerKind, Rect,
+    InputEvent, Key, KeyEvent, Modifiers, NamedKey, Oklch, Point, PointerButton, PointerDetail,
+    PointerEvent, PointerKind, Rect,
 };
 use aqua_protocol::geometry::{AquaWindowId, LogicalSize};
 use aqua_protocol::window::ObservedWindowState;
@@ -31,6 +31,7 @@ fn observed(id: u64) -> ObservedWindowState {
         visible: true,
         occluded: false,
         maximized: false,
+        fullscreen: false,
     }
 }
 
@@ -96,6 +97,7 @@ fn press_at(x: f64, y: f64) -> InputEvent {
             kind: PointerKind::Mouse,
             position: Point::new(x as f32, y as f32),
             buttons: 1,
+            detail: PointerDetail::NOT_REPORTED,
         },
         PointerButton::Primary,
     )

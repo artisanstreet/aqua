@@ -6,7 +6,9 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, ClassType, MainThreadOnly};
-use objc2_foundation::{ns_string, MainThreadMarker, NSDictionary, NSObjectProtocol, NSString};
+use objc2_foundation::{
+    ns_string, MainThreadMarker, NSData, NSDictionary, NSError, NSObjectProtocol, NSSet, NSString,
+};
 use objc2_ui_kit::{
     UIApplication, UIApplicationDelegate, UIApplicationLaunchOptionsKey,
     UIBackgroundTaskIdentifier, UIBackgroundTaskInvalid, UIResponder, UISceneConfiguration,
@@ -34,9 +36,10 @@ define_class!(
         #[unsafe(method(application:didFinishLaunchingWithOptions:))]
         fn did_finish_launching(
             &self,
-            _application: &UIApplication,
+            application: &UIApplication,
             _options: Option<&NSDictionary<UIApplicationLaunchOptionsKey, AnyObject>>,
         ) -> bool {
+            crate::multi::detect_support(application);
             let start = START
                 .take()
                 .expect("invariant: UIKit launches the application once");
@@ -48,6 +51,16 @@ define_class!(
                 }
                 Err(message) => panic!("aqua could not start its window: {message}"),
             }
+        }
+
+        #[unsafe(method(application:didRegisterForRemoteNotificationsWithDeviceToken:))]
+        fn registered(&self, _application: &UIApplication, token: &NSData) {
+            crate::push::registered(token);
+        }
+
+        #[unsafe(method(application:didFailToRegisterForRemoteNotificationsWithError:))]
+        fn registration_failed(&self, _application: &UIApplication, error: &NSError) {
+            crate::push::failed(error);
         }
 
         #[unsafe(method_id(application:configurationForConnectingSceneSession:options:))]
@@ -64,6 +77,18 @@ define_class!(
             );
             unsafe { configuration.setDelegateClass(Some(SceneDelegate::class())) };
             configuration
+        }
+
+        #[unsafe(method(application:didDiscardSceneSessions:))]
+        fn discarded_sessions(
+            &self,
+            _application: &UIApplication,
+            sessions: &NSSet<UISceneSession>,
+        ) {
+            sessions
+                .iter()
+                .for_each(|session| crate::multi::discarded(&session));
+            looping::callback_done();
         }
     }
 );

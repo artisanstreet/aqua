@@ -31,7 +31,7 @@ fn a_trim_fires_once_per_rising_edge_and_polls_at_most_every_two_seconds() {
 
 #[cfg(windows)]
 #[test]
-fn a_signalled_kernel_event_is_read_as_low_memory_through_the_wait_path() {
+fn a_signalled_kernel_event_reads_as_low_memory_until_it_has_been_quiet_for_two_windows() {
     let _serial = GLOBAL_SOURCES.lock().unwrap_or_else(|p| p.into_inner());
     use aqua::render::pressure::watch_notification;
     use windows::Win32::System::Threading::{CreateEventW, ResetEvent, SetEvent};
@@ -43,12 +43,29 @@ fn a_signalled_kernel_event_is_read_as_low_memory_through_the_wait_path() {
     let at = |seconds: u64| start + Duration::from_secs(seconds);
     assert!(!pressure.rising_edge(at(0)));
     unsafe { SetEvent(event) }.unwrap();
-    assert!(pressure.rising_edge(at(2)));
-    assert!(!pressure.rising_edge(at(4)));
+    assert!(pressure.rising_edge(at(2)), "a low memory signal trims");
+    assert!(
+        !pressure.rising_edge(at(4)),
+        "sustained low memory trims once"
+    );
     unsafe { ResetEvent(event) }.unwrap();
-    assert!(!pressure.rising_edge(at(6)));
+    assert!(
+        !pressure.rising_edge(at(6)),
+        "a quiet poll inside the hold keeps the pressure"
+    );
     unsafe { SetEvent(event) }.unwrap();
-    assert!(pressure.rising_edge(at(8)));
+    assert!(
+        !pressure.rising_edge(at(8)),
+        "a signal flapping back during the episode trims nothing more"
+    );
+    unsafe { ResetEvent(event) }.unwrap();
+    assert!(!pressure.rising_edge(at(10)));
+    assert!(
+        !pressure.rising_edge(at(12)),
+        "two quiet windows end the episode"
+    );
+    unsafe { SetEvent(event) }.unwrap();
+    assert!(pressure.rising_edge(at(14)), "the next episode trims again");
     watch_notification(None);
 }
 
@@ -165,4 +182,13 @@ fn this_kernel_accepts_an_unprivileged_memory_stall_trigger() {
         MemoryPressure::new().watches_the_kernel(),
         "a 150 ms stall in a 2 s window is a trigger an unprivileged process may register"
     );
+}
+
+#[test]
+fn a_browser_heap_within_five_percent_of_its_limit_is_low() {
+    use aqua::render::pressure::heap_near_limit;
+    assert_eq!(heap_near_limit(3_900.0, 4_096.0), Some(true));
+    assert_eq!(heap_near_limit(3_800.0, 4_096.0), Some(false));
+    assert_eq!(heap_near_limit(10.0, 0.0), None);
+    assert_eq!(heap_near_limit(f64::NAN, 4_096.0), None);
 }

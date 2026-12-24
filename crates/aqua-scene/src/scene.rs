@@ -49,6 +49,7 @@ impl std::fmt::Debug for Node {
 /// O(changed log changed + changed), independent of total scene size.
 #[derive(Debug, Default)]
 pub struct Scene {
+    ops_drained: usize,
     geometry_revision: u64,
     fills: Vec<FillPatch>,
     fill_capacity: usize,
@@ -519,6 +520,7 @@ impl Scene {
             let fills = std::mem::take(&mut self.fills);
             self.dirty.clear();
             self.consumed_through = self.revision;
+            self.count_drained(&[], &fills, &batches);
             return (Vec::new(), fills, batches);
         }
         self.fills.clear();
@@ -566,15 +568,32 @@ impl Scene {
         let positions = self.positions.borrow();
         full.sort_by_key(|&index| positions.get(index as usize).copied().unwrap_or(u32::MAX));
         full.dedup();
-        let upserts = full
+        let upserts: Vec<_> = full
             .into_iter()
             .map(|index| {
                 let node = &self.nodes[index as usize];
                 (wrap(index, node.generation), node.item.clone())
             })
             .collect();
+        drop(positions);
         self.consumed_through = self.revision;
+        self.count_drained(&upserts, &fills, &batches);
         (upserts, fills, batches)
+    }
+
+    #[must_use]
+    pub fn ops_drained(&self) -> usize {
+        self.ops_drained
+    }
+
+    fn count_drained(
+        &mut self,
+        upserts: &[(NodeId, DisplayItem)],
+        fills: &[FillPatch],
+        batches: &[SrgbaFillBatch],
+    ) {
+        self.ops_drained +=
+            upserts.len() + fills.len() + batches.iter().map(|batch| batch.len()).sum::<usize>();
     }
 
     pub fn acknowledge_changes(&mut self) {

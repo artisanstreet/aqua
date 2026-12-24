@@ -232,3 +232,9 @@ pub fn drop_state(window: Window) -> String {
     crate::state::window(window.id(), |state| format!("{:?}", state.drop))
         .unwrap_or_else(|| "no window".into())
 }
+
+pub fn dragged(kind: &str) -> Option<Vec<u8>> {
+    NSPasteboard::pasteboardWithName(unsafe { objc2_app_kit::NSPasteboardNameDrag })
+        .dataForType(&NSString::from_str(kind))
+        .map(|data| data.to_vec())
+}

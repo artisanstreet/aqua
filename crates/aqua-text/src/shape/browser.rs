@@ -94,13 +94,9 @@ impl Fallback {
         Some((key, metrics))
     }
 
-    pub(super) fn empty_metrics(
-        &mut self,
-        style: &TextStyle,
-        size: f32,
-    ) -> Option<(f32, f32, f32)> {
+    pub(super) fn empty_metrics(&mut self, style: &TextStyle, size: f32) -> Option<(f32, f32)> {
         let (_, metrics) = self.measure(style, size, " ")?;
-        Some((metrics.ascent, metrics.descent, metrics.ascent))
+        Some((metrics.ascent, metrics.descent))
     }
 
     pub(super) fn shape(
@@ -147,7 +143,6 @@ impl Fallback {
                     }),
                     size_px,
                     line_height,
-                    cap_height: metrics.ascent,
                     glyphs: Vec::new(),
                 });
                 previous = Some(key.id);

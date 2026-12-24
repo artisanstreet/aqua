@@ -733,25 +733,18 @@ impl Runtime {
                             }
                             aqua_ui::tree::TextInlinePaintContent::Image {
                                 image,
+                                size,
                                 roundness,
                                 rings,
                             } => {
-                                let Some(line) = layout.caret_line(CaretPosition {
-                                    byte: paint.bytes.start,
-                                    affinity: CaretAffinity::Downstream,
-                                }) else {
-                                    continue;
-                                };
                                 let snapped = |at: f32| (at * self.scale).round() / self.scale;
-                                let baseline = snapped(at[1] + line.baseline_y / self.scale);
-                                let size =
-                                    baseline - snapped(baseline - line.cap_height / self.scale);
+                                let size = snapped(*size);
                                 if size <= 0.0 {
                                     continue;
                                 }
                                 let x = snapped(left + (side - size) / 2.0);
-                                let bounds =
-                                    Rect::from_edges(x, baseline - size, x + size, baseline);
+                                let y = snapped(line_top + (line_height - size) / 2.0);
+                                let bounds = Rect::from_edges(x, y, x + size, y + size);
                                 let radius = size * roundness.clamp(0.0, 0.5);
                                 items.push((
                                     key(0),

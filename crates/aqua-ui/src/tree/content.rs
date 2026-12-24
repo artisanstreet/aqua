@@ -90,6 +90,7 @@ pub enum TextInlinePaintContent {
     },
     Image {
         image: aqua_core::ImageRef,
+        size: f32,
         roundness: f32,
         rings: std::sync::Arc<[TextInlineRing]>,
     },

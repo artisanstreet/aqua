@@ -223,6 +223,8 @@ pub enum TextExit {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TouchTarget {
+    HorizontalDrag,
+    Transform,
     Scroll,
     Drag,
     Text,

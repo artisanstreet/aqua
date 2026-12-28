@@ -1169,11 +1169,11 @@ fn element_style(node: &A11yNode, context: Context) -> String {
         Some(bounds) => {
             let Area { x, y, w, h } = Area::within(bounds, context.origin);
             format!(
-                "position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:0;padding:0;border:0;box-sizing:border-box;overflow:{overflow};cursor:inherit;pointer-events:{pointer_events};{transparent_control}"
+                "position:absolute;left:{x}px;top:{y}px;width:{w}px;height:{h}px;margin:0;padding:0;border:0;box-sizing:border-box;overflow:{overflow};touch-action:none;cursor:inherit;pointer-events:{pointer_events};{transparent_control}"
             )
         }
         None => format!(
-            "position:absolute;left:0;top:0;margin:0;padding:0;border:0;cursor:inherit;pointer-events:{pointer_events};{transparent_control}"
+            "position:absolute;left:0;top:0;margin:0;padding:0;border:0;touch-action:none;cursor:inherit;pointer-events:{pointer_events};{transparent_control}"
         ),
     }
 }

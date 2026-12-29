@@ -177,6 +177,46 @@ struct Visit {
     parent_is_new: bool,
 }
 
+struct MeasureCache {
+    last_font_bits: Option<u32>,
+    previous: HashMap<(u32, String), f32>,
+    current: HashMap<(u32, String), f32>,
+}
+
+impl MeasureCache {
+    fn new() -> Self {
+        Self {
+            last_font_bits: None,
+            previous: HashMap::new(),
+            current: HashMap::new(),
+        }
+    }
+
+    fn width(&mut self, context: &CanvasRenderingContext2d, size: f32, text: &str) -> f32 {
+        let bits = size.to_bits();
+        if let Some(&width) = self.current.get(&(bits, text.to_owned())) {
+            return width;
+        }
+        if let Some(width) = self.previous.remove(&(bits, text.to_owned())) {
+            self.current.insert((bits, text.to_owned()), width);
+            return width;
+        }
+        if self.last_font_bits != Some(bits) {
+            context.set_font(&format!("{size}px sans-serif"));
+            self.last_font_bits = Some(bits);
+        }
+        let width = context
+            .measure_text(text)
+            .map_or(0.0, |metrics| metrics.width() as f32);
+        self.current.insert((bits, text.to_owned()), width);
+        width
+    }
+
+    fn finish_frame(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+    }
+}
+
 struct Mirror {
     document: Document,
     host: HtmlElement,
@@ -187,6 +227,7 @@ struct Mirror {
     polite_announcer: AnnouncerChannel,
     assertive_announcer: AnnouncerChannel,
     measure: CanvasRenderingContext2d,
+    measure_cache: RefCell<MeasureCache>,
     elements: HashMap<NodeId, Element>,
     applied: HashMap<NodeId, Applied>,
     touched: Rc<RefCell<HashSet<NodeId>>>,
@@ -470,6 +511,7 @@ impl DomMirror {
             polite_announcer,
             assertive_announcer,
             measure,
+            measure_cache: RefCell::new(MeasureCache::new()),
             elements: HashMap::new(),
             applied: HashMap::new(),
             touched,
@@ -860,6 +902,7 @@ impl Mirror {
             element.set_scroll_top(offset.y.round() as i32);
             self.syncing_scroll.set(false);
         }
+        self.measure_cache.borrow_mut().finish_frame();
 
         let flush = self.live_announcer.flush();
         self.polite_announcer.flush(&self.document, &flush.polite)?;
@@ -1138,11 +1181,10 @@ impl Mirror {
 
     fn run_style(&self, text: &str, area: Area) -> String {
         let size = (area.h * 0.8).max(1.0);
-        self.measure.set_font(&format!("{size}px sans-serif"));
         let natural = self
-            .measure
-            .measure_text(text)
-            .map_or(0.0, |metrics| metrics.width() as f32);
+            .measure_cache
+            .borrow_mut()
+            .width(&self.measure, size, text);
         let scale = if natural > 0.0 { area.w / natural } else { 1.0 };
         let Area { x, y, h, .. } = area;
         format!(

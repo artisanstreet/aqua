@@ -23,6 +23,7 @@ use aqua_protocol::{
     GpuReadback, PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfacePixels,
     SurfaceTarget, TextureOp, UploadBatch,
 };
+use wasm_bindgen::JsCast;
 use web_sys::HtmlCanvasElement;
 use web_time::Instant;
 
@@ -96,18 +97,58 @@ fn describe(adapter: &wgpu::Adapter, device: &wgpu::Device) -> GpuCapabilities {
     }
 }
 
-async fn open_backend(
+#[derive(Debug)]
+struct WebDisplay;
+
+impl wgpu::rwh::HasDisplayHandle for WebDisplay {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        Ok(wgpu::rwh::DisplayHandle::web())
+    }
+}
+
+fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(WebDisplay))
+    })
+}
+
+fn webgl2_available(canvas: &HtmlCanvasElement) -> bool {
+    let Some(document) = canvas.owner_document() else {
+        return false;
+    };
+    let Ok(probe) = document.create_element("canvas") else {
+        return false;
+    };
+    let Ok(probe) = probe.dyn_into::<HtmlCanvasElement>() else {
+        return false;
+    };
+    probe.get_context("webgl2").ok().flatten().is_some()
+}
+
+async fn open_webgpu(
     canvas: &HtmlCanvasElement,
     blending: Blending,
-    backends: wgpu::Backends,
 ) -> Result<(wgpu::Instance, wgpu::Surface<'static>, Acquired), GpuError> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
+    let instance = instance(wgpu::Backends::BROWSER_WEBGPU);
+    let acquired = link::acquire(&instance, blending, None).await?;
     let surface = instance
         .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
-        .map_err(|error| failure(format!("create the browser canvas surface: {error}")))?;
+        .map_err(|error| failure(format!("create the WebGPU canvas surface: {error}")))?;
+    Ok((instance, surface, acquired))
+}
+
+async fn open_webgl2(
+    canvas: &HtmlCanvasElement,
+    blending: Blending,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, Acquired), GpuError> {
+    if !webgl2_available(canvas) {
+        return Err(failure("WebGL2 is unavailable in this browser"));
+    }
+    let instance = instance(wgpu::Backends::GL);
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        .map_err(|error| failure(format!("create the WebGL2 canvas surface: {error}")))?;
     let acquired = link::acquire(&instance, blending, Some(&surface)).await?;
     Ok((instance, surface, acquired))
 }
@@ -129,9 +170,9 @@ impl WebGpu {
                 device,
                 queue,
             },
-        ) = match open_backend(&canvas, blending, wgpu::Backends::BROWSER_WEBGPU).await {
+        ) = match open_webgpu(&canvas, blending).await {
             Ok(opened) => opened,
-            Err(_) => open_backend(&canvas, blending, wgpu::Backends::GL).await?,
+            Err(_) => open_webgl2(&canvas, blending).await?,
         };
         let config = canvas
             .get_default_config(&adapter, 1, 1)

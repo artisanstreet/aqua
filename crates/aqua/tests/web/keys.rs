@@ -354,3 +354,30 @@ fn only_the_browsers_own_paste_chord_is_left_to_the_browser() {
     assert!(!chord("KeyV", held(true, false, true)).pastes(windows));
     assert!(!chord("KeyC", held(true, false, false)).pastes(windows));
 }
+
+#[test]
+fn browser_scroll_physics_match_platform_expectations() {
+    use aqua_ui::scroll_gesture::{Momentum, Overscroll, ScrollPhysics};
+
+    assert_eq!(
+        KeyboardPlatform::of("iPhone").scroll_physics(),
+        ScrollPhysics {
+            overscroll: Overscroll::Elastic,
+            momentum: Momentum::System,
+        }
+    );
+    assert_eq!(
+        KeyboardPlatform::of("MacIntel").scroll_physics(),
+        ScrollPhysics {
+            overscroll: Overscroll::Elastic,
+            momentum: Momentum::System,
+        }
+    );
+    assert_eq!(
+        KeyboardPlatform::of("Linux x86_64").scroll_physics(),
+        ScrollPhysics {
+            overscroll: Overscroll::Clamp,
+            momentum: Momentum::Synthesized,
+        }
+    );
+}

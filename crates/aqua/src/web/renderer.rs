@@ -15,6 +15,7 @@ use software::Page;
 use wasm_bindgen::JsValue;
 use web_sys::{HtmlCanvasElement, HtmlElement, Url};
 
+use super::viewport::{MAX_SCALE, SOFTWARE_MAX_SCALE};
 use super::{js_error, Viewport};
 use crate::render::{
     host::{DamageSlot, FrameTarget, GpuFrames},
@@ -38,12 +39,13 @@ pub(super) struct Wiring {
 impl Renderer {
     pub(super) async fn prepare(
         canvas: &HtmlCanvasElement,
-        viewport: Viewport,
+        gpu_viewport: Viewport,
+        software_viewport: Viewport,
         module: Option<&Url>,
     ) -> Result<Self, JsValue> {
         match WebGpu::new(canvas.clone()).await {
             Ok(mut gpu) => {
-                let surface = gpu.attach_canvas(viewport.physical).map_err(js_error)?;
+                let surface = gpu.attach_canvas(gpu_viewport.physical).map_err(js_error)?;
                 Ok(Self::WebGpu(Box::new(gpu), surface))
             }
             Err(error) => {
@@ -51,7 +53,7 @@ impl Renderer {
                     &JsValue::from_str("Aqua is using software rendering"),
                     &js_error(error),
                 );
-                let (gpu, surface) = Page::open(canvas, viewport.physical, module).await?;
+                let (gpu, surface) = Page::open(canvas, software_viewport.physical, module).await?;
                 Ok(Self::Software(Box::new(gpu), surface))
             }
         }
@@ -61,6 +63,13 @@ impl Renderer {
         match self {
             Self::WebGpu(gpu, _) => gpu.capabilities().max_texture_extent,
             Self::Software(page, _) => page.max_extent(),
+        }
+    }
+
+    pub(super) fn max_scale(&self) -> f64 {
+        match self {
+            Self::WebGpu(..) => MAX_SCALE,
+            Self::Software(..) => SOFTWARE_MAX_SCALE,
         }
     }
 

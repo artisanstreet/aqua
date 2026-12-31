@@ -124,3 +124,49 @@ fn shaped_text_that_fits_is_not_truncated() {
     assert_eq!(layout.display_text(), "AVATAR");
     assert_eq!(result.size.0, width);
 }
+
+#[test]
+fn shortened_text_with_inline_cells_stays_inside_and_keeps_a_visible_ellipsis() {
+    use aqua_text::{FontManager, StyledSpan, TextLayout, TextStyle};
+    const HIDDEN: [f32; 4] = [0.0, 0.0, 0.0, 0.0];
+    const SHOWN: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let style = TextStyle::default();
+    let words = |text: &str| StyledSpan::new(text, style.clone()).hsl_color(SHOWN);
+    let cell = || {
+        StyledSpan::new("i", style.clone())
+            .hsl_color(HIDDEN)
+            .inline_cell(30.0)
+            .unwrap()
+    };
+    let mut fonts = FontManager::new();
+    for mode in [OverflowMode::EndEllipsis, OverflowMode::StartEllipsis] {
+        for width in 80..190 {
+            let width = width as f32;
+            let mut layout = TextLayout::new();
+            layout.set_line_mode(aqua_text::LineMode::Single);
+            layout.set_spans(vec![
+                cell(),
+                cell(),
+                words("words"),
+                cell(),
+                cell(),
+                words("after"),
+            ]);
+            let laid = layout.layout_single_line_overflow(&mut fonts, width, mode);
+            assert!(
+                laid.size.0 <= width,
+                "{mode:?} at {width}: {} wide",
+                laid.size.0
+            );
+            let text = layout.display_text();
+            let ellipsis = text.find('…').expect("the text is shortened");
+            let glyph = laid
+                .lines
+                .iter()
+                .flat_map(|line| &line.glyphs)
+                .find(|glyph| glyph.display_byte_start == ellipsis)
+                .expect("the ellipsis is laid out");
+            assert_eq!(glyph.source_color_hsla, Some(SHOWN), "{mode:?} at {width}");
+        }
+    }
+}

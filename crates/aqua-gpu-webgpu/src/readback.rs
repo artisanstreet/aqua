@@ -42,7 +42,14 @@ impl WebGpu {
             .ok_or(GpuError::UnknownSurface(surface))?;
         let shown = self.canvas_id == Some(surface);
         let texture = match (shown, &self.unpresented, entry.retained) {
-            (true, Unpresented::InCanvas(frame), _) => frame.texture.clone(),
+            (true, Unpresented::InCanvas(frame), _)
+                if frame
+                    .texture
+                    .usage()
+                    .contains(wgpu::TextureUsages::COPY_SRC) =>
+            {
+                frame.texture.clone()
+            }
             (true, Unpresented::Nothing, Retained::Stale) => {
                 return Err(GpuError::Unsupported(
                     "reading back a canvas frame after it was presented straight to the canvas",

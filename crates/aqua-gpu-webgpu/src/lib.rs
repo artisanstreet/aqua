@@ -647,10 +647,17 @@ impl WebGpu {
         if repaint != Repaint::Nothing {
             let output = canvas.then(|| self.acquire(id)).transpose()?;
             let (target, retained) = match (&output, paint) {
-                (Some(texture), Paint::Everything) => (
-                    Image::wrap(texture.texture.clone(), extent),
-                    Retained::Stale,
-                ),
+                (Some(texture), Paint::Everything)
+                    if self
+                        .config
+                        .usage
+                        .contains(wgpu::TextureUsages::TEXTURE_BINDING) =>
+                {
+                    (
+                        Image::wrap(texture.texture.clone(), extent),
+                        Retained::Stale,
+                    )
+                }
                 _ => (image, Retained::Current),
             };
             let mut encoder = self.device.create_command_encoder(&Default::default());

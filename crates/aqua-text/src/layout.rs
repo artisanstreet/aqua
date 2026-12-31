@@ -679,13 +679,29 @@ impl TextLayout {
             })
         };
         let ellipsis_width = measure('…') + letter_spacing;
-        let clusters: Vec<_> = source
-            .char_indices()
-            .map(|(start, character)| OverflowCluster {
-                bytes: start..start + character.len_utf8(),
-                advance: measure(character),
-            })
-            .collect();
+        let mut clusters = Vec::with_capacity(source.len());
+        let mut span_start = 0;
+        for span in &self.spans {
+            let first = clusters.len();
+            clusters.extend(
+                span.text
+                    .char_indices()
+                    .map(|(start, character)| OverflowCluster {
+                        bytes: span_start + start..span_start + start + character.len_utf8(),
+                        advance: measure(character),
+                    }),
+            );
+            if let Some(width) = span.inline_cell_width()
+                && let Some(last) = clusters.len().checked_sub(1)
+            {
+                let natural: f32 = clusters[first..]
+                    .iter()
+                    .map(|cluster| cluster.advance)
+                    .sum();
+                clusters[last].advance += (width * self.scale - natural).max(0.0);
+            }
+            span_start += span.text.len();
+        }
         let result = single_line_overflow_with_spacing(
             &source,
             &clusters,
@@ -704,16 +720,24 @@ impl TextLayout {
             EllipsisPosition::Start => result.source.start,
             EllipsisPosition::End => result.source.end.saturating_sub(1),
         };
-        let mut ellipsis = original_spans
-            .iter()
-            .scan(0, |start, span| {
-                let end = *start + span.text.len();
-                let found = *start <= edge && edge < end;
-                *start = end;
-                Some((found, span))
-            })
-            .find(|(found, _)| *found)
-            .map_or_else(|| original_spans[0].clone(), |(_, span)| span.clone());
+        let starts = original_spans.iter().scan(0, |start, span| {
+            let at = *start;
+            *start += span.text.len();
+            Some((at, span))
+        });
+        let mut written = starts
+            .filter(|(_, span)| span.inline_cell_width().is_none() && !span.text.is_empty())
+            .peekable();
+        let leading = written.peek().map(|(_, span)| *span);
+        let mut ellipsis = written
+            .take_while(|(start, _)| *start <= edge)
+            .last()
+            .map(|(_, span)| span)
+            .or(leading)
+            .map_or_else(
+                || StyledSpan::new("", original_spans[0].style.clone()),
+                StyledSpan::clone,
+            );
         ellipsis.text = "…".to_owned();
         if position == EllipsisPosition::Start {
             shown.push(ellipsis.clone());

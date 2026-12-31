@@ -61,13 +61,13 @@ run_wasm_suite() {
 run_wasm_suite -p aqua --features host --test web
 if [[ "$browser" == false ]]; then
   cargo check --locked --target "$target" -p aqua --features host,testing --test web-fields
-  cargo check --locked --target "$target" -p aqua-gpu-webgpu --test surface --test link --test conformance
+  cargo check --locked --target "$target" -p aqua-gpu-webgpu --test surface --test link --test webgl --test conformance
   echo "SKIP-BROWSER: configure a WebDriver or use scripts/web-check.sh --browser to run the browser tests" >&2
   exit 0
 fi
 
 echo "== browser input and rendering =="
 run_wasm_suite -p aqua --features host,testing --test web-fields
-for suite in surface link conformance; do
+for suite in surface link webgl conformance; do
   run_wasm_suite -p aqua-gpu-webgpu --test "$suite"
 done

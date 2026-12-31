@@ -348,6 +348,7 @@ dependencies = [
  "aqua-shaders",
  "async-channel",
  "bytemuck",
+ "js-sys",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "wasm-bindgen-test",

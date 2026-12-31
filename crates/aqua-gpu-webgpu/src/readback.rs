@@ -86,6 +86,7 @@ impl WebGpu {
                     }
                 }
             });
+        self.drive_callbacks();
         receiver
             .recv()
             .await

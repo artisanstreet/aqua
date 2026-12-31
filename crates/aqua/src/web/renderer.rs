@@ -106,10 +106,15 @@ impl Renderer {
                     gpu: *gpu,
                     damage: damage.clone(),
                 };
+                let paints_layers = device.gpu.paints_layers();
+                let frames =
+                    GpuFrames::new(device, surface, extent, lowering, externals, stats).on_page();
+                let frames = match paints_layers {
+                    true => frames.with_layers(motion::compositor(motion)),
+                    false => frames,
+                };
                 Box::new(
-                    GpuFrames::new(device, surface, extent, lowering, externals, stats)
-                        .on_page()
-                        .with_layers(motion::compositor(motion))
+                    frames
                         .with_damage(damage, runs)
                         .with_repaint_probe(|device, surface, damage| {
                             device.gpu.repaint_bounds(surface, damage)

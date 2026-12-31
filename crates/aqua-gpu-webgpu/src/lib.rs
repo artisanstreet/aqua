@@ -1,6 +1,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod binding;
+mod drive;
 mod frame;
 mod image;
 mod link;
@@ -60,6 +61,7 @@ pub struct WebGpu {
     events: Events,
     device: link::OwnedDevice,
     queue: wgpu::Queue,
+    api: Api,
     capabilities: GpuCapabilities,
     canvas: wgpu::Surface<'static>,
     canvas_id: Option<SurfaceId>,
@@ -71,11 +73,26 @@ pub struct WebGpu {
     encoder: Encoder,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Api {
+    WebGpu,
+    WebGl2,
+}
+
+impl Api {
+    fn of(adapter: &wgpu::Adapter) -> Self {
+        match adapter.get_info().backend {
+            wgpu::Backend::Gl => Self::WebGl2,
+            _ => Self::WebGpu,
+        }
+    }
+}
+
 fn describe(adapter: &wgpu::Adapter, device: &wgpu::Device) -> GpuCapabilities {
     let info = adapter.get_info();
-    let backend = match info.backend {
-        wgpu::Backend::Gl => String::from("WebGL2"),
-        _ => String::from("WebGPU"),
+    let backend = match Api::of(adapter) {
+        Api::WebGl2 => String::from("WebGL2"),
+        Api::WebGpu => String::from("WebGPU"),
     };
     let compute = adapter
         .get_downlevel_capabilities()
@@ -177,13 +194,20 @@ impl WebGpu {
         let config = canvas
             .get_default_config(&adapter, 1, 1)
             .ok_or_else(|| failure("the browser canvas offers no compatible format"))?;
-        let supported = canvas.get_capabilities(&adapter).usages;
+        let offered = canvas.get_capabilities(&adapter);
+        let encoded = config.format.remove_srgb_suffix();
+        if !offered.formats.contains(&encoded) {
+            return Err(failure(format!(
+                "the browser canvas offers no {encoded:?} format for Aqua's encoded colors"
+            )));
+        }
         let desired = wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST;
         let config = wgpu::SurfaceConfiguration {
-            usage: (supported & desired) | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: encoded,
+            usage: (offered.usages & desired) | wgpu::TextureUsages::RENDER_ATTACHMENT,
             ..config
         };
         let (shared, events) = Shared::new(instance, blending);
@@ -191,6 +215,7 @@ impl WebGpu {
         Ok(Self {
             shared,
             events,
+            api: Api::of(&adapter),
             capabilities: describe(&adapter, &device),
             encoder: Encoder::new(&device),
             device,
@@ -349,6 +374,7 @@ impl WebGpu {
             queue,
         } = acquired;
         self.shared.watch(&device);
+        self.api = Api::of(&adapter);
         self.capabilities = describe(&adapter, &device);
         self.device = device;
         self.queue = queue;
@@ -648,6 +674,11 @@ impl WebGpu {
                             size(extent),
                         );
                     } else {
+                        let finished = std::mem::replace(
+                            &mut encoder,
+                            self.device.create_command_encoder(&Default::default()),
+                        );
+                        self.queue.submit([finished.finish()]);
                         let destination = Image::wrap(texture.texture.clone(), extent);
                         self.encoder.blit(
                             Gpu {
@@ -681,12 +712,24 @@ impl WebGpu {
         })
     }
 
+    pub fn paints_layers(&self) -> bool {
+        self.api == Api::WebGpu
+    }
+
+    fn drive_callbacks(&self) {
+        match self.api {
+            Api::WebGpu => {}
+            Api::WebGl2 => drive::until_idle(self.device.clone()),
+        }
+    }
+
     fn track_submission(&self) {
         let ticket = self.shared.submissions.begin();
         let submissions = Arc::clone(&self.shared.submissions);
         let submitted = Instant::now();
         self.queue
             .on_submitted_work_done(move || submissions.finish(ticket, submitted.elapsed()));
+        self.drive_callbacks();
     }
 
     fn acquire(&self, id: SurfaceId) -> Result<wgpu::SurfaceTexture, GpuError> {

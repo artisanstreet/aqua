@@ -1,4 +1,5 @@
 use aqua_core::{Key, KeyEvent, Modifiers, NamedKey};
+use aqua_ui::scroll_gesture::{Momentum, Overscroll, ScrollPhysics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum KeyboardPlatform {
@@ -14,6 +15,19 @@ impl KeyboardPlatform {
         match apple {
             true => Self::Apple,
             false => Self::Other,
+        }
+    }
+
+    pub(crate) const fn scroll_physics(self) -> ScrollPhysics {
+        match self {
+            Self::Apple => ScrollPhysics {
+                overscroll: Overscroll::Elastic,
+                momentum: Momentum::System,
+            },
+            Self::Other => ScrollPhysics {
+                overscroll: Overscroll::Clamp,
+                momentum: Momentum::Synthesized,
+            },
         }
     }
 }

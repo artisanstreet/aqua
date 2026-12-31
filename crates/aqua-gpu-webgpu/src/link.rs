@@ -27,18 +27,31 @@ pub struct Acquired {
     pub queue: wgpu::Queue,
 }
 
-pub async fn acquire(instance: &wgpu::Instance, blending: Blending) -> Result<Acquired, GpuError> {
+pub async fn acquire(
+    instance: &wgpu::Instance,
+    blending: Blending,
+    compatible_surface: Option<&wgpu::Surface<'_>>,
+) -> Result<Acquired, GpuError> {
     let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions::default())
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            compatible_surface,
+            ..Default::default()
+        })
         .await
-        .map_err(|error| GpuError::DeviceFailure(format!("request a WebGPU adapter: {error}")))?;
+        .map_err(|error| {
+            GpuError::DeviceFailure(format!("request a browser GPU adapter: {error}"))
+        })?;
     let required_features = match blending {
         Blending::DualSourceWhereAvailable => {
             adapter.features() & wgpu::Features::DUAL_SOURCE_BLENDING
         }
         Blending::SingleSource => wgpu::Features::empty(),
     };
-    let required_limits = wgpu::Limits::default().using_resolution(adapter.limits());
+    let base_limits = match adapter.get_info().backend {
+        wgpu::Backend::Gl => wgpu::Limits::downlevel_webgl2_defaults(),
+        _ => wgpu::Limits::default(),
+    };
+    let required_limits = base_limits.using_resolution(adapter.limits());
     let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("Aqua WebGPU"),
@@ -47,7 +60,9 @@ pub async fn acquire(instance: &wgpu::Instance, blending: Blending) -> Result<Ac
             ..Default::default()
         })
         .await
-        .map_err(|error| GpuError::DeviceFailure(format!("request a WebGPU device: {error}")))?;
+        .map_err(|error| {
+            GpuError::DeviceFailure(format!("request a browser GPU device: {error}"))
+        })?;
     Ok(Acquired {
         adapter,
         device: OwnedDevice(device),
@@ -249,7 +264,7 @@ impl Shared {
         let generation = self.lock().generation;
         let shared = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let acquired = acquire(&shared.instance, shared.blending).await;
+            let acquired = acquire(&shared.instance, shared.blending, None).await;
             let event = {
                 let mut state = shared.lock();
                 if state.generation != generation {

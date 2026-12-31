@@ -3,7 +3,7 @@ mod viewport;
 
 use aqua_graph::Extent;
 use aqua_protocol::LogicalSize;
-use viewport::{client_scale, Measurement, Viewport};
+use viewport::{client_scale, Measurement, Viewport, MAX_SCALE, SOFTWARE_MAX_SCALE};
 
 fn measured(css: LogicalSize, ratio: f64) -> Measurement {
     Measurement {
@@ -12,6 +12,7 @@ fn measured(css: LogicalSize, ratio: f64) -> Measurement {
         pinch: 1.0,
         device: None,
         max_extent: 8192,
+        max_scale: MAX_SCALE,
     }
 }
 
@@ -114,4 +115,15 @@ fn density_shrinks_to_keep_a_huge_canvas_within_the_texture_limit() {
     assert!(viewport.physical.width <= 8192);
     assert!(viewport.physical.height <= 8192);
     assert_eq!(host_extent(viewport), viewport.physical);
+}
+
+#[test]
+fn a_software_canvas_caps_density_at_one_x_on_a_three_x_display() {
+    let viewport = Viewport::fit(Measurement {
+        max_scale: SOFTWARE_MAX_SCALE,
+        ..measured(LogicalSize::new(390.0, 844.0), 3.0)
+    });
+    assert_eq!(viewport.scale, 1.0);
+    assert_eq!(viewport.physical, Extent::new(390, 844));
+    assert_eq!(viewport.logical, LogicalSize::new(390.0, 844.0));
 }

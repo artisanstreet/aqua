@@ -1,8 +1,9 @@
 use aqua_graph::Extent;
 use aqua_protocol::LogicalSize;
 
-const MIN_SCALE: f64 = 0.5;
-const MAX_SCALE: f64 = 4.0;
+pub(super) const MIN_SCALE: f64 = 0.5;
+pub(super) const MAX_SCALE: f64 = 4.0;
+pub(super) const SOFTWARE_MAX_SCALE: f64 = 1.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Measurement {
@@ -11,6 +12,7 @@ pub(super) struct Measurement {
     pub(super) pinch: f64,
     pub(super) device: Option<Extent>,
     pub(super) max_extent: u32,
+    pub(super) max_scale: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,8 +36,9 @@ impl Viewport {
         let ratio = positive(measurement.ratio, 1.0);
         let pinch = positive(measurement.pinch, 1.0).max(1.0);
         let limit = f64::from(measurement.max_extent.max(1));
+        let max_scale = positive(measurement.max_scale, MAX_SCALE).clamp(MIN_SCALE, MAX_SCALE);
         let scale = (ratio * pinch)
-            .clamp(MIN_SCALE, MAX_SCALE)
+            .clamp(MIN_SCALE, max_scale)
             .min(limit / width)
             .min(limit / height);
         let exact = measurement.device.filter(|device| {

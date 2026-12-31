@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use aqua_core::{geometry::Rect, shader::CompiledShader, Oklch};
 use aqua_gpu_ref::conformance::{
-    all_cases, compare, requirements, Case, Session, SuiteConfig, Tolerance,
+    all_cases, compare, requirements, Case, Requirement, Session, SuiteConfig, Tolerance,
 };
 use aqua_gpu_ref::kernels::INVERT;
 use aqua_gpu_ref::RefBackend;
@@ -293,6 +293,9 @@ async fn suite(blending: Blending, target: Target) {
             .into_iter()
             .find(|requirement| !requirement.offered_by(&capabilities.features))
         {
+            if capabilities.backend == "WebGL2" && missing == Requirement::Compute {
+                continue;
+            }
             failures.push(format!("{}: not offered: {}", case.name, missing.name()));
             continue;
         }

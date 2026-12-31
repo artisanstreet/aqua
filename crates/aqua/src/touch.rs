@@ -113,6 +113,10 @@ enum Phase {
     Dragging {
         contact: u64,
     },
+    TransformDrag {
+        pointer: PointerEvent,
+    },
+    Pinching(Pinch),
     Contacts(Vec<u64>),
     Panning {
         contact: u64,
@@ -141,6 +145,72 @@ pub struct TouchGestures {
     exit: Option<TextExit>,
     text_tap: Option<(Instant, Point)>,
     edit_menu: Option<Point>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Pinch {
+    fingers: [PointerEvent; 2],
+    anchor: Point,
+}
+
+impl Pinch {
+    fn middle(self) -> Point {
+        let [a, b] = self.fingers.map(|finger| finger.position);
+        Point::new(a.x.midpoint(b.x), a.y.midpoint(b.y))
+    }
+
+    fn distance(self) -> f32 {
+        let [a, b] = self.fingers.map(|finger| finger.position);
+        (a.x - b.x).hypot(a.y - b.y).max(1.0)
+    }
+
+    fn magnify(self, phase: aqua_core::Phase, ratio: f32) -> InputEvent {
+        InputEvent::Gesture {
+            at: self.anchor,
+            phase,
+            gesture: aqua_core::Gesture::Magnify { ratio },
+        }
+    }
+
+    fn update(&mut self, pointer: PointerEvent) -> Vec<InputEvent> {
+        let previous = *self;
+        let Some(index) = self
+            .fingers
+            .iter()
+            .position(|p| p.contact == pointer.contact)
+        else {
+            return Vec::new();
+        };
+        self.fingers[index] = pointer;
+        let centre = self.middle();
+        let from = previous.middle();
+        vec![
+            self.magnify(
+                aqua_core::Phase::Changed,
+                self.distance() / previous.distance(),
+            ),
+            InputEvent::Gesture {
+                at: self.anchor,
+                phase: aqua_core::Phase::Changed,
+                gesture: aqua_core::Gesture::Swipe {
+                    fingers: 2,
+                    x: centre.x - from.x,
+                    y: centre.y - from.y,
+                },
+            },
+        ]
+    }
+
+    fn remaining(self, contact: u64) -> Option<u64> {
+        let [a, b] = self.fingers.map(|p| p.contact);
+        if contact == a {
+            Some(b)
+        } else if contact == b {
+            Some(a)
+        } else {
+            None
+        }
+    }
 }
 
 fn secondary_click(down: PointerEvent) -> [InputEvent; 2] {
@@ -260,7 +330,10 @@ impl TouchGestures {
                     };
                     vec![InputEvent::PointerDown(down, PointerButton::Primary)]
                 }
-                target @ (TouchTarget::Scroll | TouchTarget::Text) => {
+                target @ (TouchTarget::Scroll
+                | TouchTarget::Text
+                | TouchTarget::HorizontalDrag
+                | TouchTarget::Transform) => {
                     self.phase = Phase::Pressed {
                         down,
                         since: now,
@@ -279,10 +352,49 @@ impl TouchGestures {
                 };
                 Vec::new()
             }
+            Phase::Pressed {
+                down: first,
+                target: TouchTarget::Transform,
+                press,
+                ..
+            } if first.contact != down.contact => self.pinch(first, down, press),
+            Phase::TransformDrag { pointer: first } if first.contact != down.contact => {
+                self.pinch(first, down, Press::Delivered)
+            }
             busy => {
                 self.phase = busy;
                 Vec::new()
             }
+        }
+    }
+
+    fn pinch(
+        &mut self,
+        first: PointerEvent,
+        second: PointerEvent,
+        press: Press,
+    ) -> Vec<InputEvent> {
+        let pinch = Pinch {
+            fingers: [first, second],
+            anchor: first.position,
+        };
+        self.phase = Phase::Pinching(pinch);
+        (press == Press::Delivered)
+            .then_some(InputEvent::PointerCancel {
+                contact: first.contact,
+            })
+            .into_iter()
+            .chain([pinch.magnify(aqua_core::Phase::Began, 1.0)])
+            .collect()
+    }
+
+    fn end_pinch(&mut self, pinch: Pinch, lifted: u64, phase: aqua_core::Phase) -> Vec<InputEvent> {
+        if let Some(contact) = pinch.remaining(lifted) {
+            self.phase = Phase::Held { contact };
+            vec![pinch.magnify(phase, 1.0)]
+        } else {
+            self.phase = Phase::Pinching(pinch);
+            Vec::new()
         }
     }
 
@@ -294,12 +406,35 @@ impl TouchGestures {
     ) -> Vec<InputEvent> {
         match &mut self.phase {
             Phase::Dragging { contact } if *contact == pointer.contact => vec![event.clone()],
-            Phase::Pressed { down, press, .. }
-                if down.contact == pointer.contact
-                    && moved_past_slop(down.position, pointer.position) =>
+            Phase::Pinching(pinch) => pinch.update(*pointer),
+            Phase::TransformDrag { pointer: current } if current.contact == pointer.contact => {
+                *current = *pointer;
+                vec![event.clone()]
+            }
+            Phase::Pressed {
+                down,
+                press,
+                target,
+                ..
+            } if down.contact == pointer.contact
+                && moved_past_slop(down.position, pointer.position) =>
             {
                 let origin = down.position;
                 let axis = Axis::of(origin, pointer.position);
+                if *target == TouchTarget::Transform
+                    || (*target == TouchTarget::HorizontalDrag && axis == Axis::Horizontal)
+                {
+                    let start = (*press == Press::Withheld)
+                        .then_some(InputEvent::PointerDown(*down, PointerButton::Primary));
+                    self.phase = if *target == TouchTarget::Transform {
+                        Phase::TransformDrag { pointer: *pointer }
+                    } else {
+                        Phase::Dragging {
+                            contact: pointer.contact,
+                        }
+                    };
+                    return start.into_iter().chain([event.clone()]).collect();
+                }
                 let cancelled = (*press == Press::Delivered).then_some(InputEvent::PointerCancel {
                     contact: pointer.contact,
                 });
@@ -341,6 +476,7 @@ impl TouchGestures {
             Phase::Idle
             | Phase::Contacts(_)
             | Phase::Pressed { .. }
+            | Phase::TransformDrag { .. }
             | Phase::Dragging { .. }
             | Phase::Panning { .. }
             | Phase::Held { .. }
@@ -356,6 +492,12 @@ impl TouchGestures {
         now: Instant,
     ) -> Vec<InputEvent> {
         match std::mem::take(&mut self.phase) {
+            Phase::Pinching(pinch) => {
+                self.end_pinch(pinch, pointer.contact, aqua_core::Phase::Ended)
+            }
+            Phase::TransformDrag { pointer: current } if current.contact == pointer.contact => {
+                vec![event.clone()]
+            }
             Phase::Dragging { contact } if contact == pointer.contact => vec![event.clone()],
             Phase::Contacts(down) if down.contains(&pointer.contact) => {
                 self.phase = without(down, pointer.contact);
@@ -413,6 +555,10 @@ impl TouchGestures {
 
     fn cancel(&mut self, cancelled: u64, event: &InputEvent) -> Vec<InputEvent> {
         match std::mem::take(&mut self.phase) {
+            Phase::Pinching(pinch) => self.end_pinch(pinch, cancelled, aqua_core::Phase::Cancelled),
+            Phase::TransformDrag { pointer: current } if current.contact == cancelled => {
+                vec![event.clone()]
+            }
             Phase::Dragging { contact } if contact == cancelled => vec![event.clone()],
             Phase::Contacts(down) if down.contains(&cancelled) => {
                 self.phase = without(down, cancelled);
@@ -439,7 +585,11 @@ impl TouchGestures {
 
     pub fn interrupt(&mut self) -> Vec<InputEvent> {
         match std::mem::take(&mut self.phase) {
-            Phase::Dragging { contact }
+            Phase::Pinching(pinch) => vec![pinch.magnify(aqua_core::Phase::Cancelled, 1.0)],
+            Phase::TransformDrag {
+                pointer: PointerEvent { contact, .. },
+            }
+            | Phase::Dragging { contact }
             | Phase::Pressed {
                 down: PointerEvent { contact, .. },
                 press: Press::Delivered,
@@ -483,7 +633,11 @@ impl TouchGestures {
                 let contact = down.contact;
                 self.phase = match target {
                     TouchTarget::Text => Phase::Selecting { contact },
-                    TouchTarget::Scroll | TouchTarget::Drag | TouchTarget::Contacts => Phase::Held { contact },
+                    TouchTarget::Scroll
+                    | TouchTarget::HorizontalDrag
+                    | TouchTarget::Transform
+                    | TouchTarget::Drag
+                    | TouchTarget::Contacts => Phase::Held { contact },
                 };
                 let cancel = InputEvent::PointerCancel {
                     contact: down.contact,
@@ -491,7 +645,11 @@ impl TouchGestures {
                 std::iter::once(cancel)
                     .chain(match target {
                         TouchTarget::Text => word_selection(down).to_vec(),
-                        TouchTarget::Scroll | TouchTarget::Drag | TouchTarget::Contacts => secondary_click(down).to_vec(),
+                        TouchTarget::Scroll
+                        | TouchTarget::HorizontalDrag
+                        | TouchTarget::Transform
+                        | TouchTarget::Drag
+                        | TouchTarget::Contacts => secondary_click(down).to_vec(),
                     })
                     .collect()
             }
@@ -531,6 +689,8 @@ impl TouchGestures {
             Phase::Flinging { last, .. } => Some(*last + FLING_STEP),
             Phase::Idle
             | Phase::Contacts(_)
+            | Phase::Pinching(_)
+            | Phase::TransformDrag { .. }
             | Phase::Dragging { .. }
             | Phase::Panning { .. }
             | Phase::Held { .. }

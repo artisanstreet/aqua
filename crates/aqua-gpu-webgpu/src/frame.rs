@@ -106,6 +106,38 @@ impl Encoder {
         self.transients.restore(transient, &layers);
         Ok(layers)
     }
+
+    pub fn blit(
+        &mut self,
+        Gpu { device, queue }: Gpu<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &Image,
+        target: &Image,
+    ) {
+        self.staging.reset();
+        let data = packing::uniform(target.extent, source.extent, 1.0, [0.0; 4], [0.0; 4], None);
+        let uniform = self.staging.uniform(&data);
+        if self.rings.upload(device, queue, &self.staging) == Growth::Replaced {
+            self.groups.invalidate();
+        }
+        let pipeline = self.pipelines.builtin(device, Program::Copy, target.format);
+        let draw = Draw::new(
+            &pipeline,
+            &self.pipelines.sampler,
+            &self.dummy,
+            &[source],
+            uniform,
+            Geometry::Fullscreen,
+            full(target.extent),
+        );
+        let ops = vec![Op::Render(Batch {
+            target: target.clone(),
+            load: Load::Clear(wgpu::Color::TRANSPARENT),
+            draws: vec![draw],
+        })];
+        submit(device, encoder, &self.rings, &mut self.groups, ops);
+        self.groups.finish_frame();
+    }
 }
 
 struct Textures<'a> {

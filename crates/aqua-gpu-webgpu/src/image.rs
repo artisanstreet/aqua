@@ -24,7 +24,11 @@ impl Image {
             | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::RENDER_ATTACHMENT;
         let usage = match format {
-            wgpu::TextureFormat::Rgba16Float => usage | wgpu::TextureUsages::STORAGE_BINDING,
+            wgpu::TextureFormat::Rgba16Float
+                if device.limits().max_storage_textures_per_shader_stage > 0 =>
+            {
+                usage | wgpu::TextureUsages::STORAGE_BINDING
+            }
             _ => usage,
         };
         let texture = device.create_texture(&wgpu::TextureDescriptor {

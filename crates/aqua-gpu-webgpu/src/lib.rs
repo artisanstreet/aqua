@@ -1,6 +1,7 @@
 #![cfg(target_arch = "wasm32")]
 
 mod binding;
+mod drive;
 mod frame;
 mod image;
 mod link;
@@ -23,6 +24,7 @@ use aqua_protocol::{
     GpuReadback, PresentHint, PresentTimes, RecoveryReport, SurfaceId, SurfacePixels,
     SurfaceTarget, TextureOp, UploadBatch,
 };
+use wasm_bindgen::JsCast;
 use web_sys::HtmlCanvasElement;
 use web_time::Instant;
 
@@ -59,6 +61,7 @@ pub struct WebGpu {
     events: Events,
     device: link::OwnedDevice,
     queue: wgpu::Queue,
+    api: Api,
     capabilities: GpuCapabilities,
     canvas: wgpu::Surface<'static>,
     canvas_id: Option<SurfaceId>,
@@ -70,21 +73,101 @@ pub struct WebGpu {
     encoder: Encoder,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Api {
+    WebGpu,
+    WebGl2,
+}
+
+impl Api {
+    fn of(adapter: &wgpu::Adapter) -> Self {
+        match adapter.get_info().backend {
+            wgpu::Backend::Gl => Self::WebGl2,
+            _ => Self::WebGpu,
+        }
+    }
+}
+
 fn describe(adapter: &wgpu::Adapter, device: &wgpu::Device) -> GpuCapabilities {
+    let info = adapter.get_info();
+    let backend = match Api::of(adapter) {
+        Api::WebGl2 => String::from("WebGL2"),
+        Api::WebGpu => String::from("WebGPU"),
+    };
+    let compute = adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::COMPUTE_SHADERS);
     GpuCapabilities {
-        backend: String::from("WebGPU"),
-        adapter: adapter.get_info().name,
+        backend,
+        adapter: info.name,
         tier: FeatureTier::Baseline,
         max_texture_extent: device.limits().max_texture_dimension_2d,
         heap_alignment: 256,
         features: Features {
-            compute: true,
+            compute,
             custom_passes: true,
             color_matrix: true,
             window_surfaces: true,
             ..Default::default()
         },
     }
+}
+
+#[derive(Debug)]
+struct WebDisplay;
+
+impl wgpu::rwh::HasDisplayHandle for WebDisplay {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        Ok(wgpu::rwh::DisplayHandle::web())
+    }
+}
+
+fn instance(backends: wgpu::Backends) -> wgpu::Instance {
+    wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(WebDisplay))
+    })
+}
+
+fn webgl2_available(canvas: &HtmlCanvasElement) -> bool {
+    let Some(document) = canvas.owner_document() else {
+        return false;
+    };
+    let Ok(probe) = document.create_element("canvas") else {
+        return false;
+    };
+    let Ok(probe) = probe.dyn_into::<HtmlCanvasElement>() else {
+        return false;
+    };
+    probe.get_context("webgl2").ok().flatten().is_some()
+}
+
+async fn open_webgpu(
+    canvas: &HtmlCanvasElement,
+    blending: Blending,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, Acquired), GpuError> {
+    let instance = instance(wgpu::Backends::BROWSER_WEBGPU);
+    let acquired = link::acquire(&instance, blending, None).await?;
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        .map_err(|error| failure(format!("create the WebGPU canvas surface: {error}")))?;
+    Ok((instance, surface, acquired))
+}
+
+async fn open_webgl2(
+    canvas: &HtmlCanvasElement,
+    blending: Blending,
+) -> Result<(wgpu::Instance, wgpu::Surface<'static>, Acquired), GpuError> {
+    if !webgl2_available(canvas) {
+        return Err(failure("WebGL2 is unavailable in this browser"));
+    }
+    let instance = instance(wgpu::Backends::GL);
+    let surface = instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+        .map_err(|error| failure(format!("create the WebGL2 canvas surface: {error}")))?;
+    let acquired = link::acquire(&instance, blending, Some(&surface)).await?;
+    Ok((instance, surface, acquired))
 }
 
 impl WebGpu {
@@ -96,26 +179,35 @@ impl WebGpu {
         canvas: HtmlCanvasElement,
         blending: Blending,
     ) -> Result<Self, GpuError> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::BROWSER_WEBGPU,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let Acquired {
-            adapter,
-            device,
-            queue,
-        } = link::acquire(&instance, blending).await?;
-        let canvas = instance
-            .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(|error| failure(format!("create the WebGPU canvas surface: {error}")))?;
+        let (
+            instance,
+            canvas,
+            Acquired {
+                adapter,
+                device,
+                queue,
+            },
+        ) = match open_webgpu(&canvas, blending).await {
+            Ok(opened) => opened,
+            Err(_) => open_webgl2(&canvas, blending).await?,
+        };
         let config = canvas
             .get_default_config(&adapter, 1, 1)
-            .ok_or_else(|| failure("the WebGPU canvas offers no compatible format"))?;
+            .ok_or_else(|| failure("the browser canvas offers no compatible format"))?;
+        let offered = canvas.get_capabilities(&adapter);
+        let encoded = config.format.remove_srgb_suffix();
+        if !offered.formats.contains(&encoded) {
+            return Err(failure(format!(
+                "the browser canvas offers no {encoded:?} format for Aqua's encoded colors"
+            )));
+        }
+        let desired = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST;
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
+            format: encoded,
+            usage: (offered.usages & desired) | wgpu::TextureUsages::RENDER_ATTACHMENT,
             ..config
         };
         let (shared, events) = Shared::new(instance, blending);
@@ -123,6 +215,7 @@ impl WebGpu {
         Ok(Self {
             shared,
             events,
+            api: Api::of(&adapter),
             capabilities: describe(&adapter, &device),
             encoder: Encoder::new(&device),
             device,
@@ -281,6 +374,7 @@ impl WebGpu {
             queue,
         } = acquired;
         self.shared.watch(&device);
+        self.api = Api::of(&adapter);
         self.capabilities = describe(&adapter, &device);
         self.device = device;
         self.queue = queue;
@@ -553,10 +647,17 @@ impl WebGpu {
         if repaint != Repaint::Nothing {
             let output = canvas.then(|| self.acquire(id)).transpose()?;
             let (target, retained) = match (&output, paint) {
-                (Some(texture), Paint::Everything) => (
-                    Image::wrap(texture.texture.clone(), extent),
-                    Retained::Stale,
-                ),
+                (Some(texture), Paint::Everything)
+                    if self
+                        .config
+                        .usage
+                        .contains(wgpu::TextureUsages::TEXTURE_BINDING) =>
+                {
+                    (
+                        Image::wrap(texture.texture.clone(), extent),
+                        Retained::Stale,
+                    )
+                }
                 _ => (image, Retained::Current),
             };
             let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -573,11 +674,29 @@ impl WebGpu {
             )?;
             if let Some(texture) = output {
                 if retained == Retained::Current {
-                    encoder.copy_texture_to_texture(
-                        copy(&target.texture, [0, 0]),
-                        copy(&texture.texture, [0, 0]),
-                        size(extent),
-                    );
+                    if self.config.usage.contains(wgpu::TextureUsages::COPY_DST) {
+                        encoder.copy_texture_to_texture(
+                            copy(&target.texture, [0, 0]),
+                            copy(&texture.texture, [0, 0]),
+                            size(extent),
+                        );
+                    } else {
+                        let finished = std::mem::replace(
+                            &mut encoder,
+                            self.device.create_command_encoder(&Default::default()),
+                        );
+                        self.queue.submit([finished.finish()]);
+                        let destination = Image::wrap(texture.texture.clone(), extent);
+                        self.encoder.blit(
+                            Gpu {
+                                device: &self.device,
+                                queue: &self.queue,
+                            },
+                            &mut encoder,
+                            &target,
+                            &destination,
+                        );
+                    }
                 }
                 self.unpresented = Unpresented::InCanvas(texture);
             }
@@ -600,12 +719,24 @@ impl WebGpu {
         })
     }
 
+    pub fn paints_layers(&self) -> bool {
+        self.api == Api::WebGpu
+    }
+
+    fn drive_callbacks(&self) {
+        match self.api {
+            Api::WebGpu => {}
+            Api::WebGl2 => drive::until_idle(self.device.clone()),
+        }
+    }
+
     fn track_submission(&self) {
         let ticket = self.shared.submissions.begin();
         let submissions = Arc::clone(&self.shared.submissions);
         let submitted = Instant::now();
         self.queue
             .on_submitted_work_done(move || submissions.finish(ticket, submitted.elapsed()));
+        self.drive_callbacks();
     }
 
     fn acquire(&self, id: SurfaceId) -> Result<wgpu::SurfaceTexture, GpuError> {

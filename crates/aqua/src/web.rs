@@ -70,7 +70,7 @@ use pointer::{
 };
 use renderer::{Renderer, Wiring};
 use text_control::TextControl;
-use viewport::{Measurement, Viewport};
+use viewport::{Measurement, Viewport, MAX_SCALE, SOFTWARE_MAX_SCALE};
 use window::Surface;
 
 pub struct BrowserApp<A: Application> {
@@ -89,6 +89,7 @@ struct State<A> {
     viewport: Viewport,
     device_box: Option<Extent>,
     max_extent: u32,
+    max_scale: f64,
     surface: Rc<Surface>,
     mirror: MirrorHandle,
     pacer: Rc<Pacer>,
@@ -179,6 +180,7 @@ fn measure_canvas(
     canvas: &HtmlCanvasElement,
     device: Option<Extent>,
     max_extent: u32,
+    max_scale: f64,
 ) -> Viewport {
     let rect = canvas.get_bounding_client_rect();
     let pinch = browser
@@ -190,6 +192,7 @@ fn measure_canvas(
         pinch,
         device,
         max_extent,
+        max_scale,
     })
 }
 
@@ -224,6 +227,7 @@ impl<A: Application> State<A> {
             &self.canvas,
             self.device_box,
             self.max_extent,
+            self.max_scale,
         );
         self.resize(next);
     }
@@ -732,7 +736,7 @@ impl<A: Application + 'static> BrowserApp<A> {
         canvas.set_tab_index(-1);
         canvas.set_attribute("aria-hidden", "true")?;
         let max_extent = 16384;
-        let viewport = measure_canvas(&browser, &canvas, None, max_extent);
+        let viewport = measure_canvas(&browser, &canvas, None, max_extent, MAX_SCALE);
         let id = AquaWindowId::new(1).expect("invariant: the browser window id is nonzero");
         let mut observed = ObservedWindowState::new(id, title.clone(), viewport.logical);
         observed.scale_factor = viewport.scale;
@@ -767,6 +771,7 @@ impl<A: Application + 'static> BrowserApp<A> {
                 session: Rc::clone(&session),
             }),
         );
+        app.on_scroll_physics(platform.scroll_physics());
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
         let state = Rc::new(RefCell::new(State {
@@ -779,6 +784,7 @@ impl<A: Application + 'static> BrowserApp<A> {
             viewport,
             device_box: None,
             max_extent,
+            max_scale: MAX_SCALE,
             surface,
             mirror: mirror_handle,
             pacer,
@@ -902,9 +908,22 @@ async fn prepare_canvas(
         web_sys::window().ok_or_else(|| JsValue::from_str("Aqua requires a browser window"))?;
     canvas.set_tab_index(-1);
     canvas.set_attribute("aria-hidden", "true")?;
-    let guaranteed = measure_canvas(&browser, &canvas, None, GUARANTEED_EXTENT);
-    let renderer = Renderer::prepare(&canvas, guaranteed, module).await?;
-    let viewport = measure_canvas(&browser, &canvas, None, renderer.max_extent());
+    let guaranteed = measure_canvas(&browser, &canvas, None, GUARANTEED_EXTENT, MAX_SCALE);
+    let software = measure_canvas(
+        &browser,
+        &canvas,
+        None,
+        GUARANTEED_EXTENT,
+        SOFTWARE_MAX_SCALE,
+    );
+    let renderer = Renderer::prepare(&canvas, guaranteed, software, module).await?;
+    let viewport = measure_canvas(
+        &browser,
+        &canvas,
+        None,
+        renderer.max_extent(),
+        renderer.max_scale(),
+    );
     Ok(PreparedCanvas {
         families: fonts::permitted(&browser).await,
         browser,
@@ -986,6 +1005,7 @@ impl PreparedCanvas {
             reduced_motion: aqua.motion_reduced(),
         };
         let max_extent = renderer.max_extent();
+        let max_scale = renderer.max_scale();
         let submissions = renderer.submissions();
         let inbox = aqua.inbox();
         wiring.fonts.lock().on_browser_font_change(move || {
@@ -1002,6 +1022,7 @@ impl PreparedCanvas {
                 "Aqua could not attach the browser renderer",
             ));
         }
+        app.on_scroll_physics(platform.scroll_physics());
         aqua.dispatch_start(&mut app, id);
         aqua.dispatch_window_event(&mut app, id, &WindowEvent::Resized(id, viewport.logical));
         aqua.dispatch_window_event(
@@ -1020,6 +1041,7 @@ impl PreparedCanvas {
             viewport,
             device_box: None,
             max_extent,
+            max_scale,
             surface,
             mirror: mirror_handle,
             pacer: pacer.clone(),

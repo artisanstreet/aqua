@@ -265,3 +265,83 @@ fn every_finger_reaches_a_surface_that_asks_for_contacts() {
         [InputEvent::PointerCancel { contact: 2 }]
     );
 }
+
+#[test]
+fn horizontal_drags_keep_the_original_press_but_vertical_swipes_scroll() {
+    let mut row = Finger::over(TouchTarget::HorizontalDrag);
+    assert!(row.down(100.0, 0).is_empty());
+    let mut moved = finger(103.0, 1);
+    moved.position.x += 80.0;
+    let swipe = row
+        .gestures
+        .input(&InputEvent::PointerMove(moved), at(15), |_| unreachable!());
+    assert!(
+        matches!(swipe.as_slice(), [InputEvent::PointerDown(start,PointerButton::Primary),InputEvent::PointerMove(end)] if start.position == finger(100.0,1).position && *end==moved)
+    );
+    assert!(matches!(
+        row.up(103.0, 30).as_slice(),
+        [InputEvent::PointerUp(..)]
+    ));
+    assert!(row.down(100.0, 50).is_empty());
+    assert!(row.slide(70.0, 80).is_empty());
+    assert!(scrolled(&row.slide(50.0, 95)) > 0.0);
+}
+
+#[test]
+fn pinching_cancels_rotation_and_lifting_cannot_click_the_picture() {
+    let mut picture = Finger::over(TouchTarget::Transform);
+    assert!(picture.down(10.0, 0).is_empty());
+    assert!(matches!(
+        picture.slide(30.0, 20).as_slice(),
+        [InputEvent::PointerDown(..), InputEvent::PointerMove(_)]
+    ));
+    let second = |y| PointerEvent {
+        contact: 8,
+        ..finger(y, 1)
+    };
+    let mut send = |event| picture.gestures.input(&event, at(40), |_| unreachable!());
+    assert!(matches!(
+        send(InputEvent::PointerDown(
+            second(50.0),
+            PointerButton::Primary
+        ))
+        .as_slice(),
+        [
+            InputEvent::PointerCancel { contact: 7 },
+            InputEvent::Gesture {
+                phase: aqua_core::Phase::Began,
+                ..
+            }
+        ]
+    ));
+    assert!(matches!(
+        send(InputEvent::PointerMove(second(70.0))).as_slice(),
+        [
+            InputEvent::Gesture {
+                gesture: aqua_core::Gesture::Magnify { ratio: 2.0 },
+                ..
+            },
+            InputEvent::Gesture {
+                gesture: aqua_core::Gesture::Swipe {
+                    fingers: 2,
+                    y: 10.0,
+                    ..
+                },
+                ..
+            }
+        ]
+    ));
+    assert!(matches!(
+        send(InputEvent::PointerCancel { contact: 8 }).as_slice(),
+        [InputEvent::Gesture {
+            phase: aqua_core::Phase::Cancelled,
+            ..
+        }]
+    ));
+    assert!(picture.up(30.0, 60).is_empty());
+    assert!(picture.down(20.0, 80).is_empty());
+    assert_eq!(
+        presses(&picture.up(20.0, 100)),
+        [(PointerKind::Touch, PointerButton::Primary)]
+    );
+}

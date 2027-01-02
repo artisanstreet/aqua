@@ -1,0 +1,61 @@
+gives Element ⊎, Tall ⊎, Lettering ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Touch ⊎, Run ⊎, Entry ⊎,
+    Content ⊎, Role ⊎, inherited, look, box, phrase, untouched
+
+use geometry (Radii)
+use edges (Widths)
+use colour (Colour)
+use layout (Frame, frame)
+use plan (Stop)
+use text/paragraph (Placement)
+use vector/drawing (Drawing)
+
+Tall      = Times F64 ⊎ Points F64
+Lettering = Lettering {
+    families : Maybe (List Text),
+    size : Maybe F64,
+    tall : Maybe Tall,
+    weight : Maybe ℤ,
+    leaning : Maybe Bool,
+    spacing : Maybe F64,
+    ink : Maybe Colour,
+    wraps : Maybe Bool,
+    placement : Maybe Placement}
+Paint     = Solid Colour
+          ⊎ Slope {from : (F64 × F64), until : (F64 × F64), first : Stop, second : Stop}
+Edge      = Edge {widths : Widths, colour : Colour, dashed : Bool}
+Halo      = Halo {offset : (F64 × F64), blur : F64, spread : F64, colour : Colour, inside : Bool}
+Look      = Look {
+    fill : Maybe Paint,
+    radii : Radii,
+    edge : Maybe Edge,
+    ring : Maybe (F64 × Colour),
+    halos : List Halo,
+    opacity : F64}
+Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool}
+Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
+Run       = Run {text : Text, lettering : Lettering}
+Entry M   = Entry {value : Text, hint : Text, edited : Text → M, sent : Maybe M}
+Content M = Bare ⊎ Phrase (List Run) ⊎ Field (Entry M) ⊎ Sketch Drawing
+Element M = Element {
+    key : Maybe Text,
+    role : Role,
+    frame : Frame,
+    lettering : Lettering,
+    look : Touch → Look,
+    content : Content M,
+    pressed : Maybe M,
+    enabled : Bool,
+    children : List (Element M)}
+
+inherited : Lettering = Lettering None None None None None None None None None
+
+look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0
+
+untouched = Touch False False False
+
+box : ∀ M. Frame × List (Element M) → Element M
+  frame, children ↦ Element None Plain frame inherited (_ ↦ look) Bare None True children
+
+phrase : ∀ M. Text × Lettering → Element M
+  text, lettering ↦
+      Element None Plain frame lettering (_ ↦ look) (Phrase [Run text inherited]) None True []

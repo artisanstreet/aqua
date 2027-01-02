@@ -1,0 +1,48 @@
+gives Theme ⊎, foreground, background, popover, muted, ring, primary, on_primary, border, input,
+    field, faded
+
+use colour (Colour)
+
+Theme = Light ⊎ Dark
+
+neutral : F64 → Colour
+  lightness ↦ Oklch lightness 0.0 0.0 1.0
+
+tone : F64 × F64 × Theme → Colour
+  light, _, Light  ↦ neutral light
+  _, dark, Dark    ↦ neutral dark
+
+faded : Colour × F64 → Colour
+  Oklch l c h alpha, by  ↦ Oklch l c h (alpha * by)
+  Srgba r g b alpha, by  ↦ Srgba r g b (alpha * by)
+
+foreground : Theme → Colour
+  theme ↦ tone 0.145 0.985 theme
+
+background : Theme → Colour
+  theme ↦ tone 1.0 0.145 theme
+
+popover : Theme → Colour
+  theme ↦ tone 1.0 0.205 theme
+
+muted : Theme → Colour
+  theme ↦ tone 0.97 0.269 theme
+
+ring : Theme → Colour
+  theme ↦ tone 0.45 0.76 theme
+
+primary : Theme → Colour
+  theme ↦ tone 0.205 0.922 theme
+
+on_primary : Theme → Colour
+  theme ↦ tone 0.985 0.205 theme
+
+border : Theme → Colour
+  theme ↦ tone 0.62 0.58 theme
+
+input : Theme → Colour
+  theme ↦ tone 0.60 0.62 theme
+
+field : Theme → Colour
+  Light  ↦ Oklch 0.0 0.0 0.0 0.0
+  Dark   ↦ Oklch 1.0 0.0 0.0 0.045

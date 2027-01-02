@@ -1,0 +1,235 @@
+gives Touched ⊎, Editing ⊎, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings, arranged,
+    all_spots, all_shapes, painted, at
+
+use colour (Colour)
+use device (in_device, snapped, stroke)
+use edges as edges
+use edges (Stroke, Widths)
+use element (Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content)
+use geometry (Rect, Radii, Point, right, bottom)
+use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
+use plan (Fill, Stop, Shadow, Cast)
+use scene (Node)
+use text/library (Library, Style)
+use text/library as libraries
+use text/lettering (Atlas, Spot, spots, words)
+use text/paragraph (Span, Wording, Flowing, Placement, Laid, Ready, Shapes, prepared, flowed)
+use theme (faded)
+use vector/drawing (Drawing, Shape, shapes_of, traced)
+use vector/store (Store)
+use std/data/list (flat_map, numbered, find_first)
+use std/number/float (maximum)
+use std/text/text (starts_with)
+
+Type    = Type {style : Style, tall : Tall, ink : Colour, wraps : Bool, placement : Placement}
+Touched = Touched {over : Maybe Text, held : Maybe Text, focus : Maybe Text}
+Editing = Editing {caret : ℤ, anchor : ℤ, scroll : F64}
+Room    = Room {width : F64, height : F64, scale : F64}
+Part M  = Part {
+    name : Text,
+    element : Element M,
+    look : Look,
+    focused : Bool,
+    wording : Maybe Wording,
+    inks : List Colour}
+Stock   = Stock {atlas : Atlas, store : Store}
+Tree M  = Tree {part : Part M, children : List (Tree M)}
+Drawn M = Drawn {
+    part : Part M,
+    bounds : Rect,
+    content : Rect,
+    laid : Maybe Laid,
+    spots : List Spot,
+    children : List (Drawn M)}
+
+root_type = Type libraries.style (Times 1.2) (Srgba 0.0 0.0 0.0 1.0) False AtStart
+
+grown : ∀ M. Element M × Touched → Tree M
+  element, touched ↦ tree element "" root_type touched
+
+tree : ∀ M. Element M × Text × Type × Touched → Tree M
+  element, name, outer, touched ↦ Tree
+      (Part name element (element.look touch) touch.focused wording inks)
+      (map (numbered element.children) (n, child ↦
+          tree child (name ⧺ "/" ⧺ (child.key ▷ (Some key ↦ key; None ↦ decimal n))) type touched))
+      where type            = lettered outer element.lettering,
+            touch           = Touch (holds touched.over name)
+                (holds touched.held name ∧ holds touched.over name) (touched.focus = Some name),
+            (wording, inks) = worded element.content type
+
+holds : Maybe Text × Text → Bool
+  Some inner, name  ↦ inner = name ∨ starts_with inner (name ⧺ "/")
+  None, _           ↦ False
+
+or : ∀ A. Maybe A × A → A
+  Some found, _  ↦ found
+  None, default  ↦ default
+
+lettered : Type × Lettering → Type
+  outer, l ↦ Type
+      (Style {
+          families = or l.families outer.style.families,
+          size,
+          line = tall ▷ (Times by ↦ size * by; Points points ↦ points),
+          weight = or l.weight outer.style.weight,
+          leaning = or l.leaning outer.style.leaning,
+          spacing = or l.spacing outer.style.spacing,
+          features = outer.style.features})
+      tall (or l.ink outer.ink) (or l.wraps outer.wraps) (or l.placement outer.placement)
+      where size = or l.size outer.style.size,
+            tall = or l.tall outer.tall
+
+worded : ∀ M. Content M × Type → Maybe Wording × List Colour
+  Bare, _            ↦ (None, [])
+  Sketch _, _        ↦ (None, [])
+  Phrase runs, type  ↦ (
+      Some
+          (Wording (map runs (r ↦ Span r.text (lettered type r.lettering).style))
+              (type.wraps ▷ (True ↦ Folded; False ↦ Lines)) type.placement),
+      map runs (r ↦ (lettered type r.lettering).ink))
+  Field entry, type  ↦ entry.value = "" ▷ (
+      True  ↦ (
+          Some (Wording [Span entry.hint type.style] Single type.placement),
+          [faded type.ink 0.45]);
+      False ↦ (Some (Wording [Span entry.value type.style] Single type.placement), [type.ink]))
+
+wordings : ∀ M. Tree M → List Wording
+  t ↦ (t.part.wording ▷ (Some w ↦ [w]; None ↦ [])) ⧺ flat_map t.children wordings
+
+Set M = Set {part : Part M, ready : Maybe Ready}
+
+arranged : ∀ M. Tree M × Shapes × Library × Room → Drawn M
+  t, shapes, library, room ↦ drawn
+      (laid_out (blocks t shapes library room.scale)
+          (Extent (room.width * room.scale) (room.height * room.scale)))
+      0.0 0.0 room.scale
+
+blocks : ∀ M. Tree M × Shapes × Library × F64 → Block (Set M)
+  t, shapes, library, scale ↦ Block (in_device t.part.element.frame scale)
+      (ready ▷ (Some r ↦ Some (leaf r scale); None ↦ None)) (Set t.part ready)
+      (map t.children (child ↦ blocks child shapes library scale))
+      where ready = t.part.wording ▷ (Some w ↦ Some (prepared shapes library scale w); None ↦ None)
+
+leaf : Ready × F64 → Leaf
+  ready, scale ↦ Leaf (wrapped (Some 0.0)).width (wrapped None).width (width ↦ wrapped (Some width))
+      where wrapped = (limit ↦ size_of (flowed ready limit) scale)
+
+size_of : Laid × F64 → Wrapped
+  laid, scale ↦
+      Wrapped (ceiling (ceiling (laid.width / scale) * scale)) (ceiling laid.height) (laid.rows ▷ (
+          row ∷ _ ↦ Some row.base;
+          []      ↦ None))
+
+drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
+  p, x, y, scale ↦ Drawn p.item.part bounds content laid
+      (laid ▷ (
+          Some found ↦
+              spots found (content.x, content.y) (mark ↦ ink_at p.item.part.inks mark.span);
+          None       ↦ []))
+      (map p.children (child ↦ drawn child left top scale))
+      where left    = x + p.x,
+            top     = y + p.y,
+            bounds  = snapped (Rect left top p.width p.height) 1.0,
+            inset   = (length ↦ length ▷ (Pixels n ↦ n; Share s ↦ s * p.width; Auto ↦ 0.0)),
+            padding = p.frame.padding,
+            edge    = p.frame.border,
+            before  = inset padding.left + inset edge.left,
+            above   = inset padding.top + inset edge.top,
+            content = Rect (bounds.x + before) (bounds.y + above)
+                (maximum 0.0 (bounds.width - before - inset padding.right - inset edge.right))
+                (maximum 0.0 (bounds.height - above - inset padding.bottom - inset edge.bottom)),
+            laid    = p.item.ready ▷ (Some r ↦ Some (flowed r (Some content.width)); None ↦ None)
+
+ink_at : List Colour × ℤ → Colour
+  [], _        ↦ Srgba 0.0 0.0 0.0 1.0
+  ink ∷ _, 0   ↦ ink
+  ink ∷ [], _  ↦ ink
+  _ ∷ rest, n  ↦ ink_at rest (n - 1)
+
+all_spots : ∀ M. Drawn M → List Spot
+  d ↦ d.spots ⧺ flat_map d.children all_spots
+
+all_shapes : ∀ M. Drawn M → List (Text × Drawing × Shape)
+  d ↦ (d.part.element.content ▷ (
+          Sketch drawing ↦ map (shapes_of drawing) (name, shape ↦ (name, drawing, shape));
+          _              ↦ [])) ⧺ flat_map d.children all_shapes
+
+painted : ∀ M. Drawn M × Stock × F64 → List Node
+  d, stock, scale ↦ look.opacity < 1.0 ▷ (True ↦ [Faded look.opacity all]; False ↦ all)
+      where look  = d.part.look,
+            b     = d.bounds,
+            radii = scaled look.radii scale,
+            inner = own d stock scale ⧺ flat_map d.children (child ↦ painted child stock scale),
+            all   = flat_map (keep look.halos (s ↦ ¬ s.inside)) (s ↦ shade s b radii scale)
+                ⧺ edges.painted b radii (filled look.fill b) None
+                ⧺ flat_map (keep look.halos (s ↦ s.inside)) (s ↦ shade s b radii scale)
+                ⧺ (d.part.element.frame.clips ▷ (True ↦ [Rounded b radii inner]; False ↦ inner))
+                ⧺ edges.painted b radii None (stroked look.edge scale)
+                ⧺ (look.ring ▷ (
+                    Some (width, colour) ↦ ringed b radii (width * scale) colour;
+                    None                 ↦ []))
+
+scaled : Radii × F64 → Radii
+  Radii a b c d, by ↦ Radii (a * by) (b * by) (c * by) (d * by)
+
+filled : Maybe Paint × Rect → Maybe Fill
+  None, _                                  ↦ None
+  Some (Solid colour), _                   ↦ Some (Even colour)
+  Some (Slope from until first second), b  ↦
+      Some (Gradient (inside from) (inside until) first second)
+      where inside = ((x, y) ↦ (b.x + x * b.width, b.y + y * b.height))
+
+stroked : Maybe Edge × F64 → Maybe Stroke
+  None, _  ↦ None
+  Some (Edge (Widths a b c d) colour dashed), scale  ↦
+      Some (Stroke (Widths (wide a) (wide b) (wide c) (wide d)) colour dashed)
+      where wide = (n ↦ stroke n scale)
+
+ringed : Rect × Radii × F64 × Colour → List Node
+  b, Radii r s t u, width, colour ↦ edges.painted
+      (Rect (b.x - width) (b.y - width) (b.width + 2.0 * width) (b.height + 2.0 * width))
+      (Radii (r + width) (s + width) (t + width) (u + width)) None
+      (Some (Stroke (Widths width width width width) colour False))
+
+shade : Halo × Rect × Radii × F64 → List Node
+  s, b, radii, scale ↦ edges.cast b radii (Shadow {
+      bounds = b,
+      radius = 0.0,
+      offset = (x * scale, y * scale),
+      sigma = maximum s.blur 0.0 * scale * 0.5,
+      spread = s.spread * scale,
+      colour = s.colour,
+      clip = None,
+      opacity = 1.0,
+      cast = s.inside ▷ (True ↦ Inset; False ↦ Outside)})
+      where (x, y) = s.offset
+
+own : ∀ M. Drawn M × Stock × F64 → List Node
+  d, stock, scale ↦ d.part.element.content ▷ (
+      Bare           ↦ [];
+      Phrase _       ↦ letters;
+      Sketch drawing ↦ traced drawing d.bounds stock.store;
+      Field _        ↦
+          [Clipped d.content ((d.part.focused ▷ (True ↦ caret d; False ↦ [])) ⧺ letters)])
+      where letters = words stock.atlas d.spots
+
+caret : ∀ M. Drawn M → List Node
+  d ↦ d.laid ▷ (
+      Some laid ↦ flat_map laid.rows (row ↦
+          edges.painted (Rect d.content.x (d.content.y + row.top) 1.5 row.height)
+              (Radii 0.0 0.0 0.0 0.0) (Some (Even (Oklch 1.0 0.0 0.0 1.0))) None);
+      None      ↦ [])
+
+at : ∀ M. Drawn M × Point → Maybe (Drawn M)
+  d, point ↦ d.part.element.frame.clips ∧ ¬ covers d point ▷ (
+      True  ↦ None;
+      False ↦ topmost (reverse d.children) point ▷ (
+          Some found ↦ Some found;
+          None       ↦ covers d point ▷ (True ↦ Some d; False ↦ None)))
+
+covers : ∀ M. Drawn M × Point → Bool
+  d, (x, y) ↦ x ≥ b.x ∧ x < right b ∧ y ≥ b.y ∧ y < bottom b   where b = d.bounds
+
+topmost : ∀ M. List (Drawn M) × Point → Maybe (Drawn M)
+  [], _            ↦ None
+  d ∷ rest, point  ↦ at d point ▷ (Some found ↦ Some found; None ↦ topmost rest point)

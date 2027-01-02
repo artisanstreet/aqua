@@ -1,0 +1,83 @@
+gives Stage, Staging, Kept ⊎, open_stage, close_stage, staged, seen_surface
+
+use colour (clear)
+use element (Element)
+use geometry (rounded)
+use gpu as metal
+use gpu (Metal, Gpu, Step)
+use text/lettering (Atlas, blank, is_full, emptied, wanting, stocked)
+use plan (Change, exact)
+use planner (planned)
+use render (Known, Unknown, unused, opening, frame, surface)
+use screen (
+    Tree, Drawn, Touched, Room, grown, wordings, arranged, Stock, all_spots, all_shapes, painted)
+use text/typesetter
+use vector/drawing (Drawing, Shape, outline)
+use vector/store as stores
+use vector/store (Store, lacks, stored)
+use std/data/list (zip)
+use std/data/words (OutsideBytes)
+
+ports Staging = Typesetting, Metal
+
+Stage = Stage Typesetter Gpu
+Kept  = Kept {letters : State, stock : Stock, known : Known}
+
+open_stage : List Source → Task (Stage × Kept) ✗ Text needs Staging
+  sources ⇒
+    (hands, letters) ← open_typesetter sources
+    gpu              ← metal.open ()
+    (gpu, _)         ← metal.run gpu opening
+    ! (Stage hands gpu, Kept letters (Stock (blank 1) (stores.blank 0)) unused)
+
+close_stage : Stage → Task 𝟙 ✗ Text needs Staging
+  Stage hands gpu ⇒
+    ← close_typesetter hands
+    ⇒ metal.close gpu
+
+staged : ∀ M. Stage × Kept × Element M × Touched × Room × List Step
+    → Task (Stage × Kept × Drawn M × Array Byte) ✗ Text needs Staging
+  Stage hands gpu, kept, element, touched, room, last ⇒
+    tree              = grown element touched
+    (hands, letters)  ← readied hands kept.letters (wordings tree)
+    drawn             = arranged tree letters.shapes letters.library room
+    (atlas, emptying) = is_full kept.stock.atlas ▷ (
+        True  ↦ emptied kept.stock.atlas;
+        False ↦ (kept.stock.atlas, []))
+    cuts              = wanting atlas (all_spots drawn)
+    (hands, masks)    ← lettered hands letters cuts
+    (atlas, filling)  = stocked atlas (zip cuts masks)
+    (store, tracing)  = outlined (all_shapes drawn) kept.stock.store []
+    (known, steps)    =
+        framed kept.known (emptying ⧺ filling ⧺ tracing) drawn (Stock atlas store) room
+    (gpu, seen)       ← metal.run gpu (steps ⧺ last)
+    ! (Stage hands gpu, Kept letters (Stock atlas store) known, drawn, seen)
+
+outlined : List (Text × Drawing × Shape) × Store × List Change → Store × List Change
+  all, store, changes  ↦ outlines all (emptied_store) (changes ⧺ emptying)
+      when stores.is_full store
+      where (emptied_store, emptying) = stores.emptied store
+  all, store, changes  ↦ outlines all store changes
+
+outlines : List (Text × Drawing × Shape) × Store × List Change → Store × List Change
+  [], store, changes                             ↦ (store, changes)
+  (name, drawing, shape) ∷ rest, store, changes  ↦ lacks store name ▷ (
+      False ↦ outlines rest store changes;
+      True  ↦ outlines rest next (changes ⧺ more))
+      where (curves, even_odd) = outline drawing shape,
+            (next, more)       = stored store name curves even_odd
+
+framed : ∀ M. Known × List Change × Drawn M × Stock × Room → Known × List Step ✗ Text
+  known, changes, drawn, stock, room ↦ frame known changes
+          (planned (pixels room.width room.scale) (pixels room.height room.scale) clear exact
+              (painted drawn stock room.scale) None)
+      ▷ (
+          ✗ Unknown slot ✗ ("the frame reads texture " ⧺ decimal slot ⧺ ", which is not there");
+          ✗ OutsideBytes ✗ "the frame does not fit its shaders")
+
+pixels : F64 × F64 → ℤ
+  size, scale ↦ whole_part (rounded (size * scale)) ▷ (
+      Some n ↦ n > 1 ▷ (True ↦ n; False ↦ 1);
+      None   ↦ 1)
+
+seen_surface : List Step = [metal.read surface]

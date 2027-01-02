@@ -1,0 +1,22 @@
+use todo (State, Todo, view)
+use screen (Touched, Room)
+use stage
+use text/typesetter (system_font)
+use std/number/float (read_float)
+
+main : List Text → Task 𝟙 ✗ Text needs Staging, read_bytes, write_bytes
+  ["picture", scale, place] ⇒
+    sources             ← system_font "system-ui" ["system-ui"]
+    (stage, kept)       ← open_stage sources
+    (stage, _, _, seen) ← staged stage kept (view shown) (Touched None None (Some "/1/1/0"))
+        (Room 760.0 560.0 (read_float scale ▷ (✗ _ ↦ 1.0))) seen_surface
+    ← close_stage stage
+    ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
+  _ ⇒ ✗ "expected a scale and where to put the picture"
+
+shown = State
+    [
+        Todo 10 "Give the little things some attention" False,
+        Todo 11 "Make time for a walk" False,
+        Todo 12 "Start with one small thing" True]
+    "" 13

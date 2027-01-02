@@ -1,0 +1,58 @@
+gives Todo ⊎, State ⊎, Message ⊎, view, step, first
+
+use controls (button, checkbox, text_field)
+use element (Element, Lettering, Look, Paint, inherited, look, box, phrase)
+use layout (Length, Sides, Flow, Align, Frame, frame, even, spaced)
+use flex (Pack)
+use theme (Theme, background, foreground)
+use std/text/text (trim)
+
+Todo    = Todo {number : ℤ, title : Text, done : Bool}
+State   = State {todos : List Todo, draft : Text, next : ℤ}
+Message = Drafted Text ⊎ Added ⊎ Toggled ℤ ⊎ Removed ℤ
+
+first = State [] "" 1
+
+step : State × Message → State
+  state, Drafted draft   ↦ state {draft}
+  state, Added           ↦ trim state.draft ▷ (
+      ""    ↦ state;
+      title ↦ State (state.todos ⧺ [Todo state.next title False]) "" (state.next + 1))
+  state, Toggled number  ↦ state {
+      todos = map state.todos (t ↦ t.number = number ▷ (True ↦ t {done = ¬ t.done}; False ↦ t))}
+  state, Removed number  ↦ state {todos = keep state.todos (t ↦ t.number ≠ number)}
+
+full = Share 1.0
+
+row = spaced (frame {align = Centred, width = full}) 10.0
+
+yielding : Frame → Frame
+  f ↦ f {grow = 1.0, width = Pixels 0.0, least_width = Pixels 0.0}
+
+view : State → Element Message
+  state ↦ (box
+      (frame {flow = Column, width = full, height = full, align = Centred, padding = even 28.0})
+      [box (frame {width = full, height = Pixels 40.0}) [], content state])
+      {
+          lettering = inherited {ink = Some (foreground Dark)},
+          look = (_ ↦ look {fill = Some (Solid (background Dark))})}
+
+content : State → Element Message
+  state ↦ box (spaced (frame {flow = Column, width = full, most_width = Pixels 640.0}) 22.0) [
+      box (row {gap = Pixels 0.0, pack = Between}) [
+          phrase "Tasks" (inherited {size = Some 27.0}),
+          phrase (decimal (#(keep state.todos (t ↦ t.done))) ⧺ "/" ⧺ decimal (#state.todos))
+              inherited],
+      box row [entry state.draft, button Dark "Add" Added],
+      box (spaced (frame {flow = Column}) 8.0) (state.todos ▷ (
+          []    ↦ [phrase "No tasks" inherited];
+          todos ↦ map todos todo_row))]
+
+entry : Text → Element Message
+  draft ↦ field {frame = yielding field.frame}
+      where field = text_field Dark draft "New task" (t ↦ Drafted t) (Some Added)
+
+todo_row : Todo → Element Message
+  t ↦ (box row [check {frame = yielding check.frame}, button Dark "Remove" (Removed t.number)]) {
+      key = Some (decimal t.number)}
+      where check = checkbox Dark t.title True t.done (Toggled t.number)

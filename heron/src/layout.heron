@@ -1,5 +1,5 @@
 gives Length ⊎, Flow ⊎, Align ⊎, Sides ⊎, Frame ⊎, frame, even, Leaf ⊎, Wrapped ⊎, Block ⊎,
-    Placed ⊎, Extent ⊎, laid_out, widest
+    Placed ⊎, Extent ⊎, laid_out, widest, spaced
 
 use flex (Item, flexed, contribution, packed, Pack)
 use std/data/list (take)
@@ -59,6 +59,9 @@ Mode       = Narrow ⊎ Wide
 
 frame : Frame = Frame Row False Auto Auto Auto Auto Auto Auto 0.0 1.0 Auto Stretched None AtStart
     (Pixels 0.0) (Pixels 0.0) (even 0.0) (even 0.0) (even 0.0) None False None
+
+spaced : Frame × F64 → Frame
+  f, size ↦ f {gap = Pixels size, line_gap = Pixels size}
 
 even : F64 → Sides
   size ↦ Sides (Pixels size) (Pixels size) (Pixels size) (Pixels size)

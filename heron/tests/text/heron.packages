@@ -1,0 +1,4 @@
+package lettering
+use aqua ../..
+use coretext github.com/sandersonstabo/heron coretext coretext 52c636ac7fbc7fc4d24fc3ff354bd97c96970094 c16cf28efa2be86aa77c1896101c55a7c0494c47ac4d4d97191b3c48a8735c59
+use fonts github.com/sandersonstabo/heron fonts coretext 52c636ac7fbc7fc4d24fc3ff354bd97c96970094 11d21fea3faa8336950c7f4ce504d5d6d9bbc271fd223387035ea3b37de70d39

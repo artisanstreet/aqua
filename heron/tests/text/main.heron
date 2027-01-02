@@ -1,0 +1,41 @@
+use text/library (Style, style)
+use text/paragraph
+use text/typesetter
+use std/text/text (split)
+use std/data/list (flat_map)
+use std/number/float (read_float, show_float)
+
+main : List Text → Task 𝟙 ✗ Text needs Typesetting, read_bytes, print
+  lines ⇒
+    sources        ← system_font "system-ui" ["system-ui"]
+    (hands, state) ← open_typesetter sources
+    words          = map lines wording
+    (hands, state) ← readied hands state words
+    ← close_typesetter hands
+    ⇒ join (map words (w ↦ told (flowed (prepared state.shapes state.library 1.0 w) None))) ""
+        @ print
+
+wording : Text → Wording
+  line ↦ split line "|" ▷ (
+      [weight, size, line, text] ↦ Wording
+          [Span text
+              (style {
+                  size = amount size,
+                  line = amount line,
+                  weight = whole_part (amount weight) ▷ (Some n ↦ n; None ↦ 400)})]
+          Single AtStart;
+      _                          ↦ Wording [] Single AtStart)
+
+amount : Text → F64
+  text ↦ read_float text ▷ (✗ _ ↦ 0.0)
+
+told : Laid → Text
+  laid ↦ join
+          (flat_map laid.rows (row ↦
+              [
+                      "line top " ⧺ show_float row.top,
+                      "height " ⧺ show_float row.height,
+                      "base " ⧺ show_float row.base,
+                      "width " ⧺ show_float row.width]
+                  ⧺ map row.marks (m ↦ decimal m.glyph ⧺ ":" ⧺ show_float m.x)))
+          " " ⧺ "\n"

@@ -1,4 +1,4 @@
-gives Drawing ⊎, Shape ⊎, Inking ⊎, Figure ⊎, figures_of, outline, strokes_of, tinted
+gives Drawing ⊎, Shape ⊎, Inking ⊎, Figure ⊎, figures_of, outline, strokes_of, tinted, washed
 
 use colour (Colour)
 use geometry (Rect, Linear, Placing, Point, placed)
@@ -79,3 +79,6 @@ tinted : Drawing × Colour → Drawing
   drawing, colour ↦ drawing {
       opacity = drawing.opacity * (colour ▷ (Oklch _ _ _ alpha ↦ alpha; Srgba _ _ _ alpha ↦ alpha)),
       shapes = map drawing.shapes (shape ↦ shape {brush = tinted_brush shape.brush colour})}
+
+washed : Drawing × Brush → Drawing
+  drawing, brush ↦ drawing {shapes = map drawing.shapes (shape ↦ shape {brush})}

@@ -61,6 +61,7 @@ Mark      = Traced {commands : List Command, ink : Inking, paint : Paint}
           ⊎ Within Rect (List Mark)
           ⊎ Through F64 (List Mark)
           ⊎ Shifted (F64 × F64) (List Mark)
+          ⊎ Tilted {degrees : F64, about : (F64 × F64), marks : List Mark}
           ⊎ Shown {photo : Photo, place : Rect, fit : Fit, radius : F64}
 Content M = Bare
           ⊎ Phrase (List Run)

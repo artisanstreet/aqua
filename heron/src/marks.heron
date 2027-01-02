@@ -4,10 +4,13 @@ use colour (Colour)
 use device (snapped)
 use edges as edges
 use element (Mark, Paint, Halo)
-use geometry (Rect, Radii, Point, Linear, identity, right, bottom, between, rounded, whole_pixels)
+use geometry (
+    Rect, Radii, Point, Linear, Placing, identity, placed, right, bottom, between, rounded,
+    whole_pixels)
 use geometry as geometry
 use plan (Blending, Fill, Picture, Stop, Shadow, Cast, Target)
-use photo (Photo, placed)
+use photo as photos
+use photo (Photo)
 use gallery (hanging)
 use stock (Stock)
 use scene (Node)
@@ -16,7 +19,8 @@ use vector/drawing (Figure, Shape, Inking, figures_of, strokes_of)
 use vector/path (Command)
 use vector/stroke (Pen, Cap, Join)
 use std/data/list (flat_map)
-use std/number/float (maximum, minimum, equal)
+use std/number/elementary (cos, pi, sin)
+use std/number/float (magnitude, maximum, minimum, equal)
 
 Extent = Extent {left : F64, top : F64, far : F64, low : F64}
 
@@ -30,6 +34,7 @@ mark_figures : Mark × Point × F64 → List Figure
   Within _ marks, at, scale             ↦ flat_map marks (mark ↦ mark_figures mark at scale)
   Through _ marks, at, scale            ↦ flat_map marks (mark ↦ mark_figures mark at scale)
   Shown _ _ _ _, _, _                   ↦ []
+  Tilted _ _ marks, at, scale           ↦ flat_map marks (mark ↦ mark_figures mark at scale)
   Shifted by marks, at, scale           ↦
       flat_map marks (mark ↦ mark_figures mark (shifted at by scale) scale)
 
@@ -38,6 +43,7 @@ mark_photos : Mark → List Photo
   Within _ marks     ↦ flat_map marks mark_photos
   Through _ marks    ↦ flat_map marks mark_photos
   Shifted _ marks    ↦ flat_map marks mark_photos
+  Tilted _ _ marks   ↦ flat_map marks mark_photos
   _                  ↦ []
 
 mark_nodes : Mark × Point × F64 × Stock → List Node
@@ -55,9 +61,12 @@ mark_nodes : Mark × Point × F64 × Stock → List Node
       veiled opacity (flat_map marks (mark ↦ mark_nodes mark at scale stock))
   Shifted by marks, at, scale, stock              ↦
       flat_map marks (mark ↦ mark_nodes mark (shifted at by scale) scale stock)
+  Tilted degrees about marks, at, scale, stock    ↦ [Turned
+      (leaning degrees (shifted at about scale))
+      (flat_map marks (mark ↦ mark_nodes mark at scale stock))]
   Shown photo place fit radius, at, scale, stock  ↦ hanging stock.gallery photo.name ▷ (
       None      ↦ [];
-      Some wall ↦ placed photo (on_device place at scale) fit ▷ ((bounds, texels) ↦ [Image
+      Some wall ↦ photos.placed photo (on_device place at scale) fit ▷ ((bounds, texels) ↦ [Image
           (Picture {
               source = Kept wall.name,
               bounds,
@@ -71,6 +80,12 @@ mark_nodes : Mark × Point × F64 × Stock → List Node
               mask = None})]))
   mark, at, scale, stock                          ↦
       flat_map (mark_figures mark at scale) (figure ↦ strokes_of figure stock.store)
+
+leaning : F64 × Point → Placing
+  degrees, (x, y) ↦ Placing (Linear c s (-s) c) (x - c * x + s * y) (y - s * x - c * y)
+      where angle = degrees * pi / 180.0,
+            c     = cos angle,
+            s     = sin angle
 
 shifted : Point × Point × F64 → Point
   (x, y), (across, down), scale ↦ (x + across * scale, y + down * scale)
@@ -203,3 +218,7 @@ shade : Halo × Rect × Radii × F64 → List Node
       opacity = 1.0,
       cast = s.inside ▷ (True ↦ Inset; False ↦ Outside)})
       where (x, y) = s.offset
+
+law leaning
+  ∀ x : 0‥9, y : 0‥9. placed (leaning 90.0 (float x, float y)) (float x + 1.0, float y) ▷ ((a, b) ↦
+      magnitude (a - float x) < 0.000001 ∧ magnitude (b - float y - 1.0) < 0.000001)

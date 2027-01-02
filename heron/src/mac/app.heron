@@ -12,7 +12,8 @@ use mac/listening as listening
 use mac/listening (Told)
 use render (surface)
 use screen (Drawn, place_of)
-use session (Program, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, types_in)
+use session (
+    Program, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, nearing, types_in)
 use std/data/list (flat_map)
 use stage
 use plan (Kind)
@@ -158,8 +159,17 @@ redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → 
     next                    = l {kept, drawn, near}
     chosen                  = (tries > 0, refreshed l.live drawn) ▷ (
         (True, Some live) ↦ redrawn program (Hands board stage) posts (next {live}) (tries - 1);
-        _                 ↦ looped program (Hands board stage) posts next)
+        _                 ↦
+            awaited program (Hands board stage) posts next (nearing drawn l.live.room.scale))
     ⇒ chosen
+
+awaited : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Maybe M → Task 𝟙 ✗ Text
+    needs Running
+  trust finishes
+  program, hands, Posts words errands, l, Some message  ⇒
+    ← post words (Arrived [message])
+    ⇒ looped program hands (Posts words errands) l
+  program, hands, posts, l, None ⇒ ⇒ looped program hands posts l
 
 nearby : ∀ S M. Live S × Drawn M → Maybe Near
   live, drawn ↦ types_in live drawn ▷ (

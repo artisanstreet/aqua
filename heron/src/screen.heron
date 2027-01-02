@@ -1,6 +1,6 @@
-gives Touched ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings, arranged,
-    all_spots, all_figures, painted, trail, everyone, place_of, byte_at, row_near, is_field,
-    held_in, holds
+gives Touched ⊎, Scrolled ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings,
+    arranged, all_spots, all_figures, painted, trail, everyone, place_of, byte_at, row_near,
+    is_field, held_in, holds
 
 use colour (Colour)
 use device (in_device, snapped, stroke)
@@ -28,26 +28,27 @@ use std/number/integer (larger, smaller)
 use std/number/float (maximum, minimum)
 use std/text/text (starts_with)
 
-Type    = Type {style : Style, tall : Tall, ink : Paint, flowing : Flowing, placement : Placement}
-Touched = Touched {
+Type     = Type {style : Style, tall : Tall, ink : Paint, flowing : Flowing, placement : Placement}
+Touched  = Touched {
     over : Maybe Text,
     held : Maybe Text,
     focus : Maybe Text,
     by_key : Bool,
     edits : Map Text Editing,
-    scrolls : Map Text Point}
-Room    = Room {width : F64, height : F64, scale : F64}
-Part M  = Part {
+    scrolls : Map Text Scrolled}
+Scrolled = Scrolled {at : Point, top : Maybe (Text × F64)}
+Room     = Room {width : F64, height : F64, scale : F64}
+Part M   = Part {
     name : Text,
     element : Element M,
     look : Look,
     editing : Maybe Editing,
-    scroll : Maybe Point,
+    scroll : Maybe Scrolled,
     wording : Maybe Wording,
     inks : List Paint}
-Stock   = Stock {atlas : Atlas, store : Store}
-Tree M  = Tree {part : Part M, children : List (Tree M)}
-Drawn M = Drawn {
+Stock    = Stock {atlas : Atlas, store : Store}
+Tree M   = Tree {part : Part M, children : List (Tree M)}
+Drawn M  = Drawn {
     part : Part M,
     bounds : Rect,
     content : Rect,
@@ -172,17 +173,34 @@ drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
                 Some r ↦ Some (flowed r (Some content.width));
                 None   ↦ None),
             reached        = reach laid p before above,
-            (across, down) = scrolled p.item.part reached content scale,
+            (across, down) = scrolled p above reached content scale,
             aside          = rounded (across * scale),
             below          = rounded (down * scale)
 
-scrolled : ∀ M. Part M × Point × Rect × F64 → Point
-  part, (wide, tall), content, scale ↦ (part.scroll, part.element.slides) ▷ (
-      (Some (across, down), _) ↦ (held_in across room, held_in down depth);
-      (None, Some slide)       ↦ (0.0, slide.sticks ▷ (True ↦ maximum depth 0.0; False ↦ 0.0));
-      _                        ↦ (0.0, 0.0))
+scrolled : ∀ M. Placed (Set M) × F64 × Point × Rect × F64 → Point
+  p, above, (wide, tall), content, scale ↦ (p.item.part.scroll, p.item.part.element.slides) ▷ (
+      (Some place, _)    ↦ place.at ▷ ((across, down) ↦ (
+          held_in across room,
+          held_in (kept_top place p above scale ▷ (Some top ↦ top; None ↦ down)) depth));
+      (None, Some slide) ↦ (0.0, slide.sticks ▷ (True ↦ maximum depth 0.0; False ↦ 0.0));
+      _                  ↦ (0.0, 0.0))
       where room  = (wide - content.width) / scale,
             depth = (tall - content.height) / scale
+
+kept_top : ∀ M. Scrolled × Placed (Set M) × F64 × F64 → Maybe F64
+  place, p, above, scale ↦ place.top ▷ (
+      Some (name, hidden) ↦ top_of name p.children (0.0 - above) ▷ (
+          Some top ↦ Some (top / scale + hidden);
+          None     ↦ None);
+      None                ↦ None)
+
+top_of : ∀ M. Text × List (Placed (Set M)) × F64 → Maybe F64
+  _, [], _               ↦ None
+  name, p ∷ rest, above  ↦ p.item.part.name = name ▷ (
+      True  ↦ Some (above + p.y);
+      False ↦ starts_with name (p.item.part.name ⧺ "/") ▷ (
+          True  ↦ top_of name p.children (above + p.y);
+          False ↦ top_of name rest above))
 
 held_in : F64 × F64 → F64
   n, most ↦ minimum (maximum n 0.0) (maximum most 0.0)

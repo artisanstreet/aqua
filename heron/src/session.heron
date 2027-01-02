@@ -1,11 +1,12 @@
-gives Program ⊎, SystemAsk ⊎, Live ⊎, Input ⊎, Turned ⊎, Stroke ⊎, types_in, begun, heard, told, refreshed
+gives Program ⊎, SystemAsk ⊎, Live ⊎, Input ⊎, Turned ⊎, Stroke ⊎, types_in, begun, heard, told,
+    refreshed, nearing
 
 use editing (Editing, Edit, Move, edited, holding, chosen_text, seen_caret)
 use element (Element, Content, Entry, Slide)
-use geometry (Point)
+use geometry (Point, bottom, rounded)
 use screen (
-    Touched, Drawn, Room, still, trail, everyone, place_of, byte_at, row_near, is_field, held_in,
-    holds)
+    Touched, Scrolled, Drawn, Room, still, trail, everyone, place_of, byte_at, row_near, is_field,
+    held_in, holds)
 use std/data/list (find_first)
 use std/data/map (find, put, drop)
 use std/number/float (maximum, minimum, magnitude)
@@ -264,9 +265,39 @@ slid : ∀ S M. Live S × Drawn M × Point × Point → Live S
           touched = live.touched {
               scrolls = rests d (within d by scale) scale ▷ (
                   True  ↦ drop live.touched.scrolls d.part.name;
-                  False ↦ put live.touched.scrolls d.part.name (within d by scale))}};
+                  False ↦ put live.touched.scrolls d.part.name
+                      (Scrolled (within d by scale) (topmost d (within d by scale) scale)))}};
       None   ↦ live)
       where scale = live.room.scale
+
+topmost : ∀ M. Drawn M × Point × F64 → Maybe (Text × F64)
+  d, (_, y), scale ↦ first_shown d.children (d.content.y + y * scale - gone) ▷ (
+      Some row ↦ Some (row.part.name, y - (row.bounds.y - d.content.y + gone) / scale);
+      None     ↦ None)
+      where gone = rounded (scrolled_by d * scale)
+
+first_shown : ∀ M. List (Drawn M) × F64 → Maybe (Drawn M)
+  [], _         ↦ None
+  d ∷ rest, at  ↦ bottom d.bounds > at ▷ (
+      False ↦ first_shown rest at;
+      True  ↦ d.part.element.key ▷ (
+          Some _ ↦ Some d;
+          None   ↦ first_shown d.children at ▷ (
+              Some found ↦ Some found;
+              None       ↦ first_shown rest at)))
+
+nearing : ∀ M. Drawn M × F64 → Maybe M
+  drawn, scale ↦ find_first (everyone drawn) (d ↦ is_nearing d scale) ▷ (
+      Some d ↦ d.part.element.neared;
+      None   ↦ None)
+
+is_nearing : ∀ M. Drawn M × F64 → Bool
+  d, scale ↦ d.part.element.neared ▷ (
+      Some _ ↦ d.content.height > 0.0 ∧ scrolled_by d * scale ≤ d.content.height;
+      None   ↦ False)
+
+scrolled_by : ∀ M. Drawn M → F64
+  d ↦ d.scroll ▷ ((_, down) ↦ down)
 
 gives_way : ∀ M. Drawn M × Point × F64 → Bool
   d, by, scale ↦ d.part.element.slides ▷ (
@@ -305,7 +336,8 @@ following_caret : ∀ S M. Live S × Text × Drawn M × (F64 × F64 × F64) → 
           True  ↦ None;
           False ↦ Some
               (live {
-                  touched = live.touched {scrolls = put live.touched.scrolls name (aside, below)}}))
+                  touched = live.touched {
+                      scrolls = put live.touched.scrolls name (Scrolled (aside, below) None)}}))
       where scale          = live.room.scale,
             (across, down) = d.scroll,
             (wide, tall)   = d.reach,

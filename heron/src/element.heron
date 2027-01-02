@@ -6,7 +6,7 @@ use edges (Widths)
 use colour (Colour)
 use layout (Frame, frame)
 use plan (Stop)
-use text/paragraph (Placement)
+use text/paragraph (Flowing, Placement)
 use vector/drawing (Drawing, Inking)
 use vector/path (Command)
 
@@ -18,8 +18,8 @@ Lettering = Lettering {
     weight : Maybe ℤ,
     leaning : Maybe Bool,
     spacing : Maybe F64,
-    ink : Maybe Colour,
-    wraps : Maybe Bool,
+    ink : Maybe Paint,
+    flowing : Maybe Flowing,
     placement : Maybe Placement}
 Paint     = Solid Colour
           ⊎ Slope {from : (F64 × F64), until : (F64 × F64), first : Stop, second : Stop}

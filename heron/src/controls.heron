@@ -13,6 +13,7 @@ use vector/brush (Brush)
 use vector/drawing (Drawing, Shape, Inking)
 use vector/path (Command)
 use vector/stroke (Pen, Cap, Join)
+use text/paragraph (Flowing)
 use theme as tones
 use theme (Theme)
 
@@ -40,7 +41,7 @@ button : ∀ M. Theme × Text × M → Element M
       [phrase text inherited])
       {
           role = Button,
-          lettering = label {ink = Some (tones.on_primary theme)},
+          lettering = label {ink = Some (Solid (tones.on_primary theme))},
           look = (touch ↦
               ringed touch theme
                   (look {
@@ -61,13 +62,13 @@ checkbox : ∀ M. Theme × Text × Bool × Bool × M → Element M
           gap = Pixels 8.0})
       [
           indicator theme checked,
-          (phrase text (inherited {wraps = Some wraps})) {
+          (phrase text (inherited {flowing = Some (wraps ▷ (True ↦ Folded; False ↦ Lines))})) {
               frame = wraps ▷ (
                   True  ↦ frame {grow = 1.0, least_width = Pixels 0.0};
                   False ↦ frame)}])
       {
           role = Checkbox checked,
-          lettering = label {ink = Some (tones.foreground theme)},
+          lettering = label {ink = Some (Solid (tones.foreground theme))},
           look = (touch ↦ ringed touch theme (look {radii = even_radii 4.0})),
           pressed = Some toggled}
 
@@ -105,7 +106,7 @@ text_field : ∀ M. Theme × Text × Text × (Text → M) × Maybe M → Element
       [])
       {
           role = TextField,
-          lettering = inherited {ink = Some (tones.foreground theme)},
+          lettering = inherited {ink = Some (Solid (tones.foreground theme))},
           look = (touch ↦
               ringed touch theme
                   (look {

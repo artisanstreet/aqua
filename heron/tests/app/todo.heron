@@ -34,7 +34,7 @@ view : State → Element Message
       (frame {flow = Column, width = full, height = full, align = Centred, padding = even 28.0})
       [box (frame {width = full, height = Pixels 40.0}) [], content state])
       {
-          lettering = inherited {ink = Some (foreground Dark)},
+          lettering = inherited {ink = Some (Solid (foreground Dark))},
           look = (_ ↦ look {fill = Some (Solid (background Dark))})}
 
 content : State → Element Message

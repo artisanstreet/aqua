@@ -1,7 +1,7 @@
-gives Atlas, Spot ⊎, blank, is_full, emptied, spots, wanting, stocked, words
+gives Atlas, Spot ⊎, Tint ⊎, blank, is_full, emptied, spots, wanting, stocked, words
 
 use geometry (Rect, Point, rounded)
-use colour (Colour, encoded)
+use colour (Colour, encoded, premultiplied)
 use plan (Name, Change, Shape, Kind, Glyph, Coverage, Ink)
 use scene (Node)
 use pen (Mask, band_of)
@@ -13,10 +13,13 @@ use std/data/list (flat_map)
 use std/data/map as map (Map, find, has, put)
 use std/number/float (equal)
 
+Lanes = (F64 × F64 × F64 × F64)
 Slot  = Slot {page : ℤ, x : ℤ, y : ℤ, left : ℤ, top : ℤ, width : ℤ, height : ℤ}
 Shelf = Shelf {page : ℤ, top : ℤ, height : ℤ, used : ℤ}
 Atlas = Atlas {first : ℤ, slots : Map Text Slot, shelves : List Shelf, pages : ℤ, floor : ℤ}
-Spot  = Spot {cut : Cut, x : ℤ, y : ℤ, colour : Colour}
+Spot  = Spot {cut : Cut, x : ℤ, y : ℤ, colour : Colour, ink : Ink}
+Tint  = Flat Colour
+      ⊎ Sloped {from : (F64 × F64), until : (F64 × F64), first : Colour, second : Colour}
 
 side = 1024
 
@@ -38,14 +41,27 @@ pages_of : ℤ × List ℤ → List ℤ
   n, made  ↦ pages_of (n - 1) ((n - 1) ∷ made)   when n > 0
   _, made  ↦ made
 
-spots : Laid × Point × (paragraph.Mark → Colour) → List Spot
-  laid, (x, y), ink ↦
-      flat_map laid.rows (row ↦ flat_map row.marks (mark ↦ spot row mark x y (ink mark)))
+spots : Laid × Point × (ℤ → Tint) → List Spot
+  laid, (x, y), ink ↦ flat_map laid.rows (row ↦ flat_map row.marks (mark ↦
+      inked (ink mark.span) row x y ▷ ((colour, ink) ↦ spot row mark x y colour ink)))
 
-spot : Row × paragraph.Mark × F64 × F64 × Colour → List Spot
-  row, mark, x, y, colour  ↦ []   when mark.glyph < 0
-  row, mark, x, y, colour  ↦
-      [Spot (Cut mark.entry mark.glyph (fit_size mark.size) quarter band) across down colour]
+inked : Tint × Row × F64 × F64 → Colour × Ink
+  Flat colour, _, _, _                          ↦ (colour, Plain)
+  Sloped (a, b) (c, d) first second, row, x, y  ↦ size > 0.0 ▷ (
+      True  ↦ (
+          Srgba 1.0 1.0 1.0 1.0,
+          Blended (x + a * row.width, y + row.top + b * row.height)
+              (across / size, 0.0, down / size, 0.0) (premultiplied first) (premultiplied second)
+              False);
+      False ↦ (first, Plain))
+      where across = (c - a) * row.width,
+            down   = (d - b) * row.height,
+            size   = across * across + down * down
+
+spot : Row × paragraph.Mark × F64 × F64 × Colour × Ink → List Spot
+  _, mark, _, _, _, _           ↦ []   when mark.glyph < 0
+  row, mark, x, y, colour, ink  ↦
+      [Spot (Cut mark.entry mark.glyph (fit_size mark.size) quarter band) across down colour ink]
       where quarters              = whole_pixel ((x + mark.x + mark.shift) * 4.0),
             quarter               = quarters mod 4,
             across                = (quarters - quarter) / 4,
@@ -120,7 +136,7 @@ opened : Atlas × List Change × ℤ → Atlas × Shelf × List Shelf × List Ch
 words : Atlas × List Spot → List Node
   atlas, all ↦ batched atlas all None []
 
-Batch = Batch {page : ℤ, glyphs : List Glyph}
+Batch = Batch {page : ℤ, ink : Ink, glyphs : List Glyph}
 
 batched : Atlas × List Spot × Maybe Batch × List Node → List Node
   atlas, [], open, made           ↦ reverse (closed atlas open made)
@@ -129,16 +145,25 @@ batched : Atlas × List Spot × Maybe Batch × List Node → List Node
       Some slot ↦ slot.width = 0 ▷ (
           True  ↦ batched atlas rest open made;
           False ↦ open ▷ (
-              Some (Batch page glyphs) ↦
-                  batched atlas rest (Some (Batch page (glyph spot slot ∷ glyphs))) made
-                  when page = slot.page;
-              _                        ↦ batched atlas rest
-                  (Some (Batch slot.page [glyph spot slot])) (closed atlas open made))))
+              Some (Batch page ink glyphs) ↦
+                  batched atlas rest (Some (Batch page ink (glyph spot slot ∷ glyphs))) made
+                  when page = slot.page ∧ is_same ink spot.ink;
+              _                            ↦ batched atlas rest
+                  (Some (Batch slot.page spot.ink [glyph spot slot])) (closed atlas open made))))
+
+is_same : Ink × Ink → Bool
+  Plain, Plain  ↦ True
+  Blended (a, b) _ from until _, Blended (c, d) _ first last _  ↦
+      equal a c ∧ equal b d ∧ are_equal from first ∧ are_equal until last
+  _, _          ↦ False
+
+are_equal : Lanes × Lanes → Bool
+  (a, b, c, d), (e, f, g, h) ↦ equal a e ∧ equal b f ∧ equal c g ∧ equal d h
 
 closed : Atlas × Maybe Batch × List Node → List Node
-  _, None, made                          ↦ made
-  atlas, Some (Batch page glyphs), made  ↦
-      Words (page_name atlas page) Lettering Plain (reverse glyphs) ∷ made
+  _, None, made                              ↦ made
+  atlas, Some (Batch page ink glyphs), made  ↦
+      Words (page_name atlas page) Lettering ink (reverse glyphs) ∷ made
 
 glyph : Spot × Slot → Glyph
   spot, slot ↦ Glyph {

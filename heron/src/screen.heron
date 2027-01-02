@@ -15,7 +15,7 @@ use plan (Fill, Stop, Shadow, Cast)
 use scene (Node)
 use text/library (Library, Style)
 use text/library as libraries
-use text/lettering (Atlas, Spot, spots, words)
+use text/lettering (Atlas, Spot, Tint, spots, words)
 use text/paragraph (Span, Wording, Flowing, Placement, Row, Laid, Ready, Shapes, prepared, flowed)
 use theme (faded)
 use marks (mark_figures, mark_nodes, scaled, filled, shade)
@@ -27,7 +27,7 @@ use std/number/integer (larger, smaller)
 use std/number/float (maximum, minimum)
 use std/text/text (starts_with)
 
-Type    = Type {style : Style, tall : Tall, ink : Colour, wraps : Bool, placement : Placement}
+Type    = Type {style : Style, tall : Tall, ink : Paint, flowing : Flowing, placement : Placement}
 Touched = Touched {
     over : Maybe Text,
     held : Maybe Text,
@@ -43,7 +43,7 @@ Part M  = Part {
     editing : Maybe Editing,
     scroll : Maybe Point,
     wording : Maybe Wording,
-    inks : List Colour}
+    inks : List Paint}
 Stock   = Stock {atlas : Atlas, store : Store}
 Tree M  = Tree {part : Part M, children : List (Tree M)}
 Drawn M = Drawn {
@@ -58,7 +58,7 @@ Drawn M = Drawn {
 
 still = Touched None None None False empty empty
 
-root_type = Type libraries.style (Times 1.2) (Srgba 0.0 0.0 0.0 1.0) False AtStart
+root_type = Type libraries.style (Times 1.2) (Solid (Srgba 0.0 0.0 0.0 1.0)) Lines AtStart
 
 grown : ∀ M. Element M × Touched → Tree M
   element, touched ↦ tree element "" root_type touched
@@ -96,7 +96,7 @@ lettered : Type × Lettering → Type
           leaning = or l.leaning outer.style.leaning,
           spacing = or l.spacing outer.style.spacing,
           features = outer.style.features})
-      tall (or l.ink outer.ink) (or l.wraps outer.wraps) (or l.placement outer.placement)
+      tall (or l.ink outer.ink) (or l.flowing outer.flowing) (or l.placement outer.placement)
       where size = or l.size outer.style.size,
             tall = or l.tall outer.tall
 
@@ -104,19 +104,19 @@ is_field : ∀ M. Content M → Bool
   Field _  ↦ True
   _        ↦ False
 
-worded : ∀ M. Content M × Type × Maybe Editing → Maybe Wording × List Colour
+worded : ∀ M. Content M × Type × Maybe Editing → Maybe Wording × List Paint
   Bare, _, _                  ↦ (None, [])
   Sketch _, _, _              ↦ (None, [])
   Canvas _, _, _              ↦ (None, [])
   Phrase runs, type, _        ↦ (
       Some
-          (Wording (map runs (r ↦ Span r.text (lettered type r.lettering).style))
-              (type.wraps ▷ (True ↦ Folded; False ↦ Lines)) type.placement),
+          (Wording (map runs (r ↦ Span r.text (lettered type r.lettering).style)) type.flowing
+              type.placement),
       map runs (r ↦ (lettered type r.lettering).ink))
   Field entry, type, editing  ↦ value = "" ▷ (
       True  ↦ (
           Some (Wording [Span entry.hint type.style] flowing type.placement),
-          [entry.hint_ink ▷ (Some ink ↦ ink; None ↦ faded type.ink 0.45)]);
+          [entry.hint_ink ▷ (Some ink ↦ Solid ink; None ↦ dimmed type.ink)]);
       False ↦ (Some (Wording [Span value type.style] flowing type.placement), [type.ink]))
       where flowing = entry.folds ▷ (True ↦ Folded; False ↦ Single),
             value   = editing ▷ (Some e ↦ editings.shown e; None ↦ entry.value)
@@ -151,8 +151,8 @@ size_of : Laid × F64 → Wrapped
 drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
   p, x, y, scale ↦ Drawn p.item.part bounds content laid reached (across, down)
       (laid ▷ (
-          Some found ↦ spots found (content.x - aside, content.y - below) (mark ↦
-              ink_at p.item.part.inks mark.span);
+          Some found ↦ spots found (content.x - aside, content.y - below) (n ↦
+              tint (ink_at p.item.part.inks n));
           None       ↦ []))
       (map p.children (child ↦ drawn child (left - aside) (top - below) scale))
       where left           = x + p.x,
@@ -191,8 +191,16 @@ reach : ∀ M. Maybe Laid × Placed (Set M) × F64 × F64 → Point
       maximum wide (child.x + child.width - before),
       maximum tall (child.y + child.height - above)))
 
-ink_at : List Colour × ℤ → Colour
-  [], _        ↦ Srgba 0.0 0.0 0.0 1.0
+dimmed : Paint → Paint
+  Solid colour  ↦ Solid (faded colour 0.45)
+  slope         ↦ slope
+
+tint : Paint → Tint
+  Solid colour                   ↦ Flat colour
+  Slope from until first second  ↦ Sloped from until first.colour second.colour
+
+ink_at : List Paint × ℤ → Paint
+  [], _        ↦ Solid (Srgba 0.0 0.0 0.0 1.0)
   [ink], _     ↦ ink
   ink ∷ _, 0   ↦ ink
   _ ∷ rest, n  ↦ ink_at rest (n - 1)

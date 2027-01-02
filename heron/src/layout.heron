@@ -391,9 +391,17 @@ placed : ∀ A. ℤ × Seat A → Placed A
   left, Seat m height sure x y  ↦ Placed m.known.block.item x y m.width height f inside
       where f      = m.known.block.frame,
             inside = left > 0 ▷ (
-                True  ↦ map (spread m height sure ⧺ pinned m m.width height) (seat ↦
-                    placed (left - 1) seat);
+                True  ↦ map
+                    (woven m.known.children (spread m height sure) (pinned m m.width height))
+                    (seat ↦ placed (left - 1) seat);
                 False ↦ [])
+
+woven : ∀ A. List (Known A) × List (Seat A) × List (Seat A) → List (Seat A)
+  k ∷ rest, flowing, seats  ↦ (flows k, flowing, seats) ▷ (
+      (True, next ∷ more, _)  ↦ next ∷ woven rest more seats;
+      (False, _, next ∷ more) ↦ next ∷ woven rest flowing more;
+      _                       ↦ woven rest flowing seats)
+  [], flowing, seats        ↦ flowing ⧺ seats
 
 spread : ∀ A. Measured A × F64 × Bool → List (Seat A)
   m, height, sure ↦ seated m room tall whole

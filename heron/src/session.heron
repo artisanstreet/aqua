@@ -361,6 +361,16 @@ within : ∀ M. Drawn M × Point × F64 → Point
             (wide, tall) = d.reach
 
 refreshed : ∀ S M. Live S × Drawn M → Maybe (Live S)
+  live, drawn ↦ find_first (everyone drawn) (d ↦ d.part.element.wakes) ▷ (
+      None   ↦ live.touched.woken ▷ (
+          Some _ ↦ Some (live {touched = live.touched {woken = None}});
+          None   ↦ caught_up live drawn);
+      Some d ↦ live.touched.woken = Some d.part.name ▷ (
+          True  ↦ caught_up live drawn;
+          False ↦ focused_on live (Some d) True ▷ (next ↦
+              Some (next {touched = next.touched {woken = Some d.part.name, by_key = False}}))))
+
+caught_up : ∀ S M. Live S × Drawn M → Maybe (Live S)
   live, drawn ↦ entry_of live drawn ▷ (
       None               ↦ None;
       Some (name, entry) ↦ find live.touched.edits name ▷ (

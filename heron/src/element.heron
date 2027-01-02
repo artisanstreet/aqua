@@ -34,7 +34,8 @@ Look      = Look {
     ring : Maybe (F64 × Colour),
     halos : List Halo,
     opacity : F64,
-    face : Maybe (F64 × F64 → List Mark)}
+    face : Maybe (F64 × F64 → List Mark),
+    frost : F64}
 Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool}
 Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
 Run       = Run {text : Text, lettering : Lettering}
@@ -72,6 +73,7 @@ Element M = Element {
     entered : Maybe M,
     neared : Maybe M,
     turned : Maybe (F64 × F64 → M),
+    wakes : Bool,
     enabled : Bool,
     floats : Bool,
     selects : Maybe Paint,
@@ -80,7 +82,7 @@ Element M = Element {
 
 inherited : Lettering = Lettering None None None None None None None None None None None
 
-look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None
+look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None 0.0
 
 untouched = Touch False False False
 
@@ -98,6 +100,7 @@ box : ∀ M. Frame × List (Element M) → Element M
       entered = None,
       neared = None,
       turned = None,
+      wakes = False,
       enabled = True,
       floats = False,
       selects = None,

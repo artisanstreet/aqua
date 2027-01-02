@@ -15,6 +15,7 @@ use geometry (Rect, Radii, Point, right, bottom, rounded)
 use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
 use plan (Fill, Stop, Shadow, Cast)
 use scene (Node)
+use scene as scene
 use text/library (Library, Style)
 use text/library as libraries
 use text/lettering (Atlas, Spot, Tint, spots, words)
@@ -36,7 +37,8 @@ Touched  = Touched {
     focus : Maybe Text,
     by_key : Bool,
     edits : Map Text Editing,
-    scrolls : Map Text Scrolled}
+    scrolls : Map Text Scrolled,
+    woken : Maybe Text}
 Scrolled = Scrolled {at : Point, top : Maybe (Text × F64)}
 Room     = Room {width : F64, height : F64, scale : F64}
 Part M   = Part {
@@ -61,7 +63,7 @@ Drawn M  = Drawn {
     spots : List Spot,
     children : List (Drawn M)}
 
-still = Touched None None None False empty empty
+still = Touched None None None False empty empty None
 
 root_type = Type libraries.style (Times 1.2) (Solid (Srgba 0.0 0.0 0.0 1.0)) Lines AtStart
 
@@ -147,7 +149,7 @@ arranged : ∀ M. Tree M × Shapes × Library × Room → Drawn M
   t, shapes, library, room ↦ drawn
       (laid_out (blocks t shapes library room.scale)
           (Extent (room.width * room.scale) (room.height * room.scale)))
-      0.0 0.0 room.scale
+      0.0 0.0 room.scale (room.width * room.scale, room.height * room.scale)
 
 blocks : ∀ M. Tree M × Shapes × Library × F64 → Block (Set M)
   t, shapes, library, scale ↦ Block (in_device t.part.element.frame scale)
@@ -165,15 +167,16 @@ size_of : Laid × F64 → Wrapped
           row ∷ _ ↦ Some row.base;
           []      ↦ None))
 
-drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
-  p, x, y, scale ↦ Drawn p.item.part bounds content laid reached (across, down)
+drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 × Point → Drawn M
+  p, x, y, scale, (wide, tall) ↦ Drawn p.item.part bounds content laid reached (across, down)
       (laid ▷ (
           Some found ↦ spots found (content.x - aside, content.y - below) (n ↦
               tint (ink_at p.item.part.inks n));
           None       ↦ []))
-      (map p.children (child ↦ drawn child (left - aside) (top - below) scale))
-      where left           = x + p.x,
-            top            = y + p.y,
+      (map p.children (child ↦ drawn child (left - aside) (top - below) scale (wide, tall)))
+      where (left, top)    = p.item.part.element.floats ▷ (
+                True  ↦ (brought_in (x + p.x) p.width wide, brought_in (y + p.y) p.height tall);
+                False ↦ (x + p.x, y + p.y)),
             bounds         = snapped (Rect left top p.width p.height) 1.0,
             inset          = (length ↦ length ▷ (Pixels n ↦ n; Share s ↦ s * p.width; Auto ↦ 0.0)),
             padding        = p.frame.padding,
@@ -190,6 +193,9 @@ drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
             (across, down) = scrolled p above reached content scale,
             aside          = rounded (across * scale),
             below          = rounded (down * scale)
+
+brought_in : F64 × F64 × F64 → F64
+  at, size, room ↦ maximum 0.0 (minimum at (room - size))
 
 scrolled : ∀ M. Placed (Set M) × F64 × Point × Rect × F64 → Point
   p, above, (wide, tall), content, scale ↦ (p.item.part.scroll, p.item.part.element.slides) ▷ (
@@ -296,7 +302,10 @@ painted_layer : ∀ M. Drawn M × Stock × F64 → List Node
             inner = own d stock scale
                 ⧺ flat_map (grounded d) (child ↦ painted_layer child stock scale)
                 ⧺ flat_map (overlaid d scale) (mark ↦ mark_nodes mark (b.x, b.y) scale stock.store),
-            all   = flat_map (keep look.halos (s ↦ ¬ s.inside)) (s ↦ shade s b radii scale)
+            frost = look.frost > 0.0 ▷ (
+                True  ↦ [scene.Frosted b (look.frost * scale) 0.0 None];
+                False ↦ []),
+            all   = frost ⧺ flat_map (keep look.halos (s ↦ ¬ s.inside)) (s ↦ shade s b radii scale)
                 ⧺ edges.painted b radii (filled look.fill b) None
                 ⧺ flat_map (keep look.halos (s ↦ s.inside)) (s ↦ shade s b radii scale)
                 ⧺ (d.part.element.frame.clips ▷ (True ↦ [Rounded b radii inner]; False ↦ inner))

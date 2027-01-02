@@ -440,6 +440,29 @@ within : ∀ M. Drawn M × Point × F64 → Point
             (wide, tall) = d.reach
 
 refreshed : ∀ S M. Live S × Drawn M → Maybe (Live S)
+  live, drawn ↦ summoned live drawn ▷ (Some next ↦ Some next; None ↦ awoken live drawn)
+
+summoned : ∀ S M. Live S × Drawn M → Maybe (Live S)
+  live, drawn ↦ summons_in drawn [] ▷ (
+      None                  ↦ None;
+      Some (call, d, above) ↦ live.touched.answered = Some call ▷ (
+          True  ↦ None;
+          False ↦ Some (brought_up (live {touched = live.touched {answered = Some call}}) d above)))
+
+summons_in : ∀ M. Drawn M × List (Drawn M) → Maybe (ℤ × Drawn M × List (Drawn M))
+  d, above ↦ d.part.element.summons ▷ (
+      Some call ↦ Some (call, d, above);
+      None      ↦ fold d.children None (found, child ↦ found ▷ (
+          Some _ ↦ found;
+          None   ↦ summons_in child (d ∷ above))))
+
+brought_up : ∀ S M. Live S × Drawn M × List (Drawn M) → Live S
+  live, d, above ↦
+      find_first above (outer ↦ outer.part.element.slides ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+          None       ↦ live;
+          Some outer ↦ slid_by live outer (0.0, (d.bounds.y - outer.content.y) / live.room.scale))
+
+awoken : ∀ S M. Live S × Drawn M → Maybe (Live S)
   live, drawn ↦ find_first (everyone drawn) (d ↦ d.part.element.wakes) ▷ (
       None   ↦ live.touched.woken ▷ (
           Some _ ↦ Some (live {touched = live.touched {woken = None}});

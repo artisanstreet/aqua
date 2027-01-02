@@ -1,5 +1,6 @@
 gives Touched ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings, arranged,
-    all_spots, all_figures, painted, trail, everyone, place_of, byte_at, row_near, is_field, held_in
+    all_spots, all_figures, painted, trail, everyone, place_of, byte_at, row_near, is_field,
+    held_in, holds
 
 use colour (Colour)
 use device (in_device, snapped, stroke)
@@ -223,6 +224,14 @@ overlaid : ∀ M. Drawn M × F64 → List Mark
             (_, tall) = d.reach
 
 marks_of : ∀ M. Drawn M × F64 → List Mark
+  d, scale ↦ faced d scale ⧺ content_marks d scale
+
+faced : ∀ M. Drawn M × F64 → List Mark
+  d, scale ↦ d.part.look.face ▷ (
+      Some marks ↦ marks (d.bounds.width / scale, d.bounds.height / scale);
+      None       ↦ [])
+
+content_marks : ∀ M. Drawn M × F64 → List Mark
   d, scale ↦ d.part.element.content ▷ (
       Sketch drawing ↦ [Drafted drawing (Rect 0.0 0.0 wide tall)];
       Canvas marks   ↦ marks (wide, tall);
@@ -237,11 +246,23 @@ inside : Rect × Rect × F64 → Rect
       (inner.width / scale) (inner.height / scale)
 
 painted : ∀ M. Drawn M × Stock × F64 → List Node
+  d, stock, scale ↦ flat_map (d ∷ afloat d) (layer ↦ painted_layer layer stock scale)
+
+afloat : ∀ M. Drawn M → List (Drawn M)
+  d ↦ flat_map d.children (child ↦ child.part.element.floats ▷ (
+      True  ↦ child ∷ afloat child;
+      False ↦ afloat child))
+
+grounded : ∀ M. Drawn M → List (Drawn M)
+  d ↦ keep d.children (child ↦ ¬ child.part.element.floats)
+
+painted_layer : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ look.opacity < 1.0 ▷ (True ↦ [Faded look.opacity all]; False ↦ all)
       where look  = d.part.look,
             b     = d.bounds,
             radii = scaled look.radii scale,
-            inner = own d stock scale ⧺ flat_map d.children (child ↦ painted child stock scale)
+            inner = own d stock scale
+                ⧺ flat_map (grounded d) (child ↦ painted_layer child stock scale)
                 ⧺ flat_map (overlaid d scale) (mark ↦ mark_nodes mark (b.x, b.y) scale stock.store),
             all   = flat_map (keep look.halos (s ↦ ¬ s.inside)) (s ↦ shade s b radii scale)
                 ⧺ edges.painted b radii (filled look.fill b) None
@@ -265,12 +286,13 @@ ringed : Rect × Radii × F64 × Colour → List Node
       (Some (Stroke (Widths width width width width) colour False))
 
 own : ∀ M. Drawn M × Stock × F64 → List Node
-  d, stock, scale ↦ d.part.element.content ▷ (
-      Phrase _ ↦ letters;
-      Field _  ↦ [Clipped d.content
-          ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e; None ↦ [])) ⧺ letters)];
-      _        ↦ flat_map (marks_of d scale) (mark ↦
-          mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store))
+  d, stock, scale ↦ flat_map (marks_of d scale) (mark ↦
+          mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store)
+      ⧺ (d.part.element.content ▷ (
+          Phrase _ ↦ letters;
+          Field _  ↦ [Clipped d.content
+              ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e; None ↦ [])) ⧺ letters)];
+          _        ↦ []))
       where letters = words stock.atlas d.spots
 
 caret : ∀ M. Drawn M × Editing → List Node
@@ -334,9 +356,12 @@ end_of : ∀ M. Drawn M × Row → ℤ
       None   ↦ row.until)
 
 trail : ∀ M. Drawn M × Point → List (Drawn M)
+  d, point ↦ topmost (reverse (d ∷ afloat d)) point
+
+layer_trail : ∀ M. Drawn M × Point → List (Drawn M)
   d, point ↦ d.part.element.frame.clips ∧ ¬ covers d point ▷ (
       True  ↦ [];
-      False ↦ topmost (reverse d.children) point ▷ (
+      False ↦ topmost (reverse (grounded d)) point ▷ (
           []    ↦ covers d point ▷ (True ↦ [d]; False ↦ []);
           found ↦ found ⧺ [d]))
 
@@ -345,7 +370,7 @@ covers : ∀ M. Drawn M × Point → Bool
 
 topmost : ∀ M. List (Drawn M) × Point → List (Drawn M)
   [], _            ↦ []
-  d ∷ rest, point  ↦ trail d point ▷ ([] ↦ topmost rest point; found ↦ found)
+  d ∷ rest, point  ↦ layer_trail d point ▷ ([] ↦ topmost rest point; found ↦ found)
 
 everyone : ∀ M. Drawn M → List (Drawn M)
   d ↦ d ∷ flat_map d.children everyone

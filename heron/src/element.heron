@@ -32,7 +32,8 @@ Look      = Look {
     edge : Maybe Edge,
     ring : Maybe (F64 × Colour),
     halos : List Halo,
-    opacity : F64}
+    opacity : F64,
+    face : Maybe (F64 × F64 → List Mark)}
 Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool}
 Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
 Run       = Run {text : Text, lettering : Lettering}
@@ -65,21 +66,23 @@ Element M = Element {
     look : Touch → Look,
     content : Content M,
     pressed : Maybe M,
+    entered : Maybe M,
     enabled : Bool,
+    floats : Bool,
     slides : Maybe Slide,
     children : List (Element M)}
 
 inherited : Lettering = Lettering None None None None None None None None None None
 
-look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0
+look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None
 
 untouched = Touch False False False
 
 sliding = Slide False (_ ↦ [])
 
 box : ∀ M. Frame × List (Element M) → Element M
-  frame, children ↦ Element None Plain frame inherited (_ ↦ look) Bare None True None children
+  frame, children ↦ Element None Plain frame inherited (_ ↦ look) Bare None None True False None children
 
 phrase : ∀ M. Text × Lettering → Element M
   text, lettering ↦
-      Element None Plain frame lettering (_ ↦ look) (Phrase [Run text inherited]) None True None []
+      Element None Plain frame lettering (_ ↦ look) (Phrase [Run text inherited]) None None True False None []

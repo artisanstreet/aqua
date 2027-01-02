@@ -4,7 +4,8 @@ use editing (Editing, Edit, Move, edited, holding, chosen_text, seen_caret)
 use element (Element, Content, Entry, Slide)
 use geometry (Point)
 use screen (
-    Touched, Drawn, Room, still, trail, everyone, place_of, byte_at, row_near, is_field, held_in)
+    Touched, Drawn, Room, still, trail, everyone, place_of, byte_at, row_near, is_field, held_in,
+    holds)
 use std/data/list (find_first)
 use std/data/map (find, put, drop)
 use std/number/float (maximum, minimum, magnitude)
@@ -48,7 +49,8 @@ quiet : ∀ S C. Live S → Turned S C
 heard : ∀ S M C. Program S M C × Live S × Drawn M × Input → Turned S C
   program, live, drawn, input ↦ input ▷ (
       Resized room                 ↦ quiet (live {room});
-      PointerMoved at held         ↦ quiet (pointed live drawn (spot live at) held);
+      PointerMoved at held         ↦ sent program (pointed live drawn (spot live at) held)
+          (entering live (trail drawn (spot live at)));
       PointerLeft                  ↦ quiet (live {touched = live.touched {over = None}});
       PointerDown at clicks extend ↦ quiet (pressed live drawn (spot live at) clicks extend);
       PointerUp at                 ↦ released program live drawn (spot live at);
@@ -137,6 +139,11 @@ pointed : ∀ S M. Live S × Drawn M × Point × Bool → Live S
                 Some name ↦ with_editing live name (e ↦
                     edited e (Extended (ToByte (byte_in drawn name at))));
                 None      ↦ live)
+
+entering : ∀ S M. Live S × List (Drawn M) → Maybe M
+  live, under ↦ find_first under (d ↦ d.part.element.entered ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+      Some d ↦ holds live.touched.over d.part.name ▷ (True ↦ None; False ↦ d.part.element.entered);
+      None   ↦ None)
 
 find_field : ∀ M. Drawn M × Text → Maybe Text
   drawn, name ↦ named drawn name ▷ (

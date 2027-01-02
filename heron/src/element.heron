@@ -21,7 +21,8 @@ Lettering = Lettering {
     features : Maybe (List Text),
     ink : Maybe Paint,
     flowing : Maybe Flowing,
-    placement : Maybe Placement}
+    placement : Maybe Placement,
+    mark : Maybe Paint}
 Paint     = Solid Colour
           ⊎ Slope {from : (F64 × F64), until : (F64 × F64), first : Stop, second : Stop}
 Edge      = Edge {widths : Widths, colour : Colour, dashed : Bool}
@@ -43,7 +44,9 @@ Entry M   = Entry {
     hint_ink : Maybe Colour,
     folds : Bool,
     edited : Text → M,
-    sent : Maybe M}
+    sent : Maybe M,
+    picks : Maybe Paint,
+    caret : Maybe Paint}
 Hidden    = Hidden {above : F64, below : F64}
 Slide     = Slide {sticks : Bool, over : Hidden × (F64 × F64) → List Mark}
 Mark      = Traced {commands : List Command, ink : Inking, paint : Paint}
@@ -70,11 +73,11 @@ Element M = Element {
     neared : Maybe M,
     enabled : Bool,
     floats : Bool,
-    selects : Maybe Colour,
+    selects : Maybe Paint,
     slides : Maybe Slide,
     children : List (Element M)}
 
-inherited : Lettering = Lettering None None None None None None None None None None
+inherited : Lettering = Lettering None None None None None None None None None None None
 
 look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None
 
@@ -83,9 +86,21 @@ untouched = Touch False False False
 sliding = Slide False (_ ↦ [])
 
 box : ∀ M. Frame × List (Element M) → Element M
-  frame, children ↦ Element None Plain frame inherited (_ ↦ look) Bare None None None True False
-      None None children
+  frame, children ↦ Element {
+      key = None,
+      role = Plain,
+      frame,
+      lettering = inherited,
+      look = (_ ↦ look),
+      content = Bare,
+      pressed = None,
+      entered = None,
+      neared = None,
+      enabled = True,
+      floats = False,
+      selects = None,
+      slides = None,
+      children}
 
 phrase : ∀ M. Text × Lettering → Element M
-  text, lettering ↦ Element None Plain frame lettering (_ ↦ look) (Phrase [Run text inherited]) None
-      None None True False None None []
+  text, lettering ↦ (box frame []) {lettering, content = Phrase [Run text inherited]}

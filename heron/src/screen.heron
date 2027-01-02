@@ -3,13 +3,14 @@ gives Touched ⊎, Scrolled ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Sto
     is_field, held_in, holds
 
 use colour (Colour)
-use device (in_device, snapped, stroke)
+use device (in_device, snapped, stroke, nearest_pixel)
 use edges as edges
 use editing as editings
 use editing (Editing)
 use edges (Stroke, Widths)
 use element (
-    Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content, Mark, Slide, Hidden)
+    Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content, Entry, Mark, Slide,
+    Hidden)
 use geometry (Rect, Radii, Point, right, bottom, rounded)
 use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
 use plan (Fill, Stop, Shadow, Cast)
@@ -46,7 +47,8 @@ Part M   = Part {
     scroll : Maybe Scrolled,
     wording : Maybe Wording,
     inks : List Paint,
-    lit : Maybe (ℤ × ℤ × Colour)}
+    marks : List (ℤ × ℤ × Paint),
+    lit : Maybe (ℤ × ℤ × Paint)}
 Stock    = Stock {atlas : Atlas, store : Store}
 Tree M   = Tree {part : Part M, children : List (Tree M)}
 Drawn M  = Drawn {
@@ -68,7 +70,8 @@ grown : ∀ M. Element M × Touched → Tree M
 
 tree : ∀ M. Element M × Text × Type × Touched → Tree M
   element, name, outer, touched ↦ Tree
-      (Part name element (element.look touch) editing (find touched.scrolls name) wording inks None)
+      (Part name element (element.look touch) editing (find touched.scrolls name) wording inks
+          (marks_in element.content) None)
       (map (numbered element.children) (n, child ↦
           tree child (name ⧺ "/" ⧺ (child.key ▷ (Some key ↦ key; None ↦ decimal n))) type touched))
       where focused         = touched.focus = Some name,
@@ -80,6 +83,16 @@ tree : ∀ M. Element M × Text × Type × Touched → Tree M
                 True  ↦ find touched.edits name;
                 False ↦ None),
             (wording, inks) = worded element.content type editing
+
+marks_in : ∀ M. Content M → List (ℤ × ℤ × Paint)
+  Phrase runs  ↦ marked_runs runs 0
+  _            ↦ []
+
+marked_runs : List Run × ℤ → List (ℤ × ℤ × Paint)
+  [], _           ↦ []
+  run ∷ rest, at  ↦
+      (run.lettering.mark ▷ (Some paint ↦ [(at, until, paint)]; None ↦ [])) ⧺ marked_runs rest until
+      where until = at + #(bytes run.text)
 
 holds : Maybe Text × Text → Bool
   Some inner, name  ↦ inner = name ∨ starts_with inner (name ⧺ "/")
@@ -308,32 +321,46 @@ own : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ flat_map (marks_of d scale) (mark ↦
           mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store)
       ⧺ (d.part.element.content ▷ (
-          Phrase _ ↦ (d.part.lit ▷ (
+          Phrase _ ↦ flat_map d.part.marks ((from, until, paint) ↦ covering d from until paint)
+              ⧺ (d.part.lit ▷ (
                   Some (from, until, colour) ↦ covering d from until colour;
                   None                       ↦ [])) ⧺ letters;
           Field _  ↦ [Clipped d.content
-              ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e; None ↦ [])) ⧺ letters)];
+              ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e scale; None ↦ [])) ⧺ letters)];
           _        ↦ []))
       where letters = words stock.atlas d.spots
 
-caret : ∀ M. Drawn M × Editing → List Node
-  d, e ↦ place_of d (editings.seen_caret e) ▷ ((x, y, height) ↦
-      strip (Rect x y 1.5 height) (Oklch 1.0 0.0 0.0 1.0))
+picks_paint : ∀ M. Drawn M → Paint
+  d ↦ d.part.element.content ▷ (
+      Field entry ↦ entry.picks ▷ (Some paint ↦ paint; None ↦ plain);
+      _           ↦ plain)
+      where plain = Solid (Srgba 0.1765 0.4499 0.9235 0.35)
+
+caret : ∀ M. Drawn M × Editing × F64 → List Node
+  d, e, scale ↦
+      place_of d (editings.seen_caret e) ▷ ((x, y, height) ↦
+      caret_style d scale ▷ ((width, paint) ↦
+      painted_strip (Rect (nearest_pixel x) y width height) paint))
+
+caret_style : ∀ M. Drawn M × F64 → F64 × Paint
+  d, scale ↦ d.part.element.content ▷ (
+      Field entry ↦ entry.caret ▷ (Some paint ↦ (scale, paint); None ↦ plain);
+      _           ↦ plain)
+      where plain = (1.5, Solid (Oklch 1.0 0.0 0.0 1.0))
 
 selection : ∀ M. Drawn M × Editing → List Node
-  d, e  ↦ covering d first until (Srgba 0.1765 0.4499 0.9235 0.35)
-      when first ≠ until ∧ e.marked = ""
+  d, e  ↦ covering d first until (picks_paint d)   when first ≠ until ∧ e.marked = ""
       where (first, until) = editings.chosen e
   _, _  ↦ []
 
-covering : ∀ M. Drawn M × ℤ × ℤ × Colour → List Node
+covering : ∀ M. Drawn M × ℤ × ℤ × Paint → List Node
   _, first, until, _       ↦ []   when first = until
   d, first, until, colour  ↦ flat_map (rows_of d) (row ↦ row.from ≤ until ∧ row.until ≥ first ▷ (
       True  ↦ covered d row (larger first row.from) (smaller until row.until) (until > row.until)
           colour;
       False ↦ []))
 
-covered : ∀ M. Drawn M × Row × ℤ × ℤ × Bool × Colour → List Node
+covered : ∀ M. Drawn M × Row × ℤ × ℤ × Bool × Paint → List Node
   d, row, from, until, goes_on, colour ↦
       strip (Rect (left + before) (top + row.top) (after - before + tail) row.height) colour
       where (left, top) = origin d,
@@ -341,8 +368,11 @@ covered : ∀ M. Drawn M × Row × ℤ × ℤ × Bool × Colour → List Node
             after       = x_in row until,
             tail        = (goes_on, row.marks) ▷ ((True, []) ↦ row.height * 0.25; _ ↦ 0.0)
 
-strip : Rect × Colour → List Node
-  place, colour ↦ edges.painted place (Radii 0.0 0.0 0.0 0.0) (Some (Even colour)) None
+strip : Rect × Paint → List Node
+  place, paint ↦ painted_strip (snapped place 1.0) paint
+
+painted_strip : Rect × Paint → List Node
+  place, paint ↦ edges.painted place (Radii 0.0 0.0 0.0 0.0) (filled (Some paint) place) None
 
 rows_of : ∀ M. Drawn M → List Row
   d ↦ d.laid ▷ (Some laid ↦ laid.rows; None ↦ [])

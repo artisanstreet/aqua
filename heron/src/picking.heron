@@ -1,8 +1,7 @@
 gives Picked ⊎, picked_at, reaching, all_of, picked_text, lit, area_of, reads_text, is_pressable
 
-use colour (Colour)
 use editing (between, word_at)
-use element (Element, Content, Role, Run)
+use element (Element, Content, Role, Run, Paint)
 use geometry (Rect, Point, right, bottom)
 use screen (Drawn, Part, byte_at, everyone, holds, is_field)
 use std/data/list (find_first, flat_map, last, numbered)
@@ -128,12 +127,12 @@ lit : ∀ M. Drawn M × Maybe Picked → Drawn M
               put all d.part.name (from, until, colour)));
       None        ↦ drawn)
 
-colour_of : ∀ M. Drawn M × Picked → Maybe Colour
+colour_of : ∀ M. Drawn M × Picked → Maybe Paint
   drawn, picked ↦ find_first (everyone drawn) (d ↦ d.part.name = picked.area) ▷ (
       Some area ↦ area.part.element.selects;
       None      ↦ None)
 
-lit_by : ∀ M. Drawn M × Map Text (ℤ × ℤ × Colour) → Drawn M
+lit_by : ∀ M. Drawn M × Map Text (ℤ × ℤ × Paint) → Drawn M
   d, spans ↦ d {
       part = d.part {lit = find spans d.part.name},
       children = map d.children (child ↦ lit_by child spans)}

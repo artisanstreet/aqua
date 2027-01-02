@@ -1,0 +1,54 @@
+gives Drawing ⊎, Shape ⊎, Inking ⊎, shapes_of, outline, traced
+
+use colour (Colour)
+use geometry (Rect, Linear)
+use plan as plan
+use plan (Ink)
+use scene (Node)
+use vector/path (Command, Curve, contours, times)
+use vector/store (Store, Outline, kept)
+use vector/stroke (Pen, stroked)
+use std/data/list (flat_map, flatten, numbered)
+use std/number/float (maximum, minimum)
+
+Inking  = Filled Bool ⊎ Drawn Pen
+Shape   = Shape {commands : List Command, ink : Inking, colour : Colour}
+Drawing = Drawing {name : Text, view : Rect, contained : Bool, precision : F64, shapes : List Shape}
+
+shapes_of : Drawing → List (Text × Shape)
+  drawing ↦ map (numbered drawing.shapes) (n, shape ↦ (drawing.name ⧺ "#" ⧺ decimal n, shape))
+
+unit : Drawing → F64
+  drawing ↦ maximum drawing.view.width drawing.view.height
+
+shrunk : List Curve × F64 → List Curve
+  curves, by ↦ map curves (c ↦ shrink c by)
+
+shrink : Curve × F64 → Curve
+  c, by ↦ Curve (times c.from by) (times c.bend by) (times c.until by) c.level
+
+outline : Drawing × Shape → List Curve × Bool
+  drawing, shape ↦ shape.ink ▷ (
+      Filled even_odd ↦ (shrunk (flat_map all (c ↦ c.curves)) by, even_odd);
+      Drawn pen       ↦ (shrunk (flatten (stroked all pen (0.25 / drawing.precision))) by, False))
+      where by  = 1.0 / unit drawing,
+            all = contours shape.commands (unit drawing / 8192.0)
+
+traced : Drawing × Rect × Store → List Node
+  drawing, b, store ↦ flat_map (shapes_of drawing) (name, shape ↦ kept store name ▷ (
+      Some found ↦ [Clipped b [Strokes store.name Plain [plan.Curve {
+          origin,
+          linear = Linear (across * unit drawing) 0.0 0.0 (down * unit drawing),
+          glyph = found.index mod 4294967296,
+          bounds = found.bounds,
+          colour = shape.colour,
+          clip = None,
+          opacity = 1.0}]]];
+      None       ↦ []))
+      where wide   = b.width / drawing.view.width,
+            tall   = b.height / drawing.view.height,
+            across = drawing.contained ▷ (True ↦ minimum wide tall; False ↦ wide),
+            down   = drawing.contained ▷ (True ↦ minimum wide tall; False ↦ tall),
+            origin = (
+                b.x + (b.width - drawing.view.width * across) * 0.5 - drawing.view.x * across,
+                b.y + (b.height - drawing.view.height * down) * 0.5 - drawing.view.y * down)

@@ -1,6 +1,7 @@
-gives Editing ⊎, Move ⊎, Edit ⊎, holding, shown, chosen, chosen_text, seen_caret, edited, target
+gives Editing ⊎, Move ⊎, Edit ⊎, holding, shown, chosen, chosen_text, seen_caret, edited, target,
+    between, word_at
 
-use std/data/list (take, drop_while, first)
+use std/data/list (take, take_while, drop_while, first)
 use std/number/integer (larger, smaller)
 use std/text/graphemes (graphemes)
 use std/text/text (characters, from_characters, is_space, is_letter, is_digit)
@@ -44,10 +45,21 @@ chosen : Editing → ℤ × ℤ
   e ↦ (smaller e.anchor e.caret, larger e.anchor e.caret)
 
 chosen_text : Editing → Text
-  e ↦ inside
-      where (from, until) = chosen e,
-            (_, after)    = split e.text from,
-            (inside, _)   = split after (until - from)
+  e ↦ chosen e ▷ ((from, until) ↦ between e.text from until)
+
+between : Text × ℤ × ℤ → Text
+  text, from, until ↦ inside
+      where (_, after)  = split text from,
+            (inside, _) = split after (until - from)
+
+word_at : Text × ℤ → ℤ × ℤ
+  text, byte ↦ (
+      byte - length (taken (reverse (characters before))),
+      byte + length (taken (characters after)))
+      where (before, after) = split text byte
+
+taken : List Char → List Char
+  letters ↦ take_while letters is_wordy
 
 shown : Editing → Text
   e ↦ before ⧺ e.marked ⧺ after   where (before, after) = split e.text e.caret

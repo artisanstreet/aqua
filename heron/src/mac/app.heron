@@ -16,6 +16,7 @@ use session (
     Program, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, nearing, types_in)
 use std/data/list (flat_map)
 use stage
+use picking (reads_text, is_pressable)
 use plan (Kind)
 use text/typesetter (Source)
 use std/number/float (equal)
@@ -25,7 +26,13 @@ ports Running = Staging, AppKit
 Hands     = Hands Desk Stage
 Word M    = Happened (List Happening) ⊎ Arrived (List M)
 Posts M C = Posts (Mailbox (Word M)) (Mailbox C)
-Loop S M  = Loop {live : Live S, kept : Kept, drawn : Drawn M, number : ℤ, near : Maybe Near}
+Loop S M  = Loop {
+    live : Live S,
+    kept : Kept,
+    drawn : Drawn M,
+    number : ℤ,
+    near : Maybe Near,
+    cursor : Cursor}
 Round S C = Round {turned : Turned S C, leaves : Bool}
 
 run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task 𝟙 ✗ Text needs Running
@@ -40,12 +47,12 @@ run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task
     (board, found)          ← ask board [number 0]
     n                       = found ▷ ([Numbered n] ↦ n; _ ↦ 0)
     live                    = begun program
-    (stage, kept, drawn, _) ← staged stage kept (program.view live.state) live.touched live.room
-        Swapped [metal.present surface n]
+    (stage, kept, drawn, _) ← staged stage kept (program.view live.state) live.touched live.picked
+        live.room Swapped [metal.present surface n]
     words                   ← mailbox ()
     listener                ← start (listened ear words)
     carrier                 ← start (carried news words)
-    ← looped program (Hands board stage) (Posts words errands) (Loop live kept drawn n None)
+    ← looped program (Hands board stage) (Posts words errands) (Loop live kept drawn n None Arrow)
     ← stop carrier
     ⇒ stop listener
 
@@ -149,14 +156,16 @@ redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → 
   trust finishes
   program, Hands board stage, posts, l, tries  ⇒
     (stage, kept, drawn, _) ← staged stage l.kept (program.view l.live.state) l.live.touched
-        l.live.room Swapped [metal.present surface l.number]
+        l.live.picked l.live.room Swapped [metal.present surface l.number]
     board                   ← shown board 0 (pixels l.live.room.width l.live.room.scale)
         (pixels l.live.room.height l.live.room.scale)
     near                    = nearby l.live drawn
     board                   ← give board (is_same near l.near ▷ (
         True  ↦ [];
         False ↦ [typing 0 near]))
-    next                    = l {kept, drawn, near}
+    shape                   = pointer_over l.live drawn
+    board                   ← give board (shape = l.cursor ▷ (True ↦ []; False ↦ [cursor 0 shape]))
+    next                    = l {kept, drawn, near, cursor = shape}
     chosen                  = (tries > 0, refreshed l.live drawn) ▷ (
         (True, Some live) ↦ redrawn program (Hands board stage) posts (next {live}) (tries - 1);
         _                 ↦
@@ -170,6 +179,11 @@ awaited : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Maybe M 
     ← post words (Arrived [message])
     ⇒ looped program hands (Posts words errands) l
   program, hands, posts, l, None ⇒ ⇒ looped program hands posts l
+
+pointer_over : ∀ S M. Live S × Drawn M → Cursor
+  live, drawn ↦ reads_text drawn live.touched.over ▷ (
+      True  ↦ Beam;
+      False ↦ is_pressable drawn live.touched.over ▷ (True ↦ Hand; False ↦ Arrow))
 
 nearby : ∀ S M. Live S × Drawn M → Maybe Near
   live, drawn ↦ types_in live drawn ▷ (

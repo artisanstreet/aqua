@@ -70,6 +70,7 @@ Element M = Element {
     neared : Maybe M,
     enabled : Bool,
     floats : Bool,
+    selects : Maybe Colour,
     slides : Maybe Slide,
     children : List (Element M)}
 
@@ -82,9 +83,9 @@ untouched = Touch False False False
 sliding = Slide False (_ ↦ [])
 
 box : ∀ M. Frame × List (Element M) → Element M
-  frame, children ↦
-      Element None Plain frame inherited (_ ↦ look) Bare None None None True False None children
+  frame, children ↦ Element None Plain frame inherited (_ ↦ look) Bare None None None True False
+      None None children
 
 phrase : ∀ M. Text × Lettering → Element M
   text, lettering ↦ Element None Plain frame lettering (_ ↦ look) (Phrase [Run text inherited]) None
-      None None True False None []
+      None None True False None None []

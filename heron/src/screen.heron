@@ -45,7 +45,8 @@ Part M   = Part {
     editing : Maybe Editing,
     scroll : Maybe Scrolled,
     wording : Maybe Wording,
-    inks : List Paint}
+    inks : List Paint,
+    lit : Maybe (ℤ × ℤ × Colour)}
 Stock    = Stock {atlas : Atlas, store : Store}
 Tree M   = Tree {part : Part M, children : List (Tree M)}
 Drawn M  = Drawn {
@@ -67,7 +68,7 @@ grown : ∀ M. Element M × Touched → Tree M
 
 tree : ∀ M. Element M × Text × Type × Touched → Tree M
   element, name, outer, touched ↦ Tree
-      (Part name element (element.look touch) editing (find touched.scrolls name) wording inks)
+      (Part name element (element.look touch) editing (find touched.scrolls name) wording inks None)
       (map (numbered element.children) (n, child ↦
           tree child (name ⧺ "/" ⧺ (child.key ▷ (Some key ↦ key; None ↦ decimal n))) type touched))
       where focused         = touched.focus = Some name,
@@ -307,7 +308,9 @@ own : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ flat_map (marks_of d scale) (mark ↦
           mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store)
       ⧺ (d.part.element.content ▷ (
-          Phrase _ ↦ letters;
+          Phrase _ ↦ (d.part.lit ▷ (
+                  Some (from, until, colour) ↦ covering d from until colour;
+                  None                       ↦ [])) ⧺ letters;
           Field _  ↦ [Clipped d.content
               ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e; None ↦ [])) ⧺ letters)];
           _        ↦ []))
@@ -318,17 +321,21 @@ caret : ∀ M. Drawn M × Editing → List Node
       strip (Rect x y 1.5 height) (Oklch 1.0 0.0 0.0 1.0))
 
 selection : ∀ M. Drawn M × Editing → List Node
-  d, e  ↦ flat_map (rows_of d) (row ↦ row.from ≤ until ∧ row.until ≥ first ▷ (
-      True  ↦ covered d row (larger first row.from) (smaller until row.until) (until > row.until);
-      False ↦ []))
+  d, e  ↦ covering d first until (Srgba 0.1765 0.4499 0.9235 0.35)
       when first ≠ until ∧ e.marked = ""
       where (first, until) = editings.chosen e
   _, _  ↦ []
 
-covered : ∀ M. Drawn M × Row × ℤ × ℤ × Bool → List Node
-  d, row, from, until, goes_on ↦ strip
-      (Rect (left + before) (top + row.top) (after - before + tail) row.height)
-      (Srgba 0.1765 0.4499 0.9235 0.35)
+covering : ∀ M. Drawn M × ℤ × ℤ × Colour → List Node
+  _, first, until, _       ↦ []   when first = until
+  d, first, until, colour  ↦ flat_map (rows_of d) (row ↦ row.from ≤ until ∧ row.until ≥ first ▷ (
+      True  ↦ covered d row (larger first row.from) (smaller until row.until) (until > row.until)
+          colour;
+      False ↦ []))
+
+covered : ∀ M. Drawn M × Row × ℤ × ℤ × Bool × Colour → List Node
+  d, row, from, until, goes_on, colour ↦
+      strip (Rect (left + before) (top + row.top) (after - before + tail) row.height) colour
       where (left, top) = origin d,
             before      = x_in row from,
             after       = x_in row until,

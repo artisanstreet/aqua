@@ -7,6 +7,7 @@ use gpu as metal
 use gpu (Metal, Gpu, Step)
 use text/lettering (Atlas, blank, is_full, emptied, wanting, stocked)
 use plan (Change, Kind, exact)
+use picking (Picked, lit)
 use planner (planned)
 use render (Known, Unknown, unused, opening, frame, surface)
 use screen (
@@ -35,12 +36,12 @@ close_stage : Stage → Task 𝟙 ✗ Text needs Staging
     ← close_typesetter hands
     ⇒ metal.close gpu
 
-staged : ∀ M. Stage × Kept × Element M × Touched × Room × Kind × List Step
+staged : ∀ M. Stage × Kept × Element M × Touched × Maybe Picked × Room × Kind × List Step
     → Task (Stage × Kept × Drawn M × Array Byte) ✗ Text needs Staging
-  Stage hands gpu, kept, element, touched, room, kind, last ⇒
+  Stage hands gpu, kept, element, touched, picked, room, kind, last ⇒
     tree              = grown element touched
     (hands, letters)  ← readied hands kept.letters (wordings tree)
-    drawn             = arranged tree letters.shapes letters.library room
+    drawn             = lit (arranged tree letters.shapes letters.library room) picked
     (atlas, emptying) = is_full kept.stock.atlas ▷ (
         True  ↦ emptied kept.stock.atlas;
         False ↦ (kept.stock.atlas, []))

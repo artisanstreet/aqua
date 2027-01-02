@@ -14,7 +14,7 @@ main : List Text → Task 𝟙 ✗ Text needs Running, read_bytes, write_bytes, 
     sources             ← system_font "system-ui" ["system-ui"]
     (stage, kept)       ← open_stage sources
     (stage, _, _, seen) ← staged stage kept (view shown)
-        (still {focus = Some "/1/1/0", edits = put empty "/1/1/0" (holding "")})
+        (still {focus = Some "/1/1/0", edits = put empty "/1/1/0" (holding "")}) None
         (Room 760.0 560.0 (read_float scale ▷ (✗ _ ↦ 1.0))) Bytes seen_surface
     ← close_stage stage
     ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
@@ -62,7 +62,7 @@ played : Stage × Kept × Live State × List Input × Text → Task 𝟙 ✗ Tex
     needs Staging, write_bytes, print
   stage, kept, live, inputs, place ⇒
     (stage, kept, drawn, seen) ←
-        staged stage kept (view live.state) live.touched live.room Bytes seen_surface
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes seen_surface
     ← told live @ print
     left                       = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
     chosen                     = inputs ▷ (

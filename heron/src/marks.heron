@@ -107,9 +107,18 @@ traced : List Command × Inking × Paint × Point × F64 → Maybe Figure
       None   ↦ None;
       Some e ↦ Some (figure_of (map_points commands on_grid scale) heavy paint e))
       where heavy   = ink ▷ (
-                Drawn pen ↦ Drawn (pen {width = maximum (rounded (pen.width * scale)) 1.0});
-                other     ↦ other),
+                Drawn pen       ↦ Drawn (on_screen pen scale);
+                Dashed pen gaps ↦ Dashed (on_screen pen scale) (map gaps (gap ↦ gap * scale));
+                other           ↦ other),
             on_grid = ((x, y) ↦ gridded heavy (across at + x * scale, down at + y * scale))
+
+on_screen : Pen × F64 → Pen
+  pen, scale ↦ pen {width = maximum (rounded (pen.width * scale)) 1.0}
+
+pen_of : Inking → Maybe Pen
+  Drawn pen     ↦ Some pen
+  Dashed pen _  ↦ Some pen
+  Filled _      ↦ None
 
 across : Point → F64
   (x, _) ↦ x
@@ -118,10 +127,11 @@ down : Point → F64
   (_, y) ↦ y
 
 gridded : Inking × Point → Point
-  Drawn pen, (x, y)  ↦ (on x, on y)
-      where half = (is_odd pen.width ▷ (True ↦ 0.5; False ↦ 0.0)),
-            on   = (v ↦ rounded (v - half) + half)
-  _, point           ↦ point
+  ink, (x, y) ↦ pen_of ink ▷ (
+      Some pen ↦ (on x, on y)
+          where half = (is_odd pen.width ▷ (True ↦ 0.5; False ↦ 0.0)),
+                on   = (v ↦ rounded (v - half) + half);
+      None     ↦ (x, y))
 
 is_odd : F64 → Bool
   x ↦ ¬ equal (floor (x / 2.0) * 2.0) x
@@ -135,7 +145,7 @@ figure_of : List Command × Inking × Paint × Extent → Figure
       precision = 1.0,
       origin = (left, top),
       linear = Linear unit 0.0 0.0 unit}
-      where thick  = ink ▷ (Drawn pen ↦ pen.width; Filled _ ↦ 0.0),
+      where thick  = pen_of ink ▷ (Some pen ↦ pen.width; None ↦ 0.0),
             reach  =
                 fold commands 0.0 (most, command ↦ maximum most (bow command)) + thick * 0.75 + 1.0,
             left   = floor (e.left - reach),
@@ -148,9 +158,13 @@ figure_of : List Command × Inking × Paint × Extent → Figure
                 brushed paint (between (e.left - left) (e.top - top) (e.far - left) (e.low - top))
 
 ink_name : Inking → Text
-  Filled True   ↦ "o"
-  Filled False  ↦ "f"
-  Drawn pen     ↦ "s" ⧺ number_name [pen.width] ⧺ (pen.cap ▷ (Butt ↦ "b"; Dome ↦ "d"; Square ↦ "s"))
+  Filled True      ↦ "o"
+  Filled False     ↦ "f"
+  Dashed pen gaps  ↦ "g" ⧺ number_name gaps ⧺ pen_name pen
+  Drawn pen        ↦ "s" ⧺ pen_name pen
+
+pen_name : Pen → Text
+  pen ↦ number_name [pen.width] ⧺ (pen.cap ▷ (Butt ↦ "b"; Dome ↦ "d"; Square ↦ "s"))
       ⧺ (pen.join ▷ (Miter most ↦ "m" ⧺ number_name [most]; Round ↦ "r"; Bevel ↦ "b"))
 
 brushed : Paint × Rect → Brush

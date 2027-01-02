@@ -1,0 +1,105 @@
+gives dashed
+
+use geometry (Point)
+use vector/path (Contour, Curve, middle, minus, plus, times)
+use std/data/list (flat_map, range)
+use std/number/float (magnitude, maximum, minimum)
+
+Walk = Walk {left : F64, next : List F64, is_on : Bool, open : List Curve, done : List Contour}
+
+steps = 16
+
+shortest = 1.0e-6
+
+dashed : List Contour × List F64 → List Contour
+  all, pattern ↦ usable pattern ▷ (True ↦ flat_map all (one ↦ cut one pattern); False ↦ all)
+
+usable : List F64 → Bool
+  pattern ↦ #pattern > 0 ∧ fold pattern True (is_usable, size ↦ is_usable ∧ size > shortest)
+
+cut : Contour × List F64 → List Contour
+  one, pattern ↦ reverse
+      (lifted
+          (fold one.curves (Walk 0.0 pattern False [] []) (walk, curve ↦
+              along walk curve pattern 0.0 (lengths curve)))).done
+
+lifted : Walk → Walk
+  walk ↦ reverse walk.open ▷ (
+      []           ↦ walk;
+      first ∷ rest ↦ walk {open = [], done = Contour first.from (first ∷ rest) False ∷ walk.done})
+
+along : Walk × Curve × List F64 × F64 × List F64 → Walk
+  trust finishes
+  walk, curve, pattern, from, table  ↦ walk.left > shortest ▷ (
+      False ↦ along (turned walk pattern) curve pattern from table;
+      True  ↦ reached table (gone table from + walk.left) ▷ (
+          Some until ↦ along (drawn walk curve from until 0.0) curve pattern until table;
+          None       ↦ drawn walk curve from 1.0 (walk.left - (gone table 1.0 - gone table from))))
+
+turned : Walk × List F64 → Walk
+  walk, pattern ↦ (walk.next ▷ ([] ↦ pattern; more ↦ more)) ▷ (
+      size ∷ rest ↦ (lifted walk) {left = size, next = rest, is_on = ¬ walk.is_on};
+      []          ↦ walk {left = 1.0e300})
+
+drawn : Walk × Curve × F64 × F64 × F64 → Walk
+  walk, curve, from, until, left ↦ walk {
+      left = maximum left 0.0,
+      open = walk.is_on ∧ until > from ▷ (
+          True  ↦ between curve from until ∷ walk.open;
+          False ↦ walk.open)}
+
+spot : Curve × F64 → Point
+  curve, t ↦ plus (plus (times curve.from (u * u)) (times curve.bend (2.0 * u * t)))
+      (times curve.until (t * t))
+      where u = 1.0 - t
+
+between : Curve × F64 × F64 → Curve
+  curve, from, until ↦ curve {
+      from = start,
+      bend = curve.level ▷ (
+          True  ↦ middle start end;
+          False ↦ plus (plus (times curve.from (u * v)) (times curve.bend (u * until + v * from)))
+              (times curve.until (from * until))),
+      until = end}
+      where start = spot curve from,
+            end   = spot curve until,
+            u     = 1.0 - from,
+            v     = 1.0 - until
+
+lengths : Curve → List F64
+  curve ↦ map (range 0 (steps - 1)) (n ↦
+      minus (spot curve (float (n + 1) / float steps)) (spot curve (float n / float steps))
+      ▷ ((x, y) ↦ root (x * x + y * y)))
+
+gone : List F64 × F64 → F64
+  table, t ↦ fold table (0.0, t * float steps) ((sum, left), size ↦
+          (sum + size * maximum 0.0 (minimum left 1.0), left - 1.0))
+      ▷ ((sum, _) ↦ sum)
+
+reached : List F64 × F64 → Maybe F64
+  table, goal ↦ within table goal 0
+
+within : List F64 × F64 × ℤ → Maybe F64
+  [], _, _              ↦ None
+  size ∷ rest, goal, n  ↦ goal < size ▷ (
+      True  ↦ Some ((float n + goal / size) / float steps);
+      False ↦ within rest (goal - size) (n + 1))
+
+test ends from "SVG 2, 13.5.6 stroke-dasharray, by hand"
+  [4.0, 3.0]       ↦ [(0.0, 4.0), (7.0, 10.0)]
+  [2.0]            ↦ [(0.0, 2.0), (4.0, 6.0), (8.0, 10.0)]
+  [5.0, 1.0, 2.0]  ↦ [(0.0, 5.0), (6.0, 8.0)]
+  []               ↦ [(0.0, 10.0)]
+
+ends : List F64 → List (F64 × F64)
+  pattern ↦ map (dashed [Contour (0.0, 0.0) [level 0.0 6.0, level 6.0 10.0] False] pattern) (one ↦
+      (tenths (across one.start), tenths (fold one.curves 0.0 (_, curve ↦ across curve.until))))
+
+level : F64 × F64 → Curve
+  from, until ↦ Curve (from, 0.0) ((from + until) * 0.5, 0.0) (until, 0.0) True
+
+across : Point → F64
+  (x, _) ↦ x
+
+tenths : F64 → F64
+  size ↦ floor (size * 10.0 + 0.5) / 10.0

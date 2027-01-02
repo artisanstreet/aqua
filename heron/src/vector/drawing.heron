@@ -8,11 +8,12 @@ use scene (Node)
 use vector/brush (Brush, brush_lanes, brush_name, tinted_brush)
 use vector/path (Command, Curve, Fineness, contours, times, welded)
 use vector/store (Store, kept)
+use vector/dashes (dashed)
 use vector/stroke (Pen, stroked)
 use std/data/list (flat_map, numbered)
 use std/number/float (maximum, minimum)
 
-Inking  = Filled Bool ⊎ Drawn Pen
+Inking  = Filled Bool ⊎ Drawn Pen ⊎ Dashed Pen (List F64)
 Shape   = Shape {commands : List Command, ink : Inking, brush : Brush, placing : Placing}
 Drawing = Drawing {
     name : Text,
@@ -54,14 +55,16 @@ shrink : Curve × Placing × F64 → Curve
 outline : Figure → List Curve × Bool × List (F64 × F64 × F64 × F64)
   figure ↦ shape.ink ▷ (
       Filled even_odd ↦ (shrunk (flat_map all (c ↦ c.curves)), even_odd, lanes);
-      Drawn pen       ↦
-          (shrunk (flat_map (stroked all pen (0.25 / figure.precision)) welded), False, lanes))
-      where shape  = figure.shape,
-            lanes  = brush_lanes shape.brush figure.unit,
-            shrunk = (curves ↦ map curves (c ↦ shrink c shape.placing (1.0 / figure.unit))),
-            all    = contours shape.commands (Fineness (figure.unit / 8192.0) (shape.ink ▷ (
+      Drawn pen       ↦ (stroke_of all pen, False, lanes);
+      Dashed pen gaps ↦ (stroke_of (dashed all gaps) pen, False, lanes))
+      where shape     = figure.shape,
+            lanes     = brush_lanes shape.brush figure.unit,
+            shrunk    = (curves ↦ map curves (c ↦ shrink c shape.placing (1.0 / figure.unit))),
+            stroke_of = (lines, pen ↦
+                shrunk (flat_map (stroked lines pen (0.25 / figure.precision)) welded)),
+            all       = contours shape.commands (Fineness (figure.unit / 8192.0) (shape.ink ▷ (
                 Filled _ ↦ 1.0 / 3.0;
-                Drawn _  ↦ 0.5)))
+                _        ↦ 0.5)))
 
 strokes_of : Figure × Store → List Node
   figure, store ↦ kept store figure.name ▷ (

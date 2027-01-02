@@ -50,11 +50,11 @@ format_of : Kind → Format
 shape_at : Textures × ℤ → Shape ✗ Unknown
   textures, slot ↦ find textures slot ▷ (Some found ↦ found; None ✗ Unknown slot)
 
-frame : Known × List Change × Plan → Known × List Step ✗ Unknown ⊎ OutsideBytes
-  known, changes, plan ↦ (Known done.textures done.effects, flatten (reverse done.steps))
+frame : Known × List Change × Kind × Plan → Known × List Step ✗ Unknown ⊎ OutsideBytes
+  known, changes, kind, plan ↦ (Known done.textures done.effects, flatten (reverse done.steps))
       where start   = Scene known.textures known.effects None [],
             changed = fold changes start applied,
-            ready   = fold plan.passing (made changed surface (Shape plan.width plan.height Bytes))
+            ready   = fold plan.passing (made changed surface (Shape plan.width plan.height kind))
                 (scene, (n, shape) ↦ made scene (slot_of (Passing n)) shape),
             cleared = onto ready surface (Some plan.clear),
             done    = passed_all cleared plan.tone plan.passes

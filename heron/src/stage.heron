@@ -1,4 +1,4 @@
-gives Stage, Staging, Kept ⊎, open_stage, close_stage, staged, seen_surface
+gives Stage, pixels, Staging, Kept ⊎, open_stage, close_stage, staged, seen_surface
 
 use colour (clear)
 use element (Element)
@@ -6,7 +6,7 @@ use geometry (rounded)
 use gpu as metal
 use gpu (Metal, Gpu, Step)
 use text/lettering (Atlas, blank, is_full, emptied, wanting, stocked)
-use plan (Change, exact)
+use plan (Change, Kind, exact)
 use planner (planned)
 use render (Known, Unknown, unused, opening, frame, surface)
 use screen (
@@ -35,9 +35,9 @@ close_stage : Stage → Task 𝟙 ✗ Text needs Staging
     ← close_typesetter hands
     ⇒ metal.close gpu
 
-staged : ∀ M. Stage × Kept × Element M × Touched × Room × List Step
+staged : ∀ M. Stage × Kept × Element M × Touched × Room × Kind × List Step
     → Task (Stage × Kept × Drawn M × Array Byte) ✗ Text needs Staging
-  Stage hands gpu, kept, element, touched, room, last ⇒
+  Stage hands gpu, kept, element, touched, room, kind, last ⇒
     tree              = grown element touched
     (hands, letters)  ← readied hands kept.letters (wordings tree)
     drawn             = arranged tree letters.shapes letters.library room
@@ -49,7 +49,7 @@ staged : ∀ M. Stage × Kept × Element M × Touched × Room × List Step
     (atlas, filling)  = stocked atlas (zip cuts masks)
     (store, tracing)  = outlined (all_shapes drawn) kept.stock.store []
     (known, steps)    =
-        framed kept.known (emptying ⧺ filling ⧺ tracing) drawn (Stock atlas store) room
+        framed kept.known (emptying ⧺ filling ⧺ tracing) drawn (Stock atlas store) room kind
     (gpu, seen)       ← metal.run gpu (steps ⧺ last)
     ! (Stage hands gpu, Kept letters (Stock atlas store) known, drawn, seen)
 
@@ -67,8 +67,8 @@ outlines : List (Text × Drawing × Shape) × Store × List Change → Store × 
       where (curves, even_odd) = outline drawing shape,
             (next, more)       = stored store name curves even_odd
 
-framed : ∀ M. Known × List Change × Drawn M × Stock × Room → Known × List Step ✗ Text
-  known, changes, drawn, stock, room ↦ frame known changes
+framed : ∀ M. Known × List Change × Drawn M × Stock × Room × Kind → Known × List Step ✗ Text
+  known, changes, drawn, stock, room, kind ↦ frame known changes kind
           (planned (pixels room.width room.scale) (pixels room.height room.scale) clear exact
               (painted drawn stock room.scale) None)
       ▷ (

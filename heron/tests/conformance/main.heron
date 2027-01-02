@@ -1,6 +1,7 @@
 use recorded (recorded, pictured)
 use planner (planned)
 use difference (Worst, compared, line_of)
+use plan (Kind)
 use render (Known, Unknown, unused, opening, frame, surface)
 use gpu as metal
 use gpu (Metal, Gpu, Step, open, run, close)
@@ -39,8 +40,9 @@ drawn : Text × Known × Array Byte × Maybe (Array Byte) → Known × List Step
       ✗ OutsideBytes ✗ (name ⧺ " does not fit its shaders"))
 
 framed : Known × Array Byte × Maybe (Array Byte) → Known × List Step ✗ Unknown ⊎ OutsideBytes
-  known, plan, None        ↦ frame known changes found   where (changes, found) = recorded plan
-  known, plan, Some scene  ↦
-      frame known changes (planned found.width found.height found.clear found.tone nodes repaint)
+  known, plan, None        ↦ frame known changes Bytes found
+      where (changes, found) = recorded plan
+  known, plan, Some scene  ↦ frame known changes Bytes
+      (planned found.width found.height found.clear found.tone nodes repaint)
       where (changes, found) = recorded plan,
             (repaint, nodes) = pictured scene

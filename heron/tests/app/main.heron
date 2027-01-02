@@ -1,17 +1,30 @@
-use todo (State, Todo, view)
-use screen (Touched, Room)
+use todo (State, Todo, Message, view, step, first)
+use mac/app (Running, run)
+use session (Program, Live, Input, begun, heard, refreshed)
+use screen (Touched, Room, still)
+use editing (Edit, Move, holding)
+use std/data/map (put, empty)
 use stage
+use plan (Kind)
 use text/typesetter (system_font)
 use std/number/float (read_float)
 
-main : List Text → Task 𝟙 ✗ Text needs Staging, read_bytes, write_bytes
+main : List Text → Task 𝟙 ✗ Text needs Running, read_bytes, write_bytes, print
   ["picture", scale, place] ⇒
     sources             ← system_font "system-ui" ["system-ui"]
     (stage, kept)       ← open_stage sources
-    (stage, _, _, seen) ← staged stage kept (view shown) (Touched None None (Some "/1/1/0"))
-        (Room 760.0 560.0 (read_float scale ▷ (✗ _ ↦ 1.0))) seen_surface
+    (stage, _, _, seen) ← staged stage kept (view shown)
+        (still {focus = Some "/1/1/0", edits = put empty "/1/1/0" (holding "")})
+        (Room 760.0 560.0 (read_float scale ▷ (✗ _ ↦ 1.0))) Bytes seen_surface
     ← close_stage stage
     ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
+  ["window"] ⇒
+    sources ← system_font "system-ui" ["system-ui"]
+    ⇒ run tasks sources
+  ["session", place] ⇒
+    sources       ← system_font "system-ui" ["system-ui"]
+    (stage, kept) ← open_stage sources
+    ⇒ played stage kept (begun tasks) script place
   _ ⇒ ✗ "expected a scale and where to put the picture"
 
 shown = State
@@ -20,3 +33,47 @@ shown = State
         Todo 11 "Make time for a walk" False,
         Todo 12 "Start with one small thing" True]
     "" 13
+
+tasks : Program State Message = Program "Aqua — Tasks" 760.0 560.0 first view step
+
+script : List Input = [
+    PointerMoved (300.0, 138.0) False,
+    PointerDown (300.0, 138.0) 1 False,
+    PointerUp (300.0, 138.0),
+    Rewritten "Buy oat" 0,
+    Rewritten " milk" 0,
+    Edited (Erased WordBack),
+    Rewritten "milk" 0,
+    Submitted,
+    Rewritten "Walk" 0,
+    PointerDown (676.0, 138.0) 1 False,
+    PointerUp (676.0, 138.0),
+    PointerDown (100.0, 192.0) 1 False,
+    PointerUp (100.0, 192.0),
+    PointerDown (300.0, 138.0) 1 False,
+    PointerUp (300.0, 138.0),
+    Rewritten "Read a book" 0,
+    Edited (Extended WordBack)]
+
+played : Stage × Kept × Live State × List Input × Text → Task 𝟙 ✗ Text
+    needs Staging, write_bytes, print
+  stage, kept, live, inputs, place ⇒
+    (stage, kept, drawn, seen) ←
+        staged stage kept (view live.state) live.touched live.room Bytes seen_surface
+    ← told live @ print
+    left                       = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
+    chosen                     = inputs ▷ (
+        input ∷ rest ↦
+            played stage kept (heard tasks left drawn input ▷ ((next, _) ↦ next)) rest place;
+        []           ↦ ended stage seen place)
+    ⇒ chosen
+
+ended : Stage × Array Byte × Text → Task 𝟙 ✗ Text needs Staging, write_bytes
+  stage, seen, place ⇒
+    ← close_stage stage
+    ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
+
+told : Live State → Text
+  live ↦ join (map live.state.todos (t ↦ (t.done ▷ (True ↦ "[x] "; False ↦ "[ ] ")) ⧺ t.title)) ", "
+      ⧺ " | " ⧺ live.state.draft ⧺ " | " ⧺ (live.touched.focus ▷ (Some name ↦ name; None ↦ "-"))
+      ⧺ "\n"

@@ -1,0 +1,81 @@
+gives Told ⊎, told
+
+use editing (Edit, Move)
+use happening as happening
+use happening (Happening)
+use screen (Room)
+use session (Input)
+
+Told = Input Input ⊎ Pasting ⊎ Leaving ⊎ Nothing
+
+told : Happening × Bool → Told
+  h, typing ↦ h.event ▷ (
+      happening.Sized width height scale   ↦ Input (Resized (Room width height scale));
+      happening.CloseAsked                 ↦ Leaving;
+      happening.QuitAsked                  ↦ Leaving;
+      happening.PointerMoved at _ held     ↦ Input (PointerMoved (at.x, at.y) (held mod 2 = 1));
+      happening.PointerLeft                ↦ Input PointerLeft;
+      happening.Pressed 0 True clicks at h ↦ Input (PointerDown (at.x, at.y) clicks h.shift);
+      happening.Pressed 0 False _ at _     ↦ Input (PointerUp (at.x, at.y));
+      happening.Scrolled at by _ _ _ _     ↦ Input (Wheeled (at.x, at.y) (by.x, by.y));
+      happening.Typed letters replaced     ↦ Input (Rewritten letters replaced);
+      happening.Marked letters _ _         ↦ Input (Edited (Marked letters));
+      happening.Command name               ↦ named name;
+      happening.Key code True _ h letters  ↦ keyed code h letters typing;
+      _ ↦ Nothing)
+
+named : Text → Told
+  "paste:"  ↦ Pasting
+  name      ↦ command_of name ▷ (Some input ↦ Input input; None ↦ Nothing)
+
+keyed : ℤ × happening.Held × Text × Bool → Told
+  _, h, letters, _  ↦ named (shortcut letters h.shift)   when h.command
+  _, _, _, True     ↦ Nothing
+  48, h, _, _       ↦ Input (Stepped h.shift)
+  36, _, _, _       ↦ Input Activated
+  49, _, _, _       ↦ Input Activated
+  _, _, _, _        ↦ Nothing
+
+shortcut : Text × Bool → Text
+  "a", _      ↦ "selectAll:"
+  "c", _      ↦ "copy:"
+  "x", _      ↦ "cut:"
+  "v", _      ↦ "paste:"
+  "z", False  ↦ "undo:"
+  "z", True   ↦ "redo:"
+  "Z", _      ↦ "redo:"
+  _, _        ↦ ""
+
+command_of : Text → Maybe Input
+  "moveLeft:"                                 ↦ Some (Edited (Moved Back))
+  "moveRight:"                                ↦ Some (Edited (Moved Onward))
+  "moveWordLeft:"                             ↦ Some (Edited (Moved WordBack))
+  "moveWordRight:"                            ↦ Some (Edited (Moved WordOnward))
+  "moveToBeginningOfLine:"                    ↦ Some (Edited (Moved ToStart))
+  "moveToLeftEndOfLine:"                      ↦ Some (Edited (Moved ToStart))
+  "moveToBeginningOfDocument:"                ↦ Some (Edited (Moved ToStart))
+  "moveUp:"  ↦ Some (Edited (Moved ToStart))
+  "moveToEndOfLine:"                          ↦ Some (Edited (Moved ToEnd))
+  "moveToRightEndOfLine:"                     ↦ Some (Edited (Moved ToEnd))
+  "moveToEndOfDocument:"                      ↦ Some (Edited (Moved ToEnd))
+  "moveDown:"                                 ↦ Some (Edited (Moved ToEnd))
+  "moveLeftAndModifySelection:"               ↦ Some (Edited (Extended Back))
+  "moveRightAndModifySelection:"              ↦ Some (Edited (Extended Onward))
+  "moveWordLeftAndModifySelection:"           ↦ Some (Edited (Extended WordBack))
+  "moveWordRightAndModifySelection:"          ↦ Some (Edited (Extended WordOnward))
+  "moveToBeginningOfLineAndModifySelection:"  ↦ Some (Edited (Extended ToStart))
+  "moveToLeftEndOfLineAndModifySelection:"    ↦ Some (Edited (Extended ToStart))
+  "moveUpAndModifySelection:"                 ↦ Some (Edited (Extended ToStart))
+  "moveToEndOfLineAndModifySelection:"        ↦ Some (Edited (Extended ToEnd))
+  "moveToRightEndOfLineAndModifySelection:"   ↦ Some (Edited (Extended ToEnd))
+  "moveDownAndModifySelection:"               ↦ Some (Edited (Extended ToEnd))
+  "deleteBackward:"                           ↦ Some (Edited (Erased Back))
+  "deleteForward:"                            ↦ Some (Edited (Erased Onward))
+  "deleteWordBackward:"                       ↦ Some (Edited (Erased WordBack))
+  "deleteWordForward:"                        ↦ Some (Edited (Erased WordOnward))
+  "deleteToBeginningOfLine:"                  ↦ Some (Edited (Erased ToStart))
+  "deleteToEndOfLine:"                        ↦ Some (Edited (Erased ToEnd))
+  "selectAll:"                                ↦ Some (Edited ChosenAll)
+  "undo:"  ↦ Some (Edited Undone)
+  "redo:"  ↦ Some (Edited Redone)
+  _  ↦ None

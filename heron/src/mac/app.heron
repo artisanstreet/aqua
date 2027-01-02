@@ -1,0 +1,117 @@
+gives Running, run
+
+use desk
+use editing (Edit, seen_caret)
+use element (Element)
+use geometry (Rect)
+use gpu as metal
+use gpu (Metal)
+use mac/listening (Told, told)
+use render (surface)
+use screen (Drawn, x_of)
+use session (Program, Live, Input, begun, heard, refreshed, types_in)
+use stage
+use plan (Kind)
+use text/typesetter (Source)
+use std/number/float (equal)
+
+ports Running = Staging, AppKit
+
+Hands    = Hands Desk Ear Stage
+Loop S M = Loop {live : Live S, kept : Kept, drawn : Drawn M, number : ℤ, near : Maybe Near}
+Turn S   = Turn {live : Live S, copies : Maybe Text, pastes : Bool, leaves : Bool}
+
+run : ∀ S M. Program S M × List Source → Task 𝟙 ✗ Text needs Running
+  program, sources ⇒
+    board                   ← open ()
+    ear                     ← listen ()
+    (stage, kept)           ← open_stage sources
+    board                   ← give board [
+        menus standard_menus,
+        window 0 (Opening program.title plain None None (program.width, program.height) 0.0),
+        show 0 True]
+    (board, found)          ← ask board [number 0]
+    n                       = found ▷ ([Numbered n] ↦ n; _ ↦ 0)
+    live                    = begun program
+    (stage, kept, drawn, _) ← staged stage kept (program.view live.state) live.touched live.room
+        Swapped [metal.present surface n]
+    ⇒ looped program (Hands board ear stage) (Loop live kept drawn n None)
+
+standard_menus : List Entry = [
+    Submenu "Aqua" [Standard "Quit" "terminate:" (Some (Shortcut "q" False False False True))],
+    Submenu "Edit" [
+        Standard "Undo" "undo:" (Some (Shortcut "z" False False False True)),
+        Standard "Redo" "redo:" (Some (Shortcut "z" True False False True)),
+        Line,
+        Standard "Cut" "cut:" (Some (Shortcut "x" False False False True)),
+        Standard "Copy" "copy:" (Some (Shortcut "c" False False False True)),
+        Standard "Paste" "paste:" (Some (Shortcut "v" False False False True)),
+        Standard "Select All" "selectAll:" (Some (Shortcut "a" False False False True))]]
+
+looped : ∀ S M. Program S M × Hands × Loop S M → Task 𝟙 ✗ Text needs Running
+  program, Hands board ear stage, l ⇒
+    (ear, events) ← hear ear 1000
+    turn          = fold events (Turn l.live None False False) (so_far, h ↦
+        turned program l.drawn so_far (told h (l.near ▷ (Some _ ↦ True; None ↦ False))))
+    chosen        = (turn.leaves, events) ▷ (
+        (True, _) ↦ finished (Hands board ear stage);
+        (_, [])   ↦ looped program (Hands board ear stage) l;
+        _         ↦ served program (Hands board ear stage) l turn)
+    ⇒ chosen
+
+turned : ∀ S M. Program S M × Drawn M × Turn S × Told → Turn S
+  program, drawn, turn, Input input  ↦
+      turn {live, copies = copies ▷ (None ↦ turn.copies; _ ↦ copies)}
+      where (live, copies) = heard program turn.live drawn input
+  _, _, turn, Pasting                ↦ turn {pastes = True}
+  _, _, turn, Leaving                ↦ turn {leaves = True}
+  _, _, turn, Nothing                ↦ turn
+
+served : ∀ S M. Program S M × Hands × Loop S M × Turn S → Task 𝟙 ✗ Text needs Running
+  program, Hands board ear stage, l, turn ⇒
+    (board, answers) ← ask board
+        ((turn.copies ▷ (Some text ↦ [copied text]; None ↦ []))
+            ⧺ (turn.pastes ▷ (True ↦ [pasted]; False ↦ [])))
+    live             = fold answers turn.live (so_far, answer ↦ answer ▷ (
+        Lettered (Some text) ↦
+            (heard program so_far l.drawn (Edited (Pasted text))) ▷ ((next, _) ↦ next);
+        _                    ↦ so_far))
+    ⇒ redrawn program (Hands board ear stage) (l {live}) 3
+
+redrawn : ∀ S M. Program S M × Hands × Loop S M × ℤ → Task 𝟙 ✗ Text needs Running
+  program, Hands board ear stage, l, tries ⇒
+    (stage, kept, drawn, _) ← staged stage l.kept (program.view l.live.state) l.live.touched
+        l.live.room Swapped [metal.present surface l.number]
+    board                   ← shown board 0 (pixels l.live.room.width l.live.room.scale)
+        (pixels l.live.room.height l.live.room.scale)
+    near                    = nearby l.live drawn
+    board                   ← give board (is_same near l.near ▷ (
+        True  ↦ [];
+        False ↦ [typing 0 near]))
+    next                    = l {kept, drawn, near}
+    chosen                  = (tries > 0, refreshed l.live drawn) ▷ (
+        (True, Some live) ↦ redrawn program (Hands board ear stage) (next {live}) (tries - 1);
+        _                 ↦ looped program (Hands board ear stage) next)
+    ⇒ chosen
+
+nearby : ∀ S M. Live S × Drawn M → Maybe Near
+  live, drawn ↦ types_in live drawn ▷ (
+      Some (d, e) ↦ Some
+          (Near "" 0 0 (x_of d (seen_caret e) / s, d.content.y / s, 1.5 / s, d.content.height / s)
+              False)
+          where s = live.room.scale;
+      None        ↦ None)
+
+finished : Hands → Task 𝟙 ✗ Text needs Running
+  Hands board ear stage ⇒
+    ← leave ear
+    ← close_stage stage
+    ⇒ close board
+
+is_same : Maybe Near × Maybe Near → Bool
+  None, None      ↦ True
+  Some a, Some b  ↦ near_by a.caret b.caret
+  _, _            ↦ False
+
+near_by : (F64 × F64 × F64 × F64) × (F64 × F64 × F64 × F64) → Bool
+  (a, b, c, d), (e, f, g, h) ↦ equal a e ∧ equal b f ∧ equal c g ∧ equal d h

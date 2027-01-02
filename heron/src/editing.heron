@@ -1,0 +1,139 @@
+gives Editing ⊎, Move ⊎, Edit ⊎, holding, shown, chosen, chosen_text, seen_caret, edited, target
+
+use std/data/list (take, drop_while, first)
+use std/number/integer (larger, smaller)
+use std/text/graphemes (graphemes)
+use std/text/text (characters, from_characters, is_space, is_letter, is_digit, replace)
+
+Editing = Editing {
+    text : Text,
+    anchor : ℤ,
+    caret : ℤ,
+    marked : Text,
+    past : List Moment,
+    future : List Moment,
+    typing : Bool}
+Moment  = Moment {text : Text, anchor : ℤ, caret : ℤ}
+Move    = Back ⊎ Onward ⊎ WordBack ⊎ WordOnward ⊎ ToStart ⊎ ToEnd ⊎ ToByte ℤ
+Edit    = Typed Text
+        ⊎ Pasted Text
+        ⊎ Marked Text
+        ⊎ Moved Move
+        ⊎ Extended Move
+        ⊎ Erased Move
+        ⊎ ChosenAll
+        ⊎ Undone
+        ⊎ Redone
+
+most_moments = 200
+
+holding : Text → Editing
+  text ↦ Editing text (size text) (size text) "" [] [] False
+
+size : Text → ℤ
+  text ↦ #(bytes text)
+
+split : Text × ℤ → Text × Text
+  text, at ↦ halves (characters text) at []
+
+halves : List Char × ℤ × List Char → Text × Text
+  c ∷ rest, left, passed  ↦ halves rest (left - size (text c)) (c ∷ passed)   when left > 0
+  rest, _, passed         ↦ (from_characters (reverse passed), from_characters rest)
+
+chosen : Editing → ℤ × ℤ
+  e ↦ (smaller e.anchor e.caret, larger e.anchor e.caret)
+
+chosen_text : Editing → Text
+  e ↦ inside
+      where (from, until) = chosen e,
+            (_, after)    = split e.text from,
+            (inside, _)   = split after (until - from)
+
+shown : Editing → Text
+  e ↦ before ⧺ e.marked ⧺ after   where (before, after) = split e.text e.caret
+
+seen_caret : Editing → ℤ
+  e ↦ e.caret + size e.marked
+
+edited : Editing × Edit → Editing
+  e, Typed text     ↦ put_in e text (e.typing ∧ e.anchor = e.caret) (is_unbroken text)
+  e, Pasted text    ↦ put_in e (replace text "\n" " ") False False
+  e, Marked marked  ↦ (e.anchor = e.caret ∨ marked = "" ▷ (
+      True  ↦ e;
+      False ↦ put_in e "" False False))
+      {marked, typing = False}
+  e, Moved Back     ↦ standing e (chosen e ▷ ((from, _) ↦ from))     when e.anchor ≠ e.caret
+  e, Moved Onward   ↦ standing e (chosen e ▷ ((_, until) ↦ until))   when e.anchor ≠ e.caret
+  e, Moved move     ↦ standing e (target e.text e.caret move)
+  e, Extended move  ↦ e {caret = target e.text e.caret move, marked = "", typing = False}
+  e, Erased move    ↦ e.anchor ≠ e.caret ▷ (
+      True  ↦ put_in e "" False False;
+      False ↦ rubbed e (target e.text e.caret move))
+  e, ChosenAll      ↦ e {anchor = 0, caret = size e.text, marked = "", typing = False}
+  e, Undone         ↦ e.past ▷ (
+      []          ↦ e;
+      last ∷ rest ↦ (recalled e last) {past = rest, future = moment e ∷ e.future})
+  e, Redone         ↦ e.future ▷ (
+      []          ↦ e;
+      next ∷ rest ↦ (recalled e next) {past = moment e ∷ e.past, future = rest})
+
+is_unbroken : Text → Bool
+  text ↦ keep (characters text) is_space ▷ ([] ↦ True; _ ↦ False)
+
+moment : Editing → Moment
+  e ↦ Moment e.text e.anchor e.caret
+
+recalled : Editing × Moment → Editing
+  e, m ↦ e {text = m.text, anchor = m.anchor, caret = m.caret, marked = "", typing = False}
+
+standing : Editing × ℤ → Editing
+  e, at ↦ e {anchor = at, caret = at, marked = "", typing = False}
+
+rubbed : Editing × ℤ → Editing
+  e, at  ↦ standing e at   when at = e.caret
+  e, at  ↦ (put_in (e {anchor = at}) "" False False) {past = take (moment e ∷ e.past) most_moments}
+
+put_in : Editing × Text × Bool × Bool → Editing
+  e, text, joins, typing ↦ text = "" ∧ from = until ▷ (
+      True  ↦ e {marked = "", typing = False};
+      False ↦ e {
+          text = before ⧺ text ⧺ after,
+          anchor = from + size text,
+          caret = from + size text,
+          marked = "",
+          past = joins ▷ (True ↦ e.past; False ↦ take (moment e ∷ e.past) most_moments),
+          future = [],
+          typing})
+      where (from, until) = chosen e,
+            (before, _)   = split e.text from,
+            (_, after)    = split e.text until
+
+target : Text × ℤ × Move → ℤ
+  text, at, move ↦ move ▷ (
+      Back        ↦ at - step (reverse (graphemes before));
+      Onward      ↦ at + step (graphemes after);
+      WordBack    ↦ at - word (reverse (characters before));
+      WordOnward  ↦ at + word (characters after);
+      ToStart     ↦ 0;
+      ToEnd       ↦ size text;
+      ToByte byte ↦ size (nearest_side text byte))
+      where (before, after) = split text at
+
+nearest_side : Text × ℤ → Text
+  text, byte ↦ before   where (before, _) = split text byte
+
+step : List Text → ℤ
+  sign ∷ _  ↦ size sign
+  []        ↦ 0
+
+word : List Char → ℤ
+  letters ↦ length letters - length (past_word (drop_while letters (c ↦ ¬ is_wordy c)))
+
+past_word : List Char → List Char
+  letters ↦ drop_while letters is_wordy
+
+length : List Char → ℤ
+  letters ↦ size (from_characters letters)
+
+is_wordy : Char → Bool
+  c ↦ is_letter c ∨ is_digit c ∨ c = '_'

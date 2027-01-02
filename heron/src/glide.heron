@@ -1,0 +1,51 @@
+gives Glide ⊎, pushed, moved_on, notch
+
+use std/number/elementary (exp)
+use std/number/float (magnitude, show_float)
+
+Glide = Glide {at : F64 × F64, left : F64 × F64, speed : F64 × F64, since : Maybe F64}
+
+notch = 77.7
+
+stiffness = 25.13274122871834
+
+pushed : Maybe Glide × (F64 × F64) × (F64 × F64) → Glide
+  before, at, (across, down) ↦ before ▷ (
+      Some (Glide _ (x, y) speed since) ↦
+          Glide at (x + across * notch, y + down * notch) speed since;
+      None                              ↦ Glide at (across * notch, down * notch) (0.0, 0.0) None)
+
+moved_on : Glide × F64 → (F64 × F64) × Maybe Glide
+  Glide at left speed None, now            ↦ ((0.0, 0.0), Some (Glide at left speed (Some now)))
+  Glide at (x, y) (v, w) (Some then), now  ↦
+      (sprung x v dt, sprung y w dt) ▷ (((next_x, next_v), (next_y, next_w)) ↦
+          is_done next_x next_y ▷ (
+              True  ↦ ((x, y), None);
+              False ↦ (
+                  (x - next_x, y - next_y),
+                  Some (Glide at (next_x, next_y) (next_v, next_w) (Some now)))))
+      where dt = now - then
+
+is_done : F64 × F64 → Bool
+  x, y ↦ magnitude x < 0.5 ∧ magnitude y < 0.5
+
+sprung : F64 × F64 × F64 → F64 × F64
+  left, speed, dt ↦ ((left + pull * dt) * fade, (speed - stiffness * pull * dt) * fade)
+      where pull = speed + stiffness * left,
+            fade = exp (0.0 - stiffness * dt)
+
+after : ℤ → Text × Bool
+  frames ↦ ridden (pushed None (0.0, 0.0) (0.0, 1.0)) frames 0.0
+
+ridden : Glide × ℤ × F64 → Text × Bool
+  trust finishes
+  glide, frames, gone  ↦ frames < 0 ▷ (
+      True  ↦ (show_float (truncate gone), False);
+      False ↦ moved_on glide (100.0 - float frames / 60.0) ▷ (
+          ((_, by), Some next) ↦ ridden next (frames - 1) (gone + by);
+          ((_, by), None)      ↦ (show_float (truncate (gone + by)), True)))
+
+test after from "aqua-runtime src/glide.rs"
+  0   ↦ ("0.0", False)
+  6   ↦ ("55.0", False)
+  60  ↦ ("77.0", True)

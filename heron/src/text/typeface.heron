@@ -1,0 +1,174 @@
+gives Typeface ⊎, typeface, glyph_of, has_axis, tracking
+
+use std/data/list (any, find_first, flat_map, range)
+use std/text/text (from_characters)
+
+Source   = (Array Byte)
+Letters  = Segments {at : ℤ, count : ℤ} ⊎ Groups {at : ℤ, count : ℤ} ⊎ Nothing
+Typeface = Typeface {
+    file : Array Byte,
+    index : ℤ,
+    families : List Text,
+    name : Text,
+    weight : ℤ,
+    leaning : Bool,
+    em : F64,
+    axes : List Text,
+    letters : Letters,
+    tracks : List (F64 × F64)}
+Table    = Table {tag : Text, at : ℤ}
+
+typeface : Source × ℤ → Maybe Typeface
+  file, index ↦ tables file (directory file index) ▷ (
+      []  ↦ None;
+      all ↦ Some
+          (Typeface file index (names file (table all "name") [16, 1])
+              (names file (table all "name") [6] ▷ (found ∷ _ ↦ found; [] ↦ ""))
+              (table all "OS/2" ▷ (Some at ↦ half file (at + 4); None ↦ 400))
+              (table all "OS/2" ▷ (Some at ↦ half file (at + 62) mod 2 = 1; None ↦ False))
+              (table all "head" ▷ (
+                  Some at ↦ float (larger_than_zero (half file (at + 18)));
+                  None    ↦ 1000.0))
+              (table all "fvar" ▷ (Some at ↦ axes_of file at; None ↦ []))
+              (table all "cmap" ▷ (Some at ↦ letters_of file at; None ↦ Nothing))
+              (table all "trak" ▷ (Some at ↦ tracks_of file at; None ↦ []))))
+
+larger_than_zero : ℤ → ℤ
+  n  ↦ n   when n > 0
+  _  ↦ 1
+
+octet : Source × ℤ → ℤ
+  s, at  ↦ item_at s at   when at ≥ 0 ∧ at < #s
+  _, _   ↦ 0
+
+half : Source × ℤ → ℤ
+  s, at ↦ octet s at * 256 + octet s (at + 1)
+
+whole : Source × ℤ → ℤ
+  s, at ↦ half s at * 65536 + half s (at + 2)
+
+signed_half : Source × ℤ → ℤ
+  s, at ↦ half s at ▷ (n ↦ n - 65536 when n ≥ 32768; n ↦ n)
+
+fixed : Source × ℤ → F64
+  s, at ↦ float (whole s at ▷ (n ↦ n - 2^32 when n ≥ 2^31; n ↦ n)) / 65536.0
+
+tag_at : Source × ℤ → Text
+  s, at ↦ from_characters (map (range 0 3) (i ↦ character (octet s (at + i))))
+
+character : ℤ → Char
+  n  ↦ scalar n   when n ∈ 0‥0xd7ff ∪ 0xe000‥0x10ffff
+  _  ↦ '�'
+
+directory : Source × ℤ → Maybe ℤ
+  s, index ↦ tag_at s 0 ▷ (
+      "ttcf" ↦ Some (whole s (12 + 4 * index)) when index < whole s 8;
+      "ttcf" ↦ None;
+      _      ↦ Some 0 when index = 0;
+      _      ↦ None)
+
+tables : Source × Maybe ℤ → List Table
+  _, None     ↦ []
+  s, Some at  ↦ map (range 0 (half s (at + 4) - 1)) (i ↦
+      Table (tag_at s (at + 12 + 16 * i)) (whole s (at + 20 + 16 * i)))
+
+table : List Table × Text → Maybe ℤ
+  all, tag ↦ find_first all (t ↦ t.tag = tag) ▷ (Some t ↦ Some t.at; None ↦ None)
+
+names : Source × Maybe ℤ × List ℤ → List Text
+  _, None, _          ↦ []
+  s, Some at, wanted  ↦ flat_map wanted (kind ↦
+      flat_map (range 0 (half s (at + 2) - 1)) (i ↦ name_at s at (at + 6 + 12 * i) kind))
+
+name_at : Source × ℤ × ℤ × ℤ → List Text
+  s, table, at, kind  ↦ [from_characters
+      (map (range 0 (half s (at + 8) / 2 - 1)) (i ↦ character (half s (start + 2 * i))))]
+      when half s (at + 6) = kind ∧ (half s at = 3 ∨ half s at = 0)
+      where start = table + half s (table + 4) + half s (at + 10)
+  _, _, _, _          ↦ []
+
+axes_of : Source × ℤ → List Text
+  s, at ↦ map (range 0 (half s (at + 8) - 1)) (i ↦
+      tag_at s (at + half s (at + 4) + i * half s (at + 10)))
+
+has_axis : Typeface × Text → Bool
+  face, tag ↦ any face.axes (found ↦ found = tag)
+
+letters_of : Source × ℤ → Letters
+  s, at ↦ best
+      (flat_map (range 0 (half s (at + 2) - 1)) (i ↦
+          letters_at s (half s (at + 4 + 8 * i)) (at + whole s (at + 8 + 8 * i))))
+      Nothing
+
+letters_at : Source × ℤ × ℤ → List Letters
+  _, 1, _   ↦ []
+  s, _, at  ↦ half s at ▷ (
+      4  ↦ [Segments at (half s (at + 6) / 2)];
+      12 ↦ [Groups (at + 16) (whole s (at + 12))];
+      _  ↦ [])
+
+best : List Letters × Letters → Letters
+  [], chosen              ↦ chosen
+  Groups at count ∷ _, _  ↦ Groups at count
+  found ∷ rest, _         ↦ best rest found
+
+glyph_of : Typeface × Char → ℤ
+  face, letter ↦ face.letters ▷ (
+      Nothing           ↦ 0;
+      Groups at count   ↦
+          group_glyph s at sign (first_ending 0 count (i ↦ whole s (at + 12 * i + 4) ≥ sign));
+      Segments at count ↦
+          segment_glyph s at count sign (first_ending 0 count (i ↦ half s (at + 14 + 2 * i) ≥ sign))
+          when sign < 65536;
+      _                 ↦ 0)
+      where s    = face.file,
+            sign = code letter
+
+first_ending : ℤ × ℤ × (ℤ → Bool) → ℤ
+  shrinks low, high, _ ↦ high - low
+  low, high, _      ↦ low   when low ≥ high
+  low, high, holds  ↦ holds middle ▷ (
+      True  ↦ first_ending low middle holds;
+      False ↦ first_ending (middle + 1) high holds)
+      where middle = (low + high) / 2
+
+group_glyph : Source × ℤ × ℤ × ℤ → ℤ
+  s, at, code, i ↦ code ≥ start ∧ code ≤ whole s (place + 4) ▷ (
+      True  ↦ whole s (place + 8) + code - start;
+      False ↦ 0)
+      where place = at + 12 * i,
+            start = whole s place
+
+segment_glyph : Source × ℤ × ℤ × ℤ × ℤ → ℤ
+  _, _, count, _, i      ↦ 0   when i ≥ count
+  s, at, count, code, i  ↦ code ≥ start ▷ (
+      False ↦ 0;
+      True  ↦ offset ▷ (
+          0 ↦ (code + delta) mod 65536;
+          _ ↦ half s (ranges + offset + 2 * (code - start)) ▷ (0 ↦ 0; n ↦ (n + delta) mod 65536)))
+      where start  = half s (at + 16 + 2 * count + 2 * i),
+            delta  = half s (at + 16 + 4 * count + 2 * i),
+            ranges = at + 16 + 6 * count + 2 * i,
+            offset = half s ranges
+
+tracks_of : Source × ℤ → List (F64 × F64)
+  s, at ↦ half s (at + 6) ▷ (
+      0    ↦ [];
+      data ↦ find_first (range 0 (half s (at + data) - 1)) (i ↦ whole s (at + data + 8 + 8 * i) = 0)
+          ▷ (
+              None   ↦ [];
+              Some i ↦ map (range 0 (half s (at + data + 2) - 1)) (n ↦ (
+                  fixed s (at + whole s (at + data + 4) + 4 * n),
+                  float (signed_half s (at + half s (at + data + 14 + 8 * i) + 2 * n))))))
+
+tracking : Typeface × F64 → F64
+  face, points ↦ between face.tracks points None / face.em
+
+between : List (F64 × F64) × F64 × Maybe (F64 × F64) → F64
+  [], _, None                      ↦ 0.0
+  [], _, Some (_, value)           ↦ value
+  (size, value) ∷ _, points, None  ↦ value   when points ≤ size
+  (size, value) ∷ _, points, Some (low, before)  ↦
+      before + (value - before) * (points - low) / (size - low)
+      when points ≤ size
+  entry ∷ rest, points, _          ↦ between rest points (Some entry)

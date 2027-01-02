@@ -1,0 +1,156 @@
+gives Known ⊎, Library, Style ⊎, style, Entry ⊎, Part ⊎, entry, primary, parted, axes, entry_name,
+    fit_size
+
+use text/typeface
+use std/data/list (any, every, find_first, flat_map, sorted_by)
+use std/text/graphemes (graphemes)
+use std/text/text (characters)
+use std/text/unicode (script_code)
+
+Known   = Known {called : List Text, face : Typeface}
+Library = (List Known)
+Style   = Style {
+    families : List Text,
+    size : F64,
+    line : F64,
+    weight : ℤ,
+    leaning : Bool,
+    spacing : F64,
+    features : List Text}
+Entry   = Entry {face : ℤ, weight : ℤ, leaning : Bool, points : Maybe F64}
+Part    = Part {entry : Entry, script : Text, text : Text, fallback : Bool}
+Found   = Found {number : ℤ, face : Typeface}
+
+style : Style = Style ["system-ui"] 14.0 16.8 400 False 0.0 []
+
+numbered : Library × ℤ → List Found
+  [], _                   ↦ []
+  Known _ face ∷ rest, n  ↦ Found n face ∷ numbered rest (n + 1)
+
+named : Library × ℤ × Text → List Found
+  [], _, _                           ↦ []
+  Known called face ∷ rest, n, name  ↦ any (called ⧺ face.families) (found ↦ found = name) ▷ (
+      True  ↦ Found n face ∷ named rest (n + 1) name;
+      False ↦ named rest (n + 1) name)
+
+nearest_face : List Found × Style → Maybe Found
+  found, wanted ↦ sorted_by found (a, b ↦ distance a.face wanted ≤ distance b.face wanted) ▷ (
+      first ∷ _ ↦ Some first;
+      []        ↦ None)
+
+distance : Typeface × Style → ℤ
+  face, wanted ↦ leaned + weight_distance face.weight wanted.weight
+      where leaned = face.leaning = wanted.leaning ▷ (True ↦ 0; False ↦ 10000)
+
+weight_distance : ℤ × ℤ → ℤ
+  have, want  ↦ 0                    when have = want
+  have, want  ↦ want - have          when want < 400 ∧ have < want
+  have, want  ↦ 1000 + have - want   when want < 400
+  have, want  ↦ have - want          when want > 500 ∧ have > want
+  have, want  ↦ 1000 + want - have   when want > 500
+  have, want  ↦ have - want          when have > want ∧ have ≤ 500
+  have, want  ↦ 1000 + want - have   when have < want
+  have, want  ↦ 2000 + have - want
+
+chosen : Library × Style × List Text → Maybe Found
+  _, _, []                      ↦ None
+  library, wanted, name ∷ rest  ↦ nearest_face (named library 0 name) wanted ▷ (
+      Some found ↦ Some found;
+      None       ↦ chosen library wanted rest)
+
+lead : Library × Style → Maybe Found
+  library, wanted ↦ chosen library wanted wanted.families ▷ (
+      Some found ↦ Some found;
+      None       ↦ nearest_face (numbered library 0) wanted)
+
+entry : Found × Style → Entry
+  Found n face, wanted ↦ Entry n wanted.weight (wanted.leaning ∧ ¬ face.leaning)
+      (has_axis face "opsz" ∨ sized face.tracks ▷ (
+          True  ↦ Some (quarters wanted.size);
+          False ↦ None))
+
+sized : ∀ A. List A → Bool
+  []  ↦ False
+  _   ↦ True
+
+quarters : F64 → F64
+  size ↦ floor (size * 4.0 + 0.5) / 4.0
+
+primary : Library × Style → Maybe Entry
+  library, wanted ↦ lead library wanted ▷ (Some found ↦ Some (entry found wanted); None ↦ None)
+
+axes : Typeface × Entry → List (Text × F64)
+  face, e ↦ flat_map [("wght", Some (float e.weight)), ("wdth", Some 100.0), ("opsz", e.points)]
+      ((tag, value) ↦ value ▷ (Some n ↦ [(tag, n)] when has_axis face tag; _ ↦ []))
+
+entry_name : Entry → Text
+  e ↦ join
+      [
+          decimal e.face,
+          decimal e.weight,
+          (e.leaning ▷ (True ↦ "i"; False ↦ "n")),
+          (e.points ▷ (Some n ↦ decimal (fit_size n); None ↦ "-"))]
+      "/"
+
+fit_size : F64 → ℤ
+  size ↦ whole_part (floor (size * 64.0 + 0.5)) ▷ (Some n ↦ n; None ↦ 64)
+
+parted : Library × Style × Text → List Part
+  library, wanted, text ↦ lead library wanted ▷ (
+      None       ↦ [];
+      Some first ↦ is_plain text ▷ (
+          True  ↦ [Part (entry first wanted) (plain_script text) text False];
+          False ↦ gathered (map (graphemes text) (sign ↦ fitted library first wanted sign)) []))
+
+is_plain : Text → Bool
+  text ↦ every (characters text) (letter ↦ code letter < 128)
+
+plain_script : Text → Text
+  text ↦ any (characters text) (letter ↦ script_code letter = "Latn") ▷ (True ↦ "Latn"; False ↦ "")
+
+fitted : Library × Found × Style × Text → Part
+  library, first, wanted, sign ↦ covers first.face letters ▷ (
+      True  ↦ Part (entry first wanted) (real_script letters) sign False;
+      False ↦ find_first (others library wanted) (found ↦ covers found.face letters) ▷ (
+          Some found ↦ Part (entry found wanted) (real_script letters) sign True;
+          None       ↦ Part (entry first wanted) (real_script letters) sign False))
+      where letters = characters sign
+
+others : Library × Style → List Found
+  library, wanted ↦ flat_map wanted.families (name ↦ nearest_face (named library 0 name) wanted ▷ (
+          Some found ↦ [found];
+          None       ↦ [])) ⧺ numbered library 0
+
+covers : Typeface × List Char → Bool
+  face, letters ↦ every letters (letter ↦ is_silent letter ∨ glyph_of face letter ≠ 0)
+
+is_silent : Char → Bool
+  letter ↦ code letter ▷ (n ↦
+      n < 32
+          ∨ n = 0xad
+          ∨ n ≥ 0x200b ∧ n ≤ 0x200f
+          ∨ n ≥ 0x202a ∧ n ≤ 0x202e
+          ∨ n ≥ 0x2060 ∧ n ≤ 0x206f
+          ∨ n ≥ 0xfe00 ∧ n ≤ 0xfe0f
+          ∨ n = 0xfeff
+          ∨ n ≥ 0xe0100 ∧ n ≤ 0xe01ef)
+
+real_script : List Char → Text
+  []             ↦ ""
+  letter ∷ rest  ↦ script_code letter ▷ (
+      "Zyyy" ↦ real_script rest;
+      "Zinh" ↦ real_script rest;
+      "Zzzz" ↦ real_script rest;
+      found  ↦ found)
+
+gathered : List Part × List Part → List Part
+  [], made                  ↦ reverse made
+  next ∷ rest, []           ↦ gathered rest [next]
+  next ∷ rest, last ∷ made  ↦ entry_name next.entry = entry_name last.entry
+          ∧ (next.script = "" ∨ last.script = "" ∨ next.script = last.script)
+      ▷ (
+          True  ↦ gathered rest
+              (last {
+                      text = last.text ⧺ next.text,
+                      script = last.script ▷ ("" ↦ next.script; kept ↦ kept)} ∷ made);
+          False ↦ gathered rest (next ∷ last ∷ made))

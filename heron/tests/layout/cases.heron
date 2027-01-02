@@ -1,0 +1,117 @@
+gives Case ⊎, cases
+
+use layout (Length, Flow, Align, Sides, Frame, Leaf, Wrapped, Block, Extent, frame, even)
+use flex (Pack)
+use device (in_device)
+use std/number/float (minimum)
+use std/number/integer (larger)
+use std/data/words (OutsideBytes, load32)
+
+Source = (Array Byte)
+Words  = Words {unit : F64, count : ℤ, line : F64}
+Case   = Case {scale : F64, room : Extent, block : Block (List F64)}
+
+cases : Source → List Case ✗ OutsideBytes
+  s ↦ each s 0 []
+
+each : Source × ℤ × List Case → List Case ✗ OutsideBytes
+  shrinks s, at, _ ↦ #s - at
+  s, at, found  ↦ reverse found   when at ≥ #s
+  s, at, found  ↦ grown s (at + 12) (real s at) ▷ (
+      (block, next) ↦ each s next (Case (real s at) room block ∷ found) when next > at;
+      _             ✗ OutsideBytes)
+      where room = Extent (real s (at + 4)) (real s (at + 8))
+
+word : Source × ℤ → ℤ ✗ OutsideBytes
+  s, at ↦ residue (load32 s at)
+
+real : Source × ℤ → F64 ✗ OutsideBytes
+  s, at ↦ double (single_of_bits (load32 s at))
+
+length : Source × ℤ → Length ✗ OutsideBytes
+  s, at ↦ word s at ▷ (0 ↦ Pixels n; 1 ↦ Share n; _ ↦ Auto)   where n = real s (at + 4)
+
+sides : Source × ℤ → Sides ✗ OutsideBytes
+  s, at ↦ Sides (length s at) (length s (at + 8)) (length s (at + 16)) (length s (at + 24))
+
+align : ℤ → Align
+  0  ↦ Leading
+  1  ↦ Trailing
+  2  ↦ Centred
+  3  ↦ Stretched
+  _  ↦ Baseline
+
+pack : ℤ → Pack
+  0  ↦ AtStart
+  1  ↦ AtEnd
+  2  ↦ AtMiddle
+  3  ↦ Between
+  4  ↦ Around
+  _  ↦ Evenly
+
+grown : Source × ℤ × F64 → Block (List F64) × ℤ ✗ OutsideBytes
+  shrinks s, at, _ ↦ 2 * (#s - at)
+  s, at, _      ✗ OutsideBytes   when at + 228 > #s
+  s, at, scale  ↦ (Block shape leaf places children, next)
+      where own              = word s (at + 76),
+            gap              = length s (at + 84),
+            shape            = in_device
+                (frame {
+                    flow = word s at ▷ (0 ↦ Row; _ ↦ Column),
+                    wraps = word s (at + 4) = 1,
+                    width = length s (at + 8),
+                    height = length s (at + 16),
+                    least_width = length s (at + 24),
+                    least_height = length s (at + 32),
+                    most_width = length s (at + 40),
+                    most_height = length s (at + 48),
+                    basis = length s (at + 56),
+                    grow = real s (at + 64),
+                    shrink = real s (at + 68),
+                    align = align (word s (at + 72)),
+                    own_align = own ▷ (0 ↦ None; n ↦ Some (align (n - 1))),
+                    pack = pack (word s (at + 80)),
+                    gap = gap,
+                    line_gap = gap,
+                    padding = sides s (at + 92),
+                    border = even (real s (at + 124)),
+                    margin = sides s (at + 128),
+                    pinned = word s (at + 160) ▷ (0 ↦ None; _ ↦ Some (sides s (at + 164)))})
+                scale,
+            count            = word s (at + 200),
+            leaf             = count ▷ (
+                0 ↦ None;
+                n ↦ Some (written (Words (real s (at + 196)) n (real s (at + 204))) scale)),
+            places           =
+                [real s (at + 208), real s (at + 212), real s (at + 216), real s (at + 220)],
+            (children, next) = listed s (at + 228) scale (word s (at + 224))
+
+listed : Source × ℤ × F64 × ℤ → List (Block (List F64)) × ℤ ✗ OutsideBytes
+  shrinks s, at, _, _ ↦ 2 * (#s - at) + 1
+  _, at, _, 0          ↦ ([], at)
+  s, at, scale, count  ↦ grown s at scale ▷ (
+      (one, next) ↦ followed one (listed s next scale (count - 1)) when next > at ∧ next ≤ #s;
+      _           ✗ OutsideBytes)
+
+followed : ∀ A. A × (List A × ℤ) → List A × ℤ
+  one, (more, at) ↦ (one ∷ more, at)
+
+written : Words × F64 → Leaf
+  words, scale ↦ Leaf (sized words (Some 0.0) scale).width (sized words None scale).width (room ↦
+      sized words (Some (room / scale)) scale)
+
+sized : Words × Maybe F64 × F64 → Wrapped
+  words, room, scale ↦ Wrapped (up (float (smaller_of words.count fitting) * words.unit)) height
+      (Some (words.line * 0.75 * scale))
+      where up      = (n ↦ ceiling (n * scale)),
+            fitting = room ▷ (
+                None   ↦ words.count;
+                Some n ↦ larger 1 (whole_part (floor (n / words.unit + 0.001)) ▷ (
+                    Some k ↦ k;
+                    None   ↦ 1))),
+            lines   = (words.count + fitting - 1) / fitting,
+            height  = up (float lines * words.line)
+
+smaller_of : ℤ × ℤ → ℤ
+  a, b  ↦ a   when a < b
+  _, b  ↦ b

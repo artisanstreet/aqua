@@ -1,0 +1,158 @@
+gives Picked ⊎, picked_at, reaching, all_of, picked_text, lit, area_of, reads_text, is_pressable
+
+use editing (between, word_at)
+use element (Element, Content, Role, Run, Paint)
+use geometry (Rect, Point, right, bottom)
+use screen (Drawn, Part, byte_at, everyone, holds, is_field)
+use std/data/list (find_first, flat_map, last, numbered)
+use std/data/map (Map, empty, find, put)
+use std/number/float (maximum)
+use std/number/integer (larger, smaller)
+use std/text/text (replace)
+
+Picked = Picked {area : Text, from : Text × ℤ, until : Text × ℤ}
+Stop   = Stop {index : ℤ, byte : ℤ}
+
+area_of : ∀ M. List (Drawn M) → Maybe (Drawn M)
+  trail ↦ find_first trail selects
+
+selects : ∀ M. Drawn M → Bool
+  d ↦ d.part.element.selects ▷ (Some _ ↦ True; None ↦ False)
+
+readable : ∀ M. Drawn M → List (Drawn M)
+  d ↦ is_phrase d.part.element.content ▷ (
+      True  ↦ [d];
+      False ↦ flat_map
+          (keep d.children (child ↦ child.part.element.pressed ▷ (Some _ ↦ False; None ↦ True)))
+          readable)
+
+is_phrase : ∀ M. Content M → Bool
+  Phrase _  ↦ True
+  _         ↦ False
+
+reads_text : ∀ M. Drawn M × Maybe Text → Bool
+  drawn, over ↦ any_of (everyone drawn) (d ↦
+          over = Some d.part.name ∧ is_field d.part.element.content)
+      ∨ any_of (everyone drawn) (d ↦
+          selects d
+              ∧ holds over d.part.name
+              ∧ any_of (readable d) (phrase ↦ over = Some phrase.part.name))
+
+is_pressable : ∀ M. Drawn M × Maybe Text → Bool
+  drawn, over ↦ any_of (everyone drawn) (d ↦ d.part.element.role = Button ∧ holds over d.part.name)
+
+any_of : ∀ A. List A × (A → Bool) → Bool
+  all, is_right ↦ find_first all is_right ▷ (Some _ ↦ True; None ↦ False)
+
+text_of : ∀ M. Drawn M → Text
+  d ↦ d.part.element.content ▷ (Phrase runs ↦ join (map runs (run ↦ run.text)) ""; _ ↦ "")
+
+nearest : ∀ M. Drawn M × Point → Maybe (Text × ℤ)
+  area, at ↦ fold (readable area) None (best, d ↦ best ▷ (
+          None             ↦ Some (d, distance d.bounds at);
+          Some (_, before) ↦ distance d.bounds at < before ▷ (
+              True  ↦ Some (d, distance d.bounds at);
+              False ↦ best)))
+      ▷ (Some (d, _) ↦ Some (d.part.name, byte_at d at); None ↦ None)
+
+distance : Rect × Point → F64
+  place, (x, y) ↦ 10000.0 * past y place.y (bottom place) + past x place.x (right place)
+
+past : F64 × F64 × F64 → F64
+  at, low, high ↦ maximum 0.0 (maximum (low - at) (at - high))
+
+picked_at : ∀ M. Drawn M × Point × ℤ → Maybe Picked
+  area, at, clicks ↦ nearest area at ▷ (
+      None              ↦ None;
+      Some (name, byte) ↦ find_first (readable area) (d ↦ d.part.name = name) ▷ (
+          None   ↦ None;
+          Some d ↦ stretch (text_of d) byte clicks ▷ ((from, until) ↦
+              Some (Picked area.part.name (name, from) (name, until)))))
+
+stretch : Text × ℤ × ℤ → ℤ × ℤ
+  text, byte, 1  ↦ (byte, byte)
+  text, byte, 2  ↦ word_at text byte
+  text, _, _     ↦ (0, #(bytes text))
+
+reaching : ∀ M. Drawn M × Picked × Point → Picked
+  area, picked, at ↦ nearest area at ▷ (Some until ↦ picked {until}; None ↦ picked)
+
+all_of : ∀ M. Drawn M → Maybe Picked
+  area ↦ readable area ▷ (phrases ↦ (phrases, last phrases) ▷ (
+      (first ∷ _, Some end) ↦
+          Some (Picked area.part.name (first.part.name, 0) (end.part.name, #(bytes (text_of end))));
+      _                     ↦ None))
+
+chosen_parts : ∀ M. Drawn M × Picked → List (Drawn M × (ℤ × ℤ))
+  drawn, picked ↦ find_first (everyone drawn) (d ↦ d.part.name = picked.area) ▷ (
+      None      ↦ [];
+      Some area ↦ numbered (readable area) ▷ (all ↦
+          (stop_of all picked.from, stop_of all picked.until) ▷ (
+              (Some a, Some b) ↦ is_before a b ▷ (
+                  True  ↦ between_stops all a b;
+                  False ↦ between_stops all b a);
+              _                ↦ [])))
+
+stop_of : ∀ M. List (ℤ × Drawn M) × (Text × ℤ) → Maybe Stop
+  all, (name, byte) ↦ find_first all ((_, d) ↦ d.part.name = name) ▷ (
+      Some (index, _) ↦ Some (Stop index byte);
+      None            ↦ None)
+
+is_before : Stop × Stop → Bool
+  a, b ↦ a.index < b.index ∨ a.index = b.index ∧ a.byte ≤ b.byte
+
+between_stops : ∀ M. List (ℤ × Drawn M) × Stop × Stop → List (Drawn M × (ℤ × ℤ))
+  all, a, b ↦ map (keep all ((index, _) ↦ index ≥ a.index ∧ index ≤ b.index)) ((index, d) ↦ (
+      d,
+      (
+          (index = a.index ▷ (True ↦ a.byte; False ↦ 0)),
+          (index = b.index ▷ (True ↦ b.byte; False ↦ #(bytes (text_of d)) + 1)))))
+
+picked_text : ∀ M. Drawn M × Picked → Text
+  drawn, picked ↦ joined (chosen_parts drawn picked)
+
+joined : ∀ M. List (Drawn M × (ℤ × ℤ)) → Text
+  []                         ↦ ""
+  (d, (from, until)) ∷ rest  ↦ said_between d from until
+      ⧺ (rest ▷ ((next, _) ∷ _ ↦ gap d.bounds next.bounds; [] ↦ "")) ⧺ joined rest
+
+said_between : ∀ M. Drawn M × ℤ × ℤ → Text
+  d, from, until ↦ d.part.element.content ▷ (Phrase runs ↦ said_runs runs 0 from until; _ ↦ "")
+
+said_runs : List Run × ℤ × ℤ × ℤ → Text
+  [], _, _, _                  ↦ ""
+  run ∷ rest, at, from, until  ↦ said_run run at from until ⧺ said_runs rest end from until
+      where end = at + #(bytes run.text)
+
+said_run : Run × ℤ × ℤ × ℤ → Text
+  run, at, from, until  ↦ ""   when until ≤ at ∨ from ≥ at + #(bytes run.text)
+  run, at, from, until  ↦ run.lettering.inlay ▷ (
+      Some inlay ↦ inlay.copied;
+      None       ↦ unjoined
+          (between run.text (larger 0 (from - at)) (smaller (#(bytes run.text)) (until - at))))
+
+unjoined : Text → Text
+  text ↦ fold ["\u{200b}", "\u{2060}"] text (text, sign ↦ replace text sign "")
+
+gap : Rect × Rect → Text
+  a, b  ↦ b.x - right a < 1.5 ▷ (True ↦ ""; False ↦ " ")
+      when b.y < bottom a - 1.0 ∧ b.x ≥ right a - 1.5
+  a, b  ↦ b.y - bottom a > 9.0 ▷ (True ↦ "\n\n"; False ↦ "\n")
+
+lit : ∀ M. Drawn M × Maybe Picked → Drawn M
+  drawn, None         ↦ drawn
+  drawn, Some picked  ↦ colour_of drawn picked ▷ (
+      Some colour ↦ lit_by drawn
+          (fold (chosen_parts drawn picked) empty (all, (d, (from, until)) ↦
+              put all d.part.name (from, until, colour)));
+      None        ↦ drawn)
+
+colour_of : ∀ M. Drawn M × Picked → Maybe Paint
+  drawn, picked ↦ find_first (everyone drawn) (d ↦ d.part.name = picked.area) ▷ (
+      Some area ↦ area.part.element.selects;
+      None      ↦ None)
+
+lit_by : ∀ M. Drawn M × Map Text (ℤ × ℤ × Paint) → Drawn M
+  d, spans ↦ d {
+      part = d.part {lit = find spans d.part.name},
+      children = map d.children (child ↦ lit_by child spans)}

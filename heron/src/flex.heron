@@ -1,0 +1,140 @@
+gives Item ⊎, Pack ⊎, flexed, contribution, packed
+
+use std/number/float (maximum, minimum, infinity)
+use std/data/list (any)
+
+Item = Item {
+    base : F64,
+    inner : F64,
+    least : F64,
+    most : F64,
+    grow : F64,
+    shrink : F64,
+    margin : F64,
+    content : F64,
+    wanted : Maybe F64,
+    clips : Bool}
+Pack = AtStart ⊎ AtEnd ⊎ AtMiddle ⊎ Between ⊎ Around ⊎ Evenly
+Part = Part {item : Item, size : F64, settled : Bool, over : F64}
+
+contribution : Item × Bool → F64
+  i, downwards ↦ maximum least (minimum most wanted) + i.margin
+      where basis  = (downwards, i.wanted) ▷ ((False, Some n) ↦ maximum i.base n; _ ↦ i.base),
+            least  = i.shrink ≤ 0.0 ▷ (True ↦ maximum i.least basis; False ↦ i.least),
+            most   = i.grow ≤ 0.0 ▷ (True ↦ minimum i.most basis; False ↦ i.most),
+            wanted = i.wanted ▷ (
+                Some n ↦ maximum n i.base when downwards;
+                Some n ↦ n;
+                None   ↦ i.base when i.clips;
+                None   ↦ maximum i.content i.base when downwards;
+                None   ↦ i.content)
+
+clamped : Item × F64 → F64
+  i, n ↦ maximum 0.0 (maximum i.least (minimum n i.most))
+
+total : List Part × (Part → F64) → F64
+  parts, each ↦ fold parts 0.0 (sum, p ↦ sum + each p)
+
+flexed : List Item × F64 × F64 → List F64
+  [], _, _          ↦ []
+  items, room, gap  ↦ whole - used ▷ (
+      spare ↦ solved (map items (i ↦ start i True)) room spaces True (#items + 1) when spare > 0.0;
+      spare ↦ solved (map items (i ↦ start i False)) room spaces False (#items + 1)
+          when spare < 0.0;
+      _     ↦ map items (i ↦ clamped i i.base))
+      where whole  = room,
+            spaces = gap * float (#items - 1),
+            used   = spaces + fold items 0.0 (sum, i ↦ sum + clamped i i.base + i.margin)
+
+start : Item × Bool → Part
+  i, growing ↦ Part i size still 0.0
+      where size  = clamped i i.base,
+            still = (i.grow ≤ 0.0 ∧ i.shrink ≤ 0.0)
+                ∨ (growing ▷ (True ↦ i.base > size; False ↦ i.base < size))
+
+solved : List Part × F64 × F64 × Bool × ℤ → List F64
+  parts, room, spaces, growing, rounds ↦
+      freed parts room spaces growing (room - taken parts spaces) rounds
+
+taken : List Part × F64 → F64
+  parts, spaces ↦
+      spaces + total parts (p ↦ p.item.margin + (p.settled ▷ (True ↦ p.size; False ↦ p.item.base)))
+
+freed : List Part × F64 × F64 × Bool × F64 × ℤ → List F64
+  shrinks _, _, _, _, _, rounds ↦ rounds
+  parts, _, _, _, _, rounds                    ↦ map parts (p ↦ p.size)
+      when rounds ≤ 0 ∨ ¬ any parts (p ↦ ¬ p.settled)
+  parts, room, spaces, growing, first, rounds  ↦
+      freed (map tried (p ↦ settle p over)) room spaces growing first (rounds - 1)
+      where factor = total parts (p ↦ p.settled ▷ (
+                True  ↦ 0.0;
+                False ↦ growing ▷ (True ↦ p.item.grow; False ↦ p.item.shrink))),
+            left   = room - taken parts spaces,
+            free   = factor < 1.0 ▷ (
+                True  ↦ growing ▷ (
+                    True  ↦ minimum left (first * factor - spaces);
+                    False ↦ maximum left (first * factor - spaces));
+                False ↦ left),
+            weight = total parts (p ↦ p.settled ▷ (
+                True  ↦ 0.0;
+                False ↦ p.item.inner * p.item.shrink)),
+            tried  = map parts (p ↦ p.settled ▷ (
+                True  ↦ p;
+                False ↦ tested p (shared p free growing factor weight))),
+            over   = total tried (p ↦ p.settled ▷ (True ↦ 0.0; False ↦ p.over))
+
+shared : Part × F64 × Bool × F64 × F64 → F64
+  p, free, True, factor, _   ↦ p.item.base + free * (p.item.grow / factor)   when factor > 0.0
+  p, free, False, _, weight  ↦ p.item.base + free * (p.item.inner * p.item.shrink / weight)
+      when weight > 0.0
+  p, _, _, _, _              ↦ p.size
+
+tested : Part × F64 → Part
+  p, wanted ↦ clamped p.item wanted ▷ (size ↦ p {size = size, over = size - wanted})
+
+settle : Part × F64 → Part
+  p, over ↦ p.settled ▷ (
+      True  ↦ p;
+      False ↦ p {
+          settled = over > 0.0 ▷ (
+              True  ↦ p.over > 0.0;
+              False ↦ over < 0.0 ▷ (True ↦ p.over < 0.0; False ↦ True))})
+
+packed : Pack × List (Maybe F64 × F64 × Maybe F64) × F64 × F64 → List F64
+  pack, slots, room, gap ↦ walked slots lead between loose
+      where count           = #slots,
+            used            = fold slots 0.0 (sum, (before, size, after) ↦
+                    sum + or_zero before + size + or_zero after) + gap * float (count - 1),
+            spare           = room - used,
+            autos           =
+                fold slots 0 (n, (before, _, after) ↦ n + absent before + absent after),
+            loose           = autos > 0 ∧ spare > 0.0 ▷ (True ↦ spare / float autos; False ↦ 0.0),
+            settled         = autos > 0 ∧ spare > 0.0 ▷ (True ↦ AtStart; False ↦ pack),
+            (lead, between) = spread settled spare count gap
+
+or_zero : Maybe F64 → F64
+  Some n  ↦ n
+  None    ↦ 0.0
+
+absent : Maybe F64 → ℤ
+  Some _  ↦ 0
+  None    ↦ 1
+
+spread : Pack × F64 × ℤ × F64 → F64 × F64
+  AtStart, _, _, gap       ↦ (0.0, gap)
+  AtEnd, spare, _, gap     ↦ (spare, gap)
+  AtMiddle, spare, _, gap  ↦ (spare / 2.0, gap)
+  _, spare, _, gap         ↦ (0.0, gap)   when spare ≤ 0.0
+  Between, spare, n, gap   ↦ (0.0, n > 1 ▷ (True ↦ gap + spare / float (n - 1); False ↦ gap))
+  Around, spare, n, gap    ↦ (spare / float n / 2.0, gap + spare / float n)
+  Evenly, spare, n, gap    ↦ (spare / float (n + 1), gap + spare / float (n + 1))
+
+walked : List (Maybe F64 × F64 × Maybe F64) × F64 × F64 × F64 → List F64
+  [], _, _, _  ↦ []
+  (before, size, after) ∷ rest, at, gap, loose  ↦
+      at + first ∷ walked rest (at + first + size + filled after loose + gap) gap loose
+      where first = filled before loose
+
+filled : Maybe F64 × F64 → F64
+  Some n, _    ↦ n
+  None, loose  ↦ loose

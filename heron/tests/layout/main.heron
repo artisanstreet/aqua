@@ -1,0 +1,40 @@
+use cases (Case, cases)
+use layout (Placed, laid_out)
+use std/number/float (magnitude, maximum)
+use std/data/list (take, numbered, flat_map)
+use std/data/words (OutsideBytes)
+
+Problem = Problem {number : ℤ, path : Text, text : Text}
+
+main : List Text → Task 𝟙 ✗ Text needs print, read_bytes
+  [place] ⇒
+    content  ← place @ read_bytes ▷ (✗ _ ✗ ("no layouts at " ⧺ place))
+    problems = cases content ▷ (found ↦ wrong found; ✗ OutsideBytes ✗ "the layouts are incomplete")
+    ⇒ (decimal (#problems) ⧺ " wrong\n" ⧺ join (map (take problems 4000) line) "") @ print
+  _ ⇒ ✗ "expected the file of layouts"
+
+wrong : List Case → List Problem
+  found ↦ flat_map (numbered found) (n, one ↦ take (differing n "" (laid_out one.block one.room)) 1)
+
+line : Problem → Text
+  p ↦ decimal p.number ⧺ p.path ⧺ ": " ⧺ p.text ⧺ "\n"
+
+differing : ℤ × Text × Placed (List F64) → List Problem
+  n, path, p ↦
+      here ⧺ flat_map (numbered p.children) (i, child ↦ differing n (path ⧺ "/" ⧺ decimal i) child)
+      where got  = [p.x, p.y, p.width, p.height],
+            here = gap got p.item > 0.06 ▷ (
+                True  ↦ [Problem n path (numbers got ⧺ " for " ⧺ numbers p.item)];
+                False ↦ [])
+
+gap : List F64 × List F64 → F64
+  a ∷ rest, b ∷ more  ↦ maximum (magnitude (a - b)) (gap rest more)
+  _, _                ↦ 0.0
+
+numbers : List F64 → Text
+  values ↦ join (map values (x ↦ tenths x)) " "
+
+tenths : F64 → Text
+  x ↦ whole_part (nearest (x * 10.0)) ▷ (
+      Some n ↦ decimal (n / 10) ⧺ "." ⧺ decimal (n mod 10);
+      None   ↦ "?")

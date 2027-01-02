@@ -1,0 +1,57 @@
+gives Gallery, Hanging ⊎, bare, hung, hanging
+
+use photo (Photo)
+use plan (Name, Change, Shape, Kind)
+use std/data/list (flat_map)
+use std/data/map (Map, empty, entries, find, has, put)
+use std/data/set as sets
+
+Hanging = Hanging {name : Name, width : ℤ, height : ℤ}
+Gallery = Gallery {walls : Map Text Hanging, spare : List Name, next : ℤ}
+
+bare : ℤ → Gallery
+  next ↦ Gallery empty [] next
+
+hanging : Gallery × Text → Maybe Hanging
+  gallery, name ↦ find gallery.walls name
+
+hung : Gallery × List Photo → Gallery × List Change
+  gallery, photos ↦ fold photos cleared ((so_far, changes), photo ↦
+      has so_far.walls photo.name ∨ photo.width ≤ 0 ∨ photo.height ≤ 0 ▷ (
+          True  ↦ (so_far, changes);
+          False ↦ added so_far changes photo))
+      where wanted  = sets.set_from (map photos (photo ↦ photo.name)),
+            cleared = fold (entries gallery.walls) (gallery {walls = empty}, [])
+                ((so_far, changes), (name, wall) ↦ sets.has wanted name ▷ (
+                    True  ↦ (so_far {walls = put so_far.walls name wall}, changes);
+                    False ↦
+                        (so_far {spare = wall.name ∷ so_far.spare}, Release wall.name ∷ changes)))
+
+added : Gallery × List Change × Photo → Gallery × List Change
+  gallery, changes, photo ↦ (
+      next {walls = put next.walls photo.name (Hanging name photo.width photo.height)},
+      changes
+          ⧺ [
+              Make name (Shape photo.width photo.height Bytes),
+              Fill name 0 0 photo.width photo.height photo.bytes])
+      where (next, name) = named gallery
+
+named : Gallery → Gallery × Name
+  gallery ↦ gallery.spare ▷ (
+      name ∷ rest ↦ (gallery {spare = rest}, name);
+      []          ↦ (gallery {next = gallery.next + 1}, gallery.next mod 0x100000))
+
+test kept_walls from "a wall is used again after its picture leaves"
+  ["a", "b"]  ↦ [("a", 2), ("b", 3)]
+  ["b", "c"]  ↦ [("b", 3), ("c", 2)]
+  ["b"]       ↦ [("b", 3)]
+
+kept_walls : List Text → List (Text × ℤ)
+  names ↦ hung (hung (bare 2) (map ["a", "b"] small) ▷ ((g, _) ↦ g)) (map names small) ▷ ((g, _) ↦
+      map (entries g.walls) ((name, wall) ↦ (name, whole_name wall.name)))
+
+whole_name : Name → ℤ
+  name ↦ name
+
+small : Text → Photo
+  name ↦ Photo name 1 1 [0, 0, 0, 0]

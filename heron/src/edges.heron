@@ -1,0 +1,157 @@
+gives Stroke ⊎, Widths ⊎, painted, cast
+
+use geometry (
+    Rect, Radii, between, rounded, fitted, is_even, largest_radius, moved, right, bottom, both)
+use colour (Colour, clear)
+use geometry as geometry
+use plan (Box, Fill, Shadow, Cast)
+use scene (Node)
+use std/data/list (flat_map, range)
+use std/number/float (equal, maximum, minimum, magnitude)
+
+Widths = Widths {left : F64, top : F64, right : F64, bottom : F64}
+Stroke = Stroke {widths : Widths, colour : Colour, dashed : Bool}
+Piece  = Piece {clip : Maybe Rect, radius : F64}
+
+seam = 2.0
+
+painted : Rect × Radii × Maybe Fill × Maybe Stroke → List Node
+  bounds, radii, fill, stroke ↦ (shown_fill fill, shown_stroke stroke) ▷ (
+      (None, None)          ↦ [];
+      (Some inside, None)   ↦ boxes bounds radii inside 0.0 clear;
+      (inside, Some around) ↦ boxes bounds radii (inside ▷ (Some f ↦ f; None ↦ Even clear))
+          around.widths.top around.colour
+          when is_same around.widths ∧ ¬ around.dashed;
+      (inside, Some around) ↦ (inside ▷ (Some f ↦ boxes bounds radii f 0.0 clear; None ↦ []))
+          ⧺ flat_map
+              (around.dashed ▷ (
+                  True  ↦ dashed bounds radii widest;
+                  False ↦ strips bounds around.widths))
+              (strip ↦ [Clipped strip (boxes bounds radii (Even clear) widest around.colour)])
+          where widest = most around.widths)
+
+shown_fill : Maybe Fill → Maybe Fill
+  Some (Even colour)                ↦ alpha_of colour > 0.0 ▷ (
+      True  ↦ Some (Even colour);
+      False ↦ None)
+  Some (Gradient a b first second)  ↦ alpha_of first.colour > 0.0 ∨ alpha_of second.colour > 0.0 ▷ (
+      True  ↦ Some (Gradient a b first second);
+      False ↦ None)
+  None                              ↦ None
+
+shown_stroke : Maybe Stroke → Maybe Stroke
+  Some s  ↦ Some s   when alpha_of s.colour > 0.0 ∧ most s.widths > 0.0
+  _       ↦ None
+
+alpha_of : Colour → F64
+  Oklch _ _ _ alpha  ↦ alpha
+  Srgba _ _ _ alpha  ↦ alpha
+
+is_same : Widths → Bool
+  w ↦ equal w.top w.left ∧ equal w.top w.right ∧ equal w.top w.bottom
+
+most : Widths → F64
+  w ↦ maximum (maximum w.left w.right) (maximum w.top w.bottom)
+
+boxes : Rect × Radii × Fill × F64 × Colour → List Node
+  bounds, radii, fill, border, edge ↦ map (pieces bounds radii seam) (piece ↦
+      within piece.clip
+          (Panel (Box bounds piece.radius border fill edge None 1.0 geometry.identity)))
+
+within : Maybe Rect × Node → Node
+  Some clip, node  ↦ Clipped clip [node]
+  None, node       ↦ node
+
+pieces : Rect × Radii × F64 → List Piece
+  bounds, wanted, reach  ↦ [Piece None radii.top_left]   when is_even radii
+      where radii = fitted wanted bounds
+  bounds, wanted, reach  ↦ (flat, tall) ▷ (
+      (True, _)      ↦ [
+          Piece (Some (between left top far middle)) radii.top_left,
+          Piece (Some (between left middle far low)) radii.bottom_left];
+      (_, True)      ↦ [
+          Piece (Some (between left top centre low)) radii.top_left,
+          Piece (Some (between centre top far low)) radii.top_right];
+      (False, False) ↦ [
+          Piece (Some (between left top centre middle)) radii.top_left,
+          Piece (Some (between centre top far middle)) radii.top_right,
+          Piece (Some (between centre middle far low)) radii.bottom_right,
+          Piece (Some (between left middle centre low)) radii.bottom_left])
+      where radii  = fitted wanted bounds,
+            left   = bounds.x - reach,
+            top    = bounds.y - reach,
+            far    = right bounds + reach,
+            low    = bottom bounds + reach,
+            centre = rounded (bounds.x + bounds.width * 0.5),
+            middle = rounded (bounds.y + bounds.height * 0.5),
+            flat   =
+                equal radii.top_left radii.top_right ∧ equal radii.bottom_left radii.bottom_right,
+            tall   =
+                equal radii.top_left radii.bottom_left ∧ equal radii.top_right radii.bottom_right
+
+strips : Rect × Widths → List Rect
+  b, w ↦ keep
+      [
+          Rect b.x b.y b.width top,
+          Rect b.x (bottom b - low) b.width low,
+          Rect b.x (b.y + top) left inner,
+          Rect (right b - far) (b.y + top) far inner]
+      (strip ↦ strip.width > 0.0 ∧ strip.height > 0.0)
+      where top   = minimum w.top b.height,
+            low   = minimum w.bottom (maximum (b.height - top) 0.0),
+            inner = maximum (b.height - top - low) 0.0,
+            left  = minimum w.left b.width,
+            far   = minimum w.right b.width
+
+dashed : Rect × Radii × F64 → List Rect
+  b, wanted, width ↦ [
+          Rect b.x b.y tl tl,
+          Rect (right b - tr) b.y tr tr,
+          Rect (right b - br) (bottom b - br) br br,
+          Rect b.x (bottom b - bl) bl bl]
+      ⧺ map (dashes (b.x + tl) (right b - tr) width) ((at, size) ↦ Rect at b.y size width)
+      ⧺ map (dashes (b.x + bl) (right b - br) width) ((at, size) ↦
+          Rect at (bottom b - width) size width)
+      ⧺ map (dashes (b.y + tl) (bottom b - bl) width) ((at, size) ↦ Rect b.x at width size)
+      ⧺ map (dashes (b.y + tr) (bottom b - br) width) ((at, size) ↦
+          Rect (right b - width) at width size)
+      where r  = fitted wanted b,
+            tl = maximum r.top_left width,
+            tr = maximum r.top_right width,
+            br = maximum r.bottom_right width,
+            bl = maximum r.bottom_left width
+
+dashes : F64 × F64 × F64 → List (F64 × F64)
+  from, until, width  ↦ []   when until ≤ from ∨ width ≤ 0.0
+  from, until, width  ↦
+      map (range 0 (count - 1)) (n ↦ (from + float n * period + (period - dash) * 0.5, dash))
+      where length = until - from,
+            count  = whole_part (rounded (length / (3.0 * width))) ▷ (
+                Some n ↦ n < 1 ▷ (
+                    True  ↦ 1;
+                    False ↦ n > 256 ▷ (True ↦ 256; False ↦ n));
+                None   ↦ 1),
+            period = length / float count,
+            dash   = period * 2.0 / 3.0
+
+cast : Rect × Radii × Shadow → List Node
+  bounds, radii, s  ↦ []   when alpha_of s.colour ≤ 0.0
+  bounds, radii, s  ↦ s.cast ▷ (
+      Inset ↦ inset bounds radii s;
+      _     ↦ map (pieces bounds radii reach) (piece ↦
+          within piece.clip (Shade (s {bounds, radius = piece.radius, cast = Outside}))))
+      where (x, y) = s.offset,
+            reach  =
+                3.0 * s.sigma + maximum s.spread 0.0 + maximum (magnitude x) (magnitude y) + 2.0
+
+inset : Rect × Radii × Shadow → List Node
+  bounds, radii, s  ↦ boxes bounds radii (Even clear) s.spread s.colour
+      when equal s.sigma 0.0 ∧ equal x 0.0 ∧ equal y 0.0 ∧ s.spread ≥ 0.0
+      where (x, y) = s.offset
+  bounds, radii, s  ↦ [Rounded bounds (fitted radii bounds) (hollow ▷ (
+      True  ↦ [Panel (Box bounds 0.0 0.0 (Even s.colour) clear None 1.0 geometry.identity)];
+      False ↦ map (pieces (moved bounds x y) radii reach) (piece ↦
+          within piece.clip (Shade (s {bounds, radius = piece.radius, spread = -s.spread})))))]
+      where (x, y) = s.offset,
+            reach  = maximum (magnitude x) (magnitude y) + seam,
+            hollow = bounds.width - 2.0 * s.spread ≤ 0.0 ∨ bounds.height - 2.0 * s.spread ≤ 0.0

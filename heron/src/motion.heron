@@ -1,0 +1,45 @@
+gives Curve ⊎, smooth_out, ease_out, ease_in_out, eased, along
+
+Curve = Curve {first : F64 × F64, second : F64 × F64}
+
+smooth_out = Curve (0.22, 1.0) (0.36, 1.0)
+
+ease_out = Curve (0.0, 0.0) (0.58, 1.0)
+
+ease_in_out = Curve (0.42, 0.0) (0.58, 1.0)
+
+halvings = 20
+
+eased : Curve × F64 → F64
+  _, progress      ↦ 0.0   when progress ≤ 0.0
+  _, progress      ↦ 1.0   when progress ≥ 1.0
+  curve, progress  ↦ axis (searched curve progress 0.0 1.0 halvings) y1 y2
+      where (_, y1) = curve.first,
+            (_, y2) = curve.second
+
+searched : Curve × F64 × F64 × F64 × ℤ → F64
+  shrinks _, _, _, _, left ↦ left
+  _, _, low, high, left        ↦ (low + high) / 2.0   when left ≤ 0
+  curve, aim, low, high, left  ↦ axis middle x1 x2 < aim ▷ (
+      True  ↦ searched curve aim middle high (left - 1);
+      False ↦ searched curve aim low middle (left - 1))
+      where middle  = (low + high) / 2.0,
+            (x1, _) = curve.first,
+            (x2, _) = curve.second
+
+axis : F64 × F64 × F64 → F64
+  t, first, second ↦ 3.0 * back * back * t * first + 3.0 * back * t * t * second + t * t * t
+      where back = 1.0 - t
+
+along : F64 × F64 × F64 → F64
+  from, until, progress ↦ from + (until - from) * progress
+
+test thousandths from "the cubic Bézier formula of CSS Easing Functions, solved apart in Python"
+  0.5   ↦ (500, 961)
+  0.25  ↦ (129, 765)
+  0.0   ↦ (0, 0)
+  1.0   ↦ (1000, 1000)
+
+thousandths : F64 → ℤ × ℤ
+  at ↦ (rounded (eased ease_in_out at), rounded (eased smooth_out at))
+      where rounded = (n ↦ whole_part (floor (n * 1000.0 + 0.5)) ▷ (Some whole ↦ whole; None ↦ 0))

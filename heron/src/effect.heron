@@ -1,0 +1,29 @@
+gives Effect ⊎, Pattern ⊎, setting
+
+use shader (Shader)
+use shaders (Setting, One)
+use std/data/array (array_of)
+
+Effect  = Effect {number : 0‥0xffff, shader : (Shader 𝟙 Setting One)}
+Pattern = Pattern {number : 0‥0xffff, shader : (Shader 𝟙 Setting 𝟙)}
+
+setting : F32^2 × List F64 → Setting
+  viewport, values ↦ Setting (rows_of values) viewport
+
+rows_of : List F64 → (F32^4)^16
+  values ↦ [
+      row 0, row 1, row 2, row 3, row 4, row 5, row 6, row 7, row 8, row 9, row 10, row 11, row 12,
+      row 13, row 14, row 15]
+      where held = array_of values,
+            row  = (n ↦ row_at held n)
+
+row_at : Array F64 × ℤ → F32^4
+  held, n ↦ [
+      value_at held (4 * n),
+      value_at held (4 * n + 1),
+      value_at held (4 * n + 2),
+      value_at held (4 * n + 3)]
+
+value_at : Array F64 × ℤ → F32
+  held, at  ↦ single (item_at held at)   when 0 ≤ at ∧ at < #held
+  _, _      ↦ single 0.0

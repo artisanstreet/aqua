@@ -1,0 +1,56 @@
+gives in_device, nearest_pixel, stroke, snapped
+
+use layout (Length, Sides, Frame)
+use geometry (Rect, between)
+use std/number/float (equal, maximum, magnitude)
+
+nearest_pixel : F64 → F64
+  n ↦ n < 0.0 ▷ (True ↦ -size; False ↦ size)   where size = ceiling (magnitude n - 0.5)
+
+stroke : F64 × F64 → F64
+  width, scale ↦ equal width 0.0 ▷ (
+      True  ↦ 0.0;
+      False ↦ maximum 1.0 (nearest_pixel (maximum 0.0 width * scale)))
+
+snapped : Rect × F64 → Rect
+  Rect x y width height, scale ↦ between (edge x) (edge y) (edge (x + width)) (edge (y + height))
+      where edge = (n ↦ nearest_pixel n / scale)
+
+in_device : Frame × F64 → Frame
+  f, scale ↦ f {
+      width = pixels f.width scale,
+      height = pixels f.height scale,
+      least_width = pixels f.least_width scale,
+      least_height = pixels f.least_height scale,
+      most_width = pixels f.most_width scale,
+      most_height = pixels f.most_height scale,
+      basis = pixels f.basis scale,
+      gap = pixels f.gap scale,
+      line_gap = pixels f.line_gap scale,
+      margin = sides f.margin scale,
+      border = strokes f.border scale,
+      pinned = f.pinned ▷ (Some found ↦ Some (sides found scale); None ↦ None),
+      padding = Sides left top right bottom}
+      where (left, right) = pair f.padding.left f.padding.right f.width scale,
+            (top, bottom) = pair f.padding.top f.padding.bottom f.height scale
+
+pixels : Length × F64 → Length
+  Pixels n, scale  ↦ Pixels (nearest_pixel (n * scale))
+  other, _         ↦ other
+
+sides : Sides × F64 → Sides
+  Sides a b c d, scale ↦ Sides (pixels a scale) (pixels b scale) (pixels c scale) (pixels d scale)
+
+strokes : Sides × F64 → Sides
+  Sides a b c d, scale ↦ Sides (line a scale) (line b scale) (line c scale) (line d scale)
+
+line : Length × F64 → Length
+  Pixels n, scale  ↦ Pixels (stroke n scale)
+  other, _         ↦ other
+
+pair : Length × Length × Length × F64 → Length × Length
+  Pixels a, Pixels b, Auto, scale  ↦ (Pixels first, Pixels (whole - first))
+      when a ≥ 0.0 ∧ b ≥ 0.0 ∧ a + b > 0.0
+      where whole = nearest_pixel ((a + b) * scale),
+            first = whole * (a / (a + b))
+  a, b, _, scale                   ↦ (pixels a scale, pixels b scale)

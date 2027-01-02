@@ -1,0 +1,93 @@
+gives Name, Target ⊎, Kind ⊎, Shape ⊎, Change ⊎, Fill ⊎, Stop ⊎, Box ⊎, Solid ⊎, Cast ⊎, Shadow ⊎,
+    Coverage ⊎, Ink ⊎, Glyph ⊎, Blending ⊎, Mask ⊎, Picture ⊎, Curve ⊎, Way ⊎, Matrix ⊎, Draw ⊎,
+    Pass ⊎, Tone ⊎, Plan ⊎, exact
+
+use geometry (Rect, Linear)
+use colour (Colour)
+use effect (Effect, Pattern)
+
+Name     = 0‥0xfffff
+Target   = Surface ⊎ Passing Name ⊎ Kept Name
+Kind     = Bytes ⊎ Swapped ⊎ Halves ⊎ Cover ⊎ Singles
+Shape    = Shape {width : ℤ, height : ℤ, kind : Kind}
+Change   = Make Name Shape ⊎ Fill Name ℤ ℤ ℤ ℤ (Array Byte) ⊎ Release Name
+Stop     = Stop {at : F64, colour : Colour}
+Fill     = Even Colour
+         ⊎ Gradient {start : (F64 × F64), end : (F64 × F64), first : Stop, second : Stop}
+Box      = Box {
+    bounds : Rect,
+    radius : F64,
+    border : F64,
+    fill : Fill,
+    edge : Colour,
+    clip : Maybe Rect,
+    opacity : F64,
+    linear : Linear}
+Solid    = Solid {bounds : Rect, fill : Colour}
+Cast     = Whole ⊎ Outside ⊎ Inset
+Shadow   = Shadow {
+    bounds : Rect,
+    radius : F64,
+    offset : (F64 × F64),
+    sigma : F64,
+    spread : F64,
+    colour : Colour,
+    clip : Maybe Rect,
+    opacity : F64,
+    cast : Cast}
+Coverage = Subpixel ⊎ Lettering ⊎ Exact
+Ink      = Plain
+         ⊎ Blended {
+               origin : (F64 × F64),
+               axes : (F64 × F64 × F64 × F64),
+               from : (F64 × F64 × F64 × F64),
+               to : (F64 × F64 × F64 × F64),
+               radial : Bool}
+         ⊎ Shimmer {target : (F64 × F64 × F64), left : F64, scale : F64, width : F64, start : F64}
+Glyph    = Glyph {bounds : Rect, texels : Rect, colour : Colour, clip : Maybe Rect, opacity : F64}
+Blending = Over ⊎ Replace
+Mask     = Mask {source : Target, offset : (F64 × F64), scale : (F64 × F64)}
+Picture  = Picture {
+    source : Target,
+    bounds : Rect,
+    texels : Rect,
+    radius : F64,
+    opacity : F64,
+    clip : Maybe Rect,
+    clip_radius : F64,
+    blending : Blending,
+    linear : Linear,
+    mask : Maybe Mask}
+Curve    = Curve {
+    origin : (F64 × F64),
+    linear : Linear,
+    glyph : 0‥4294967295,
+    bounds : (F64 × F64 × F64 × F64),
+    colour : Colour,
+    clip : Maybe Rect,
+    opacity : F64}
+Way      = Down ⊎ Up
+Matrix   = Matrix {weights : (F32^4)^4, added : F32^4}
+Draw     = Boxes (List Box)
+         ⊎ Solids (List Solid)
+         ⊎ Shadows (List Shadow)
+         ⊎ Glyphs Name Coverage Ink (List Glyph)
+         ⊎ Pictures (List Picture)
+         ⊎ Curves Name Ink (List Curve)
+         ⊎ Layer Target F64
+         ⊎ Blur Way Target Rect F64
+         ⊎ Recolour Target Matrix
+         ⊎ Custom Target Effect (List F64)
+         ⊎ Generate Pattern (List F64)
+         ⊎ Copy Target ℤ ℤ ℤ ℤ ℤ ℤ
+Pass     = Pass {target : Target, clear : Maybe Colour, draw : Draw}
+Tone     = Tone {ratios : F32^4, contrast : F32}
+Plan     = Plan {
+    width : ℤ,
+    height : ℤ,
+    clear : Colour,
+    tone : Tone,
+    passing : List (Name × Shape),
+    passes : List Pass}
+
+exact = Tone [single 0.0, single 0.0, single 0.0, single 0.0] (single 0.0)

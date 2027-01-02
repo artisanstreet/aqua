@@ -1,0 +1,113 @@
+gives Told ⊎, told
+
+use editing (Edit, Move)
+use happening as happening
+use happening (Happening)
+use screen (Room)
+use element (Stroke)
+use session (Input)
+
+Told = Input Input ⊎ Leaving ⊎ Nothing
+
+told : Happening × Bool → Told
+  h, typing ↦ h.event ▷ (
+      happening.Sized width height scale   ↦ Input (Resized (Room width height scale));
+      happening.CloseAsked                 ↦ Leaving;
+      happening.QuitAsked                  ↦ Leaving;
+      happening.PointerMoved at _ held     ↦ Input (PointerMoved (at.x, at.y) (held mod 2 = 1));
+      happening.Dark is_dark               ↦ Input (Shaded is_dark);
+      happening.PointerLeft                ↦ Input PointerLeft;
+      happening.Pressed 0 True clicks at h ↦ Input (h.control ▷ (
+          True  ↦ PointerTurned (at.x, at.y);
+          False ↦ PointerDown (at.x, at.y) clicks h.shift));
+      happening.Pressed 0 False _ at _     ↦ Input (PointerUp (at.x, at.y));
+      happening.Pressed 1 True _ at _      ↦ Input (PointerTurned (at.x, at.y));
+      happening.Scrolled at by fine _ _ _  ↦ Input (fine ▷ (
+          True  ↦ Wheeled (at.x, at.y) (by.x, by.y);
+          False ↦ Notched (at.x, at.y) (by.x, by.y)));
+      happening.Beat now                   ↦ Input (Beaten now);
+      happening.Typed letters replaced     ↦ Input (Rewritten letters replaced);
+      happening.Marked letters _ _         ↦ Input (Edited (Marked letters));
+      happening.Command name               ↦ commanded name ▷ (
+          Some input ↦ Input input;
+          None       ↦ Nothing);
+      happening.Key code True _ h letters  ↦ Input
+          (Struck (Stroke (key_name code letters) h.command h.control h.option h.shift)
+              (keyed (key_name code letters) h typing));
+      _ ↦ Nothing)
+
+key_name : ℤ × Text → Text
+  code, letters ↦ code ▷ (
+      36  ↦ "return";
+      76  ↦ "return";
+      48  ↦ "tab";
+      49  ↦ "space";
+      51  ↦ "backspace";
+      117 ↦ "delete";
+      53  ↦ "escape";
+      115 ↦ "home";
+      119 ↦ "end";
+      116 ↦ "page up";
+      121 ↦ "page down";
+      123 ↦ "left";
+      124 ↦ "right";
+      125 ↦ "down";
+      126 ↦ "up";
+      _   ↦ letters)
+
+keyed : Text × happening.Held × Bool → Maybe Input
+  "tab", h, _         ↦ Some (Stepped h.shift)
+  "return", h, True   ↦ Some (Returned h.shift)
+  "return", _, False  ↦ Some Activated
+  "space", _, False   ↦ Some Activated
+  _, _, False         ↦ None
+  name, h, True       ↦ writing name h
+
+writing : Text × happening.Held → Maybe Input
+  "a", h          ↦ chosen h.command (Edited ChosenAll) (on_control h (Sided False h.shift))
+  "c", h          ↦ chosen h.command Copying None
+  "x", h          ↦ chosen h.command Cutting None
+  "v", h          ↦ chosen h.command Pasting None
+  "z", h          ↦ chosen h.command (Edited (h.shift ▷ (True ↦ Redone; False ↦ Undone))) None
+  "e", h          ↦ on_control h (Sided True h.shift)
+  "b", h          ↦ on_control h (moved h.shift Back)
+  "f", h          ↦ on_control h (moved h.shift Onward)
+  "p", h          ↦ on_control h (Risen False h.shift)
+  "n", h          ↦ on_control h (Risen True h.shift)
+  "h", h          ↦ on_control h (Edited (Erased Back))
+  "d", h          ↦ on_control h (Edited (Erased Onward))
+  "left", h       ↦
+      chosen h.command (Sided False h.shift) (Some (moved h.shift (by_word h WordBack Back)))
+  "right", h      ↦
+      chosen h.command (Sided True h.shift) (Some (moved h.shift (by_word h WordOnward Onward)))
+  "up", h         ↦ chosen h.command (moved h.shift ToStart) (Some (Risen False h.shift))
+  "down", h       ↦ chosen h.command (moved h.shift ToEnd) (Some (Risen True h.shift))
+  "home", h       ↦ Some (moved h.shift ToStart)
+  "end", h        ↦ Some (moved h.shift ToEnd)
+  "backspace", h  ↦
+      chosen h.command (Edited (Erased ToStart)) (Some (Edited (Erased (by_word h WordBack Back))))
+  "delete", h     ↦ Some (Edited (Erased (by_word h WordOnward Onward)))
+  _, _            ↦ None
+
+chosen : Bool × Input × Maybe Input → Maybe Input
+  True, input, _   ↦ Some input
+  False, _, other  ↦ other
+
+on_control : happening.Held × Input → Maybe Input
+  h, input ↦ chosen h.control input None
+
+by_word : happening.Held × Move × Move → Move
+  h, word, sign ↦ h.option ▷ (True ↦ word; False ↦ sign)
+
+moved : Bool × Move → Input
+  True, move   ↦ Edited (Extended move)
+  False, move  ↦ Edited (Moved move)
+
+commanded : Text → Maybe Input
+  "copy:"       ↦ Some Copying
+  "cut:"        ↦ Some Cutting
+  "paste:"      ↦ Some Pasting
+  "selectAll:"  ↦ Some (Edited ChosenAll)
+  "undo:"       ↦ Some (Edited Undone)
+  "redo:"       ↦ Some (Edited Redone)
+  _             ↦ None

@@ -1,0 +1,29 @@
+gives Worst ⊎, compared, passes, line_of
+
+use std/number/integer (absolute, larger)
+
+Bytes = (Array Byte)
+Worst = Worst {inside : ℤ, soft : ℤ, edge : ℤ}
+
+compared : Bytes × Bytes × Bytes → Worst
+  drawn, expected, classes ↦ from_pixel drawn expected classes 0 (Worst 0 0 0)
+
+from_pixel : Bytes × Bytes × Bytes × ℤ × Worst → Worst
+  shrinks _, _, classes, n, _ ↦ #classes - n
+  _, _, classes, n, worst             ↦ worst   when n ≥ #classes
+  drawn, expected, classes, n, worst  ↦
+      from_pixel drawn expected classes (n + 1) (item_at classes n ▷ (
+          0 ↦ worst {inside = larger worst.inside gap};
+          1 ↦ worst {soft = larger worst.soft gap};
+          _ ↦ worst {edge = larger worst.edge gap}))
+      where gap = fold [0, 1, 2, 3] 0 (most, lane ↦
+                larger most
+                    (absolute (item_at drawn (4 * n + lane) - item_at expected (4 * n + lane))))
+
+passes : Worst → Bool
+  worst ↦ worst.inside ≤ 4 ∧ worst.soft ≤ 8 ∧ worst.edge ≤ 24
+
+line_of : Text × Worst → Text
+  name, worst ↦ verdict ⧺ "\t" ⧺ decimal worst.inside ⧺ "\t" ⧺ decimal worst.soft ⧺ "\t"
+      ⧺ decimal worst.edge ⧺ "\t" ⧺ name ⧺ "\n"
+      where verdict = passes worst ▷ (True ↦ "ok"; False ↦ "FAR")

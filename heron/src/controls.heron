@@ -1,0 +1,118 @@
+gives button, checkbox, text_field
+
+use element (
+    Element, Look, Touch, Lettering, Edge, Paint, Content, Entry, Role, Tall, inherited, look, box,
+    phrase)
+use edges (Widths)
+use colour (Colour)
+use layout (Length, Sides, Align, Frame, frame, even)
+use flex (Pack)
+use geometry (Radii, Rect)
+use geometry as geometry
+use vector/brush (Brush)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+use vector/stroke (Pen, Cap, Join)
+use text/paragraph (Flowing)
+use theme as tones
+use theme (Theme)
+
+label : Lettering = inherited {weight = Some 500, tall = Some (Times 1.375)}
+
+even_radii : F64 → Radii
+  radius ↦ Radii radius radius radius radius
+
+thin : Colour → Edge
+  colour ↦ Edge (Widths 1.0 1.0 1.0 1.0) colour False
+
+ringed : Touch × Theme × Look → Look
+  touch, theme, l ↦ touch.focused ▷ (True ↦ l {ring = Some (3.0, tones.ring theme)}; False ↦ l)
+
+button : ∀ M. Theme × Text × M → Element M
+  theme, text, pressed ↦ (box
+      (frame {
+          height = Pixels 32.0,
+          least_width = Pixels 24.0,
+          least_height = Pixels 24.0,
+          padding = Sides (Pixels 10.0) (Pixels 0.0) (Pixels 10.0) (Pixels 0.0),
+          align = Centred,
+          pack = AtMiddle,
+          gap = Pixels 6.0})
+      [phrase text inherited])
+      {
+          role = Button,
+          lettering = label {ink = Some (Solid (tones.on_primary theme))},
+          look = (touch ↦
+              ringed touch theme
+                  (look {
+                      radii = even_radii 8.0,
+                      fill = Some
+                          (Solid
+                              (tones.faded (tones.primary theme) (touch.hovered ∨ touch.pressed ▷ (
+                                  True  ↦ 0.8;
+                                  False ↦ 1.0))))})),
+          pressed = Some pressed}
+
+checkbox : ∀ M. Theme × Text × Bool × Bool × M → Element M
+  theme, text, wraps, checked, toggled ↦ (box
+      (frame {
+          least_width = Pixels 24.0,
+          least_height = Pixels 24.0,
+          align = Centred,
+          gap = Pixels 8.0})
+      [
+          indicator theme checked,
+          (phrase text (inherited {flowing = Some (wraps ▷ (True ↦ Folded; False ↦ Lines))})) {
+              frame = wraps ▷ (
+                  True  ↦ frame {grow = 1.0, least_width = Pixels 0.0};
+                  False ↦ frame)}])
+      {
+          role = Checkbox checked,
+          lettering = label {ink = Some (Solid (tones.foreground theme))},
+          look = (touch ↦ ringed touch theme (look {radii = even_radii 4.0})),
+          pressed = Some toggled}
+
+indicator : ∀ M. Theme × Bool → Element M
+  theme, checked ↦ (box
+      (frame {
+          width = Pixels 16.0,
+          height = Pixels 16.0,
+          shrink = 0.0,
+          align = Centred,
+          pack = AtMiddle})
+      (checked ▷ (True ↦ [checkmark (tones.on_primary theme)]; False ↦ [])))
+      {
+          look = (_ ↦ look {
+              radii = even_radii 4.0,
+              fill = Some (Solid (checked ▷ (
+                  True  ↦ tones.primary theme;
+                  False ↦ tones.field theme))),
+              edge = Some (thin (checked ▷ (
+                  True  ↦ tones.primary theme;
+                  False ↦ tones.input theme)))})}
+
+checkmark : ∀ M. Colour → Element M
+  colour ↦ (box (frame {width = Pixels 12.0, height = Pixels 12.0}) []) {
+      content = Sketch
+          (Drawing "checkmark" (Rect 0.0 0.0 12.0 12.0) False 1.0 1.0 [Shape
+              [Move (2.0, 6.5), Line (4.8, 9.2), Line (10.0, 3.0)] (Drawn (Pen 2.0 Dome Round))
+              (Flat colour) geometry.still])}
+
+text_field : ∀ M. Theme × Text × Text × (Text → M) × Maybe M → Element M
+  theme, value, hint, edited, sent ↦ (box
+      (frame {
+          height = Pixels 32.0,
+          padding = Sides (Pixels 10.0) (Pixels 7.0) (Pixels 10.0) (Pixels 7.0)})
+      [])
+      {
+          role = TextField,
+          lettering = inherited {ink = Some (Solid (tones.foreground theme))},
+          look = (touch ↦
+              ringed touch theme
+                  (look {
+                      radii = even_radii 8.0,
+                      fill = Some (Solid (tones.field theme)),
+                      edge = Some (thin (touch.focused ▷ (
+                          True  ↦ tones.ring theme;
+                          False ↦ tones.input theme)))})),
+          content = Field (Entry value hint None False edited sent None None)}

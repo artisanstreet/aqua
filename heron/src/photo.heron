@@ -1,0 +1,50 @@
+gives Photo ⊎, Fit ⊎, photo, placed
+
+use geometry (Rect)
+use std/format/picture (Picture, raster, with_channels, with_eight_bits)
+use std/number/float (maximum, minimum)
+
+Photo = Photo {name : Text, width : ℤ, height : ℤ, bytes : Array Byte}
+Fit   = Stretching ⊎ Covering ⊎ Contained
+
+photo : Text × Picture → Photo
+  name, picture ↦ raster (with_channels (with_eight_bits picture) 4) ▷ (p ↦
+      Photo name p.width p.height (freeze (veiled p.pixels (array (#p.pixels) 0) 0)))
+
+veiled : Array Byte × (Array Byte)¹ × ℤ → (Array Byte)¹
+  trust finishes
+  src, made, at  ↦ made   when at + 3 ≥ #src
+  src, made, at  ↦ veiled src
+      (put_at
+          (put_at (put_at (put_at made at (share src at)) (at + 1) (share src (at + 1))) (at + 2)
+              (share src (at + 2)))
+          (at + 3) (item_at src (at + 3)))
+      (at + 4)
+
+share : Array Byte × ℤ → Byte
+  src, at ↦ (item_at src at * item_at src (at - at mod 4 + 3) + 127) / 255 mod 256
+
+placed : Photo × Rect × Fit → Rect × Rect
+  photo, place, Stretching  ↦ (place, Rect 0.0 0.0 (float photo.width) (float photo.height))
+  photo, place, fit         ↦ fit ▷ (
+      Covering ↦
+          (place, middle (Rect 0.0 0.0 wide tall) (place.width / most) (place.height / most));
+      _        ↦ (middle place (wide * least) (tall * least), Rect 0.0 0.0 wide tall))
+      where wide   = float photo.width,
+            tall   = float photo.height,
+            across = place.width / maximum wide 1.0,
+            down   = place.height / maximum tall 1.0,
+            most   = maximum (maximum across down) 1.0e-9,
+            least  = minimum across down
+
+middle : Rect × F64 × F64 → Rect
+  Rect x y width height, wide, tall ↦
+      Rect (x + (width - wide) / 2.0) (y + (height - tall) / 2.0) wide tall
+
+test covering from "CSS Images 3, 5.5 object-fit"
+  (40.0, 20.0)  ↦ (0.0, 25.0, 100.0, 50.0)
+  (20.0, 40.0)  ↦ (25.0, 0.0, 50.0, 100.0)
+
+covering : F64 × F64 → F64 × F64 × F64 × F64
+  width, height ↦ placed (Photo "" 100 100 []) (Rect 0.0 0.0 width height) Covering
+      ▷ ((_, Rect x y w h) ↦ (x, y, w, h))

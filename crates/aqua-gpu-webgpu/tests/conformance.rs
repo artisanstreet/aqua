@@ -157,6 +157,7 @@ fn custom_pass_over_drawn_content() -> Case {
             .plan(PlanLimits::default())
             .expect("the custom pass case plans"),
         uploads: UploadBatch::default(),
+        scene: None,
     }
 }
 
@@ -223,6 +224,7 @@ fn translucent_frame_with_a_hollow_center() -> Case {
         name: "translucent_frame_with_a_hollow_center".into(),
         plan: graph.plan(PlanLimits::default()).expect("the frame fits"),
         uploads: UploadBatch { textures },
+        scene: None,
     }
 }
 

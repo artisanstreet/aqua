@@ -241,6 +241,7 @@ fn compute_copy_and_target_switches_split_and_resume_render_passes() {
         name: "same_format_copy_split".into(),
         plan: graph.plan(PlanLimits::default()).unwrap(),
         uploads: standard_uploads(),
+        scene: None,
     };
     verify_case(&mut backend, &copy_case, Tolerance::default());
     let copy_stats = backend.last_scene_stats();
@@ -300,6 +301,7 @@ fn compute_copy_and_target_switches_split_and_resume_render_passes() {
         name: "compute_split_and_resume".into(),
         plan: graph.plan(PlanLimits::default()).unwrap(),
         uploads: standard_uploads(),
+        scene: None,
     };
     verify_case(&mut backend, &compute_case, Tolerance::default());
     let compute_stats = backend.last_scene_stats();
@@ -345,6 +347,7 @@ fn mid_sequence_clear_splits_render_pass() {
         name: "mid_sequence_clear".into(),
         plan: graph.plan(PlanLimits::default()).unwrap(),
         uploads: standard_uploads(),
+        scene: None,
     };
     verify_case(&mut backend, &case, Tolerance::default());
     let stats = backend.last_scene_stats();
@@ -428,6 +431,7 @@ fn format_converting_copy_coalesces_with_surface_passes_and_updates_scissor() {
         name: "format_converting_copy_scissor".into(),
         plan: graph.plan(PlanLimits::default()).unwrap(),
         uploads: standard_uploads(),
+        scene: None,
     };
     let eight_bit = Tolerance {
         interior: 6,

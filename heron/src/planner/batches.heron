@@ -1,0 +1,273 @@
+gives Work ⊎, started, created, added, written, finished, shadow_area, curve_area
+
+use geometry
+use plan
+use colour (Colour, clear)
+use std/data/list (any, every, flat_map, zip, is_empty)
+use std/data/map (Map, empty, find, put)
+use std/data/set (Set, has, set_from)
+use std/data/set as sets
+use std/number/float (equal, maximum, minimum)
+
+Batch = Batch {target : Target, reads : List Target, draw : Draw, area : Maybe Rect}
+Work  = Work {width : ℤ, height : ℤ, shapes : Map Name Shape, count : Name, batches : List Batch}
+
+started : ℤ × ℤ → Work
+  width, height ↦ Work width height empty 0 []
+
+created : Work × ℤ × ℤ → Work × Target
+  work, width, height ↦ (
+      work {
+          shapes = put work.shapes work.count (Shape width height Halves),
+          count = (work.count + 1) mod 0x100000},
+      Passing work.count)
+
+written : Work × Target → Bool
+  _, Surface    ↦ True
+  work, target  ↦ any work.batches (batch ↦ batch.target = target)
+
+size_of : Work × Target → Rect
+  work, Passing n  ↦ find work.shapes n ▷ (
+      Some shape ↦ Rect 0.0 0.0 (float shape.width) (float shape.height);
+      None       ↦ everywhere)
+  work, _          ↦ Rect 0.0 0.0 (float work.width) (float work.height)
+
+added : Work × Target × Draw → Work
+  work, target, draw ↦ seen (size_of work target) draw ▷ (
+      Some shown ↦ work {
+          batches = joined work.batches (Batch target (reads_of shown) shown (area_of shown))};
+      None       ↦ work)
+
+joined : List Batch × Batch → List Batch
+  batches, new ↦ behind batches new ▷ (Some found ↦ found; None ↦ new ∷ batches)
+
+behind : List Batch × Batch → Maybe (List Batch)
+  [], _               ↦ None
+  old ∷ earlier, new  ↦ together old new ▷ (
+      Some both ↦ Some (both ∷ earlier);
+      None      ↦ apart old new ▷ (
+          False ↦ None;
+          True  ↦ behind earlier new ▷ (Some found ↦ Some (old ∷ found); None ↦ None)))
+
+apart : Batch × Batch → Bool
+  old, new  ↦ False   when any new.reads (t ↦ t = old.target) ∨ any old.reads (t ↦ t = new.target)
+  old, new  ↦ True    when old.target ≠ new.target
+  old, new  ↦ (old.area, new.area) ▷ (Some a, Some b ↦ ¬ overlaps a b; _, _ ↦ False)
+
+together : Batch × Batch → Maybe Batch
+  old, new  ↦ None   when old.target ≠ new.target
+  old, new  ↦ merged old.draw new.draw ▷ (
+      Some draw ↦ Some (Batch old.target (reads_of draw) draw (wider old.area new.area));
+      None      ↦ None)
+
+wider : Maybe Rect × Maybe Rect → Maybe Rect
+  Some a, Some b  ↦ Some (union a b)
+  _, _            ↦ None
+
+merged : Draw × Draw → Maybe Draw
+  Boxes old, Boxes new                        ↦ Some (Boxes (new ⧺ old))
+  Shadows old, Shadows new                    ↦ Some (Shadows (new ⧺ old))
+  Pictures old, Pictures new                  ↦ Some (Pictures (new ⧺ old))
+  Glyphs atlas how ink old, Glyphs b h i new  ↦ Some (Glyphs atlas how ink (new ⧺ old))
+      when atlas = b ∧ how = h ∧ same_ink ink i
+  Curves store ink old, Curves b i new        ↦ Some (Curves store ink (new ⧺ old))
+      when store = b ∧ same_ink ink i
+  _, _  ↦ None
+
+same_ink : Ink × Ink → Bool
+  a, b ↦ #x = #y ∧ every (zip x y) (p, q ↦ equal p q)   where x = numbers a, y = numbers b
+
+numbers : Ink → List F64
+  Plain  ↦ []
+  Blended (x, y) (a, b, c, d) (r, g, blue, alpha) (r1, g1, blue1, alpha1) kind  ↦
+      [x, y, a, b, c, d, r, g, blue, alpha, r1, g1, blue1, alpha1, kind ▷ (True ↦ 1.0; False ↦ 0.0)]
+  Shimmer (r, g, b) left scale width start  ↦ [r, g, b, left, scale, width, start]
+
+seen : Rect × Draw → Maybe Draw
+  target, Boxes boxes                 ↦ filled
+      (keep boxes (b ↦
+          b.opacity > 0.0 ∧ paints b ∧ visible target (covered b.linear b.bounds) b.clip))
+      (kept ↦ Boxes kept)
+  target, Shadows shadows             ↦ filled
+      (keep shadows (s ↦
+          s.opacity > 0.0 ∧ alpha_of s.colour > 0.0 ∧ visible target (shadow_area s) s.clip))
+      (kept ↦ Shadows kept)
+  target, Glyphs atlas how ink found  ↦ filled
+      (keep found (g ↦ g.opacity > 0.0 ∧ alpha_of g.colour > 0.0 ∧ visible target g.bounds g.clip))
+      (kept ↦ Glyphs atlas how ink kept)
+  target, Curves store ink found      ↦ filled
+      (keep found (g ↦
+          g.opacity > 0.0 ∧ alpha_of g.colour > 0.0 ∧ visible target (curve_area g) g.clip))
+      (kept ↦ Curves store ink kept)
+  target, Pictures pictures           ↦ filled
+      (keep pictures (p ↦ p.opacity > 0.0 ∧ visible target (covered p.linear p.bounds) p.clip))
+      (kept ↦ Pictures kept)
+  _, draw                             ↦ Some draw
+
+filled : ∀ A. List A × (List A → Draw) → Maybe Draw
+  [], _       ↦ None
+  kept, draw  ↦ Some (draw (reverse kept))
+
+visible : Rect × Rect × Maybe Rect → Bool
+  target, area, clip ↦ overlap target area ▷ (
+      Some inside ↦ both inside clip ▷ (Some _ ↦ True; None ↦ False);
+      None        ↦ False)
+
+alpha_of : Colour → F64
+  Oklch _ _ _ alpha  ↦ alpha
+  Srgba _ _ _ alpha  ↦ alpha
+
+paints : Box → Bool
+  box ↦ shows box.fill ∨ box.border > 0.0 ∧ alpha_of box.edge > 0.0
+
+shows : Fill → Bool
+  Even colour  ↦ alpha_of colour > 0.0
+  _            ↦ True
+
+shadow_area : Shadow → Rect
+  s  ↦ s.bounds   when s.cast = Inset
+  s  ↦ Rect (s.bounds.x + across - reach) (s.bounds.y + down - reach) (s.bounds.width + 2.0 * reach)
+      (s.bounds.height + 2.0 * reach)
+      where (across, down) = s.offset,
+            reach          = maximum s.spread 0.0 + 3.0 * maximum s.sigma 0.0
+
+curve_area : Curve → Rect
+  c ↦ between (x + lowest xs - 1.0) (y + lowest ys - 1.0) (x + highest xs + 1.0)
+      (y + highest ys + 1.0)
+      where (x, y)                = c.origin,
+            (left, top, far, low) = c.bounds,
+            corners               = map [(left, top), (far, top), (left, low), (far, low)] (corner ↦
+                applied c.linear corner),
+            xs                    = map corners (a, _ ↦ a),
+            ys                    = map corners (_, b ↦ b)
+
+lowest : List F64 → F64
+  []      ↦ 0.0
+  x ∷ xs  ↦ fold xs x minimum
+
+highest : List F64 → F64
+  []      ↦ 0.0
+  x ∷ xs  ↦ fold xs x maximum
+
+area_of : Draw → Maybe Rect
+  Boxes boxes        ↦ all_of (map boxes (b ↦ both (covered b.linear b.bounds) b.clip))
+  Shadows shadows    ↦ all_of (map shadows (s ↦ both (shadow_area s) s.clip))
+  Glyphs _ _ _ seen  ↦ all_of (map seen (g ↦ both g.bounds g.clip))
+  Curves _ _ seen    ↦ all_of (map seen (g ↦ both (curve_area g) g.clip))
+  Pictures pictures  ↦ all_of (map pictures (p ↦ both (covered p.linear p.bounds) p.clip))
+  _                  ↦ None
+
+all_of : List (Maybe Rect) → Maybe Rect
+  []              ↦ None
+  first ∷ others  ↦ fold others first wider
+
+reads_of : Draw → List Target
+  Glyphs atlas _ _ _       ↦ [Kept atlas]
+  Curves store _ _         ↦ [Kept store]
+  Pictures pictures        ↦ sets.items (set_from (flat_map pictures (p ↦
+      p.source ∷ (p.mask ▷ (Some mask ↦ [mask.source]; None ↦ [])))))
+  Layer source _           ↦ [source]
+  Blur _ source _ _        ↦ [source]
+  Recolour source _        ↦ [source]
+  Custom source _ _        ↦ [source]
+  Copy source _ _ _ _ _ _  ↦ [source]
+  _                        ↦ []
+
+in_order : Draw → Draw
+  Boxes found                 ↦ Boxes (reverse found)
+  Shadows found               ↦ Shadows (reverse found)
+  Glyphs atlas how ink found  ↦ Glyphs atlas how ink (reverse found)
+  Curves store ink found      ↦ Curves store ink (reverse found)
+  Pictures found              ↦ Pictures (reverse found)
+  draw                        ↦ draw
+
+finished : Work → List (Name × Shape) × List Pass
+  work ↦ assigned work.shapes (cleared (needed work.batches))
+
+needed : List Batch → List Batch
+  batches ↦ found
+      where (found, _) = fold batches ([], set_from [Surface]) ((kept, live), batch ↦
+                has live batch.target ▷ (
+                    True  ↦ (batch ∷ kept, fold batch.reads live sets.put);
+                    False ↦ (kept, live)))
+
+cleared : List Batch → List (Batch × Bool)
+  batches ↦ reverse found
+      where (found, _) = fold batches ([], set_from [Surface]) ((done, begun), batch ↦ (
+                (batch, ¬ has begun batch.target ∧ ¬ covers batch.draw) ∷ done,
+                sets.put begun batch.target))
+
+covers : Draw → Bool
+  Blur _ _ _ _        ↦ True
+  Recolour _ _        ↦ True
+  Custom _ _ _        ↦ True
+  Generate _ _        ↦ True
+  Copy _ _ _ _ _ _ _  ↦ True
+  _                   ↦ False
+
+Slots = Slots {
+    shapes : List (Name × Shape),
+    count : Name,
+    free : List (Name × Shape),
+    names : Map Name Name}
+
+assigned : Map Name Shape × List (Batch × Bool) → List (Name × Shape) × List Pass
+  shapes, batches ↦ (reverse slots.shapes, reverse passes)
+      where (slots, passes) = placed_all shapes (with_ends batches) (Slots [] 0 [] empty) []
+
+with_ends : List (Batch × Bool) → List (Batch × Bool × List Name)
+  batches ↦ found
+      where (found, _) = fold (reverse batches) ([], sets.empty) ((done, later), (batch, clears) ↦
+                names_in batch ▷ (names ↦ (
+                (batch, clears, keep names (n ↦ ¬ has later n)) ∷ done,
+                fold names later sets.put)))
+
+names_in : Batch → List Name
+  batch ↦ sets.items (set_from (flat_map (batch.target ∷ batch.reads) (Passing n ↦ [n]; _ ↦ [])))
+
+placed_all : Map Name Shape × List (Batch × Bool × List Name) × Slots × List Pass
+    → Slots × List Pass
+  _, [], slots, done                                 ↦ (slots, done)
+  shapes, (batch, clears, ends) ∷ rest, slots, done  ↦
+      placed_all shapes rest (fold ends held (freed shapes)) (pass ∷ done)
+      where held = slotted shapes slots batch.target,
+            pass = Pass (renamed held.names batch.target)
+                (clears ▷ (True ↦ Some clear; False ↦ None))
+                (sourced held.names (in_order batch.draw))
+
+slotted : Map Name Shape × Slots × Target → Slots
+  shapes, slots, Passing n  ↦ (find slots.names n, find shapes n) ▷ (
+      None, Some shape ↦ taken slots.free shape [] ▷ (
+          Some (slot, left) ↦ slots {free = left, names = put slots.names n slot};
+          None              ↦ slots {
+              shapes = (slots.count, shape) ∷ slots.shapes,
+              count = (slots.count + 1) mod 0x100000,
+              names = put slots.names n slots.count});
+      _, _             ↦ slots)
+  _, slots, _               ↦ slots
+
+taken : List (Name × Shape) × Shape × List (Name × Shape) → Maybe (Name × List (Name × Shape))
+  [], _, _                             ↦ None
+  (slot, found) ∷ rest, shape, before  ↦ Some (slot, before ⧺ rest)   when found = shape
+  other ∷ rest, shape, before          ↦ taken rest shape (other ∷ before)
+
+freed : Map Name Shape → (Slots × Name → Slots)
+  shapes ↦ (slots, n ↦ (find slots.names n, find shapes n) ▷ (
+      Some slot, Some shape ↦ slots {free = (slot, shape) ∷ slots.free};
+      _, _                  ↦ slots))
+
+renamed : Map Name Name × Target → Target
+  names, Passing n  ↦ find names n ▷ (Some slot ↦ Passing slot; None ↦ Passing n)
+  _, target         ↦ target
+
+sourced : Map Name Name × Draw → Draw
+  names, Pictures pictures                   ↦ Pictures
+      (map pictures (p ↦ p {
+          source = renamed names p.source,
+          mask = p.mask ▷ (Some m ↦ Some (m {source = renamed names m.source}); None ↦ None)}))
+  names, Layer source opacity                ↦ Layer (renamed names source) opacity
+  names, Blur way source region reach        ↦ Blur way (renamed names source) region reach
+  names, Recolour source matrix              ↦ Recolour (renamed names source) matrix
+  names, Custom source effect values         ↦ Custom (renamed names source) effect values
+  names, Copy source x y left top wide high  ↦ Copy (renamed names source) x y left top wide high
+  _, draw  ↦ draw

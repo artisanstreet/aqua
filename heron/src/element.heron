@@ -1,0 +1,148 @@
+gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Gleam ⊎, Stance ⊎,
+    Stray ⊎, Drag ⊎, Stroke ⊎, Touch ⊎, Run ⊎, Entry ⊎, Content ⊎, Mark ⊎, Role ⊎, Slide ⊎,
+    Hidden ⊎, sliding, inherited, look, box, phrase, forever, untouched
+
+use geometry (Radii, Rect)
+use edges (Widths)
+use photo (Photo, Fit)
+use colour (Colour)
+use layout (Frame, frame)
+use plan (Stop)
+use text/paragraph (Flowing, Placement)
+use vector/drawing (Drawing, Inking)
+use vector/path (Command)
+
+Tall      = Times F64 ⊎ Points F64
+Lettering = Lettering {
+    families : Maybe (List Text),
+    size : Maybe F64,
+    tall : Maybe Tall,
+    weight : Maybe ℤ,
+    leaning : Maybe Bool,
+    spacing : Maybe F64,
+    features : Maybe (List Text),
+    ink : Maybe Paint,
+    flowing : Maybe Flowing,
+    placement : Maybe Placement,
+    mark : Maybe Paint,
+    inlay : Maybe Inlay}
+Inlay     = Inlay {copied : Text, marks : F64 × F64 → List Mark}
+Paint     = Solid Colour
+          ⊎ Slope {from : (F64 × F64), until : (F64 × F64), first : Stop, second : Stop}
+Edge      = Edge {widths : Widths, colour : Colour, dashed : Bool}
+Halo      = Halo {offset : (F64 × F64), blur : F64, spread : F64, colour : Colour, inside : Bool}
+Look      = Look {
+    fill : Maybe Paint,
+    radii : Radii,
+    edge : Maybe Edge,
+    ring : Maybe (F64 × Colour),
+    halos : List Halo,
+    opacity : F64,
+    face : Maybe (F64 × F64 → List Mark),
+    frost : F64,
+    ink : Maybe Paint,
+    gleam : Maybe Gleam,
+    stance : Maybe Stance}
+Stance    = Stance {scale : F64, about : F64 × F64, shift : F64 × F64}
+Stray     = Still ⊎ Gliding ⊎ Held (F64 × F64)
+Drag      = Drag {by : F64 × F64, is_over : Bool}
+Stroke    = Stroke {key : Text, command : Bool, control : Bool, option : Bool, shift : Bool}
+Gleam     = Gleam {target : Colour, spread : F64, phase : F64}
+Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool, age : F64}
+Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
+Run       = Run {text : Text, lettering : Lettering}
+Entry M   = Entry {
+    value : Text,
+    hint : Text,
+    hint_ink : Maybe Colour,
+    folds : Bool,
+    edited : Text → M,
+    sent : Maybe M,
+    picks : Maybe Paint,
+    caret : Maybe Paint}
+Hidden    = Hidden {above : F64, below : F64}
+Slide     = Slide {sticks : Bool, over : Hidden × (F64 × F64) → List Mark}
+Mark      = Traced {commands : List Command, ink : Inking, paint : Paint}
+          ⊎ Drafted Drawing Rect
+          ⊎ Plate Rect Radii Paint
+          ⊎ Glow Rect Radii Halo
+          ⊎ Within Rect (List Mark)
+          ⊎ Through F64 (List Mark)
+          ⊎ Shifted (F64 × F64) (List Mark)
+          ⊎ Tilted {degrees : F64, about : (F64 × F64), marks : List Mark}
+          ⊎ Shown {photo : Photo, place : Rect, fit : Fit, radius : F64}
+Content M = Bare
+          ⊎ Phrase (List Run)
+          ⊎ Field (Entry M)
+          ⊎ Sketch Drawing
+          ⊎ Canvas (F64 × F64 → List Mark)
+          ⊎ Ground (List Rect × (F64 × F64) → List Mark)
+Element M = Element {
+    key : Maybe Text,
+    role : Role,
+    frame : Frame,
+    lettering : Lettering,
+    look : Touch → Look,
+    content : Content M,
+    pressed : Maybe M,
+    entered : Maybe M,
+    neared : Maybe M,
+    measured : F64 × F64 → Maybe M,
+    turned : Maybe (F64 × F64 → M),
+    leads : ℤ → Maybe M,
+    turns : ℤ × (F64 × F64) → Maybe M,
+    struck : Stroke → Maybe M,
+    left : Maybe M,
+    drags : Maybe (Drag → M),
+    strays : Stray,
+    lives : F64,
+    wakes : Bool,
+    summons : Maybe ℤ,
+    grips : Bool,
+    enabled : Bool,
+    floats : Bool,
+    selects : Maybe Paint,
+    slides : Maybe Slide,
+    children : List (Element M)}
+
+inherited : Lettering = Lettering None None None None None None None None None None None None
+
+look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None 0.0 None None None
+
+forever = 1.0e300
+
+untouched = Touch False False False 0.0
+
+sliding = Slide False (_ ↦ [])
+
+box : ∀ M. Frame × List (Element M) → Element M
+  frame, children ↦ Element {
+      key = None,
+      role = Plain,
+      frame,
+      lettering = inherited,
+      look = (_ ↦ look),
+      content = Bare,
+      pressed = None,
+      entered = None,
+      neared = None,
+      measured = (_, _ ↦ None),
+      turned = None,
+      leads = (_ ↦ None),
+      turns = (_, _ ↦ None),
+      struck = (_ ↦ None),
+      left = None,
+      drags = None,
+      strays = Still,
+      lives = 0.0,
+      wakes = False,
+      summons = None,
+      grips = False,
+      enabled = True,
+      floats = False,
+      selects = None,
+      slides = None,
+      children}
+
+phrase : ∀ M. Text × Lettering → Element M
+  text, lettering ↦ (box frame []) {lettering, content = Phrase [Run text inherited]}

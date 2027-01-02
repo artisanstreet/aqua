@@ -1,0 +1,350 @@
+gives Span ⊎, Wording ⊎, Flowing ⊎, Placement ⊎, Mark ⊎, Row ⊎, Laid ⊎, Ready, Shapes, Order ⊎,
+    orders, prepared, flowed
+
+use fonts (Shaped, Glyph)
+use text/library
+use text/typeface (Typeface, tracking)
+use std/data/array (array_of)
+use std/data/list (flat_map, find_first, every, numbered, range, take, drop)
+use std/data/map as map (Map, find)
+use std/number/float (equal, maximum)
+use std/text/text (characters, replace)
+use std/text/text as texts
+
+Placement = AtStart ⊎ AtEnd ⊎ AtCentre
+Flowing   = Single ⊎ Lines ⊎ Folded ⊎ Trimmed
+Span      = Span {text : Text, style : Style}
+Wording   = Wording {spans : List Span, flowing : Flowing, placement : Placement}
+Shapes    = (Map Text Shaped)
+Order     = Order {name : Text, entry : Entry, features : List Text, script : Text, text : Text}
+Mark      = Mark {
+    entry : Entry,
+    size : F64,
+    glyph : ℤ,
+    x : F64,
+    y : F64,
+    width : F64,
+    shift : F64,
+    from : ℤ,
+    until : ℤ,
+    lead : Char,
+    span : ℤ}
+Row       = Row {
+    top : F64,
+    height : F64,
+    base : F64,
+    width : F64,
+    from : ℤ,
+    until : ℤ,
+    marks : List Mark}
+Laid      = Laid {width : F64, height : F64, base : F64, rows : List Row}
+Piece     = Piece {from : ℤ, span : ℤ, part : Part, style : Style, order : Order}
+Stretch   = Stretch {from : ℤ, span : ℤ, style : Style, text : Text}
+Natural   = Natural {from : ℤ, until : ℤ, height : F64, base : F64, width : F64, marks : List Mark}
+Ready     = Ready {
+    lines : List Natural,
+    flowing : Flowing,
+    placement : Placement,
+    tails : List Natural}
+Reach     = Reach {height : F64, ascent : F64, descent : F64}
+Group     = Group {from : ℤ, until : ℤ, lead : Char, glyphs : List Glyph}
+
+orders : Library × Wording → List Order
+  library, wording ↦ flat_map (paragraphs wording) (stretches ↦
+      flat_map stretches (s ↦ empty_order library s.style)
+          ⧺ map (flat_map (stretches ⧺ endings wording) (s ↦ pieces library s)) (p ↦ p.order))
+
+endings : Wording → List Stretch
+  wording ↦ wording.flowing ▷ (
+      Trimmed ↦ map (numbered wording.spans) (n, span ↦ Stretch 0 n span.style "…");
+      _       ↦ [])
+
+empty_order : Library × Style → List Order
+  library, style ↦ primary library style ▷ (Some e ↦ [order e [] "" " "]; None ↦ [])
+
+order : Entry × List Text × Text × Text → Order
+  e, features, script, text ↦
+      Order (join [entry_name e, join features ",", script, text] "|") e features script text
+
+paragraphs : Wording → List (List Stretch)
+  wording ↦ cut wording.spans wording.flowing 0 0 [] []
+
+cut : List Span × Flowing × ℤ × ℤ × List Stretch × List (List Stretch) → List (List Stretch)
+  [], _, _, _, line, lines                  ↦ reverse (reverse line ∷ lines)
+  span ∷ rest, flowing, at, n, line, lines  ↦ flowing ▷ (
+      Single  ↦ cut_short span rest flowing at n line lines;
+      Trimmed ↦ cut_short span rest flowing at n line lines;
+      _       ↦ cut_span (texts.split span.text "\n") span rest flowing at n line lines)
+
+cut_short : Span × List Span × Flowing × ℤ × ℤ × List Stretch × List (List Stretch)
+    → List (List Stretch)
+  shrinks _, rest, _, _, _, _, _ ↦ (#rest, 0)
+  span, rest, flowing, at, n, line, lines  ↦ cut rest flowing (at + #(bytes span.text)) (n + 1)
+      (Stretch at n span.style (replace span.text "\n" " ") ∷ line) lines
+
+cut_span : List Text × Span × List Span × Flowing × ℤ × ℤ × List Stretch × List (List Stretch)
+    → List (List Stretch)
+  shrinks parts, _, rest, _, _, _, _, _ ↦ (#rest, #parts)
+  [], _, rest, flowing, at, n, line, lines              ↦ cut rest flowing at (n + 1) line lines
+  [part], span, rest, flowing, at, n, line, lines       ↦
+      cut rest flowing (at + #(bytes part)) (n + 1) (Stretch at n span.style part ∷ line) lines
+  part ∷ more, span, rest, flowing, at, n, line, lines  ↦
+      cut_span more span rest flowing (at + #(bytes part) + 1) n []
+          (reverse (Stretch at n span.style part ∷ line) ∷ lines)
+
+pieces : Library × Stretch → List Piece
+  _, Stretch _ _ _ ""                 ↦ []
+  library, Stretch from n style text  ↦ placed_parts (parted library style text) from n style []
+
+placed_parts : List Part × ℤ × ℤ × Style × List Piece → List Piece
+  [], _, _, _, made                ↦ reverse made
+  part ∷ rest, at, n, style, made  ↦ placed_parts rest (at + #(bytes part.text)) n style
+      (Piece at n part style
+              (order part.entry (features style) part.script (replace part.text "\t" " ")) ∷ made)
+
+features : Style → List Text
+  style ↦ equal style.spacing 0.0 ▷ (
+      True  ↦ style.features;
+      False ↦ "-liga" ∷ "-clig" ∷ style.features)
+
+prepared : Shapes × Library × F64 × Wording → Ready
+  shapes, library, scale, wording ↦ Ready
+      (map (paragraphs wording) (line ↦ natural shapes library scale line)) wording.flowing
+      wording.placement (map (endings wording) (ending ↦ natural shapes library scale [ending]))
+
+natural : Shapes × Library × F64 × List Stretch → Natural
+  shapes, library, scale, stretches ↦
+      Natural from until r.height ((r.height - (r.ascent + r.descent)) / 2.0 + r.ascent) width marks
+      where parts          = flat_map stretches (s ↦ pieces library s),
+            from           = stretches ▷ (s ∷ _ ↦ s.from; [] ↦ 0),
+            until          = fold stretches from (_, s ↦ s.from + #(bytes s.text)),
+            (marks, width) = drawn shapes library scale parts 0.0 [],
+            r              = reach shapes library scale
+                (parts ▷ (
+                    []  ↦ take (map stretches (s ↦ (primary library s.style, s.style))) 1;
+                    all ↦ map all (p ↦ (Some p.part.entry, p.style))))
+                (Reach 0.0 0.0 0.0)
+
+line_height : F64 × F64 → F64
+  height, scale ↦ maximum 1.0 (ceiling (height * scale - 0.5))
+
+text_size : Style × F64 → F64
+  style, scale ↦ maximum 1.0 (style.size * scale)
+
+reach : Shapes × Library × F64 × List (Maybe Entry × Style) × Reach → Reach
+  _, _, _, [], r  ↦ r
+  shapes, library, scale, (found, style) ∷ rest, r  ↦
+      reach shapes library scale rest
+          (Reach (maximum r.height (line_height style.line scale)) (maximum r.ascent (up * size))
+              (maximum r.descent (down * size)))
+      where size       = text_size style scale,
+            (up, down) = found ▷ (Some e ↦ rise shapes library e; None ↦ (0.0, 0.0))
+
+em_of : Library × Entry → F64
+  library, e ↦ face_of library e ▷ (Some face ↦ face.em; None ↦ 1000.0)
+
+face_of : Library × Entry → Maybe Typeface
+  library, e ↦ drop library e.face ▷ (Known _ face ∷ _ ↦ Some face; [] ↦ None)
+
+rise : Shapes × Library × Entry → F64 × F64
+  shapes, library, e ↦ find shapes (order e [] "" " ").name ▷ (
+      Some s ↦ (s.ascent / em, -s.descent / em);
+      None   ↦ (0.0, 0.0))
+      where em = em_of library e
+
+space : Shapes × Library × Entry → F64
+  shapes, library, e ↦ find shapes (order e [] "" " ").name ▷ (
+      Some s ↦ nearest_whole (fold s.glyphs 0.0 (sum, g ↦ sum + g.advance)) / em_of library e;
+      None   ↦ 0.25)
+
+nearest_whole : F64 → F64
+  x ↦ floor (x + 0.5)
+
+drawn : Shapes × Library × F64 × List Piece × F64 × List Mark → List Mark × F64
+  _, _, _, [], x, made                           ↦ (reverse made, x)
+  shapes, library, scale, piece ∷ rest, x, made  ↦ drawn shapes library scale rest after marks
+      where size           = text_size piece.style scale,
+            e              = piece.part.entry,
+            unit           = size / em_of library e,
+            spacing        = piece.style.spacing * size + tracked library e * size,
+            glyphs         = find shapes piece.order.name ▷ (Some s ↦ s.glyphs; None ↦ []),
+            groups         = grouped (characters piece.part.text) piece.from piece.from glyphs,
+            tab            = 8.0 * (space shapes library e * size + spacing),
+            (marks, after) = written groups piece size unit spacing tab x made
+
+tracked : Library × Entry → F64
+  library, e ↦ (face_of library e, e.points) ▷ (
+      (Some face, Some points) ↦ tracking face points;
+      _                        ↦ 0.0)
+
+grouped : List Char × ℤ × ℤ × List Glyph → List Group
+  _, _, _, []                    ↦ []
+  letters, at, origin, g ∷ rest  ↦ Group from until first same ∷ grouped left until origin others
+      where (same, others) = together g.cluster rest [g],
+            from           = at,
+            until          = others ▷ (
+                next ∷ _ ↦ origin + next.cluster;
+                []       ↦ at + letter_bytes letters),
+            first          = letters ▷ (c ∷ _ ↦ c; [] ↦ ' '),
+            left           = skipped letters (until - at)
+
+together : ℤ × List Glyph × List Glyph → List Glyph × List Glyph
+  cluster, g ∷ rest, made  ↦ together cluster rest (g ∷ made)   when g.cluster = cluster
+  _, rest, made            ↦ (reverse made, rest)
+
+letter_bytes : List Char → ℤ
+  letters ↦ fold letters 0 (sum, c ↦ sum + letter_size c)
+
+letter_size : Char → ℤ
+  c ↦ code c ▷ (n ↦ 1 when n < 0x80; n ↦ 2 when n < 0x800; n ↦ 3 when n < 0x10000; _ ↦ 4)
+
+skipped : List Char × ℤ → List Char
+  c ∷ rest, left  ↦ skipped rest (left - letter_size c)   when left > 0
+  letters, _      ↦ letters
+
+written : List Group × Piece × F64 × F64 × F64 × F64 × F64 × List Mark → List Mark × F64
+  [], _, _, _, _, _, x, made                          ↦ (made, x)
+  g ∷ rest, piece, size, unit, spacing, tab, x, made  ↦ g.lead ▷ (
+      '\t' ↦ written rest piece size unit spacing tab (x + to_stop x tab)
+          (Mark e size (-1) x 0.0 (to_stop x tab) 0.0 g.from g.until '\t' piece.span ∷ made);
+      _    ↦ written rest piece size unit spacing tab end marks)
+      where e            = piece.part.entry,
+            (marks, end) = inked g.glyphs g piece size unit spacing x made
+
+to_stop : F64 × F64 → F64
+  x, tab  ↦ (floor (x / tab + 0.001) + 1.0) * tab - x   when tab > 0.0
+  _, tab  ↦ tab
+
+inked : List Glyph × Group × Piece × F64 × F64 × F64 × F64 × List Mark → List Mark × F64
+  [], _, _, _, _, _, x, made                            ↦ (made, x)
+  glyph ∷ rest, g, piece, size, unit, spacing, x, made  ↦
+      inked rest g piece size unit spacing (x + width)
+          (Mark piece.part.entry size glyph.id x (nearest_whole glyph.y * unit) width
+                  (nearest_whole glyph.x * unit) g.from g.until g.lead piece.span ∷ made)
+      where last  = rest ▷ ([] ↦ spacing; _ ↦ 0.0),
+            width = nearest_whole glyph.advance * unit + last
+
+flowed : Ready × Maybe F64 → Laid
+  ready, limit ↦ stacked (flat_map ready.lines (line ↦ broken ready line room)) 0.0 0.0 []
+      where room = ready.flowing ▷ (
+                Folded  ↦ limit ▷ (Some n ↦ Some (maximum 1.0 n); None ↦ None);
+                Trimmed ↦ limit;
+                _       ↦ None)
+
+stacked : List Natural × F64 × F64 × List Row → Laid
+  [], top, width, made           ↦
+      Laid width top (reverse made ▷ (row ∷ _ ↦ row.base; [] ↦ 0.0)) (reverse made)
+  line ∷ rest, top, width, made  ↦ stacked rest (top + line.height) (maximum width line.width)
+      (Row top line.height (top + line.base) line.width line.from line.until line.marks ∷ made)
+
+broken : Ready × Natural × Maybe F64 → List Natural
+  ready, line, None        ↦
+      [line {marks = shifted line.marks (lead_in ready.placement ready line)}]
+  ready, line, Some width  ↦ [shortened ready line width]   when is_trimmed ready.flowing
+  ready, line, Some width  ↦ split (splits line width) line 0.0
+      (shifted line.marks (aside ready.placement (maximum 0.0 (width - line.width))))
+
+is_trimmed : Flowing → Bool
+  Trimmed  ↦ True
+  _        ↦ False
+
+shortened : Ready × Natural × F64 → Natural
+  ready, line, width  ↦
+      line {marks = shifted line.marks (aside ready.placement (maximum 0.0 (width - line.width)))}
+      when line.width ≤ width
+  ready, line, width  ↦ kept ▷ (
+      last ∷ _ ↦ with_tail line (reverse kept) (last.x + last.width) (drop ready.tails last.span);
+      []       ↦ with_tail line [] 0.0 ready.tails)
+      where tail = fold ready.tails 0.0 (most, ending ↦ maximum most ending.width),
+            kept = without_loose_end (fitting line.marks (width - tail) [])
+
+fitting : List Mark × F64 × List Mark → List Mark
+  m ∷ rest, width, kept  ↦ fitting rest width (m ∷ kept)   when m.x + m.width < width
+  _, _, kept             ↦ kept
+
+without_loose_end : List Mark → List Mark
+  m ∷ rest  ↦ without_loose_end rest   when is_loose (code m.lead)
+  marks     ↦ marks
+
+is_loose : ℤ → Bool
+  n ↦ n ≤ 0x2f ∨ n ∈ 0x3a‥0x40 ∨ n ∈ 0x5b‥0x60 ∨ n ∈ 0x7b‥0x7f ∨ n = 0xa0
+
+with_tail : Natural × List Mark × F64 × List Natural → Natural
+  line, kept, end, ending ∷ _  ↦
+      line {marks = kept ⧺ shifted ending.marks end, width = end + ending.width}
+  line, kept, end, []          ↦ line {marks = kept, width = end}
+
+lead_in : Placement × Ready × Natural → F64
+  placement, ready, line ↦
+      aside placement (fold (map ready.lines (l ↦ l.width)) 0.0 maximum - line.width)
+
+aside : Placement × F64 → F64
+  AtStart, _      ↦ 0.0
+  AtEnd, free     ↦ free
+  AtCentre, free  ↦ free / 2.0
+
+shifted : List Mark × F64 → List Mark
+  marks, by ↦ map marks (m ↦ m {x = m.x + by})
+
+Scan = Scan {
+    seen : Bool,
+    candidate : Maybe ℤ,
+    previous : Char,
+    last : ℤ,
+    last_x : F64,
+    found : List ℤ}
+
+splits : Natural × F64 → List ℤ
+  line, width ↦ scan line.marks (array_of (map line.marks (m ↦ m.x))) line.width width 0
+      (Scan False None 'x' 0 0.0 [])
+
+scan : List Mark × Array F64 × F64 × F64 × ℤ × Scan → List ℤ
+  [], _, _, _, _, s                 ↦ reverse s.found
+  m ∷ rest, xs, whole, width, i, s  ↦ scan rest xs whole width (i + 1) (overflows ▷ (
+      True  ↦ Scan seen None m.lead place (x_at xs place whole) (place ∷ s.found);
+      False ↦ Scan seen candidate m.lead s.last s.last_x s.found))
+      where starts    = is_wordy m.lead ▷ (True ↦ s.previous = ' '; False ↦ True),
+            candidate = starts ∧ m.lead ≠ ' ' ∧ s.seen ▷ (True ↦ Some i; False ↦ s.candidate),
+            seen      = s.seen ∨ m.lead ≠ ' ',
+            overflows = x_at xs (i + 1) whole - s.last_x > width ∧ i > s.last,
+            place     = candidate ▷ (Some at ↦ at; None ↦ i)
+
+x_at : Array F64 × ℤ × F64 → F64
+  xs, i, _     ↦ item_at xs i   when i ≥ 0 ∧ i < #xs
+  _, _, whole  ↦ whole
+
+split : List ℤ × Natural × F64 × List Mark → List Natural
+  places, line, _, marks ↦ parts places line 0 marks
+
+parts : List ℤ × Natural × ℤ × List Mark → List Natural
+  [], line, 0, marks             ↦ [line {marks}]
+  [], line, _, marks             ↦ [piece_of line marks line.width]
+  place ∷ rest, line, at, marks  ↦ piece_of line (take marks (place - at))
+          (drop marks (place - at) ▷ (m ∷ _ ↦ m.x; [] ↦ line.width))
+      ∷ parts rest line place (drop marks (place - at))
+
+piece_of : Natural × List Mark × F64 → Natural
+  line, marks, end ↦ marks ▷ (
+      []        ↦ line {marks = [], width = 0.0};
+      first ∷ _ ↦ line {
+          marks = shifted marks (-origin),
+          width = end - origin,
+          from = first.from,
+          until = fold marks first.until (a, m ↦ m.until > a ▷ (True ↦ m.until; False ↦ a))}
+          where origin = first.from = line.from ▷ (True ↦ 0.0; False ↦ first.x))
+
+is_wordy : Char → Bool
+  c ↦ code c ▷ (
+      n ↦ n ≥ 0x30 ∧ n ≤ 0x39 ∨ n ≥ 0x41 ∧ n ≤ 0x5a ∨ n ≥ 0x61 ∧ n ≤ 0x7a
+          when n < 0x80 ∧ ¬ is_joining c;
+      n ↦ is_joining c
+          ∨ n ≥ 0xc0 ∧ n ≤ 0x24f
+          ∨ n ≥ 0x400 ∧ n ≤ 0x4ff
+          ∨ n ≥ 0x1e00 ∧ n ≤ 0x1eff
+          ∨ n ≥ 0x300 ∧ n ≤ 0x36f
+          ∨ n ≥ 0x980 ∧ n ≤ 0x9ff)
+
+is_joining : Char → Bool
+  c ↦ find_first (characters "-_.'’‘$%@#^~,=:;!)]}\"”»…⋯\u{202f}\u{00a0}\u{2011}") (found ↦
+          found = c)
+      ▷ (Some _ ↦ True; None ↦ False)

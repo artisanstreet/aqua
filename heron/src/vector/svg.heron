@@ -1,0 +1,305 @@
+gives svg, drawing_of, Unreadable ⊎
+
+use colour (Colour)
+use geometry (Rect, Linear, Placing, Point, followed, undone, placed, between, right, bottom)
+use geometry as geometry
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command, Curve, Fineness, contours)
+use vector/stroke (Pen, Cap, Join)
+use vector/svg/letters (numbers_in, commands_in, number_in, share_in)
+use vector/svg/shades (Shade, shade_in)
+use std/data/list (flat_map, find_first)
+use std/data/map (Map, find, map_from, empty)
+use std/format/xml (Xml, read_xml, attribute)
+use std/number/elementary (cos, sin, tan, pi)
+use std/number/float (maximum, minimum)
+use std/text/text (split, split_once, trim, without_start)
+
+Unreadable = Unreadable Text
+Inked      = Nothing ⊎ Shaded Colour ⊎ Named Text
+Worn       = Worn {
+    fill : Inked,
+    stroke : Inked,
+    width : F64,
+    cap : Text,
+    join : Text,
+    miter : F64,
+    even_odd : Bool,
+    fill_alpha : F64,
+    stroke_alpha : F64,
+    opacity : F64,
+    placing : Placing,
+    shown : Bool}
+Slope      = Slope {element : Xml, steps : List Step}
+
+plain : Worn = Worn (Shaded (Srgba 0.0 0.0 0.0 1.0)) Nothing 1.0 "butt" "miter" 4.0 False 1.0 1.0
+    1.0 geometry.still True
+
+svg : List Part → Drawing ✗ Flaw
+  [Raw text]  ↦ drawing_of text ▷ (✗ Unreadable why ✗ Flaw 1 0 why)
+  _           ✗ Flaw 1 0 "an SVG file has no holes"
+
+drawing_of : Text → Drawing ✗ Unreadable
+  text ↦ read_xml text
+      ▷ (✗ _ ✗ Unreadable "the SVG is not well-formed XML")
+      ▷ (root ↦
+          Drawing (text_name text) (view_of root) True 16.0 1.0
+              (shapes root (dressed plain root) (slopes_in root)))
+
+text_name : Text → Text
+  text ↦ decimal (hashed (bytes text) 0 14695981039346656037)
+
+hashed : Array Byte × ℤ × ℤ → ℤ
+  shrinks letters, at, _ ↦ #letters - at
+  letters, at, state  ↦ state   when at ≥ #letters
+  letters, at, state  ↦ hashed letters (at + 1)
+      ((state * 1099511628211 + item_at letters at) mod 18446744073709551616)
+
+view_of : Xml → Rect
+  root ↦ given_view root "viewBox" ▷ (
+      [x, y, width, height] ↦ Rect x y width height;
+      _                     ↦ Rect 0.0 0.0 (size "width") (size "height"))
+      where size = (name ↦ measured root name 100.0 1.0)
+
+given_view : Xml × Text → List F64
+  element, name ↦ attribute element name ▷ (Some text ↦ numbers_in text; None ↦ [])
+
+measured : Xml × Text × F64 × F64 → F64
+  element, name, default, whole ↦ attribute element name ▷ (
+      Some text ↦ share_in text whole ▷ (Some found ↦ found; None ↦ default);
+      None      ↦ default)
+
+inside : Xml → List Xml
+  Element _ _ items  ↦ items
+  _                  ↦ []
+
+named : Xml → Text
+  Element name _ _  ↦ split_once name ":" ▷ (Some (_, rest) ↦ rest; None ↦ name)
+  _                 ↦ ""
+
+slopes_in : Xml → Map Text Slope
+  root ↦ map_from (found_slopes root)
+
+found_slopes : Xml → List (Text × Slope)
+  element ↦ own ⧺ flat_map (inside element) found_slopes
+      where own = ((
+                    named element = "linearGradient" ∨ named element = "radialGradient",
+                    attribute element "id")
+                ▷ ((True, Some id) ↦ [(id, Slope element (steps_in element))]; _ ↦ []))
+
+steps_in : Xml → List Step
+  element ↦ flat_map (inside element) (stop ↦ named stop = "stop" ▷ (
+      True  ↦ [Step (measured stop "offset" 0.0 1.0)
+          (faded (said (properties stop) "stop-color" "black")
+              (amount (said (properties stop) "stop-opacity" "1")))];
+      False ↦ []))
+
+faded : Text × F64 → Colour
+  text, alpha ↦ shade_in text ▷ (
+      Solid (Srgba r g b a) ↦ Srgba r g b (a * alpha);
+      _                     ↦ Srgba 0.0 0.0 0.0 alpha)
+
+amount : Text → F64
+  text ↦ share_in text 1.0 ▷ (Some found ↦ maximum 0.0 (minimum found 1.0); None ↦ 1.0)
+
+properties : Xml → Map Text Text
+  Element _ attributes _  ↦ map_from (attributes ⧺ flat_map attributes styled)
+  _                       ↦ empty
+
+styled : Text × Text → List (Text × Text)
+  "style", text  ↦ flat_map (split text ";") (part ↦ split_once part ":" ▷ (
+      Some (name, value) ↦ [(trim name, trim value)];
+      None               ↦ []))
+  _, _           ↦ []
+
+said : Map Text Text × Text × Text → Text
+  given_words, name, default ↦ find given_words name ▷ (Some text ↦ text; None ↦ default)
+
+dressed : Worn × Xml → Worn
+  worn, element ↦ worn {
+      fill = inked "fill" worn.fill,
+      stroke = inked "stroke" worn.stroke,
+      width = sized "stroke-width" worn.width,
+      cap = said words "stroke-linecap" worn.cap,
+      join = said words "stroke-linejoin" worn.join,
+      miter = sized "stroke-miterlimit" worn.miter,
+      even_odd = find words "fill-rule" ▷ (Some rule ↦ rule = "evenodd"; None ↦ worn.even_odd),
+      fill_alpha = find words "fill-opacity" ▷ (Some text ↦ amount text; None ↦ worn.fill_alpha),
+      stroke_alpha = find words "stroke-opacity" ▷ (
+          Some text ↦ amount text;
+          None      ↦ worn.stroke_alpha),
+      opacity = worn.opacity * amount (said words "opacity" "1"),
+      placing = followed (placing_in (said words "transform" "")) worn.placing,
+      shown = worn.shown
+          ∧ said words "display" "inline" ≠ "none"
+          ∧ said words "visibility" "visible" ≠ "hidden"}
+      where words = properties element,
+            inked = (name, old ↦ find words name ▷ (
+                Some text ↦ shade_in text ▷ (
+                    Missing      ↦ Nothing;
+                    Solid colour ↦ Shaded colour;
+                    Linked id    ↦ Named id;
+                    Unknown      ↦ old);
+                None      ↦ old)),
+            sized = (name, old ↦ find words name ▷ (
+                Some text ↦ number_in text ▷ (Some found ↦ found; None ↦ old);
+                None      ↦ old))
+
+placing_in : Text → Placing
+  text ↦ fold (split text ")") geometry.still (outer, piece ↦ split_once piece "(" ▷ (
+      Some (name, values) ↦ followed (step_in (trimmed name) (numbers_in values)) outer;
+      None                ↦ outer))
+
+trimmed : Text → Text
+  text ↦ without_start (trim text) "," ▷ (Some rest ↦ trim rest; None ↦ trim text)
+
+step_in : Text × List F64 → Placing
+  "matrix", [a, b, c, d, e, f]  ↦ Placing (Linear a b c d) e f
+  "translate", [x]              ↦ Placing geometry.identity x 0.0
+  "translate", [x, y]           ↦ Placing geometry.identity x y
+  "scale", [by]                 ↦ Placing (Linear by 0.0 0.0 by) 0.0 0.0
+  "scale", [x, y]               ↦ Placing (Linear x 0.0 0.0 y) 0.0 0.0
+  "rotate", [turn]              ↦ turned turn
+  "rotate", [turn, x, y]        ↦ followed
+      (followed (Placing geometry.identity (-x) (-y)) (turned turn)) (Placing geometry.identity x y)
+  "skewX", [turn]               ↦ Placing (Linear 1.0 0.0 (tan (turn * pi / 180.0)) 1.0) 0.0 0.0
+  "skewY", [turn]               ↦ Placing (Linear 1.0 (tan (turn * pi / 180.0)) 0.0 1.0) 0.0 0.0
+  _, _                          ↦ geometry.still
+
+turned : F64 → Placing
+  turn ↦ Placing (Linear (cos angle) (sin angle) (-(sin angle)) (cos angle)) 0.0 0.0
+      where angle = turn * pi / 180.0
+
+unpainted : List Text = [
+    "defs", "clipPath", "mask", "filter", "symbol", "linearGradient", "radialGradient", "title",
+    "desc", "style", "metadata"]
+
+shapes : Xml × Worn × Map Text Slope → List Shape
+  element, worn, slopes ↦ flat_map (inside element) (item ↦ hidden (named item) ▷ (
+      True  ↦ [];
+      False ↦ dressed worn item ▷ (own ↦ own.shown ▷ (
+          True  ↦ painted (commands_of item) own slopes ⧺ shapes item own slopes;
+          False ↦ []))))
+
+hidden : Text → Bool
+  name ↦ find_first unpainted (other ↦ other = name) ▷ (Some _ ↦ True; None ↦ name = "")
+
+commands_of : Xml → List Command
+  item ↦ named item ▷ (
+      "path"     ↦ attribute item "d" ▷ (Some text ↦ commands_in text; None ↦ []);
+      "rect"     ↦ rectangle (of "x") (of "y") (of "width") (of "height") (corner "rx" "ry")
+          (corner "ry" "rx");
+      "circle"   ↦ oval (of "cx") (of "cy") (of "r") (of "r");
+      "ellipse"  ↦ oval (of "cx") (of "cy") (of "rx") (of "ry");
+      "line"     ↦ [Move (of "x1", of "y1"), Line (of "x2", of "y2")];
+      "polyline" ↦ joined_up (given_view item "points");
+      "polygon"  ↦ joined_up (given_view item "points") ⧺ [Close];
+      _          ↦ [])
+      where of     = (name ↦ measured item name 0.0 100.0),
+            corner = (name, other ↦ measured item name (measured item other 0.0 100.0) 100.0)
+
+joined_up : List F64 → List Command
+  x ∷ y ∷ rest  ↦ Move (x, y) ∷ lines_through rest
+  _             ↦ []
+
+lines_through : List F64 → List Command
+  x ∷ y ∷ rest  ↦ Line (x, y) ∷ lines_through rest
+  _             ↦ []
+
+rectangle : F64 × F64 × F64 × F64 × F64 × F64 → List Command
+  x, y, width, height, _, _    ↦ []   when width ≤ 0.0 ∨ height ≤ 0.0
+  x, y, width, height, rx, ry  ↦
+      [Move (x, y), Line (x + width, y), Line (x + width, y + height), Line (x, y + height), Close]
+      when rx ≤ 0.0 ∨ ry ≤ 0.0
+  x, y, width, height, rx, ry  ↦ [
+      Move (x + a, y),
+      Line (far - a, y),
+      Arc (a, b) 0.0 False True (far, y + b),
+      Line (far, low - b),
+      Arc (a, b) 0.0 False True (far - a, low),
+      Line (x + a, low),
+      Arc (a, b) 0.0 False True (x, low - b),
+      Line (x, y + b),
+      Arc (a, b) 0.0 False True (x + a, y),
+      Close]
+      where a   = minimum rx (width * 0.5),
+            b   = minimum ry (height * 0.5),
+            far = x + width,
+            low = y + height
+
+oval : F64 × F64 × F64 × F64 → List Command
+  x, y, a, b  ↦ []   when a ≤ 0.0 ∨ b ≤ 0.0
+  x, y, a, b  ↦ [
+      Move (x + a, y),
+      Arc (a, b) 0.0 False True (x, y + b),
+      Arc (a, b) 0.0 False True (x - a, y),
+      Arc (a, b) 0.0 False True (x, y - b),
+      Arc (a, b) 0.0 False True (x + a, y),
+      Close]
+
+painted : List Command × Worn × Map Text Slope → List Shape
+  [], _, _                ↦ []
+  commands, worn, slopes  ↦ filling ⧺ stroking
+      where look     = (ink, alpha ↦
+                brush_of ink (alpha * worn.opacity) worn.placing slopes (extent commands)),
+            filling  = look worn.fill worn.fill_alpha ▷ (
+                Some brush ↦ [Shape commands (Filled worn.even_odd) brush worn.placing];
+                None       ↦ []),
+            stroking =
+                (worn.width > 0.0 ▷ (True ↦ look worn.stroke worn.stroke_alpha; False ↦ None)) ▷ (
+                    Some brush ↦ [Shape commands
+                        (Drawn (Pen worn.width (cap_of worn.cap) (join_of worn.join worn.miter)))
+                        brush worn.placing];
+                    None       ↦ [])
+
+cap_of : Text → Cap
+  "round"   ↦ Dome
+  "square"  ↦ Square
+  _         ↦ Butt
+
+join_of : Text × F64 → Join
+  "round", _  ↦ Round
+  "bevel", _  ↦ Bevel
+  _, most     ↦ Miter most
+
+brush_of : Inked × F64 × Placing × Map Text Slope × Rect → Maybe Brush
+  Nothing, _, _, _, _                       ↦ None
+  Shaded (Srgba r g b a), alpha, _, _, _    ↦ Some (Flat (Srgba r g b (a * alpha)))
+  Shaded colour, _, _, _, _                 ↦ Some (Flat colour)
+  Named id, alpha, placing, slopes, around  ↦ find slopes id ▷ (
+      Some slope ↦ sloped slope alpha placing around;
+      None       ↦ None)
+
+sloped : Slope × F64 × Placing × Rect → Maybe Brush
+  Slope _ [], _, _, _                          ↦ None
+  Slope element steps, alpha, placing, around  ↦ undone (followed (followed own frame) placing) ▷ (
+      Some back ↦ Some (named element = "linearGradient" ▷ (
+          True  ↦ Along (of "x1" 0.0, of "y1" 0.0) (of "x2" 1.0, of "y2" 0.0) shown back;
+          False ↦ Radiant centre (of "fx" cx, of "fy" cy) (of "r" 0.5) shown back));
+      None      ↦ None)
+      where own    = placing_in (attribute element "gradientTransform" ▷ (
+                Some text ↦ text;
+                None      ↦ "")),
+            frame  = (attribute element "gradientUnits" = Some "userSpaceOnUse" ▷ (
+                True  ↦ geometry.still;
+                False ↦ Placing (Linear around.width 0.0 0.0 around.height) around.x around.y)),
+            of     = (name, default ↦ measured element name default 1.0),
+            cx     = of "cx" 0.5,
+            cy     = of "cy" 0.5,
+            centre = (cx, cy),
+            shown  = map steps (step ↦ step {colour = dimmed step.colour alpha})
+
+dimmed : Colour × F64 → Colour
+  Srgba r g b a, alpha  ↦ Srgba r g b (a * alpha)
+  Oklch r g b a, alpha  ↦ Oklch r g b (a * alpha)
+
+extent : List Command → Rect
+  commands ↦ flat_map (contours commands (Fineness 0.01 0.5)) (c ↦ flat_map c.curves tips) ▷ (
+      []            ↦ Rect 0.0 0.0 0.0 0.0;
+      (x, y) ∷ rest ↦ fold rest (Rect x y 0.0 0.0) (r, (a, b) ↦
+          between (minimum r.x a) (minimum r.y b) (maximum (right r) a) (maximum (bottom r) b)))
+
+tips : Curve → List Point
+  Curve (a, b) (c, d) (e, f) _ ↦
+      [(a, b), ((a + 2.0 * c + e) * 0.25, (b + 2.0 * d + f) * 0.25), (e, f)]

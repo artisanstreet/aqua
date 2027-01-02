@@ -1,0 +1,590 @@
+gives Length ⊎, Flow ⊎, Align ⊎, Sides ⊎, Frame ⊎, frame, even, Leaf ⊎, Wrapped ⊎, Block ⊎,
+    Placed ⊎, Extent ⊎, laid_out, widest, spaced
+
+use flex (Item, flexed, contribution, packed, Pack)
+use std/data/list (take)
+use std/number/integer (larger)
+use std/number/float (maximum, minimum, infinity)
+
+Length = Pixels F64 ⊎ Share F64 ⊎ Auto
+Flow   = Row ⊎ Column
+Align  = Leading ⊎ Trailing ⊎ Centred ⊎ Stretched ⊎ Baseline
+Sides  = Sides {left : Length, top : Length, right : Length, bottom : Length}
+Extent = Extent {width : F64, height : F64}
+
+Frame = Frame {
+    flow : Flow,
+    wraps : Bool,
+    width : Length,
+    height : Length,
+    least_width : Length,
+    least_height : Length,
+    most_width : Length,
+    most_height : Length,
+    grow : F64,
+    shrink : F64,
+    basis : Length,
+    align : Align,
+    own_align : Maybe Align,
+    pack : Pack,
+    gap : Length,
+    line_gap : Length,
+    padding : Sides,
+    border : Sides,
+    margin : Sides,
+    pinned : Maybe Sides,
+    clips : Bool,
+    ratio : Maybe F64}
+
+Wrapped  = Wrapped {width : F64, height : F64, base : Maybe F64}
+Leaf     = Leaf {narrow : F64, wide : F64, wrapped : F64 → Wrapped}
+Block A  = Block {frame : Frame, leaf : Maybe Leaf, item : A, children : List (Block A)}
+Placed A = Placed {
+    item : A,
+    x : F64,
+    y : F64,
+    width : F64,
+    height : F64,
+    frame : Frame,
+    children : List (Placed A)}
+
+Known A    = Known {block : Block A, narrow : F64, wide : F64, children : List (Known A)}
+Measured A = Measured {
+    known : Known A,
+    width : F64,
+    height : F64,
+    base : F64 × Bool → F64,
+    lines : List (List (Measured A))}
+Mode       = Narrow ⊎ Wide
+
+frame : Frame = Frame Row False Auto Auto Auto Auto Auto Auto 0.0 1.0 Auto Stretched None AtStart
+    (Pixels 0.0) (Pixels 0.0) (even 0.0) (even 0.0) (even 0.0) None False None
+
+spaced : Frame × F64 → Frame
+  f, size ↦ f {gap = Pixels size, line_gap = Pixels size}
+
+even : F64 → Sides
+  size ↦ Sides (Pixels size) (Pixels size) (Pixels size) (Pixels size)
+
+laid_out : ∀ A. Block A × Extent → Placed A
+  block, Extent width height ↦
+      placed (depth block) (Seat (measured (known block) width) height True 0.0 0.0)
+
+widest : ∀ A. Block A → F64
+  block ↦ contributed (known block) Column Wide
+
+resolved : Length × Maybe F64 → Maybe F64
+  Pixels n, _      ↦ Some n
+  Share s, Some n  ↦ Some (s * n)
+  _, _             ↦ None
+
+or_zero : Length × Maybe F64 → F64
+  length, whole ↦ resolved length whole ▷ (Some n ↦ n; None ↦ 0.0)
+
+clamped : F64 × Maybe F64 × Maybe F64 → F64
+  n, least, most ↦ maximum (minimum n (most ▷ (Some m ↦ m; None ↦ infinity))) (least ▷ (
+      Some m ↦ m;
+      None   ↦ -infinity))
+
+across : Sides × Maybe F64 → F64
+  s, whole ↦ or_zero s.left whole + or_zero s.right whole
+
+down : Sides × Maybe F64 → F64
+  s, whole ↦ or_zero s.top whole + or_zero s.bottom whole
+
+inset_across : Frame × Maybe F64 → F64
+  f, whole ↦ across f.padding whole + across f.border whole
+
+inset_down : Frame × Maybe F64 → F64
+  f, whole ↦ down f.padding whole + down f.border whole
+
+is_auto : Length → Bool
+  Auto  ↦ True
+  _     ↦ False
+
+flows : ∀ A. Known A → Bool
+  k ↦ k.block.frame.pinned ▷ (None ↦ True; Some _ ↦ False)
+
+gaps : F64 × ℤ → F64
+  gap, count ↦ count > 1 ▷ (True ↦ gap * float (count - 1); False ↦ 0.0)
+
+sum : List F64 → F64
+  numbers ↦ fold numbers 0.0 (a, b ↦ a + b)
+
+most_of : List F64 → F64
+  numbers ↦ fold numbers 0.0 maximum
+
+known : ∀ A. Block A → Known A
+  block ↦ Known block (own block inner Narrow) (own block inner Wide) inner
+      where inner = map block.children known
+
+own : ∀ A. Block A × List (Known A) × Mode → F64
+  block, inner, mode ↦ block.leaf ▷ (
+      Some leaf ↦ inset_across f None + (mode ▷ (Narrow ↦ leaf.narrow; Wide ↦ leaf.wide));
+      None      ↦ limited (#inner)
+          (inset_across f None
+              + joined f (map (keep inner flows) (child ↦ contributed child f.flow mode)) mode)
+          (resolved f.least_width None) (resolved f.most_width None))
+      where f = block.frame
+
+joined : Frame × List F64 × Mode → F64
+  f, sizes, mode ↦ (f.flow, f.wraps, mode) ▷ (
+      (Row, True, Narrow) ↦ most_of sizes;
+      (Row, _, _)         ↦ sum sizes + gaps (or_zero f.gap None) (#sizes);
+      (Column, _, _)      ↦ most_of sizes)
+
+contributed : ∀ A. Known A × Flow × Mode → F64
+  k, flow, mode ↦ flow ▷ (
+      Row    ↦ contribution (row_item k None mode) False;
+      Column ↦ across f.margin None
+          + maximum
+              (clamped (preferred_width f None ▷ (Some n ↦ n; None ↦ content_width k mode))
+                  (resolved f.least_width None) (resolved f.most_width None))
+              (inset_across f None))
+      where f = k.block.frame
+
+content_width : ∀ A. Known A × Mode → F64
+  k, Narrow  ↦ k.narrow
+  k, Wide    ↦ k.wide
+
+preferred_width : Frame × Maybe F64 → Maybe F64
+  f, whole ↦ (resolved f.width whole, f.ratio, resolved f.height None) ▷ (
+      (Some n, _, _)         ↦ Some n;
+      (_, Some r, Some tall) ↦ Some (r * tall);
+      _                      ↦ None)
+
+preferred_height : Frame × F64 × Maybe F64 → Maybe F64
+  f, width, whole ↦ (resolved f.height whole, f.ratio) ▷ (
+      (Some n, _) ↦ Some n;
+      (_, Some r) ↦ Some (width / r);
+      _           ↦ None)
+
+row_item : ∀ A. Known A × Maybe F64 × Mode → Item
+  k, whole, mode ↦ Item base (base - inset) least most f.grow f.shrink (across f.margin whole)
+      content wanted f.clips
+      where f       = k.block.frame,
+            inset   = inset_across f whole,
+            content = content_width k mode,
+            wanted  = preferred_width f whole,
+            most    = resolved f.most_width whole ▷ (Some n ↦ n; None ↦ infinity),
+            base    =
+                maximum inset (first_of (resolved f.basis whole) (basis_size f wanted) content),
+            least   = maximum inset (resolved f.least_width whole ▷ (
+                Some n ↦ n;
+                None   ↦ automatic f.clips k.narrow wanted most))
+
+first_of : Maybe F64 × Maybe F64 × F64 → F64
+  Some n, _, _     ↦ n
+  None, Some n, _  ↦ n
+  None, None, n    ↦ n
+
+basis_size : Frame × Maybe F64 → Maybe F64
+  f, wanted  ↦ wanted   when is_auto f.basis
+  _, _       ↦ None
+
+automatic : Bool × F64 × Maybe F64 × F64 → F64
+  True, _, _, _                ↦ 0.0
+  False, narrow, None, most    ↦ minimum narrow most
+  False, narrow, Some n, most  ↦ minimum (minimum narrow n) most
+
+column_item : ∀ A. Measured A × F64 × Maybe F64 → Item
+  m, across_whole, whole ↦ Item base (base - inset) least most f.grow f.shrink
+      (down f.margin (Some across_whole)) m.height wanted f.clips
+      where f      = m.known.block.frame,
+            inset  = inset_down f (Some across_whole),
+            wanted = preferred_height f m.width whole,
+            most   = resolved f.most_height whole ▷ (Some n ↦ n; None ↦ infinity),
+            base   =
+                maximum inset (first_of (resolved f.basis whole) (basis_size f wanted) m.height),
+            least  = maximum inset (resolved f.least_height whole ▷ (
+                Some n ↦ n;
+                None   ↦ automatic f.clips m.height wanted most))
+
+measured : ∀ A. Known A × F64 → Measured A
+  k, width ↦ k.block.leaf ▷ (
+      Some leaf ↦ leafed k leaf width;
+      None      ↦ f.flow ▷ (
+          Row    ↦ in_rows k width (rows f (keep k.children flows) room);
+          Column ↦ in_column k width
+              (map (keep k.children flows) (child ↦
+                  measured child (column_width child f.align room)))))
+      where f    = k.block.frame,
+            room = maximum 0.0 (width - inset_across f (Some width))
+
+leafed : ∀ A. Known A × Leaf × F64 → Measured A
+  k, leaf, width ↦ leaf.wrapped (maximum 0.0 (width - inset_across f (Some width)))
+      ▷ (Wrapped _ height base ↦
+          Measured k width (height + inset_down f (Some width))
+              (tall, _ ↦ base ▷ (Some n ↦ n + top_inset f width; None ↦ tall)) [])
+      where f = k.block.frame
+
+align_of : ∀ A. Known A × Align → Align
+  k, outer ↦ k.block.frame.own_align ▷ (Some own ↦ own; None ↦ outer)
+
+stretches : ∀ A. Known A × Align × Length × Length × Length → Bool
+  k, outer, size, before, after ↦ align_of k outer ▷ (
+      Stretched ↦ is_auto size ∧ ¬ is_auto before ∧ ¬ is_auto after;
+      _         ↦ False)
+
+column_width : ∀ A. Known A × Align × F64 → F64
+  k, outer, room ↦ maximum (inset_across f (Some room))
+      (clamped natural (resolved f.least_width (Some room)) (resolved f.most_width (Some room)))
+      where f         = k.block.frame,
+            available = maximum 0.0 (room - across f.margin (Some room)),
+            natural   = preferred_width f (Some room) ▷ (
+                Some n ↦ n;
+                None   ↦ available when stretches k outer f.width f.margin.left f.margin.right;
+                None   ↦ fitted k
+                    (clamped available (resolved f.least_width (Some room))
+                        (resolved f.most_width (Some room))))
+
+fitted : ∀ A. Known A × F64 → F64
+  k, room ↦ k.block.leaf ▷ (
+      Some leaf ↦ inset + (leaf.wrapped inside).width;
+      None      ↦ (f.flow, f.wraps) ▷ (
+          (Row, False) ↦ inset + on_line (keep k.children flows) gap;
+          (Row, True)  ↦ wrapped_width (broken (keep k.children flows) gap inside inside [] [])
+              inset inside gap;
+          (Column, _)  ↦
+              inset + most_of (map (keep k.children flows) (child ↦ fitted_within child inside))))
+      where f      = k.block.frame,
+            inset  = inset_across f None,
+            inside = maximum 0.0 (room - inset),
+            gap    = or_zero f.gap None
+
+on_line : ∀ A. List (Known A) × F64 → F64
+  line, gap ↦ sum (map line based) + gaps gap (#line)
+
+based : ∀ A. Known A → F64
+  k ↦ maximum (row_item k None Wide).base (or_zero k.block.frame.least_width None)
+      + across k.block.frame.margin None
+
+wrapped_width : ∀ A. List (List (Known A)) × F64 × F64 × F64 → F64
+  lines, inset, room, gap ↦ lines ▷ (_ ∷ _ ∷ _ ↦ maximum wide (inset + room); _ ↦ wide)
+      where wide = inset + most_of (map lines (line ↦ on_line line gap))
+
+fitted_within : ∀ A. Known A × F64 → F64
+  k, room ↦ margins
+      + maximum (inset_across f None)
+          (clamped
+              (preferred_width f None ▷ (
+                  Some n ↦ n;
+                  None   ↦ fitted k (maximum 0.0 (room - margins))))
+              (resolved f.least_width None) (resolved f.most_width None))
+      where f       = k.block.frame,
+            margins = across f.margin None
+
+rows : ∀ A. Frame × List (Known A) × F64 → List (List (Measured A))
+  f, children, room ↦ map lines (line ↦ sized_row f line room)
+      where lines = f.wraps ▷ (
+                True  ↦ broken children (or_zero f.gap (Some room)) room room [] [];
+                False ↦ [children])
+
+broken : ∀ A. List (Known A) × F64 × F64 × F64 × List (Known A) × List (List (Known A))
+    → List (List (Known A))
+  [], _, _, _, [], lines                       ↦ reverse lines
+  [], _, _, _, line, lines                     ↦ reverse (reverse line ∷ lines)
+  child ∷ rest, gap, whole, left, [], lines    ↦
+      broken rest gap whole (left - outer_of child whole) [child] lines
+  child ∷ rest, gap, whole, left, line, lines  ↦ outer_of child whole + gap ▷ (
+      need ↦ broken rest gap whole (left - need) (child ∷ line) lines when need ≤ left;
+      _    ↦ broken rest gap whole (whole - outer_of child whole) [child] (reverse line ∷ lines))
+
+outer_of : ∀ A. Known A × F64 → F64
+  k, room ↦ row_item k (Some room) Wide ▷ (i ↦ maximum i.least (minimum i.base i.most) + i.margin)
+
+sized_row : ∀ A. Frame × List (Known A) × F64 → List (Measured A)
+  f, children, room ↦ paired children
+      (flexed (map children (child ↦ row_item child (Some room) Wide)) room
+          (or_zero f.gap (Some room)))
+
+paired : ∀ A. List (Known A) × List F64 → List (Measured A)
+  child ∷ rest, width ∷ more  ↦ measured child width ∷ paired rest more
+  _, _                        ↦ []
+
+used_height : ∀ A. Measured A × F64 × Maybe F64 → F64
+  m, room, whole ↦ maximum (inset_down f (Some room))
+      (clamped (preferred_height f m.width whole ▷ (Some n ↦ n; None ↦ m.height))
+          (resolved f.least_height whole) (resolved f.most_height whole))
+      where f = m.known.block.frame
+
+Reach = Reach {above : F64, below : F64, plain : F64}
+
+reach : ∀ A. List (Measured A) × Align × F64 × Maybe F64 → Reach
+  line, outer, room, whole ↦ fold line (Reach 0.0 0.0 0.0) (r, m ↦
+      extended r m (shares ∧ on_base m.known outer) (used_height m room whole) room whole)
+      where shares = #(keep line (m ↦ on_base m.known outer)) > 1
+
+on_base : ∀ A. Known A × Align → Bool
+  k, outer ↦ align_of k outer ▷ (
+      Baseline ↦ ¬ is_auto k.block.frame.margin.top ∧ ¬ is_auto k.block.frame.margin.bottom;
+      _        ↦ False)
+
+extended : ∀ A. Reach × Measured A × Bool × F64 × F64 × Maybe F64 → Reach
+  r, m, True, tall, room, whole  ↦ r {
+      above = maximum r.above (or_zero margin.top (Some room) + base),
+      below = maximum r.below (tall - base + or_zero margin.bottom (Some room))}
+      where margin = m.known.block.frame.margin,
+            base   = base_of m tall whole
+  r, m, False, tall, room, _     ↦
+      r {plain = maximum r.plain (tall + down m.known.block.frame.margin (Some room))}
+
+base_of : ∀ A. Measured A × F64 × Maybe F64 → F64
+  m, tall, whole ↦
+      m.base tall (¬ is_auto f.height ∧ (f.height ▷ (Share _ ↦ is_some whole; _ ↦ True)))
+      where f = m.known.block.frame
+
+on_children : ∀ A. Measured A → Measured A
+  m ↦ m {
+      base = (tall, sure ↦
+          leading_base (spread m tall sure) m.known.block.frame (first_count m.lines) tall)}
+
+first_count : ∀ A. List (List A) → ℤ
+  line ∷ _  ↦ #line
+  []        ↦ 0
+
+leading_base : ∀ A. List (Seat A) × Frame × ℤ × F64 → F64
+  seats, f, count, tall ↦
+      (keep line (seat ↦ f.flow = Row ∧ on_base seat.measured.known f.align) ⧺ line) ▷ (
+          seat ∷ _ ↦ seat.y + seat.measured.base seat.height seat.sure;
+          []       ↦ tall)
+      where line = take seats count
+
+line_height : Reach → F64
+  r ↦ maximum r.plain (r.above + r.below)
+
+in_rows : ∀ A. Known A × F64 × List (List (Measured A)) → Measured A
+  k, width, lines ↦ on_children
+      (Measured k width
+          (limited (#k.children)
+              (inset_down f (Some width) + sum heights + gaps (or_zero f.line_gap None) (#lines))
+              (resolved f.least_height None) (resolved f.most_height None))
+          (tall, _ ↦ tall) lines)
+      where f       = k.block.frame,
+            room    = maximum 0.0 (width - inset_across f (Some width)),
+            heights = map lines (line ↦ line_height (reach line f.align room None))
+
+limited : ℤ × F64 × Maybe F64 × Maybe F64 → F64
+  0, size, _, _         ↦ size
+  _, size, least, most  ↦ clamped size least most
+
+top_inset : Frame × F64 → F64
+  f, width ↦ or_zero f.padding.top (Some width) + or_zero f.border.top None
+
+in_column : ∀ A. Known A × F64 × List (Measured A) → Measured A
+  k, width, children ↦ on_children
+      (Measured k width
+          (limited (#k.children)
+              (inset_down f (Some width)
+                  + sum (map children (m ↦ contribution (column_item m room None) True))
+                  + gaps (or_zero f.line_gap None) (#children))
+              (resolved f.least_height None) (resolved f.most_height None))
+          (tall, _ ↦ tall) [children])
+      where f    = k.block.frame,
+            room = maximum 0.0 (width - inset_across f (Some width))
+
+Seat A = Seat {measured : Measured A, height : F64, sure : Bool, x : F64, y : F64}
+Spot   = Spot {x : F64, y : F64, width : F64, height : F64}
+
+placed : ∀ A. ℤ × Seat A → Placed A
+  shrinks left, _ ↦ left
+  left, Seat m height sure x y  ↦ Placed m.known.block.item x y m.width height f inside
+      where f      = m.known.block.frame,
+            inside = left > 0 ▷ (
+                True  ↦ map
+                    (woven m.known.children (spread m height sure) (pinned m m.width height))
+                    (seat ↦ placed (left - 1) seat);
+                False ↦ [])
+
+woven : ∀ A. List (Known A) × List (Seat A) × List (Seat A) → List (Seat A)
+  k ∷ rest, flowing, seats  ↦ (flows k, flowing, seats) ▷ (
+      (True, next ∷ more, _)  ↦ next ∷ woven rest more seats;
+      (False, _, next ∷ more) ↦ next ∷ woven rest flowing more;
+      _                       ↦ woven rest flowing seats)
+  [], flowing, seats        ↦ flowing ⧺ seats
+
+spread : ∀ A. Measured A × F64 × Bool → List (Seat A)
+  m, height, sure ↦ seated m room tall whole
+      where f     = m.known.block.frame,
+            room  = maximum 0.0 (m.width - inset_across f (Some m.width)),
+            tall  = maximum 0.0 (height - inset_down f (Some m.width)),
+            whole = sure ∨ f.flow = Row ▷ (True ↦ Some tall; False ↦ None)
+
+depth : ∀ A. Block A → ℤ
+  block ↦ 1 + fold (map block.children depth) 0 larger
+
+seated : ∀ A. Measured A × F64 × F64 × Maybe F64 → List (Seat A)
+  m, room, tall, whole ↦ f.flow ▷ (
+      Row    ↦ f.wraps ▷ (
+          False ↦ flat (map m.lines (line ↦ row_placed f line room tall whole left top));
+          True  ↦ row_lines f m.lines room whole left top);
+      Column ↦ flat (map m.lines (line ↦ column_placed f line room tall whole left top)))
+      where f    = m.known.block.frame,
+            left = or_zero f.padding.left (Some m.width) + or_zero f.border.left None,
+            top  = top_inset f m.width
+
+flat : ∀ A. List (List A) → List A
+  lists ↦ fold (reverse lists) [] (made, list ↦ list ⧺ made)
+
+row_lines : ∀ A. Frame × List (List (Measured A)) × F64 × Maybe F64 × F64 × F64 → List (Seat A)
+  _, [], _, _, _, _                     ↦ []
+  f, line ∷ rest, room, whole, left, y  ↦ row_placed f line room tall whole left y
+      ⧺ row_lines f rest room whole left (y + tall + or_zero f.line_gap whole)
+      where tall = line_height (reach line f.align room whole)
+
+row_placed : ∀ A. Frame × List (Measured A) × F64 × F64 × Maybe F64 × F64 × F64 → List (Seat A)
+  f, line, room, tall, whole, left, top ↦ row_children line places f.align
+      (reach line f.align room whole).above room tall whole left top
+      where places = packed f.pack (map line (m ↦ row_slot m room)) room (or_zero f.gap (Some room))
+
+row_slot : ∀ A. Measured A × F64 → Maybe F64 × F64 × Maybe F64
+  m, room ↦ (resolved f.margin.left (Some room), m.width, resolved f.margin.right (Some room))
+      where f = m.known.block.frame
+
+row_children : ∀ A. List (Measured A) × List F64 × Align × F64 × F64 × F64 × Maybe F64 × F64 × F64
+    → List (Seat A)
+  m ∷ rest, at ∷ more, outer, above, room, tall, whole, left, top  ↦
+      Seat m height (stretched ∨ ¬ is_auto f.height) (left + at) (top + y)
+          ∷ row_children rest more outer above room tall whole left top
+      where f         = m.known.block.frame,
+            stretched = stretches m.known outer f.height f.margin.top f.margin.bottom,
+            height    = stretched ▷ (
+                True  ↦ maximum (inset_down f (Some room))
+                    (clamped (maximum 0.0 (tall - down f.margin (Some room)))
+                        (resolved f.least_height whole) (resolved f.most_height whole));
+                False ↦ used_height m room whole),
+            y         = crossed (align_of m.known outer) (resolved f.margin.top (Some room)) height
+                (resolved f.margin.bottom (Some room)) tall
+                (above > 0.0 ▷ (
+                    True  ↦ above - base_of m height whole;
+                    False ↦ or_zero f.margin.top (Some room)))
+  _, _, _, _, _, _, _, _, _  ↦ []
+
+is_sure : Frame × Maybe F64 → Bool
+  _, Some _  ↦ True
+  f, None    ↦ is_some (resolved f.basis None) ∨ is_some (basis_size f (resolved f.height None))
+
+is_some : Maybe F64 → Bool
+  Some _  ↦ True
+  None    ↦ False
+
+crossed : Align × Maybe F64 × F64 × Maybe F64 × F64 × F64 → F64
+  _, None, size, None, room, _                      ↦ (room - size) / 2.0
+  _, None, size, Some after, room, _                ↦ room - size - after
+  _, Some before, _, None, _, _                     ↦ before
+  align, Some before, size, Some after, room, drop  ↦ align ▷ (
+      Trailing ↦ room - size - after;
+      Centred  ↦ (room - size - before - after) / 2.0 + before;
+      Baseline ↦ drop;
+      _        ↦ before)
+
+column_placed : ∀ A. Frame × List (Measured A) × F64 × F64 × Maybe F64 × F64 × F64 → List (Seat A)
+  f, line, room, tall, whole, left, top ↦
+      column_children line heights places f.align room whole left top
+      where gap     = or_zero f.line_gap whole,
+            heights = flexed (map line (m ↦ column_item m room whole)) tall gap,
+            places  = packed f.pack (column_slots line heights room) tall gap
+
+column_slots : ∀ A. List (Measured A) × List F64 × F64 → List (Maybe F64 × F64 × Maybe F64)
+  m ∷ rest, height ∷ more, room  ↦ (
+          resolved margin.top (Some room),
+          height,
+          resolved margin.bottom (Some room)) ∷ column_slots rest more room
+      where margin = m.known.block.frame.margin
+  _, _, _                        ↦ []
+
+column_children : ∀ A. List (Measured A) × List F64 × List F64 × Align × F64 × Maybe F64 × F64 × F64
+    → List (Seat A)
+  m ∷ rest, height ∷ more, at ∷ next, outer, room, whole, left, top  ↦
+      Seat m height (is_sure f whole) (left + x) (top + at)
+          ∷ column_children rest more next outer room whole left top
+      where f = m.known.block.frame,
+            x = crossed (align_of m.known outer) (resolved f.margin.left (Some room)) m.width
+                (resolved f.margin.right (Some room)) room (or_zero f.margin.left (Some room))
+  _, _, _, _, _, _, _, _  ↦ []
+
+pinned : ∀ A. Measured A × F64 × F64 → List (Seat A)
+  m, width, height ↦ flat (map m.known.children (child ↦ child.block.frame.pinned ▷ (
+      Some sides ↦ [pin child sides f box];
+      None       ↦ [])))
+      where f   = m.known.block.frame,
+            box = Spot (or_zero f.border.left None) (or_zero f.border.top None)
+                (width - across f.border None) (height - down f.border None)
+
+pin : ∀ A. Known A × Sides × Frame × Spot → Seat A
+  k, sides, outer, box ↦ Seat m height True (box.x + x) (box.y + y)
+      where f       = k.block.frame,
+            wide    = Some box.width,
+            tall    = Some box.height,
+            left    = resolved sides.left wide,
+            right   = resolved sides.right wide,
+            above   = resolved sides.top tall,
+            below   = resolved sides.bottom tall,
+            margins = across f.margin wide,
+            spare   = maximum 0.0
+                (box.width - or_zero sides.left wide - or_zero sides.right wide - margins),
+            width   = maximum (inset_across f wide)
+                (clamped
+                    (preferred_width f wide ▷ (
+                        Some n ↦ n;
+                        None   ↦ (left, right) ▷ (
+                            (Some _, Some _) ↦ spare;
+                            _                ↦ fitted k
+                                (clamped spare (resolved f.least_width wide)
+                                    (resolved f.most_width wide)))))
+                    (resolved f.least_width wide) (resolved f.most_width wide)),
+            m       = measured k width,
+            height  = maximum (inset_down f wide)
+                (clamped
+                    (preferred_height f width tall ▷ (
+                        Some n ↦ n;
+                        None   ↦ (above, below) ▷ (
+                            (Some a, Some b) ↦ maximum 0.0 (box.height - a - b - down f.margin wide)
+                                when fills f.own_align;
+                            _                ↦ m.height)))
+                    (resolved f.least_height tall) (resolved f.most_height tall)),
+            x       = anchored left right f.margin.left f.margin.right width box.width None
+                (resting outer.flow outer.pack (align_of k outer.align) True
+                    (or_zero outer.padding.left wide) (or_zero outer.padding.right wide)),
+            y       = anchored above below f.margin.top f.margin.bottom height box.height
+                f.own_align
+                (resting outer.flow outer.pack (align_of k outer.align) False
+                    (or_zero outer.padding.top wide) (or_zero outer.padding.bottom wide))
+
+Rest = Rest {before : F64, after : F64, share : F64}
+
+fills : Maybe Align → Bool
+  None            ↦ True
+  Some Stretched  ↦ True
+  Some _          ↦ False
+
+anchored : Maybe F64 × Maybe F64 × Length × Length × F64 × F64 × Maybe Align × Rest → F64
+  Some near, Some far, Auto, Auto, size, room, _, _       ↦
+      near + maximum 0.0 ((room - near - far - size) / 2.0)
+  Some near, Some far, Auto, after, size, room, _, _      ↦
+      room - far - size - or_zero after (Some room)
+  Some near, Some far, before, Auto, _, room, _, _        ↦ near + or_zero before (Some room)
+  Some near, Some far, before, after, size, room, own, _  ↦
+      near + lead + (own ▷ (Some Centred ↦ spare / 2.0; Some Trailing ↦ spare; _ ↦ 0.0))
+      where lead  = or_zero before (Some room),
+            spare = room - near - far - size - lead - or_zero after (Some room)
+  Some near, None, before, _, _, room, _, _               ↦ near + or_zero before (Some room)
+  None, Some far, _, after, size, room, _, _              ↦
+      room - far - size - or_zero after (Some room)
+  None, None, before, after, size, room, _, rest          ↦
+      rest.before + lead
+          + (room - rest.before - rest.after - size - lead - or_zero after (Some room)) * rest.share
+      where lead = or_zero before (Some room)
+
+resting : Flow × Pack × Align × Bool × F64 × F64 → Rest
+  flow, pack, align, sideways, before, after ↦ (flow, sideways) ▷ (
+      (Row, True)     ↦ Rest before after (pack_share pack);
+      (Column, False) ↦ Rest before after (pack_share pack);
+      _               ↦ Rest before after (align ▷ (Trailing ↦ 1.0; Centred ↦ 0.5; _ ↦ 0.0)))
+
+pack_share : Pack → F64
+  AtEnd     ↦ 1.0
+  AtMiddle  ↦ 0.5
+  Around    ↦ 0.5
+  Evenly    ↦ 0.5
+  _         ↦ 0.0

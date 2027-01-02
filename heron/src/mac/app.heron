@@ -1,0 +1,294 @@
+gives Running, run
+
+use desk
+use editing (Edit, seen_caret)
+use element (Element, Content)
+use geometry (Rect, overlap)
+use gpu as metal
+use gpu (Metal)
+use happening as happening
+use happening (Happening)
+use mac/listening as listening
+use mac/listening (Told)
+use render (surface)
+use screen (Drawn, place_of)
+use session as session
+use session (
+    Program, Chrome, SystemAsk, Parcel, Live, Input, Turned, begun, heard, told, refreshed, nearing,
+    types_in)
+use std/data/list (flat_map)
+use stage
+use picking (reads_text, is_pressable)
+use plan (Kind)
+use text/typesetter (Source)
+use std/number/float (equal)
+
+ports Running = Staging, AppKit
+
+Hands     = Hands Desk Stage
+Word M    = Happened (List Happening) ⊎ Arrived (List M)
+Posts M C = Posts (Mailbox (Word M)) (Mailbox C)
+Loop S M  = Loop {
+    live : Live S,
+    kept : Kept,
+    drawn : Drawn M,
+    number : ℤ,
+    near : Maybe Near,
+    held : Grips,
+    tone : Maybe Bool,
+    beating : Bool,
+    cursor : Cursor}
+Grips     = Grips {areas : List Rect, holes : List Rect}
+Round S C = Round {turned : Turned S C, leaves : Bool}
+
+run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task 𝟙 ✗ Text needs Running
+  program, sources, news, errands ⇒
+    board                   ← open ()
+    ear                     ← listen ()
+    (stage, kept)           ← open_stage sources
+    board                   ← give board [
+        menus (standard_menus program.title),
+        window 0 (opening program),
+        smallest_of program,
+        drops 0 True,
+        show 0 True]
+    (board, found)          ← ask board [number 0]
+    n                       = found ▷ ([Numbered n] ↦ n; _ ↦ 0)
+    live                    = begun program
+    (stage, kept, drawn, _) ← staged stage kept (program.view live.state) live.touched live.picked
+        live.room Swapped [metal.present surface n]
+    words                   ← mailbox ()
+    listener                ← start (listened ear words)
+    carrier                 ← start (carried news words)
+    ← looped program (Hands board stage) (Posts words errands)
+        (Loop live kept drawn n None (Grips [] []) None False Arrow)
+    ← stop carrier
+    ⇒ stop listener
+
+opening : ∀ S M C. Program S M C → Opening
+  program ↦ program.chrome ▷ (
+      Framed         ↦ made plain 0.0;
+      Seamless strip ↦ made (plain {custom = True}) strip)
+      where made = (style, strip ↦
+                Opening program.title style None None (program.width, program.height) strip)
+
+smallest_of : ∀ S M C. Program S M C → Order
+  program ↦ program.smallest ▷ ((width, height) ↦ smallest 0 width height)
+
+listened : ∀ M. Ear × Mailbox (Word M) → Task 𝟙 ✗ Text needs AppKit
+  trust finishes
+  ear, words  ⇒
+    (ear, events) ← hear ear 60000
+    ← post words (Happened events)
+    ⇒ listened ear words
+
+carried : ∀ M. Mailbox M × Mailbox (Word M) → Task 𝟙
+  trust finishes
+  news, words  ⇒
+    all ← letters news
+    ← post words (Arrived all)
+    ⇒ carried news words
+
+standard_menus : Text → List Entry
+  title ↦ [
+      Submenu title [Standard ("Quit " ⧺ title) "terminate:"
+          (Some (Shortcut "q" False False False True))],
+      Submenu "Edit" [
+          Standard "Undo" "undo:" (Some (Shortcut "z" False False False True)),
+          Standard "Redo" "redo:" (Some (Shortcut "z" True False False True)),
+          Line,
+          Standard "Cut" "cut:" (Some (Shortcut "x" False False False True)),
+          Standard "Copy" "copy:" (Some (Shortcut "c" False False False True)),
+          Standard "Paste" "paste:" (Some (Shortcut "v" False False False True)),
+          Standard "Select All" "selectAll:" (Some (Shortcut "a" False False False True))]]
+
+looped : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M → Task 𝟙 ✗ Text needs Running
+  trust finishes
+  program, Hands board stage, Posts words errands, l  ⇒
+    all    ← letters words
+    round  = fold all (Round (Turned l.live None False []) False) (so_far, word ↦
+        rounded_by program l so_far word)
+    board  ← ordered board (orders_in program round.turned.errands)
+    ← posted errands (keep round.turned.errands (errand ↦ service_of program errand = None))
+    chosen = round.leaves ▷ (
+        True  ↦ finished (Hands board stage);
+        False ↦ served program (Hands board stage) (Posts words errands) l round.turned)
+    ⇒ chosen
+
+service_of : ∀ S M C. Program S M C × C → Maybe SystemAsk
+  program, errand ↦ program.service errand
+
+orders_in : ∀ S M C. Program S M C × List C → List Order
+  program, errands ↦ flat_map errands (errand ↦ service_of program errand ▷ (
+      Some PickFolder      ↦ [pick 0 (ToOpen False True False)];
+      Some PickFiles       ↦ [pick 1 (ToOpen True False True)];
+      Some (OpenLink link) ↦ [address link];
+      Some (ShowFile path) ↦ [reveal path];
+      Some (CopyText text) ↦ [copied text];
+      None                 ↦ []))
+
+ordered : Desk × List Order → Task Desk ✗ Text needs Running
+  board, []      ⇒ ! board
+  board, orders  ⇒ ⇒ give board orders
+
+posted : ∀ C. Mailbox C × List C → Task 𝟙
+  _, []                 ⇒ ! ()
+  errands, next ∷ rest  ⇒
+    ← post errands next
+    ⇒ posted errands rest
+
+rounded_by : ∀ S M C. Program S M C × Loop S M × Round S C × Word M → Round S C
+  program, l, round, Happened events   ↦ fold events round (so_far, h ↦ h.event ▷ (
+      happening.Picked 0 paths    ↦ said program so_far (program.picked paths);
+      happening.Picked _ []       ↦ so_far;
+      happening.Picked _ paths    ↦ said program so_far (program.taken (Files paths));
+      happening.Dropped 3 _ paths ↦ said program so_far (program.taken (Files paths));
+      _                           ↦ listening.told h (l.near ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+          Input input ↦ so_far {
+              turned = joined so_far.turned (heard program so_far.turned.live l.drawn input)};
+          Leaving     ↦ so_far {leaves = True};
+          Nothing     ↦ so_far)))
+  program, _, round, Arrived messages  ↦ round {
+      turned = fold messages round.turned (so_far, message ↦
+          joined so_far (told program so_far.live message))}
+
+said : ∀ S M C. Program S M C × Round S C × Maybe M → Round S C
+  program, round, Some message  ↦
+      round {turned = joined round.turned (told program round.turned.live message)}
+  _, round, None                ↦ round
+
+joined : ∀ S C. Turned S C × Turned S C → Turned S C
+  before, after ↦ after {
+      copies = after.copies ▷ (None ↦ before.copies; found ↦ found),
+      pastes = before.pastes ∨ after.pastes,
+      errands = before.errands ⧺ after.errands}
+
+served : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Turned S C → Task 𝟙 ✗ Text
+    needs Running
+  trust finishes
+  program, Hands board stage, Posts words errands, l, turned  ⇒
+    (board, answers) ← ask board
+        ((turned.copies ▷ (Some text ↦ [copied text]; None ↦ []))
+            ⧺ (turned.pastes ▷ (True ↦ [clip]; False ↦ [])))
+    after            = fold answers (turned {errands = []}) (so_far, answer ↦ answer ▷ (
+        Clipped (ClipText text)     ↦
+            joined so_far (heard program so_far.live l.drawn (Edited (Pasted text)));
+        Clipped (ClipFiles paths)   ↦ handed program so_far (Files paths);
+        Clipped (ClipPicture bytes) ↦ handed program so_far (Snapshot bytes);
+        _                           ↦ so_far))
+    board            ← ordered board (orders_in program after.errands)
+    ← posted errands (keep after.errands (errand ↦ service_of program errand = None))
+    ⇒ redrawn program (Hands board stage) (Posts words errands) (l {live = after.live}) 3
+
+handed : ∀ S M C. Program S M C × Turned S C × Parcel → Turned S C
+  program, so_far, parcel ↦ program.taken parcel ▷ (
+      Some message ↦ joined so_far (told program so_far.live message);
+      None         ↦ so_far)
+
+redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → Task 𝟙 ✗ Text needs Running
+  trust finishes
+  program, Hands board stage, posts, l, tries  ⇒
+    (stage, kept, drawn, _) ← staged stage l.kept (program.view l.live.state) l.live.touched
+        l.live.picked l.live.room Swapped [metal.present surface l.number]
+    board                   ← shown board 0 (pixels l.live.room.width l.live.room.scale)
+        (pixels l.live.room.height l.live.room.scale)
+    near                    = nearby l.live drawn
+    board                   ← give board (is_same near l.near ▷ (
+        True  ↦ [];
+        False ↦ [typing 0 near]))
+    shape                   = pointer_over l.live drawn
+    board                   ← give board (shape = l.cursor ▷ (True ↦ []; False ↦ [cursor 0 shape]))
+    held                    = gripped drawn l.live.room.scale
+    board                   ← give board (is_same_grip held l.held ▷ (
+        True  ↦ [];
+        False ↦ [grips 0 (map held.areas box_of) (map held.holes box_of)]))
+    tone_now                = program.tone l.live.state
+    board                   ← give board (tone_now = l.tone ▷ (
+        True  ↦ [];
+        False ↦ [tone 0 (tone_of tone_now)]))
+    beating                 = session.beats program l.live drawn
+    board                   ← give board (beating = l.beating ▷ (
+        True  ↦ [];
+        False ↦ [beats 0 beating]))
+    next                    = l {kept, drawn, near, held, tone = tone_now, beating, cursor = shape}
+    chosen                  = (tries > 0, refreshed l.live drawn) ▷ (
+        (True, Some live) ↦ redrawn program (Hands board stage) posts (next {live}) (tries - 1);
+        _                 ↦
+            awaited program (Hands board stage) posts next (nearing drawn l.live.room.scale))
+    ⇒ chosen
+
+awaited : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Maybe M → Task 𝟙 ✗ Text
+    needs Running
+  trust finishes
+  program, hands, Posts words errands, l, Some message  ⇒
+    ← post words (Arrived [message])
+    ⇒ looped program hands (Posts words errands) l
+  program, hands, posts, l, None ⇒ ⇒ looped program hands posts l
+
+pointer_over : ∀ S M. Live S × Drawn M → Cursor
+  live, drawn ↦ reads_text drawn live.touched.over ▷ (
+      True  ↦ Beam;
+      False ↦ live.touched.leading ∨ is_pressable drawn live.touched.over ▷ (
+          True  ↦ Hand;
+          False ↦ Arrow))
+
+gripped : ∀ M. Drawn M × F64 → Grips
+  drawn, scale ↦ areas ▷ ([] ↦ Grips [] []; _ ↦ Grips areas holes)
+      where all   = in_sight drawn drawn.bounds,
+            areas = flat_map all ((d, b) ↦ d.part.element.grips ▷ (
+                True  ↦ [in_points b scale];
+                False ↦ [])),
+            holes = flat_map all ((d, b) ↦ answers_presses d ▷ (
+                True  ↦ [in_points b scale];
+                False ↦ []))
+
+in_sight : ∀ M. Drawn M × Rect → List (Drawn M × Rect)
+  d, sight ↦ (here ▷ (Some b ↦ [(d, b)]; None ↦ []))
+      ⧺ (inner ▷ (Some b ↦ flat_map d.children (child ↦ in_sight child b); None ↦ []))
+      where here  = overlap d.bounds sight,
+            inner = d.part.element.frame.clips ▷ (True ↦ here; False ↦ Some sight)
+
+answers_presses : ∀ M. Drawn M → Bool
+  d ↦ (d.part.element.pressed, d.part.element.content) ▷ (
+      (Some _, _)  ↦ True;
+      (_, Field _) ↦ True;
+      _            ↦ False)
+
+in_points : Rect × F64 → Rect
+  Rect x y width height, scale ↦ Rect (x / scale) (y / scale) (width / scale) (height / scale)
+
+box_of : Rect → F64 × F64 × F64 × F64
+  Rect x y width height ↦ (x, y, width, height)
+
+is_same_grip : Grips × Grips → Bool
+  Grips a b, Grips c d ↦ are_same a c ∧ are_same b d
+
+are_same : List Rect × List Rect → Bool
+  [], []              ↦ True
+  a ∷ more, b ∷ rest  ↦ near_by (box_of a) (box_of b) ∧ are_same more rest
+  _, _                ↦ False
+
+tone_of : Maybe Bool → Tone
+  None        ↦ FollowSystem
+  Some True   ↦ AlwaysDark
+  Some False  ↦ AlwaysLight
+
+nearby : ∀ S M. Live S × Drawn M → Maybe Near
+  live, drawn ↦ types_in live drawn ▷ (
+      Some (d, e) ↦ place_of d (seen_caret e) ▷ ((x, y, height) ↦
+          Some (Near "" 0 0 (x / s, y / s, 1.5 / s, height / s) False))
+          where s = live.room.scale;
+      None        ↦ None)
+
+finished : Hands → Task 𝟙 ✗ Text needs Running
+  Hands board stage ⇒
+    ← close_stage stage
+    ⇒ close board
+
+is_same : Maybe Near × Maybe Near → Bool
+  None, None      ↦ True
+  Some a, Some b  ↦ near_by a.caret b.caret
+  _, _            ↦ False
+
+near_by : (F64 × F64 × F64 × F64) × (F64 × F64 × F64 × F64) → Bool
+  (a, b, c, d), (e, f, g, h) ↦ equal a e ∧ equal b f ∧ equal c g ∧ equal d h

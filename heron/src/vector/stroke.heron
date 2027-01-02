@@ -1,0 +1,183 @@
+gives Cap ⊎, Join ⊎, Pen ⊎, stroked
+
+use geometry (Point)
+use vector/path (Curve, Contour, straight, plus, minus, times, middle)
+use std/data/list (flat_map)
+use std/number/float (magnitude)
+
+Cap   = Butt ⊎ Dome ⊎ Square
+Join  = Miter F64 ⊎ Round ⊎ Bevel
+Pen   = Pen {width : F64, cap : Cap, join : Join}
+Sides = Sides {
+    outer : List Curve,
+    inner : List Curve,
+    normal : Point,
+    first : Point,
+    pen : Point,
+    begun : Bool}
+
+nearly = 1.0 / 4096.0
+
+left_of : Point → Point
+  (x, y) ↦ (y, -x)
+
+right_of : Point → Point
+  (x, y) ↦ (-y, x)
+
+dot : Point × Point → F64
+  (a, b), (c, d) ↦ a * c + b * d
+
+cross : Point × Point → F64
+  (a, b), (c, d) ↦ a * d - b * c
+
+unit : Point → Maybe Point
+  (x, y)  ↦ Some (x / long, y / long)   when long > 1.0e-9   where long = root (x * x + y * y)
+  _       ↦ None
+
+stroked : List Contour × Pen × F64 → List (List Curve)
+  all, pen, tolerance ↦ flat_map all (c ↦ outline c pen tolerance)
+
+outline : Contour × Pen × F64 → List (List Curve)
+  c, pen, tolerance ↦ keep c.curves has_length ▷ (
+      []     ↦ pen.cap ▷ (Butt ↦ []; _ ↦ [dot_at c.start pen]);
+      curves ↦ closing
+          (fold curves (Sides [] [] (0.0, 0.0) (0.0, 0.0) c.start False) (s, curve ↦
+              extended s curve pen tolerance))
+          c.closed pen)
+
+has_length : Curve → Bool
+  c ↦ (unit (minus c.bend c.from), unit (minus c.until c.from)) ▷ (None, None ↦ False; _, _ ↦ True)
+
+dot_at : Point × Pen → List Curve
+  at, pen ↦ capped at (radius, 0.0) pen.cap ⧺ capped at (-radius, 0.0) pen.cap
+      where radius = pen.width * 0.5
+
+closing : Sides × Bool × Pen → List (List Curve)
+  s, True, pen   ↦ [reverse joined.outer, backward joined.inner]
+      where joined = turned s s.first pen
+  s, False, pen  ↦ [reverse s.outer ⧺ capped s.pen (times s.normal radius) pen.cap
+      ⧺ backward s.inner ⧺ capped (start_of s) (times s.first (-radius)) pen.cap]
+      where radius = pen.width * 0.5
+
+start_of : Sides → Point
+  s ↦ (reverse s.outer, reverse s.inner) ▷ (a ∷ _, b ∷ _ ↦ middle a.from b.from; _, _ ↦ s.pen)
+
+backward : List Curve → List Curve
+  curves ↦ map curves (c ↦ c {from = c.until, until = c.from})
+
+slope : Curve × F64 → Point
+  c, t ↦ unit (plus (times (minus c.bend c.from) (1.0 - t)) (times (minus c.until c.bend) t)) ▷ (
+      Some found ↦ found;
+      None       ↦ unit (minus c.until c.from) ▷ (Some found ↦ found; None ↦ (1.0, 0.0)))
+
+extended : Sides × Curve × Pen × F64 → Sides
+  s, c, pen, tolerance ↦ Sides (reverse (offset c radius tolerance) ⧺ joined.outer)
+      (reverse (offset c (-radius) tolerance) ⧺ joined.inner) (left_of (slope c 1.0))
+      (s.begun ▷ (True ↦ s.first; False ↦ before)) c.until True
+      where radius = pen.width * 0.5,
+            before = left_of (slope c 0.0),
+            joined = s.begun ▷ (True ↦ turned s before pen; False ↦ s)
+
+at : Curve × F64 → Point
+  c, t ↦ plus (plus (times c.from (u * u)) (times c.bend (2.0 * u * t))) (times c.until (t * t))
+      where u = 1.0 - t
+
+offset : Curve × F64 × F64 → List Curve
+  c, by, tolerance  ↦ [straight (plus c.from side) (plus c.until side)]   when c.level
+      where side = times (left_of (slope c 0.0)) by
+  c, by, tolerance  ↦ pieces c by tolerance 0.0 1.0 7
+
+pieces : Curve × F64 × F64 × F64 × F64 × ℤ → List Curve
+  c, by, tolerance, from, until, left ↦ left > 0 ∧ ¬ fits ▷ (
+      True  ↦
+          pieces c by tolerance from half (left - 1) ⧺ pieces c by tolerance half until (left - 1);
+      False ↦ [Curve start bend end False])
+      where beside = (t ↦ plus (at c t) (times (left_of (slope c t)) by)),
+            half   = (from + until) * 0.5,
+            start  = beside from,
+            end    = beside until,
+            (a, b) = (slope c from, slope c until),
+            turn   = cross a b,
+            bend   = magnitude turn < 1.0e-6 ▷ (
+                True  ↦ middle start end;
+                False ↦ plus start (times a (cross (minus end start) b / turn))),
+            (x, y) = minus (plus (times (plus start end) 0.25) (times bend 0.5)) (beside half),
+            fits   = x * x + y * y < tolerance * tolerance ∧ dot a b > 0.5
+
+turned : Sides × Point × Pen → Sides
+  s, after, pen ↦ 1.0 - facing < nearly ▷ (
+      True  ↦ s;
+      False ↦ cross s.normal after > 0.0 ▷ (
+          True  ↦ s {
+              outer = reverse (corner s.pen s.normal after pen) ⧺ s.outer,
+              inner = reverse (inside s.pen (times s.normal (-1.0)) (times after (-1.0)) radius)
+                  ⧺ s.inner};
+          False ↦ s {
+              outer = reverse (inside s.pen s.normal after radius) ⧺ s.outer,
+              inner = reverse (corner s.pen (times s.normal (-1.0)) (times after (-1.0)) pen)
+                  ⧺ s.inner}))
+      where facing = dot s.normal after,
+            radius = pen.width * 0.5
+
+inside : Point × Point × Point × F64 → List Curve
+  pivot, before, after, radius ↦ [
+      straight (plus pivot (times before radius)) pivot,
+      straight pivot (plus pivot (times after radius))]
+
+corner : Point × Point × Point × Pen → List Curve
+  pivot, before, after, pen ↦ pen.join ▷ (
+      Round       ↦ bow pivot before after radius 3;
+      Bevel       ↦ [straight start end];
+      Miter limit ↦ sine * limit < 1.0 ∨ 1.0 + facing < nearly ▷ (
+          True  ↦ [straight start end];
+          False ↦ [straight start tip, straight tip end])
+          where tip = plus pivot (times (plus before after) (radius / (1.0 + facing))))
+      where radius = pen.width * 0.5,
+            facing = dot before after,
+            sine   = root ((1.0 + facing) * 0.5),
+            start  = plus pivot (times before radius),
+            end    = plus pivot (times after radius)
+
+bow : Point × Point × Point × F64 × ℤ → List Curve
+  pivot, before, after, radius, left  ↦ []   when 1.0 - dot before after < nearly ∨ left ≤ 0
+  pivot, before, after, radius, left  ↦ dot before after > 0.0 ▷ (
+      True  ↦ conic (out before) (out (times (plus before after) (1.0 / (1.0 + facing))))
+          (out after) (root ((1.0 + facing) * 0.5));
+      False ↦ conic (out before) (out (plus before next)) (out next) (root 0.5)
+          ⧺ bow pivot next after radius (left - 1))
+      where facing = dot before after,
+            out    = (v ↦ plus pivot (times v radius)),
+            next   = cross before after > 0.0 ▷ (True ↦ right_of before; False ↦ left_of before)
+
+conic : Point × Point × Point × F64 → List Curve
+  a, b, c, weight ↦ halved a b c weight (halvings (root (x * x + y * y)) 0)
+      where (x, y) =
+                times (minus (plus a c) (times b 2.0)) ((weight - 1.0) / (4.0 * (1.0 + weight)))
+
+halvings : F64 × ℤ → ℤ
+  shrinks _, n ↦ 4 - n
+  error, n  ↦ halvings (error * 0.25) (n + 1)   when error > 0.25 ∧ n < 4
+  _, n      ↦ n < 1 ▷ (True ↦ 1; False ↦ n)
+
+halved : Point × Point × Point × F64 × ℤ → List Curve
+  a, b, c, weight, left  ↦ halved a (times (plus a heavy) scale) centre next (left - 1)
+      ⧺ halved centre (times (plus heavy c) scale) c next (left - 1)
+      when left > 0
+      where heavy  = times b weight,
+            scale  = 1.0 / (1.0 + weight),
+            centre = times (plus (plus a c) (times heavy 2.0)) (scale * 0.5),
+            next   = root (0.5 + weight * 0.5)
+  a, b, c, _, _          ↦ [Curve a b c False]
+
+capped : Point × Point × Cap → List Curve
+  at, normal, cap ↦ cap ▷ (
+      Butt   ↦ [straight start end];
+      Square ↦ [
+          straight start (plus tip normal),
+          straight (plus tip normal) (minus tip normal),
+          straight (minus tip normal) end];
+      Dome   ↦ conic start (plus tip normal) tip (root 0.5)
+          ⧺ conic tip (minus tip normal) end (root 0.5))
+      where start = plus at normal,
+            end   = minus at normal,
+            tip   = plus at (right_of normal)

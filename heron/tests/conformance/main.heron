@@ -1,0 +1,48 @@
+use recorded (recorded, pictured)
+use planner (planned)
+use difference (Worst, compared, line_of)
+use plan (Kind)
+use render (Known, Unknown, unused, opening, frame, surface)
+use gpu as metal
+use gpu (Metal, Gpu, Step, open, run, close)
+use std/data/list (numbered)
+use std/data/words (OutsideBytes)
+use std/text/text (lines)
+
+main : List Text → Task 𝟙 ✗ Text needs Metal, print, read, read_bytes, write_bytes
+  [source, folder] ⇒
+    names    ← (folder ⧺ "/names") @ read ▷ (✗ _ ✗ ("no names in " ⧺ folder))
+    gpu      ← open ()
+    (gpu, _) ← run gpu opening
+    gpu      ← each_case (source = "scenes") folder gpu unused (numbered (lines names))
+    ⇒ close gpu
+  _ ⇒ ✗ "expected `plans` or `scenes`, and the folder they are in"
+
+each_case : Bool × Text × Gpu × Known × List (ℤ × Text) → Task Gpu ✗ Text
+    needs Metal, print, read_bytes, write_bytes
+  _, _, gpu, _, []                                ⇒ ⇒ answer gpu
+  planning, folder, gpu, known, (n, name) ∷ rest  ⇒
+    place          = (folder ⧺ "/" ⧺ decimal n)
+    plan           ← (place ⧺ ".plan") @ read_bytes ▷ (✗ _ ✗ ("no plan for " ⧺ name))
+    scene          ← (place ⧺ ".scene") @ read_bytes ▷ (found ↦ Some found; ✗ _ ↦ None)
+    expected       ← (place ⧺ ".pixels") @ read_bytes ▷ (✗ _ ✗ ("no pixels for " ⧺ name))
+    classes        ← (place ⧺ ".classes") @ read_bytes ▷ (✗ _ ✗ ("no classes for " ⧺ name))
+    (known, steps) = drawn name known plan (planning ▷ (True ↦ scene; False ↦ None))
+    (gpu, seen)    ← run gpu steps
+    ← ((place ⧺ ".drawn"), seen) @ write_bytes ▷ (✗ _ ✗ ("no room for " ⧺ name))
+    ← line_of name (compared seen expected classes) @ print
+    ⇒ each_case planning folder gpu known rest
+
+drawn : Text × Known × Array Byte × Maybe (Array Byte) → Known × List Step ✗ Text
+  name, known, plan, scene ↦ framed known plan scene ▷ (
+      next, steps    ↦ (next, steps ⧺ [metal.read surface]);
+      ✗ Unknown slot ✗ (name ⧺ " reads texture " ⧺ decimal slot ⧺ ", which is not there");
+      ✗ OutsideBytes ✗ (name ⧺ " does not fit its shaders"))
+
+framed : Known × Array Byte × Maybe (Array Byte) → Known × List Step ✗ Unknown ⊎ OutsideBytes
+  known, plan, None        ↦ frame known changes Bytes found
+      where (changes, found) = recorded plan
+  known, plan, Some scene  ↦ frame known changes Bytes
+      (planned found.width found.height found.clear found.tone nodes repaint)
+      where (changes, found) = recorded plan,
+            (repaint, nodes) = pictured scene

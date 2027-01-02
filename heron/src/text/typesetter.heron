@@ -1,0 +1,141 @@
+gives Typesetter, Typesetting, State ⊎, open_typesetter, close_typesetter, readied, lettered, Cut ⊎,
+    system_font, Source ⊎
+
+use fonts
+use pen (CoreText, Pen, Mask, Letter, Found)
+use pen as pens
+use text/library
+use text/library as libraries
+use text/paragraph (Order, Wording, Shapes, orders)
+use text/typeface (Typeface, typeface)
+use std/data/list (flat_map, zip, range)
+use std/data/map as map (Map, find, has, put)
+
+ports Typesetting = Fonts, CoreText
+
+Source     = Source {called : List Text, file : Array Byte, name : Maybe Text}
+State      = State {library : Library, faces : Map Text ℤ, shapes : Shapes}
+Typesetter = Typesetter Book Pen
+Cut        = Cut {entry : Entry, glyph : ℤ, size : ℤ, quarter : 0‥3, band : 0‥4}
+
+open_typesetter : List Source → Task (Typesetter × State) ✗ Text needs Typesetting
+  sources ⇒
+    library = flat_map sources known
+    book    ← open_fonts (map library (k ↦ Face k.face.file k.face.index []))
+    ⇒ pens.open_pen (map library (k ↦ pens.Face k.face.file k.face.index [])) ▷ (
+        pen   ↦ (Typesetter book pen, State library map.empty map.empty);
+        ✗ why ⇒ closed book why)
+
+known : Source → List Known
+  Source called file name ↦ flat_map (range 0 15) (i ↦ typeface file i ▷ (
+      Some face ↦ [Known called face] when i = 0 ∧ name = None ∨ name = Some face.name;
+      _         ↦ []))
+
+closed : ∀ A. Book × Text → Task (Typesetter × A) ✗ Text needs Fonts
+  book, why ⇒
+    ← close_fonts book
+    ✗ why
+
+close_typesetter : Typesetter → Task 𝟙 ✗ Text needs Typesetting
+  Typesetter book pen ⇒
+    ← close_fonts book
+    ⇒ pens.close_pen pen
+
+readied : Typesetter × State × List Wording → Task (Typesetter × State) ✗ Text needs Typesetting
+  hands, state, wordings ⇒
+    ⇒ shaped hands state
+        (unmet (flat_map wordings (w ↦ orders state.library w)) state.shapes map.empty)
+
+unmet : List Order × Shapes × Map Text Order → List Order
+  [], _, found                ↦ map.values found
+  next ∷ rest, shapes, found  ↦ has shapes next.name ▷ (
+      True  ↦ unmet rest shapes found;
+      False ↦ unmet rest shapes (put found next.name next))
+
+shaped : Typesetter × State × List Order → Task (Typesetter × State) ✗ Text needs Typesetting
+  hands, state, []       ⇒ ! (hands, state)
+  hands, state, missing  ⇒
+    fresh        = unnamed (map missing (o ↦ o.entry)) state.faces map.empty
+    faces        = numbered fresh (#state.library + map.size state.faces) state.faces
+    (hands, _)   ← varied hands (map fresh (e ↦ (e.face, axes_in state.library e)))
+    (hands, all) ← placed hands (map missing (o ↦ run_of o faces state.library))
+    shapes       = fold (zip missing all) state.shapes (made, (o, s) ↦ put made o.name s)
+    ! (hands, state {faces, shapes})
+
+unnamed : List Entry × Map Text ℤ × Map Text Entry → List Entry
+  [], _, found               ↦ map.values found
+  next ∷ rest, faces, found  ↦ has faces (entry_name next) ▷ (
+      True  ↦ unnamed rest faces found;
+      False ↦ unnamed rest faces (put found (entry_name next) next))
+
+numbered : List Entry × ℤ × Map Text ℤ → Map Text ℤ
+  [], _, faces           ↦ faces
+  next ∷ rest, n, faces  ↦ numbered rest (n + 1) (put faces (entry_name next) n)
+
+axes_in : Library × Entry → List (Text × F64)
+  library, e ↦ face_at library e.face ▷ (Some face ↦ libraries.axes face e; None ↦ [])
+
+face_at : Library × ℤ → Maybe Typeface
+  [], _                ↦ None
+  Known _ face ∷ _, 0  ↦ Some face
+  _ ∷ rest, n          ↦ face_at rest (n - 1)
+
+run_of : Order × Map Text ℤ × Library → Run
+  o, faces, library ↦ Run (number o.entry faces)
+      (face_at library o.entry.face ▷ (Some face ↦ face.em; None ↦ 1000.0)) Ltr o.script "und"
+      o.features o.text
+
+number : Entry × Map Text ℤ → ℤ
+  e, faces ↦ find faces (entry_name e) ▷ (Some n ↦ n; None ↦ e.face)
+
+varied : Typesetter × List (ℤ × List (Text × F64)) → Task (Typesetter × 𝟙) ✗ Text needs Typesetting
+  Typesetter book pen, wanted ⇒ ⇒ vary book
+          (map wanted ((face, all) ↦ Instance face (map all ((tag, value) ↦ Variation tag value))))
+      ▷ (
+          live                 ⇒ varied_pen live pen wanted;
+          ✗ FontError live why ⇒ dropped live pen why;
+          ✗ Unavailable why    ⇒ pen_closed pen why)
+
+varied_pen : Book × Pen × List (ℤ × List (Text × F64)) → Task (Typesetter × 𝟙) ✗ Text
+    needs Typesetting
+  book, pen, wanted ⇒ ⇒ pens.vary pen
+          (map wanted ((face, all) ↦
+              pens.Instance face (map all ((tag, value) ↦ pens.Axis tag value))))
+      ▷ (live ↦ (Typesetter book live, ()); ✗ why ⇒ closed book why)
+
+placed : Typesetter × List Run → Task (Typesetter × List Shaped) ✗ Text needs Typesetting
+  Typesetter book pen, runs ⇒ ⇒ shape_runs book runs ▷ (
+      live, all            ↦ (Typesetter live pen, all);
+      ✗ FontError live why ⇒ dropped live pen why;
+      ✗ Unavailable why    ⇒ pen_closed pen why)
+
+dropped : ∀ A. Book × Pen × Text → Task (Typesetter × A) ✗ Text needs Typesetting
+  book, pen, why ⇒
+    ← close_fonts book
+    ⇒ pen_closed pen why
+
+pen_closed : ∀ A. Pen × Text → Task (Typesetter × A) ✗ Text needs CoreText
+  pen, why ⇒
+    ← pens.close_pen pen
+    ✗ why
+
+lettered : Typesetter × State × List Cut → Task (Typesetter × List Mask) ✗ Text needs Typesetting
+  hands, _, []                      ⇒ ! (hands, [])
+  Typesetter book pen, state, cuts  ⇒ ⇒ pens.draw pen (map cuts (c ↦ letter_of c state.faces)) ▷ (
+      live, masks ↦ (Typesetter book live, masks);
+      ✗ why       ⇒ closed book why)
+
+letter_of : Cut × Map Text ℤ → Letter
+  c, faces ↦
+      Letter (number c.entry faces) c.entry.leaning (float c.size / 64.0) c.glyph c.quarter c.band
+
+system_font : Text × List Text → Task (List Source) ✗ Text needs CoreText, read_bytes
+  family, called ⇒
+    place ← pens.find_font family None
+    ⇒ loaded place called
+
+loaded : Maybe Found × List Text → Task (List Source) ✗ Text needs read_bytes
+  None, _                         ⇒ ! []
+  Some (Found name path), called  ⇒
+    file ← path @ read_bytes ▷ (✗ e ✗ explained e)
+    ! [Source called file (Some name)]

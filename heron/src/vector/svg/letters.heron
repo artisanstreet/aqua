@@ -1,0 +1,157 @@
+gives numbers_in, number_in, share_in, commands_in
+
+use geometry (Point)
+use vector/path (Command, plus, minus, times)
+use std/number/elementary (pi)
+use std/number/float (read_float)
+use std/text/text (trim, characters, ends_with)
+
+Last    = Other ⊎ Curved Point ⊎ Bent Point
+Drawing = Drawing {found : List Command, pen : Point, start : Point, last : Last}
+
+is_gap : Char → Bool
+  letter ↦ letter = ' ' ∨ letter = ',' ∨ letter = '\n' ∨ letter = '\t' ∨ letter = '\r'
+
+is_digit : Char → Bool
+  letter ↦ '0' ≤ letter ∧ letter ≤ '9'
+
+skip_gaps : List Char → List Char
+  letter ∷ rest  ↦ skip_gaps rest   when is_gap letter
+  letters        ↦ letters
+
+signed : List Char → Text × List Char
+  '-' ∷ rest  ↦ ("-", rest)
+  '+' ∷ rest  ↦ ("", rest)
+  letters     ↦ ("", letters)
+
+digits : List Char → Text × List Char
+  letter ∷ rest  ↦ digits rest ▷ ((more, later) ↦ (text_of letter ⧺ more, later))
+      when is_digit letter
+  letters        ↦ ("", letters)
+
+text_of : Char → Text
+  letter ↦ text letter
+
+number_at : List Char → Maybe (F64 × List Char)
+  letters ↦ read_float (sign ⧺ padded whole ⧺ "." ⧺ padded part ⧺ power)
+      ▷ (✗ _ ↦ 0.0)
+      ▷ (value ↦ (whole, part) ▷ (("", "") ↦ None; _ ↦ Some (value, last)))
+      where (sign, unsigned) = signed (skip_gaps letters),
+            (whole, later)   = digits unsigned,
+            (part, after)    = later ▷ ('.' ∷ rest ↦ digits rest; _ ↦ ("", later)),
+            (power, last)    = powered after
+
+padded : Text → Text
+  ""    ↦ "0"
+  text  ↦ text
+
+powered : List Char → Text × List Char
+  letter ∷ rest  ↦ digits unsigned ▷ (
+      ("", _)        ↦ ("", letter ∷ rest);
+      (found, later) ↦ ("e" ⧺ sign ⧺ found, later))
+      when letter = 'e' ∨ letter = 'E'
+      where (sign, unsigned) = signed rest
+  letters        ↦ ("", letters)
+
+number_in : Text → Maybe F64
+  text ↦ number_at (characters text) ▷ (Some (found, _) ↦ Some found; None ↦ None)
+
+share_in : Text × F64 → Maybe F64
+  text, whole ↦ number_in text ▷ (
+      Some found ↦ Some (ends_with (trim text) "%" ▷ (True ↦ found / 100.0 * whole; False ↦ found));
+      None       ↦ None)
+
+numbers_in : Text → List F64
+  text ↦ numbers_at (characters text)
+
+numbers_at : List Char → List F64
+  letters ↦ values letters False 0 ▷ ((found, _) ↦ found)
+
+values : List Char × Bool × ℤ → List F64 × List Char
+  shrinks letters, _, _ ↦ #letters
+  letters, arcs, place  ↦ value_at letters (arcs ∧ (place mod 7 = 3 ∨ place mod 7 = 4)) ▷ (
+      Some (found, rest) ↦ #rest < #letters ▷ (
+          True  ↦ values rest arcs (place + 1) ▷ ((more, later) ↦ (found ∷ more, later));
+          False ↦ ([found], rest));
+      None               ↦ ([], letters))
+
+value_at : List Char × Bool → Maybe (F64 × List Char)
+  letters, True   ↦ skip_gaps letters ▷ (
+      '0' ∷ rest ↦ Some (0.0, rest);
+      '1' ∷ rest ↦ Some (1.0, rest);
+      _          ↦ None)
+  letters, False  ↦ number_at letters
+
+commands_in : Text → List Command
+  text ↦ reverse
+      (fold (segments (characters text)) (Drawing [] (0.0, 0.0) (0.0, 0.0) Other)
+          (drawing, (letter, found) ↦ drawn drawing letter found)).found
+
+segments : List Char → List (Char × List F64)
+  shrinks letters ↦ #letters
+  letters  ↦ skip_gaps letters ▷ (
+      letter ∷ rest ↦ values rest (letter = 'a' ∨ letter = 'A') 0 ▷ ((found, later) ↦
+          #later < #letters ▷ (True ↦ (letter, found) ∷ segments later; False ↦ [(letter, found)]));
+      []            ↦ [])
+
+drawn : Drawing × Char × List F64 → Drawing
+  shrinks _, _, found ↦ #found
+  d, 'Z', _                             ↦ d {found = Close ∷ d.found, pen = d.start, last = Other}
+  d, 'z', _                             ↦ d {found = Close ∷ d.found, pen = d.start, last = Other}
+  d, 'M', x ∷ y ∷ more                  ↦ drawn (begun d (x, y)) 'L' more
+  d, 'm', x ∷ y ∷ more                  ↦ drawn (begun d (plus d.pen (x, y))) 'l' more
+  d, 'L', x ∷ y ∷ more                  ↦ drawn (lined d (x, y)) 'L' more
+  d, 'l', x ∷ y ∷ more                  ↦ drawn (lined d (plus d.pen (x, y))) 'l' more
+  d, 'H', x ∷ more                      ↦ drawn (lined d (x, down d.pen)) 'H' more
+  d, 'h', x ∷ more                      ↦ drawn (lined d (plus d.pen (x, 0.0))) 'h' more
+  d, 'V', y ∷ more                      ↦ drawn (lined d (across d.pen, y)) 'V' more
+  d, 'v', y ∷ more                      ↦ drawn (lined d (plus d.pen (0.0, y))) 'v' more
+  d, 'C', a ∷ b ∷ c ∷ e ∷ x ∷ y ∷ more  ↦ drawn (curved d (a, b) (c, e) (x, y)) 'C' more
+  d, 'c', a ∷ b ∷ c ∷ e ∷ x ∷ y ∷ more  ↦
+      drawn (curved d (plus d.pen (a, b)) (plus d.pen (c, e)) (plus d.pen (x, y))) 'c' more
+  d, 'S', c ∷ e ∷ x ∷ y ∷ more          ↦ drawn (curved d (after_cubic d) (c, e) (x, y)) 'S' more
+  d, 's', c ∷ e ∷ x ∷ y ∷ more          ↦
+      drawn (curved d (after_cubic d) (plus d.pen (c, e)) (plus d.pen (x, y))) 's' more
+  d, 'Q', a ∷ b ∷ x ∷ y ∷ more          ↦ drawn (bent d (a, b) (x, y)) 'Q' more
+  d, 'q', a ∷ b ∷ x ∷ y ∷ more          ↦
+      drawn (bent d (plus d.pen (a, b)) (plus d.pen (x, y))) 'q' more
+  d, 'T', x ∷ y ∷ more                  ↦ drawn (bent d (after_quad d) (x, y)) 'T' more
+  d, 't', x ∷ y ∷ more                  ↦ drawn (bent d (after_quad d) (plus d.pen (x, y))) 't' more
+  d, 'A', a ∷ b ∷ turn ∷ large ∷ sweep ∷ x ∷ y ∷ more  ↦
+      drawn (swung d (a, b) turn large sweep (x, y)) 'A' more
+  d, 'a', a ∷ b ∷ turn ∷ large ∷ sweep ∷ x ∷ y ∷ more  ↦
+      drawn (swung d (a, b) turn large sweep (plus d.pen (x, y))) 'a' more
+  d, _, _                               ↦ d
+
+across : Point → F64
+  (x, _) ↦ x
+
+down : Point → F64
+  (_, y) ↦ y
+
+begun : Drawing × Point → Drawing
+  d, to ↦ Drawing (Move to ∷ d.found) to to Other
+
+lined : Drawing × Point → Drawing
+  d, to ↦ d {found = Line to ∷ d.found, pen = to, last = Other}
+
+curved : Drawing × Point × Point × Point → Drawing
+  d, first, second, to ↦ d {found = Cubic first second to ∷ d.found, pen = to, last = Curved second}
+
+bent : Drawing × Point × Point → Drawing
+  d, bend, to ↦ d {found = Quad bend to ∷ d.found, pen = to, last = Bent bend}
+
+swung : Drawing × Point × F64 × F64 × F64 × Point → Drawing
+  d, radii, turn, large, sweep, to ↦ d {
+      found = Arc radii (turn * pi / 180.0) (large > 0.5) (sweep > 0.5) to ∷ d.found,
+      pen = to,
+      last = Other}
+
+mirrored : Point × Point → Point
+  pen, bend ↦ minus (times pen 2.0) bend
+
+after_cubic : Drawing → Point
+  d ↦ d.last ▷ (Curved bend ↦ mirrored d.pen bend; _ ↦ d.pen)
+
+after_quad : Drawing → Point
+  d ↦ d.last ▷ (Bent bend ↦ mirrored d.pen bend; _ ↦ d.pen)

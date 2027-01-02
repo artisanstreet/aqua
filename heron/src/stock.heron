@@ -1,0 +1,11 @@
+gives Stock ⊎, unstocked
+
+use gallery (Gallery, bare)
+use text/lettering as lettering
+use text/lettering (Atlas)
+use vector/store as stores
+use vector/store (Store)
+
+Stock = Stock {atlas : Atlas, store : Store, gallery : Gallery}
+
+unstocked : Stock = Stock (lettering.blank 1) (stores.blank 0) (bare 2)

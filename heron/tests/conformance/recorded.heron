@@ -1,0 +1,369 @@
+gives recorded, pictured
+
+use geometry (Rect, Linear, Placing, Radii)
+use scene
+use planner (Repaint)
+use colour (Colour)
+use plan
+use effect (Effect)
+use shaders (effect)
+use std/data/words (OutsideBytes, load32, copied_in)
+
+Source = (Array Byte)
+Count  = 0‥0xffffffff
+Four   = (F64 × F64 × F64 × F64)
+
+use effect "invert.wgsl" as invert
+use effect "row_blur.wgsl" as row_blur
+
+recorded : Source → List Change × Plan ✗ OutsideBytes
+  s ↦ (changes, plan)   where (changes, at) = listed s 0 change, (plan, _) = planned s at
+
+pictured : Source → Maybe Repaint × List Node ✗ OutsideBytes
+  s ↦ (repaint, drawing)
+      where (repaint, at) = perhaps s 0 repainted,
+            (drawing, _)  = listed s at (t, from ↦ node deepest t from)
+
+repainted : Source × ℤ → Repaint × ℤ ✗ OutsideBytes
+  s, at ↦ (Repaint shown drawn, c)   where (shown, b) = rect s at, (drawn, c) = rect s b
+
+deepest = 64
+
+node : ℤ × Source × ℤ → Node × ℤ ✗ OutsideBytes
+  shrinks left, _, _ ↦ left
+  left, _, _   ✗ OutsideBytes   when left ≤ 0
+  left, s, at  ↦ word s at ▷ (
+      0, b  ↦ (Panel found, c) where (found, c) = box s b;
+      1, b  ↦ (Shade found, c) where (found, c) = shadow s b;
+      2, b  ↦ (Words atlas how ink found, f)
+          where (atlas, c) = name s b,
+                (how, d)   = coverage s c,
+                (ink, e)   = inked s d,
+                (found, f) = listed s e glyph;
+      3, b  ↦ (Strokes store ink found, e)
+          where (store, c) = name s b,
+                (ink, d)   = inked s c,
+                (found, e) = listed s d curve;
+      4, b  ↦ (Image found, c) where (found, c) = picture s b;
+      5, b  ↦ (Frosted bounds radius corner mask, e)
+          where (bounds, c)           = rect s b,
+                ((radius, corner), d) = two s c,
+                (mask, e)             = perhaps s d tile;
+      6, b  ↦ (Clipped bounds inside, d)
+          where (bounds, c) = rect s b,
+                (inside, d) = listed s c (t, from ↦ node (left - 1) t from);
+      7, b  ↦ (Rounded bounds (Radii p q r t) inside, e)
+          where (bounds, c)       = rect s b,
+                ((p, q, r, t), d) = four s c,
+                (inside, e)       = listed s d (t, from ↦ node (left - 1) t from);
+      8, b  ↦ (Masked bounds tiles inside, e)
+          where (bounds, c) = rect s b,
+                (tiles, d)  = listed s c tile,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from);
+      9, b  ↦ (Faded opacity inside, d)
+          where (opacity, c) = real s b,
+                (inside, d)  = listed s c (t, from ↦ node (left - 1) t from);
+      10, b ↦ (Looking bounds (Blurred radius) inside, e)
+          where (bounds, c) = rect s b,
+                (radius, d) = real s c,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from);
+      11, b ↦ (Looking bounds (Recoloured matrix) inside, e)
+          where (bounds, c) = rect s b,
+                (matrix, d) = recolouring s c,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from);
+      12, b ↦ (Looking bounds (Changed (Effect 0 invert) values (alone = 1)) inside, g)
+          where (bounds, c) = rect s b,
+                (_, d)      = word s c,
+                (alone, e)  = word s d,
+                (values, f) = listed s e real,
+                (inside, g) = listed s f (t, from ↦ node (left - 1) t from);
+      _, b  ↦ (Turned (Placing slope x y) inside, e)
+          where (slope, c)  = linear s b,
+                ((x, y), d) = two s c,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from))
+
+tile : Source × ℤ → Tile × ℤ ✗ OutsideBytes
+  s, at ↦ (Tile source bounds texels, d)
+      where (source, b) = name s at,
+            (bounds, c) = rect s b,
+            (texels, d) = rect s c
+
+coverage : Source × ℤ → Coverage × ℤ ✗ OutsideBytes
+  s, at ↦ (kind ▷ (0 ↦ Subpixel; 1 ↦ Lettering; _ ↦ Exact), next)   where (kind, next) = word s at
+
+word : Source × ℤ → Count × ℤ ✗ OutsideBytes
+  s, at ↦ (residue (load32 s at), at + 4)
+
+name : Source × ℤ → Name × ℤ ✗ OutsideBytes
+  s, at ↦ (n mod 0x100000, next)   where (n, next) = word s at
+
+real : Source × ℤ → F64 × ℤ ✗ OutsideBytes
+  s, at ↦ (double (single_of_bits (load32 s at)), at + 4)
+
+two : Source × ℤ → (F64 × F64) × ℤ ✗ OutsideBytes
+  s, at ↦ ((x, y), c)   where (x, b) = real s at, (y, c) = real s b
+
+four : Source × ℤ → Four × ℤ ✗ OutsideBytes
+  s, at ↦ ((x, y, z, w), c)   where ((x, y), b) = two s at, ((z, w), c) = two s b
+
+lanes : Source × ℤ → F32^4 × ℤ ✗ OutsideBytes
+  s, at ↦ ([single x, single y, single z, single w], b)   where ((x, y, z, w), b) = four s at
+
+rect : Source × ℤ → Rect × ℤ ✗ OutsideBytes
+  s, at ↦ (Rect x y width height, b)   where ((x, y, width, height), b) = four s at
+
+linear : Source × ℤ → Linear × ℤ ✗ OutsideBytes
+  s, at ↦ (Linear a b c d, next)   where ((a, b, c, d), next) = four s at
+
+oklch : Source × ℤ → Colour × ℤ ✗ OutsideBytes
+  s, at ↦ (Oklch l c h alpha, b)   where ((l, c, h, alpha), b) = four s at
+
+srgba : Source × ℤ → Colour × ℤ ✗ OutsideBytes
+  s, at ↦ (Srgba r g b alpha, next)   where ((r, g, b, alpha), next) = four s at
+
+listed : ∀ A. Source × ℤ × (Source × ℤ → A × ℤ ✗ OutsideBytes) → List A × ℤ ✗ OutsideBytes
+  s, at, one ↦ gathered s next one count []   where (count, next) = word s at
+
+gathered : ∀ A. Source × ℤ × (Source × ℤ → A × ℤ ✗ OutsideBytes) × ℤ × List A → List A × ℤ
+    ✗ OutsideBytes
+  s, at, one, left, found  ↦ (reverse found, at)   when left ≤ 0
+  s, at, one, left, found  ↦ gathered s next one (left - 1) (x ∷ found)   where (x, next) = one s at
+
+perhaps : ∀ A. Source × ℤ × (Source × ℤ → A × ℤ ✗ OutsideBytes) → Maybe A × ℤ ✗ OutsideBytes
+  s, at, one ↦ word s at ▷ (
+      0, next ↦ (None, next);
+      _, next ↦ (Some x, after) where (x, after) = one s next)
+
+target : Source × ℤ → Target × ℤ ✗ OutsideBytes
+  s, at ↦ word s at ▷ (
+      0, b ↦ (Surface, b + 4);
+      1, b ↦ (Passing n, c) where (n, c) = name s b;
+      _, b ↦ (Kept n, c) where (n, c) = name s b)
+
+shape : Source × ℤ → Shape × ℤ ✗ OutsideBytes
+  s, at ↦
+      (Shape width height (kind ▷ (0 ↦ Bytes; 1 ↦ Swapped; 2 ↦ Halves; 3 ↦ Cover; _ ↦ Singles)), d)
+      where (width, b)  = word s at,
+            (height, c) = word s b,
+            (kind, d)   = word s c
+
+change : Source × ℤ → Change × ℤ ✗ OutsideBytes
+  s, at ↦ tag ▷ (
+      0 ↦ (Make n found, d) where (found, d) = shape s c;
+      1 ↦ (Fill n x y width height (freeze (taken s (h) size)), h + (size + 3) / 4 * 4)
+          where (x, d)      = word s c,
+                (y, e)      = word s d,
+                (width, f)  = word s e,
+                (height, g) = word s f,
+                (size, h)   = word s g;
+      _ ↦ (Release n, c))
+      where (tag, b) = word s at,
+            (n, c)   = name s b
+
+taken : Source × ℤ × ℤ → (Array Byte)¹ ✗ OutsideBytes
+  s, at, size ↦ copied_in (array size 0) 0 s at size
+
+planned : Source × ℤ → Plan × ℤ ✗ OutsideBytes
+  s, at ↦ (Plan width height clear (Tone ratios (single contrast)) passing passes, h)
+      where (width, b)    = word s at,
+            (height, c)   = word s b,
+            (clear, d)    = oklch s c,
+            (ratios, e)   = lanes s d,
+            (contrast, f) = real s e,
+            (passing, g)  = listed s f transient,
+            (passes, h)   = listed s g pass
+
+transient : Source × ℤ → (Name × Shape) × ℤ ✗ OutsideBytes
+  s, at ↦ ((n, found), c)   where (n, b) = name s at, (found, c) = shape s b
+
+pass : Source × ℤ → Pass × ℤ ✗ OutsideBytes
+  s, at ↦ (Pass (first_of writes) clear drawn, e)
+      where (writes, b) = listed s at target,
+            (reads, c)  = listed s b target,
+            (clear, d)  = perhaps s c oklch,
+            (drawn, e)  = draw s d (first_of reads)
+
+first_of : List Target → Target
+  first ∷ _  ↦ first
+  []         ↦ Surface
+
+draw : Source × ℤ × Target → Draw × ℤ ✗ OutsideBytes
+  s, at, source ↦ word s at ▷ (
+      0, b  ↦ (Solids (coloured bounds fills), d)
+          where (bounds, c) = listed s b rect,
+                (fills, d)  = listed s c srgba;
+      1, b  ↦ (Solids found, c) where (found, c) = listed s b solid;
+      2, b  ↦ (Boxes found, c) where (found, c) = listed s b box;
+      3, b  ↦ (Shadows found, c) where (found, c) = listed s b shadow;
+      4, b  ↦ (Glyphs atlas how ink found, f)
+          where (atlas, c) = name s b,
+                (how, d)   = coverage s c,
+                (ink, e)   = inked s d,
+                (found, f) = listed s e glyph;
+      5, b  ↦ (Pictures found, c) where (found, c) = listed s b picture;
+      6, b  ↦ (Curves store ink found, e)
+          where (store, c) = name s b,
+                (ink, d)   = inked s c,
+                (found, e) = listed s d curve;
+      7, b  ↦ (Layer source opacity, c) where (opacity, c) = real s b;
+      8, b  ↦ filtered s b source;
+      10, b ↦ (Custom source (which ▷ (0 ↦ Effect 0 invert; _ ↦ Effect 1 row_blur)) values, d)
+          where (which, c)  = word s b,
+                (values, d) = listed s c real;
+      _, b  ↦ (Copy source x y left top width height, h)
+          where (x, c)      = word s b,
+                (y, d)      = word s c,
+                (left, e)   = word s d,
+                (top, f)    = word s e,
+                (width, g)  = word s f,
+                (height, h) = word s g)
+
+coloured : List Rect × List Colour → List Solid
+  bounds ∷ others, fill ∷ rest  ↦ Solid bounds fill ∷ coloured others rest
+  _, _                          ↦ []
+
+solid : Source × ℤ → Solid × ℤ ✗ OutsideBytes
+  s, at ↦ (Solid bounds fill, d)
+      where (bounds, b) = rect s at,
+            (tag, c)    = word s b,
+            (fill, d)   = tag ▷ (0 ↦ oklch s c; _ ↦ srgba s c)
+
+box : Source × ℤ → Box × ℤ ✗ OutsideBytes
+  s, at ↦ (
+      Box {
+          bounds,
+          radius,
+          border,
+          fill = gradient ▷ (Some found ↦ found; None ↦ Even fill),
+          edge,
+          clip,
+          opacity,
+          linear = turned},
+      i)
+      where (bounds, b)           = rect s at,
+            ((radius, border), c) = two s b,
+            (fill, d)             = oklch s c,
+            (edge, e)             = oklch s d,
+            (clip, f)             = perhaps s e rect,
+            (gradient, g)         = perhaps s f graded,
+            (opacity, h)          = real s g,
+            (turned, i)           = linear s h
+
+graded : Source × ℤ → Fill × ℤ ✗ OutsideBytes
+  s, at ↦ (Gradient start end first second, e)
+      where (start, b)  = two s at,
+            (end, c)    = two s b,
+            (first, d)  = stop s c,
+            (second, e) = stop s d
+
+stop : Source × ℤ → Stop × ℤ ✗ OutsideBytes
+  s, at ↦ (Stop place colour, c)   where (place, b) = real s at, (colour, c) = oklch s b
+
+shadow : Source × ℤ → Shadow × ℤ ✗ OutsideBytes
+  s, at ↦ (
+      Shadow {
+          bounds,
+          radius,
+          offset,
+          sigma,
+          spread,
+          colour,
+          clip,
+          opacity,
+          cast = cast ▷ (0 ↦ Whole; 1 ↦ Outside; _ ↦ Inset)},
+      i)
+      where (bounds, b)          = rect s at,
+            (radius, c)          = real s b,
+            (offset, d)          = two s c,
+            ((sigma, spread), e) = two s d,
+            (colour, f)          = oklch s e,
+            (clip, g)            = perhaps s f rect,
+            (opacity, h)         = real s g,
+            (cast, i)            = word s h
+
+inked : Source × ℤ → Ink × ℤ ✗ OutsideBytes
+  s, at ↦ perhaps s at ink ▷ (Some found, next ↦ (found, next); None, next ↦ (Plain, next))
+
+ink : Source × ℤ → Ink × ℤ ✗ OutsideBytes
+  s, at ↦ (found, e + 16)
+      where (from, b)             = four s at,
+            (to, c)               = four s b,
+            (axes, d)             = four s c,
+            ((x, y, kind, _), e)  = four s d,
+            (red, green, blue, _) = from,
+            (left, scale, width, start) = to,
+            found                 = kind ▷ (
+                k ↦ Blended (x, y) axes from to (k > 1.5) when k > 0.5;
+                _ ↦ Shimmer (red, green, blue) left scale width start when width > 0.0;
+                _ ↦ Plain)
+
+glyph : Source × ℤ → Glyph × ℤ ✗ OutsideBytes
+  s, at ↦ (Glyph bounds texels colour clip opacity, f)
+      where (bounds, b)  = rect s at,
+            (texels, c)  = rect s b,
+            (colour, d)  = oklch s c,
+            (clip, e)    = perhaps s d rect,
+            (opacity, f) = real s e
+
+picture : Source × ℤ → Picture × ℤ ✗ OutsideBytes
+  s, at ↦ (
+      Picture {
+          source,
+          bounds,
+          texels,
+          radius,
+          opacity,
+          clip,
+          clip_radius,
+          blending = blending ▷ (0 ↦ Over; _ ↦ Replace),
+          linear = turned,
+          mask},
+      j)
+      where (source, b)            = target s at,
+            (bounds, c)            = rect s b,
+            (texels, d)            = rect s c,
+            ((radius, opacity), e) = two s d,
+            (clip, f)              = perhaps s e rect,
+            (clip_radius, g)       = real s f,
+            (blending, h)          = word s g,
+            (turned, i)            = linear s h,
+            (mask, j)              = perhaps s i masked
+
+masked : Source × ℤ → Mask × ℤ ✗ OutsideBytes
+  s, at ↦ (Mask source offset scale, d)
+      where (source, b) = target s at,
+            (offset, c) = two s b,
+            (scale, d)  = two s c
+
+curve : Source × ℤ → Curve × ℤ ✗ OutsideBytes
+  s, at ↦ (Curve origin turned glyph bounds colour clip opacity, h)
+      where (origin, b)  = two s at,
+            (turned, c)  = linear s b,
+            (glyph, d)   = word s c,
+            (bounds, e)  = four s d,
+            (colour, f)  = oklch s e,
+            (clip, g)    = perhaps s f rect,
+            (opacity, h) = real s g
+
+filtered : Source × ℤ × Target → Draw × ℤ ✗ OutsideBytes
+  s, at, source ↦ (
+      which ▷ (
+          0 ↦ Blur Down source region reach;
+          1 ↦ Blur Up source region reach;
+          _ ↦ Recolour source matrix),
+      e)
+      where (which, b)            = word s at,
+            (region, c)           = rect s b,
+            ((reach, _, _, _), d) = four s c,
+            (matrix, e)           = recolouring s d
+
+recolouring : Source × ℤ → Matrix × ℤ ✗ OutsideBytes
+  s, at ↦ (Matrix [r, g, b, a] [single r_added, single g_added, single b_added, single a_added], i)
+      where (r, p)       = lanes s at,
+            (r_added, q) = real s p,
+            (g, t)       = lanes s q,
+            (g_added, u) = real s t,
+            (b, v)       = lanes s u,
+            (b_added, w) = real s v,
+            (a, h)       = lanes s w,
+            (a_added, i) = real s h

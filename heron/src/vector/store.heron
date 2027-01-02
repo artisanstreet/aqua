@@ -1,0 +1,174 @@
+gives Store ⊎, Outline ⊎, blank, is_full, emptied, kept, lacks, stored
+
+use plan (Name, Change, Shape, Kind)
+use vector/path (Curve)
+use std/data/bytes (joined, little_bytes)
+use std/data/list (flat_map, flatten, numbered, range, sorted_by, take, drop)
+use std/data/map as map (Map, find, has, put)
+use std/number/float (maximum, minimum)
+
+Lane    = (F64 × F64 × F64 × F64)
+Outline = Outline {index : ℤ, bounds : Lane}
+Store   = Store {name : Name, outlines : Map Text (Maybe Outline), used : ℤ, made : Bool}
+Bands   = Bands {origin : F64, density : F64, lists : List (List ℤ)}
+Reach   = Reach {low : F64, high : F64}
+
+side = 1024
+
+rows = 256
+
+blank : Name → Store
+  name ↦ Store name map.empty 0 False
+
+is_full : Store → Bool
+  store ↦ store.used > side * rows * 3 / 4
+
+emptied : Store → Store × List Change
+  store ↦ (blank store.name, store.made ▷ (True ↦ [Release store.name]; False ↦ []))
+
+lacks : Store × Text → Bool
+  store, name ↦ ¬ has store.outlines name
+
+kept : Store × Text → Maybe Outline
+  store, name ↦ find store.outlines name ▷ (Some found ↦ found; None ↦ None)
+
+stored : Store × Text × List Curve × Bool × List Lane → Store × List Change
+  store, name, [], _, _                 ↦ (store {outlines = put store.outlines name None}, [])
+  store, name, curves, even_odd, brush  ↦ store.used + #lanes > side * rows ▷ (
+      True  ↦ (store {outlines = put store.outlines name None}, []);
+      False ↦ (
+          store {
+              outlines = put store.outlines name (Some (Outline store.used bounds)),
+              used = store.used + #lanes,
+              made = True},
+          (store.made ▷ (True ↦ []; False ↦ [Make store.name (Shape side rows Singles)]))
+              ⧺ filled store.name store.used lanes))
+      where bounds = around curves,
+            lanes  = packed curves bounds even_odd store.used brush
+
+filled : Name × ℤ × List Lane → List Change
+  shrinks _, _, lanes ↦ #lanes
+  _, _, []         ↦ []
+  name, at, lanes  ↦
+      Fill name column (at / side) (#now) 1 (content now) ∷ filled name (at + #now) later
+      where column = at mod side,
+            now    = take lanes (side - column),
+            later  = drop lanes (side - column)
+
+content : List Lane → Array Byte
+  lanes ↦ joined
+      (flat_map lanes ((a, b, c, d) ↦
+          map [a, b, c, d] (x ↦ little_bytes (residue (single_bits (single x))) 4)))
+
+around : List Curve → Lane
+  curves ↦ (across.low, down.low, across.high, down.high)
+      where across = reach (map curves across_of),
+            down   = reach (map curves down_of)
+
+reach : List Reach → Reach
+  []            ↦ Reach 0.0 0.0
+  first ∷ rest  ↦ fold rest first (a, b ↦ Reach (minimum a.low b.low) (maximum a.high b.high))
+
+across_of : Curve → Reach
+  Curve (a, _) (b, _) (c, _) _ ↦ reach_of a b c
+
+down_of : Curve → Reach
+  Curve (_, a) (_, b) (_, c) _ ↦ reach_of a b c
+
+reach_of : F64 × F64 × F64 → Reach
+  a, b, c ↦ Reach (minimum a (minimum b c)) (maximum a (maximum b c))
+
+banded : List Curve × F64 × F64 × (Curve → Reach) × (Curve → Reach) → Bands
+  curves, low, high, along, beside ↦ Bands low density (map (range 0 (count - 1)) members)
+      where count   = bounded (#curves / 4) 1 32,
+            density = double
+                (single (float count)
+                    / single (double (single high - single low) ▷ (span ↦ maximum span 1.2e-7))),
+            band    = (x ↦
+                bounded
+                    (whole_part (floor (double ((single x - single low) * single density))) ▷ (
+                        Some n ↦ n;
+                        None   ↦ 0))
+                    0 (count - 1)),
+            spans   = map (numbered curves) (n, c ↦ (n, along c, (beside c).high)),
+            members = (at ↦
+                map
+                    (sorted_by (keep spans (_, r, _ ↦ band r.low ≤ at ∧ at ≤ band r.high))
+                        ((_, _, a), (_, _, b) ↦ a ≥ b))
+                    (n, _, _ ↦ n))
+
+bounded : ℤ × ℤ × ℤ → ℤ
+  n, least, most  ↦ least   when n < least
+  n, least, most  ↦ most    when n > most
+  n, _, _         ↦ n
+
+packed : List Curve × Lane × Bool × ℤ × List Lane → List Lane
+  curves, (left, top, far, low), even_odd, base, brush ↦
+      [
+              (left, top, far, low),
+              (flat.origin, flat.density, float (#flat.lists), float (#tall.lists)),
+              (tall.origin, tall.density, float flat_at, float tall_at),
+              (float lists_at, brush_at, even_odd ▷ (True ↦ 1.0; False ↦ 0.0), hole_at)]
+          ⧺ ranges flat.lists 0 ⧺ ranges tall.lists (#(flatten flat.lists))
+          ⧺ flat_map curves lanes_of ⧺ fours (map members (n ↦ float (curves_at + 2 * n))) ⧺ brush
+          ⧺ gap
+      where flat      = banded curves top low down_of across_of,
+            tall      = banded curves left far across_of down_of,
+            flat_at   = base + 4,
+            tall_at   = flat_at + #flat.lists,
+            curves_at = tall_at + #tall.lists,
+            lists_at  = curves_at + 2 * #curves,
+            members   = flatten flat.lists ⧺ flatten tall.lists,
+            painted   = lists_at + (#members + 3) / 4,
+            brush_at  = brush ▷ ([] ↦ 0.0; _ ↦ float painted),
+            gap       = hole curves (left, top, far, low) even_odd,
+            hole_at   = gap ▷ ([] ↦ 0.0; _ ↦ float (painted + #brush))
+
+Gap = Gap {left : F64, top : F64, far : F64, low : F64, turns : ℤ, open : Bool}
+
+hole : List Curve × Lane × Bool → List Lane
+  curves, (left, top, far, low), even_odd ↦ gap.open ∧ empty ∧ area > wide * tall * 0.25 ▷ (
+      True  ↦ [(gap.left, gap.top, gap.far, gap.low)];
+      False ↦ [])
+      where wide  = far - left,
+            tall  = low - top,
+            x     = (left + far) * 0.5,
+            y     = (top + low) * 0.5,
+            gap   = fold curves (Gap left top far low 0 True) (g, c ↦ narrowed g c x y wide tall),
+            empty = even_odd ▷ (True ↦ gap.turns mod 2 = 0; False ↦ gap.turns = 0),
+            area  = (gap.far - gap.left) * (gap.low - gap.top)
+
+narrowed : Gap × Curve × F64 × F64 × F64 × F64 → Gap
+  g, c, x, y, wide, tall ↦ beside ≤ 0.0 ∧ beyond ≤ 0.0 ▷ (
+      True  ↦ g {open = False};
+      False ↦ beside * tall > beyond * wide ▷ (
+          True  ↦ across.low > x ▷ (
+              True  ↦ turned {far = minimum g.far across.low};
+              False ↦ turned {left = maximum g.left across.high});
+          False ↦ down.low > y ▷ (
+              True  ↦ turned {low = minimum g.low down.low};
+              False ↦ turned {top = maximum g.top down.high})))
+      where across = across_of c,
+            down   = down_of c,
+            beside = maximum (across.low - x) (x - across.high),
+            beyond = maximum (down.low - y) (y - down.high),
+            turned = (across.low > x ▷ (
+                True  ↦ g {turns = g.turns + under c.until y - under c.from y};
+                False ↦ g))
+
+under : (F64 × F64) × F64 → ℤ
+  (_, y), line ↦ y > line ▷ (True ↦ 1; False ↦ 0)
+
+ranges : List (List ℤ) × ℤ → List Lane
+  [], _            ↦ []
+  list ∷ rest, at  ↦ (float at, float (#list), 0.0, 0.0) ∷ ranges rest (at + #list)
+
+fours : List F64 → List Lane
+  a ∷ b ∷ c ∷ d ∷ rest  ↦ (a, b, c, d) ∷ fours rest
+  [a, b, c]             ↦ [(a, b, c, 0.0)]
+  [a, b]                ↦ [(a, b, 0.0, 0.0)]
+  [a]                   ↦ [(a, 0.0, 0.0, 0.0)]
+  []                    ↦ []
+
+lanes_of : Curve → List Lane
+  Curve (a, b) (x, y) (u, v) _ ↦ [(a, b, x, y), (u, v, 0.0, 0.0)]

@@ -1,0 +1,123 @@
+gives Point, Rect ⊎, Linear ⊎, Placing ⊎, Radii ⊎, identity, is_upright, everywhere, lanes,
+    linear_lanes, right, bottom, centre, between, overlap, both, union, overlaps, moved, covered,
+    applied, inverse, placed, placed_rect, whole_pixels, rounded, followed, undone, still,
+    largest_radius, is_even, fitted
+
+use std/number/float (maximum, minimum, magnitude, is_finite)
+use std/number/float as floats
+
+Point   = (F64 × F64)
+Rect    = Rect {x : F64, y : F64, width : F64, height : F64}
+Linear  = Linear {xx : F64, yx : F64, xy : F64, yy : F64}
+Placing = Placing {linear : Linear, x : F64, y : F64}
+Radii   = Radii {top_left : F64, top_right : F64, bottom_right : F64, bottom_left : F64}
+
+identity = Linear 1.0 0.0 0.0 1.0
+
+still = Placing identity 0.0 0.0
+
+everywhere = Rect (-100000.0) (-100000.0) 200000.0 200000.0
+
+lanes : Rect → F32^4
+  Rect x y width height ↦ [single x, single y, single width, single height]
+
+linear_lanes : Linear → F32^4
+  Linear xx yx xy yy ↦ [single xx, single yx, single xy, single yy]
+
+right : Rect → F64
+  r ↦ r.x + r.width
+
+bottom : Rect → F64
+  r ↦ r.y + r.height
+
+centre : Rect → Point
+  r ↦ (r.x + r.width * 0.5, r.y + r.height * 0.5)
+
+between : F64 × F64 × F64 × F64 → Rect
+  left, top, far, low ↦ Rect left top (far - left) (low - top)
+
+overlap : Rect × Rect → Maybe Rect
+  a, b ↦ far > left ∧ low > top ▷ (True ↦ Some (between left top far low); False ↦ None)
+      where left = maximum a.x b.x,
+            top  = maximum a.y b.y,
+            far  = minimum (right a) (right b),
+            low  = minimum (bottom a) (bottom b)
+
+overlaps : Rect × Rect → Bool
+  a, b ↦ overlap a b ▷ (Some _ ↦ True; None ↦ False)
+
+both : Rect × Maybe Rect → Maybe Rect
+  rect, Some clip  ↦ overlap rect clip
+  rect, None       ↦ Some rect
+
+union : Rect × Rect → Rect
+  a, b ↦ between (minimum a.x b.x) (minimum a.y b.y) (maximum (right a) (right b))
+      (maximum (bottom a) (bottom b))
+
+moved : Rect × F64 × F64 → Rect
+  Rect x y width height, across, down ↦ Rect (x + across) (y + down) width height
+
+applied : Linear × Point → Point
+  l, (x, y) ↦ (l.xx * x + l.xy * y, l.yx * x + l.yy * y)
+
+is_upright : Linear → Bool
+  Linear a b c d ↦ floats.equal a 1.0 ∧ floats.equal b 0.0 ∧ floats.equal c 0.0 ∧ floats.equal d 1.0
+
+inverse : Linear → Maybe Linear
+  Linear a b c d ↦ is_finite size ∧ magnitude size > 1.0e-12 ▷ (
+      True  ↦ Some (Linear (d / size) (-b / size) (-c / size) (a / size));
+      False ↦ None)
+      where size = a * d - b * c
+
+covered : Linear × Rect → Rect
+  linear, rect  ↦ rect   when is_upright linear
+  linear, rect  ↦ Rect (x - across) (y - down) (2.0 * across) (2.0 * down)
+      where (x, y) = centre rect,
+            across = (magnitude linear.xx * rect.width + magnitude linear.xy * rect.height) * 0.5,
+            down   = (magnitude linear.yx * rect.width + magnitude linear.yy * rect.height) * 0.5
+
+placed : Placing × Point → Point
+  Placing linear x y, point ↦ (across + x, down + y)   where (across, down) = applied linear point
+
+placed_rect : Placing × Rect → Rect
+  placing, rect ↦
+      Rect (covering.x + x - from_x) (covering.y + y - from_y) covering.width covering.height
+      where covering         = covered placing.linear rect,
+            (from_x, from_y) = centre rect,
+            (x, y)           = placed placing (from_x, from_y)
+
+whole_pixels : Rect → Maybe Rect
+  rect ↦ overlap outer outer
+      where outer =
+                between (floor rect.x) (floor rect.y) (ceiling (right rect)) (ceiling (bottom rect))
+
+largest_radius : Radii → F64
+  Radii a b c d ↦ maximum (maximum a b) (maximum c d)
+
+is_even : Radii → Bool
+  Radii a b c d ↦ floats.equal a b ∧ floats.equal a c ∧ floats.equal a d
+
+fitted : Radii × Rect → Radii
+  Radii a b c d, rect ↦ Radii (a * scale) (b * scale) (c * scale) (d * scale)
+      where across = minimum (share rect.width (a + b)) (share rect.width (d + c)),
+            down   = minimum (share rect.height (a + d)) (share rect.height (b + c)),
+            scale  = maximum (minimum across down) 0.0
+
+share : F64 × F64 → F64
+  room, wanted  ↦ room / wanted   when wanted > room ∧ wanted > 0.0
+  _, _          ↦ 1.0
+
+rounded : F64 → F64
+  x  ↦ -(floor (0.5 - x))   when x < 0.0
+  x  ↦ floor (x + 0.5)
+
+followed : Placing × Placing → Placing
+  first, second ↦ Placing (Linear a b c d) x y
+      where (a, b) = applied second.linear (first.linear.xx, first.linear.yx),
+            (c, d) = applied second.linear (first.linear.xy, first.linear.yy),
+            (x, y) = placed second (first.x, first.y)
+
+undone : Placing → Maybe Placing
+  p ↦ inverse p.linear ▷ (
+      Some back ↦ applied back (p.x, p.y) ▷ ((x, y) ↦ Some (Placing back (-x) (-y)));
+      None      ↦ None)

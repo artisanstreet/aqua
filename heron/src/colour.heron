@@ -1,0 +1,69 @@
+gives Colour ⊎, in_bytes, clear, premultiplied, encoded, lab, lanes_of, linear_of, lab_of
+
+use std/number/elementary (cube_root, pi, pow, sin, cos)
+use std/number/float (maximum, minimum)
+
+Colour = Oklch {lightness : F64, chroma : F64, hue : F64, alpha : F64}
+       ⊎ Srgba {red : F64, green : F64, blue : F64, alpha : F64}
+Triple = (F64 × F64 × F64)
+Lanes  = (F64 × F64 × F64 × F64)
+
+clear = Srgba 0.0 0.0 0.0 0.0
+
+limited : F64 → F64
+  x ↦ minimum (maximum x 0.0) 1.0
+
+encoded : Colour → Lanes
+  Srgba red green blue alpha  ↦ (red, green, blue, limited alpha)
+  colour                      ↦ (curved red, curved green, curved blue, alpha)
+      where (l, a, b, alpha)   = lab colour,
+            (red, green, blue) = linear_of (l, a, b)
+
+premultiplied : Colour → Lanes
+  colour ↦ (red * alpha, green * alpha, blue * alpha, alpha)
+      where (red, green, blue, alpha) = encoded colour
+
+lab : Colour → Lanes
+  Oklch lightness chroma hue alpha  ↦
+      (lightness, chroma * cos turn, chroma * sin turn, limited alpha)
+      where turn = hue * pi / 180.0
+  Srgba red green blue alpha        ↦ (l, a, b, limited alpha)
+      where (l, a, b) = lab_of (straightened red, straightened green, straightened blue)
+
+lanes_of : Lanes → F32^4
+  (a, b, c, d) ↦ [single a, single b, single c, single d]
+
+curved : F64 → F64
+  linear ↦ limited linear ▷ (
+      x ↦ x * 12.92 when x ≤ 0.0031308;
+      x ↦ 1.055 * pow x (1.0 / 2.4) - 0.055)
+
+straightened : F64 → F64
+  x  ↦ x / 12.92   when x ≤ 0.04045
+  x  ↦ pow ((x + 0.055) / 1.055) 2.4
+
+linear_of : Triple → Triple
+  (l, a, b) ↦ (
+      4.0767416621 * x - 3.3077115913 * y + 0.2309699292 * z,
+      2.6097574011 * y - 1.2684380046 * x - 0.3413193965 * z,
+      1.7076147010 * z - 0.0041960863 * x - 0.7034186147 * y)
+      where x = cubed (l + 0.3963377774 * a + 0.2158037573 * b),
+            y = cubed (l - 0.1055613458 * a - 0.0638541728 * b),
+            z = cubed (l - 0.0894841775 * a - 1.2914855480 * b)
+
+cubed : F64 → F64
+  x ↦ x * x * x
+
+lab_of : Triple → Triple
+  (red, green, blue) ↦ (
+      0.2104542553 * x + 0.7936177850 * y - 0.0040720468 * z,
+      1.9779984951 * x - 2.4285922050 * y + 0.4505937099 * z,
+      0.0259040371 * x + 0.7827717662 * y - 0.8086757660 * z)
+      where x = cube_root (0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue),
+            y = cube_root (0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue),
+            z = cube_root (0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue)
+
+in_bytes : Colour → Colour
+  colour ↦ Srgba (byte red) (byte green) (byte blue) alpha
+      where (red, green, blue, alpha) = encoded colour,
+            byte                      = (x ↦ floor (limited x * 255.0 + 0.5) / 255.0)

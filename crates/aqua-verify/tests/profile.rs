@@ -58,6 +58,7 @@ fn hot_path_profile() {
             name: name.into(),
             plan,
             uploads: standard_uploads(),
+            scene: None,
         };
         let mut reference = RefBackend::new();
         let mut session = Session::new(&mut reference);

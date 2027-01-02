@@ -1,5 +1,5 @@
 gives Element ⊎, Tall ⊎, Lettering ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Touch ⊎, Run ⊎, Entry ⊎,
-    Content ⊎, Mark ⊎, Role ⊎, inherited, look, box, phrase, untouched
+    Content ⊎, Mark ⊎, Role ⊎, Slide ⊎, Hidden ⊎, sliding, inherited, look, box, phrase, untouched
 
 use geometry (Radii, Rect)
 use edges (Widths)
@@ -35,7 +35,15 @@ Look      = Look {
 Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool}
 Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
 Run       = Run {text : Text, lettering : Lettering}
-Entry M   = Entry {value : Text, hint : Text, edited : Text → M, sent : Maybe M}
+Entry M   = Entry {
+    value : Text,
+    hint : Text,
+    hint_ink : Maybe Colour,
+    folds : Bool,
+    edited : Text → M,
+    sent : Maybe M}
+Hidden    = Hidden {above : F64, below : F64}
+Slide     = Slide {sticks : Bool, over : Hidden × (F64 × F64) → List Mark}
 Mark      = Traced {commands : List Command, ink : Inking, paint : Paint}
           ⊎ Drafted Drawing Rect
           ⊎ Plate Rect Radii Paint
@@ -56,7 +64,7 @@ Element M = Element {
     content : Content M,
     pressed : Maybe M,
     enabled : Bool,
-    slides : Bool,
+    slides : Maybe Slide,
     children : List (Element M)}
 
 inherited : Lettering = Lettering None None None None None None None None None
@@ -65,9 +73,11 @@ look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0
 
 untouched = Touch False False False
 
+sliding = Slide False (_ ↦ [])
+
 box : ∀ M. Frame × List (Element M) → Element M
-  frame, children ↦ Element None Plain frame inherited (_ ↦ look) Bare None True False children
+  frame, children ↦ Element None Plain frame inherited (_ ↦ look) Bare None True None children
 
 phrase : ∀ M. Text × Lettering → Element M
   text, lettering ↦
-      Element None Plain frame lettering (_ ↦ look) (Phrase [Run text inherited]) None True False []
+      Element None Plain frame lettering (_ ↦ look) (Phrase [Run text inherited]) None True None []

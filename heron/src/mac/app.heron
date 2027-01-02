@@ -6,10 +6,12 @@ use element (Element)
 use geometry (Rect)
 use gpu as metal
 use gpu (Metal)
-use mac/listening (Told, told)
+use happening (Happening)
+use mac/listening as listening
+use mac/listening (Told)
 use render (surface)
-use screen (Drawn, x_of)
-use session (Program, Live, Input, begun, heard, refreshed, types_in)
+use screen (Drawn, place_of)
+use session (Program, Live, Input, Turned, begun, heard, told, refreshed, types_in)
 use stage
 use plan (Kind)
 use text/typesetter (Source)
@@ -17,17 +19,19 @@ use std/number/float (equal)
 
 ports Running = Staging, AppKit
 
-Hands    = Hands Desk Ear Stage
-Loop S M = Loop {live : Live S, kept : Kept, drawn : Drawn M, number : ℤ, near : Maybe Near}
-Turn S   = Turn {live : Live S, copies : Maybe Text, pastes : Bool, leaves : Bool}
+Hands     = Hands Desk Stage
+Word M    = Happened (List Happening) ⊎ Arrived (List M)
+Posts M C = Posts (Mailbox (Word M)) (Mailbox C)
+Loop S M  = Loop {live : Live S, kept : Kept, drawn : Drawn M, number : ℤ, near : Maybe Near}
+Round S C = Round {turned : Turned S C, leaves : Bool}
 
-run : ∀ S M. Program S M × List Source → Task 𝟙 ✗ Text needs Running
-  program, sources ⇒
+run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task 𝟙 ✗ Text needs Running
+  program, sources, news, errands ⇒
     board                   ← open ()
     ear                     ← listen ()
     (stage, kept)           ← open_stage sources
     board                   ← give board [
-        menus standard_menus,
+        menus (standard_menus program.title),
         window 0 (Opening program.title plain None None (program.width, program.height) 0.0),
         show 0 True]
     (board, found)          ← ask board [number 0]
@@ -35,51 +39,92 @@ run : ∀ S M. Program S M × List Source → Task 𝟙 ✗ Text needs Running
     live                    = begun program
     (stage, kept, drawn, _) ← staged stage kept (program.view live.state) live.touched live.room
         Swapped [metal.present surface n]
-    ⇒ looped program (Hands board ear stage) (Loop live kept drawn n None)
+    words                   ← mailbox ()
+    listener                ← start (listened ear words)
+    carrier                 ← start (carried news words)
+    ← looped program (Hands board stage) (Posts words errands) (Loop live kept drawn n None)
+    ← stop carrier
+    ⇒ stop listener
 
-standard_menus : List Entry = [
-    Submenu "Aqua" [Standard "Quit" "terminate:" (Some (Shortcut "q" False False False True))],
-    Submenu "Edit" [
-        Standard "Undo" "undo:" (Some (Shortcut "z" False False False True)),
-        Standard "Redo" "redo:" (Some (Shortcut "z" True False False True)),
-        Line,
-        Standard "Cut" "cut:" (Some (Shortcut "x" False False False True)),
-        Standard "Copy" "copy:" (Some (Shortcut "c" False False False True)),
-        Standard "Paste" "paste:" (Some (Shortcut "v" False False False True)),
-        Standard "Select All" "selectAll:" (Some (Shortcut "a" False False False True))]]
+listened : ∀ M. Ear × Mailbox (Word M) → Task 𝟙 ✗ Text needs AppKit
+  trust finishes
+  ear, words  ⇒
+    (ear, events) ← hear ear 60000
+    ← post words (Happened events)
+    ⇒ listened ear words
 
-looped : ∀ S M. Program S M × Hands × Loop S M → Task 𝟙 ✗ Text needs Running
-  program, Hands board ear stage, l ⇒
-    (ear, events) ← hear ear 1000
-    turn          = fold events (Turn l.live None False False) (so_far, h ↦
-        turned program l.drawn so_far (told h (l.near ▷ (Some _ ↦ True; None ↦ False))))
-    chosen        = (turn.leaves, events) ▷ (
-        (True, _) ↦ finished (Hands board ear stage);
-        (_, [])   ↦ looped program (Hands board ear stage) l;
-        _         ↦ served program (Hands board ear stage) l turn)
+carried : ∀ M. Mailbox M × Mailbox (Word M) → Task 𝟙
+  trust finishes
+  news, words  ⇒
+    all ← letters news
+    ← post words (Arrived all)
+    ⇒ carried news words
+
+standard_menus : Text → List Entry
+  title ↦ [
+      Submenu title [Standard ("Quit " ⧺ title) "terminate:"
+          (Some (Shortcut "q" False False False True))],
+      Submenu "Edit" [
+          Standard "Undo" "undo:" (Some (Shortcut "z" False False False True)),
+          Standard "Redo" "redo:" (Some (Shortcut "z" True False False True)),
+          Line,
+          Standard "Cut" "cut:" (Some (Shortcut "x" False False False True)),
+          Standard "Copy" "copy:" (Some (Shortcut "c" False False False True)),
+          Standard "Paste" "paste:" (Some (Shortcut "v" False False False True)),
+          Standard "Select All" "selectAll:" (Some (Shortcut "a" False False False True))]]
+
+looped : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M → Task 𝟙 ✗ Text needs Running
+  trust finishes
+  program, Hands board stage, Posts words errands, l  ⇒
+    all    ← letters words
+    round  = fold all (Round (Turned l.live None False []) False) (so_far, word ↦
+        rounded_by program l so_far word)
+    ← posted errands round.turned.errands
+    chosen = round.leaves ▷ (
+        True  ↦ finished (Hands board stage);
+        False ↦ served program (Hands board stage) (Posts words errands) l round.turned)
     ⇒ chosen
 
-turned : ∀ S M. Program S M × Drawn M × Turn S × Told → Turn S
-  program, drawn, turn, Input input  ↦
-      turn {live, copies = copies ▷ (None ↦ turn.copies; _ ↦ copies)}
-      where (live, copies) = heard program turn.live drawn input
-  _, _, turn, Pasting                ↦ turn {pastes = True}
-  _, _, turn, Leaving                ↦ turn {leaves = True}
-  _, _, turn, Nothing                ↦ turn
+posted : ∀ C. Mailbox C × List C → Task 𝟙
+  _, []                 ⇒ ! ()
+  errands, next ∷ rest  ⇒
+    ← post errands next
+    ⇒ posted errands rest
 
-served : ∀ S M. Program S M × Hands × Loop S M × Turn S → Task 𝟙 ✗ Text needs Running
-  program, Hands board ear stage, l, turn ⇒
+rounded_by : ∀ S M C. Program S M C × Loop S M × Round S C × Word M → Round S C
+  program, l, round, Happened events   ↦ fold events round (so_far, h ↦
+      listening.told h (l.near ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+          Input input ↦ so_far {
+              turned = joined so_far.turned (heard program so_far.turned.live l.drawn input)};
+          Leaving     ↦ so_far {leaves = True};
+          Nothing     ↦ so_far))
+  program, _, round, Arrived messages  ↦ round {
+      turned = fold messages round.turned (so_far, message ↦
+          joined so_far (told program so_far.live message))}
+
+joined : ∀ S C. Turned S C × Turned S C → Turned S C
+  before, after ↦ after {
+      copies = after.copies ▷ (None ↦ before.copies; found ↦ found),
+      pastes = before.pastes ∨ after.pastes,
+      errands = before.errands ⧺ after.errands}
+
+served : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Turned S C → Task 𝟙 ✗ Text
+    needs Running
+  trust finishes
+  program, Hands board stage, Posts words errands, l, turned  ⇒
     (board, answers) ← ask board
-        ((turn.copies ▷ (Some text ↦ [copied text]; None ↦ []))
-            ⧺ (turn.pastes ▷ (True ↦ [pasted]; False ↦ [])))
-    live             = fold answers turn.live (so_far, answer ↦ answer ▷ (
+        ((turned.copies ▷ (Some text ↦ [copied text]; None ↦ []))
+            ⧺ (turned.pastes ▷ (True ↦ [pasted]; False ↦ [])))
+    after            = fold answers (turned {errands = []}) (so_far, answer ↦ answer ▷ (
         Lettered (Some text) ↦
-            (heard program so_far l.drawn (Edited (Pasted text))) ▷ ((next, _) ↦ next);
+            joined so_far (heard program so_far.live l.drawn (Edited (Pasted text)));
         _                    ↦ so_far))
-    ⇒ redrawn program (Hands board ear stage) (l {live}) 3
+    ← posted errands after.errands
+    ⇒ redrawn program (Hands board stage) (Posts words errands) (l {live = after.live}) 3
 
-redrawn : ∀ S M. Program S M × Hands × Loop S M × ℤ → Task 𝟙 ✗ Text needs Running
-  program, Hands board ear stage, l, tries ⇒
+redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → Task 𝟙 ✗ Text needs Running
+  trust finishes
+  program, Hands board stage, posts, l, tries  ⇒
     (stage, kept, drawn, _) ← staged stage l.kept (program.view l.live.state) l.live.touched
         l.live.room Swapped [metal.present surface l.number]
     board                   ← shown board 0 (pixels l.live.room.width l.live.room.scale)
@@ -90,21 +135,19 @@ redrawn : ∀ S M. Program S M × Hands × Loop S M × ℤ → Task 𝟙 ✗ Tex
         False ↦ [typing 0 near]))
     next                    = l {kept, drawn, near}
     chosen                  = (tries > 0, refreshed l.live drawn) ▷ (
-        (True, Some live) ↦ redrawn program (Hands board ear stage) (next {live}) (tries - 1);
-        _                 ↦ looped program (Hands board ear stage) next)
+        (True, Some live) ↦ redrawn program (Hands board stage) posts (next {live}) (tries - 1);
+        _                 ↦ looped program (Hands board stage) posts next)
     ⇒ chosen
 
 nearby : ∀ S M. Live S × Drawn M → Maybe Near
   live, drawn ↦ types_in live drawn ▷ (
-      Some (d, e) ↦ Some
-          (Near "" 0 0 (x_of d (seen_caret e) / s, d.content.y / s, 1.5 / s, d.content.height / s)
-              False)
+      Some (d, e) ↦ place_of d (seen_caret e) ▷ ((x, y, height) ↦
+          Some (Near "" 0 0 (x / s, y / s, 1.5 / s, height / s) False))
           where s = live.room.scale;
       None        ↦ None)
 
 finished : Hands → Task 𝟙 ✗ Text needs Running
-  Hands board ear stage ⇒
-    ← leave ear
+  Hands board stage ⇒
     ← close_stage stage
     ⇒ close board
 

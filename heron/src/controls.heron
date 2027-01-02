@@ -114,4 +114,4 @@ text_field : ∀ M. Theme × Text × Text × (Text → M) × Maybe M → Element
                       edge = Some (thin (touch.focused ▷ (
                           True  ↦ tones.ring theme;
                           False ↦ tones.input theme)))})),
-          content = Field (Entry value hint edited sent)}
+          content = Field (Entry value hint None False edited sent)}

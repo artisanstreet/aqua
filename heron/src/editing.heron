@@ -3,7 +3,7 @@ gives Editing ⊎, Move ⊎, Edit ⊎, holding, shown, chosen, chosen_text, seen
 use std/data/list (take, drop_while, first)
 use std/number/integer (larger, smaller)
 use std/text/graphemes (graphemes)
-use std/text/text (characters, from_characters, is_space, is_letter, is_digit, replace)
+use std/text/text (characters, from_characters, is_space, is_letter, is_digit)
 
 Editing = Editing {
     text : Text,
@@ -57,7 +57,7 @@ seen_caret : Editing → ℤ
 
 edited : Editing × Edit → Editing
   e, Typed text     ↦ put_in e text (e.typing ∧ e.anchor = e.caret) (is_unbroken text)
-  e, Pasted text    ↦ put_in e (replace text "\n" " ") False False
+  e, Pasted text    ↦ put_in e text False False
   e, Marked marked  ↦ (e.anchor = e.caret ∨ marked = "" ▷ (
       True  ↦ e;
       False ↦ put_in e "" False False))

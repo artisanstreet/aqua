@@ -4,9 +4,9 @@ use editing (Edit, Move)
 use happening as happening
 use happening (Happening)
 use screen (Room)
-use session (Input)
+use session (Input, Stroke)
 
-Told = Input Input ⊎ Pasting ⊎ Leaving ⊎ Nothing
+Told = Input Input ⊎ Leaving ⊎ Nothing
 
 told : Happening × Bool → Told
   h, typing ↦ h.event ▷ (
@@ -20,62 +20,86 @@ told : Happening × Bool → Told
       happening.Scrolled at by _ _ _ _     ↦ Input (Wheeled (at.x, at.y) (by.x, by.y));
       happening.Typed letters replaced     ↦ Input (Rewritten letters replaced);
       happening.Marked letters _ _         ↦ Input (Edited (Marked letters));
-      happening.Command name               ↦ named name;
-      happening.Key code True _ h letters  ↦ keyed code h letters typing;
+      happening.Command name               ↦ commanded name ▷ (
+          Some input ↦ Input input;
+          None       ↦ Nothing);
+      happening.Key code True _ h letters  ↦ Input
+          (Struck (Stroke (key_name code letters) h.command h.control h.option h.shift)
+              (keyed (key_name code letters) h typing));
       _ ↦ Nothing)
 
-named : Text → Told
-  "paste:"  ↦ Pasting
-  name      ↦ command_of name ▷ (Some input ↦ Input input; None ↦ Nothing)
+key_name : ℤ × Text → Text
+  code, letters ↦ code ▷ (
+      36  ↦ "return";
+      76  ↦ "return";
+      48  ↦ "tab";
+      49  ↦ "space";
+      51  ↦ "backspace";
+      117 ↦ "delete";
+      53  ↦ "escape";
+      115 ↦ "home";
+      119 ↦ "end";
+      116 ↦ "page up";
+      121 ↦ "page down";
+      123 ↦ "left";
+      124 ↦ "right";
+      125 ↦ "down";
+      126 ↦ "up";
+      _   ↦ letters)
 
-keyed : ℤ × happening.Held × Text × Bool → Told
-  _, h, letters, _  ↦ named (shortcut letters h.shift)   when h.command
-  _, _, _, True     ↦ Nothing
-  48, h, _, _       ↦ Input (Stepped h.shift)
-  36, _, _, _       ↦ Input Activated
-  49, _, _, _       ↦ Input Activated
-  _, _, _, _        ↦ Nothing
+keyed : Text × happening.Held × Bool → Maybe Input
+  "tab", h, _         ↦ Some (Stepped h.shift)
+  "return", h, True   ↦ Some (Returned h.shift)
+  "return", _, False  ↦ Some Activated
+  "space", _, False   ↦ Some Activated
+  _, _, False         ↦ None
+  name, h, True       ↦ writing name h
 
-shortcut : Text × Bool → Text
-  "a", _      ↦ "selectAll:"
-  "c", _      ↦ "copy:"
-  "x", _      ↦ "cut:"
-  "v", _      ↦ "paste:"
-  "z", False  ↦ "undo:"
-  "z", True   ↦ "redo:"
-  "Z", _      ↦ "redo:"
-  _, _        ↦ ""
+writing : Text × happening.Held → Maybe Input
+  "a", h          ↦ chosen h.command (Edited ChosenAll) (on_control h (Sided False h.shift))
+  "c", h          ↦ chosen h.command Copying None
+  "x", h          ↦ chosen h.command Cutting None
+  "v", h          ↦ chosen h.command Pasting None
+  "z", h          ↦ chosen h.command (Edited (h.shift ▷ (True ↦ Redone; False ↦ Undone))) None
+  "e", h          ↦ on_control h (Sided True h.shift)
+  "b", h          ↦ on_control h (moved h.shift Back)
+  "f", h          ↦ on_control h (moved h.shift Onward)
+  "p", h          ↦ on_control h (Risen False h.shift)
+  "n", h          ↦ on_control h (Risen True h.shift)
+  "h", h          ↦ on_control h (Edited (Erased Back))
+  "d", h          ↦ on_control h (Edited (Erased Onward))
+  "left", h       ↦
+      chosen h.command (Sided False h.shift) (Some (moved h.shift (by_word h WordBack Back)))
+  "right", h      ↦
+      chosen h.command (Sided True h.shift) (Some (moved h.shift (by_word h WordOnward Onward)))
+  "up", h         ↦ chosen h.command (moved h.shift ToStart) (Some (Risen False h.shift))
+  "down", h       ↦ chosen h.command (moved h.shift ToEnd) (Some (Risen True h.shift))
+  "home", h       ↦ Some (moved h.shift ToStart)
+  "end", h        ↦ Some (moved h.shift ToEnd)
+  "backspace", h  ↦
+      chosen h.command (Edited (Erased ToStart)) (Some (Edited (Erased (by_word h WordBack Back))))
+  "delete", h     ↦ Some (Edited (Erased (by_word h WordOnward Onward)))
+  _, _            ↦ None
 
-command_of : Text → Maybe Input
-  "moveLeft:"                                 ↦ Some (Edited (Moved Back))
-  "moveRight:"                                ↦ Some (Edited (Moved Onward))
-  "moveWordLeft:"                             ↦ Some (Edited (Moved WordBack))
-  "moveWordRight:"                            ↦ Some (Edited (Moved WordOnward))
-  "moveToBeginningOfLine:"                    ↦ Some (Edited (Moved ToStart))
-  "moveToLeftEndOfLine:"                      ↦ Some (Edited (Moved ToStart))
-  "moveToBeginningOfDocument:"                ↦ Some (Edited (Moved ToStart))
-  "moveUp:"  ↦ Some (Edited (Moved ToStart))
-  "moveToEndOfLine:"                          ↦ Some (Edited (Moved ToEnd))
-  "moveToRightEndOfLine:"                     ↦ Some (Edited (Moved ToEnd))
-  "moveToEndOfDocument:"                      ↦ Some (Edited (Moved ToEnd))
-  "moveDown:"                                 ↦ Some (Edited (Moved ToEnd))
-  "moveLeftAndModifySelection:"               ↦ Some (Edited (Extended Back))
-  "moveRightAndModifySelection:"              ↦ Some (Edited (Extended Onward))
-  "moveWordLeftAndModifySelection:"           ↦ Some (Edited (Extended WordBack))
-  "moveWordRightAndModifySelection:"          ↦ Some (Edited (Extended WordOnward))
-  "moveToBeginningOfLineAndModifySelection:"  ↦ Some (Edited (Extended ToStart))
-  "moveToLeftEndOfLineAndModifySelection:"    ↦ Some (Edited (Extended ToStart))
-  "moveUpAndModifySelection:"                 ↦ Some (Edited (Extended ToStart))
-  "moveToEndOfLineAndModifySelection:"        ↦ Some (Edited (Extended ToEnd))
-  "moveToRightEndOfLineAndModifySelection:"   ↦ Some (Edited (Extended ToEnd))
-  "moveDownAndModifySelection:"               ↦ Some (Edited (Extended ToEnd))
-  "deleteBackward:"                           ↦ Some (Edited (Erased Back))
-  "deleteForward:"                            ↦ Some (Edited (Erased Onward))
-  "deleteWordBackward:"                       ↦ Some (Edited (Erased WordBack))
-  "deleteWordForward:"                        ↦ Some (Edited (Erased WordOnward))
-  "deleteToBeginningOfLine:"                  ↦ Some (Edited (Erased ToStart))
-  "deleteToEndOfLine:"                        ↦ Some (Edited (Erased ToEnd))
-  "selectAll:"                                ↦ Some (Edited ChosenAll)
-  "undo:"  ↦ Some (Edited Undone)
-  "redo:"  ↦ Some (Edited Redone)
-  _  ↦ None
+chosen : Bool × Input × Maybe Input → Maybe Input
+  True, input, _   ↦ Some input
+  False, _, other  ↦ other
+
+on_control : happening.Held × Input → Maybe Input
+  h, input ↦ chosen h.control input None
+
+by_word : happening.Held × Move × Move → Move
+  h, word, sign ↦ h.option ▷ (True ↦ word; False ↦ sign)
+
+moved : Bool × Move → Input
+  True, move   ↦ Edited (Extended move)
+  False, move  ↦ Edited (Moved move)
+
+commanded : Text → Maybe Input
+  "copy:"       ↦ Some Copying
+  "cut:"        ↦ Some Cutting
+  "paste:"      ↦ Some Pasting
+  "selectAll:"  ↦ Some (Edited ChosenAll)
+  "undo:"       ↦ Some (Edited Undone)
+  "redo:"       ↦ Some (Edited Redone)
+  _             ↦ None

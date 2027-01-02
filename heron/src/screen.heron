@@ -1,5 +1,5 @@
 gives Touched ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings, arranged,
-    all_spots, all_figures, painted, trail, everyone, x_of, byte_at, is_field
+    all_spots, all_figures, painted, trail, everyone, place_of, byte_at, row_near, is_field, held_in
 
 use colour (Colour)
 use device (in_device, snapped, stroke)
@@ -7,7 +7,8 @@ use edges as edges
 use editing as editings
 use editing (Editing)
 use edges (Stroke, Widths)
-use element (Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content, Mark)
+use element (
+    Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content, Mark, Slide, Hidden)
 use geometry (Rect, Radii, Point, right, bottom, rounded)
 use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
 use plan (Fill, Stop, Shadow, Cast)
@@ -15,14 +16,15 @@ use scene (Node)
 use text/library (Library, Style)
 use text/library as libraries
 use text/lettering (Atlas, Spot, spots, words)
-use text/paragraph (Span, Wording, Flowing, Placement, Laid, Ready, Shapes, prepared, flowed)
+use text/paragraph (Span, Wording, Flowing, Placement, Row, Laid, Ready, Shapes, prepared, flowed)
 use theme (faded)
 use marks (mark_figures, mark_nodes, scaled, filled, shade)
 use vector/drawing (Figure)
 use vector/store (Store)
 use std/data/list (flat_map, numbered, find_first)
 use std/data/map (Map, find, empty)
-use std/number/float (maximum)
+use std/number/integer (larger, smaller)
+use std/number/float (maximum, minimum)
 use std/text/text (starts_with)
 
 Type    = Type {style : Style, tall : Tall, ink : Colour, wraps : Bool, placement : Placement}
@@ -39,7 +41,7 @@ Part M  = Part {
     element : Element M,
     look : Look,
     editing : Maybe Editing,
-    scroll : Point,
+    scroll : Maybe Point,
     wording : Maybe Wording,
     inks : List Colour}
 Stock   = Stock {atlas : Atlas, store : Store}
@@ -50,6 +52,7 @@ Drawn M = Drawn {
     content : Rect,
     laid : Maybe Laid,
     reach : Point,
+    scroll : Point,
     spots : List Spot,
     children : List (Drawn M)}
 
@@ -62,8 +65,7 @@ grown : ∀ M. Element M × Touched → Tree M
 
 tree : ∀ M. Element M × Text × Type × Touched → Tree M
   element, name, outer, touched ↦ Tree
-      (Part name element (element.look touch) editing
-          (find touched.scrolls name ▷ (Some at ↦ at; None ↦ (0.0, 0.0))) wording inks)
+      (Part name element (element.look touch) editing (find touched.scrolls name) wording inks)
       (map (numbered element.children) (n, child ↦
           tree child (name ⧺ "/" ⧺ (child.key ▷ (Some key ↦ key; None ↦ decimal n))) type touched))
       where focused         = touched.focus = Some name,
@@ -113,10 +115,11 @@ worded : ∀ M. Content M × Type × Maybe Editing → Maybe Wording × List Col
       map runs (r ↦ (lettered type r.lettering).ink))
   Field entry, type, editing  ↦ value = "" ▷ (
       True  ↦ (
-          Some (Wording [Span entry.hint type.style] Single type.placement),
-          [faded type.ink 0.45]);
-      False ↦ (Some (Wording [Span value type.style] Single type.placement), [type.ink]))
-      where value = editing ▷ (Some e ↦ editings.shown e; None ↦ entry.value)
+          Some (Wording [Span entry.hint type.style] flowing type.placement),
+          [entry.hint_ink ▷ (Some ink ↦ ink; None ↦ faded type.ink 0.45)]);
+      False ↦ (Some (Wording [Span value type.style] flowing type.placement), [type.ink]))
+      where flowing = entry.folds ▷ (True ↦ Folded; False ↦ Single),
+            value   = editing ▷ (Some e ↦ editings.shown e; None ↦ entry.value)
 
 wordings : ∀ M. Tree M → List Wording
   t ↦ (t.part.wording ▷ (Some w ↦ [w]; None ↦ [])) ⧺ flat_map t.children wordings
@@ -146,7 +149,7 @@ size_of : Laid × F64 → Wrapped
           []      ↦ None))
 
 drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
-  p, x, y, scale ↦ Drawn p.item.part bounds content laid (reach laid p before above)
+  p, x, y, scale ↦ Drawn p.item.part bounds content laid reached (across, down)
       (laid ▷ (
           Some found ↦ spots found (content.x - aside, content.y - below) (mark ↦
               ink_at p.item.part.inks mark.span);
@@ -154,9 +157,6 @@ drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
       (map p.children (child ↦ drawn child (left - aside) (top - below) scale))
       where left           = x + p.x,
             top            = y + p.y,
-            (across, down) = p.item.part.scroll,
-            aside          = rounded (across * scale),
-            below          = rounded (down * scale),
             bounds         = snapped (Rect left top p.width p.height) 1.0,
             inset          = (length ↦ length ▷ (Pixels n ↦ n; Share s ↦ s * p.width; Auto ↦ 0.0)),
             padding        = p.frame.padding,
@@ -168,7 +168,22 @@ drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 → Drawn M
                 (maximum 0.0 (bounds.height - above - inset padding.bottom - inset edge.bottom)),
             laid           = p.item.ready ▷ (
                 Some r ↦ Some (flowed r (Some content.width));
-                None   ↦ None)
+                None   ↦ None),
+            reached        = reach laid p before above,
+            (across, down) = scrolled p.item.part reached content scale,
+            aside          = rounded (across * scale),
+            below          = rounded (down * scale)
+
+scrolled : ∀ M. Part M × Point × Rect × F64 → Point
+  part, (wide, tall), content, scale ↦ (part.scroll, part.element.slides) ▷ (
+      (Some (across, down), _) ↦ (held_in across room, held_in down depth);
+      (None, Some slide)       ↦ (0.0, slide.sticks ▷ (True ↦ maximum depth 0.0; False ↦ 0.0));
+      _                        ↦ (0.0, 0.0))
+      where room  = (wide - content.width) / scale,
+            depth = (tall - content.height) / scale
+
+held_in : F64 × F64 → F64
+  n, most ↦ minimum (maximum n 0.0) (maximum most 0.0)
 
 reach : ∀ M. Maybe Laid × Placed (Set M) × F64 × F64 → Point
   Some laid, _, _, _      ↦ (laid.width + 1.5, laid.height)
@@ -186,8 +201,17 @@ all_spots : ∀ M. Drawn M → List Spot
   d ↦ d.spots ⧺ flat_map d.children all_spots
 
 all_figures : ∀ M. Drawn M × F64 → List Figure
-  d, scale ↦ flat_map (marks_of d scale) (mark ↦ mark_figures mark (d.bounds.x, d.bounds.y) scale)
+  d, scale ↦ flat_map (marks_of d scale ⧺ overlaid d scale) (mark ↦
+          mark_figures mark (d.bounds.x, d.bounds.y) scale)
       ⧺ flat_map d.children (child ↦ all_figures child scale)
+
+overlaid : ∀ M. Drawn M × F64 → List Mark
+  d, scale ↦ d.part.element.slides ▷ (
+      Some slide ↦ slide.over (Hidden down (maximum 0.0 ((tall - d.content.height) / scale - down)))
+          (d.bounds.width / scale, d.bounds.height / scale);
+      None       ↦ [])
+      where (_, down) = d.scroll,
+            (_, tall) = d.reach
 
 marks_of : ∀ M. Drawn M × F64 → List Mark
   d, scale ↦ d.part.element.content ▷ (
@@ -202,7 +226,8 @@ painted : ∀ M. Drawn M × Stock × F64 → List Node
       where look  = d.part.look,
             b     = d.bounds,
             radii = scaled look.radii scale,
-            inner = own d stock scale ⧺ flat_map d.children (child ↦ painted child stock scale),
+            inner = own d stock scale ⧺ flat_map d.children (child ↦ painted child stock scale)
+                ⧺ flat_map (overlaid d scale) (mark ↦ mark_nodes mark (b.x, b.y) scale stock.store),
             all   = flat_map (keep look.halos (s ↦ ¬ s.inside)) (s ↦ shade s b radii scale)
                 ⧺ edges.painted b radii (filled look.fill b) None
                 ⧺ flat_map (keep look.halos (s ↦ s.inside)) (s ↦ shade s b radii scale)
@@ -234,38 +259,64 @@ own : ∀ M. Drawn M × Stock × F64 → List Node
       where letters = words stock.atlas d.spots
 
 caret : ∀ M. Drawn M × Editing → List Node
-  d, e ↦ strip d (x_of d (editings.seen_caret e)) 1.5 (Oklch 1.0 0.0 0.0 1.0)
+  d, e ↦ place_of d (editings.seen_caret e) ▷ ((x, y, height) ↦
+      strip (Rect x y 1.5 height) (Oklch 1.0 0.0 0.0 1.0))
 
 selection : ∀ M. Drawn M × Editing → List Node
-  d, e  ↦ strip d from (x_of d until - from) (Srgba 0.1765 0.4499 0.9235 0.35)
+  d, e  ↦ flat_map (rows_of d) (row ↦ row.from ≤ until ∧ row.until ≥ first ▷ (
+      True  ↦ covered d row (larger first row.from) (smaller until row.until) (until > row.until);
+      False ↦ []))
       when first ≠ until ∧ e.marked = ""
-      where (first, until) = editings.chosen e,
-            from           = x_of d first
-  d, e  ↦ []
+      where (first, until) = editings.chosen e
+  _, _  ↦ []
 
-strip : ∀ M. Drawn M × F64 × F64 × Colour → List Node
-  d, x, width, colour ↦ d.laid ▷ (
-      Some laid ↦ flat_map laid.rows (row ↦
-          edges.painted (Rect x (d.content.y + row.top) width row.height) (Radii 0.0 0.0 0.0 0.0)
-              (Some (Even colour)) None);
-      None      ↦ [])
+covered : ∀ M. Drawn M × Row × ℤ × ℤ × Bool → List Node
+  d, row, from, until, goes_on ↦ strip
+      (Rect (left + before) (top + row.top) (after - before + tail) row.height)
+      (Srgba 0.1765 0.4499 0.9235 0.35)
+      where (left, top) = origin d,
+            before      = x_in row from,
+            after       = x_in row until,
+            tail        = (goes_on, row.marks) ▷ ((True, []) ↦ row.height * 0.25; _ ↦ 0.0)
 
-x_of : ∀ M. Drawn M × ℤ → F64
-  d, byte ↦ d.laid ▷ (
-      Some laid ↦ d.content.x - aside
-          + (flat_map laid.rows (row ↦ row.marks) ▷ (marks ↦
-              find_first marks (m ↦ m.from ≥ byte) ▷ (Some m ↦ m.x; None ↦ laid.width)));
-      None      ↦ d.content.x)
-      where (aside, _) = d.part.scroll
+strip : Rect × Colour → List Node
+  place, colour ↦ edges.painted place (Radii 0.0 0.0 0.0 0.0) (Some (Even colour)) None
 
-byte_at : ∀ M. Drawn M × F64 → ℤ
-  d, x ↦ d.laid ▷ (
-      Some laid ↦ flat_map laid.rows (row ↦ row.marks) ▷ (marks ↦
-          find_first marks (m ↦ m.x + m.width * 0.5 > x - d.content.x + aside) ▷ (
-              Some m ↦ m.from;
-              None   ↦ fold marks 0 (_, m ↦ m.until)));
-      None      ↦ 0)
-      where (aside, _) = d.part.scroll
+rows_of : ∀ M. Drawn M → List Row
+  d ↦ d.laid ▷ (Some laid ↦ laid.rows; None ↦ [])
+
+origin : ∀ M. Drawn M → Point
+  d ↦ (d.content.x - across, d.content.y - down)   where (across, down) = d.scroll
+
+place_of : ∀ M. Drawn M × ℤ → F64 × F64 × F64
+  d, byte ↦ find_first (reverse (rows_of d)) (row ↦ row.from ≤ byte) ▷ (
+      Some row ↦ (left + x_in row byte, top + row.top, row.height);
+      None     ↦ (left, top, d.content.height))
+      where (left, top) = origin d
+
+x_in : Row × ℤ → F64
+  row, byte ↦ find_first row.marks (m ↦ m.from ≥ byte) ▷ (
+      Some m ↦ m.x;
+      None   ↦ fold row.marks 0.0 (_, m ↦ m.x + m.width))
+
+row_near : ∀ M. Drawn M × F64 → Maybe Row
+  d, y ↦ rows_of d ▷ (rows ↦ find_first rows (row ↦ y < top + row.top + row.height) ▷ (
+      Some row ↦ Some row;
+      None     ↦ fold rows None (_, row ↦ Some row)))
+      where (_, top) = origin d
+
+byte_at : ∀ M. Drawn M × Point → ℤ
+  d, (x, y) ↦ row_near d y ▷ (
+      Some row ↦ find_first row.marks (m ↦ m.x + m.width * 0.5 > x - left) ▷ (
+          Some m ↦ m.from;
+          None   ↦ end_of d row);
+      None     ↦ 0)
+      where (left, _) = origin d
+
+end_of : ∀ M. Drawn M × Row → ℤ
+  d, row ↦ find_first (rows_of d) (other ↦ other.from = row.until ∧ other.top > row.top) ▷ (
+      Some _ ↦ fold row.marks row.from (_, m ↦ m.from);
+      None   ↦ row.until)
 
 trail : ∀ M. Drawn M × Point → List (Drawn M)
   d, point ↦ d.part.element.frame.clips ∧ ¬ covers d point ▷ (

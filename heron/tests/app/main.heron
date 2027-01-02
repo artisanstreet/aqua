@@ -1,6 +1,6 @@
 use todo (State, Todo, Message, view, step, first)
 use mac/app (Running, run)
-use session (Program, Live, Input, begun, heard, refreshed)
+use session (Program, Live, Input, Turned, begun, heard, refreshed)
 use screen (Touched, Room, still)
 use editing (Edit, Move, holding)
 use std/data/map (put, empty)
@@ -20,7 +20,9 @@ main : List Text → Task 𝟙 ✗ Text needs Running, read_bytes, write_bytes, 
     ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
   ["window"] ⇒
     sources ← system_font "system-ui" ["system-ui"]
-    ⇒ run tasks sources
+    news    ← mailbox ()
+    errands ← mailbox ()
+    ⇒ run tasks sources news errands
   ["session", place] ⇒
     sources       ← system_font "system-ui" ["system-ui"]
     (stage, kept) ← open_stage sources
@@ -34,7 +36,8 @@ shown = State
         Todo 12 "Start with one small thing" True]
     "" 13
 
-tasks : Program State Message = Program "Aqua — Tasks" 760.0 560.0 first view step
+tasks : Program State Message 𝟙 = Program "Aqua — Tasks" 760.0 560.0 first view
+    (state, message ↦ (step state message, [])) (_ ↦ None)
 
 script : List Input = [
     PointerMoved (300.0, 138.0) False,
@@ -44,7 +47,7 @@ script : List Input = [
     Rewritten " milk" 0,
     Edited (Erased WordBack),
     Rewritten "milk" 0,
-    Submitted,
+    Returned False,
     Rewritten "Walk" 0,
     PointerDown (676.0, 138.0) 1 False,
     PointerUp (676.0, 138.0),
@@ -63,8 +66,7 @@ played : Stage × Kept × Live State × List Input × Text → Task 𝟙 ✗ Tex
     ← told live @ print
     left                       = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
     chosen                     = inputs ▷ (
-        input ∷ rest ↦
-            played stage kept (heard tasks left drawn input ▷ ((next, _) ↦ next)) rest place;
+        input ∷ rest ↦ played stage kept ((heard tasks left drawn input).live) rest place;
         []           ↦ ended stage seen place)
     ⇒ chosen
 

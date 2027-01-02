@@ -37,7 +37,7 @@ shown = State
     "" 13
 
 tasks : Program State Message 𝟙 = Program "Aqua — Tasks" 760.0 560.0 first view
-    (state, message ↦ (step state message, [])) (_ ↦ None)
+    (state, message ↦ (step state message, [])) (_ ↦ None) (_ ↦ None) (_ ↦ None)
 
 script : List Input = [
     PointerMoved (300.0, 138.0) False,

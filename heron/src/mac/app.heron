@@ -6,12 +6,14 @@ use element (Element)
 use geometry (Rect)
 use gpu as metal
 use gpu (Metal)
+use happening as happening
 use happening (Happening)
 use mac/listening as listening
 use mac/listening (Told)
 use render (surface)
 use screen (Drawn, place_of)
-use session (Program, Live, Input, Turned, begun, heard, told, refreshed, types_in)
+use session (Program, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, types_in)
+use std/data/list (flat_map)
 use stage
 use plan (Kind)
 use text/typesetter (Source)
@@ -79,11 +81,26 @@ looped : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M → Task �
     all    ← letters words
     round  = fold all (Round (Turned l.live None False []) False) (so_far, word ↦
         rounded_by program l so_far word)
-    ← posted errands round.turned.errands
+    board  ← ordered board (orders_in program round.turned.errands)
+    ← posted errands (keep round.turned.errands (errand ↦ service_of program errand = None))
     chosen = round.leaves ▷ (
         True  ↦ finished (Hands board stage);
         False ↦ served program (Hands board stage) (Posts words errands) l round.turned)
     ⇒ chosen
+
+service_of : ∀ S M C. Program S M C × C → Maybe SystemAsk
+  program, errand ↦ program.service errand
+
+orders_in : ∀ S M C. Program S M C × List C → List Order
+  program, errands ↦ flat_map errands (errand ↦ service_of program errand ▷ (
+      Some PickFolder      ↦ [pick 0 (ToOpen False True False)];
+      Some (OpenLink link) ↦ [address link];
+      Some (CopyText text) ↦ [copied text];
+      None                 ↦ []))
+
+ordered : Desk × List Order → Task Desk ✗ Text needs Running
+  board, []      ⇒ ! board
+  board, orders  ⇒ ⇒ give board orders
 
 posted : ∀ C. Mailbox C × List C → Task 𝟙
   _, []                 ⇒ ! ()
@@ -92,12 +109,16 @@ posted : ∀ C. Mailbox C × List C → Task 𝟙
     ⇒ posted errands rest
 
 rounded_by : ∀ S M C. Program S M C × Loop S M × Round S C × Word M → Round S C
-  program, l, round, Happened events   ↦ fold events round (so_far, h ↦
-      listening.told h (l.near ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+  program, l, round, Happened events   ↦ fold events round (so_far, h ↦ h.event ▷ (
+      happening.Picked _ paths ↦ program.picked paths ▷ (
+          Some message ↦
+              so_far {turned = joined so_far.turned (told program so_far.turned.live message)};
+          None         ↦ so_far);
+      _                        ↦ listening.told h (l.near ▷ (Some _ ↦ True; None ↦ False)) ▷ (
           Input input ↦ so_far {
               turned = joined so_far.turned (heard program so_far.turned.live l.drawn input)};
           Leaving     ↦ so_far {leaves = True};
-          Nothing     ↦ so_far))
+          Nothing     ↦ so_far)))
   program, _, round, Arrived messages  ↦ round {
       turned = fold messages round.turned (so_far, message ↦
           joined so_far (told program so_far.live message))}
@@ -119,7 +140,8 @@ served : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Turned S 
         Lettered (Some text) ↦
             joined so_far (heard program so_far.live l.drawn (Edited (Pasted text)));
         _                    ↦ so_far))
-    ← posted errands after.errands
+    board            ← ordered board (orders_in program after.errands)
+    ← posted errands (keep after.errands (errand ↦ service_of program errand = None))
     ⇒ redrawn program (Hands board stage) (Posts words errands) (l {live = after.live}) 3
 
 redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → Task 𝟙 ✗ Text needs Running

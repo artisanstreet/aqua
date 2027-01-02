@@ -78,13 +78,13 @@ cut : List Span × Flowing × ℤ × ℤ × List Stretch × List (List Stretch) 
 
 cut_short : Span × List Span × Flowing × ℤ × ℤ × List Stretch × List (List Stretch)
     → List (List Stretch)
-  shrinks _, rest, _, _, _, _, _ ↦ #rest
+  shrinks _, rest, _, _, _, _, _ ↦ (#rest, 0)
   span, rest, flowing, at, n, line, lines  ↦ cut rest flowing (at + #(bytes span.text)) (n + 1)
       (Stretch at n span.style (replace span.text "\n" " ") ∷ line) lines
 
 cut_span : List Text × Span × List Span × Flowing × ℤ × ℤ × List Stretch × List (List Stretch)
     → List (List Stretch)
-  shrinks _, _, rest, _, _, _, _, _ ↦ #rest
+  shrinks parts, _, rest, _, _, _, _, _ ↦ (#rest, #parts)
   [], _, rest, flowing, at, n, line, lines              ↦ cut rest flowing at (n + 1) line lines
   [part], span, rest, flowing, at, n, line, lines       ↦
       cut rest flowing (at + #(bytes part)) (n + 1) (Stretch at n span.style part ∷ line) lines

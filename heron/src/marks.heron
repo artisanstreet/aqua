@@ -27,6 +27,8 @@ mark_figures : Mark × Point × F64 → List Figure
   Glow _ _ _, _, _                      ↦ []
   Within _ marks, at, scale             ↦ flat_map marks (mark ↦ mark_figures mark at scale)
   Through _ marks, at, scale            ↦ flat_map marks (mark ↦ mark_figures mark at scale)
+  Shifted by marks, at, scale           ↦
+      flat_map marks (mark ↦ mark_figures mark (shifted at by scale) scale)
 
 mark_nodes : Mark × Point × F64 × Store → List Node
   Drafted drawing place, at, scale, store    ↦ veiled drawing.opacity [Clipped b
@@ -41,8 +43,13 @@ mark_nodes : Mark × Point × F64 × Store → List Node
       (flat_map marks (mark ↦ mark_nodes mark at scale store))]
   Through opacity marks, at, scale, store    ↦
       veiled opacity (flat_map marks (mark ↦ mark_nodes mark at scale store))
+  Shifted by marks, at, scale, store         ↦
+      flat_map marks (mark ↦ mark_nodes mark (shifted at by scale) scale store)
   mark, at, scale, store                     ↦
       flat_map (mark_figures mark at scale) (figure ↦ strokes_of figure store)
+
+shifted : Point × Point × F64 → Point
+  (x, y), (across, down), scale ↦ (x + across * scale, y + down * scale)
 
 veiled : F64 × List Node → List Node
   opacity, nodes  ↦ nodes   when opacity ≥ 1.0

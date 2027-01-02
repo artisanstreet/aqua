@@ -7,6 +7,8 @@ use screen (Drawn, Part, byte_at, everyone, holds, is_field)
 use std/data/list (find_first, flat_map, last, numbered)
 use std/data/map (Map, empty, find, put)
 use std/number/float (maximum)
+use std/number/integer (larger, smaller)
+use std/text/text (replace)
 
 Picked = Picked {area : Text, from : Text × ℤ, until : Text × ℤ}
 Stop   = Stop {index : ℤ, byte : ℤ}
@@ -111,8 +113,26 @@ picked_text : ∀ M. Drawn M × Picked → Text
 
 joined : ∀ M. List (Drawn M × (ℤ × ℤ)) → Text
   []                         ↦ ""
-  (d, (from, until)) ∷ rest  ↦ between (text_of d) from until
+  (d, (from, until)) ∷ rest  ↦ said_between d from until
       ⧺ (rest ▷ ((next, _) ∷ _ ↦ gap d.bounds next.bounds; [] ↦ "")) ⧺ joined rest
+
+said_between : ∀ M. Drawn M × ℤ × ℤ → Text
+  d, from, until ↦ d.part.element.content ▷ (Phrase runs ↦ said_runs runs 0 from until; _ ↦ "")
+
+said_runs : List Run × ℤ × ℤ × ℤ → Text
+  [], _, _, _                  ↦ ""
+  run ∷ rest, at, from, until  ↦ said_run run at from until ⧺ said_runs rest end from until
+      where end = at + #(bytes run.text)
+
+said_run : Run × ℤ × ℤ × ℤ → Text
+  run, at, from, until  ↦ ""   when until ≤ at ∨ from ≥ at + #(bytes run.text)
+  run, at, from, until  ↦ run.lettering.inlay ▷ (
+      Some inlay ↦ inlay.copied;
+      None       ↦ unjoined
+          (between run.text (larger 0 (from - at)) (smaller (#(bytes run.text)) (until - at))))
+
+unjoined : Text → Text
+  text ↦ fold ["\u{200b}", "\u{2060}"] text (text, sign ↦ replace text sign "")
 
 gap : Rect × Rect → Text
   a, b  ↦ b.x - right a < 1.5 ▷ (True ↦ ""; False ↦ " ")

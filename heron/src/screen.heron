@@ -1,6 +1,6 @@
 gives Touched ⊎, Scrolled ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings,
-    arranged, all_spots, all_figures, painted, trail, everyone, place_of, byte_at, row_near,
-    is_field, held_in, holds
+    arranged, all_spots, all_figures, painted, trail, everyone, place_of, byte_at,
+    row_near, is_field, held_in, holds
 
 use colour (Colour)
 use device (in_device, snapped, stroke, nearest_pixel)
@@ -52,6 +52,7 @@ Part M   = Part {
     wording : Maybe Wording,
     inks : List Paint,
     marks : List (ℤ × ℤ × Paint),
+    inlays : List (ℤ × ℤ × (F64 × F64 → List Mark)),
     lit : Maybe (ℤ × ℤ × Paint)}
 Stock    = Stock {atlas : Atlas, store : Store}
 Tree M   = Tree {part : Part M, children : List (Tree M)}
@@ -75,7 +76,7 @@ grown : ∀ M. Element M × Touched → Tree M
 tree : ∀ M. Element M × Text × Type × Touched → Tree M
   element, name, outer, touched ↦ Tree
       (Part name element (element.look touch) editing (find touched.scrolls name) wording inks
-          (marks_in element.content) None)
+          (marks_in element.content) (inlays_in element.content) None)
       (map (numbered element.children) (n, child ↦
           tree child (name ⧺ "/" ⧺ (child.key ▷ (Some key ↦ key; None ↦ decimal n))) type touched))
       where focused         = touched.focus = Some name,
@@ -91,6 +92,16 @@ tree : ∀ M. Element M × Text × Type × Touched → Tree M
 marks_in : ∀ M. Content M → List (ℤ × ℤ × Paint)
   Phrase runs  ↦ marked_runs runs 0
   _            ↦ []
+
+inlays_in : ∀ M. Content M → List (ℤ × ℤ × (F64 × F64 → List Mark))
+  Phrase runs  ↦ inlaid runs 0
+  _            ↦ []
+
+inlaid : List Run × ℤ → List (ℤ × ℤ × (F64 × F64 → List Mark))
+  [], _           ↦ []
+  run ∷ rest, at  ↦ (run.lettering.inlay ▷ (Some inlay ↦ [(at, until, inlay.marks)]; None ↦ []))
+      ⧺ inlaid rest until
+      where until = at + #(bytes run.text)
 
 marked_runs : List Run × ℤ → List (ℤ × ℤ × Paint)
   [], _           ↦ []
@@ -251,7 +262,7 @@ all_spots : ∀ M. Drawn M → List Spot
   d ↦ d.spots ⧺ flat_map d.children all_spots
 
 all_figures : ∀ M. Drawn M × F64 → List Figure
-  d, scale ↦ flat_map (marks_of d scale ⧺ overlaid d scale) (mark ↦
+  d, scale ↦ flat_map (marks_of d scale ⧺ overlaid d scale ⧺ inlay_marks d scale) (mark ↦
           mark_figures mark (d.bounds.x, d.bounds.y) scale)
       ⧺ flat_map d.children (child ↦ all_figures child scale)
 
@@ -280,6 +291,19 @@ content_marks : ∀ M. Drawn M × F64 → List Mark
       _              ↦ [])
       where wide = d.bounds.width / scale,
             tall = d.bounds.height / scale
+
+inlay_marks : ∀ M. Drawn M × F64 → List Mark
+  d, scale ↦ flat_map d.part.inlays ((from, until, marks) ↦ row_at d from ▷ (
+      None     ↦ [];
+      Some row ↦ [Shifted (at row) (marks (size row))]
+          where at   = (row ↦ (
+                    (left - d.bounds.x + x_in row from) / scale,
+                    (top - d.bounds.y + row.top) / scale)),
+                size = (row ↦ ((x_in row until - x_in row from) / scale, row.height / scale))))
+      where (left, top) = origin d
+
+row_at : ∀ M. Drawn M × ℤ → Maybe Row
+  d, byte ↦ find_first (reverse (rows_of d)) (row ↦ row.from ≤ byte)
 
 inside : Rect × Rect × F64 → Rect
   outer, inner, scale ↦ Rect ((inner.x - outer.x) / scale) ((inner.y - outer.y) / scale)
@@ -335,7 +359,9 @@ own : ∀ M. Drawn M × Stock × F64 → List Node
           Phrase _ ↦ flat_map d.part.marks ((from, until, paint) ↦ covering d from until paint)
               ⧺ (d.part.lit ▷ (
                   Some (from, until, colour) ↦ covering d from until colour;
-                  None                       ↦ [])) ⧺ letters;
+                  None                       ↦ [])) ⧺ letters
+              ⧺ flat_map (inlay_marks d scale) (mark ↦
+                  mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store);
           Field _  ↦ [Clipped d.content
               ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e scale; None ↦ [])) ⧺ letters)];
           _        ↦ []))

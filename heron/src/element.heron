@@ -1,5 +1,6 @@
-gives Element ⊎, Tall ⊎, Lettering ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Touch ⊎, Run ⊎, Entry ⊎,
-    Content ⊎, Mark ⊎, Role ⊎, Slide ⊎, Hidden ⊎, sliding, inherited, look, box, phrase, untouched
+gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Touch ⊎, Run ⊎,
+    Entry ⊎, Content ⊎, Mark ⊎, Role ⊎, Slide ⊎, Hidden ⊎, sliding, inherited, look, box, phrase,
+    untouched
 
 use geometry (Radii, Rect)
 use edges (Widths)
@@ -22,7 +23,9 @@ Lettering = Lettering {
     ink : Maybe Paint,
     flowing : Maybe Flowing,
     placement : Maybe Placement,
-    mark : Maybe Paint}
+    mark : Maybe Paint,
+    inlay : Maybe Inlay}
+Inlay     = Inlay {copied : Text, marks : F64 × F64 → List Mark}
 Paint     = Solid Colour
           ⊎ Slope {from : (F64 × F64), until : (F64 × F64), first : Stop, second : Stop}
 Edge      = Edge {widths : Widths, colour : Colour, dashed : Bool}
@@ -56,6 +59,7 @@ Mark      = Traced {commands : List Command, ink : Inking, paint : Paint}
           ⊎ Glow Rect Radii Halo
           ⊎ Within Rect (List Mark)
           ⊎ Through F64 (List Mark)
+          ⊎ Shifted (F64 × F64) (List Mark)
 Content M = Bare
           ⊎ Phrase (List Run)
           ⊎ Field (Entry M)
@@ -81,7 +85,7 @@ Element M = Element {
     slides : Maybe Slide,
     children : List (Element M)}
 
-inherited : Lettering = Lettering None None None None None None None None None None None
+inherited : Lettering = Lettering None None None None None None None None None None None None
 
 look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None 0.0
 

@@ -1,9 +1,10 @@
-gives Program ⊎, Chrome ⊎, program, SystemAsk ⊎, Live ⊎, Input ⊎, Turned ⊎, Stroke ⊎, types_in,
-    begun, heard, told, refreshed, nearing
+gives beats, Program ⊎, Chrome ⊎, program, SystemAsk ⊎, Live ⊎, Input ⊎, Turned ⊎, Stroke ⊎,
+    types_in, begun, heard, told, refreshed, nearing
 
 use editing (Editing, Edit, Move, edited, holding, chosen_text, seen_caret)
 use element (Element, Content, Entry, Slide)
 use picking (Picked, area_of, picked_at, reaching, all_of, picked_text)
+use glide (Glide, pushed, moved_on)
 use geometry (Point, bottom, rounded)
 use screen (
     Touched, Scrolled, Drawn, Room, still, trail, everyone, place_of, byte_at, row_near, is_field,
@@ -29,7 +30,9 @@ Program S M C = Program {
     struck : S × Stroke → Maybe M,
     service : C → Maybe SystemAsk,
     picked : List Text → Maybe M,
-    shaded : Bool → Maybe M}
+    shaded : Bool → Maybe M,
+    moves : S → Bool,
+    passed : F64 → Maybe M}
 Live S        = Live {state : S, touched : Touched, room : Room, picked : Maybe Picked}
 Turned S C    = Turned {live : Live S, copies : Maybe Text, pastes : Bool, errands : List C}
 Input         = Resized Room
@@ -40,6 +43,8 @@ Input         = Resized Room
               ⊎ PointerUp Point
               ⊎ PointerTurned Point
               ⊎ Wheeled Point Point
+              ⊎ Notched Point Point
+              ⊎ Beaten F64
               ⊎ Edited Edit
               ⊎ Rewritten Text ℤ
               ⊎ Returned Bool
@@ -66,7 +71,9 @@ program : ∀ S M C. Text × (F64 × F64) × S × (S → Element M) × (S × M �
       struck = (_ ↦ None),
       service = (_ ↦ None),
       picked = (_ ↦ None),
-      shaded = (_ ↦ None)}
+      shaded = (_ ↦ None),
+      moves = (_ ↦ False),
+      passed = (_ ↦ None)}
 
 begun : ∀ S M C. Program S M C → Live S
   program ↦ Live program.first still (Room program.width program.height 1.0) None
@@ -84,7 +91,10 @@ heard : ∀ S M C. Program S M C × Live S × Drawn M × Input → Turned S C
       PointerDown at clicks extend ↦ quiet (pressed live drawn (spot live at) clicks extend);
       PointerUp at                 ↦ released program live drawn (spot live at);
       PointerTurned at             ↦ sent program live (turning drawn live at);
-      Wheeled at by                ↦ quiet (slid live drawn (spot live at) by);
+      Wheeled at by                ↦ quiet (slid (still_of live) drawn (spot live at) by);
+      Notched at by                ↦
+          quiet (live {touched = live.touched {glide = Some (pushed live.touched.glide at by)}});
+      Beaten now                   ↦ beaten program live drawn now;
       Edited edit                  ↦ (edit, live.picked, entry_of live drawn) ▷ (
           (ChosenAll, Some picked, None) ↦ quiet
               (live {picked = find_area drawn picked ▷ (Some area ↦ all_of area; None ↦ None)});
@@ -168,6 +178,25 @@ types_in : ∀ S M. Live S × Drawn M → Maybe (Drawn M × Editing)
           (Some d, Some e) ↦ Some (d, e);
           _                ↦ None);
       None           ↦ None)
+
+beaten : ∀ S M C. Program S M C × Live S × Drawn M × F64 → Turned S C
+  program, live, drawn, now ↦ sent program (glided live drawn now) (program.moves live.state ▷ (
+      True  ↦ program.passed now;
+      False ↦ None))
+
+glided : ∀ S M. Live S × Drawn M × F64 → Live S
+  live, drawn, now ↦ live.touched.glide ▷ (
+      None       ↦ live;
+      Some glide ↦
+          moved_on glide now ▷ ((by, next) ↦
+          slid live drawn (spot live glide.at) by ▷ (moved ↦
+          moved {touched = moved.touched {glide = next}})))
+
+still_of : ∀ S. Live S → Live S
+  live ↦ live {touched = live.touched {glide = None}}
+
+beats : ∀ S M C. Program S M C × Live S → Bool
+  program, live ↦ program.moves live.state ∨ (live.touched.glide ▷ (Some _ ↦ True; None ↦ False))
 
 spot : ∀ S. Live S × Point → Point
   live, (x, y) ↦ (x * live.room.scale, y * live.room.scale)
@@ -323,11 +352,14 @@ following : ∀ M. List (Drawn M) × Maybe Text × List (Drawn M) → Maybe (Dra
   _, _, []                     ↦ None
   _, _, first ∷ _              ↦ Some first
 
+second : Point → F64
+  (_, y) ↦ y
+
 slid : ∀ S M. Live S × Drawn M × Point × Point → Live S
   live, drawn, at, by ↦ find_first (trail drawn at) (d ↦ gives_way d by scale) ▷ (
       Some d ↦ live {
           touched = live.touched {
-              scrolls = rests d (within d by scale) scale ▷ (
+              scrolls = rests d (within d by scale) (second by) scale ▷ (
                   True  ↦ drop live.touched.scrolls d.part.name;
                   False ↦ put live.touched.scrolls d.part.name
                       (Scrolled (within d by scale) (topmost d (within d by scale) scale)))}};
@@ -370,16 +402,16 @@ gives_way : ∀ M. Drawn M × Point × F64 → Bool
       where (x, y)         = within d by scale,
             (across, down) = d.scroll
 
-rests : ∀ M. Drawn M × Point × F64 → Bool
-  d, (_, y), scale ↦ d.part.element.slides ▷ (
-      Some slide ↦ slide.sticks ∧ y ≥ (tall - d.content.height) / scale - 0.5;
+rests : ∀ M. Drawn M × Point × F64 × F64 → Bool
+  d, (_, y), down, scale ↦ d.part.element.slides ▷ (
+      Some slide ↦ slide.sticks ∧ down ≥ 0.0 ∧ y ≥ (tall - d.content.height) / scale - 0.5;
       None       ↦ False)
       where (_, tall) = d.reach
 
 within : ∀ M. Drawn M × Point × F64 → Point
   d, (across, down), scale ↦ (
-      held_in (x - across) ((wide - d.content.width) / scale),
-      held_in (y - down) ((tall - d.content.height) / scale))
+      held_in (x + across) ((wide - d.content.width) / scale),
+      held_in (y + down) ((tall - d.content.height) / scale))
       where (x, y)       = d.scroll,
             (wide, tall) = d.reach
 

@@ -12,6 +12,7 @@ use mac/listening as listening
 use mac/listening (Told)
 use render (surface)
 use screen (Drawn, place_of)
+use session as session
 use session (
     Program, Chrome, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, nearing,
     types_in)
@@ -35,6 +36,7 @@ Loop S M  = Loop {
     near : Maybe Near,
     held : Grips,
     tone : Maybe Bool,
+    beating : Bool,
     cursor : Cursor}
 Grips     = Grips {areas : List Rect, holes : List Rect}
 Round S C = Round {turned : Turned S C, leaves : Bool}
@@ -58,7 +60,7 @@ run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task
     listener                ← start (listened ear words)
     carrier                 ← start (carried news words)
     ← looped program (Hands board stage) (Posts words errands)
-        (Loop live kept drawn n None (Grips [] []) None Arrow)
+        (Loop live kept drawn n None (Grips [] []) None False Arrow)
     ← stop carrier
     ⇒ stop listener
 
@@ -189,7 +191,11 @@ redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → 
     board                   ← give board (tone_now = l.tone ▷ (
         True  ↦ [];
         False ↦ [tone 0 (tone_of tone_now)]))
-    next                    = l {kept, drawn, near, held, tone = tone_now, cursor = shape}
+    beating                 = session.beats program l.live
+    board                   ← give board (beating = l.beating ▷ (
+        True  ↦ [];
+        False ↦ [beats 0 beating]))
+    next                    = l {kept, drawn, near, held, tone = tone_now, beating, cursor = shape}
     chosen                  = (tries > 0, refreshed l.live drawn) ▷ (
         (True, Some live) ↦ redrawn program (Hands board stage) posts (next {live}) (tries - 1);
         _                 ↦

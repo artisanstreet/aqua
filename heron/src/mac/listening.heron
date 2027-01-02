@@ -21,7 +21,10 @@ told : Happening × Bool → Told
           False ↦ PointerDown (at.x, at.y) clicks h.shift));
       happening.Pressed 0 False _ at _     ↦ Input (PointerUp (at.x, at.y));
       happening.Pressed 1 True _ at _      ↦ Input (PointerTurned (at.x, at.y));
-      happening.Scrolled at by _ _ _ _     ↦ Input (Wheeled (at.x, at.y) (by.x, by.y));
+      happening.Scrolled at by fine _ _ _  ↦ Input (fine ▷ (
+          True  ↦ Wheeled (at.x, at.y) (by.x, by.y);
+          False ↦ Notched (at.x, at.y) (by.x, by.y)));
+      happening.Beat now                   ↦ Input (Beaten now);
       happening.Typed letters replaced     ↦ Input (Rewritten letters replaced);
       happening.Marked letters _ _         ↦ Input (Edited (Marked letters));
       happening.Command name               ↦ commanded name ▷ (

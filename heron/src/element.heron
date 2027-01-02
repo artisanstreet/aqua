@@ -1,6 +1,6 @@
 gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Gleam ⊎, Stance ⊎,
     Stray ⊎, Drag ⊎, Stroke ⊎, Touch ⊎, Run ⊎, Entry ⊎, Content ⊎, Mark ⊎, Role ⊎, Slide ⊎,
-    Hidden ⊎, sliding, inherited, look, box, phrase, forever, untouched
+    Hidden ⊎, Pointer ⊎, Act ⊎, sliding, inherited, look, box, phrase, forever, untouched
 
 use geometry (Radii, Rect)
 use edges (Widths)
@@ -46,6 +46,8 @@ Look      = Look {
 Stance    = Stance {scale : F64, about : F64 × F64, shift : F64 × F64}
 Stray     = Still ⊎ Gliding ⊎ Held (F64 × F64)
 Drag      = Drag {by : F64 × F64, is_over : Bool}
+Act       = Hovering ⊎ Pressing ℤ ⊎ Pulling ⊎ Releasing ⊎ Leaving
+Pointer   = Pointer {at : F64 × F64, size : F64 × F64, act : Act}
 Stroke    = Stroke {key : Text, command : Bool, control : Bool, option : Bool, shift : Bool}
 Gleam     = Gleam {target : Colour, spread : F64, phase : F64}
 Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool, age : F64}
@@ -94,6 +96,7 @@ Element M = Element {
     struck : Stroke → Maybe M,
     left : Maybe M,
     drags : Maybe (Drag → M),
+    tracks : Maybe (Pointer → M),
     strays : Stray,
     lives : F64,
     wakes : Bool,
@@ -133,6 +136,7 @@ box : ∀ M. Frame × List (Element M) → Element M
       struck = (_ ↦ None),
       left = None,
       drags = None,
+      tracks = None,
       strays = Still,
       lives = 0.0,
       wakes = False,

@@ -2,7 +2,7 @@ gives beats, Program ⊎, Chrome ⊎, program, SystemAsk ⊎, Parcel ⊎, Live �
     types_in, begun, heard, told, refreshed, nearing
 
 use editing (Editing, Edit, Move, edited, holding, chosen_text, seen_caret)
-use element (Element, Content, Entry, Slide, Stray, Drag, Stroke)
+use element (Element, Content, Entry, Slide, Stray, Drag, Stroke, Pointer, Act)
 use picking (Picked, area_of, picked_at, reaching, all_of, picked_text)
 use glide (Glide, pushed, moved_on)
 use geometry (Point, bottom, rounded)
@@ -104,17 +104,24 @@ answered : ∀ S M C. Program S M C × Live S × Drawn M × Input → Turned S C
       Resized room                 ↦ quiet (live {room});
       PointerMoved at held         ↦ live.touched.grip ▷ (
           Some grip ↦ pulled program (pointed live drawn (spot live at) held) drawn grip at held;
-          None      ↦ sent program (pointed live drawn (spot live at) held)
-              (entering live (trail drawn (spot live at))));
+          None      ↦ live.touched.traced ▷ (
+              Some name ↦ held ▷ (
+                  True  ↦ sent program (pointed live drawn (spot live at) held)
+                      (tracking live drawn name at Pulling);
+                  False ↦ untraced program live drawn at);
+              None      ↦ passing program live drawn at
+                  (sent program (pointed live drawn (spot live at) held)
+                      (entering live (trail drawn (spot live at))))));
       Shaded is_dark               ↦ sent program live (program.shaded is_dark);
-      PointerLeft                  ↦ quiet (live {touched = live.touched {over = None}});
-      PointerDown at clicks extend ↦
-          quiet (gripping (pressed live drawn (spot live at) clicks extend) drawn at);
+      PointerLeft                  ↦
+          sent program (live {touched = live.touched {over = None}}) (parted live drawn []);
+      PointerDown at clicks extend ↦ tracing program
+          (gripping (pressed live drawn (spot live at) clicks extend) drawn at) drawn at clicks;
       PointerUp at                 ↦ live.touched.grip ▷ (
           Some (Grip name from True) ↦
               dropped program live drawn (Grip name from True) (away from at);
           _                          ↦
-              released program (live {touched = live.touched {grip = None}}) drawn (spot live at));
+              untraced program (live {touched = live.touched {grip = None}}) drawn at);
       PointerTurned at             ↦ sent program live (turning drawn live at);
       Wheeled at by                ↦ quiet (slid (still_of live) drawn (spot live at) by);
       Notched at by                ↦
@@ -144,6 +151,56 @@ answered : ∀ S M C. Program S M C × Live S × Drawn M × Input → Turned S C
           Some text ↦ (changed program live drawn (Erased Back)) {copies = Some text};
           None      ↦ quiet live);
       Pasting                      ↦ (quiet live) {pastes = True})
+
+tracker : ∀ M. List (Drawn M) → Maybe (Drawn M)
+  under ↦ find_first under (d ↦ d.part.element.tracks ▷ (Some _ ↦ True; None ↦ False))
+
+tracking : ∀ S M. Live S × Drawn M × Text × Point × Act → Maybe M
+  live, drawn, name, at, act ↦ named drawn name ▷ (Some d ↦ tracked live d at act; None ↦ None)
+
+tracked : ∀ S M. Live S × Drawn M × Point × Act → Maybe M
+  live, d, at, act ↦ d.part.element.tracks ▷ (
+      Some said ↦ Some
+          (said
+              (Pointer ((x - d.bounds.x) / scale, (y - d.bounds.y) / scale)
+                  (d.bounds.width / scale, d.bounds.height / scale) act));
+      None      ↦ None)
+      where (x, y) = spot live at,
+            scale  = live.room.scale
+
+parted : ∀ S M. Live S × Drawn M × List (Drawn M) → Maybe M
+  live, drawn, under ↦
+      tracker (reverse (keep (everyone drawn) (d ↦ holds live.touched.over d.part.name))) ▷ (
+          Some d ↦ Some d.part.name = name_of (tracker under ▷ (Some now ↦ [now]; None ↦ [])) ▷ (
+              True  ↦ None;
+              False ↦ tracked live d (0.0, 0.0) Leaving);
+          None   ↦ None)
+
+passing : ∀ S M C. Program S M C × Live S × Drawn M × Point × Turned S C → Turned S C
+  program, live, drawn, at, turned ↦
+      followed_by program (followed_by program turned (parted live drawn under)) (tracker under ▷ (
+          Some d ↦ tracked live d at Hovering;
+          None   ↦ None))
+      where under = trail drawn (spot live at)
+
+tracing : ∀ S M C. Program S M C × Live S × Drawn M × Point × ℤ → Turned S C
+  program, live, drawn, at, clicks ↦ traced_by (trail drawn (spot live at)) ▷ (
+      Some d ↦ sent program (live {touched = live.touched {traced = Some d.part.name}})
+          (tracked live d at (Pressing clicks));
+      None   ↦ quiet live)
+
+traced_by : ∀ M. List (Drawn M) → Maybe (Drawn M)
+  under ↦ find_first under (d ↦ (d.part.element.tracks, d.part.element.pressed) ▷ (
+          (None, None) ↦ False;
+          _            ↦ True))
+      ▷ (Some d ↦ tracker [d]; None ↦ None)
+
+untraced : ∀ S M C. Program S M C × Live S × Drawn M × Point → Turned S C
+  program, live, drawn, at ↦ live.touched.traced ▷ (
+      Some name ↦ followed_by program let_go (tracking live drawn name at Releasing);
+      None      ↦ let_go)
+      where let_go = released program (live {touched = live.touched {traced = None}}) drawn
+                (spot live at)
 
 told : ∀ S M C. Program S M C × Live S × M → Turned S C
   program, live, message ↦ sent program live (Some message)
@@ -394,9 +451,9 @@ pressed : ∀ S M. Live S × Drawn M × Point × ℤ × Bool → Live S
       Some d ↦ is_field d.part.element.content ▷ (
           True  ↦ with_editing held d.part.name (e ↦ clicked e (byte_at d at) clicks extends);
           False ↦ held);
-      None   ↦ area_of (trail drawn at) ▷ (
-          Some area ↦ picking held area at clicks extends live.picked;
-          None      ↦ held))
+      None   ↦ (area_of (trail drawn at), traced_by (trail drawn at)) ▷ (
+          (Some area, None) ↦ picking held area at clicks extends live.picked;
+          _                 ↦ held))
       where target = find_first (trail drawn at) takes_focus,
             held   = (focused_on (live {picked = None}) target False) ▷ (next ↦ next {
                 touched = next.touched {

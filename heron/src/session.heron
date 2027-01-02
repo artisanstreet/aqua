@@ -410,9 +410,11 @@ first_shown : ∀ M. List (Drawn M) × F64 → Maybe (Drawn M)
               None       ↦ first_shown rest at)))
 
 nearing : ∀ M. Drawn M × F64 → Maybe M
-  drawn, scale ↦ find_first (everyone drawn) (d ↦ is_nearing d scale) ▷ (
-      Some d ↦ d.part.element.neared;
-      None   ↦ None)
+  drawn, scale ↦ fold (everyone drawn) None (found, d ↦ found ▷ (
+      Some _ ↦ found;
+      None   ↦ is_nearing d scale ▷ (
+          True  ↦ d.part.element.neared;
+          False ↦ d.part.element.measured (d.bounds.width / scale) (d.bounds.height / scale))))
 
 is_nearing : ∀ M. Drawn M × F64 → Bool
   d, scale ↦ d.part.element.neared ▷ (

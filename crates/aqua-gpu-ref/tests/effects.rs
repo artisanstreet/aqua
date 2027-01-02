@@ -302,6 +302,7 @@ fn render_atlas(backend: &mut RefBackend, commands: &[PaintCommand]) -> SurfaceP
                 },
             ],
         },
+        scene: None,
     };
     Session::new(backend).render_case(&case).expect("renders")
 }

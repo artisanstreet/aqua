@@ -2,11 +2,14 @@ use std::path::Path;
 
 use aqua_core::geometry::Rect;
 use aqua_core::Oklch;
-use aqua_gpu_ref::conformance::{all_cases, class_mask, Case, Session, SuiteConfig, Tolerance};
+use aqua_gpu_ref::conformance::{
+    all_cases, class_mask, Case, Scene, Session, SuiteConfig, Tolerance,
+};
 use aqua_gpu_ref::RefBackend;
 use aqua_graph::{
-    Blend, CopySampling, Coverage, FramePlan, Gradient, GradientStop, Linear2, LoadOp, Pass,
-    PassKind, ShaderId, ShadowCast, SolidColor, TextureFormat, TextureRef,
+    Blend, BlurMask, CopySampling, Coverage, FramePlan, GlyphInstance, Gradient, GradientStop,
+    ImageInstance, Linear2, LoadOp, PaintCommand, Pass, PassKind, Quad, QuadInstance, Repaint,
+    ShaderId, ShadowCast, ShadowInstance, SlugInstance, SolidColor, TextureFormat, TextureRef,
 };
 use aqua_protocol::{TextureOp, UploadBatch};
 
@@ -92,6 +95,253 @@ impl Words {
             .stop(gradient.stops[0])
             .stop(gradient.stops[1]);
     }
+
+    fn ink(&mut self, rows: Option<[f32; 20]>) -> &mut Self {
+        self.option(rows, |words, rows| {
+            words.reals(rows);
+        })
+    }
+
+    fn quad(&mut self, quad: &QuadInstance) {
+        self.rect(quad.bounds)
+            .reals([quad.radius, quad.border_width])
+            .color(quad.fill)
+            .color(quad.border_color)
+            .clip(quad.clip)
+            .option(quad.gradient, Words::gradient)
+            .reals([quad.opacity])
+            .linear(quad.linear);
+    }
+
+    fn shadow(&mut self, shadow: &ShadowInstance) {
+        self.rect(shadow.bounds)
+            .reals([shadow.radius])
+            .reals(shadow.offset)
+            .reals([shadow.sigma, shadow.spread])
+            .color(shadow.color)
+            .clip(shadow.clip)
+            .reals([shadow.opacity])
+            .word(match shadow.cast {
+                ShadowCast::Whole => 0,
+                ShadowCast::Outside => 1,
+                ShadowCast::Inset => 2,
+            });
+    }
+
+    fn glyph(&mut self, glyph: &GlyphInstance) {
+        self.rect(glyph.bounds)
+            .rect(glyph.texels)
+            .color(glyph.color)
+            .clip(glyph.clip)
+            .reals([glyph.opacity]);
+    }
+
+    fn image(&mut self, image: &ImageInstance) {
+        self.texture(image.source)
+            .rect(image.bounds)
+            .rect(image.texels)
+            .reals([image.radius, image.opacity])
+            .clip(image.clip)
+            .reals([image.clip_radius])
+            .word(match image.blend {
+                Blend::Over => 0,
+                Blend::Replace => 1,
+            })
+            .linear(image.linear)
+            .option(image.mask, |words, mask| {
+                words
+                    .texture(mask.source)
+                    .reals(mask.offset)
+                    .reals(mask.scale);
+            });
+    }
+
+    fn slug(&mut self, glyph: &SlugInstance) {
+        self.reals(glyph.origin)
+            .linear(glyph.linear)
+            .word(glyph.glyph)
+            .reals(glyph.em_bounds)
+            .color(glyph.color)
+            .clip(glyph.clip)
+            .reals([glyph.opacity]);
+    }
+
+    fn tile(&mut self, tile: &BlurMask) {
+        self.word(tile.source.0).rect(tile.bounds).rect(tile.texels);
+    }
+}
+
+fn coverage(coverage: Coverage) -> u32 {
+    match coverage {
+        Coverage::Subpixel => 0,
+        Coverage::Text => 1,
+        Coverage::Exact => 2,
+    }
+}
+
+fn panel(words: &mut Words, quad: &Quad, gradient: Option<Gradient>, linear: Linear2) {
+    words.word(0).quad(&QuadInstance {
+        bounds: quad.bounds,
+        radius: quad.radius,
+        border_width: quad.border_width,
+        fill: quad.fill,
+        border_color: quad.border_color,
+        clip: None,
+        gradient,
+        opacity: 1.0,
+        linear,
+    });
+}
+
+fn picture(words: &mut Words, image: &aqua_graph::Image, linear: Linear2) {
+    words.word(4).image(&ImageInstance {
+        source: TextureRef::Persistent(image.source),
+        bounds: image.bounds,
+        texels: image.texels,
+        radius: image.radius,
+        opacity: 1.0,
+        clip: None,
+        clip_radius: 0.0,
+        blend: Blend::Over,
+        linear,
+        mask: None,
+    });
+}
+
+fn nodes<'a>(words: &mut Words, commands: &mut impl Iterator<Item = &'a PaintCommand>) {
+    let at = words.0.len();
+    words.word(0);
+    while let Some(command) = commands.next() {
+        match command {
+            PaintCommand::PopClip
+            | PaintCommand::PopOpacity
+            | PaintCommand::PopContentBlur
+            | PaintCommand::PopColorMatrix
+            | PaintCommand::PopCustomEffect => return,
+            _ => words.0[at] += 1,
+        }
+        node(words, command, commands);
+    }
+}
+
+fn node<'a>(
+    words: &mut Words,
+    command: &PaintCommand,
+    commands: &mut impl Iterator<Item = &'a PaintCommand>,
+) {
+    match command {
+        PaintCommand::Quad(quad) => return panel(words, quad, None, Linear2::IDENTITY),
+        PaintCommand::GradientQuad(item) => {
+            return panel(words, &item.quad, Some(item.gradient), Linear2::IDENTITY)
+        }
+        PaintCommand::Image(image) => return picture(words, image, Linear2::IDENTITY),
+        PaintCommand::Linear { linear, leaf } => {
+            return match &**leaf {
+                PaintCommand::Quad(quad) => panel(words, quad, None, *linear),
+                PaintCommand::GradientQuad(item) => {
+                    panel(words, &item.quad, Some(item.gradient), *linear)
+                }
+                PaintCommand::Image(image) => picture(words, image, *linear),
+                other => panic!("{other:?} cannot be turned"),
+            }
+        }
+        PaintCommand::Shadow(shadow) => {
+            return words.word(1).shadow(&ShadowInstance {
+                bounds: shadow.bounds,
+                radius: shadow.radius,
+                offset: shadow.offset,
+                sigma: shadow.sigma,
+                spread: shadow.spread,
+                color: shadow.color,
+                clip: None,
+                opacity: 1.0,
+                cast: shadow.cast,
+            })
+        }
+        PaintCommand::Glyphs(run) => {
+            words
+                .words([2, run.atlas.0, coverage(run.coverage)])
+                .ink(run.ink.map(|ink| ink.matrix_rows()))
+                .list(&run.glyphs, |words, glyph| {
+                    words.glyph(&GlyphInstance {
+                        bounds: glyph.bounds,
+                        texels: glyph.texels,
+                        color: glyph.color,
+                        clip: None,
+                        opacity: 1.0,
+                    });
+                });
+            return;
+        }
+        PaintCommand::Slug(run) => {
+            let shimmer = run.shimmer.map(|shimmer| shimmer.matrix_rows());
+            words
+                .words([3, run.store.0])
+                .ink(run.ink.map(|ink| ink.matrix_rows()).or(shimmer))
+                .list(&run.glyphs, Words::slug);
+            return;
+        }
+        PaintCommand::BackdropBlur(blur) => {
+            words
+                .word(5)
+                .rect(blur.bounds)
+                .reals([blur.radius, blur.corner_radius])
+                .option(blur.mask, |words, tile| words.tile(&tile));
+            return;
+        }
+        PaintCommand::Transformed {
+            transform,
+            commands,
+        } => {
+            words
+                .word(13)
+                .linear(Linear2::of(*transform))
+                .reals([transform.tx, transform.ty]);
+            return nodes(words, &mut commands.iter());
+        }
+        PaintCommand::PushClip(rect) => words.word(6).rect(*rect),
+        PaintCommand::PushRoundedClip { rect, radius } => {
+            words.word(7).rect(*rect).reals([*radius; 4])
+        }
+        PaintCommand::PushCornerClip { rect, radii } => words.word(7).rect(*rect).reals([
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ]),
+        PaintCommand::PushMask { bounds, tiles } => {
+            words.word(8).rect(*bounds).list(tiles, Words::tile)
+        }
+        PaintCommand::PushOpacity(opacity) => words.word(9).reals([*opacity]),
+        PaintCommand::PushContentBlur { bounds, radius } => {
+            words.word(10).rect(*bounds).reals([*radius])
+        }
+        PaintCommand::PushColorMatrix { bounds, matrix } => {
+            words.word(11).rect(*bounds).reals(matrix.0)
+        }
+        PaintCommand::PushCustomEffect { bounds, spec } => words
+            .word(12)
+            .rect(*bounds)
+            .words([0, u32::from(spec.isolate_backdrop)])
+            .list(&spec.params, |words, value| {
+                words.reals([*value]);
+            }),
+        PaintCommand::PopClip
+        | PaintCommand::PopOpacity
+        | PaintCommand::PopContentBlur
+        | PaintCommand::PopColorMatrix
+        | PaintCommand::PopCustomEffect => return,
+    };
+    nodes(words, commands);
+}
+
+fn drawing(scene: &Scene) -> Vec<u8> {
+    let mut words = Words::default();
+    words.option(scene.repaint, |words, Repaint { shown, drawn }| {
+        words.rect(shown).rect(drawn);
+    });
+    nodes(&mut words, &mut scene.commands.iter());
+    words.0.into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
 fn format(format: TextureFormat) -> u32 {
@@ -152,34 +402,10 @@ fn draw(words: &mut Words, kind: &PassKind) -> Option<()> {
             shader: ShaderId::Quad,
             instances,
         } => {
-            words.word(2).list(instances, |words, quad| {
-                words
-                    .rect(quad.bounds)
-                    .reals([quad.radius, quad.border_width])
-                    .color(quad.fill)
-                    .color(quad.border_color)
-                    .clip(quad.clip)
-                    .option(quad.gradient, Words::gradient)
-                    .reals([quad.opacity])
-                    .linear(quad.linear);
-            });
+            words.word(2).list(instances, Words::quad);
         }
         PassKind::Shadows { instances } => {
-            words.word(3).list(instances, |words, shadow| {
-                words
-                    .rect(shadow.bounds)
-                    .reals([shadow.radius])
-                    .reals(shadow.offset)
-                    .reals([shadow.sigma, shadow.spread])
-                    .color(shadow.color)
-                    .clip(shadow.clip)
-                    .reals([shadow.opacity])
-                    .word(match shadow.cast {
-                        ShadowCast::Whole => 0,
-                        ShadowCast::Outside => 1,
-                        ShadowCast::Inset => 2,
-                    });
-            });
+            words.word(3).list(instances, Words::shadow);
         }
         PassKind::Glyphs {
             atlas,
@@ -188,67 +414,20 @@ fn draw(words: &mut Words, kind: &PassKind) -> Option<()> {
             ..
         } => {
             words
-                .words([
-                    4,
-                    atlas.0,
-                    match coverage {
-                        Coverage::Subpixel => 0,
-                        Coverage::Text => 1,
-                        Coverage::Exact => 2,
-                    },
-                ])
-                .option(kind.text_uniforms(), |words, rows| {
-                    words.reals(rows);
-                })
-                .list(instances, |words, glyph| {
-                    words
-                        .rect(glyph.bounds)
-                        .rect(glyph.texels)
-                        .color(glyph.color)
-                        .clip(glyph.clip)
-                        .reals([glyph.opacity]);
-                });
+                .words([4, atlas.0, self::coverage(*coverage)])
+                .ink(kind.text_uniforms())
+                .list(instances, Words::glyph);
         }
         PassKind::Images { instances } => {
-            words.word(5).list(instances, |words, image| {
-                words
-                    .texture(image.source)
-                    .rect(image.bounds)
-                    .rect(image.texels)
-                    .reals([image.radius, image.opacity])
-                    .clip(image.clip)
-                    .reals([image.clip_radius])
-                    .word(match image.blend {
-                        Blend::Over => 0,
-                        Blend::Replace => 1,
-                    })
-                    .linear(image.linear)
-                    .option(image.mask, |words, mask| {
-                        words
-                            .texture(mask.source)
-                            .reals(mask.offset)
-                            .reals(mask.scale);
-                    });
-            });
+            words.word(5).list(instances, Words::image);
         }
         PassKind::Slug {
             store, instances, ..
         } => {
             words
                 .words([6, store.0])
-                .option(kind.text_uniforms(), |words, rows| {
-                    words.reals(rows);
-                })
-                .list(instances, |words, glyph| {
-                    words
-                        .reals(glyph.origin)
-                        .linear(glyph.linear)
-                        .word(glyph.glyph)
-                        .reals(glyph.em_bounds)
-                        .color(glyph.color)
-                        .clip(glyph.clip)
-                        .reals([glyph.opacity]);
-                });
+                .ink(kind.text_uniforms())
+                .list(instances, Words::slug);
         }
         PassKind::Fullscreen {
             shader: ShaderId::LayerOver,
@@ -359,6 +538,9 @@ fn main() {
             std::fs::write(folder.join(format!("{index}.{kind}")), bytes).expect("a written file")
         };
         write("plan", &bytes);
+        if let Some(scene) = &case.scene {
+            write("scene", &drawing(scene));
+        }
         write("pixels", &pixels.rgba8);
         write("classes", &classes);
     }

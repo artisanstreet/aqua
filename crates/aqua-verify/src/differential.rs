@@ -44,6 +44,7 @@ pub fn variant_case(scene: &Scene, variant: PlanVariant) -> Result<Case, PlanErr
         name: format!("{}/{variant:?}", scene.name),
         plan,
         uploads: standard_uploads(),
+        scene: None,
     })
 }
 

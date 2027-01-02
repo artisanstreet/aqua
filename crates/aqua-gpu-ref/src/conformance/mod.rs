@@ -13,7 +13,7 @@ pub mod suite;
 pub mod text;
 pub mod transforms;
 
-pub use cases::{cases, Case};
+pub use cases::{cases, Case, Scene};
 pub use compare::{class_mask, compare, Class, Comparison, Failure, Tolerance};
 pub use contract::{run_contract, ContractReport};
 pub use effects::{requirements, Requirement};

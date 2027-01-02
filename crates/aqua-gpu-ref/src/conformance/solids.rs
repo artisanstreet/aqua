@@ -66,6 +66,7 @@ pub fn cases() -> Vec<Case> {
                     }
                     _ => PassKind::Solids { instances },
                 };
+                case.scene = None;
                 case
             })
         })

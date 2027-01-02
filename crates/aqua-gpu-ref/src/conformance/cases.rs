@@ -14,6 +14,13 @@ pub struct Case {
     pub name: String,
     pub plan: FramePlan,
     pub uploads: UploadBatch,
+    pub scene: Option<Scene>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Scene {
+    pub commands: Vec<PaintCommand>,
+    pub repaint: Option<Repaint>,
 }
 
 impl Case {
@@ -71,6 +78,10 @@ pub fn build(
         name,
         plan,
         uploads: standard_uploads(),
+        scene: Some(Scene {
+            commands: commands.to_vec(),
+            repaint: None,
+        }),
     }
 }
 
@@ -860,5 +871,9 @@ fn part_of_a_blurred_frame() -> Case {
         name: "backdrop_blur_repainted_in_part".into(),
         plan,
         uploads: standard_uploads(),
+        scene: Some(Scene {
+            commands,
+            repaint: Some(repaint),
+        }),
     }
 }

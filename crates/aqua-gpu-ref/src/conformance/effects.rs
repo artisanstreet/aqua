@@ -506,6 +506,7 @@ fn compute_case() -> Case {
         name: "compute_row_box_blur".into(),
         plan,
         uploads: standard_uploads(),
+        scene: None,
     }
 }
 

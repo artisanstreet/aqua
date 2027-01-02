@@ -417,8 +417,13 @@ layer_trail : ∀ M. Drawn M × Point → List (Drawn M)
   d, point ↦ d.part.element.frame.clips ∧ ¬ covers d point ▷ (
       True  ↦ [];
       False ↦ topmost (reverse (grounded d)) point ▷ (
-          []    ↦ covers d point ▷ (True ↦ [d]; False ↦ []);
+          []    ↦ covers d point ∧ ¬ is_scenery d.part.element ▷ (True ↦ [d]; False ↦ []);
           found ↦ found ⧺ [d]))
+
+is_scenery : ∀ M. Element M → Bool
+  element ↦ (element.content, element.pressed, element.entered, element.turned) ▷ (
+      (Canvas _, None, None, None) ↦ True;
+      _                            ↦ False)
 
 covers : ∀ M. Drawn M × Point → Bool
   d, (x, y) ↦ x ≥ b.x ∧ x < right b ∧ y ≥ b.y ∧ y < bottom b   where b = d.bounds

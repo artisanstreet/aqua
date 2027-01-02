@@ -1,6 +1,6 @@
-gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Gleam ⊎, Stance ⊎, Touch ⊎,
-    Run ⊎, Entry ⊎, Content ⊎, Mark ⊎, Role ⊎, Slide ⊎, Hidden ⊎, sliding, inherited, look, box,
-    phrase, forever, untouched
+gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Gleam ⊎, Stance ⊎,
+    Stray ⊎, Drag ⊎, Stroke ⊎, Touch ⊎, Run ⊎, Entry ⊎, Content ⊎, Mark ⊎, Role ⊎, Slide ⊎,
+    Hidden ⊎, sliding, inherited, look, box, phrase, forever, untouched
 
 use geometry (Radii, Rect)
 use edges (Widths)
@@ -44,6 +44,9 @@ Look      = Look {
     gleam : Maybe Gleam,
     stance : Maybe Stance}
 Stance    = Stance {scale : F64, about : F64 × F64, shift : F64 × F64}
+Stray     = Still ⊎ Gliding ⊎ Held (F64 × F64)
+Drag      = Drag {by : F64 × F64, is_over : Bool}
+Stroke    = Stroke {key : Text, command : Bool, control : Bool, option : Bool, shift : Bool}
 Gleam     = Gleam {target : Colour, spread : F64, phase : F64}
 Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool, age : F64}
 Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
@@ -88,6 +91,10 @@ Element M = Element {
     turned : Maybe (F64 × F64 → M),
     leads : ℤ → Maybe M,
     turns : ℤ × (F64 × F64) → Maybe M,
+    struck : Stroke → Maybe M,
+    left : Maybe M,
+    drags : Maybe (Drag → M),
+    strays : Stray,
     lives : F64,
     wakes : Bool,
     summons : Maybe ℤ,
@@ -123,6 +130,10 @@ box : ∀ M. Frame × List (Element M) → Element M
       turned = None,
       leads = (_ ↦ None),
       turns = (_, _ ↦ None),
+      struck = (_ ↦ None),
+      left = None,
+      drags = None,
+      strays = Still,
       lives = 0.0,
       wakes = False,
       summons = None,

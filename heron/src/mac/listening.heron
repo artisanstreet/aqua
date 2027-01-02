@@ -4,7 +4,8 @@ use editing (Edit, Move)
 use happening as happening
 use happening (Happening)
 use screen (Room)
-use session (Input, Stroke)
+use element (Stroke)
+use session (Input)
 
 Told = Input Input ⊎ Leaving ⊎ Nothing
 

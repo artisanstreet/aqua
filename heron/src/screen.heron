@@ -1,6 +1,6 @@
-gives Touched ⊎, Scrolled ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, grown, wordings, arranged,
-    all_spots, all_figures, all_photos, painted, trail, everyone, place_of, byte_at, letter_at,
-    row_near, is_field, held_in, holds, age_of
+gives Touched ⊎, Scrolled ⊎, Grip ⊎, Rest ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, grown, wordings,
+    arranged, all_spots, all_figures, all_photos, painted, trail, everyone, place_of, byte_at,
+    letter_at, row_near, is_field, held_in, holds, age_of
 
 use colour (Colour)
 use device (in_device, snapped, stroke, nearest_pixel)
@@ -10,7 +10,7 @@ use editing (Editing)
 use edges (Stroke, Widths)
 use element (
     Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content, Entry, Mark, Slide,
-    Stance, Hidden)
+    Stance, Stray, Hidden, look)
 use glide (Glide)
 use geometry (Rect, Radii, Point, Placing, Linear, right, bottom, rounded)
 use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
@@ -46,7 +46,11 @@ Touched  = Touched {
     leading : Bool,
     glide : Maybe Glide,
     clock : F64,
-    births : Map Text F64}
+    births : Map Text F64,
+    grip : Maybe Grip,
+    rests : Map Text Rest}
+Grip     = Grip {name : Text, from : Point, is_moving : Bool}
+Rest     = Rest {at : Point, by : Point, since : Maybe F64}
 Scrolled = Scrolled {at : Point, top : Maybe (Text × F64)}
 Room     = Room {width : F64, height : F64, scale : F64}
 Part M   = Part {
@@ -71,7 +75,7 @@ Drawn M  = Drawn {
     spots : List Spot,
     children : List (Drawn M)}
 
-still = Touched None None None False empty empty None None False None 0.0 empty
+still = Touched None None None False empty empty None None False None 0.0 empty None empty
 
 root_type = Type libraries.style (Times 1.2) (Solid (Srgba 0.0 0.0 0.0 1.0)) Lines AtStart
 
@@ -80,8 +84,9 @@ grown : ∀ M. Element M × Touched → Tree M
 
 tree : ∀ M. Element M × Text × Type × Touched → Tree M
   element, name, outer, touched ↦ Tree
-      (Part name element (element.look touch) editing (find touched.scrolls name) wording inks
-          (marks_in element.content) (inlays_in element.content) None)
+      (Part name element (strayed (element.look touch) element.strays (find touched.rests name))
+          editing (find touched.scrolls name) wording inks (marks_in element.content)
+          (inlays_in element.content) None)
       (map (numbered element.children) (n, child ↦
           tree child (name ⧺ "/" ⧺ (child.key ▷ (Some key ↦ key; None ↦ decimal n))) type touched))
       where focused         = touched.focus = Some name,
@@ -93,6 +98,17 @@ tree : ∀ M. Element M × Text × Type × Touched → Tree M
                 True  ↦ find touched.edits name;
                 False ↦ None),
             (wording, inks) = worded element.content type editing
+
+strayed : Look × Stray × Maybe Rest → Look
+  seen, Held by, _             ↦ moved_by seen by
+  seen, Gliding, Some resting  ↦ moved_by seen resting.by
+  seen, _, _                   ↦ seen
+
+moved_by : Look × Point → Look
+  seen, (x, y) ↦ seen {
+      stance = Some (seen.stance ▷ (
+          Some (Stance scale about (across, down)) ↦ Stance scale about (across + x, down + y);
+          None ↦ Stance 1.0 (0.0, 0.0) (x, y)))}
 
 age_of : Text × Touched → F64
   name, touched ↦ find touched.births name ▷ (
@@ -341,7 +357,11 @@ afloat : ∀ M. Drawn M → List (Drawn M)
       False ↦ afloat child))
 
 grounded : ∀ M. Drawn M → List (Drawn M)
-  d ↦ keep d.children (child ↦ ¬ child.part.element.floats)
+  d ↦ keep settled (child ↦ ¬ is_held child) ⧺ keep settled is_held
+      where settled = keep d.children (child ↦ ¬ child.part.element.floats)
+
+is_held : ∀ M. Drawn M → Bool
+  d ↦ d.part.element.strays ▷ (Held _ ↦ True; _ ↦ False)
 
 painted_layer : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ standing look.stance b scale (look.opacity < 1.0 ▷ (

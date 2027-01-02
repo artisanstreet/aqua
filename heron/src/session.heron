@@ -32,6 +32,7 @@ Input         = Resized Room
               ⊎ PointerLeft
               ⊎ PointerDown Point ℤ Bool
               ⊎ PointerUp Point
+              ⊎ PointerTurned Point
               ⊎ Wheeled Point Point
               ⊎ Edited Edit
               ⊎ Rewritten Text ℤ
@@ -59,6 +60,7 @@ heard : ∀ S M C. Program S M C × Live S × Drawn M × Input → Turned S C
       PointerLeft                  ↦ quiet (live {touched = live.touched {over = None}});
       PointerDown at clicks extend ↦ quiet (pressed live drawn (spot live at) clicks extend);
       PointerUp at                 ↦ released program live drawn (spot live at);
+      PointerTurned at             ↦ sent program live (turning drawn live at);
       Wheeled at by                ↦ quiet (slid live drawn (spot live at) by);
       Edited edit                  ↦ (edit, live.picked, entry_of live drawn) ▷ (
           (ChosenAll, Some picked, None) ↦ quiet
@@ -166,6 +168,11 @@ following_pick : ∀ S M. Live S × Drawn M × Point × Bool → Live S
               Some area ↦ live {picked = Some (reaching area picked at)};
               None      ↦ live));
       _                              ↦ live)
+
+turning : ∀ S M. Drawn M × Live S × Point → Maybe M
+  drawn, live, at ↦ fold (trail drawn (spot live at)) None (found, d ↦ found ▷ (
+      Some _ ↦ found;
+      None   ↦ d.part.element.turned ▷ (Some said ↦ Some (said at); None ↦ None)))
 
 entering : ∀ S M. Live S × List (Drawn M) → Maybe M
   live, under ↦ find_first under (d ↦ d.part.element.entered ▷ (Some _ ↦ True; None ↦ False)) ▷ (

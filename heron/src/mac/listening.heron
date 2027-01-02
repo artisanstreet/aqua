@@ -15,8 +15,11 @@ told : Happening × Bool → Told
       happening.QuitAsked                  ↦ Leaving;
       happening.PointerMoved at _ held     ↦ Input (PointerMoved (at.x, at.y) (held mod 2 = 1));
       happening.PointerLeft                ↦ Input PointerLeft;
-      happening.Pressed 0 True clicks at h ↦ Input (PointerDown (at.x, at.y) clicks h.shift);
+      happening.Pressed 0 True clicks at h ↦ Input (h.control ▷ (
+          True  ↦ PointerTurned (at.x, at.y);
+          False ↦ PointerDown (at.x, at.y) clicks h.shift));
       happening.Pressed 0 False _ at _     ↦ Input (PointerUp (at.x, at.y));
+      happening.Pressed 1 True _ at _      ↦ Input (PointerTurned (at.x, at.y));
       happening.Scrolled at by _ _ _ _     ↦ Input (Wheeled (at.x, at.y) (by.x, by.y));
       happening.Typed letters replaced     ↦ Input (Rewritten letters replaced);
       happening.Marked letters _ _         ↦ Input (Edited (Marked letters));

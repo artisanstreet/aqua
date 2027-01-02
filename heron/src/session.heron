@@ -1,5 +1,5 @@
-gives Program ⊎, SystemAsk ⊎, Live ⊎, Input ⊎, Turned ⊎, Stroke ⊎, types_in, begun, heard, told,
-    refreshed, nearing
+gives Program ⊎, Chrome ⊎, program, SystemAsk ⊎, Live ⊎, Input ⊎, Turned ⊎, Stroke ⊎, types_in,
+    begun, heard, told, refreshed, nearing
 
 use editing (Editing, Edit, Move, edited, holding, chosen_text, seen_caret)
 use element (Element, Content, Entry, Slide)
@@ -15,10 +15,14 @@ use std/text/text (replace)
 
 Stroke        = Stroke {key : Text, command : Bool, control : Bool, option : Bool, shift : Bool}
 SystemAsk     = PickFolder ⊎ OpenLink Text ⊎ CopyText Text
+Chrome        = Framed ⊎ Seamless {strip : F64}
 Program S M C = Program {
     title : Text,
     width : F64,
     height : F64,
+    smallest : F64 × F64,
+    chrome : Chrome,
+    tone : S → Maybe Bool,
     first : S,
     view : S → Element M,
     step : S × M → S × List C,
@@ -47,6 +51,22 @@ Input         = Resized Room
               ⊎ Copying
               ⊎ Cutting
               ⊎ Pasting
+
+program : ∀ S M C. Text × (F64 × F64) × S × (S → Element M) × (S × M → S × List C) → Program S M C
+  title, (width, height), first, view, step ↦ Program {
+      title,
+      width,
+      height,
+      smallest = (1.0, 1.0),
+      chrome = Framed,
+      tone = (_ ↦ None),
+      first,
+      view,
+      step,
+      struck = (_ ↦ None),
+      service = (_ ↦ None),
+      picked = (_ ↦ None),
+      shaded = (_ ↦ None)}
 
 begun : ∀ S M C. Program S M C → Live S
   program ↦ Live program.first still (Room program.width program.height 1.0) None

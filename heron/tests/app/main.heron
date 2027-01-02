@@ -1,6 +1,6 @@
 use todo (State, Todo, Message, view, step, first)
 use mac/app (Running, run)
-use session (Program, Live, Input, Turned, begun, heard, refreshed)
+use session (Program, program, Live, Input, Turned, begun, heard, refreshed)
 use screen (Touched, Room, still)
 use editing (Edit, Move, holding)
 use std/data/map (put, empty)
@@ -36,8 +36,8 @@ shown = State
         Todo 12 "Start with one small thing" True]
     "" 13
 
-tasks : Program State Message 𝟙 = Program "Aqua — Tasks" 760.0 560.0 first view
-    (state, message ↦ (step state message, [])) (_ ↦ None) (_ ↦ None) (_ ↦ None) (_ ↦ None)
+tasks : Program State Message 𝟙 =
+    program "Aqua — Tasks" (760.0, 560.0) first view (state, message ↦ (step state message, []))
 
 script : List Input = [
     PointerMoved (300.0, 138.0) False,

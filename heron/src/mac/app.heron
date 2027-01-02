@@ -2,8 +2,8 @@ gives Running, run
 
 use desk
 use editing (Edit, seen_caret)
-use element (Element)
-use geometry (Rect)
+use element (Element, Content)
+use geometry (Rect, overlap)
 use gpu as metal
 use gpu (Metal)
 use happening as happening
@@ -13,7 +13,8 @@ use mac/listening (Told)
 use render (surface)
 use screen (Drawn, place_of)
 use session (
-    Program, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, nearing, types_in)
+    Program, Chrome, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, nearing,
+    types_in)
 use std/data/list (flat_map)
 use stage
 use picking (reads_text, is_pressable)
@@ -32,7 +33,10 @@ Loop S M  = Loop {
     drawn : Drawn M,
     number : ℤ,
     near : Maybe Near,
+    held : Grips,
+    tone : Maybe Bool,
     cursor : Cursor}
+Grips     = Grips {areas : List Rect, holes : List Rect}
 Round S C = Round {turned : Turned S C, leaves : Bool}
 
 run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task 𝟙 ✗ Text needs Running
@@ -42,7 +46,8 @@ run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task
     (stage, kept)           ← open_stage sources
     board                   ← give board [
         menus (standard_menus program.title),
-        window 0 (Opening program.title plain None None (program.width, program.height) 0.0),
+        window 0 (opening program),
+        smallest_of program,
         show 0 True]
     (board, found)          ← ask board [number 0]
     n                       = found ▷ ([Numbered n] ↦ n; _ ↦ 0)
@@ -52,9 +57,20 @@ run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task
     words                   ← mailbox ()
     listener                ← start (listened ear words)
     carrier                 ← start (carried news words)
-    ← looped program (Hands board stage) (Posts words errands) (Loop live kept drawn n None Arrow)
+    ← looped program (Hands board stage) (Posts words errands)
+        (Loop live kept drawn n None (Grips [] []) None Arrow)
     ← stop carrier
     ⇒ stop listener
+
+opening : ∀ S M C. Program S M C → Opening
+  program ↦ program.chrome ▷ (
+      Framed         ↦ made plain 0.0;
+      Seamless strip ↦ made (plain {custom = True}) strip)
+      where made = (style, strip ↦
+                Opening program.title style None None (program.width, program.height) strip)
+
+smallest_of : ∀ S M C. Program S M C → Order
+  program ↦ program.smallest ▷ ((width, height) ↦ smallest 0 width height)
 
 listened : ∀ M. Ear × Mailbox (Word M) → Task 𝟙 ✗ Text needs AppKit
   trust finishes
@@ -165,7 +181,15 @@ redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → 
         False ↦ [typing 0 near]))
     shape                   = pointer_over l.live drawn
     board                   ← give board (shape = l.cursor ▷ (True ↦ []; False ↦ [cursor 0 shape]))
-    next                    = l {kept, drawn, near, cursor = shape}
+    held                    = gripped drawn l.live.room.scale
+    board                   ← give board (is_same_grip held l.held ▷ (
+        True  ↦ [];
+        False ↦ [grips 0 (map held.areas box_of) (map held.holes box_of)]))
+    tone_now                = program.tone l.live.state
+    board                   ← give board (tone_now = l.tone ▷ (
+        True  ↦ [];
+        False ↦ [tone 0 (tone_of tone_now)]))
+    next                    = l {kept, drawn, near, held, tone = tone_now, cursor = shape}
     chosen                  = (tries > 0, refreshed l.live drawn) ▷ (
         (True, Some live) ↦ redrawn program (Hands board stage) posts (next {live}) (tries - 1);
         _                 ↦
@@ -184,6 +208,47 @@ pointer_over : ∀ S M. Live S × Drawn M → Cursor
   live, drawn ↦ reads_text drawn live.touched.over ▷ (
       True  ↦ Beam;
       False ↦ is_pressable drawn live.touched.over ▷ (True ↦ Hand; False ↦ Arrow))
+
+gripped : ∀ M. Drawn M × F64 → Grips
+  drawn, scale ↦ areas ▷ ([] ↦ Grips [] []; _ ↦ Grips areas holes)
+      where all   = in_sight drawn drawn.bounds,
+            areas = flat_map all ((d, b) ↦ d.part.element.grips ▷ (
+                True  ↦ [in_points b scale];
+                False ↦ [])),
+            holes = flat_map all ((d, b) ↦ answers_presses d ▷ (
+                True  ↦ [in_points b scale];
+                False ↦ []))
+
+in_sight : ∀ M. Drawn M × Rect → List (Drawn M × Rect)
+  d, sight ↦ (here ▷ (Some b ↦ [(d, b)]; None ↦ []))
+      ⧺ (inner ▷ (Some b ↦ flat_map d.children (child ↦ in_sight child b); None ↦ []))
+      where here  = overlap d.bounds sight,
+            inner = d.part.element.frame.clips ▷ (True ↦ here; False ↦ Some sight)
+
+answers_presses : ∀ M. Drawn M → Bool
+  d ↦ (d.part.element.pressed, d.part.element.content) ▷ (
+      (Some _, _)  ↦ True;
+      (_, Field _) ↦ True;
+      _            ↦ False)
+
+in_points : Rect × F64 → Rect
+  Rect x y width height, scale ↦ Rect (x / scale) (y / scale) (width / scale) (height / scale)
+
+box_of : Rect → F64 × F64 × F64 × F64
+  Rect x y width height ↦ (x, y, width, height)
+
+is_same_grip : Grips × Grips → Bool
+  Grips a b, Grips c d ↦ are_same a c ∧ are_same b d
+
+are_same : List Rect × List Rect → Bool
+  [], []              ↦ True
+  a ∷ more, b ∷ rest  ↦ near_by (box_of a) (box_of b) ∧ are_same more rest
+  _, _                ↦ False
+
+tone_of : Maybe Bool → Tone
+  None        ↦ FollowSystem
+  Some True   ↦ AlwaysDark
+  Some False  ↦ AlwaysLight
 
 nearby : ∀ S M. Live S × Drawn M → Maybe Near
   live, drawn ↦ types_in live drawn ▷ (

@@ -1,14 +1,15 @@
 gives BoxRow ⊎, SolidRow ⊎, ShadowRow ⊎, GlyphRow ⊎, PictureRow ⊎, CurveRow ⊎, View ⊎, Letters ⊎,
-    Offset ⊎, Recolouring ⊎, Blurring ⊎, Setting ⊎, effect, Atlas ⊎, Store ⊎, One ⊎, Two ⊎, box,
-    solid, shadow, glyph, picture, replacing, curve, layer, recolour, blur_down, blur_up
+    Offset ⊎, Recolouring ⊎, Blurring ⊎, Setting ⊎, effect, pattern, Atlas ⊎, Store ⊎, One ⊎, Two ⊎,
+    box, solid, shadow, glyph, picture, replacing, curve, layer, recolour, blur_down, blur_up
 
 use shader
 use "shaders/shapes.wgsl" as shapes
 use "shaders/color.wgsl" as color
 use "shaders/ink.wgsl" as ink
-use "shaders/whole.wgsl" as whole
+use "shaders/sourced.wgsl" as sourced
 use "shaders/image.wgsl" as image
 use "shaders/effect.wgsl" as settings
+use "shaders/alone.wgsl" as alone
 
 Count       = 0‥4294967295
 BoxRow      = BoxRow {
@@ -110,25 +111,33 @@ curve_reader : List Part → Shader CurveRow Letters Store ✗ Flaw
 use curve_reader "shaders/curve.wgsl" as curve
 
 layer_reader : List Part → Shader 𝟙 Offset One ✗ Flaw
-  parts ↦ compile_everywhere "vs" "fs" shape shape shape (Raw shapes ∷ Raw whole ∷ parts)
+  parts ↦
+      compile_everywhere "vs" "fs" shape shape shape (Raw shapes ∷ Raw sourced ∷ Raw alone ∷ parts)
 
 use layer_reader "shaders/layer.wgsl" as layer
 
 recolour_reader : List Part → Shader 𝟙 Recolouring One ✗ Flaw
-  parts ↦ compile_everywhere "vs" "fs" shape shape shape (Raw shapes ∷ Raw whole ∷ parts)
+  parts ↦
+      compile_everywhere "vs" "fs" shape shape shape (Raw shapes ∷ Raw sourced ∷ Raw alone ∷ parts)
 
 use recolour_reader "shaders/recolor.wgsl" as recolour
 
 down_reader : List Part → Shader 𝟙 Blurring One ✗ Flaw
-  parts ↦ compile_everywhere "vs" "down" shape shape shape (Raw shapes ∷ Raw whole ∷ parts)
+  parts ↦ compile_everywhere "vs" "down" shape shape shape
+      (Raw shapes ∷ Raw sourced ∷ Raw alone ∷ parts)
 
 use down_reader "shaders/blur.wgsl" as blur_down
 
 up_reader : List Part → Shader 𝟙 Blurring One ✗ Flaw
-  parts ↦ compile_everywhere "vs" "up" shape shape shape (Raw shapes ∷ Raw whole ∷ parts)
+  parts ↦
+      compile_everywhere "vs" "up" shape shape shape (Raw shapes ∷ Raw sourced ∷ Raw alone ∷ parts)
 
 use up_reader "shaders/blur.wgsl" as blur_up
 
 effect : List Part → Shader 𝟙 Setting One ✗ Flaw
+  parts ↦ compile_everywhere "vs" "fs" shape shape shape
+      (Raw shapes ∷ Raw settings ∷ Raw sourced ∷ Raw alone ∷ parts)
+
+pattern : List Part → Shader 𝟙 Setting 𝟙 ✗ Flaw
   parts ↦
-      compile_everywhere "vs" "fs" shape shape shape (Raw shapes ∷ Raw settings ∷ Raw whole ∷ parts)
+      compile_everywhere "vs" "fs" shape shape shape (Raw shapes ∷ Raw settings ∷ Raw alone ∷ parts)

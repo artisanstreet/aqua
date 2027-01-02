@@ -1,0 +1,23 @@
+gives Tile ⊎, Look ⊎, Node ⊎
+
+use geometry (Rect, Placing, Radii)
+use plan (Name, Box, Shadow, Coverage, Ink, Glyph, Curve, Picture, Matrix)
+use effect (Effect, Pattern)
+
+Tile = Tile {source : Name, bounds : Rect, texels : Rect}
+Look = Blurred F64
+     ⊎ Recoloured Matrix
+     ⊎ Changed {effect : Effect, values : List F64, isolated : Bool}
+Node = Panel Box
+     ⊎ Shade Shadow
+     ⊎ Words Name Coverage Ink (List Glyph)
+     ⊎ Strokes Name Ink (List Curve)
+     ⊎ Image Picture
+     ⊎ Frosted {bounds : Rect, radius : F64, corner : F64, mask : Maybe Tile}
+     ⊎ Clipped Rect (List Node)
+     ⊎ Rounded Rect Radii (List Node)
+     ⊎ Masked Rect (List Tile) (List Node)
+     ⊎ Faded F64 (List Node)
+     ⊎ Looking Rect Look (List Node)
+     ⊎ Generated Rect Pattern (List F64)
+     ⊎ Turned Placing (List Node)

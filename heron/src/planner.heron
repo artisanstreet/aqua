@@ -1,0 +1,469 @@
+gives Repaint ⊎, planned
+
+use geometry
+use plan
+use colour (Colour, clear)
+use scene
+use planner/batches (Work, started, created, added, written, finished)
+use planner/extent (units, backdrops, spills, apart_enough, has_lettering, blurs)
+use planner/blur (Depth, depth_for, grid_of, blurred_layer)
+use std/data/list (any, every, flat_map, is_empty)
+use std/number/float (maximum, minimum)
+use std/number/integer as integers
+
+Repaint = Repaint {shown : Rect, drawn : Rect}
+Region  = Region {rect : Rect, width : ℤ, height : ℤ}
+Ground  = Ground {target : Target, x : F64, y : F64, width : ℤ, height : ℤ}
+Place   = Place {
+    clip : Maybe Rect,
+    opacity : F64,
+    ground : Ground,
+    behind : Maybe Ground,
+    in_part : Bool}
+
+faint = 0.01
+
+split_from = 65536.0
+
+planned : ℤ × ℤ × Colour × Tone × List Node × Maybe Repaint → Plan
+  width, height, background, tone, nodes, repaint ↦ Plan width height background tone passing passes
+      where surface           = Ground Surface 0.0 0.0 width height,
+            place             = Place None 1.0 surface None False,
+            work              = started width height,
+            (passing, passes) = finished (part_of surface nodes repaint ▷ (
+                Some (shown, region) ↦ in_part work place background nodes shown region;
+                None                 ↦ every_node work place nodes))
+
+part_of : Ground × List Node × Maybe Repaint → Maybe (Rect × Region)
+  _, _, None                                  ↦ None
+  surface, nodes, Some (Repaint shown drawn)  ↦
+      overlap (around drawn (blurs nodes)) (area surface) ▷ (
+          Some reached ↦ (overlap shown reached, region_of reached) ▷ (
+              Some seen, Some region ↦ Some (seen, region)
+                  when drawn.width > shown.width ∨ drawn.height > shown.height;
+              _, _                   ↦ None);
+          None         ↦ None)
+
+around : Rect × List Rect → Rect
+  shrinks _, effects ↦ #effects
+  rect, effects  ↦ keep effects (effect ↦ overlaps rect effect) ▷ (
+      []    ↦ rect;
+      found ↦ around (fold found rect union) (keep effects (effect ↦ ¬ overlaps rect effect)))
+
+in_part : Work × Place × Colour × List Node × Rect × Region → Work
+  work, place, background, nodes, shown, region ↦
+      composited drawn inner.ground.target region 1.0 Replace (place {clip = Some shown})
+      where (started, inner) = layered work place region,
+            filled           =
+                added started inner.ground.target (Boxes [plain_box (whole region) background]),
+            drawn            = every_node filled (inner {behind = None, in_part = True}) nodes
+
+plain_box : Rect × Colour → Box
+  bounds, colour ↦ Box {
+      bounds,
+      radius = 0.0,
+      border = 0.0,
+      fill = Even colour,
+      edge = clear,
+      clip = None,
+      opacity = 1.0,
+      linear = identity}
+
+whole : Region → Rect
+  region ↦ Rect 0.0 0.0 region.rect.width region.rect.height
+
+region_of : Rect → Maybe Region
+  rect ↦ whole_pixels rect ▷ (
+      Some found ↦ Some (Region found (count found.width) (count found.height));
+      None       ↦ None)
+
+count : F64 → ℤ
+  x ↦ whole_part (floor x) ▷ (Some n ↦ n; None ↦ 0)
+
+area : Ground → Rect
+  ground ↦ Rect ground.x ground.y (float ground.width) (float ground.height)
+
+local : Place × Rect → Rect
+  place, rect ↦ moved rect (-place.ground.x) (-place.ground.y)
+
+local_clip : Place → Maybe Rect
+  place ↦ place.clip ▷ (Some clip ↦ Some (local place clip); None ↦ None)
+
+on_base : Place → Bool
+  place ↦ place.behind ▷ (None ↦ True; Some _ ↦ False)
+
+ground_behind : Place → Ground
+  place ↦ place.behind ▷ (Some ground ↦ ground; None ↦ place.ground)
+
+layered : Work × Place × Region → Work × Place
+  work, place, region ↦ (
+      made,
+      place {
+          opacity = 1.0,
+          ground = Ground target region.rect.x region.rect.y region.width region.height,
+          behind = Some (ground_behind place)})
+      where (made, target) = created work region.width region.height
+
+every_node : Work × Place × List Node → Work
+  work, _, []               ↦ work
+  work, place, node ∷ rest  ↦ every_node (one_node work place node) place rest
+
+region_in : Place × Maybe Rect × List Node → Maybe Region
+  place, clip, nodes ↦ units nodes clip ▷ (
+      []           ↦ None;
+      first ∷ rest ↦ overlap (fold rest first union) (area place.ground) ▷ (
+          Some found ↦ region_of found;
+          None       ↦ None))
+
+one_node : Work × Place × Node → Work
+  work, place, Panel box                          ↦
+      added work place.ground.target
+          (Boxes [box {
+              bounds = local place box.bounds,
+              fill = local_fill place box.fill,
+              clip = local_clip place,
+              opacity = box.opacity * place.opacity}])
+  work, place, Shade shadow                       ↦
+      added work place.ground.target
+          (Shadows [shadow {
+              bounds = local place shadow.bounds,
+              clip = local_clip place,
+              opacity = shadow.opacity * place.opacity}])
+  work, place, Words atlas how ink glyphs         ↦
+      added work place.ground.target
+          (Glyphs atlas how (local_ink place ink)
+              (map glyphs (g ↦ g {
+                  bounds = local place g.bounds,
+                  clip = local_clip place,
+                  opacity = g.opacity * place.opacity})))
+  work, place, Strokes store ink curves           ↦
+      added work place.ground.target
+          (Curves store (local_ink place ink)
+              (map curves (c ↦ c {
+                  origin = local_point place c.origin,
+                  clip = local_clip place,
+                  opacity = c.opacity * place.opacity})))
+  work, place, Image picture                      ↦
+      added work place.ground.target
+          (Pictures [picture {
+              bounds = local place picture.bounds,
+              clip = local_clip place,
+              opacity = picture.opacity * place.opacity}])
+  work, place, Frosted bounds radius corner mask  ↦ frosted work place bounds radius corner mask
+  work, place, Clipped rect nodes                 ↦ both rect place.clip ▷ (
+      Some clip ↦ every_node work (place {clip = Some clip}) nodes;
+      None      ↦ work)
+  work, place, Rounded rect radii nodes           ↦ rounded work place rect radii nodes
+  work, place, Masked bounds tiles nodes          ↦ masked work place bounds tiles nodes
+  work, place, Faded opacity nodes                ↦
+      faded work place (place.opacity * minimum (maximum opacity 0.0) 1.0) nodes
+  work, place, Looking bounds look nodes          ↦ looking work place bounds look nodes
+  work, place, Generated bounds pattern values    ↦ shown_region place bounds ▷ (
+      Some (_, region) ↦ composited (added made inner.ground.target (Generate pattern values))
+          inner.ground.target region place.opacity Over place
+          where (made, inner) = layered work place region;
+      None             ↦ work)
+  work, place, Turned placing nodes               ↦ turned work place placing nodes
+
+local_point : Place × Point → Point
+  place, (x, y) ↦ (x - place.ground.x, y - place.ground.y)
+
+local_fill : Place × Fill → Fill
+  place, Gradient start end first second  ↦
+      Gradient (local_point place start) (local_point place end) first second
+  _, fill                                 ↦ fill
+
+local_ink : Place × Ink → Ink
+  _, Plain  ↦ Plain
+  place, Blended origin axes from to radial  ↦
+      Blended (local_point place origin) axes from to radial
+  place, Shimmer target left scale width at  ↦ Shimmer target (left - place.ground.x) scale width at
+
+shown_region : Place × Rect → Maybe (Rect × Region)
+  place, bounds ↦ both bounds place.clip ▷ (
+      Some clipped ↦ overlap clipped (area place.ground) ▷ (
+          Some exact ↦ region_of exact ▷ (Some region ↦ Some (exact, region); None ↦ None);
+          None       ↦ None);
+      None         ↦ None)
+
+layer_picture : Target × Rect × Rect → Picture
+  source, bounds, texels ↦ Picture {
+      source,
+      bounds,
+      texels,
+      radius = 0.0,
+      opacity = 1.0,
+      clip = None,
+      clip_radius = 0.0,
+      blending = Over,
+      linear = identity,
+      mask = None}
+
+composited : Work × Target × Region × F64 × Blending × Place → Work
+  work, source, region, opacity, blending, place ↦
+      added work place.ground.target
+          (Pictures [(layer_picture source (local place region.rect) (whole region)) {
+              opacity,
+              clip = local_clip place,
+              blending}])
+
+faded : Work × Place × F64 × List Node → Work
+  work, place, opacity, nodes  ↦ work   when opacity ≤ 0.0 ∨ is_empty nodes
+  work, place, opacity, nodes  ↦ every_node work (place {opacity}) nodes
+      when opacity ≥ 1.0 ∨ apart_enough (units nodes place.clip)
+  work, place, opacity, nodes  ↦ region_in place place.clip nodes ▷ (
+      Some region ↦ group work place region opacity nodes;
+      None        ↦ work)
+
+group : Work × Place × Region × F64 × List Node → Work
+  work, place, region, opacity, nodes ↦ written drawn target ▷ (
+      True  ↦ composited drawn target region opacity Over place;
+      False ↦ drawn)
+      where (made, inner) = layered work place region,
+            target        = inner.ground.target,
+            drawn         = on_base place ∧ has_lettering nodes ▷ (
+                True  ↦ every_node (seeded made place inner) (inner {behind = None}) nodes;
+                False ↦ every_node made inner nodes)
+
+seeded : Work × Place × Place → Work
+  work, place, inner ↦ added work inner.ground.target
+      (Copy place.ground.target (count (inner.ground.x - place.ground.x))
+          (count (inner.ground.y - place.ground.y)) 0 0 inner.ground.width inner.ground.height)
+
+clip_layer : Work × Place × Region × Bool × List Node → Work × Place × Blending
+  work, place, region, reads, nodes ↦ on_base place ∧ (reads ∨ has_lettering nodes) ▷ (
+      True  ↦ (seeded made place inner, inner {behind = None}, Replace);
+      False ↦ (made, inner, Over))
+      where (made, inner) = layered work place region
+
+rounded : Work × Place × Rect × Radii × List Node → Work
+  work, place, rect, radii, nodes ↦ both rect place.clip ▷ (
+      None      ↦ work;
+      Some seen ↦
+          straight rect (largest_radius radii) seen ∨ ¬ spills nodes (Some seen) rect radii ▷ (
+              True  ↦ every_node work (place {clip = Some seen}) nodes;
+              False ↦ corner_split rect radii seen nodes ▷ (
+                  Some (bands, corners) ↦ fold corners
+                      (fold bands work (so_far, band ↦ clipped_to so_far place band nodes))
+                      (so_far, (corner, radius) ↦
+                          cornered so_far place rect radii corner radius nodes);
+                  None                  ↦ rounded_layer work place rect radii nodes)))
+
+straight : Rect × F64 × Rect → Bool
+  rect, radius, seen ↦ radius ≤ faint
+      ∨ seen.x ≥ rect.x + radius ∧ right seen ≤ right rect - radius
+      ∨ seen.y ≥ rect.y + radius ∧ bottom seen ≤ bottom rect - radius
+
+clipped_to : Work × Place × Rect × List Node → Work
+  work, place, rect, nodes ↦ both rect place.clip ▷ (
+      Some clip ↦ every_node work (place {clip = Some clip}) nodes;
+      None      ↦ work)
+
+cornered : Work × Place × Rect × Radii × Rect × F64 × List Node → Work
+  work, place, rect, radii, corner, radius, nodes ↦ both corner place.clip ▷ (
+      None      ↦ work;
+      Some clip ↦ radius ≤ faint ∨ ¬ spills nodes (Some clip) rect radii ▷ (
+          True  ↦ every_node work (place {clip = Some clip}) nodes;
+          False ↦ rounded_layer work (place {clip = Some clip}) rect
+              (Radii radius radius radius radius) nodes))
+
+corner_split : Rect × Radii × Rect × List Node → Maybe (List Rect × List (Rect × F64))
+  rect, radii, seen, nodes ↦ fits ∧ every (backdrops nodes (Some seen)) (b ↦ within b middle) ▷ (
+      True  ↦ Some (
+          [between left rect.y far top, middle, between left low far (bottom rect)],
+          [
+              (between rect.x rect.y left top, radii.top_left),
+              (between far rect.y (right rect) top, radii.top_right),
+              (between rect.x low left (bottom rect), radii.bottom_left),
+              (between far low (right rect) (bottom rect), radii.bottom_right)]);
+      False ↦ None)
+      where radius = largest_radius radii,
+            left   = ceiling (rect.x + radius),
+            top    = ceiling (rect.y + radius),
+            far    = floor (right rect - radius),
+            low    = floor (bottom rect - radius),
+            middle = between rect.x top (right rect) low,
+            fits   = seen.width * seen.height ≥ split_from ∧ left < far ∧ top < low
+
+within : Rect × Rect → Bool
+  a, b ↦ a.x ≥ b.x ∧ a.y ≥ b.y ∧ right a ≤ right b ∧ bottom a ≤ bottom b
+
+rounded_layer : Work × Place × Rect × Radii × List Node → Work
+  work, place, rect, radii, nodes ↦ both rect place.clip ▷ (
+      None      ↦ work;
+      Some seen ↦ region_in place (Some seen) nodes ▷ (
+          None        ↦ work;
+          Some region ↦ written drawn target ▷ (
+              True  ↦ added drawn place.ground.target
+                  (Pictures (flat_map (pieces rect radii) ((clip, radius) ↦
+                      both region.rect clip ▷ (
+                          Some shown ↦ [(layer_picture target (local place shown)
+                              (local inner shown))
+                              {
+                                  opacity = place.opacity,
+                                  clip = Some (local place rect),
+                                  clip_radius = radius,
+                                  blending}];
+                          None       ↦ []))));
+              False ↦ drawn)
+              where (made, inner, blending) = clip_layer work place region
+                        (¬ is_empty (backdrops nodes (Some seen))) nodes,
+                    target = inner.ground.target,
+                    drawn  = every_node made inner nodes))
+
+pieces : Rect × Radii → List (Maybe Rect × F64)
+  rect, asked ↦ is_even radii ▷ (
+      True  ↦ [(None, radii.top_left)];
+      False ↦ [
+          (Some (between left top across down), radii.top_left),
+          (Some (between across top far down), radii.top_right),
+          (Some (between across down far low), radii.bottom_right),
+          (Some (between left down across low), radii.bottom_left)])
+      where radii  = fitted asked rect,
+            left   = rect.x - 1.0,
+            top    = rect.y - 1.0,
+            far    = right rect + 1.0,
+            low    = bottom rect + 1.0,
+            across = floor (rect.x + rect.width * 0.5 + 0.5),
+            down   = floor (rect.y + rect.height * 0.5 + 0.5)
+
+masked : Work × Place × Rect × List Tile × List Node → Work
+  work, place, bounds, tiles, nodes ↦ both bounds place.clip ▷ (
+      None      ↦ work;
+      Some clip ↦ region_in place (Some clip) nodes ▷ (
+          None        ↦ work;
+          Some region ↦ written drawn target ▷ (
+              True  ↦ added drawn place.ground.target (Pictures (flat_map tiles (tile ↦
+                  (overlap tile.bounds region.rect, overlap tile.bounds clip) ▷ (
+                      Some _, Some shown ↦ [(layer_picture target (local place region.rect)
+                          (whole region))
+                          {
+                              opacity = place.opacity,
+                              clip = Some (local place shown),
+                              blending,
+                              mask = Some (mask_for place tile)}];
+                      _, _               ↦ []))));
+              False ↦ drawn)
+              where (made, inner, blending) = clip_layer work place region False nodes,
+                    target = inner.ground.target,
+                    drawn  = every_node made (inner {clip = Some clip}) nodes))
+
+mask_for : Place × Tile → Mask
+  place, tile ↦ Mask (Kept tile.source) (tile.texels.x - at.x * across, tile.texels.y - at.y * down)
+      (across, down)
+      where at     = local place tile.bounds,
+            across = tile.texels.width / maximum at.width 0.0001,
+            down   = tile.texels.height / maximum at.height 0.0001
+
+looking : Work × Place × Rect × Look × List Node → Work
+  work, place, bounds, look, nodes ↦ is_faint look ▷ (
+      True  ↦ every_node work place nodes;
+      False ↦ shown_region place bounds ▷ (
+          None                 ↦ work;
+          Some (exact, region) ↦ written drawn inner.ground.target ▷ (
+              True  ↦ looked drawn place region inner.ground.target look;
+              False ↦ drawn)
+              where (made, inner) = layered work place region,
+                    behind        = is_isolated look ▷ (True ↦ None; False ↦ inner.behind),
+                    drawn         = every_node made (inner {clip = Some exact, behind}) nodes))
+
+is_faint : Look → Bool
+  Blurred radius  ↦ radius ≤ faint
+  _               ↦ False
+
+is_isolated : Look → Bool
+  Changed _ _ isolated  ↦ isolated
+  _                     ↦ False
+
+looked : Work × Place × Region × Target × Look → Work
+  work, place, region, layer, Blurred radius           ↦
+      added blurred place.ground.target
+          (Pictures [picture {opacity = place.opacity, clip = local_clip place}])
+      where (blurred, picture) = blurred_layer work layer (whole region) (local place region.rect)
+                radius (depth_for radius region.width region.height)
+  work, place, region, layer, Recoloured matrix        ↦
+      composited (added made output (Recolour layer matrix)) output region place.opacity Over place
+      where (made, output) = created work region.width region.height
+  work, place, region, layer, Changed effect values _  ↦
+      composited (added made output (Custom layer effect values)) output region place.opacity Over
+          place
+      where (made, output) = created work region.width region.height
+
+frosted : Work × Place × Rect × F64 × F64 × Maybe Tile → Work
+  work, place, bounds, radius, corner, mask ↦ radius ≤ faint ▷ (
+      True  ↦ work;
+      False ↦ visible_blur place source bounds radius ▷ (
+          Some (visible, depth) ↦ written work source.target ▷ (
+              True  ↦ added blurred place.ground.target
+                  (Pictures [picture {
+                      radius = corner,
+                      opacity = place.opacity,
+                      clip = local_clip place,
+                      blending = Replace,
+                      mask = mask ▷ (Some tile ↦ Some (mask_for place tile); None ↦ None)}])
+                  where (blurred, picture) = blurred_layer work source.target
+                            (moved visible (-source.x) (-source.y)) (local place visible) radius
+                            depth;
+              False ↦ work);
+          None                  ↦ work))
+      where source = ground_behind place
+
+visible_blur : Place × Ground × Rect × F64 → Maybe (Rect × Depth)
+  place, source, bounds, radius ↦ both bounds place.clip ▷ (
+      None      ↦ None;
+      Some zone ↦ overlap zone (area place.ground) ▷ (
+          None        ↦ None;
+          Some inside ↦ overlap inside (area source) ▷ (
+              Some shown ↦ blur_part place zone shown radius;
+              None       ↦ None)))
+
+blur_part : Place × Rect × Rect × F64 → Maybe (Rect × Depth)
+  place, zone, shown, radius  ↦ region_of shown ▷ (
+      Some region ↦ Some (shown, depth_for radius region.width region.height);
+      None        ↦ None)
+      when ¬ place.in_part
+  place, zone, shown, radius  ↦ (region_of (positive zone), region_of shown) ▷ (
+      Some full, Some part ↦ on_grid part.rect full.rect (grid_of depth) ▷ (
+          Some cut ↦ Some (cut, depth);
+          None     ↦ None)
+          where depth = depth_for radius full.width full.height;
+      _, _                 ↦ None)
+
+positive : Rect → Rect
+  rect ↦ between (maximum rect.x 0.0) (maximum rect.y 0.0) (right rect) (bottom rect)
+
+on_grid : Rect × Rect × F64 → Maybe Rect
+  shown, zone, grid ↦ overlap cut cut
+      where after  = ((edge, start) ↦ start + ceiling ((edge - start) / grid) * grid),
+            before = ((edge, start) ↦ start + floor ((edge - start) / grid) * grid),
+            far    = right shown < right zone ▷ (
+                True  ↦ before (right shown) zone.x;
+                False ↦ right zone),
+            low    = bottom shown < bottom zone ▷ (
+                True  ↦ before (bottom shown) zone.y;
+                False ↦ bottom zone),
+            cut    = between (after shown.x zone.x) (after shown.y zone.y) far low
+
+turned : Work × Place × Placing × List Node → Work
+  work, place, placing, nodes ↦ (inverse placing.linear, units nodes None) ▷ (
+      Some _, first ∷ rest ↦ region_of (fold rest first union) ▷ (
+          Some region ↦ turned_layer work place placing region nodes;
+          None        ↦ work);
+      _, _                 ↦ work)
+
+turned_layer : Work × Place × Placing × Region × List Node → Work
+  work, place, placing, region, nodes ↦ shown_region place (placed_rect placing region.rect) ▷ (
+      None   ↦ work;
+      Some _ ↦ written drawn target ▷ (
+          True  ↦ added drawn place.ground.target
+              (Pictures [(layer_picture target (local place bounds) (whole region)) {
+                  opacity = place.opacity,
+                  clip = local_clip place,
+                  linear = placing.linear}]);
+          False ↦ drawn)
+          where (made, inner)    = layered work place region,
+                target           = inner.ground.target,
+                drawn            = every_node made (inner {clip = None, behind = None}) nodes,
+                (from_x, from_y) = centre region.rect,
+                (x, y)           = placed placing (from_x, from_y),
+                bounds           = moved region.rect (x - from_x) (y - from_y))

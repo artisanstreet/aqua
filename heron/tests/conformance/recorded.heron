@@ -1,6 +1,8 @@
-gives recorded
+gives recorded, pictured
 
-use geometry (Rect, Linear)
+use geometry (Rect, Linear, Placing, Radii)
+use scene
+use planner (Repaint)
 use colour (Colour)
 use plan
 use effect (Effect)
@@ -16,6 +18,78 @@ use effect "row_blur.wgsl" as row_blur
 
 recorded : Source → List Change × Plan ✗ OutsideBytes
   s ↦ (changes, plan)   where (changes, at) = listed s 0 change, (plan, _) = planned s at
+
+pictured : Source → Maybe Repaint × List Node ✗ OutsideBytes
+  s ↦ (repaint, drawing)
+      where (repaint, at) = perhaps s 0 repainted,
+            (drawing, _)  = listed s at (t, from ↦ node deepest t from)
+
+repainted : Source × ℤ → Repaint × ℤ ✗ OutsideBytes
+  s, at ↦ (Repaint shown drawn, c)   where (shown, b) = rect s at, (drawn, c) = rect s b
+
+deepest = 64
+
+node : ℤ × Source × ℤ → Node × ℤ ✗ OutsideBytes
+  shrinks left, _, _ ↦ left
+  left, _, _   ✗ OutsideBytes   when left ≤ 0
+  left, s, at  ↦ word s at ▷ (
+      0, b  ↦ (Panel found, c) where (found, c) = box s b;
+      1, b  ↦ (Shade found, c) where (found, c) = shadow s b;
+      2, b  ↦ (Words atlas how ink found, f)
+          where (atlas, c) = name s b,
+                (how, d)   = coverage s c,
+                (ink, e)   = inked s d,
+                (found, f) = listed s e glyph;
+      3, b  ↦ (Strokes store ink found, e)
+          where (store, c) = name s b,
+                (ink, d)   = inked s c,
+                (found, e) = listed s d curve;
+      4, b  ↦ (Image found, c) where (found, c) = picture s b;
+      5, b  ↦ (Frosted bounds radius corner mask, e)
+          where (bounds, c)           = rect s b,
+                ((radius, corner), d) = two s c,
+                (mask, e)             = perhaps s d tile;
+      6, b  ↦ (Clipped bounds inside, d)
+          where (bounds, c) = rect s b,
+                (inside, d) = listed s c (t, from ↦ node (left - 1) t from);
+      7, b  ↦ (Rounded bounds (Radii p q r t) inside, e)
+          where (bounds, c)       = rect s b,
+                ((p, q, r, t), d) = four s c,
+                (inside, e)       = listed s d (t, from ↦ node (left - 1) t from);
+      8, b  ↦ (Masked bounds tiles inside, e)
+          where (bounds, c) = rect s b,
+                (tiles, d)  = listed s c tile,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from);
+      9, b  ↦ (Faded opacity inside, d)
+          where (opacity, c) = real s b,
+                (inside, d)  = listed s c (t, from ↦ node (left - 1) t from);
+      10, b ↦ (Looking bounds (Blurred radius) inside, e)
+          where (bounds, c) = rect s b,
+                (radius, d) = real s c,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from);
+      11, b ↦ (Looking bounds (Recoloured matrix) inside, e)
+          where (bounds, c) = rect s b,
+                (matrix, d) = recolouring s c,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from);
+      12, b ↦ (Looking bounds (Changed (Effect 0 invert) values (alone = 1)) inside, g)
+          where (bounds, c) = rect s b,
+                (_, d)      = word s c,
+                (alone, e)  = word s d,
+                (values, f) = listed s e real,
+                (inside, g) = listed s f (t, from ↦ node (left - 1) t from);
+      _, b  ↦ (Turned (Placing slope x y) inside, e)
+          where (slope, c)  = linear s b,
+                ((x, y), d) = two s c,
+                (inside, e) = listed s d (t, from ↦ node (left - 1) t from))
+
+tile : Source × ℤ → Tile × ℤ ✗ OutsideBytes
+  s, at ↦ (Tile source bounds texels, d)
+      where (source, b) = name s at,
+            (bounds, c) = rect s b,
+            (texels, d) = rect s c
+
+coverage : Source × ℤ → Coverage × ℤ ✗ OutsideBytes
+  s, at ↦ (kind ▷ (0 ↦ Subpixel; 1 ↦ Lettering; _ ↦ Exact), next)   where (kind, next) = word s at
 
 word : Source × ℤ → Count × ℤ ✗ OutsideBytes
   s, at ↦ (residue (load32 s at), at + 4)
@@ -121,11 +195,11 @@ draw : Source × ℤ × Target → Draw × ℤ ✗ OutsideBytes
       1, b  ↦ (Solids found, c) where (found, c) = listed s b solid;
       2, b  ↦ (Boxes found, c) where (found, c) = listed s b box;
       3, b  ↦ (Shadows found, c) where (found, c) = listed s b shadow;
-      4, b  ↦ (Glyphs atlas (coverage ▷ (2 ↦ Exact; _ ↦ Lettering)) ink found, f)
-          where (atlas, c)    = name s b,
-                (coverage, d) = word s c,
-                (ink, e)      = inked s d,
-                (found, f)    = listed s e glyph;
+      4, b  ↦ (Glyphs atlas how ink found, f)
+          where (atlas, c) = name s b,
+                (how, d)   = coverage s c,
+                (ink, e)   = inked s d,
+                (found, f) = listed s e glyph;
       5, b  ↦ (Pictures found, c) where (found, c) = listed s b picture;
       6, b  ↦ (Curves store ink found, e)
           where (store, c) = name s b,

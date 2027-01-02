@@ -4,7 +4,7 @@ gives Name, Target ⊎, Kind ⊎, Shape ⊎, Change ⊎, Fill ⊎, Stop ⊎, Box
 
 use geometry (Rect, Linear)
 use colour (Colour)
-use effect (Effect)
+use effect (Effect, Pattern)
 
 Name     = 0‥0xfffff
 Target   = Surface ⊎ Passing Name ⊎ Kept Name
@@ -35,7 +35,7 @@ Shadow   = Shadow {
     clip : Maybe Rect,
     opacity : F64,
     cast : Cast}
-Coverage = Lettering ⊎ Exact
+Coverage = Subpixel ⊎ Lettering ⊎ Exact
 Ink      = Plain
          ⊎ Blended {
                origin : (F64 × F64),
@@ -78,6 +78,7 @@ Draw     = Boxes (List Box)
          ⊎ Blur Way Target Rect F64
          ⊎ Recolour Target Matrix
          ⊎ Custom Target Effect (List F64)
+         ⊎ Generate Pattern (List F64)
          ⊎ Copy Target ℤ ℤ ℤ ℤ ℤ ℤ
 Pass     = Pass {target : Target, clear : Maybe Colour, draw : Draw}
 Tone     = Tone {ratios : F32^4, contrast : F32}

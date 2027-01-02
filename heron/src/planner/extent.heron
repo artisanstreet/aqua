@@ -1,0 +1,141 @@
+gives units, backdrops, spills, apart_enough, has_lettering, blurs
+
+use geometry
+use plan
+use scene
+use planner/batches (shadow_area, curve_area)
+use std/data/list (any, flat_map, sorted_by, is_empty)
+use std/number/float (maximum, minimum)
+
+most_apart = 512
+
+half_covered = 0.5
+
+slack = 0.01
+
+leaf_area : Node → Maybe Rect
+  Panel box             ↦ Some (covered box.linear box.bounds)
+  Shade shadow          ↦ Some (shadow_area shadow)
+  Words _ _ _ glyphs    ↦ union_of (map glyphs (g ↦ g.bounds))
+  Strokes _ _ curves    ↦ union_of (map curves curve_area)
+  Image picture         ↦ Some (covered picture.linear picture.bounds)
+  Frosted bounds _ _ _  ↦ Some bounds
+  Generated bounds _ _  ↦ Some bounds
+  Turned placing nodes  ↦ union_of (units nodes None) ▷ (
+      Some found ↦ whole_pixels found ▷ (
+          Some region ↦ Some (placed_rect placing region);
+          None        ↦ None);
+      None       ↦ None)
+  _                     ↦ None
+
+union_of : List Rect → Maybe Rect
+  []            ↦ None
+  first ∷ rest  ↦ Some (fold rest first union)
+
+units : List Node × Maybe Rect → List Rect
+  nodes, clip ↦ flat_map nodes (node ↦ units_of node clip)
+
+units_of : Node × Maybe Rect → List Rect
+  Clipped rect nodes, clip      ↦ both rect clip ▷ (Some next ↦ units nodes (Some next); None ↦ [])
+  Rounded rect _ nodes, clip    ↦ bounded rect nodes clip
+  Masked rect _ nodes, clip     ↦ bounded rect nodes clip
+  Faded _ nodes, clip           ↦ listed (union_of (units nodes clip))
+  Looking bounds _ nodes, clip  ↦ is_empty (units nodes clip) ▷ (
+      True  ↦ [];
+      False ↦ listed (both bounds clip))
+  leaf, clip                    ↦ leaf_area leaf ▷ (Some rect ↦ listed (both rect clip); None ↦ [])
+
+bounded : Rect × List Node × Maybe Rect → List Rect
+  rect, nodes, clip ↦ both rect clip ▷ (
+      Some next ↦ listed (union_of (units nodes (Some next)));
+      None      ↦ [])
+
+listed : Maybe Rect → List Rect
+  Some rect  ↦ [rect]
+  None       ↦ []
+
+within_of : Node × Maybe Rect → Maybe (Maybe Rect × List Node)
+  Clipped rect nodes, clip    ↦ narrowed rect nodes clip
+  Rounded rect _ nodes, clip  ↦ narrowed rect nodes clip
+  Masked rect _ nodes, clip   ↦ narrowed rect nodes clip
+  Faded _ nodes, clip         ↦ Some (clip, nodes)
+  Looking _ _ nodes, clip     ↦ Some (clip, nodes)
+  _, _                        ↦ None
+
+narrowed : Rect × List Node × Maybe Rect → Maybe (Maybe Rect × List Node)
+  rect, nodes, clip ↦ both rect clip ▷ (Some next ↦ Some (Some next, nodes); None ↦ None)
+
+backdrops : List Node × Maybe Rect → List Rect
+  nodes, clip ↦ flat_map nodes (
+      Frosted bounds _ _ _ ↦ listed (both bounds clip);
+      node                 ↦ within_of node clip ▷ (
+          Some (next, inner) ↦ backdrops inner next;
+          None               ↦ []))
+
+has_lettering : List Node → Bool
+  nodes ↦ any nodes (
+      Words _ Subpixel _ _ ↦ True;
+      node                 ↦ within_of node None ▷ (
+          Some (_, inner) ↦ has_lettering inner;
+          None            ↦ False))
+
+blurs : List Node → List Rect
+  nodes ↦ flat_map nodes (node ↦
+      spatial node ⧺ (within_of node None ▷ (Some (_, inner) ↦ blurs inner; None ↦ [])))
+
+spatial : Node → List Rect
+  Looking bounds (Blurred _) _      ↦ [bounds]
+  Looking bounds (Changed _ _ _) _  ↦ [bounds]
+  Generated bounds _ _              ↦ [bounds]
+  _                                 ↦ []
+
+apart_enough : List Rect → Bool
+  rects ↦ #rects ≤ most_apart ∧ no_touch (sorted_by rects (a, b ↦ a.x < b.x))
+
+no_touch : List Rect → Bool
+  []            ↦ True
+  first ∷ rest  ↦ clear_of first rest ∧ no_touch rest
+
+clear_of : Rect × List Rect → Bool
+  _, []               ↦ True
+  first, next ∷ rest  ↦ next.x ≥ right first ∨ ¬ overlaps first next ∧ clear_of first rest
+
+spills : List Node × Maybe Rect × Rect × Radii → Bool
+  nodes, clip, rect, radii ↦ any nodes (node ↦ node_spills node clip rect radii)
+
+node_spills : Node × Maybe Rect × Rect × Radii → Bool
+  Rounded inner (Radii a b c d) nodes, clip, rect, radii  ↦
+      ¬ nests inner (minimum (minimum a b) (minimum c d)) rect radii
+          ∧ (both inner clip ▷ (Some next ↦ spills nodes (Some next) rect radii; None ↦ False))
+  Looking bounds _ _, clip, rect, radii                   ↦ crosses (both bounds clip) rect radii
+  node, clip, rect, radii                                 ↦ within_of node clip ▷ (
+      Some (next, inner) ↦ spills inner next rect radii;
+      None               ↦ ¬ leaf_nests node rect radii
+          ∧ (leaf_area node ▷ (Some area ↦ crosses (both area clip) rect radii; None ↦ False)))
+
+crosses : Maybe Rect × Rect × Radii → Bool
+  Some area, rect, radii  ↦ outside_curve area rect radii
+  None, _, _              ↦ False
+
+leaf_nests : Node × Rect × Radii → Bool
+  Panel box, rect, radii      ↦ is_upright box.linear ∧ nests box.bounds box.radius rect radii
+  Image picture, rect, radii  ↦
+      is_upright picture.linear ∧ nests picture.bounds picture.radius rect radii
+  _, _, _                     ↦ False
+
+nests : Rect × F64 × Rect × Radii → Bool
+  inner, radius, rect, radii ↦ inner.x ≥ rect.x - slack
+      ∧ inner.y ≥ rect.y - slack
+      ∧ right inner ≤ right rect + slack
+      ∧ bottom inner ≤ bottom rect + slack
+      ∧ minimum radius (minimum inner.width inner.height * 0.5) + slack ≥ largest_radius radii
+
+outside_curve : Rect × Rect × Radii → Bool
+  area, rect, Radii a b c d ↦ beyond (rect.x + a - area.x) (rect.y + a - area.y) a
+      ∨ beyond (right area - right rect + b) (rect.y + b - area.y) b
+      ∨ beyond (right area - right rect + c) (bottom area - bottom rect + c) c
+      ∨ beyond (rect.x + d - area.x) (bottom area - bottom rect + d) d
+
+beyond : F64 × F64 × F64 → Bool
+  across, down, radius ↦
+      across > 0.0 ∧ down > 0.0 ∧ root (across * across + down * down) > radius - half_covered

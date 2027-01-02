@@ -1,10 +1,11 @@
-gives Effect ⊎, setting
+gives Effect ⊎, Pattern ⊎, setting
 
 use shader (Shader)
 use shaders (Setting, One)
 use std/data/array (array_of)
 
-Effect = Effect {number : 0‥0xffff, shader : (Shader 𝟙 Setting One)}
+Effect  = Effect {number : 0‥0xffff, shader : (Shader 𝟙 Setting One)}
+Pattern = Pattern {number : 0‥0xffff, shader : (Shader 𝟙 Setting 𝟙)}
 
 setting : F32^2 × List F64 → Setting
   viewport, values ↦ Setting (rows_of values) viewport

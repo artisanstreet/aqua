@@ -1,0 +1,128 @@
+gives Depth ⊎, depth_for, grid_of, blurred_layer, reach_of
+
+use geometry
+use plan
+use planner/batches (Work, created, added)
+use std/number/elementary (log2)
+use std/number/float (maximum)
+use std/number/integer (smaller, larger)
+
+Depth = Single ℤ ⊎ Mixed ℤ F64
+Size  = Size {width : ℤ, height : ℤ}
+
+most_levels = 6
+
+mix_from = 0.75
+
+shared_from = 3
+
+shared_scale = 1.03
+
+depth_for : F64 × ℤ × ℤ → Depth
+  radius, width, height ↦ whole ≥ 1 ∧ lower < cap ∧ part > mix_from ▷ (
+      True  ↦ Mixed lower ((part - mix_from) / (1.0 - mix_from));
+      False ↦ Single lower)
+      where cap    = smaller most_levels (larger 1 (halvings (larger 2 (smaller width height)))),
+            octave = log2 (maximum radius 1.0),
+            whole  = whole_part (floor octave) ▷ (Some n ↦ n; None ↦ most_levels),
+            part   = octave - floor octave,
+            lower  = smaller (larger whole 1) cap
+
+halvings : ℤ → ℤ
+  n  ↦ 0   when n < 2
+  n  ↦ 1 + halvings (n / 2)
+
+grid_of : Depth → F64
+  Single levels  ↦ power_of_two levels
+  Mixed lower _  ↦ power_of_two (lower + 1)
+
+power_of_two : ℤ → F64
+  n  ↦ float (1 ≪ n)   when n ≥ 0
+  _  ↦ 1.0
+
+reach_of : F64 → F64
+  radius ↦ ceiling (3.0 * (maximum radius 1.0 * shared_scale + grid) + grid + 2.0)
+      where grid = grid_of (depth_for radius 1073741824 1073741824)
+
+blurred_layer : Work × Target × Rect × Rect × F64 × Depth → Work × Picture
+  work, source, region, placement, radius, depth ↦ (
+      made,
+      Picture {
+          source = output,
+          bounds = Rect (floor (maximum placement.x 0.0)) (floor (maximum placement.y 0.0))
+              from.width from.height,
+          texels = Rect 0.0 0.0 (float size.width) (float size.height),
+          radius = 0.0,
+          opacity = 1.0,
+          clip = None,
+          clip_radius = 0.0,
+          blending = Over,
+          linear = identity,
+          mask = None})
+      where from                 = source_region region,
+            first                = Size (count from.width) (count from.height),
+            (made, output, size) = depth ▷ (
+                Single levels      ↦ pyramid work source from first levels radius;
+                Mixed lower weight ↦ mixed (pyramid work source from first lower radius) source from
+                    first lower radius weight)
+
+count : F64 → ℤ
+  x ↦ whole_part x ▷ (Some n ↦ n; None ↦ 1)
+
+source_region : Rect → Rect
+  region ↦ between left top (maximum (ceiling (right region)) (left + 1.0))
+      (maximum (ceiling (bottom region)) (top + 1.0))
+      where left = floor (maximum region.x 0.0),
+            top  = floor (maximum region.y 0.0)
+
+half : Size → Size
+  Size width height ↦ Size (larger 1 ((width + 1) / 2)) (larger 1 ((height + 1) / 2))
+
+full : Size → Rect
+  Size width height ↦ Rect 0.0 0.0 (float width) (float height)
+
+pyramid : Work × Target × Rect × Size × ℤ × F64 → Work × Target × Size
+  work, source, region, size, levels, radius ↦ rising sunk chain offset shared size
+      where shared        = levels ≥ shared_from,
+            offset        =
+                radius / power_of_two levels * (shared ▷ (True ↦ shared_scale; False ↦ 1.0)),
+            (sunk, chain) = sinking work source region size levels offset []
+
+sinking : Work × Target × Rect × Size × ℤ × F64 × List (Target × Size) → Work × List (Target × Size)
+  shrinks _, _, _, _, left, _, _ ↦ left
+  work, _, _, _, left, _, chain                    ↦ (work, chain)   when left ≤ 0
+  work, source, region, size, left, offset, chain  ↦
+      sinking (added made output (Blur Down source region offset)) output (full next) next
+          (left - 1) offset ((output, next) ∷ chain)
+      where next           = half size,
+            (made, output) = created work next.width next.height
+
+rising : Work × List (Target × Size) × F64 × Bool × Size → Work × Target × Size
+  shrinks _, chain, _, _, _ ↦ #chain
+  work, [], _, _, size  ↦ (work, Surface, size)
+  work, [(only, size)], _, True, _                           ↦ (work, only, size)
+  work, [(last, from)], offset, False, size                  ↦
+      (added made output (Blur Up last (full from) offset), output, size)
+      where (made, output) = created work size.width size.height
+  work, (low, from) ∷ (up, to) ∷ rest, offset, shared, size  ↦
+      rising (added work up (Blur Up low (full from) offset)) ((up, to) ∷ rest) offset shared size
+
+mixed : (Work × Target × Size) × Target × Rect × Size × ℤ × F64 × F64 → Work × Target × Size
+  (work, near, near_size), source, region, size, lower, radius, weight ↦ (
+      added made output (Pictures [layer near near_size 1.0, layer far far_size weight]),
+      output,
+      to)
+      where (deeper, far, far_size) = pyramid work source region size (lower + 1) radius,
+            to                      = near_size = far_size ▷ (True ↦ near_size; False ↦ size),
+            (made, output)          = created deeper to.width to.height,
+            layer                   = ((from, from_size, opacity) ↦ Picture {
+                source = from,
+                bounds = full to,
+                texels = full from_size,
+                radius = 0.0,
+                opacity,
+                clip = None,
+                clip_radius = 0.0,
+                blending = Replace,
+                linear = identity,
+                mask = None})

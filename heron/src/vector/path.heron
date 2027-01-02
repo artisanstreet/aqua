@@ -1,19 +1,26 @@
-gives Command ⊎, Curve ⊎, Contour ⊎, contours, straight, plus, minus, times, middle
+gives Command ⊎, Curve ⊎, Contour ⊎, Fineness ⊎, contours, welded, straight, plus, minus, times,
+    middle
 
 use geometry (Point)
 use std/data/list (range, flat_map)
 use std/number/elementary (cube_root, cos, sin, pi, arctan2)
 use std/number/float (equal, maximum, magnitude)
 
-Command = Move Point
-        ⊎ Line Point
-        ⊎ Quad Point Point
-        ⊎ Cubic Point Point Point
-        ⊎ Arc {radii : Point, turn : F64, large : Bool, sweep : Bool, to : Point}
-        ⊎ Close
-Curve   = Curve {from : Point, bend : Point, until : Point, level : Bool}
-Contour = Contour {start : Point, curves : List Curve, closed : Bool}
-Trace   = Trace {start : Point, pen : Point, drawn : Bool, curves : List Curve, done : List Contour}
+Command  = Move Point
+         ⊎ Line Point
+         ⊎ Quad Point Point
+         ⊎ Cubic Point Point Point
+         ⊎ Arc {radii : Point, turn : F64, large : Bool, sweep : Bool, to : Point}
+         ⊎ Close
+Fineness = Fineness {tolerance : F64, pull : F64}
+Curve    = Curve {from : Point, bend : Point, until : Point, level : Bool}
+Contour  = Contour {start : Point, curves : List Curve, closed : Bool}
+Trace    = Trace {
+    start : Point,
+    pen : Point,
+    drawn : Bool,
+    curves : List Curve,
+    done : List Contour}
 
 plus : Point × Point → Point
   (a, b), (c, d) ↦ (a + c, b + d)
@@ -33,11 +40,11 @@ same : Point × Point → Bool
 straight : Point × Point → Curve
   from, until ↦ Curve from (middle from until) until True
 
-contours : List Command × F64 → List Contour
-  commands, tolerance ↦ reverse
+contours : List Command × Fineness → List Contour
+  commands, fineness ↦ reverse
       (ended
           (fold commands (Trace (0.0, 0.0) (0.0, 0.0) False [] []) (trace, command ↦
-              traced trace command tolerance))
+              traced trace command fineness))
           False).done
 
 ended : Trace × Bool → Trace
@@ -52,42 +59,47 @@ ended : Trace × Bool → Trace
                 True  ↦ straight t.pen t.start ∷ t.curves;
                 False ↦ t.curves)
 
-traced : Trace × Command × F64 → Trace
-  t, Move to, _                        ↦ (ended t False) {start = to, pen = to, drawn = True}
-  t, Close, _                          ↦ ended t True
-  t, Line to, _                        ↦ drawn t [straight t.pen to] to
-  t, Quad bend to, _                   ↦ drawn t [Curve t.pen bend to False] to
-  t, Cubic first second to, tolerance  ↦ drawn t (quadratics t.pen first second to tolerance) to
-  t, Arc radii turn large sweep to, tolerance  ↦
-      drawn t (arc t.pen radii turn large sweep to tolerance) to
+traced : Trace × Command × Fineness → Trace
+  t, Move to, _                       ↦ (ended t False) {start = to, pen = to, drawn = True}
+  t, Close, _                         ↦ ended t True
+  t, Line to, _                       ↦ drawn t [straight t.pen to] to
+  t, Quad bend to, _                  ↦ drawn t [Curve t.pen bend to False] to
+  t, Cubic first second to, fineness  ↦ drawn t (quadratics t.pen first second to fineness) to
+  t, Arc radii turn large sweep to, fineness  ↦
+      drawn t (arc t.pen radii turn large sweep to fineness) to
 
 drawn : Trace × List Curve × Point → Trace
   t, more, to ↦ t {
       start = t.drawn ▷ (True ↦ t.start; False ↦ t.pen),
       pen = to,
       drawn = True,
-      curves = reverse more ⧺ t.curves}
+      curves = fold (joined t.pen more to) t.curves (curves, c ↦ c ∷ curves)}
 
-quadratics : Point × Point × Point × Point × F64 → List Curve
-  a, b, c, d, tolerance ↦ map (range 0 (count - 1)) (n ↦
-      piece a b c d (float n / float count) (float (n + 1) / float count))
+joined : Point × List Curve × Point → List Curve
+  _, [], _            ↦ []
+  from, [c], to       ↦ [c {from, until = to}]
+  from, c ∷ rest, to  ↦ c {from} ∷ joined c.until rest to
+
+quadratics : Point × Point × Point × Point × Fineness → List Curve
+  a, b, c, d, fineness ↦ map (range 0 (count - 1)) (n ↦
+      piece a b c d (float n / float count) (float (n + 1) / float count) fineness.pull)
       where (x, y) = plus (minus d a) (times (minus b c) 3.0),
             error  = root (x * x + y * y) * root 3.0 / 36.0,
-            count  = whole_part (ceiling (cube_root (error / tolerance))) ▷ (
+            count  = whole_part (ceiling (cube_root (error / fineness.tolerance))) ▷ (
                 Some n ↦ n < 1 ▷ (
                     True  ↦ 1;
                     False ↦ n > 16 ▷ (True ↦ 16; False ↦ n));
                 None   ↦ 1)
 
-piece : Point × Point × Point × Point × F64 × F64 → Curve
-  a, b, c, d, from, until ↦ Curve start
-      (middle (plus start (times (slope from) third)) (minus end (times (slope until) third))) end
+piece : Point × Point × Point × Point × F64 × F64 × F64 → Curve
+  a, b, c, d, from, until, pull ↦ Curve start
+      (middle (plus start (times (slope from) reach)) (minus end (times (slope until) reach))) end
       False
       where at    = (t ↦ cubic_at a b c d t),
             slope = (t ↦ cubic_slope a b c d t),
             start = at from,
             end   = at until,
-            third = (until - from) / 3.0
+            reach = (until - from) * pull
 
 cubic_at : Point × Point × Point × Point × F64 → Point
   a, b, c, d, t ↦ plus (plus (times a (u * u * u)) (times b (3.0 * u * u * t)))
@@ -101,11 +113,11 @@ cubic_slope : Point × Point × Point × Point × F64 → Point
       3.0
       where u = 1.0 - t
 
-arc : Point × Point × F64 × Bool × Bool × Point × F64 → List Curve
-  from, (rx, ry), turn, large, sweep, to, tolerance  ↦ [straight from to]
+arc : Point × Point × F64 × Bool × Bool × Point × Fineness → List Curve
+  from, (rx, ry), turn, large, sweep, to, fineness  ↦ [straight from to]
       when equal rx 0.0 ∨ equal ry 0.0 ∨ same from to
-  from, (rx, ry), turn, large, sweep, to, tolerance  ↦ flat_map (range 0 (count - 1)) (n ↦
-      swept centre across down turn (begin + step * float n) step tolerance)
+  from, (rx, ry), turn, large, sweep, to, fineness  ↦ flat_map (range 0 (count - 1)) (n ↦
+      swept centre across down turn (begin + step * float n) step fineness)
       where (hx, hy) = times (minus from to) 0.5,
             x        = cos turn * hx + sin turn * hy,
             y        = cos turn * hy - sin turn * hx,
@@ -132,13 +144,25 @@ arc : Point × Point × F64 × Bool × Bool × Point × F64 → List Curve
                 None   ↦ 1),
             step     = span / float count
 
-swept : Point × F64 × F64 × F64 × F64 × F64 × F64 → List Curve
-  centre, across, down, turn, angle, step, tolerance ↦
+swept : Point × F64 × F64 × F64 × F64 × F64 × Fineness → List Curve
+  centre, across, down, turn, angle, step, fineness ↦
       quadratics (at angle) (plus (at angle) (times (along angle) k))
-          (minus (at end) (times (along end) k)) (at end) tolerance
+          (minus (at end) (times (along end) k)) (at end) fineness
       where end    = angle + step,
             half   = step / 4.0,
             k      = 4.0 / 3.0 * (sin half / cos half),
             placed = ((x, y) ↦ (cos turn * x - sin turn * y, sin turn * x + cos turn * y)),
             at     = (a ↦ plus centre (placed (across * cos a, down * sin a))),
             along  = (a ↦ placed (-(across * sin a), down * cos a))
+
+welded : List Curve → List Curve
+  []            ↦ []
+  first ∷ rest  ↦ along_weld first rest first.from
+
+along_weld : Curve × List Curve × Point → List Curve
+  c, [], start           ↦ c ∷ bridge c.until start
+  c, next ∷ rest, start  ↦ c ∷ bridge c.until next.from ⧺ along_weld next rest start
+
+bridge : Point × Point → List Curve
+  a, b  ↦ []   when same a b
+  a, b  ↦ [straight a b]

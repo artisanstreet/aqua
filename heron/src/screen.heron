@@ -1,5 +1,5 @@
 gives Touched ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings, arranged,
-    all_spots, all_shapes, painted, trail, everyone, x_of, byte_at, is_field
+    all_spots, all_figures, painted, trail, everyone, x_of, byte_at, is_field
 
 use colour (Colour)
 use device (in_device, snapped, stroke)
@@ -7,7 +7,7 @@ use edges as edges
 use editing as editings
 use editing (Editing)
 use edges (Stroke, Widths)
-use element (Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content)
+use element (Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content, Mark)
 use geometry (Rect, Radii, Point, right, bottom, rounded)
 use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
 use plan (Fill, Stop, Shadow, Cast)
@@ -17,7 +17,8 @@ use text/library as libraries
 use text/lettering (Atlas, Spot, spots, words)
 use text/paragraph (Span, Wording, Flowing, Placement, Laid, Ready, Shapes, prepared, flowed)
 use theme (faded)
-use vector/drawing (Drawing, Shape, shapes_of, traced)
+use marks (mark_figures, mark_nodes, scaled, filled, shade)
+use vector/drawing (Figure)
 use vector/store (Store)
 use std/data/list (flat_map, numbered, find_first)
 use std/data/map (Map, find, empty)
@@ -104,6 +105,7 @@ is_field : ∀ M. Content M → Bool
 worded : ∀ M. Content M × Type × Maybe Editing → Maybe Wording × List Colour
   Bare, _, _                  ↦ (None, [])
   Sketch _, _, _              ↦ (None, [])
+  Canvas _, _, _              ↦ (None, [])
   Phrase runs, type, _        ↦ (
       Some
           (Wording (map runs (r ↦ Span r.text (lettered type r.lettering).style))
@@ -183,10 +185,17 @@ ink_at : List Colour × ℤ → Colour
 all_spots : ∀ M. Drawn M → List Spot
   d ↦ d.spots ⧺ flat_map d.children all_spots
 
-all_shapes : ∀ M. Drawn M → List (Text × Drawing × Shape)
-  d ↦ (d.part.element.content ▷ (
-          Sketch drawing ↦ map (shapes_of drawing) (name, shape ↦ (name, drawing, shape));
-          _              ↦ [])) ⧺ flat_map d.children all_shapes
+all_figures : ∀ M. Drawn M × F64 → List Figure
+  d, scale ↦ flat_map (marks_of d scale) (mark ↦ mark_figures mark (d.bounds.x, d.bounds.y) scale)
+      ⧺ flat_map d.children (child ↦ all_figures child scale)
+
+marks_of : ∀ M. Drawn M × F64 → List Mark
+  d, scale ↦ d.part.element.content ▷ (
+      Sketch drawing ↦ [Drafted drawing (Rect 0.0 0.0 wide tall)];
+      Canvas marks   ↦ marks (wide, tall);
+      _              ↦ [])
+      where wide = d.bounds.width / scale,
+            tall = d.bounds.height / scale
 
 painted : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ look.opacity < 1.0 ▷ (True ↦ [Faded look.opacity all]; False ↦ all)
@@ -203,16 +212,6 @@ painted : ∀ M. Drawn M × Stock × F64 → List Node
                     Some (width, colour) ↦ ringed b radii (width * scale) colour;
                     None                 ↦ []))
 
-scaled : Radii × F64 → Radii
-  Radii a b c d, by ↦ Radii (a * by) (b * by) (c * by) (d * by)
-
-filled : Maybe Paint × Rect → Maybe Fill
-  None, _                                  ↦ None
-  Some (Solid colour), _                   ↦ Some (Even colour)
-  Some (Slope from until first second), b  ↦
-      Some (Gradient (inside from) (inside until) first second)
-      where inside = ((x, y) ↦ (b.x + x * b.width, b.y + y * b.height))
-
 stroked : Maybe Edge × F64 → Maybe Stroke
   None, _  ↦ None
   Some (Edge (Widths a b c d) colour dashed), scale  ↦
@@ -225,26 +224,13 @@ ringed : Rect × Radii × F64 × Colour → List Node
       (Radii (r + width) (s + width) (t + width) (u + width)) None
       (Some (Stroke (Widths width width width width) colour False))
 
-shade : Halo × Rect × Radii × F64 → List Node
-  s, b, radii, scale ↦ edges.cast b radii (Shadow {
-      bounds = b,
-      radius = 0.0,
-      offset = (x * scale, y * scale),
-      sigma = maximum s.blur 0.0 * scale * 0.5,
-      spread = s.spread * scale,
-      colour = s.colour,
-      clip = None,
-      opacity = 1.0,
-      cast = s.inside ▷ (True ↦ Inset; False ↦ Outside)})
-      where (x, y) = s.offset
-
 own : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ d.part.element.content ▷ (
-      Bare           ↦ [];
-      Phrase _       ↦ letters;
-      Sketch drawing ↦ traced drawing d.bounds stock.store;
-      Field _        ↦ [Clipped d.content
-          ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e; None ↦ [])) ⧺ letters)])
+      Phrase _ ↦ letters;
+      Field _  ↦ [Clipped d.content
+          ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e; None ↦ [])) ⧺ letters)];
+      _        ↦ flat_map (marks_of d scale) (mark ↦
+          mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store))
       where letters = words stock.atlas d.spots
 
 caret : ∀ M. Drawn M × Editing → List Node

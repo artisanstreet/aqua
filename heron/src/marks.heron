@@ -1,0 +1,174 @@
+gives mark_figures, mark_nodes, scaled, filled, shade
+
+use colour (Colour)
+use device (snapped)
+use edges as edges
+use element (Mark, Paint, Halo)
+use geometry (Rect, Radii, Point, Linear, right, bottom, between, rounded, whole_pixels)
+use geometry as geometry
+use plan (Fill, Stop, Shadow, Cast)
+use scene (Node)
+use vector/brush (Brush, Step, number_name, brush_name)
+use vector/drawing (Figure, Shape, Inking, figures_of, strokes_of)
+use vector/path (Command)
+use vector/store (Store)
+use vector/stroke (Pen, Cap, Join)
+use std/data/list (flat_map)
+use std/number/float (maximum, minimum, equal)
+
+Extent = Extent {left : F64, top : F64, far : F64, low : F64}
+
+mark_figures : Mark × Point × F64 → List Figure
+  Traced commands ink paint, at, scale  ↦ traced commands ink paint at scale ▷ (
+      Some figure ↦ [figure];
+      None        ↦ [])
+  Drafted drawing place, at, scale      ↦ figures_of drawing (on_device place at scale)
+  Plate _ _ _, _, _                     ↦ []
+  Glow _ _ _, _, _                      ↦ []
+  Within _ marks, at, scale             ↦ flat_map marks (mark ↦ mark_figures mark at scale)
+  Through _ marks, at, scale            ↦ flat_map marks (mark ↦ mark_figures mark at scale)
+
+mark_nodes : Mark × Point × F64 × Store → List Node
+  Drafted drawing place, at, scale, store    ↦ veiled drawing.opacity [Clipped b
+      (flat_map (figures_of drawing b) (figure ↦ strokes_of figure store))]
+      where b = on_device place at scale
+  Plate place radii paint, at, scale, store  ↦
+      edges.painted b (scaled radii scale) (filled (Some paint) b) None
+      where b = snapped (on_device place at scale) 1.0
+  Glow place radii halo, at, scale, store    ↦
+      shade halo (outward (on_device place at scale)) (scaled radii scale) scale
+  Within place marks, at, scale, store       ↦ [Clipped (outward (on_device place at scale))
+      (flat_map marks (mark ↦ mark_nodes mark at scale store))]
+  Through opacity marks, at, scale, store    ↦
+      veiled opacity (flat_map marks (mark ↦ mark_nodes mark at scale store))
+  mark, at, scale, store                     ↦
+      flat_map (mark_figures mark at scale) (figure ↦ strokes_of figure store)
+
+veiled : F64 × List Node → List Node
+  opacity, nodes  ↦ nodes   when opacity ≥ 1.0
+  opacity, nodes  ↦ []      when opacity ≤ 0.0
+  opacity, nodes  ↦ [Faded opacity nodes]
+
+on_device : Rect × Point × F64 → Rect
+  Rect left top width height, (x, y), scale ↦
+      Rect (x + left * scale) (y + top * scale) (width * scale) (height * scale)
+
+outward : Rect → Rect
+  rect ↦ whole_pixels rect ▷ (Some whole ↦ whole; None ↦ rect)
+
+traced : List Command × Inking × Paint × Point × F64 → Maybe Figure
+  commands, ink, paint, at, scale ↦ extent_of (map_points commands on_grid scale) ▷ (
+      None   ↦ None;
+      Some e ↦ Some (figure_of (map_points commands on_grid scale) heavy paint e))
+      where heavy   = ink ▷ (
+                Drawn pen ↦ Drawn (pen {width = maximum (rounded (pen.width * scale)) 1.0});
+                other     ↦ other),
+            on_grid = ((x, y) ↦ gridded heavy (across at + x * scale, down at + y * scale))
+
+across : Point → F64
+  (x, _) ↦ x
+
+down : Point → F64
+  (_, y) ↦ y
+
+gridded : Inking × Point → Point
+  Drawn pen, (x, y)  ↦ (on x, on y)
+      where half = (is_odd pen.width ▷ (True ↦ 0.5; False ↦ 0.0)),
+            on   = (v ↦ rounded (v - half) + half)
+  _, point           ↦ point
+
+is_odd : F64 → Bool
+  x ↦ ¬ equal (floor (x / 2.0) * 2.0) x
+
+figure_of : List Command × Inking × Paint × Extent → Figure
+  commands, ink, paint, e ↦ Figure {
+      name = "path " ⧺ number_name [width, height] ⧺ ink_name ink ⧺ " " ⧺ brush_name brush ⧺ " "
+          ⧺ number_name (flat_map moved numbers),
+      shape = Shape moved ink brush geometry.still,
+      unit,
+      precision = 1.0,
+      origin = (left, top),
+      linear = Linear unit 0.0 0.0 unit}
+      where thick  = ink ▷ (Drawn pen ↦ pen.width; Filled _ ↦ 0.0),
+            reach  =
+                fold commands 0.0 (most, command ↦ maximum most (bow command)) + thick * 0.75 + 1.0,
+            left   = floor (e.left - reach),
+            top    = floor (e.top - reach),
+            width  = maximum (ceiling (e.far + reach - left)) 1.0,
+            height = maximum (ceiling (e.low + reach - top)) 1.0,
+            unit   = maximum width height,
+            moved  = map_points commands ((x, y) ↦ (x - left, y - top)) 1.0,
+            brush  =
+                brushed paint (between (e.left - left) (e.top - top) (e.far - left) (e.low - top))
+
+ink_name : Inking → Text
+  Filled True   ↦ "o"
+  Filled False  ↦ "f"
+  Drawn pen     ↦ "s" ⧺ number_name [pen.width] ⧺ (pen.cap ▷ (Butt ↦ "b"; Dome ↦ "d"; Square ↦ "s"))
+      ⧺ (pen.join ▷ (Miter most ↦ "m" ⧺ number_name [most]; Round ↦ "r"; Bevel ↦ "b"))
+
+brushed : Paint × Rect → Brush
+  Solid colour, _                   ↦ Flat colour
+  Slope from until first second, b  ↦ Along (inside from) (inside until)
+      [Step first.at first.colour, Step second.at second.colour] geometry.still
+      where inside = ((x, y) ↦ (b.x + x * b.width, b.y + y * b.height))
+
+map_points : List Command × (Point → Point) × F64 → List Command
+  commands, to, scale ↦ map commands (command ↦ command ▷ (
+      Move a      ↦ Move (to a);
+      Line a      ↦ Line (to a);
+      Quad a b    ↦ Quad (to a) (to b);
+      Cubic a b c ↦ Cubic (to a) (to b) (to c);
+      Arc (x, y) turn large sweep a ↦ Arc (x * scale, y * scale) turn large sweep (to a);
+      Close       ↦ Close))
+
+points : Command → List Point
+  Move a         ↦ [a]
+  Line a         ↦ [a]
+  Quad a b       ↦ [a, b]
+  Cubic a b c    ↦ [a, b, c]
+  Arc _ _ _ _ a  ↦ [a]
+  Close          ↦ []
+
+numbers : Command → List F64
+  Move (a, b)                         ↦ [0.0, a, b]
+  Line (a, b)                         ↦ [1.0, a, b]
+  Quad (a, b) (c, d)                  ↦ [2.0, a, b, c, d]
+  Cubic (a, b) (c, d) (e, f)          ↦ [3.0, a, b, c, d, e, f]
+  Arc (a, b) turn large sweep (c, d)  ↦ [4.0, a, b, turn, flag large, flag sweep, c, d]
+      where flag = (on ↦ on ▷ (True ↦ 1.0; False ↦ 0.0))
+  Close                               ↦ [5.0]
+
+bow : Command → F64
+  Arc (x, y) _ _ _ _  ↦ maximum x y
+  _                   ↦ 0.0
+
+extent_of : List Command → Maybe Extent
+  commands ↦ flat_map commands points ▷ (
+      []            ↦ None;
+      (x, y) ∷ rest ↦ Some
+          (fold rest (Extent x y x y) (e, (a, b) ↦
+              Extent (minimum e.left a) (minimum e.top b) (maximum e.far a) (maximum e.low b))))
+
+scaled : Radii × F64 → Radii
+  Radii a b c d, by ↦ Radii (a * by) (b * by) (c * by) (d * by)
+
+filled : Maybe Paint × Rect → Maybe Fill
+  None, _                                  ↦ None
+  Some (Solid colour), _                   ↦ Some (Even colour)
+  Some (Slope from until first second), b  ↦
+      Some (Gradient (inside from) (inside until) first second)
+      where inside = ((x, y) ↦ (b.x + x * b.width, b.y + y * b.height))
+
+shade : Halo × Rect × Radii × F64 → List Node
+  s, b, radii, scale ↦ edges.cast b radii (Shadow {
+      bounds = b,
+      radius = 0.0,
+      offset = (x * scale, y * scale),
+      sigma = maximum s.blur 0.0 * scale * 0.5,
+      spread = s.spread * scale,
+      colour = s.colour,
+      clip = None,
+      opacity = 1.0,
+      cast = s.inside ▷ (True ↦ Inset; False ↦ Outside)})
+      where (x, y) = s.offset

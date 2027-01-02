@@ -1,0 +1,70 @@
+gives Shade ⊎, shade_in
+
+use colour (Colour)
+use vector/svg/letters (numbers_in)
+use std/data/map (Map, find, map_from)
+use std/data/list (range)
+use std/encoding/hex (from_hex)
+use std/text/text (
+    trim, starts_with, without_start, lower, split_once, replace, characters, from_characters)
+
+Shade = Missing ⊎ Solid Colour ⊎ Linked Text ⊎ Unknown
+
+names : Map Text ℤ = map_from [
+    ("black", 0x000000), ("white", 0xffffff), ("red", 0xff0000), ("green", 0x008000),
+    ("blue", 0x0000ff), ("yellow", 0xffff00), ("orange", 0xffa500), ("purple", 0x800080),
+    ("gray", 0x808080), ("grey", 0x808080), ("silver", 0xc0c0c0), ("pink", 0xffc0cb),
+    ("brown", 0xa52a2a), ("navy", 0x000080), ("teal", 0x008080), ("cyan", 0x00ffff),
+    ("magenta", 0xff00ff), ("lime", 0x00ff00), ("maroon", 0x800000), ("olive", 0x808000),
+    ("gold", 0xffd700)]
+
+shade_in : Text → Shade
+  text ↦ lower (trim text) ▷ (
+      "none"         ↦ Missing;
+      "transparent"  ↦ Missing;
+      "currentcolor" ↦ Solid (Srgba 0.0 0.0 0.0 1.0);
+      word           ↦ without_start word "#" ▷ (
+          Some digits_found ↦ hexed digits_found;
+          None              ↦ starts_with word "url(" ▷ (
+              True  ↦ linked (trim text);
+              False ↦ starts_with word "rgb" ▷ (True ↦ mixed word; False ↦ known word))))
+
+linked : Text → Shade
+  text ↦ split_once text "#" ▷ (
+      Some (_, rest) ↦ split_once rest ")" ▷ (
+          Some (id, _) ↦ Linked (trim (replace (replace id "\"" "") "'" ""));
+          None         ↦ Unknown);
+      None           ↦ Unknown)
+
+known : Text → Shade
+  word ↦ find names word ▷ (
+      Some n ↦ Solid (Srgba (part (n / 65536)) (part (n / 256 mod 256)) (part (n mod 256)) 1.0);
+      None   ↦ Unknown)
+
+part : ℤ → F64
+  n ↦ float n / 255.0
+
+hexed : Text → Shade
+  text ↦ digits (#(bytes text) < 5 ▷ (
+          True  ↦ doubled (map (characters text) (c ↦ from_characters [c]));
+          False ↦ text))
+      ▷ (
+          [r, g, b]    ↦ Solid (Srgba (part r) (part g) (part b) 1.0);
+          [r, g, b, a] ↦ Solid (Srgba (part r) (part g) (part b) (part a));
+          _            ↦ Unknown)
+
+doubled : List Text → Text
+  letters ↦ join (map letters (letter ↦ letter ⧺ letter)) ""
+
+digits : Text → List ℤ
+  text ↦
+      from_hex text ▷ (✗ _ ↦ bytes "") ▷ (found ↦ map (range 0 (#found - 1)) (n ↦ item_at found n))
+
+mixed : Text → Shade
+  word ↦ split_once word "(" ▷ (
+      Some (_, rest) ↦ numbers_in (replace (replace rest ")" "") "%" "") ▷ (
+          [r, g, b]    ↦ Solid (Srgba (r / full) (g / full) (b / full) 1.0);
+          [r, g, b, a] ↦ Solid (Srgba (r / full) (g / full) (b / full) a);
+          _            ↦ Unknown)
+          where full = split_once rest "%" ▷ (Some _ ↦ 100.0; None ↦ 255.0);
+      None           ↦ Unknown)

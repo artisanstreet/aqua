@@ -8,6 +8,8 @@ use colour (Colour)
 use layout (Length, Sides, Align, Frame, frame, even)
 use flex (Pack)
 use geometry (Radii, Rect)
+use geometry as geometry
+use vector/brush (Brush)
 use vector/drawing (Drawing, Shape, Inking)
 use vector/path (Command)
 use vector/stroke (Pen, Cap, Join)
@@ -91,9 +93,9 @@ indicator : ∀ M. Theme × Bool → Element M
 checkmark : ∀ M. Colour → Element M
   colour ↦ (box (frame {width = Pixels 12.0, height = Pixels 12.0}) []) {
       content = Sketch
-          (Drawing "checkmark" (Rect 0.0 0.0 12.0 12.0) False 1.0 [Shape
+          (Drawing "checkmark" (Rect 0.0 0.0 12.0 12.0) False 1.0 1.0 [Shape
               [Move (2.0, 6.5), Line (4.8, 9.2), Line (10.0, 3.0)] (Drawn (Pen 2.0 Dome Round))
-              colour])}
+              (Flat colour) geometry.still])}
 
 text_field : ∀ M. Theme × Text × Text × (Text → M) × Maybe M → Element M
   theme, value, hint, edited, sent ↦ (box

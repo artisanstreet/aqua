@@ -1,54 +1,81 @@
-gives Drawing ⊎, Shape ⊎, Inking ⊎, shapes_of, outline, traced
+gives Drawing ⊎, Shape ⊎, Inking ⊎, Figure ⊎, figures_of, outline, strokes_of, tinted
 
 use colour (Colour)
-use geometry (Rect, Linear)
+use geometry (Rect, Linear, Placing, Point, placed)
 use plan as plan
 use plan (Ink)
 use scene (Node)
-use vector/path (Command, Curve, contours, times)
-use vector/store (Store, Outline, kept)
+use vector/brush (Brush, brush_lanes, brush_name, tinted_brush)
+use vector/path (Command, Curve, Fineness, contours, times, welded)
+use vector/store (Store, kept)
 use vector/stroke (Pen, stroked)
-use std/data/list (flat_map, flatten, numbered)
+use std/data/list (flat_map, numbered)
 use std/number/float (maximum, minimum)
 
 Inking  = Filled Bool ⊎ Drawn Pen
-Shape   = Shape {commands : List Command, ink : Inking, colour : Colour}
-Drawing = Drawing {name : Text, view : Rect, contained : Bool, precision : F64, shapes : List Shape}
+Shape   = Shape {commands : List Command, ink : Inking, brush : Brush, placing : Placing}
+Drawing = Drawing {
+    name : Text,
+    view : Rect,
+    contained : Bool,
+    precision : F64,
+    opacity : F64,
+    shapes : List Shape}
+Figure  = Figure {
+    name : Text,
+    shape : Shape,
+    unit : F64,
+    precision : F64,
+    origin : Point,
+    linear : Linear}
 
-shapes_of : Drawing → List (Text × Shape)
-  drawing ↦ map (numbered drawing.shapes) (n, shape ↦ (drawing.name ⧺ "#" ⧺ decimal n, shape))
-
-unit : Drawing → F64
-  drawing ↦ maximum drawing.view.width drawing.view.height
-
-shrunk : List Curve × F64 → List Curve
-  curves, by ↦ map curves (c ↦ shrink c by)
-
-shrink : Curve × F64 → Curve
-  c, by ↦ Curve (times c.from by) (times c.bend by) (times c.until by) c.level
-
-outline : Drawing × Shape → List Curve × Bool
-  drawing, shape ↦ shape.ink ▷ (
-      Filled even_odd ↦ (shrunk (flat_map all (c ↦ c.curves)) by, even_odd);
-      Drawn pen       ↦ (shrunk (flatten (stroked all pen (0.25 / drawing.precision))) by, False))
-      where by  = 1.0 / unit drawing,
-            all = contours shape.commands (unit drawing / 8192.0)
-
-traced : Drawing × Rect × Store → List Node
-  drawing, b, store ↦ flat_map (shapes_of drawing) (name, shape ↦ kept store name ▷ (
-      Some found ↦ [Clipped b [Strokes store.name Plain [plan.Curve {
-          origin,
-          linear = Linear (across * unit drawing) 0.0 0.0 (down * unit drawing),
-          glyph = found.index mod 4294967296,
-          bounds = found.bounds,
-          colour = shape.colour,
-          clip = None,
-          opacity = 1.0}]]];
-      None       ↦ []))
-      where wide   = b.width / drawing.view.width,
-            tall   = b.height / drawing.view.height,
+figures_of : Drawing × Rect → List Figure
+  drawing, b ↦ map (numbered drawing.shapes) (n, shape ↦ Figure {
+      name = drawing.name ⧺ "#" ⧺ decimal n ⧺ " " ⧺ brush_name shape.brush,
+      shape,
+      unit,
+      precision = drawing.precision,
+      origin,
+      linear = Linear (across * unit) 0.0 0.0 (down * unit)})
+      where view   = drawing.view,
+            unit   = maximum view.width view.height,
+            wide   = b.width / view.width,
+            tall   = b.height / view.height,
             across = drawing.contained ▷ (True ↦ minimum wide tall; False ↦ wide),
             down   = drawing.contained ▷ (True ↦ minimum wide tall; False ↦ tall),
             origin = (
-                b.x + (b.width - drawing.view.width * across) * 0.5 - drawing.view.x * across,
-                b.y + (b.height - drawing.view.height * down) * 0.5 - drawing.view.y * down)
+                b.x + (b.width - view.width * across) * 0.5 - view.x * across,
+                b.y + (b.height - view.height * down) * 0.5 - view.y * down)
+
+shrink : Curve × Placing × F64 → Curve
+  c, placing, by ↦ Curve (at c.from) (at c.bend) (at c.until) c.level
+      where at = (point ↦ times (placed placing point) by)
+
+outline : Figure → List Curve × Bool × List (F64 × F64 × F64 × F64)
+  figure ↦ shape.ink ▷ (
+      Filled even_odd ↦ (shrunk (flat_map all (c ↦ c.curves)), even_odd, lanes);
+      Drawn pen       ↦
+          (shrunk (flat_map (stroked all pen (0.25 / figure.precision)) welded), False, lanes))
+      where shape  = figure.shape,
+            lanes  = brush_lanes shape.brush figure.unit,
+            shrunk = (curves ↦ map curves (c ↦ shrink c shape.placing (1.0 / figure.unit))),
+            all    = contours shape.commands (Fineness (figure.unit / 8192.0) (shape.ink ▷ (
+                Filled _ ↦ 1.0 / 3.0;
+                Drawn _  ↦ 0.5)))
+
+strokes_of : Figure × Store → List Node
+  figure, store ↦ kept store figure.name ▷ (
+      Some found ↦ [Strokes store.name Plain [plan.Curve {
+          origin = figure.origin,
+          linear = figure.linear,
+          glyph = found.index mod 4294967296,
+          bounds = found.bounds,
+          colour = figure.shape.brush ▷ (Flat colour ↦ colour; _ ↦ Srgba 1.0 1.0 1.0 1.0),
+          clip = None,
+          opacity = 1.0}]];
+      None       ↦ [])
+
+tinted : Drawing × Colour → Drawing
+  drawing, colour ↦ drawing {
+      opacity = drawing.opacity * (colour ▷ (Oklch _ _ _ alpha ↦ alpha; Srgba _ _ _ alpha ↦ alpha)),
+      shapes = map drawing.shapes (shape ↦ shape {brush = tinted_brush shape.brush colour})}

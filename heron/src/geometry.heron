@@ -1,6 +1,7 @@
 gives Point, Rect ⊎, Linear ⊎, Placing ⊎, Radii ⊎, identity, is_upright, everywhere, lanes,
     linear_lanes, right, bottom, centre, between, overlap, both, union, overlaps, moved, covered,
-    applied, inverse, placed, placed_rect, whole_pixels, rounded, largest_radius, is_even, fitted
+    applied, inverse, placed, placed_rect, whole_pixels, rounded, followed, undone, still,
+    largest_radius, is_even, fitted
 
 use std/number/float (maximum, minimum, magnitude, is_finite)
 use std/number/float as floats
@@ -12,6 +13,8 @@ Placing = Placing {linear : Linear, x : F64, y : F64}
 Radii   = Radii {top_left : F64, top_right : F64, bottom_right : F64, bottom_left : F64}
 
 identity = Linear 1.0 0.0 0.0 1.0
+
+still = Placing identity 0.0 0.0
 
 everywhere = Rect (-100000.0) (-100000.0) 200000.0 200000.0
 
@@ -107,3 +110,14 @@ share : F64 × F64 → F64
 rounded : F64 → F64
   x  ↦ -(floor (0.5 - x))   when x < 0.0
   x  ↦ floor (x + 0.5)
+
+followed : Placing × Placing → Placing
+  first, second ↦ Placing (Linear a b c d) x y
+      where (a, b) = applied second.linear (first.linear.xx, first.linear.yx),
+            (c, d) = applied second.linear (first.linear.xy, first.linear.yy),
+            (x, y) = placed second (first.x, first.y)
+
+undone : Placing → Maybe Placing
+  p ↦ inverse p.linear ▷ (
+      Some back ↦ applied back (p.x, p.y) ▷ ((x, y) ↦ Some (Placing back (-x) (-y)));
+      None      ↦ None)

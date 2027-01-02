@@ -1,0 +1,61 @@
+gives Brush ⊎, Step ⊎, brush_lanes, brush_name, number_name, tinted_brush
+
+use colour (Colour, encoded)
+use geometry (Point, Placing)
+use std/data/list (flat_map)
+
+Step  = Step {at : F64, colour : Colour}
+Brush = Flat Colour
+      ⊎ Along {from : Point, until : Point, steps : List Step, placing : Placing}
+      ⊎ Radiant {centre : Point, focus : Point, radius : F64, steps : List Step, placing : Placing}
+Lane  = (F64 × F64 × F64 × F64)
+
+brush_lanes : Brush × F64 → List Lane
+  Flat _, _  ↦ []
+  Along (a, b) (c, d) steps placing, unit           ↦ lanes 2.0 steps placing unit (a, b, c, d) 0.0
+  Radiant (a, b) (c, d) radius steps placing, unit  ↦
+      lanes 3.0 steps placing unit (a, b, c, d) radius
+
+lanes : F64 × List Step × Placing × F64 × Lane × F64 → List Lane
+  kind, steps, Placing linear x y, unit, axis, radius ↦
+      [
+              (kind, float (#steps), 0.0, 0.0),
+              (linear.xx * unit, linear.yx * unit, linear.xy * unit, linear.yy * unit),
+              (x, y, 0.0, 0.0),
+              axis,
+              (radius, 0.0, 0.0, 0.0)]
+          ⧺ flat_map steps (step ↦ [(step.at, 0.0, 0.0, 0.0), encoded step.colour])
+
+tinted_brush : Brush × Colour → Brush
+  Flat shade, tint                                 ↦ Flat (shaded tint (opacity_of shade))
+  Along from until steps placing, tint             ↦
+      Along from until (shaded_steps steps tint) placing
+  Radiant centre focus radius steps placing, tint  ↦
+      Radiant centre focus radius (shaded_steps steps tint) placing
+
+shaded_steps : List Step × Colour → List Step
+  steps, tint ↦ map steps (step ↦ step {colour = shaded tint (opacity_of step.colour)})
+
+opacity_of : Colour → F64
+  Oklch _ _ _ alpha  ↦ alpha
+  Srgba _ _ _ alpha  ↦ alpha
+
+shaded : Colour × F64 → Colour
+  Oklch a b c _, alpha  ↦ Oklch a b c alpha
+  Srgba a b c _, alpha  ↦ Srgba a b c alpha
+
+number_name : List F64 → Text
+  numbers ↦ join (map numbers (x ↦ decimal (residue (single_bits (single x))))) " "
+
+brush_name : Brush → Text
+  Flat _  ↦ ""
+  Along (a, b) (c, d) steps placing           ↦
+      number_name ([a, b, c, d] ⧺ steps_named steps ⧺ placing_named placing)
+  Radiant (a, b) (c, d) radius steps placing  ↦
+      number_name ([a, b, c, d, radius] ⧺ steps_named steps ⧺ placing_named placing)
+
+steps_named : List Step → List F64
+  steps ↦ flat_map steps (step ↦ encoded step.colour ▷ ((r, g, b, a) ↦ [step.at, r, g, b, a]))
+
+placing_named : Placing → List F64
+  Placing linear x y ↦ [linear.xx, linear.yx, linear.xy, linear.yy, x, y]

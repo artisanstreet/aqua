@@ -1,13 +1,14 @@
 gives Element ⊎, Tall ⊎, Lettering ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Touch ⊎, Run ⊎, Entry ⊎,
-    Content ⊎, Role ⊎, inherited, look, box, phrase, untouched
+    Content ⊎, Mark ⊎, Role ⊎, inherited, look, box, phrase, untouched
 
-use geometry (Radii)
+use geometry (Radii, Rect)
 use edges (Widths)
 use colour (Colour)
 use layout (Frame, frame)
 use plan (Stop)
 use text/paragraph (Placement)
-use vector/drawing (Drawing)
+use vector/drawing (Drawing, Inking)
+use vector/path (Command)
 
 Tall      = Times F64 ⊎ Points F64
 Lettering = Lettering {
@@ -35,7 +36,17 @@ Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool}
 Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
 Run       = Run {text : Text, lettering : Lettering}
 Entry M   = Entry {value : Text, hint : Text, edited : Text → M, sent : Maybe M}
-Content M = Bare ⊎ Phrase (List Run) ⊎ Field (Entry M) ⊎ Sketch Drawing
+Mark      = Traced {commands : List Command, ink : Inking, paint : Paint}
+          ⊎ Drafted Drawing Rect
+          ⊎ Plate Rect Radii Paint
+          ⊎ Glow Rect Radii Halo
+          ⊎ Within Rect (List Mark)
+          ⊎ Through F64 (List Mark)
+Content M = Bare
+          ⊎ Phrase (List Run)
+          ⊎ Field (Entry M)
+          ⊎ Sketch Drawing
+          ⊎ Canvas (F64 × F64 → List Mark)
 Element M = Element {
     key : Maybe Text,
     role : Role,

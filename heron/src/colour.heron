@@ -1,4 +1,4 @@
-gives Colour ⊎, clear, premultiplied, encoded, lab, lanes_of
+gives Colour ⊎, in_bytes, clear, premultiplied, encoded, lab, lanes_of
 
 use std/number/elementary (cube_root, pi, pow, sin, cos)
 use std/number/float (maximum, minimum)
@@ -62,3 +62,8 @@ lab_of : Triple → Triple
       where x = cube_root (0.4122214708 * red + 0.5363325363 * green + 0.0514459929 * blue),
             y = cube_root (0.2119034982 * red + 0.6806995451 * green + 0.1073969566 * blue),
             z = cube_root (0.0883024619 * red + 0.2817188376 * green + 0.6299787005 * blue)
+
+in_bytes : Colour → Colour
+  colour ↦ Srgba (byte red) (byte green) (byte blue) alpha
+      where (red, green, blue, alpha) = encoded colour,
+            byte                      = (x ↦ floor (limited x * 255.0 + 0.5) / 255.0)

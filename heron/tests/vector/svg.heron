@@ -1,0 +1,56 @@
+use colour (Colour)
+use vector/brush (Brush)
+use vector/path (Command)
+use vector/drawing (Shape)
+use vector/svg (Unreadable, drawing_of)
+use std/data/list (flat_map)
+
+shapes : Text → List Shape
+  text ↦ drawing_of ("<svg viewBox='0 0 24 24'>" ⧺ text ⧺ "</svg>") ▷ (
+      ✗ _     ↦ [];
+      drawing ↦ drawing.shapes)
+
+thousandths : F64 → ℤ
+  x ↦ whole_part (nearest (x * 1000.0)) ▷ (Some n ↦ n; None ↦ -1)
+
+told : Text → List (Text × List ℤ)
+  path ↦ flat_map (shapes ("<path d='" ⧺ path ⧺ "'/>")) (shape ↦ map shape.commands said)
+
+said : Command → Text × List ℤ
+  Move (a, b)                      ↦ ("move", map [a, b] thousandths)
+  Line (a, b)                      ↦ ("line", map [a, b] thousandths)
+  Quad (a, b) (c, d)               ↦ ("quad", map [a, b, c, d] thousandths)
+  Cubic (a, b) (c, d) (e, f)       ↦ ("cubic", map [a, b, c, d, e, f] thousandths)
+  Arc (a, b) _ large sweep (c, d)  ↦ (
+      "arc" ⧺ (large ▷ (True ↦ " large"; False ↦ ""))
+          ⧺ (sweep ▷ (True ↦ " right"; False ↦ " left")),
+      map [a, b, c, d] thousandths)
+  Close                            ↦ ("close", [])
+
+test told from "SVG 2, section 9.3"
+  "M1.5.25-3,1e-1"            ↦ [("move", [1500, 250]), ("line", [-3000, 100])]
+  "M1 2 3 4z"                 ↦ [("move", [1000, 2000]), ("line", [3000, 4000]), ("close", [])]
+  "m1 1h2v3zl1 0"             ↦ [
+      ("move", [1000, 1000]),
+      ("line", [3000, 1000]),
+      ("line", [3000, 4000]),
+      ("close", []),
+      ("line", [2000, 1000])]
+  "M0 0a2 2 0 012 2"          ↦ [("move", [0, 0]), ("arc right", [2000, 2000, 2000, 2000])]
+  "M0 0C0 1 1 2 2 2s2 1 2 2"  ↦ [
+      ("move", [0, 0]),
+      ("cubic", [0, 1000, 1000, 2000, 2000, 2000]),
+      ("cubic", [3000, 2000, 4000, 3000, 4000, 4000])]
+  "M0 0Q1 0 1 1t1 1"          ↦
+      [("move", [0, 0]), ("quad", [1000, 0, 1000, 1000]), ("quad", [1000, 2000, 2000, 2000])]
+
+shade : Text → List ℤ
+  fill ↦ flat_map (shapes ("<path fill='" ⧺ fill ⧺ "' d='M0 0H1'/>")) (shape ↦ shape.brush ▷ (
+      Flat (Srgba r g b a) ↦ map [r * 255.0, g * 255.0, b * 255.0, a] thousandths;
+      _                    ↦ []))
+
+test shade from "CSS Color 4, sections 5 and 6"
+  "#f00"                ↦ [255000, 0, 0, 1000]
+  "#3574F0"             ↦ [53000, 116000, 240000, 1000]
+  "rgb(0%, 50%, 100%)"  ↦ [0, 127500, 255000, 1000]
+  "none"                ↦ []

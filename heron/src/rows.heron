@@ -1,0 +1,103 @@
+gives box_row, solid_row, shadow_row, glyph_row, picture_row, curve_row, letters
+
+use geometry (Rect, Linear, everywhere, lanes, linear_lanes)
+use colour (Colour, clear, premultiplied, encoded, lab, lanes_of)
+use plan (Box, Fill, Stop, Solid, Shadow, Cast, Glyph, Picture, Mask, Curve, Ink, Tone)
+use shaders (BoxRow, SolidRow, ShadowRow, GlyphRow, PictureRow, CurveRow, Letters)
+
+clip_lanes : Maybe Rect → F32^4
+  Some clip  ↦ lanes clip
+  None       ↦ lanes everywhere
+
+faded : Colour × F64 → F32^4
+  colour, opacity ↦ lanes_of (red * opacity, green * opacity, blue * opacity, alpha * opacity)
+      where (red, green, blue, alpha) = premultiplied colour
+
+pair : F64 × F64 → F32^2
+  (x, y) ↦ [single x, single y]
+
+box_row : Box → BoxRow
+  box ↦ BoxRow {
+      bounds = lanes box.bounds,
+      clip = clip_lanes box.clip,
+      fill,
+      border = lanes_of (encoded (box.border > 0.0 ▷ (True ↦ box.edge; False ↦ clear))),
+      axis,
+      first,
+      second,
+      linear = linear_lanes box.linear,
+      stops,
+      radius = single box.radius,
+      border_width = single box.border,
+      opacity = single box.opacity,
+      has_gradient}
+      where nothing = lanes_of (0.0, 0.0, 0.0, 0.0),
+            (fill, axis, first, second, stops, has_gradient) = box.fill ▷ (
+                Even colour                     ↦ (
+                    lanes_of (premultiplied colour),
+                    nothing,
+                    nothing,
+                    nothing,
+                    pair (0.0, 0.0),
+                    0);
+                Gradient (a, b) (c, d) near far ↦ (
+                    nothing,
+                    lanes_of (a, b, c, d),
+                    lanes_of (lab near.colour),
+                    lanes_of (lab far.colour),
+                    pair (near.at, far.at),
+                    1))
+
+solid_row : Solid → SolidRow
+  Solid bounds fill ↦ SolidRow (lanes bounds) (lanes_of (premultiplied fill))
+
+shadow_row : Shadow → ShadowRow
+  shadow ↦ ShadowRow {
+      bounds = lanes shadow.bounds,
+      clip = clip_lanes shadow.clip,
+      color = lanes_of (premultiplied shadow.colour),
+      offset = pair shadow.offset,
+      radius = single shadow.radius,
+      sigma = single shadow.sigma,
+      spread = single shadow.spread,
+      opacity = single shadow.opacity,
+      cast = shadow.cast ▷ (Whole ↦ 0; Outside ↦ 1; Inset ↦ 2)}
+
+glyph_row : Glyph → GlyphRow
+  Glyph bounds texels colour clip opacity ↦
+      GlyphRow (lanes bounds) (lanes texels) (clip_lanes clip) (faded colour opacity)
+
+picture_row : Picture → PictureRow
+  picture ↦ PictureRow {
+      bounds = lanes picture.bounds,
+      texels = lanes picture.texels,
+      clip = clip_lanes picture.clip,
+      linear = linear_lanes picture.linear,
+      mask_place,
+      radius = single picture.radius,
+      clip_radius = single (picture.clip ▷ (Some _ ↦ picture.clip_radius; None ↦ 0.0)),
+      opacity = single picture.opacity,
+      masked}
+      where (mask_place, masked) = picture.mask ▷ (
+                Some (Mask _ (x, y) (across, down)) ↦ (lanes_of (x, y, across, down), 1);
+                None                                ↦ (lanes_of (0.0, 0.0, 0.0, 0.0), 0))
+
+curve_row : Curve → CurveRow
+  Curve origin linear glyph bounds colour clip opacity ↦
+      CurveRow (linear_lanes linear) (lanes_of bounds) (clip_lanes clip) (faded colour opacity)
+          (pair origin) glyph
+
+letters : F32^2 × Tone × Ink → Letters
+  viewport, Tone tone contrast, ink ↦ Letters viewport (pair origin) tone (lanes_of first)
+      (lanes_of second) (lanes_of axes) contrast kind
+      where nothing                             = (0.0, 0.0, 0.0, 0.0),
+            (origin, first, second, axes, kind) = ink ▷ (
+                Plain ↦ ((0.0, 0.0), nothing, nothing, nothing, 0);
+                Blended origin axes from to radial             ↦ (
+                    origin,
+                    from,
+                    to,
+                    axes,
+                    radial ▷ (True ↦ 2; False ↦ 1));
+                Shimmer (red, green, blue) left scale width at ↦
+                    ((left, 0.0), (red, green, blue, 0.0), nothing, (scale, width, at, 0.0), 3))

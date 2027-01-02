@@ -1,0 +1,40 @@
+use recorded (recorded)
+use difference (Worst, compared, line_of)
+use render (Known, Unknown, unused, opening, frame, surface)
+use gpu as metal
+use gpu (Metal, Gpu, Step, open, run, close)
+use std/data/list (numbered)
+use std/data/words (OutsideBytes)
+use std/text/text (lines)
+
+main : List Text → Task 𝟙 ✗ Text needs Metal, print, read, read_bytes, write_bytes
+  [folder] ⇒
+    names    ← (folder ⧺ "/names") @ read ▷ (✗ _ ✗ ("no names in " ⧺ folder))
+    gpu      ← open ()
+    (gpu, _) ← run gpu opening
+    gpu      ← each_case folder gpu unused (numbered (lines names))
+    ⇒ close gpu
+  _ ⇒ ✗ "expected a folder of recorded plans"
+
+each_case : Text × Gpu × Known × List (ℤ × Text) → Task Gpu ✗ Text
+    needs Metal, print, read_bytes, write_bytes
+  _, gpu, _, []                         ⇒ ⇒ answer gpu
+  folder, gpu, known, (n, name) ∷ rest  ⇒
+    place          = (folder ⧺ "/" ⧺ decimal n)
+    plan           ← (place ⧺ ".plan") @ read_bytes ▷ (✗ _ ✗ ("no plan for " ⧺ name))
+    expected       ← (place ⧺ ".pixels") @ read_bytes ▷ (✗ _ ✗ ("no pixels for " ⧺ name))
+    classes        ← (place ⧺ ".classes") @ read_bytes ▷ (✗ _ ✗ ("no classes for " ⧺ name))
+    (known, steps) = drawn name known plan
+    (gpu, seen)    ← run gpu steps
+    ← ((place ⧺ ".drawn"), seen) @ write_bytes ▷ (✗ _ ✗ ("no room for " ⧺ name))
+    ← line_of name (compared seen expected classes) @ print
+    ⇒ each_case folder gpu known rest
+
+drawn : Text × Known × Array Byte → Known × List Step ✗ Text
+  name, known, plan ↦ framed known plan ▷ (
+      next, steps    ↦ (next, steps ⧺ [metal.read surface]);
+      ✗ Unknown slot ✗ (name ⧺ " reads texture " ⧺ decimal slot ⧺ ", which is not there");
+      ✗ OutsideBytes ✗ (name ⧺ " does not fit its shaders"))
+
+framed : Known × Array Byte → Known × List Step ✗ Unknown ⊎ OutsideBytes
+  known, plan ↦ frame known changes found   where (changes, found) = recorded plan

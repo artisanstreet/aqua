@@ -1,0 +1,14 @@
+gives Rect ⊎, Linear ⊎, identity, everywhere, lanes, linear_lanes
+
+Rect   = Rect {x : F64, y : F64, width : F64, height : F64}
+Linear = Linear {xx : F64, yx : F64, xy : F64, yy : F64}
+
+identity = Linear 1.0 0.0 0.0 1.0
+
+everywhere = Rect (-100000.0) (-100000.0) 200000.0 200000.0
+
+lanes : Rect → F32^4
+  Rect x y width height ↦ [single x, single y, single width, single height]
+
+linear_lanes : Linear → F32^4
+  Linear xx yx xy yy ↦ [single xx, single yx, single xy, single yy]

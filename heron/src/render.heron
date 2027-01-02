@@ -1,0 +1,195 @@
+gives Known, Unknown ⊎, unused, opening, frame, surface
+
+use geometry (Rect, lanes)
+use colour (Colour, premultiplied)
+use plan
+use rows
+use effect (Effect, setting)
+use std/data/set (Set, has)
+use std/data/set as sets
+use shaders
+use shader (Shader, Geometry, Page)
+use gpu as metal
+use gpu (Step, Format, Area, library, texture, write, drop, begin, paint, copy)
+use std/data/map (Map, empty, find, put)
+use std/data/map as maps
+use std/data/list (flatten, try_map)
+use std/data/words (OutsideBytes)
+use std/number/integer (smaller, larger)
+
+Unknown  = Unknown ℤ
+Textures = (Map ℤ Shape)
+Known    = Known {textures : Textures, effects : Set ℤ}
+Scene    = Scene {
+    textures : Textures,
+    effects : Set ℤ,
+    drawn_on : Maybe ℤ,
+    steps : List (List Step)}
+
+unused = Known empty sets.empty
+
+surface = 0
+
+opening : List Step = [
+    library 0 box, library 1 solid, library 2 shadow, library 3 glyph, library 4 picture,
+    library 5 replacing, library 6 curve, library 7 layer, library 8 recolour, library 9 blur_down,
+    library 10 blur_up]
+
+slot_of : Target → 0‥0xffffffff
+  Surface    ↦ surface
+  Passing n  ↦ 2 * n + 1
+  Kept n     ↦ 2 * n + 2
+
+format_of : Kind → Format
+  Bytes    ↦ RGBA8
+  Swapped  ↦ BGRA8
+  Halves   ↦ RGBA16
+  Cover    ↦ R8
+  Singles  ↦ RGBA32
+
+shape_at : Textures × ℤ → Shape ✗ Unknown
+  textures, slot ↦ find textures slot ▷ (Some found ↦ found; None ✗ Unknown slot)
+
+frame : Known × List Change × Plan → Known × List Step ✗ Unknown ⊎ OutsideBytes
+  known, changes, plan ↦ (Known done.textures done.effects, flatten (reverse done.steps))
+      where start   = Scene known.textures known.effects None [],
+            changed = fold changes start applied,
+            ready   = fold plan.passing (made changed surface (Shape plan.width plan.height Bytes))
+                (scene, (n, shape) ↦ made scene (slot_of (Passing n)) shape),
+            cleared = onto ready surface (Some plan.clear),
+            done    = passed_all cleared plan.tone plan.passes
+
+then : Scene × List Step → Scene
+  scene, steps ↦ scene {steps = steps ∷ scene.steps}
+
+apart : Scene × List Step → Scene
+  scene, steps ↦ scene {steps = steps ∷ scene.steps, drawn_on = None}
+
+made : Scene × ℤ × Shape → Scene
+  scene, slot, shape  ↦ scene   when find scene.textures slot = Some shape
+  scene, slot, shape  ↦ apart (scene {textures = put scene.textures slot shape}) [texture slot
+      shape.width shape.height (format_of shape.kind)]
+
+applied : Scene × Change → Scene
+  scene, Make n shape                   ↦ apart (scene {textures = put scene.textures slot shape}) [texture
+      slot shape.width shape.height (format_of shape.kind)]
+      where slot = slot_of (Kept n)
+  scene, Fill n x y width height bytes  ↦
+      apart scene [write (slot_of (Kept n)) (Area x y width height) bytes]
+  scene, Release n                      ↦
+      apart (scene {textures = maps.drop scene.textures slot}) [drop slot]
+      where slot = slot_of (Kept n)
+
+onto : Scene × ℤ × Maybe Colour → Scene
+  scene, slot, None         ↦ scene   when scene.drawn_on = Some slot
+  scene, slot, None         ↦ (then scene [begin slot None]) {drawn_on = Some slot}
+  scene, slot, Some colour  ↦
+      (then scene [begin slot (Some (premultiplied colour))]) {drawn_on = Some slot}
+
+passed_all : Scene × Tone × List Pass → Scene ✗ Unknown ⊎ OutsideBytes
+  scene, _, []              ↦ scene
+  scene, tone, pass ∷ rest  ↦ passed_all (passed scene tone pass) tone rest
+
+taught : Scene × Effect → Scene
+  scene, Effect number _       ↦ scene   when has scene.effects number
+  scene, Effect number shader  ↦ (then scene [library (first_effect + number) shader]) {
+      effects = sets.put scene.effects number}
+
+first_effect = 16
+
+passed : Scene × Tone × Pass → Scene ✗ Unknown ⊎ OutsideBytes
+  scene, tone, Pass target clear (Copy source x y left top width height)  ↦
+      copied cleared source (slot_of target) x y left top width height
+      where cleared = clear ▷ (None ↦ scene; _ ↦ onto scene (slot_of target) clear)
+  scene, _, Pass target clear (Custom source effect values)               ↦
+      then (onto (taught scene effect) slot clear) [paint (first_effect + effect.number)
+          effect.shader metal.Replace (Area 0 0 shape.width shape.height) (Instances [()])
+          (setting (size_lanes shape) values) (One (page source))]
+      where slot  = slot_of target,
+            shape = shape_at scene.textures slot
+  scene, tone, Pass target clear draw  ↦
+      then (onto scene slot clear) (painted scene.textures tone shape draw)
+      where slot  = slot_of target,
+            shape = shape_at scene.textures slot
+
+size_lanes : Shape → F32^2
+  shape ↦ [single (float shape.width), single (float shape.height)]
+
+painted : Textures × Tone × Shape × Draw → List Step ✗ Unknown ⊎ OutsideBytes
+  textures, tone, shape, draw ↦ draw ▷ (
+      Boxes []                        ↦ [];
+      Boxes boxes                     ↦
+          [paint 0 box metal.Over area (Instances (map boxes box_row)) view ()];
+      Solids []                       ↦ [];
+      Solids solids                   ↦
+          [paint 1 solid metal.Over area (Instances (map solids solid_row)) view ()];
+      Shadows []                      ↦ [];
+      Shadows shadows                 ↦
+          [paint 2 shadow metal.Over area (Instances (map shadows shadow_row)) view ()];
+      Glyphs _ _ _ []                 ↦ [];
+      Glyphs atlas coverage ink found ↦ [paint 3 glyph metal.Over area
+          (Instances (map found glyph_row))
+          (letters size (coverage ▷ (Lettering ↦ tone; Exact ↦ exact)) ink)
+          (Atlas (page (Kept atlas)))];
+      Pictures pictures               ↦
+          flatten (try_map (runs pictures) (run ↦ pictured area view run));
+      Curves _ _ []                   ↦ [];
+      Curves store ink found          ↦ [paint 6 curve metal.Over area
+          (Instances (map found curve_row)) (letters size tone ink) (Store (page (Kept store)))];
+      Layer source opacity            ↦ [paint 7 layer metal.Over area whole
+          (Offset [single 0.0, single 0.0] (single opacity)) (One (page source))];
+      Recolour source matrix          ↦ [paint 8 recolour metal.Replace area whole
+          (Recolouring matrix.weights matrix.added) (One (page source))];
+      Blur Down source region reach   ↦ [paint 9 blur_down metal.Replace area whole
+          (blurring textures size source region reach) (One (page source))];
+      Blur Up source region reach     ↦ [paint 10 blur_up metal.Replace area whole
+          (blurring textures size source region reach) (One (page source))];
+      Custom _ _ _                    ↦ [];
+      Copy _ _ _ _ _ _ _              ↦ [])
+      where area  = Area 0 0 shape.width shape.height,
+            size  = size_lanes shape,
+            view  = View size,
+            whole = Instances [()]
+
+blurring : Textures × F32^2 × Target × Rect × F64 → Blurring ✗ Unknown
+  textures, size, source, region, reach ↦
+      Blurring (lanes region) size (size_lanes (shape_at textures (slot_of source))) (single reach)
+
+page : Target → Page
+  target ↦ Page 0 (slot_of target) 0
+
+runs : List Picture → List (List Picture)
+  pictures ↦ reverse (map (fold pictures [] joined) reverse)
+
+joined : List (List Picture) × Picture → List (List Picture)
+  (last ∷ run) ∷ rest, picture  ↦ (picture ∷ last ∷ run) ∷ rest   when alike last picture
+  runs, picture                 ↦ [picture] ∷ runs
+
+alike : Picture × Picture → Bool
+  a, b ↦ a.source = b.source ∧ a.blending = b.blending ∧ mask_of a = mask_of b
+
+mask_of : Picture → Target
+  picture ↦ picture.mask ▷ (Some mask ↦ mask.source; None ↦ picture.source)
+
+pictured : Area × View × List Picture → List Step ✗ OutsideBytes
+  _, _, []                    ↦ []
+  area, view, first ∷ others  ↦ first.blending ▷ (
+      Over    ↦ [paint 4 picture metal.Over area rows view pages];
+      Replace ↦ [paint 5 replacing metal.Weighted area rows view pages])
+      where rows  = Instances (map (first ∷ others) picture_row),
+            pages = Two (page first.source) (page (mask_of first))
+
+copied : Scene × Target × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ × ℤ → Scene ✗ Unknown ⊎ OutsideBytes
+  scene, source, slot, x, y, left, top, width, height ↦ drawable ▷ (
+      False ↦ scene;
+      True  ↦ apart scene [copy from (Area x y across down) slot left top] when a.kind = b.kind;
+      True  ↦ then (onto scene slot None) [paint 7 layer metal.Replace (Area left top across down)
+          (Instances [()])
+          (Offset [single (float (x - left)), single (float (y - top))] (single 1.0))
+          (One (page source))])
+      where from     = slot_of source,
+            a        = shape_at scene.textures from,
+            b        = shape_at scene.textures slot,
+            across   = smaller width (smaller (a.width - x) (b.width - left)),
+            down     = smaller height (smaller (a.height - y) (b.height - top)),
+            drawable = across > 0 ∧ down > 0

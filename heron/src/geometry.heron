@@ -1,6 +1,6 @@
 gives Point, Rect ⊎, Linear ⊎, Placing ⊎, Radii ⊎, identity, is_upright, everywhere, lanes,
     linear_lanes, right, bottom, centre, between, overlap, both, union, overlaps, moved, covered,
-    applied, inverse, placed, placed_rect, whole_pixels, largest_radius, is_even, fitted
+    applied, inverse, placed, placed_rect, whole_pixels, rounded, largest_radius, is_even, fitted
 
 use std/number/float (maximum, minimum, magnitude, is_finite)
 use std/number/float as floats
@@ -103,3 +103,7 @@ fitted : Radii × Rect → Radii
 share : F64 × F64 → F64
   room, wanted  ↦ room / wanted   when wanted > room ∧ wanted > 0.0
   _, _          ↦ 1.0
+
+rounded : F64 → F64
+  x  ↦ -(floor (0.5 - x))   when x < 0.0
+  x  ↦ floor (x + 0.5)

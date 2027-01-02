@@ -12,7 +12,7 @@ use std/text/text (characters, replace)
 use std/text/text as texts
 
 Placement = AtStart ⊎ AtEnd ⊎ AtCentre
-Flowing   = Single ⊎ Lines ⊎ Wrapped
+Flowing   = Single ⊎ Lines ⊎ Folded
 Span      = Span {text : Text, style : Style}
 Wording   = Wording {spans : List Span, flowing : Flowing, placement : Placement}
 Shapes    = (Map Text Shaped)
@@ -212,8 +212,8 @@ inked : List Glyph × Group × Piece × F64 × F64 × F64 × F64 × List Mark �
 flowed : Ready × Maybe F64 → Laid
   ready, limit ↦ stacked (flat_map ready.lines (line ↦ broken ready line room)) 0.0 0.0 []
       where room = ready.flowing ▷ (
-                Wrapped ↦ limit ▷ (Some n ↦ Some (maximum 1.0 n); None ↦ None);
-                _       ↦ None)
+                Folded ↦ limit ▷ (Some n ↦ Some (maximum 1.0 n); None ↦ None);
+                _      ↦ None)
 
 stacked : List Natural × F64 × F64 × List Row → Laid
   [], top, width, made           ↦

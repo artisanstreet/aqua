@@ -1,0 +1,151 @@
+gives Atlas, Spot ⊎, blank, is_full, emptied, spots, wanting, stocked, words
+
+use geometry (Rect, Point, rounded)
+use colour (Colour, encoded)
+use plan (Name, Change, Shape, Kind, Glyph, Coverage, Ink)
+use scene (Node)
+use pen (Mask, band_of)
+use text/library (fit_size, entry_name)
+use text/paragraph (Laid, Row, Mark)
+use text/paragraph as paragraph
+use text/typesetter (Cut)
+use std/data/list (flat_map)
+use std/data/map as map (Map, find, has, put)
+use std/number/float (equal)
+
+Slot  = Slot {page : ℤ, x : ℤ, y : ℤ, left : ℤ, top : ℤ, width : ℤ, height : ℤ}
+Shelf = Shelf {page : ℤ, top : ℤ, height : ℤ, used : ℤ}
+Atlas = Atlas {first : ℤ, slots : Map Text Slot, shelves : List Shelf, pages : ℤ, floor : ℤ}
+Spot  = Spot {cut : Cut, x : ℤ, y : ℤ, colour : Colour}
+
+side = 1024
+
+most_pages = 8
+
+blank : ℤ → Atlas
+  first ↦ Atlas first map.empty [] 0 side
+
+page_name : Atlas × ℤ → Name
+  atlas, page ↦ (atlas.first + page) mod 0x100000
+
+is_full : Atlas → Bool
+  atlas ↦ atlas.pages > most_pages
+
+emptied : Atlas → Atlas × List Change
+  atlas ↦ (blank atlas.first, map (pages_of atlas.pages []) (page ↦ Release (page_name atlas page)))
+
+pages_of : ℤ × List ℤ → List ℤ
+  n, made  ↦ pages_of (n - 1) ((n - 1) ∷ made)   when n > 0
+  _, made  ↦ made
+
+spots : Laid × Point × (paragraph.Mark → Colour) → List Spot
+  laid, (x, y), ink ↦
+      flat_map laid.rows (row ↦ flat_map row.marks (mark ↦ spot row mark x y (ink mark)))
+
+spot : Row × paragraph.Mark × F64 × F64 × Colour → List Spot
+  row, mark, x, y, colour  ↦ []   when mark.glyph < 0
+  row, mark, x, y, colour  ↦
+      [Spot (Cut mark.entry mark.glyph (fit_size mark.size) quarter band) across down colour]
+      where quarters              = whole_pixel ((x + mark.x + mark.shift) * 4.0),
+            quarter               = quarters mod 4,
+            across                = (quarters - quarter) / 4,
+            down                  = whole_pixel (y + (row.base - mark.y)),
+            (red, green, blue, _) = encoded colour,
+            band                  = band_of red green blue
+
+whole_pixel : F64 → ℤ
+  n ↦ whole_part (rounded n) ▷ (Some whole ↦ whole; None ↦ 0)
+
+cut_name : Cut → Text
+  cut ↦ join
+      [
+          entry_name cut.entry,
+          decimal cut.glyph,
+          decimal cut.size,
+          decimal cut.quarter,
+          decimal cut.band]
+      ":"
+
+wanting : Atlas × List Spot → List Cut
+  atlas, all ↦ unmet all atlas.slots map.empty
+
+unmet : List Spot × Map Text Slot × Map Text Cut → List Cut
+  [], _, found               ↦ map.values found
+  next ∷ rest, slots, found  ↦ has slots name ∨ has found name ▷ (
+      True  ↦ unmet rest slots found;
+      False ↦ unmet rest slots (put found name next.cut))
+      where name = cut_name next.cut
+
+stocked : Atlas × List (Cut × Mask) → Atlas × List Change
+  atlas, all ↦ (filled, reverse changes)
+      where (filled, changes) = fold all (atlas, []) ((so_far, made), (cut, mask) ↦
+                placed so_far made (cut_name cut) mask)
+
+placed : Atlas × List Change × Text × Mask → Atlas × List Change
+  atlas, made, name, Mask left top width height alpha ↦ width * height = 0 ▷ (
+      True  ↦ (atlas {slots = put atlas.slots name (Slot 0 0 0 left top 0 0)}, made);
+      False ↦ (
+          ready {
+              slots =
+                  put ready.slots name (Slot shelf.page shelf.used shelf.top left top width height),
+              shelves = shelf {used = shelf.used + width + 1} ∷ others},
+          Fill (page_name ready shelf.page) shelf.used shelf.top width height alpha ∷ changes))
+      where (ready, shelf, others, changes) = shelved atlas made width height
+
+shelved : Atlas × List Change × ℤ × ℤ → Atlas × Shelf × List Shelf × List Change
+  atlas, made, width, height ↦ fitting atlas.shelves width height [] ▷ (
+      Some (shelf, others) ↦ (atlas, shelf, others, made);
+      None                 ↦ opened atlas made height)
+
+fitting : List Shelf × ℤ × ℤ × List Shelf → Maybe (Shelf × List Shelf)
+  [], _, _, _                          ↦ None
+  shelf ∷ rest, width, height, passed  ↦ Some (shelf, reverse passed ⧺ rest)
+      when
+          shelf.used + width ≤ side ∧ height ≤ shelf.height ∧ shelf.height ≤ height + height / 4 + 4
+  shelf ∷ rest, width, height, passed  ↦ fitting rest width height (shelf ∷ passed)
+
+opened : Atlas × List Change × ℤ → Atlas × Shelf × List Shelf × List Change
+  atlas, made, height  ↦ (
+      atlas {floor = atlas.floor + height + 1},
+      Shelf (atlas.pages - 1) atlas.floor height 0,
+      atlas.shelves,
+      made)
+      when atlas.floor + height ≤ side
+  atlas, made, height  ↦ (
+      atlas {pages = atlas.pages + 1, floor = height + 1},
+      Shelf atlas.pages 0 height 0,
+      atlas.shelves,
+      Make (page_name atlas atlas.pages) (Shape side side Cover) ∷ made)
+
+words : Atlas × List Spot → List Node
+  atlas, all ↦ batched atlas all None []
+
+Batch = Batch {page : ℤ, glyphs : List Glyph}
+
+batched : Atlas × List Spot × Maybe Batch × List Node → List Node
+  atlas, [], open, made           ↦ reverse (closed atlas open made)
+  atlas, spot ∷ rest, open, made  ↦ find atlas.slots (cut_name spot.cut) ▷ (
+      None      ↦ batched atlas rest open made;
+      Some slot ↦ slot.width = 0 ▷ (
+          True  ↦ batched atlas rest open made;
+          False ↦ open ▷ (
+              Some (Batch page glyphs) ↦
+                  batched atlas rest (Some (Batch page (glyph spot slot ∷ glyphs))) made
+                  when page = slot.page;
+              _                        ↦ batched atlas rest
+                  (Some (Batch slot.page [glyph spot slot])) (closed atlas open made))))
+
+closed : Atlas × Maybe Batch × List Node → List Node
+  _, None, made                          ↦ made
+  atlas, Some (Batch page glyphs), made  ↦
+      Words (page_name atlas page) Lettering Plain (reverse glyphs) ∷ made
+
+glyph : Spot × Slot → Glyph
+  spot, slot ↦ Glyph {
+      bounds = Rect (float (spot.x + slot.left)) (float (spot.y - slot.top)) width height,
+      texels = Rect (float slot.x) (float slot.y) width height,
+      colour = spot.colour,
+      clip = None,
+      opacity = 1.0}
+      where width  = float slot.width,
+            height = float slot.height

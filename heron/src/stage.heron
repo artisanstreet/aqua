@@ -11,7 +11,10 @@ use picking (Picked, lit)
 use planner (planned)
 use render (Known, Unknown, unused, opening, frame, surface)
 use screen (
-    Tree, Drawn, Touched, Room, grown, wordings, arranged, Stock, all_spots, all_figures, painted)
+    Tree, Drawn, Touched, Room, grown, wordings, arranged, all_spots, all_figures, all_photos,
+    painted)
+use stock (Stock, unstocked)
+use gallery (hung)
 use text/typesetter
 use vector/drawing (Figure, outline)
 use vector/store as stores
@@ -29,7 +32,7 @@ open_stage : List Source → Task (Stage × Kept) ✗ Text needs Staging
     (hands, letters) ← open_typesetter sources
     gpu              ← metal.open ()
     (gpu, _)         ← metal.run gpu opening
-    ! (Stage hands gpu, Kept letters (Stock (blank 1) (stores.blank 0)) unused)
+    ! (Stage hands gpu, Kept letters unstocked unused)
 
 close_stage : Stage → Task 𝟙 ✗ Text needs Staging
   Stage hands gpu ⇒
@@ -49,10 +52,12 @@ staged : ∀ M. Stage × Kept × Element M × Touched × Maybe Picked × Room ×
     (hands, masks)    ← lettered hands letters cuts
     (atlas, filling)  = stocked atlas (zip cuts masks)
     (store, tracing)  = outlined (all_figures drawn room.scale) kept.stock.store []
+    (gallery, hangs)  = hung kept.stock.gallery (all_photos drawn room.scale)
+    stock             = Stock atlas store gallery
     (known, steps)    =
-        framed kept.known (emptying ⧺ filling ⧺ tracing) drawn (Stock atlas store) room kind
+        framed kept.known (emptying ⧺ filling ⧺ tracing ⧺ hangs) drawn stock room kind
     (gpu, seen)       ← metal.run gpu (steps ⧺ last)
-    ! (Stage hands gpu, Kept letters (Stock atlas store) known, drawn, seen)
+    ! (Stage hands gpu, Kept letters stock known, drawn, seen)
 
 outlined : List Figure × Store × List Change → Store × List Change
   all, store, changes  ↦ outlines all (emptied_store) (changes ⧺ emptying)

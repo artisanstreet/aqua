@@ -4,6 +4,7 @@ gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo
 
 use geometry (Radii, Rect)
 use edges (Widths)
+use photo (Photo, Fit)
 use colour (Colour)
 use layout (Frame, frame)
 use plan (Stop)
@@ -60,6 +61,7 @@ Mark      = Traced {commands : List Command, ink : Inking, paint : Paint}
           ⊎ Within Rect (List Mark)
           ⊎ Through F64 (List Mark)
           ⊎ Shifted (F64 × F64) (List Mark)
+          ⊎ Shown {photo : Photo, place : Rect, fit : Fit, radius : F64}
 Content M = Bare
           ⊎ Phrase (List Run)
           ⊎ Field (Entry M)

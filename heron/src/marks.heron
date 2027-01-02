@@ -1,17 +1,19 @@
-gives mark_figures, mark_nodes, scaled, filled, shade
+gives mark_figures, mark_photos, mark_nodes, scaled, filled, shade
 
 use colour (Colour)
 use device (snapped)
 use edges as edges
 use element (Mark, Paint, Halo)
-use geometry (Rect, Radii, Point, Linear, right, bottom, between, rounded, whole_pixels)
+use geometry (Rect, Radii, Point, Linear, identity, right, bottom, between, rounded, whole_pixels)
 use geometry as geometry
-use plan (Fill, Stop, Shadow, Cast)
+use plan (Blending, Fill, Picture, Stop, Shadow, Cast, Target)
+use photo (Photo, placed)
+use gallery (hanging)
+use stock (Stock)
 use scene (Node)
 use vector/brush (Brush, Step, number_name, brush_name)
 use vector/drawing (Figure, Shape, Inking, figures_of, strokes_of)
 use vector/path (Command)
-use vector/store (Store)
 use vector/stroke (Pen, Cap, Join)
 use std/data/list (flat_map)
 use std/number/float (maximum, minimum, equal)
@@ -27,26 +29,48 @@ mark_figures : Mark × Point × F64 → List Figure
   Glow _ _ _, _, _                      ↦ []
   Within _ marks, at, scale             ↦ flat_map marks (mark ↦ mark_figures mark at scale)
   Through _ marks, at, scale            ↦ flat_map marks (mark ↦ mark_figures mark at scale)
+  Shown _ _ _ _, _, _                   ↦ []
   Shifted by marks, at, scale           ↦
       flat_map marks (mark ↦ mark_figures mark (shifted at by scale) scale)
 
-mark_nodes : Mark × Point × F64 × Store → List Node
-  Drafted drawing place, at, scale, store    ↦ veiled drawing.opacity [Clipped b
-      (flat_map (figures_of drawing b) (figure ↦ strokes_of figure store))]
+mark_photos : Mark → List Photo
+  Shown photo _ _ _  ↦ [photo]
+  Within _ marks     ↦ flat_map marks mark_photos
+  Through _ marks    ↦ flat_map marks mark_photos
+  Shifted _ marks    ↦ flat_map marks mark_photos
+  _                  ↦ []
+
+mark_nodes : Mark × Point × F64 × Stock → List Node
+  Drafted drawing place, at, scale, stock         ↦ veiled drawing.opacity [Clipped b
+      (flat_map (figures_of drawing b) (figure ↦ strokes_of figure stock.store))]
       where b = on_device place at scale
-  Plate place radii paint, at, scale, store  ↦
+  Plate place radii paint, at, scale, stock       ↦
       edges.painted b (scaled radii scale) (filled (Some paint) b) None
       where b = snapped (on_device place at scale) 1.0
-  Glow place radii halo, at, scale, store    ↦
+  Glow place radii halo, at, scale, stock         ↦
       shade halo (outward (on_device place at scale)) (scaled radii scale) scale
-  Within place marks, at, scale, store       ↦ [Clipped (outward (on_device place at scale))
-      (flat_map marks (mark ↦ mark_nodes mark at scale store))]
-  Through opacity marks, at, scale, store    ↦
-      veiled opacity (flat_map marks (mark ↦ mark_nodes mark at scale store))
-  Shifted by marks, at, scale, store         ↦
-      flat_map marks (mark ↦ mark_nodes mark (shifted at by scale) scale store)
-  mark, at, scale, store                     ↦
-      flat_map (mark_figures mark at scale) (figure ↦ strokes_of figure store)
+  Within place marks, at, scale, stock            ↦ [Clipped (outward (on_device place at scale))
+      (flat_map marks (mark ↦ mark_nodes mark at scale stock))]
+  Through opacity marks, at, scale, stock         ↦
+      veiled opacity (flat_map marks (mark ↦ mark_nodes mark at scale stock))
+  Shifted by marks, at, scale, stock              ↦
+      flat_map marks (mark ↦ mark_nodes mark (shifted at by scale) scale stock)
+  Shown photo place fit radius, at, scale, stock  ↦ hanging stock.gallery photo.name ▷ (
+      None      ↦ [];
+      Some wall ↦ placed photo (on_device place at scale) fit ▷ ((bounds, texels) ↦ [Image
+          (Picture {
+              source = Kept wall.name,
+              bounds,
+              texels,
+              radius = radius * scale,
+              opacity = 1.0,
+              clip = None,
+              clip_radius = 0.0,
+              blending = Over,
+              linear = identity,
+              mask = None})]))
+  mark, at, scale, stock                          ↦
+      flat_map (mark_figures mark at scale) (figure ↦ strokes_of figure stock.store)
 
 shifted : Point × Point × F64 → Point
   (x, y), (across, down), scale ↦ (x + across * scale, y + down * scale)

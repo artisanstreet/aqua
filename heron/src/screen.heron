@@ -1,5 +1,5 @@
-gives Touched ⊎, Scrolled ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, Stock ⊎, grown, wordings,
-    arranged, all_spots, all_figures, painted, trail, everyone, place_of, byte_at, letter_at,
+gives Touched ⊎, Scrolled ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, grown, wordings, arranged,
+    all_spots, all_figures, all_photos, painted, trail, everyone, place_of, byte_at, letter_at,
     row_near, is_field, held_in, holds
 
 use colour (Colour)
@@ -14,6 +14,7 @@ use element (
 use glide (Glide)
 use geometry (Rect, Radii, Point, right, bottom, rounded)
 use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
+use photo (Photo)
 use plan (Fill, Stop, Shadow, Cast)
 use scene (Node)
 use scene as scene
@@ -22,7 +23,8 @@ use text/library as libraries
 use text/lettering (Atlas, Spot, Tint, spots, words)
 use text/paragraph (Span, Wording, Flowing, Placement, Row, Laid, Ready, Shapes, prepared, flowed)
 use theme (faded)
-use marks (mark_figures, mark_nodes, scaled, filled, shade)
+use stock (Stock)
+use marks (mark_figures, mark_nodes, mark_photos, scaled, filled, shade)
 use vector/drawing (Figure)
 use vector/store (Store)
 use std/data/list (flat_map, numbered, find_first)
@@ -56,7 +58,6 @@ Part M   = Part {
     marks : List (ℤ × ℤ × Paint),
     inlays : List (ℤ × ℤ × (F64 × F64 → List Mark)),
     lit : Maybe (ℤ × ℤ × Paint)}
-Stock    = Stock {atlas : Atlas, store : Store}
 Tree M   = Tree {part : Part M, children : List (Tree M)}
 Drawn M  = Drawn {
     part : Part M,
@@ -268,6 +269,10 @@ all_figures : ∀ M. Drawn M × F64 → List Figure
           mark_figures mark (d.bounds.x, d.bounds.y) scale)
       ⧺ flat_map d.children (child ↦ all_figures child scale)
 
+all_photos : ∀ M. Drawn M × F64 → List Photo
+  d, scale ↦ flat_map (marks_of d scale ⧺ overlaid d scale ⧺ inlay_marks d scale) mark_photos
+      ⧺ flat_map d.children (child ↦ all_photos child scale)
+
 overlaid : ∀ M. Drawn M × F64 → List Mark
   d, scale ↦ d.part.element.slides ▷ (
       Some slide ↦ slide.over (Hidden down (maximum 0.0 ((tall - d.content.height) / scale - down)))
@@ -329,7 +334,7 @@ painted_layer : ∀ M. Drawn M × Stock × F64 → List Node
             radii = scaled look.radii scale,
             inner = own d stock scale
                 ⧺ flat_map (grounded d) (child ↦ painted_layer child stock scale)
-                ⧺ flat_map (overlaid d scale) (mark ↦ mark_nodes mark (b.x, b.y) scale stock.store),
+                ⧺ flat_map (overlaid d scale) (mark ↦ mark_nodes mark (b.x, b.y) scale stock),
             frost = look.frost > 0.0 ▷ (
                 True  ↦ [scene.Frosted b (look.frost * scale) 0.0 None];
                 False ↦ []),
@@ -356,14 +361,14 @@ ringed : Rect × Radii × F64 × Colour → List Node
 
 own : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ flat_map (marks_of d scale) (mark ↦
-          mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store)
+          mark_nodes mark (d.bounds.x, d.bounds.y) scale stock)
       ⧺ (d.part.element.content ▷ (
           Phrase _ ↦ flat_map d.part.marks ((from, until, paint) ↦ covering d from until paint)
               ⧺ (d.part.lit ▷ (
                   Some (from, until, colour) ↦ covering d from until colour;
                   None                       ↦ [])) ⧺ letters
               ⧺ flat_map (inlay_marks d scale) (mark ↦
-                  mark_nodes mark (d.bounds.x, d.bounds.y) scale stock.store);
+                  mark_nodes mark (d.bounds.x, d.bounds.y) scale stock);
           Field _  ↦ [Clipped d.content
               ((d.part.editing ▷ (Some e ↦ selection d e ⧺ caret d e scale; None ↦ [])) ⧺ letters)];
           _        ↦ []))

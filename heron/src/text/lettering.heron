@@ -51,7 +51,7 @@ inked : Tint × Row × F64 × F64 → Colour × Ink
       True  ↦ (
           Srgba 1.0 1.0 1.0 1.0,
           Blended (x + a * row.width, y + row.top + b * row.height)
-              (across / size, 0.0, down / size, 0.0) (premultiplied first) (premultiplied second)
+              (across / size, down / size, 0.0, 0.0) (premultiplied first) (premultiplied second)
               False);
       False ↦ (first, Plain))
       where across = (c - a) * row.width,

@@ -5,7 +5,7 @@ use text/typeface
 use std/data/list (any, every, find_first, flat_map, sorted_by)
 use std/text/graphemes (graphemes)
 use std/text/text (characters)
-use std/text/unicode (script)
+use std/text/unicode (script_code)
 
 Known   = Known {called : List Text, face : Typeface}
 Library = (List Known)
@@ -106,7 +106,7 @@ is_plain : Text → Bool
   text ↦ every (characters text) (letter ↦ code letter < 128)
 
 plain_script : Text → Text
-  text ↦ any (characters text) (letter ↦ script letter = "Latn") ▷ (True ↦ "Latn"; False ↦ "")
+  text ↦ any (characters text) (letter ↦ script_code letter = "Latn") ▷ (True ↦ "Latn"; False ↦ "")
 
 fitted : Library × Found × Style × Text → Part
   library, first, wanted, sign ↦ covers first.face letters ▷ (
@@ -137,7 +137,7 @@ is_silent : Char → Bool
 
 real_script : List Char → Text
   []             ↦ ""
-  letter ∷ rest  ↦ script letter ▷ (
+  letter ∷ rest  ↦ script_code letter ▷ (
       "Zyyy" ↦ real_script rest;
       "Zinh" ↦ real_script rest;
       "Zzzz" ↦ real_script rest;

@@ -95,7 +95,7 @@ lettered : Type × Lettering → Type
           weight = or l.weight outer.style.weight,
           leaning = or l.leaning outer.style.leaning,
           spacing = or l.spacing outer.style.spacing,
-          features = outer.style.features})
+          features = or l.features outer.style.features})
       tall (or l.ink outer.ink) (or l.flowing outer.flowing) (or l.placement outer.placement)
       where size = or l.size outer.style.size,
             tall = or l.tall outer.tall
@@ -108,6 +108,7 @@ worded : ∀ M. Content M × Type × Maybe Editing → Maybe Wording × List Pai
   Bare, _, _                  ↦ (None, [])
   Sketch _, _, _              ↦ (None, [])
   Canvas _, _, _              ↦ (None, [])
+  Ground _, _, _              ↦ (None, [])
   Phrase runs, type, _        ↦ (
       Some
           (Wording (map runs (r ↦ Span r.text (lettered type r.lettering).style)) type.flowing
@@ -225,9 +226,15 @@ marks_of : ∀ M. Drawn M × F64 → List Mark
   d, scale ↦ d.part.element.content ▷ (
       Sketch drawing ↦ [Drafted drawing (Rect 0.0 0.0 wide tall)];
       Canvas marks   ↦ marks (wide, tall);
+      Ground marks   ↦
+          marks (map d.children (child ↦ inside d.bounds child.bounds scale)) (wide, tall);
       _              ↦ [])
       where wide = d.bounds.width / scale,
             tall = d.bounds.height / scale
+
+inside : Rect × Rect × F64 → Rect
+  outer, inner, scale ↦ Rect ((inner.x - outer.x) / scale) ((inner.y - outer.y) / scale)
+      (inner.width / scale) (inner.height / scale)
 
 painted : ∀ M. Drawn M × Stock × F64 → List Node
   d, stock, scale ↦ look.opacity < 1.0 ▷ (True ↦ [Faded look.opacity all]; False ↦ all)

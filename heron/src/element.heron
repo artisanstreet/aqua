@@ -1,6 +1,6 @@
-gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Touch ⊎, Run ⊎,
-    Entry ⊎, Content ⊎, Mark ⊎, Role ⊎, Slide ⊎, Hidden ⊎, sliding, inherited, look, box, phrase,
-    untouched
+gives Element ⊎, Tall ⊎, Lettering ⊎, Inlay ⊎, Paint ⊎, Edge ⊎, Halo ⊎, Look ⊎, Gleam ⊎, Stance ⊎, Touch ⊎,
+    Run ⊎, Entry ⊎, Content ⊎, Mark ⊎, Role ⊎, Slide ⊎, Hidden ⊎, sliding, inherited, look, box,
+    phrase, forever, untouched
 
 use geometry (Radii, Rect)
 use edges (Widths)
@@ -39,8 +39,13 @@ Look      = Look {
     halos : List Halo,
     opacity : F64,
     face : Maybe (F64 × F64 → List Mark),
-    frost : F64}
-Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool}
+    frost : F64,
+    ink : Maybe Paint,
+    gleam : Maybe Gleam,
+    stance : Maybe Stance}
+Stance    = Stance {scale : F64, about : F64 × F64, shift : F64 × F64}
+Gleam     = Gleam {target : Colour, spread : F64, phase : F64}
+Touch     = Touch {hovered : Bool, pressed : Bool, focused : Bool, age : F64}
 Role      = Plain ⊎ Button ⊎ Checkbox Bool ⊎ TextField
 Run       = Run {text : Text, lettering : Lettering}
 Entry M   = Entry {
@@ -83,6 +88,7 @@ Element M = Element {
     turned : Maybe (F64 × F64 → M),
     leads : ℤ → Maybe M,
     turns : ℤ × (F64 × F64) → Maybe M,
+    lives : F64,
     wakes : Bool,
     summons : Maybe ℤ,
     grips : Bool,
@@ -94,9 +100,11 @@ Element M = Element {
 
 inherited : Lettering = Lettering None None None None None None None None None None None None
 
-look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None 0.0
+look : Look = Look None (Radii 0.0 0.0 0.0 0.0) None None [] 1.0 None 0.0 None None None
 
-untouched = Touch False False False
+forever = 1.0e300
+
+untouched = Touch False False False 0.0
 
 sliding = Slide False (_ ↦ [])
 
@@ -115,6 +123,7 @@ box : ∀ M. Frame × List (Element M) → Element M
       turned = None,
       leads = (_ ↦ None),
       turns = (_, _ ↦ None),
+      lives = 0.0,
       wakes = False,
       summons = None,
       grips = False,

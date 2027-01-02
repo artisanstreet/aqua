@@ -8,9 +8,9 @@ use glide (Glide, pushed, moved_on)
 use geometry (Point, bottom, rounded)
 use screen (
     Touched, Scrolled, Drawn, Room, still, trail, everyone, place_of, byte_at, letter_at, row_near,
-    is_field, held_in, holds)
-use std/data/list (find_first)
-use std/data/map (find, put, drop)
+    is_field, held_in, holds, age_of)
+use std/data/list (any, find_first)
+use std/data/map (empty, find, put, drop)
 use std/number/float (maximum, minimum, magnitude)
 use std/text/text (replace)
 
@@ -183,9 +183,20 @@ types_in : ∀ S M. Live S × Drawn M → Maybe (Drawn M × Editing)
       None           ↦ None)
 
 beaten : ∀ S M C. Program S M C × Live S × Drawn M × F64 → Turned S C
-  program, live, drawn, now ↦ sent program (glided live drawn now) (program.moves live.state ▷ (
-      True  ↦ program.passed now;
-      False ↦ None))
+  program, live, drawn, now ↦
+      sent program (aged (glided live drawn now) drawn now) (program.moves live.state ▷ (
+          True  ↦ program.passed now;
+          False ↦ None))
+
+aged : ∀ S M. Live S × Drawn M × F64 → Live S
+  live, drawn, now ↦ live {
+      touched = live.touched {
+          clock = now,
+          births = fold (everyone drawn) empty (births, d ↦ d.part.element.lives > 0.0 ▷ (
+              True  ↦ put births d.part.name (find live.touched.births d.part.name ▷ (
+                  Some since ↦ since;
+                  None       ↦ now));
+              False ↦ births))}}
 
 glided : ∀ S M. Live S × Drawn M × F64 → Live S
   live, drawn, now ↦ live.touched.glide ▷ (
@@ -198,8 +209,10 @@ glided : ∀ S M. Live S × Drawn M × F64 → Live S
 still_of : ∀ S. Live S → Live S
   live ↦ live {touched = live.touched {glide = None}}
 
-beats : ∀ S M C. Program S M C × Live S → Bool
-  program, live ↦ program.moves live.state ∨ (live.touched.glide ▷ (Some _ ↦ True; None ↦ False))
+beats : ∀ S M C. Program S M C × Live S × Drawn M → Bool
+  program, live, drawn ↦ program.moves live.state
+      ∨ (live.touched.glide ▷ (Some _ ↦ True; None ↦ False))
+      ∨ any (everyone drawn) (d ↦ d.part.element.lives > age_of d.part.name live.touched)
 
 spot : ∀ S. Live S × Point → Point
   live, (x, y) ↦ (x * live.room.scale, y * live.room.scale)

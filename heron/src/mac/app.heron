@@ -206,7 +206,7 @@ redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → 
     board                   ← give board (tone_now = l.tone ▷ (
         True  ↦ [];
         False ↦ [tone 0 (tone_of tone_now)]))
-    beating                 = session.beats program l.live
+    beating                 = session.beats program l.live drawn
     board                   ← give board (beating = l.beating ▷ (
         True  ↦ [];
         False ↦ [beats 0 beating]))

@@ -1,6 +1,6 @@
 gives Touched ⊎, Scrolled ⊎, still, Room ⊎, Part ⊎, Drawn ⊎, Tree, grown, wordings, arranged,
     all_spots, all_figures, all_photos, painted, trail, everyone, place_of, byte_at, letter_at,
-    row_near, is_field, held_in, holds
+    row_near, is_field, held_in, holds, age_of
 
 use colour (Colour)
 use device (in_device, snapped, stroke, nearest_pixel)
@@ -10,9 +10,9 @@ use editing (Editing)
 use edges (Stroke, Widths)
 use element (
     Element, Tall, Lettering, Paint, Edge, Halo, Look, Touch, Run, Content, Entry, Mark, Slide,
-    Hidden)
+    Stance, Hidden)
 use glide (Glide)
-use geometry (Rect, Radii, Point, right, bottom, rounded)
+use geometry (Rect, Radii, Point, Placing, Linear, right, bottom, rounded)
 use layout (Frame, Block, Leaf, Wrapped, Placed, Extent, Length, laid_out)
 use photo (Photo)
 use plan (Fill, Stop, Shadow, Cast)
@@ -30,7 +30,7 @@ use vector/store (Store)
 use std/data/list (flat_map, numbered, find_first)
 use std/data/map (Map, find, empty)
 use std/number/integer (larger, smaller)
-use std/number/float (maximum, minimum)
+use std/number/float (equal, maximum, minimum)
 use std/text/text (starts_with)
 
 Type     = Type {style : Style, tall : Tall, ink : Paint, flowing : Flowing, placement : Placement}
@@ -44,7 +44,9 @@ Touched  = Touched {
     woken : Maybe Text,
     answered : Maybe ℤ,
     leading : Bool,
-    glide : Maybe Glide}
+    glide : Maybe Glide,
+    clock : F64,
+    births : Map Text F64}
 Scrolled = Scrolled {at : Point, top : Maybe (Text × F64)}
 Room     = Room {width : F64, height : F64, scale : F64}
 Part M   = Part {
@@ -69,7 +71,7 @@ Drawn M  = Drawn {
     spots : List Spot,
     children : List (Drawn M)}
 
-still = Touched None None None False empty empty None None False None
+still = Touched None None None False empty empty None None False None 0.0 empty
 
 root_type = Type libraries.style (Times 1.2) (Solid (Srgba 0.0 0.0 0.0 1.0)) Lines AtStart
 
@@ -86,11 +88,16 @@ tree : ∀ M. Element M × Text × Type × Touched → Tree M
             type            = lettered outer element.lettering,
             touch           = Touch (holds touched.over name)
                 (holds touched.held name ∧ holds touched.over name)
-                (focused ∧ (touched.by_key ∨ is_field element.content)),
+                (focused ∧ (touched.by_key ∨ is_field element.content)) (age_of name touched),
             editing         = focused ∧ is_field element.content ▷ (
                 True  ↦ find touched.edits name;
                 False ↦ None),
             (wording, inks) = worded element.content type editing
+
+age_of : Text × Touched → F64
+  name, touched ↦ find touched.births name ▷ (
+      Some since ↦ maximum 0.0 (touched.clock - since);
+      None       ↦ 0.0)
 
 marks_in : ∀ M. Content M → List (ℤ × ℤ × Paint)
   Phrase runs  ↦ marked_runs runs 0
@@ -187,7 +194,7 @@ drawn : ∀ M. Placed (Set M) × F64 × F64 × F64 × Point → Drawn M
   p, x, y, scale, (wide, tall) ↦ Drawn p.item.part bounds content laid reached (across, down)
       (laid ▷ (
           Some found ↦ spots found (content.x - aside, content.y - below) (n ↦
-              tint (ink_at p.item.part.inks n));
+              lit_up p.item.part content (n ↦ tint (look_ink p.item.part n)) n);
           None       ↦ []))
       (map p.children (child ↦ drawn child (left - aside) (top - below) scale (wide, tall)))
       where (left, top)    = p.item.part.element.floats ▷ (
@@ -250,6 +257,15 @@ reach : ∀ M. Maybe Laid × Placed (Set M) × F64 × F64 → Point
 dimmed : Paint → Paint
   Solid colour  ↦ Solid (faded colour 0.45)
   slope         ↦ slope
+
+look_ink : ∀ M. Part M × ℤ → Paint
+  part, n ↦ part.look.ink ▷ (Some ink ↦ ink; None ↦ ink_at part.inks n)
+
+lit_up : ∀ M. Part M × Rect × (ℤ → Tint) × ℤ → Tint
+  part, place, usual, n ↦ (part.look.gleam, usual n) ▷ (
+      (Some gleam, Flat base) ↦
+          Swept base gleam.target place.x place.width gleam.spread gleam.phase;
+      (_, tint)               ↦ tint)
 
 tint : Paint → Tint
   Solid colour                   ↦ Flat colour
@@ -328,7 +344,9 @@ grounded : ∀ M. Drawn M → List (Drawn M)
   d ↦ keep d.children (child ↦ ¬ child.part.element.floats)
 
 painted_layer : ∀ M. Drawn M × Stock × F64 → List Node
-  d, stock, scale ↦ look.opacity < 1.0 ▷ (True ↦ [Faded look.opacity all]; False ↦ all)
+  d, stock, scale ↦ standing look.stance b scale (look.opacity < 1.0 ▷ (
+      True  ↦ [Faded look.opacity all];
+      False ↦ all))
       where look  = d.part.look,
             b     = d.bounds,
             radii = scaled look.radii scale,
@@ -346,6 +364,17 @@ painted_layer : ∀ M. Drawn M × Stock × F64 → List Node
                 ⧺ (look.ring ▷ (
                     Some (width, colour) ↦ ringed b radii (width * scale) colour;
                     None                 ↦ []))
+
+standing : Maybe Stance × Rect × F64 × List Node → List Node
+  None, _, _, nodes                                ↦ nodes
+  Some (Stance by (u, v) (x, y)), b, scale, nodes  ↦ equal by 1.0 ∧ equal x 0.0 ∧ equal y 0.0 ▷ (
+      True  ↦ nodes;
+      False ↦ [Turned
+          (Placing (Linear by 0.0 0.0 by) (across * (1.0 - by) + x * scale)
+              (down * (1.0 - by) + y * scale))
+          nodes])
+      where across = b.x + u * b.width,
+            down   = b.y + v * b.height
 
 stroked : Maybe Edge × F64 → Maybe Stroke
   None, _  ↦ None

@@ -11,7 +11,7 @@ use text/paragraph as paragraph
 use text/typesetter (Cut)
 use std/data/list (flat_map)
 use std/data/map as map (Map, find, has, put)
-use std/number/float (equal)
+use std/number/float (equal, maximum, minimum)
 
 Lanes = (F64 × F64 × F64 × F64)
 Slot  = Slot {page : ℤ, x : ℤ, y : ℤ, left : ℤ, top : ℤ, width : ℤ, height : ℤ}
@@ -20,6 +20,7 @@ Atlas = Atlas {first : ℤ, slots : Map Text Slot, shelves : List Shelf, pages :
 Spot  = Spot {cut : Cut, x : ℤ, y : ℤ, colour : Colour, ink : Ink}
 Tint  = Flat Colour
       ⊎ Sloped {from : (F64 × F64), until : (F64 × F64), first : Colour, second : Colour}
+      ⊎ Swept {base : Colour, target : Colour, left : F64, span : F64, spread : F64, phase : F64}
 
 side = 1024
 
@@ -46,8 +47,15 @@ spots : Laid × Point × (ℤ → Tint) → List Spot
       inked (ink mark.span) row x y ▷ ((colour, ink) ↦ spot row mark x y colour ink)))
 
 inked : Tint × Row × F64 × F64 → Colour × Ink
-  Flat colour, _, _, _                          ↦ (colour, Plain)
-  Sloped (a, b) (c, d) first second, row, x, y  ↦ size > 0.0 ▷ (
+  Flat colour, _, _, _                               ↦ (colour, Plain)
+  Swept base target left span spread phase, _, _, _  ↦ (
+      base,
+      span > 0.0 ▷ (
+          True  ↦ encoded target ▷ ((red, green, blue, _) ↦
+              Shimmer (red, green, blue) left (1.0 / span) width (sweep_start phase width));
+          False ↦ Plain))
+      where width = minimum (maximum spread 0.0) 100.0 / 100.0
+  Sloped (a, b) (c, d) first second, row, x, y       ↦ size > 0.0 ▷ (
       True  ↦ (
           Srgba 1.0 1.0 1.0 1.0,
           Blended (x + a * row.width, y + row.top + b * row.height)
@@ -57,6 +65,9 @@ inked : Tint × Row × F64 × F64 → Colour × Ink
       where across = (c - a) * row.width,
             down   = (d - b) * row.height,
             size   = across * across + down * down
+
+sweep_start : F64 × F64 → F64
+  phase, width ↦ (phase - floor phase) * (1.39 + width) - width - 0.02
 
 spot : Row × paragraph.Mark × F64 × F64 × Colour × Ink → List Spot
   _, mark, _, _, _, _           ↦ []   when mark.glyph < 0
@@ -155,7 +166,16 @@ is_same : Ink × Ink → Bool
   Plain, Plain  ↦ True
   Blended (a, b) _ from until _, Blended (c, d) _ first last _  ↦
       equal a c ∧ equal b d ∧ are_equal from first ∧ are_equal until last
-  _, _          ↦ False
+  Shimmer (a, b, c) left scale width start,
+      Shimmer (d, e, f) left_too scale_too width_too start_too  ↦
+      equal a d
+          ∧ equal b e
+          ∧ equal c f
+          ∧ equal left left_too
+          ∧ equal scale scale_too
+          ∧ equal width width_too
+          ∧ equal start start_too
+  _, _  ↦ False
 
 are_equal : Lanes × Lanes → Bool
   (a, b, c, d), (e, f, g, h) ↦ equal a e ∧ equal b f ∧ equal c g ∧ equal d h

@@ -1,4 +1,4 @@
-gives Colour ⊎, in_bytes, clear, premultiplied, encoded, lab, lanes_of
+gives Colour ⊎, in_bytes, clear, premultiplied, encoded, lab, lanes_of, linear_of, lab_of
 
 use std/number/elementary (cube_root, pi, pow, sin, cos)
 use std/number/float (maximum, minimum)

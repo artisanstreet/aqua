@@ -1,3 +1,3 @@
 package conformance
 use aqua ../..
-use metal github.com/sandersonstabo/heron metal coretext a320ae330fe7dbeeb7b6e0a316868cac2ba105ba 62ba022c29b85f9e0ba80d42c54319a1bc8bd606f1dc820a62564b4c33a8c078
+use metal github.com/sandersonstabo/heron metal coretext 5378922700c7da2a1eaaf50c8d7536585e487ceb 62ba022c29b85f9e0ba80d42c54319a1bc8bd606f1dc820a62564b4c33a8c078

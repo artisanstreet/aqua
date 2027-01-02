@@ -1,5 +1,5 @@
-gives beats, Program ⊎, Chrome ⊎, program, SystemAsk ⊎, Live ⊎, Input ⊎, Turned ⊎, Stroke ⊎,
-    types_in, begun, heard, told, refreshed, nearing
+gives beats, Program ⊎, Chrome ⊎, program, SystemAsk ⊎, Parcel ⊎, Live ⊎, Input ⊎, Turned ⊎,
+    Stroke ⊎, types_in, begun, heard, told, refreshed, nearing
 
 use editing (Editing, Edit, Move, edited, holding, chosen_text, seen_caret)
 use element (Element, Content, Entry, Slide)
@@ -15,7 +15,8 @@ use std/number/float (maximum, minimum, magnitude)
 use std/text/text (replace)
 
 Stroke        = Stroke {key : Text, command : Bool, control : Bool, option : Bool, shift : Bool}
-SystemAsk     = PickFolder ⊎ OpenLink Text ⊎ ShowFile Text ⊎ CopyText Text
+Parcel        = Files (List Text) ⊎ Snapshot (Array Byte)
+SystemAsk     = PickFolder ⊎ PickFiles ⊎ OpenLink Text ⊎ ShowFile Text ⊎ CopyText Text
 Chrome        = Framed ⊎ Seamless {strip : F64}
 Program S M C = Program {
     title : Text,
@@ -30,6 +31,7 @@ Program S M C = Program {
     struck : S × Stroke → Maybe M,
     service : C → Maybe SystemAsk,
     picked : List Text → Maybe M,
+    taken : Parcel → Maybe M,
     shaded : Bool → Maybe M,
     moves : S → Bool,
     passed : F64 → Maybe M}
@@ -71,6 +73,7 @@ program : ∀ S M C. Text × (F64 × F64) × S × (S → Element M) × (S × M �
       struck = (_ ↦ None),
       service = (_ ↦ None),
       picked = (_ ↦ None),
+      taken = (_ ↦ None),
       shaded = (_ ↦ None),
       moves = (_ ↦ False),
       passed = (_ ↦ None)}

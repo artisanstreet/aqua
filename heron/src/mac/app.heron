@@ -14,7 +14,7 @@ use render (surface)
 use screen (Drawn, place_of)
 use session as session
 use session (
-    Program, Chrome, SystemAsk, Live, Input, Turned, begun, heard, told, refreshed, nearing,
+    Program, Chrome, SystemAsk, Parcel, Live, Input, Turned, begun, heard, told, refreshed, nearing,
     types_in)
 use std/data/list (flat_map)
 use stage
@@ -50,6 +50,7 @@ run : ∀ S M C. Program S M C × List Source × Mailbox M × Mailbox C → Task
         menus (standard_menus program.title),
         window 0 (opening program),
         smallest_of program,
+        drops 0 True,
         show 0 True]
     (board, found)          ← ask board [number 0]
     n                       = found ▷ ([Numbered n] ↦ n; _ ↦ 0)
@@ -120,6 +121,7 @@ service_of : ∀ S M C. Program S M C × C → Maybe SystemAsk
 orders_in : ∀ S M C. Program S M C × List C → List Order
   program, errands ↦ flat_map errands (errand ↦ service_of program errand ▷ (
       Some PickFolder      ↦ [pick 0 (ToOpen False True False)];
+      Some PickFiles       ↦ [pick 1 (ToOpen True False True)];
       Some (OpenLink link) ↦ [address link];
       Some (ShowFile path) ↦ [reveal path];
       Some (CopyText text) ↦ [copied text];
@@ -137,11 +139,11 @@ posted : ∀ C. Mailbox C × List C → Task 𝟙
 
 rounded_by : ∀ S M C. Program S M C × Loop S M × Round S C × Word M → Round S C
   program, l, round, Happened events   ↦ fold events round (so_far, h ↦ h.event ▷ (
-      happening.Picked _ paths ↦ program.picked paths ▷ (
-          Some message ↦
-              so_far {turned = joined so_far.turned (told program so_far.turned.live message)};
-          None         ↦ so_far);
-      _                        ↦ listening.told h (l.near ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+      happening.Picked 0 paths    ↦ said program so_far (program.picked paths);
+      happening.Picked _ []       ↦ so_far;
+      happening.Picked _ paths    ↦ said program so_far (program.taken (Files paths));
+      happening.Dropped 3 _ paths ↦ said program so_far (program.taken (Files paths));
+      _                           ↦ listening.told h (l.near ▷ (Some _ ↦ True; None ↦ False)) ▷ (
           Input input ↦ so_far {
               turned = joined so_far.turned (heard program so_far.turned.live l.drawn input)};
           Leaving     ↦ so_far {leaves = True};
@@ -149,6 +151,11 @@ rounded_by : ∀ S M C. Program S M C × Loop S M × Round S C × Word M → Rou
   program, _, round, Arrived messages  ↦ round {
       turned = fold messages round.turned (so_far, message ↦
           joined so_far (told program so_far.live message))}
+
+said : ∀ S M C. Program S M C × Round S C × Maybe M → Round S C
+  program, round, Some message  ↦
+      round {turned = joined round.turned (told program round.turned.live message)}
+  _, round, None                ↦ round
 
 joined : ∀ S C. Turned S C × Turned S C → Turned S C
   before, after ↦ after {
@@ -162,14 +169,21 @@ served : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Turned S 
   program, Hands board stage, Posts words errands, l, turned  ⇒
     (board, answers) ← ask board
         ((turned.copies ▷ (Some text ↦ [copied text]; None ↦ []))
-            ⧺ (turned.pastes ▷ (True ↦ [pasted]; False ↦ [])))
+            ⧺ (turned.pastes ▷ (True ↦ [clip]; False ↦ [])))
     after            = fold answers (turned {errands = []}) (so_far, answer ↦ answer ▷ (
-        Lettered (Some text) ↦
+        Clipped (ClipText text)     ↦
             joined so_far (heard program so_far.live l.drawn (Edited (Pasted text)));
-        _                    ↦ so_far))
+        Clipped (ClipFiles paths)   ↦ handed program so_far (Files paths);
+        Clipped (ClipPicture bytes) ↦ handed program so_far (Snapshot bytes);
+        _                           ↦ so_far))
     board            ← ordered board (orders_in program after.errands)
     ← posted errands (keep after.errands (errand ↦ service_of program errand = None))
     ⇒ redrawn program (Hands board stage) (Posts words errands) (l {live = after.live}) 3
+
+handed : ∀ S M C. Program S M C × Turned S C × Parcel → Turned S C
+  program, so_far, parcel ↦ program.taken parcel ▷ (
+      Some message ↦ joined so_far (told program so_far.live message);
+      None         ↦ so_far)
 
 redrawn : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × ℤ → Task 𝟙 ✗ Text needs Running
   trust finishes

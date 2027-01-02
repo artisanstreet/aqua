@@ -14,6 +14,7 @@ told : Happening × Bool → Told
       happening.CloseAsked                 ↦ Leaving;
       happening.QuitAsked                  ↦ Leaving;
       happening.PointerMoved at _ held     ↦ Input (PointerMoved (at.x, at.y) (held mod 2 = 1));
+      happening.Dark is_dark               ↦ Input (Shaded is_dark);
       happening.PointerLeft                ↦ Input PointerLeft;
       happening.Pressed 0 True clicks at h ↦ Input (h.control ▷ (
           True  ↦ PointerTurned (at.x, at.y);

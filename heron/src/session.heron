@@ -24,12 +24,14 @@ Program S M C = Program {
     step : S × M → S × List C,
     struck : S × Stroke → Maybe M,
     service : C → Maybe SystemAsk,
-    picked : List Text → Maybe M}
+    picked : List Text → Maybe M,
+    shaded : Bool → Maybe M}
 Live S        = Live {state : S, touched : Touched, room : Room, picked : Maybe Picked}
 Turned S C    = Turned {live : Live S, copies : Maybe Text, pastes : Bool, errands : List C}
 Input         = Resized Room
               ⊎ PointerMoved Point Bool
               ⊎ PointerLeft
+              ⊎ Shaded Bool
               ⊎ PointerDown Point ℤ Bool
               ⊎ PointerUp Point
               ⊎ PointerTurned Point
@@ -57,6 +59,7 @@ heard : ∀ S M C. Program S M C × Live S × Drawn M × Input → Turned S C
       Resized room                 ↦ quiet (live {room});
       PointerMoved at held         ↦ sent program (pointed live drawn (spot live at) held)
           (entering live (trail drawn (spot live at)));
+      Shaded is_dark               ↦ sent program live (program.shaded is_dark);
       PointerLeft                  ↦ quiet (live {touched = live.touched {over = None}});
       PointerDown at clicks extend ↦ quiet (pressed live drawn (spot live at) clicks extend);
       PointerUp at                 ↦ released program live drawn (spot live at);

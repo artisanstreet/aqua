@@ -121,6 +121,7 @@ orders_in : ∀ S M C. Program S M C × List C → List Order
   program, errands ↦ flat_map errands (errand ↦ service_of program errand ▷ (
       Some PickFolder      ↦ [pick 0 (ToOpen False True False)];
       Some (OpenLink link) ↦ [address link];
+      Some (ShowFile path) ↦ [reveal path];
       Some (CopyText text) ↦ [copied text];
       None                 ↦ []))
 

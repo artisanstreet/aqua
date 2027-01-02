@@ -15,7 +15,7 @@ use std/number/float (maximum, minimum, magnitude)
 use std/text/text (replace)
 
 Stroke        = Stroke {key : Text, command : Bool, control : Bool, option : Bool, shift : Bool}
-SystemAsk     = PickFolder ⊎ OpenLink Text ⊎ CopyText Text
+SystemAsk     = PickFolder ⊎ OpenLink Text ⊎ ShowFile Text ⊎ CopyText Text
 Chrome        = Framed ⊎ Seamless {strip : F64}
 Program S M C = Program {
     title : Text,

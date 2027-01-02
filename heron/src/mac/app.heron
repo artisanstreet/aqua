@@ -213,7 +213,9 @@ awaited : ∀ S M C. Program S M C × Hands × Posts M C × Loop S M × Maybe M 
 pointer_over : ∀ S M. Live S × Drawn M → Cursor
   live, drawn ↦ reads_text drawn live.touched.over ▷ (
       True  ↦ Beam;
-      False ↦ is_pressable drawn live.touched.over ▷ (True ↦ Hand; False ↦ Arrow))
+      False ↦ live.touched.leading ∨ is_pressable drawn live.touched.over ▷ (
+          True  ↦ Hand;
+          False ↦ Arrow))
 
 gripped : ∀ M. Drawn M × F64 → Grips
   drawn, scale ↦ areas ▷ ([] ↦ Grips [] []; _ ↦ Grips areas holes)

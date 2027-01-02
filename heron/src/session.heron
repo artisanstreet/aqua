@@ -7,8 +7,8 @@ use picking (Picked, area_of, picked_at, reaching, all_of, picked_text)
 use glide (Glide, pushed, moved_on)
 use geometry (Point, bottom, rounded)
 use screen (
-    Touched, Scrolled, Drawn, Room, still, trail, everyone, place_of, byte_at, row_near, is_field,
-    held_in, holds)
+    Touched, Scrolled, Drawn, Room, still, trail, everyone, place_of, byte_at, letter_at, row_near,
+    is_field, held_in, holds)
 use std/data/list (find_first)
 use std/data/map (find, put, drop)
 use std/number/float (maximum, minimum, magnitude)
@@ -202,8 +202,10 @@ spot : ∀ S. Live S × Point → Point
   live, (x, y) ↦ (x * live.room.scale, y * live.room.scale)
 
 pointed : ∀ S M. Live S × Drawn M × Point × Bool → Live S
-  live, drawn, at, held ↦
-      (following_pick live drawn at held) {touched = next.touched {over = name_of (trail drawn at)}}
+  live, drawn, at, held ↦ (following_pick live drawn at held) {
+      touched = next.touched {
+          over = name_of (trail drawn at),
+          leading = led_to (trail drawn at) at ▷ (Some _ ↦ True; None ↦ False)}}
       where dragged = (held, live.touched.held) ▷ (
                 (True, Some name) ↦ find_field drawn name;
                 _                 ↦ None),
@@ -221,10 +223,19 @@ following_pick : ∀ S M. Live S × Drawn M × Point × Bool → Live S
               None      ↦ live));
       _                              ↦ live)
 
+led_to : ∀ M. List (Drawn M) × Point → Maybe M
+  d ∷ _, at  ↦ letter_at d at ▷ (Some byte ↦ d.part.element.leads byte; None ↦ None)
+  [], _      ↦ None
+
 turning : ∀ S M. Drawn M × Live S × Point → Maybe M
-  drawn, live, at ↦ fold (trail drawn (spot live at)) None (found, d ↦ found ▷ (
+  drawn, live, at ↦ fold (trail drawn here) None (found, d ↦ found ▷ (
       Some _ ↦ found;
-      None   ↦ d.part.element.turned ▷ (Some said ↦ Some (said at); None ↦ None)))
+      None   ↦ letter_at d here
+          ▷ (Some byte ↦ d.part.element.turns byte at; None ↦ None)
+          ▷ (
+              Some message ↦ Some message;
+              None         ↦ d.part.element.turned ▷ (Some said ↦ Some (said at); None ↦ None))))
+      where here = spot live at
 
 entering : ∀ S M. Live S × List (Drawn M) → Maybe M
   live, under ↦ find_first under (d ↦ d.part.element.entered ▷ (Some _ ↦ True; None ↦ False)) ▷ (
@@ -282,7 +293,11 @@ pressed : ∀ S M. Live S × Drawn M × Point × ℤ × Bool → Live S
           None      ↦ held))
       where target = find_first (trail drawn at) takes_focus,
             held   = (focused_on (live {picked = None}) target False) ▷ (next ↦ next {
-                touched = next.touched {held = target ▷ (Some d ↦ Some d.part.name; None ↦ None)}})
+                touched = next.touched {
+                    held = target ▷ (Some d ↦ Some d.part.name; None ↦ led_name drawn at)}})
+
+led_name : ∀ M. Drawn M × Point → Maybe Text
+  drawn, at ↦ led_to (trail drawn at) at ▷ (Some _ ↦ name_of (trail drawn at); None ↦ None)
 
 picking : ∀ S M. Live S × Drawn M × Point × ℤ × Bool × Maybe Picked → Live S
   live, area, at, clicks, extends, before ↦ live {
@@ -304,9 +319,14 @@ released : ∀ S M C. Program S M C × Live S × Drawn M × Point → Turned S C
   program, live, drawn, at ↦ live.touched.held ▷ (
       None      ↦ quiet live;
       Some name ↦ find_first (trail drawn at) (d ↦ d.part.name = name) ▷ (
-          Some d ↦ sent program let_go d.part.element.pressed;
+          Some d ↦ sent program let_go (d.part.element.pressed ▷ (
+              Some message ↦ Some message;
+              None         ↦ has_picked live ▷ (True ↦ None; False ↦ led_to (trail drawn at) at)));
           None   ↦ quiet let_go))
       where let_go = live {touched = live.touched {held = None}}
+
+has_picked : ∀ S. Live S → Bool
+  live ↦ live.picked ▷ (Some picked ↦ picked.from ≠ picked.until; None ↦ False)
 
 sent : ∀ S M C. Program S M C × Live S × Maybe M → Turned S C
   program, live, Some message  ↦
@@ -357,13 +377,17 @@ second : Point → F64
 
 slid : ∀ S M. Live S × Drawn M × Point × Point → Live S
   live, drawn, at, by ↦ find_first (trail drawn at) (d ↦ gives_way d by scale) ▷ (
-      Some d ↦ live {
-          touched = live.touched {
-              scrolls = rests d (within d by scale) (second by) scale ▷ (
-                  True  ↦ drop live.touched.scrolls d.part.name;
-                  False ↦ put live.touched.scrolls d.part.name
-                      (Scrolled (within d by scale) (topmost d (within d by scale) scale)))}};
+      Some d ↦ slid_by live d by;
       None   ↦ live)
+      where scale = live.room.scale
+
+slid_by : ∀ S M. Live S × Drawn M × Point → Live S
+  live, d, by ↦ live {
+      touched = live.touched {
+          scrolls = rests d (within d by scale) (second by) scale ▷ (
+              True  ↦ drop live.touched.scrolls d.part.name;
+              False ↦ put live.touched.scrolls d.part.name
+                  (Scrolled (within d by scale) (topmost d (within d by scale) scale)))}}
       where scale = live.room.scale
 
 topmost : ∀ M. Drawn M × Point × F64 → Maybe (Text × F64)
